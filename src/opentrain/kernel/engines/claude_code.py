@@ -3,7 +3,7 @@
 Each turn runs ``claude -p`` once with: OpenTrain's system prompt for the agent, no built-in
 tools (``--tools ""``), and OpenTrain's tools served to it by the MCP bridge
 (``python -m opentrain.kernel.bridge``). Every tool call therefore comes back to this server, where
-it is permission-checked, budgeted and recorded as a part of the current message, exactly as with
+it is permission-checked, counted and recorded as a part of the current message, exactly as with
 a direct API provider. The conversation continues across turns with ``--resume``.
 
 Text and thinking stream from ``--include-partial-messages``. Steering input waits for the end of
@@ -21,7 +21,7 @@ import sys
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from opentrain.kernel import agent_cap, llm
+from opentrain.kernel import llm
 from opentrain.kernel.context import system_prompt
 from opentrain.kernel.turn_state import turn_state
 
@@ -29,9 +29,7 @@ if TYPE_CHECKING:
     from opentrain.kernel.loop import Runner, Turn
 
 SERVER_NAME = "opentrain"
-STOPS = {"error_max_turns": "Stopped: this turn reached the agent's limit of {steps} model calls in one turn.",
-         "error_max_budget_usd": "Stopped: this turn reached what the chat's cap on the agent's own model had left "
-                                 "(agent_usd_cap in opentrain.jsonc, or OPENTRAIN_AGENT_USD_CAP)."}
+STOPS = {"error_max_turns": "Stopped: this turn reached the agent's limit of {steps} model calls in one turn."}
 """Claude Code's result subtypes for the limits OpenTrain passes it, said for the person."""
 INIT_NOTE = ("Your tools are served by OpenTrain over MCP (names start with mcp__opentrain__). Use them for "
              "everything: there is no other shell or file access.")
@@ -94,12 +92,8 @@ class ClaudeCodeProvider:
             argv += ["--allowedTools", allowed]
         if self.model not in ("default", ""):
             argv += ["--model", self.model]
-        # one turn of the CLI is bounded like one of ours: at most the agent's step limit of model calls, and,
-        # billed to an API key, no more than the chat's cap on its own model has left
+        # one turn of the CLI is bounded like one of ours: at most the agent's step limit of model calls
         argv += ["--max-turns", str(agent.steps)]
-        limit = agent_cap.cap(runner.project)
-        if limit is not None and meta.get("billing") == "api":
-            argv += ["--max-budget-usd", f"{max(0.01, limit - agent_cap.spent(runner.project, sid)):.2f}"]
         if claude_session:
             argv += ["--resume", claude_session]
         else:

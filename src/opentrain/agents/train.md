@@ -1,5 +1,5 @@
 ---
-description: Post-trains models for whatever the user wants, within the Trainfile's budget and gate. The one agent you talk to.
+description: Post-trains models for whatever the user wants, within the Trainfile's gate, with its spend counted per chat. The one agent you talk to.
 mode: primary
 color: green
 steps: 200

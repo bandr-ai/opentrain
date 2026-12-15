@@ -120,7 +120,7 @@ The same shape as opencode: one server per user, and every front end is a client
             ┌──────────────────────┴──────────────────────┐
             │  server: projects, sessions, event log      │
             │  engine: the agent loop and its tools       │
-            │  tools ── permissions ── budget ── jobs     │
+            │  tools ── permissions ── spend ── jobs      │
             │  evaluator (own process) ── gate ── registry│
             └──────┬──────────────┬──────────────┬────────┘
               model providers   trainers      data sources, serving
@@ -163,7 +163,7 @@ address (`http://127.0.0.1:7477`) just works, and other websites cannot reach it
 - **Live panel**: where the run stands (data, baseline, train, prove, ship), what waits on you with
   its buttons, every running job with its newest log lines and loss or reward curve.
 - **Nothing stops to ask.** The agent's tools are allowed; what stays closed stays closed without a
-  prompt: the sealed tasks, the budget cap, and the plan page as the one go-ahead for a paid run.
+  prompt: the sealed tasks, and the plan page as the one go-ahead for a paid run.
 
 The app is built from `web/` (Vite + React) into the package, so using it needs no Node. To work on
 it, see [CONTRIBUTING.md](../CONTRIBUTING.md).
@@ -177,7 +177,7 @@ opentrain mcp --install      # claude mcp add opentrain -- opentrain mcp (projec
 Then ask Claude Code, for example, "use opentrain to find the cheapest model that handles my
 tickets dataset, train one if it's worth it". It gets OpenTrain's tools (datasets, graders, evals,
 recipes, training, the gate) and none of its own shell over them: every call runs on the OpenTrain
-server, which enforces the Trainfile's budget, keeps held-out rows sealed and refuses a promotion
+server, which counts what it spends, keeps held-out rows sealed and refuses a promotion
 the gate rejects. Claude Code's own permission prompts are the approval. Its calls appear live in
 the web app as the "Claude Code (attached)" conversation, and the scorecard fills in as it works.
 
@@ -243,23 +243,23 @@ keeps the parts that must be trusted out of the training agent's hands:
   against fixes, or none at all if the Trainfile says so), and a
   provenance check from the checkpoint back (enough held-out tasks, records intact, the Trainfile's
   base model, no held-out task or its text in the training data).
-- **The GPU budget is enforced by the server**, when you set one: GPU time for training, serving and
-  scoring on your accounts is reserved first and settled to actual, and nothing starts past the cap. It is
-  optional: with no budget nothing is refused for money, and GPU spend so far is still shown (Settings, the
-  chat). The API calls jobs make (sampling, evals, judges, labels, an API teacher) are recorded and shown
-  beside it, not capped by it. The agent's own model is shown on each chat and capped separately.
+- **Spend is counted, never capped.** GPU time for training, serving and scoring on your accounts, and
+  the API calls jobs make (sampling, evals, judges, labels, an API teacher), are counted per chat from the
+  moment a step starts (at its estimate) and settled to the real bill. Each chat shows its spend (the
+  `[Now: ...]` line, the board, Settings). A job that passes 1.5x and 3x its estimate warns the agent,
+  which tells you; it keeps running. Paid work stops only when you stop it: the Stop button ends training
+  at its next step and keeps the adapter, and a second stop (or 15 minutes) cancels outright.
 - **Nothing leaves your machine without an approval** that says what would be uploaded.
 
 ## The Trainfile
 
 The policy, enforced by the server. Optional: OpenTrain never writes one on its own (saving Settings
-creates it), and without one the defaults apply (no GPU budget, 30% sealed, 8 scores per run). Each chat
+creates it), and without one the defaults apply (30% sealed, 8 scores per run). Each chat
 picks its own base model and trainer (`recipe trainer`); a Trainfile's `trainer` and `base model` lines are for
 the command line.
 
 ```
 goal         draft our support replies as well as the current model, much cheaper
-budget       $40 a week
 promote      beats current on held-out, by more than chance
 trainer      modal
 base model   Qwen/Qwen3.5-4B
@@ -348,7 +348,7 @@ free-form answers, read from the grader and the answers), the number of rows and
 size, says what to do first (distil missing answers with a strong teacher) and what to try if the
 run does not beat the baseline. Each setting comes with the rule of thumb it came from
 (`starting_points`): they are fallbacks, not measured on your data, and the agent sets its own when
-the rows, the model or the budget call for it. `dataset_train` applies them unless told otherwise.
+the rows, the model or the goal call for it. `dataset_train` applies them unless told otherwise.
 
 `run ladder` climbs the rungs the agent planned, in its order, with its reasons (`rungs`, `why`):
 prompt and GEPA first as the bar when asked for, then the training rungs. Each is decided on a dev
@@ -393,7 +393,7 @@ that beats what you use today on cost per solved task with nothing regressing. T
 | Server, event log, sessions, SSE, pairing | Tested |
 | Engine loop with Claude Code (your login) as the provider | Run live |
 | Anthropic and OpenAI-compatible providers | Written against the docs; tested with a scripted provider |
-| Tools, permissions, budget, jobs, sandbox, provenance gate | Tested |
+| Tools, permissions, spend, jobs, sandbox, provenance gate | Tested |
 | Datasets (file, Hugging Face, agent-written), graders, evals, the dataset gate | Tested; evals run live with Claude Code |
 | Web app | Driven end to end in a browser: upload, grading, a live eval, chat with approvals |
 | `run` | Tested (live server) |

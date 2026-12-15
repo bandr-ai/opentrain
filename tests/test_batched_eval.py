@@ -20,8 +20,8 @@ from opentrain.evals import datasets as evals
 from opentrain.evals import registry as regm
 from opentrain.evals.registry import Registry
 from opentrain.kernel import complete as cm
-from opentrain.kernel.budget import Budget, Ledger, Meter
 from opentrain.kernel.progress import Cancelled
+from opentrain.kernel.spend import Ledger, Meter
 from opentrain.recipes.backends import batch_gen
 from opentrain.recipes.backends import modal_backend as mb
 
@@ -92,17 +92,13 @@ def test_an_open_model_on_modal_is_answered_in_one_batch_and_graded_here(tmp_pat
     assert evals.answers(tmp_path, rec["id"], sealed_ok=True)[0]["answer"].startswith(("ref-", "wrong"))
 
 
-def test_a_batched_eval_holds_the_gpu_from_the_budget_and_charges_what_it_ran(tmp_path, monkeypatch):
+def test_a_batched_eval_counts_the_gpu_and_charges_what_it_ran(tmp_path, monkeypatch):
     _data(tmp_path, 6)
     FakeModal(monkeypatch)
-    led = Ledger(tmp_path, Budget(50.0, 7, "$50 a week"))
-    rec = evals.run(tmp_path, tmp_path, "d", "modal/org/model-4B", budget=Meter(led, "eval"))
+    led = Ledger(tmp_path)
+    rec = evals.run(tmp_path, tmp_path, "d", "modal/org/model-4B", meter=Meter(led, "eval"))
     assert led.reserved() == 0 and rec["summary"]["cost_usd"] == pytest.approx(led.committed(), abs=1e-3)
-    tiny = Ledger(tmp_path / "poor", Budget(0.0001, 7, "almost nothing"))
-    from opentrain.kernel.budget import BudgetExceeded
-
-    with pytest.raises(BudgetExceeded):
-        evals.run(tmp_path, tmp_path, "d", "modal/org/model-4B", budget=Meter(tiny, "eval"))
+    assert rec["summary"]["rows"] == 6  # money never stops an eval part-way
 
 
 def test_versions_on_modal_send_their_adapter_prompt_and_the_thinking_switch(tmp_path, monkeypatch):

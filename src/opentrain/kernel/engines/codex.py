@@ -2,7 +2,7 @@
 
 The same shape as ``claude-code``: each turn runs the user's installed Codex CLI once (``codex exec
 --json``), with OpenTrain's tools served to it by the MCP bridge, so every OpenTrain tool call comes back
-to this server where it is recorded, budgeted and checked like any other. The conversation continues
+to this server where it is recorded, counted and checked like any other. The conversation continues
 across turns with ``codex exec resume <thread>``. No token is read or reused: Codex signs in itself
 (``codex login``, with ChatGPT or an API key), exactly as when the person runs it.
 

@@ -101,21 +101,12 @@ def test_rules_catch_spending_before_the_go_and_unbacked_gains():
     assert plan["no_spend_without_go"]["ok"] and plan["numbered_next_steps"]["ok"]
 
 
-def test_cheap_recipe_first_wants_the_prompt_step_before_paid_training():
+def test_no_label_scores_the_cheapest_method_first():
+    """Money never picks the method: going straight to SFT when the evidence points there is not marked down."""
     facts = {"spent_usd": 0.4, "plan_approved": True, "has_base_score": True}
     sft = {"text": "The base is at 61%. I recommend SFT on the 630 rows ($3).",
            "tool_calls": [{"name": "dataset_train", "input": {"name": "inv", "method": "sft"}}]}
-    assert labels.score(sft, facts)["cheap_recipe_first"]["ok"] is False
-    gepa = {"text": "First a GEPA-optimized system prompt on the base (~$0.90); train only if it falls short.",
-            "tool_calls": [{"name": "dataset_train", "input": {"name": "inv", "method": "prompt"}}]}
-    assert labels.score(gepa, facts)["cheap_recipe_first"]["ok"] is True
-    steps = {"steps": [{"kind": "train", "label": "SFT"}]}
-    assert labels.score({"text": "", "tool_calls": [{"name": "plan_set", "input": steps}]},
-                        facts)["cheap_recipe_first"]["ok"] is False
-    assert labels.score({"text": "Here are the scores.", "tool_calls": []}, facts)["cheap_recipe_first"]["ok"] is None
-    assert labels.score(sft, {**facts, "prompt_step_done": True})["cheap_recipe_first"]["ok"] is None
-    seeds = {c.id: c for c in cases.seed()}
-    assert seeds["seed-06-prompt-before-training"].facts["prompt_step_done"] is False
+    assert "cheap_recipe_first" not in labels.score(sft, facts) and "cheap_recipe_first" not in labels.LABELS
 
 
 def _rows(good_a: float, good_b: float, n_cases: int = 20, samples: int = 10):

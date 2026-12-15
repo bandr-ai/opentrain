@@ -1,7 +1,7 @@
 """The training service: what a run does (sample, build data, train, score, promote, charge), for every
 caller alike: the chat agent's tools and the evaluator process use it directly. It owns the run's inputs (each chat's
 training set, frozen per job), score names (``opentrain.evals.scores``), job launch and status, provenance
-and the budget; coding tasks and datasets keep their own graders.
+and counts its spend; coding tasks and datasets keep their own graders.
 """
 
 from __future__ import annotations
@@ -19,15 +19,15 @@ from opentrain.data.tasks import HeldoutStore, Store
 from opentrain.evals import gate as gate_mod
 from opentrain.evals.evaluator import EvalCapReached, Evaluator, summarise
 from opentrain.evals.registry import Registry
-from opentrain.kernel.budget import BudgetExceeded, Ledger
 from opentrain.kernel.home import repo_of
 from opentrain.kernel.plugs import TrainSpec
 from opentrain.kernel.record import RunRecord
+from opentrain.kernel.spend import Ledger
 from opentrain.kernel.trainfile import Trainfile, for_project
 
 
 class ToolError(Exception):
-    """A refusal or failure the model should read (budget, sealed data, a stale training set)."""
+    """A refusal or failure the model should read (sealed data, a stale training set)."""
 
 
 
@@ -134,13 +134,19 @@ def _edited(att: Any) -> bool:
                for m in att.messages or [] for c in m.get("tool_calls") or [])
 
 
+STOP_GRACE_S = 300  # an SFT step is seconds, plus saving the adapter
+STOP_GRACE_SLOW_S = 900  # RL, rejection and distillation steps sample rollouts first: minutes each
+SLOW_METHODS = ("rl", "rejection", "opd")
+"""How long a training job asked to stop at its next step may take before it is cancelled outright."""
+
+
 class RunService:
     def __init__(self, state: Path, role: str, run_id: str | None, tf: Trainfile | None = None):
         self.state, self.role = state, role
         self.tf = tf or for_project(repo_of(state))
         self.record = RunRecord(state)
         self.run = self.record.get(run_id) if run_id else self.record.open(f"mcp:{role}", {"goal": self.tf.goal})
-        self.ledger = Ledger(state, self.tf.budget)
+        self.ledger = Ledger(state)
 
     # ------------------------------------------------------------------ tools
 
@@ -227,27 +233,24 @@ class RunService:
         from collections import Counter
 
         with self._serving(runner, f"serving {who} for sampling") as charged:
-            try:
-                if where != "local":  # pi in each task's own container, through Harbor
-                    from opentrain.evals.harbor import HarborError
-                    from opentrain.evals.sample import sample_harbor
+            if where != "local":  # pi in each task's own container, through Harbor
+                from opentrain.evals.harbor import HarborError
+                from opentrain.evals.sample import sample_harbor
 
-                    ep = getattr(runner, "endpoint", None)
-                    if ep is None:
-                        raise ToolError("only a served model (base or a trained version) runs in containers; "
-                                        "frontier attempts run with where=local")
-                    try:
-                        atts = sample_harbor([store.get(i) for i in ids], ep, n, self.state, where=where,
-                                             name=getattr(runner, "name", "") or who, run=self.run,
-                                             instructions=getattr(runner, "instructions", None),
-                                             base_model=self.tf.base_model)
-                    except HarborError as exc:
-                        raise ToolError(str(exc)) from None
-                else:
-                    atts = sample([store.get(i) for i in ids], runner, n, self.state, self.ledger, self.run,
-                                  workers=eval_workers(), cancelled=cancelled)
-            except BudgetExceeded as exc:
-                raise ToolError(str(exc)) from None
+                ep = getattr(runner, "endpoint", None)
+                if ep is None:
+                    raise ToolError("only a served model (base or a trained version) runs in containers; "
+                                    "frontier attempts run with where=local")
+                try:
+                    atts = sample_harbor([store.get(i) for i in ids], ep, n, self.state, where=where,
+                                         name=getattr(runner, "name", "") or who, run=self.run,
+                                         instructions=getattr(runner, "instructions", None),
+                                         base_model=self.tf.base_model)
+                except HarborError as exc:
+                    raise ToolError(str(exc)) from None
+            else:
+                atts = sample([store.get(i) for i in ids], runner, n, self.state, self.ledger, self.run,
+                              workers=eval_workers(), cancelled=cancelled)
         gpu = charged[0]
         fr = filter_tasks(atts)
         return {"teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
@@ -260,11 +263,11 @@ class RunService:
                 "gpu_cost_usd": gpu,
                 "never_passed": fr.none_passed, "always_passed": fr.all_passed, "mixed": fr.mixed, "rates": fr.rates}
 
-    HOLD_SECONDS = 1800  # reserved up front for serving: half an hour of the GPU, settled to what was used
+    HOLD_SECONDS = 1800  # recorded up front for serving: half an hour of the GPU, settled to what was used
 
     def _serving_rate(self, runner: Any) -> float:
         """$/s of the GPU serving ``runner``'s model on the person's own account (Modal or RunPod), else 0.
-        Attempts on a served model report no token price, so without this the budget would not see the GPU."""
+        Attempts on a served model report no token price, so without this the spend would not show the GPU."""
         ep = getattr(runner, "endpoint", None)
         url = (ep.base_url or "") if ep is not None else ""
         if ".modal.run" in url:
@@ -279,18 +282,13 @@ class RunService:
 
     @contextmanager
     def _serving(self, runner: Any, what: str):
-        """Hold the budget for serving before the GPU is used (refused when the budget cannot cover it), and
-        settle the real time afterwards, on success, failure or cancellation alike. Yields a list that gets
-        the dollars charged. An upper bound: the whole wait (cold start included) at the GPU's list price."""
+        """Record serving as running work before the GPU is used, and settle the real time afterwards, on
+        success, failure or cancellation alike. Yields a list that gets the dollars charged: the whole wait
+        (cold start included) at the GPU's list price."""
         per_s, t0, out = self._serving_rate(runner), time.time(), [0.0]
         rid = None
         if per_s > 0:
-            hold = round(per_s * self.HOLD_SECONDS, 4)
-            try:
-                rid = self.ledger.reserve(min(hold, max(self.ledger.remaining(self.run.run_id), 0.0)) or hold,
-                                          what, self.run.run_id)
-            except BudgetExceeded as exc:
-                raise ToolError(f"no budget left to serve the model: {exc}") from None
+            rid = self.ledger.reserve(round(per_s * self.HOLD_SECONDS, 4), what, self.run.run_id)
         try:
             yield out
         finally:
@@ -443,14 +441,11 @@ class RunService:
                 est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
             raise ToolError(str(exc)) from None
-        try:
-            rid = self.ledger.reserve(est, f"training on {self.tf.trainer}", self.run.run_id)
-        except BudgetExceeded as exc:
-            raise ToolError(str(exc)) from None
+        rid = self.ledger.reserve(est, f"training on {self.tf.trainer}", self.run.run_id)
         try:
             job_id = backend.launch(spec)
-        except Exception as exc:  # noqa: BLE001 - nothing started: give the reserved budget back, then report
-            self.ledger.release(rid)  # nothing started: the reserved budget is free again
+        except Exception as exc:  # noqa: BLE001 - nothing started: nothing was spent, then report
+            self.ledger.release(rid)  # nothing started: nothing was spent
             raise ToolError(f"could not start training: {exc}") from None
         from opentrain.recipes.frameworks import framework_of
         from opentrain.recipes.models import thinking_for
@@ -504,22 +499,17 @@ class RunService:
                                "reward": st.reward, "metrics": dict(st.metrics or {})}
         why = self._note(job_id, "cancel")
         if why and st.done:
-            out["why"] = why  # why the server ended it, for the agent and the user
-        limit = launched["estimate_usd"] + self.ledger.remaining(self.run.run_id)
-        if not st.done and st.cost_usd > limit:
-            backend = get_backend(launched["backend"], self.state)
-            asked = self._stop_asked(job_id)
-            # first ask the job to end at its next step and keep its adapter; cancel only if it runs on
-            if asked is None and hasattr(backend, "stop_early") and backend.stop_early(job_id):
-                self._stop_asked(job_id, time.time())
-                self._note(job_id, "cancel", f"the server asked it to stop early: it cost ${st.cost_usd:.2f}, past "
-                                             f"what the budget had left for it (${limit:.2f})")
-                out["stopping"] = "over budget: ending at the next step, keeping the adapter trained so far"
-            elif asked is None or time.time() - asked > 900 or st.cost_usd > limit * 1.25 + 0.25:
-                backend.cancel(job_id)
-                out["cancelled"] = "over budget"
-                self._note(job_id, "cancel", f"the server stopped it: it cost ${st.cost_usd:.2f}, past what the "
-                                             f"budget had left for it (${limit:.2f})")
+            # who ended it and how, for the agent and the user: said only once the job has ended, so it is true
+            kept = st.state == "succeeded" and bool(st.checkpoint)
+            out["why"] = (f"stopped early by {why}: it ended at a step and kept the adapter trained so far" if kept
+                          else f"stopped by {why}: it did not end at a step, so it was cancelled and nothing was kept")
+        asked = self._stop_asked(job_id)
+        method = str((launched.get("spec") or {}).get("method") or "")
+        grace = STOP_GRACE_SLOW_S if method in SLOW_METHODS else STOP_GRACE_S
+        if not st.done and asked is not None and time.time() - asked > grace:
+            # asked to end at its next step and keep its adapter, and still running: stop it outright
+            get_backend(launched["backend"], self.state).cancel(job_id)
+            out["cancelled"] = "it did not stop at a step in time"
         if st.done and not any(e["kind"] == "job" and e["data"].get("job_id") == job_id
                                and e["data"].get("state") in ("succeeded", "failed", "cancelled")
                                for e in self.run.events()):
@@ -537,8 +527,23 @@ class RunService:
                 out["version"] = v.version
         return out
 
+    def t_train_stop(self, job_id: str, by: str = "the person") -> bool:
+        """Stop a training job and keep what it trained: it ends at its next step and saves its adapter (a
+        version like any finished run). False when its trainer cannot be asked to: cancel it instead. Asked
+        once; if it is still running ``STOP_GRACE_S`` later, ``t_train_status`` cancels it."""
+        from opentrain.recipes.backends import get_backend
+
+        launched = self._job_event(job_id)
+        backend = get_backend(launched["backend"], self.state)
+        if self._stop_asked(job_id) is not None or not hasattr(backend, "stop_early") \
+                or not backend.stop_early(job_id):
+            return False
+        self._stop_asked(job_id, time.time())
+        self._note(job_id, "cancel", by)  # who asked; what came of it is said when the job ends
+        return True
+
     def _note(self, job_id: str, kind: str, text: str | None = None) -> str | None:
-        """A short note kept beside a job (why the server stopped it)."""
+        """A short note kept beside a job (who asked it to stop, and how)."""
         p = self.state / "jobs" / f"{job_id}.{kind}-why"
         if text is not None:
             p.parent.mkdir(parents=True, exist_ok=True)

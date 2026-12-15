@@ -474,7 +474,7 @@ def _claude_code(model: str, messages, timeout, t0) -> Completion:
     if out.get("is_error"):
         raise CompletionError(f"claude: {out.get('result') or out.get('subtype')}")
     u = out.get("usage") or {}
-    # Under a subscription the reported cost is notional: nothing is billed, so nothing is drawn from the budget.
+    # Under a subscription the reported cost is notional: nothing is billed, so nothing is counted in the spend.
     cost = float(out.get("total_cost_usd") or 0.0) if billing == "api" else 0.0
     return Completion(text=out.get("result") or "", seconds=time.time() - t0, cost=cost,
                       input_tokens=(u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0),

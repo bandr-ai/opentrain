@@ -133,6 +133,7 @@ type Experiment = {
 };
 export type Job = {
   pid?: number;
+  stopping?: string;  // asked to end at its next step and keep its adapter
   model?: string;
   provider?: string;
   workdir?: string;
@@ -256,10 +257,13 @@ export type ModelRow = {
   output_price?: number;
 };
 
+/** Dollars spent, from the ledger: running work counts at its estimate until it settles. Never a cap. */
+export type Spend = { gpu_usd: number; api_usd: number; total_usd: number; running_usd: number };
+
 export type Status = {
   trainfile: string;
   policy: Record<string, any>;
-  budget: { committed_usd: number; remaining_usd: number | null; api_usd?: number };
+  spend: { chat: Spend | null; project: Spend } | null;
   datasets: DatasetSummary[];
   coding_tasks: { training: number; heldout: number };
   live: { version: string | null; base_model?: string };
@@ -273,6 +277,8 @@ export type Status = {
 type PlanStepState = "planned" | "ready" | "skipped" | "running" | "succeeded" | "failed" | "cancelled";
 
 export type PlanStep = {
+  runs_cost_usd?: number;  // what the step cost over all its runs (reruns included)
+  runs?: number;
   parallel_group?: string;
   id: string;
   /** A rerun added after approval: the planned step it runs again. */
@@ -397,8 +403,8 @@ export type Board = {
   goal: string;
   trainfile: boolean;
   policy: { trainer: string; base_model: string };
-  // GPU spend; limit/remaining null: no GPU budget set. api_usd: API calls by jobs, never capped.
-  budget: { spent_usd: number; reserved_usd?: number; remaining_usd: number | null; limit_usd: number | null; api_usd?: number; text: string };
+  // What this chat's work has spent (GPU time and API calls by jobs; never the agent's own model), and the project's.
+  spend: Spend & { project_usd: number };
   datasets: DatasetSummary[];
   dataset: string | null;
   focus: DatasetSummary | null;

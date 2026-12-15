@@ -192,7 +192,7 @@ def test_a_plans_go_ahead_grants_the_whole_run(live):
     c.post(f"/api/artifacts/{a['id']}/decide", {"option": "Run it"})
     assert props.granted(s["id"], "job.start", {}) and props.granted(s["id"], "upload", {})
     assert props.granted(s["id"], "spend", {"usd": 0.5})
-    assert not props.granted(s["id"], "spend", {"usd": 0.6})  # past about the plan's total: asks again
+    assert props.granted(s["id"], "spend", {"usd": 0.6})  # a plan page's go-ahead covers its whole run
     assert not props.granted(s["id"], "promote", {})  # not part of the plan
     with pytest.raises(ClientError):
         c.post(f"/api/artifacts/{a['id']}/decide", {"option": "Run it"})  # decided once

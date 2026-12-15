@@ -142,7 +142,7 @@ class EventLog:
         return ev
 
     def stop_requested(self) -> bool:
-        """OpenTrain asks a job to end early (its budget ran out) by setting ``<job>/stop``."""
+        """OpenTrain asks a job to end early (the person asked it to stop) by setting ``<job>/stop``."""
         return bool(self.d.get(f"{self.job_id}/stop", False))
 
 
@@ -254,7 +254,7 @@ if MODE == "train":
                     checked = [0.0]
 
                     def on_step_end(self, args, state, control, **kw):
-                        # asked to end early (the budget ran out): stop here and save what was trained
+                        # asked to end early (the person asked): stop here and save what was trained
                         if time.time() - self.checked[0] > 10:
                             self.checked[0] = time.time()
                             if keep.stop_requested():

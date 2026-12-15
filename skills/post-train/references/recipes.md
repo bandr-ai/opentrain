@@ -118,7 +118,7 @@ on-policy step per batch, lr 4e-5, 16 prompts x 8 samples, temperature 1.0. For 
 ## Driving RL rounds on coding tasks (`run sample`, `run rl`)
 
 There is no fixed number of rounds, tasks or attempts: they depend on the person's tasks, the student and the
-budget, so you choose them each round and say why.
+goal, so you choose them each round and say why.
 
 1. **Find the signal.** `run sample` on training tasks with the current model (the base, or the latest
    version), n 4 to 8. Training tasks are theirs, generated in their repos, or public task environments that
@@ -135,7 +135,7 @@ budget, so you choose them each round and say why.
    Tasks it now always passes drop out; tasks that turned mixed come in. Every few rounds score it on sealed
    tasks (`eval version`) beside base.
 4. **Stop** when the sealed score or the mixed tasks' pass rate stops rising for two rounds, when no task is
-   mixed, or at the budget. Each round costs a sampling job plus a short GPU update; say so in the plan step.
+   mixed, or when the person says to. Each round costs a sampling job plus a short GPU update; say so in the plan step.
 
 Guards that hold whatever you choose: attempts come from training tasks only; an update learns only from the
 model that made them (never a frontier teacher's attempts: those are SFT data); it goes on from that model's

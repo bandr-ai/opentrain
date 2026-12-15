@@ -99,7 +99,7 @@ PERMISSION_REPLIES = frozenset({"once", "always", "reject", "cancelled", "other"
 PROPOSAL_REPLIES = frozenset({"approved", "changed", "skipped", "answered", "superseded", "cancelled", "other"})
 QUESTION_REPLIES = frozenset({"answered", "defaulted", "rejected", "cancelled", "other"})
 TOOL_STATES = frozenset({"ok", "error"})
-SETTINGS = frozenset({"goal", "budget", "promote", "runtime", "trainer", "base model", "data", "watch", "serve",
+SETTINGS = frozenset({"goal", "promote", "runtime", "trainer", "base model", "data", "watch", "serve",
                       "heldout", "eval cap", "provider"})
 RUNTIMES = frozenset({"claude", "codex", "direct"})
 GOAL_KINDS = frozenset({"speed", "fix", "cost", "custom"})

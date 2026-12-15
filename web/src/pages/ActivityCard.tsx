@@ -31,7 +31,7 @@ export function ActivityCard({ job, compact = false }: { job: Job; compact?: boo
     <TrainCharts job={job} />
     {job.error && <p className="err">{job.error}</p>}
     <footer><a href={`#/jobs/${job.id}`}>{monitor ? "Inspect process" : "Inspect run"} ↗</a>
-      <span className="grow" />{running && <button className="btn sm ghost" disabled={job.detail === "cancelling"} onClick={() => api.post(`/api/job/${job.id}/cancel`).catch(toastError)}>Stop</button>}</footer>
+      <span className="grow" />{running && <button className="btn sm ghost" disabled={job.detail === "cancelling" || !!job.stopping} title={job.stopping ? `Stopping ${job.stopping}` : "Stop: training ends at its next step and keeps its adapter where the trainer can (Modal); elsewhere it is cancelled"} onClick={() => api.post(`/api/job/${job.id}/cancel?keep=1`).catch(toastError)}>Stop</button>}</footer>
     <details className="activity-details"><summary>Technical details</summary>
       <dl><dt>Job</dt><dd>{job.title}</dd>{job.pid != null && <><dt>Tracked PID</dt><dd>{job.pid}</dd></>}
         {job.model && <><dt>Model</dt><dd>{job.model}</dd></>}

@@ -58,7 +58,7 @@ class LocalBackend:
         return True, f"ready on {dev}"
 
     def estimate(self, spec: TrainSpec) -> float:
-        """Your own hardware: no dollars are reserved against the budget."""
+        """Your own hardware: no dollars are counted in the spend."""
         check("local", spec)
         return 0.0
 

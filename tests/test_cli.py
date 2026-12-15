@@ -48,9 +48,9 @@ def test_plain_web_writes_no_trainfile_and_says_what_this_machine_has(live):
     assert not (live.proj / "Trainfile").exists()  # nothing is written into the folder
     assert "the agent's model" in r.stdout and "Only when a plan needs them" in r.stdout
     assert "Docker, for coding tasks" in r.stdout and "GPU account" in r.stdout and "Hack Hour" not in r.stdout
-    (live.proj / "Trainfile").write_text("budget  $5 per chat\n")
+    (live.proj / "Trainfile").write_text("sealed  20%\n")
     _run(live, "web", "--no-open")  # the person's own Trainfile is never replaced
-    assert (live.proj / "Trainfile").read_text() == "budget  $5 per chat\n"
+    assert (live.proj / "Trainfile").read_text() == "sealed  20%\n"
 
 
 def test_web_link_signs_in_and_serves_the_dashboard(live):

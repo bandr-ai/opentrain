@@ -1,8 +1,8 @@
 """`run ladder`: climb the rungs the agent planned on a dataset, in its order, measured on a dev slice.
 
-One plan step (kind ``ladder``), approved once with its estimate as the cap for every rung. The ladder is a job
+One plan step (kind ``ladder``), approved once with its estimate (every rung's price added up). The ladder is a job
 that starts each rung as the ordinary job it would be on its own (``prompt_version``, ``prompt_optimize``,
-``dataset_train``, ``dataset_eval``: their budget holds, checks and records), scores it on the dev slice and
+``dataset_train``, ``dataset_eval``: their spend, checks and records), scores it on the dev slice and
 decides with the rules in ``opentrain.recipes.ladder``. The chat is woken once per rung with the table, not
 once per job; only the winner is scored on the held-out rows, and the gate stays ``ship promote``.
 """
@@ -32,10 +32,6 @@ class _Rung(ToolContext):
 
     async def ask(self, *args: Any, **kwargs: Any) -> None:
         return None
-
-
-class _Capped(Exception):
-    """The ladder's spend reached its cap while a rung ran: that rung was stopped."""
 
 
 def _estimates(ctx: ToolContext, name: str, climb: list[str], pm: str, gepa: dict[str, Any],
@@ -73,26 +69,15 @@ def _train_settings(s: dict[str, Any] | None) -> dict[str, Any]:
     return {k: v for k, v in (s or {}).items() if k not in TRAIN_ARGS}
 
 
-def _cap(ctx: ToolContext, max_usd: float | None) -> tuple[float, dict[str, Any] | None, dict[str, Any]]:
-    """(the cap, the plan's ladder step it comes from, the plan): the approved step's estimate, or less."""
-    from opentrain.kernel.plan import show
-
-    shown = show(ctx.project, ctx.session_id) or {}
-    ladders = [s for s in shown.get("steps", []) if s["kind"] == "ladder" and not s.get("skipped")]
-    step = next((s for s in ladders if not s.get("job_id")), ladders[-1] if ladders else None)
-    caps = [c for c in (max_usd, (step or {}).get("estimate_usd")) if c]
-    return (min(float(c) for c in caps) if caps else 0.0), step, shown
-
-
 ON_NO_GAIN = ("stop", "continue")
 
 
 async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = None, why: str = "",
                          model: str | None = None, system: str | None = None, goal: float | None = None,
-                         max_usd: float | None = None, dev_rows: int | None = None,
+                         dev_rows: int | None = None,
                          settings: dict[str, Any] | None = None, skip_reason: str | None = None,
                          on_no_gain: str = "stop") -> ToolResult:
-    from opentrain.kernel.budget import budget_left
+    from opentrain.kernel.plan import show
     from opentrain.kernel.tools import data as D
     from opentrain.kernel.tools.train import _plan_link, _plan_step
     from opentrain.recipes import ladder as L
@@ -115,53 +100,46 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
     except L.LadderError as exc:
         raise ToolError(str(exc)) from None
     if not (why or "").strip():
-        raise ToolError(f"say why these rungs ({', '.join(climb)}) suit {name}, its base model and the budget: it is "
+        raise ToolError(f"say why these rungs ({', '.join(climb)}) suit {name} and its base model: it is "
                         "recorded with the climb and shown to the person")
     training = [r for r in climb if r not in L.PROMPT]
     if training:  # what would fail anyway is said before any spend; only training reads the data recipe's mix
         D.refuse_unimported(ctx, name)
     for rung in training:  # a rung that would teach the model to skip its thinking: the agent chooses first
         D.refuse_thinking_conflict(D.recipe_for(ctx, name, rung))
-    if training:  # the first training rung needs its cheaper rungs, here or scored before
+    if training:  # the designed recipe's sources are its reason to start where it does
         t = D.chat_training(ctx)
         if not (skip_reason or "").strip() and t.get("design") and t.get("method") == training[0]:
             skip_reason = f"the designed recipe {t.get('variant') or t['design']} starts at {training[0]}"
-        covered = set(climb) | ({"prompt"} if set(L.PROMPT) & set(climb) else set())
-        D.refuse_untried(ctx, name, training[0], [m for m in plan if m not in covered], skip_reason)
     hand = (system or SEED).strip()
     gepa = {"model": pm, "system": hand, **(settings.get("gepa") or {})}
     ests = await asyncio.to_thread(_estimates, ctx, name, climb, pm, gepa, settings, len(dev))
-    cap, planned, shown = _cap(ctx, max_usd)
-    total = sum(v or 0.0 for v in ests.values())
+    shown = show(ctx.project, ctx.session_id) or {}
+    total = round(sum(v or 0.0 for v in ests.values()), 2)
     priced = ", ".join(f"{k} ${v:.2f}" if v is not None else f"{k} not priced" for k, v in ests.items())
-    if planned is not None and cap <= 0:
-        raise ToolError(f"the plan's ladder step has no estimate, and it is the ladder's cap. Set it (`plan set`) to "
-                        f"what the rungs cost ({priced}; ${total:.2f} in all) and ask the person to approve it")
     step = _plan_step(ctx, "ladder")
-    cap = cap or float(max_usd or total)
     goal = goal if goal is not None else L.goal_from((shown.get("brief") or {}).get("done"))
     if training and tf.trainer not in ("local", "fake"):
         await ctx.ask("upload", [tf.trainer], metadata={"what": f"training rows of {name}", "trainer": tf.trainer},
                       always=[tf.trainer])
-    await ctx.ask("spend", [f"up to ${cap:.2f} on a recipe ladder on {name}"],
-                  metadata={"usd": cap, "rungs": ests, "dataset": name}, always=[])
+    await ctx.ask("spend", [f"about ${total:.2f} on a recipe ladder on {name}"],
+                  metadata={"usd": total, "rungs": ests, "dataset": name}, always=[])
     if training:
         await ctx.ask("job.start", [tf.trainer], metadata={"base_model": tf.base_model})
 
     climber = _Climb(_Rung(**{**{f.name: getattr(ctx, f.name) for f in fields(ctx)}, "abort": asyncio.Event()}),
                      asyncio.get_running_loop(), name=name, pm=pm, hand=hand, gepa=gepa, climb=climb, dev=dev,
-                     ests=ests, cap=cap, goal=goal, settings=settings, skip_reason=skip_reason,
-                     on_no_gain=on_no_gain,
-                     kind=D.recipe_for(ctx, name, "sft")["kind"], left=lambda: budget_left(ctx.project, ctx.session_id))
+                     ests=ests, estimate=total, goal=goal, settings=settings, skip_reason=skip_reason,
+                     on_no_gain=on_no_gain, kind=D.recipe_for(ctx, name, "sft")["kind"])
     job = ctx.project.services["jobs"].start_local(ctx.session_id, "ladder", f"recipe ladder on {name}", climber.run,
                                                    summarize=climber.summary)
-    ctx.project.store.update("job", job["id"], {"dataset": name, "method": "ladder", "dev_ids": dev, "cap_usd": cap,
+    ctx.project.store.update("job", job["id"], {"dataset": name, "method": "ladder", "dev_ids": dev, "estimate_usd": total,
                                                 "goal": goal, "estimates": ests, "planned": climb, "why": why.strip(),
                                                 "on_no_gain": on_no_gain})
     _plan_link(ctx, step, job)
     return ToolResult(
-        f"Started job {job['id']}: the recipe ladder on {name}, rungs {', '.join(climb)} (estimates: {priced}), cap "
-        f"${cap:.2f}, goal {goal if goal is not None else 'none'}, "
+        f"Started job {job['id']}: the recipe ladder on {name}, rungs {', '.join(climb)} (estimates: {priced}; about "
+        f"${total:.2f} in all), goal {goal if goal is not None else 'none'}, "
         f"{'stopping at' if on_no_gain == 'stop' else 'going on past'} a training rung that adds nothing, dev slice of "
         f"{len(dev)} training rows kept out of every rung's training"
         + ("" if dev_rows else f" (the default size, a quarter of the rows within {L.DEV_ROWS[0]}-{L.DEV_ROWS[1]}: "
@@ -188,10 +166,6 @@ class _Climb:
         return round(sum(float(j.get("cost_usd") or 0.0) for j in self.ctx.project.store.find("job")
                          if lid and j.get("under") == lid), 4)
 
-    def room(self) -> float:
-        """What the next rung may spend: the cap less what the ladder spent, and never more than the budget left."""
-        return max(0.0, min(self.cap - self.spent(), self.left()))
-
     def call(self, make: Any) -> Any:
         """Run a rung's async operation on the server's loop, its jobs marked as the ladder's."""
         lid = self.job.job_id
@@ -210,9 +184,6 @@ class _Climb:
             if self.job.cancel_event.is_set():
                 self.jobs.cancel(jid)
                 raise JobCancelled()
-            if self.spent() > self.cap:
-                self.jobs.cancel(jid)
-                raise _Capped(f"the ladder reached its ${self.cap:.2f} cap while this rung ran; it was stopped")
             time.sleep(POLL)
         if j["state"] != "succeeded":
             raise RuntimeError(f"job {jid} {j['state']}: {(j.get('error') or '')[:300]}")
@@ -233,8 +204,7 @@ class _Climb:
             else:
                 s = self.settings.get(rung) or {}
                 if rung == "gepa":
-                    res = self.call(lambda: D.prompt_optimize(self.ctx, self.name, {**self.gepa, "max_usd": self.room()},
-                                                              exclude=self.dev))
+                    res = self.call(lambda: D.prompt_optimize(self.ctx, self.name, dict(self.gepa), exclude=self.dev))
                 else:
                     res = self.call(lambda: D.dataset_train(self.ctx, self.name, method=rung,
                                                             settings=_train_settings(s) or None,
@@ -255,8 +225,6 @@ class _Climb:
             row["rows"] = len(row["scores"])
         except JobCancelled:
             raise
-        except _Capped as exc:
-            row.update(error=str(exc), capped=True)
         except Exception as exc:  # noqa: BLE001 - a failed rung is a row in the table, read by the agent
             row["error"] = str(exc)[:400]
         row["jobs"] = ids
@@ -314,15 +282,8 @@ class _Climb:
         self.job = job
         UNDER.set(job.job_id)
         job.progress(0.0, "base, prompt and GEPA on the dev slice")
-        first, free = ["base"], self.room() - (self.ests["base"] or 0.0)
-        for r in [r for r in self.climb if r in L.PROMPT]:
-            why = L.fits(r, self.ests[r], free)
-            if why:
-                self.rows.append({"rung": r, "decision": why.replace(": stop climbing", "")})
-                continue
-            first.append(r)
-            free -= self.ests[r] or 0.0
-        with ThreadPoolExecutor(len(first)) as pool:  # the cheap rungs run at once
+        first = ["base", *(r for r in self.climb if r in L.PROMPT)]
+        with ThreadPoolExecutor(len(first)) as pool:  # the prompt rungs run at once
             done = [f.result() for f in [pool.submit(contextvars.copy_context().run, self.rung, r) for r in first]]
         base, tier = done[0], done[1:]
         if base.get("error"):
@@ -340,14 +301,11 @@ class _Climb:
                 if winner is None:
                     winner = row
                 else:
-                    row["decision"] = f"meets the goal too; {winner['rung']} is cheaper"
+                    row["decision"] = f"meets the goal too; {winner['rung']} met it first"
         if winner:
             stopped = f"{winner['rung']} meets the goal {self.goal:g}"
         training = [r for r in self.climb if r not in L.PROMPT]
         for i, rung in enumerate([] if stopped else training):
-            if why := L.fits(rung, self.ests[rung], self.room()):
-                stopped = why
-                break
             self.report(f"{', '.join(r['rung'] for r in self.rows if r.get('version'))} scored; starting {rung}"
                         if i == 0 else f"starting {rung}")
             job.progress((i + 1) / (len(training) + 1), f"{rung} on {self.name}")
@@ -383,7 +341,7 @@ class _Climb:
             ids = [D.dataset_eval(self.ctx, self.name, t).metadata["job_id"] for t in targets]
             for i in ids:
                 self.wait(i)
-        except (RuntimeError, ToolError, _Capped) as exc:
+        except (RuntimeError, ToolError) as exc:
             return {"error": str(exc)[:400]}
         d = decide(state, self.name, version, self.pm, rule=D._tf(self.ctx).gate)
         return {"candidate_score": d.get("candidate_score"), "baseline_score": d.get("baseline_score"),
@@ -392,7 +350,8 @@ class _Climb:
     def summary(self, res: dict[str, Any]) -> str:
         from opentrain.recipes.ladder import table
 
-        lines = [f"Recipe ladder on {self.name}: {res['stopped']}. ${res['cost_usd']:.2f} spent of the ${self.cap:.2f} cap.",
+        lines = [f"Recipe ladder on {self.name}: {res['stopped']}. ${res['cost_usd']:.2f} spent (estimated "
+                 f"${self.estimate:.2f}).",
                  table(res["rungs"])]
         w, h = res.get("winner"), res.get("heldout") or {}
         undecided = [r["rung"] for r in res["rungs"] if str(r.get("decision") or "").startswith("undecided")]
@@ -424,27 +383,26 @@ def tools() -> list[Tool]:
     S = schema
     return [Tool(
         "dataset_ladder", "Job: climb the rungs you planned on a dataset, measured. You choose the rungs and their "
-        "order (rungs) and say why they suit this data, base model and budget (why): the base model with a "
+        "order (rungs) and say why they suit this data and base model (why): the base model with a "
         "hand-written system prompt (prompt), GEPA on that prompt (gepa), sft, then opd, rejection and rl where the "
         "recipe has them. The prompt rungs, when asked for, run first and together as the bar; the training rungs "
         "run in your order. Each rung is an ordinary job scored on a dev slice of training rows kept out of every "
         "rung's training (never the held-out rows; size it with dev_rows). The climb stops when a rung meets the "
-        "goal or the next rung costs more than the cap has left; a training rung that does not beat the best so "
-        "far stops it too unless on_no_gain is continue. Only the winner is scored on the held-out rows. Needs an "
-        "approved plan step of kind ladder whose estimate is the cap for all rungs. You are woken once per rung.",
+        "goal; a training rung that does not beat the best so far stops it too unless on_no_gain is continue. Only "
+        "the winner is scored on the held-out rows. Needs an approved plan step of kind ladder, its estimate every "
+        "rung's price added up. You are woken once per rung.",
         S({"name": {"type": "string"},
            "model": {"type": "string", "description": "how the base model is called (default modal/<base> on Modal)"},
            "system": {"type": "string", "description": "the hand-written prompt: rung prompt, and GEPA's seed"},
            "rungs": {"type": "array", "items": {"type": "string", "enum": ["prompt", "gepa", "sft", "opd",
                                                                           "rejection", "rl"]},
                      "description": "the rungs to climb, training rungs in the order to run them"},
-           "why": {"type": "string", "description": "why these rungs, in this order, suit this dataset, base model "
-                   "and budget"},
+           "why": {"type": "string", "description": "why these rungs, in this order, suit this dataset and base "
+                   "model"},
            "on_no_gain": {"type": "string", "enum": list(ON_NO_GAIN), "description": "a training rung that adds "
                           "nothing: stop the climb (default) or continue to the next"},
            "goal": {"type": "number", "description": "mean dev score that is good enough (default: from the plan's "
                     "done line)"},
-           "max_usd": {"type": "number", "description": "a lower cap than the plan step's estimate"},
            "dev_rows": {"type": "integer", "description": "training rows in the dev slice (default a quarter, 30-100; "
                         "fewer rows decide less)"},
            "settings": {"type": "object", "description": "per rung overrides, e.g. {\"gepa\": {\"budget\": 80}, "

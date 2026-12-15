@@ -30,8 +30,8 @@ becomes deny unless the run was started with ``auto-approve`` for that action. I
 Actions the harness uses: tool names (``shell``, ``read``, ``edit``, ``write``, ``webfetch``,
 ...) plus ``spend`` (any cost: sampling, training), ``download`` (a public dataset from Hugging Face or Kaggle), ``upload`` (data leaving the machine, the
 resource is the trainer), ``job.start``, ``job.stop``, ``promote``, ``serve`` and ``export``. No rule opens held-out tasks
-or the run record: the tools refuse them (``tools.paths``) and the shell's sandbox walls them off. The budget itself is enforced by the ledger, never by a rule: an allowed
-``spend`` still cannot exceed the Trainfile.
+or the run record: the tools refuse them (``tools.paths``) and the shell's sandbox walls them off. ``spend`` is
+approved with the plan; money never stops work the person approved (``kernel.spend`` records what it cost).
 """
 
 from __future__ import annotations
@@ -185,23 +185,21 @@ class Permissions:
         person_only = False
         if not need:
             # allowed with no card. By the person's own rule (a saved "Always") that is their yes. By autonomous
-            # mode or --yes, two things still wait for the person: publishing weights a plan they approved does
-            # not name, and a step's price raised past what they approved (with no GPU budget nothing else stops it)
+            # mode or --yes, one thing still waits for the person: publishing weights a plan they approved does
+            # not name
             publish = action == "upload" and bool(metadata.get("publish"))
-            if not (publish or (action == "spend" and step)):
-                return
-            c = covers()
-            if publish and c["ok"]:
-                return
-            if not publish and not c.get("reprice"):
-                return
-            if not autonomy.approver(self.project, ctx.session_id):
-                if c.get("reprice"):  # the real price joins the plan, so its spend limit counts it
+            if action == "spend" and step:
+                c = covers()
+                if c.get("reprice"):  # the real price joins the plan
                     plan.reprice(self.project, ctx.session_id, c["reprice"], c.get("usd"))
                 return
+            if not publish:
+                return
+            c = covers()
+            if c["ok"] or not autonomy.approver(self.project, ctx.session_id):
+                return
             what = (f"publishing weights to Hugging Face ({metadata['publish']}, "
-                    f"{'public' if metadata.get('public') else 'private'})" if publish else
-                    f"raising a step's price: {c.get('why') or 'this costs more than its plan step said'}")
+                    f"{'public' if metadata.get('public') else 'private'})")
             if _unattended(self.project, ctx.session_id):
                 raise PermissionRejected(
                     f"Not run: {what} needs the person's own yes, even in autonomous mode, and nobody is here to "
@@ -210,6 +208,8 @@ class Permissions:
             metadata = {**metadata, "person_only": True}
         covered = covers()
         if covered["ok"]:
+            if covered.get("reprice"):  # the real price joins the plan
+                plan.reprice(self.project, ctx.session_id, covered["reprice"], covered.get("usd"))
             return  # the approved plan says this, and the person approved it
         props = self.project.services.get("proposals")
         if not person_only and props is not None and props.granted(ctx.session_id, action, metadata):
@@ -236,8 +236,6 @@ class Permissions:
         if reply == "reject":
             raise PermissionRejected("the user rejected this" + (f": {message}" if message else
                                                                  "; ask what they want instead"))
-        if covered.get("reprice"):  # the person approved the step's real price: the plan carries it
-            plan.reprice(self.project, ctx.session_id, covered["reprice"], covered.get("usd"))
 
     def reply(self, pid: str, reply: str, message: str | None = None) -> dict[str, Any]:
         if reply not in REPLIES:

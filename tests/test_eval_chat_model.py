@@ -43,7 +43,7 @@ def test_the_evaluator_process_gets_the_chats_model_and_trainer(tmp_path, monkey
     assert (got.trainer, got.base_model) == ("runpod", "Qwen/Qwen3.5-4B")
     assert argv[4] == "--serve-gpu" and got.serve_gpu is None  # by model size: the chat picked no serving GPU
     assert (for_project(tmp_path).trainer, for_project(tmp_path).base_model) == ("modal", "Qwen/Qwen3-8B")
-    assert got.budget == tf.budget and got.allowed_models == tf.allowed_models  # the project's rules still hold
+    assert got.allowed_models == tf.allowed_models  # the project's rules still hold
 
 
 def test_the_evaluator_process_refuses_a_model_the_trainfile_does_not_allow(tmp_path):

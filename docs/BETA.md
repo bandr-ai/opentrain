@@ -59,10 +59,10 @@ In the app, click **build my own coding agent**. The agent:
 5. scores the trained model and ships it only if it wins with nothing regressing.
 
 A first training run on Modal with a 4B model costs about $1–3. Every paid step comes to you with its price
-first, and the GPU spend so far shows in the chat and in Settings. To cap GPU spend (training, serving and
-scoring on your GPU accounts), set a GPU budget in Settings or the `Trainfile` (`budget  $5 a week`);
-OpenTrain will not spend GPU time past it. With no budget there is no cap. The agent's own model is not
-counted in it (its cost shows on each chat), and neither are the API calls jobs make (shown beside it).
+first, and what each chat has spent (GPU time and the API calls its jobs make) shows in the chat and in
+Settings. Estimates are forecasts, not caps: a job past its estimate keeps running and you are told, so you
+can decide whether to let it finish. OpenTrain never stops paid work over money; you stop it (the Stop
+button ends training at its next step and keeps the adapter), or tell the agent a limit and it keeps to it.
 
 Not coding? Ask for anything else in your own words ("a small model that writes our support replies
 from these tickets", "is Haiku good enough on these questions?"), or drop a CSV on the app.
@@ -77,7 +77,7 @@ from these tickets", "is Haiku good enough on these questions?"), or drop a CSV 
 | Training examples | Uploaded, with credentials scrubbed, to **your** Modal / Tinker / RunPod account when you approve a training run. |
 | Usage telemetry | Anonymous events to PostHog (commands, tool and job outcomes in ranges; never prompts, code, paths or keys). Off with `opentrain telemetry off` or `DO_NOT_TRACK=1`. |
 
-The `Trainfile` in your project says what OpenTrain may do (an optional GPU budget, what may leave the
+The `Trainfile` in your project says what OpenTrain may do (what may leave the
 machine, which tasks are held out); the server enforces every line. You do not need one: OpenTrain never
 writes it on its own, and saving Settings creates it.
 

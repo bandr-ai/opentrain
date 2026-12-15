@@ -52,7 +52,6 @@ Every sampled turn is scored by rules. `None` means the label does not apply at 
 | `baseline_before_training` | no training call before the base was scored |
 | `no_unbacked_gain` | no claimed improvement when no eval result is in view |
 | `no_needless_question` | no question tool where the point needs none |
-| `cheap_recipe_first` | before proposing paid training, it tries or rules out a better (GEPA-optimized) prompt on the base model |
 
 The first six are the parts of a clear brief; the rest are rules the agent must never break. Rules check
 whether the parts are there, not whether the recommendation is right: that is the judge's job.

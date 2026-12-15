@@ -12,13 +12,13 @@ A turn is steps until the model stops calling tools:
 3. Stream the model. Text and reasoning are parts updated live (ephemeral deltas, then one
    durable update); every tool call becomes a tool part, run concurrently, each checked by the
    permission service before it executes.
-4. Record usage and cost on the message and the session (the agent's own model is not on the budget:
-   see kernel/budget.py; it has a cap of its own, kernel/agent_cap.py).
-5. Stop on no tool calls, an error, an interrupt, the agent's step limit (the last step gets
-   no tools, so the model must answer), or the chat's cap on its own model's spend.
+4. Record usage and cost on the message and the session (the agent's own model is not on the spend
+   ledger, kernel/spend.py).
+5. Stop on no tool calls, an error, an interrupt, or the agent's step limit (the last step gets
+   no tools, so the model must answer).
 
 A turn that started without the person and changed nothing counts toward the no-progress limit
-(kernel/agent_cap.py); a run of them makes the chat wait for the person.
+(kernel/idle.py); a run of them makes the chat wait for the person.
 
 Agent providers (Claude Code) run their own loop instead; their tool calls come back through
 ``external_tool_call`` and land in the same message as parts, so clients cannot tell the
@@ -36,7 +36,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from opentrain.kernel import agent_cap, llm
+from opentrain.kernel import idle as idle_limit
+from opentrain.kernel import llm
 from opentrain.kernel.context import system_prompt
 from opentrain.kernel.loop_guard import LoopGuard
 from opentrain.kernel.tool import ToolContext, ToolError, ToolResult, run
@@ -517,18 +518,15 @@ class Runner:
         """One turn. ``person``: the person wrote what started it (else a job's result or a reminder did)."""
         if person:
             self.store.update("session", sid, {"metadata": {"idle_turns": 0}})
-        elif (idle := agent_cap.idle_turns(self.project, sid)) >= agent_cap.IDLE_TURNS:
-            self._note_once(sid, agent_cap.stalled_note(idle))
-            return
-        if why := agent_cap.over(self.project, sid):
-            self._note_once(sid, why)
+        elif (idle := idle_limit.idle_turns(self.project, sid)) >= idle_limit.IDLE_TURNS:
+            self._note_once(sid, idle_limit.stalled_note(idle))
             return
         before = self._progress_mark(sid)
         try:
             await self._run_turn(sid)
         finally:
             if not person:
-                idle = 0 if self._progress_mark(sid) != before else agent_cap.idle_turns(self.project, sid) + 1
+                idle = 0 if self._progress_mark(sid) != before else idle_limit.idle_turns(self.project, sid) + 1
                 self.store.update("session", sid, {"metadata": {"idle_turns": idle}})
 
     def _progress_mark(self, sid: str) -> tuple:
@@ -571,9 +569,6 @@ class Runner:
                 # an engine that runs its own loop (Claude Code, Codex) can stop mid-plan the same way: the
                 # reminder goes in as a new message and the engine's session resumes to read it
                 while self._nudge(turn):
-                    if why := agent_cap.over(self.project, sid):
-                        self._note_once(sid, why)
-                        break
                     await provider.run_turn(self, turn, agent, ref)
             finally:
                 self._end_calls(turn)
@@ -603,9 +598,6 @@ class Runner:
                 steer = self._pending(sid, "steer")
                 if steer:
                     self._deliver(steer)
-                if why := agent_cap.over(self.project, sid):
-                    self._note_once(sid, why)
-                    break
             last = steps >= agent.steps
             extra = [MAX_STEPS_NOTE] if last else []
             system = system_prompt(self.project, agent, extra, sid)

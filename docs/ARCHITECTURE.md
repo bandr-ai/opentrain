@@ -14,7 +14,8 @@ These are OpenTrain. A refactor that weakens one is wrong, however much code it 
    pass/fail and time per id, never content, a capped number of times per run.
 3. **Every verifier is proven** (the reference passes, doing nothing fails) before it counts, and re-checked.
 4. **The gate decides, not the agent:** better on the goal, no held-out regression, provenance intact.
-5. **The budget is the server's:** reserve before spending, settle to the real bill. No run can raise it.
+5. **Spend is the server's to count:** every paid step is counted at its estimate when it starts and settled
+   to the real bill. It is shown per chat and never caps the work; only the person stops it.
 6. **Nothing leaves the machine without an approval** that says what goes.
 7. **The Trainfile is the person's policy.** The engine reads it and never changes it.
 8. **One server per person; every front end is a client** (web app, `opentrain run`, `opentrain mcp`,
@@ -43,7 +44,7 @@ goal -> eval set sealed -> baseline scored -> design a recipe -> run it -> score
 ```
 
 Code guarantees each arrow: nothing trains before the eval set is sealed, nothing is promoted without the
-gate, nothing spends past an approved step and the budget.
+gate, nothing spends before the plan is approved.
 
 **C. The job (the server).** Anything long or paid is a job: the tool returns at once with its id. The job
 owns its log (cleaned of terminal decoration), its exit status (`pipefail`; a log that ends in a crash is a
@@ -60,7 +61,7 @@ opentrain/
              store (events), loop (turn), engines (API providers, caching, compaction),
              agent_cli (Claude Code / Codex over the MCP bridge), tools (registry, harness tools),
              jobs (+ known failures), ask (questions, proposals, plan, autonomy), policy (permissions,
-             sandbox, budget, credentials, integrity), context (prompt, skills, agents), project (config,
+             sandbox, spend, credentials, integrity), context (prompt, skills, agents), project (config,
              home, Trainfile)
   data/      what training and evals are made of: rows (one store for datasets and coding tasks: a task is a
              row whose check runs the repo's tests), traces (every agent's logs, readers/), mine (sessions,
@@ -96,7 +97,7 @@ named). Two kinds:
   `gpus`.
 
 A verb is a table row in `ot/__init__.py`: each action is one of OpenTrain's typed operations
-(`kernel/tools/*`), which keeps its own arguments, validation, permission check and budget. The loop records
+(`kernel/tools/*`), which keeps its own arguments, validation, permission check and spend record. The loop records
 a call under the operation it ran (the app, the plan and the guards read the same records as before) and
 keeps the verb call in the model's history. An agent sees only the actions its permissions allow (the
 recipe subagent's `recipe` has only `library` and `file`). Everything the model reads (tool results, skills, agent

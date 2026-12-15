@@ -1,6 +1,6 @@
 """A job's result is true, and the agent learns why it ended: a crash inside a script fails it, a limit it hit
 says which limit and how far it got, a person's cancel is a cancel, nothing graded is not a result, and a local
-job going quiet or nearing its ceiling wakes the agent."""
+job going quiet or running past its estimate wakes the agent, and money never stops it."""
 
 from __future__ import annotations
 
@@ -14,15 +14,13 @@ from opentrain.kernel import experiments, failures, plan
 from opentrain.kernel.jobs import Jobs
 from opentrain.kernel.project import Project
 from opentrain.kernel.tools import command
-from opentrain.kernel.tools.command import ceiling_for, job_command, unsafe_image
-from opentrain.kernel.trainfile import set_value
+from opentrain.kernel.tools.command import job_command, unsafe_image
 
 DONE = ("succeeded", "failed", "cancelled")
 
 
 @pytest.fixture
 def env(tmp_path):
-    set_value(tmp_path, "budget", "$20 a week")
     project = Project(tmp_path, state=tmp_path / "state")
     sid = project.create_session()["id"]
     told: list[str] = []
@@ -108,27 +106,65 @@ def test_the_wake_message_puts_cause_and_fix_before_the_log_tail(env):
     assert msg.index("Error: exit code 3") < msg.index("Failure: oom")
 
 
-# ------------------------------------------------------------------ limits: ceiling, timeout, cancel
+# ------------------------------------------------------------------ limits: timeout, cancel; never money
 
-def test_the_ceiling_has_headroom_but_never_passes_the_budget():
-    assert ceiling_for(0.40, 100) == 0.90  # +$0.50 beats half again on a small estimate
-    assert ceiling_for(10.0, 100) == 15.0
-    assert ceiling_for(10.0, 12.0) == 12.0  # what the budget has left
-    assert ceiling_for(10.0, 5.0) == 10.0  # never below the estimate (the reservation refuses that)
+def test_a_long_run_is_named_by_the_highest_multiple_of_its_expected_time():
+    assert failures.over_time(10, 9 * 60) == [] and failures.over_time(None, 10_000) == []
+    assert failures.over_time(10, 11 * 60)[0]["kind"] == "over_time_1x"
+    got = failures.over_time(10, 45 * 60)[0]
+    assert got["kind"] == "over_time_4x" and "keeps running" in got["text"] and "until they say stop" in got["text"]
 
 
-def test_a_metered_job_warns_near_its_ceiling_then_stops_saying_where(env):
-    # 10 cents a second; estimate $0.02, so the ceiling is $0.52 (checked once a second)
-    jid = _run(env, title="sft", command="for i in $(seq 1 100); do echo step $i/100; sleep 0.1; done",
-               cost_usd=0.02, usd_per_hour=360, progress_regex=r"step (\d+)/(\d+)")
+def test_a_paid_job_past_its_expected_time_warns_and_runs_to_the_end(env):
+    jid = _run(env, title="sft", command="sleep 2; echo done", cost_usd=0.05, expected_minutes=0.01)
     j = _wait(env, jid)
-    assert j["state"] == "failed", j
-    assert j["error"].startswith("stopped at its cost ceiling ($0.52 of $0.52")
-    assert "estimate was $0.02" in j["error"] and "of 100" in j["error"] and "Raise cost_usd" in j["error"]
-    assert j["failure"]["kind"] == "ceiling"
-    warned = [t for t in env.told if "still running" in t]
-    assert len(warned) == 1 and "cost ceiling" in warned[0] and "step " in warned[0]
-    assert "near_ceiling" in j["warned"]
+    assert j["state"] == "succeeded", j  # never stopped for running long
+    assert any(k.startswith("over_time_") for k in j["warned"])
+    assert any("past" in t and "expected" in t and "until they say stop" in t for t in env.told)
+
+
+def test_alerts_keep_coming_every_doubling_so_a_job_that_keeps_billing_is_never_silent():
+    kinds = [failures.over_estimate(1.0, c)[0]["kind"] for c in (1.6, 3.1, 6.1, 12.5, 25.0)]
+    assert kinds == ["over_estimate_1.5x", "over_estimate_3x", "over_estimate_6x", "over_estimate_12x",
+                     "over_estimate_24x"]
+    assert [failures.over_time(10, m * 60)[0]["kind"] for m in (11, 21, 41, 81)] == [
+        "over_time_1x", "over_time_2x", "over_time_4x", "over_time_8x"]
+
+
+def test_reruns_of_a_planned_step_are_counted_together_against_what_was_approved(env):
+    project, sid = env.project, env.ctx.session_id
+    plan.set_plan(project, sid, "own-model", [{"kind": "command", "label": "Train", "estimate_usd": 20.0}])
+    plan.approve(project, sid)
+    for i, cost in enumerate((25.0, 30.0)):  # the first run and one rerun, each a bit over on its own
+        step = plan.require(project, sid, "command")
+        j = project.store.create("job", {"session_id": sid, "kind": "command", "title": f"t{i}",
+                                         "state": "succeeded" if i == 0 else "running", "cost_usd": cost})
+        plan.link(project, sid, step, j["id"])
+    rerun = project.store.get("job", j["id"])
+    assert rerun["plan_estimate_usd"] == 20.0 and rerun["plan_prior_usd"] == 25.0 and rerun["plan_runs"] == 2
+    got = failures.overruns(rerun, 30.0)  # $55 over two runs against the $20 approved
+    assert [w["kind"] for w in got] == ["plan_step_over_1.5x"] and "$55.00 over 2 runs" in got[0]["text"]
+    first = plan.show(project, sid)["steps"][0]
+    assert first["runs_cost_usd"] == 55.0 and first["runs"] == 2 and first["estimate_usd"] == 20.0
+
+
+def test_an_overrun_is_named_by_the_highest_multiple_passed():
+    assert failures.over_estimate(2.0, 2.9) == []  # inside 1.5x: no alarm
+    assert failures.over_estimate(2.0, 3.1)[0]["kind"] == "over_estimate_1.5x"
+    got = failures.over_estimate(2.0, 6.5)[0]
+    assert got["kind"] == "over_estimate_3x" and "$6.50" in got["text"] and "keeps running" in got["text"]
+    assert failures.over_estimate(None, 100.0) == [] and failures.over_estimate(0, 100.0) == []
+
+
+def test_a_metered_job_past_its_estimate_warns_and_runs_to_the_end(env):
+    # 10 cents a second; estimate $0.05: it passes 1.5x and 3x of it and is never stopped for money
+    jid = _run(env, title="sft", command="for i in $(seq 1 30); do echo step $i/30; sleep 0.1; done",
+               cost_usd=0.05, usd_per_hour=360, progress_regex=r"step (\d+)/(\d+)")
+    j = _wait(env, jid)
+    assert j["state"] == "succeeded", j
+    assert j["cost_usd"] > 0.15  # what it ran, well past the estimate, and it was never stopped for it
+    # it ended before the meter's next look: not reported as "still running" after it had stopped
+    assert not any("keeps running" in t for t in env.told)
 
 
 def test_a_timeout_fails_the_job_saying_so(env):
@@ -140,7 +176,7 @@ def test_a_timeout_fails_the_job_saying_so(env):
 
 def test_detached_work_at_its_timeout_fails_and_runs_its_stop(env):
     stopped = env.dir / "stopped"
-    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.5,
+    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.5, expected_minutes=30,
                timeout_minutes=0.02, cancel_command=f"touch {stopped}")
     j = _wait(env, jid)
     assert j["state"] == "failed" and "stopped at its timeout" in j["error"], j
@@ -150,7 +186,7 @@ def test_detached_work_at_its_timeout_fails_and_runs_its_stop(env):
 
 def test_a_persons_cancel_of_detached_work_is_a_cancel(env):
     stopped = env.dir / "stopped"
-    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.5,
+    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.5, expected_minutes=30,
                timeout_minutes=5, cancel_command=f"touch {stopped}")
     for _ in range(100):
         if any("keeps running" in ln for ln in env.jobs.logs(jid)):
@@ -173,7 +209,7 @@ def test_detached_work_that_stops_on_the_provider_ends_the_job_without_claiming_
     monkeypatch.setattr(command, "REMOTE_POLL", 0.05)
     stopped = env.dir / "stopped"
     jid = _run(env, title="detached", command="echo 'modal run --detach app.py; View run at .../ap-abc123'",
-               cost_usd=0.5, timeout_minutes=5, cancel_command=f"touch {stopped}")
+               cost_usd=0.5, expected_minutes=30, timeout_minutes=5, cancel_command=f"touch {stopped}")
     j = _wait(env, jid)
     assert j["state"] == "succeeded" and j["result"]["remote"] == {"app": "ap-abc123", "state": "stopped"}
     msg = _ended(env, jid)

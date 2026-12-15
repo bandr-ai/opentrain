@@ -78,13 +78,14 @@ export default function TermsPage() {
       <h2>4. Services you connect</h2>
       <p>When you connect a model provider (for the agent, a judge or a teacher) or a training service, OpenTrain
         sends it what the work needs: prompts, dataset rows, training data and model weights. OpenTrain asks before
-        it uploads training data or spends money, unless you turn on autonomous mode, where it goes ahead within
-        your budget.</p>
+        it uploads training data or spends money, unless you turn on autonomous mode, where it goes ahead on its
+        own.</p>
 
       <h2>5. Money</h2>
-      <p>Training and some model calls cost money on the accounts you connect. OpenTrain keeps spending within the
-        budget in your Trainfile, but its estimates can differ from what a service bills, and the agent's own model
-        use is not counted in that budget. You are responsible for the charges on your accounts.</p>
+      <p>Training and some model calls cost money on the accounts you connect. OpenTrain estimates each paid step and
+        shows what each chat has spent, but its estimates can differ from what a service bills, it does not stop work
+        that runs past its estimate, and the agent's own model use is not counted in that spend. You are responsible
+        for the charges on your accounts.</p>
 
       <h2>6. Your data and your models</h2>
       <p>Use only data you have the right to use, and follow the licences of the datasets and base models you

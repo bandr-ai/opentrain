@@ -85,8 +85,7 @@ def test_home(state):
     h = api.home(state)
     assert h["share"]["requests"] == 4 and h["share"]["ours"] == 3 and h["share"]["share"] == 0.75
     assert h["current"]["version"] == "v2"
-    assert h["budget"]["dollars"] is None and h["budget"]["committed_usd"] == 0.0
-    assert h["budget"]["remaining_usd"] is None  # no GPU budget by default: nothing to count down
+    assert "budget" not in h and h["spend"]["project"]["total_usd"] == 0.0  # spend, never a limit
     assert h["last_note"]["text"].startswith("h2 times out")
     assert h["tasks"] == {"training": 2, "heldout": 2}
 

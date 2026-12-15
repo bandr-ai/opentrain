@@ -40,7 +40,7 @@ def collect(directory: Path, *, names: bool = False) -> dict[str, Any]:
                            "os": f"{platform.system()} {platform.machine()}"}
     try:
         tf = trainfile.for_project(directory)
-        out["trainer"], out["base_model"], out["budget"] = tf.trainer, tf.base_model, tf.budget.describe()
+        out["trainer"], out["base_model"] = tf.trainer, tf.base_model
     except Exception as exc:  # noqa: BLE001 - a broken Trainfile is itself worth reporting
         out["trainfile_error"] = _clean(str(exc))
 

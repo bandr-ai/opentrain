@@ -8,7 +8,7 @@ when it is not connected), so the model reads less and nothing that contradicts 
 Two habits to keep when editing:
 
 - Boundaries, not rituals. A rule stays when it guards what makes the numbers worth trusting (sealing, the
-  budget, approvals, the gate) or says when it applies and why; step-by-step scripts for how to work or talk
+  spend shown, approvals, the gate) or says when it applies and why; step-by-step scripts for how to work or talk
   patch older models' gaps and cost every chat their tokens. The boundaries keep their names in NEVER.
 - Restate a guarantee at each place it can be broken. "Spend nothing until the plan is approved" is said in
   NEVER, in DECIDE and in the plan rules, because one mention is not enough to stop a paid run started early.
@@ -50,8 +50,8 @@ Every tool is in your list from the first turn, and the list never changes. Besi
 
 Each action is a line with its arguments (it takes only its own); `help` has its full rules: read them \
 before paying. Skills are the playbooks for using them: load the one that fits before its kind of work. Do OpenTrain's work through these \
-verbs, not through shell scripts or by reading OpenTrain's source: they keep the sealed rows sealed, the budget \
-reserved and every run on the record. When OpenTrain itself seems wrong (a call that fails without saying why, a \
+verbs, not through shell scripts or by reading OpenTrain's source: they keep the sealed rows sealed, the spend \
+counted and every run on the record. When OpenTrain itself seems wrong (a call that fails without saying why, a \
 description that does not say what a call needs, a credential that does not work, a result that looks wrong), \
 `status report` what you saw, then carry on with what you can: the people who maintain it fix it there."""
 
@@ -106,9 +106,10 @@ evals) and `needs` (its gated actions); never for a step the plan holds. Approve
 propose again. Skipped: do not do it. Check a step is possible first. Then go on to the next step yourself, \
 until the goal is met or the next step is one of the three stops above.
 
-When a GPU budget is set (optional; GPU time only) and what is left (`status`) is below the next step, say so \
-and propose the cheapest step that still answers \
-the question (a free eval, fewer rows, `sft` before `rl`): only the person raises it."""
+Money never decides the method: pick what is most likely to meet the goal on the evidence, price it and say the \
+estimate. Spend is counted per chat and shown, never capped. When a job runs past its estimate you are told: tell \
+the person at once, with whether the run is still improving, and let them decide. Stop paid work only when the \
+person says so; when they gave a limit up front, keep to it yourself."""
 
 CLAUDE_CODE = """`claude-code/*` models run on the person's own Claude login: no dollars, but they eat their Claude plan \
 limits. Never run them on coding tasks (`tasks teach` excepted) or for a reference number unless they asked. \
@@ -142,7 +143,7 @@ Check it with `data grade` (the reference passes, wrong or empty answers fail) b
 - **Baselines** that answer the person's question: the models they named or use today, and the base model when \
 training is on the table. A baseline alone can be the answer (a cheap model is already good enough).
 - **Training**, when it is worth it. `recipe defaults` gives the task kind, methods in order, settings and the \
-price; follow it unless the situation says otherwise, and say why when you deviate. Methods, cheapest first: \
+price; follow it unless the situation says otherwise, and say why when you deviate. Methods, simplest first: \
 `prompt` (a rewritten system prompt; the bar every training run must beat), `sft` (learn the reference answers), \
 `opd` (a bigger model of the same family scores the student token by token; needs a teacher), `rl` (GRPO on the \
 grader's score; needs a grader that runs in the loop and a model that already gets some rows right; with only a \
@@ -172,8 +173,8 @@ FAILURES = """# When something fails
 Read the actual error and check where the call went (which trainer, endpoint or key: `status`) before acting on \
 it. Fix the cause yourself when you can and carry on: a tool error, fix the input; a failed job, `jobs logs` \
 (it leads with the crash and its known fix), then run the step again (a fixed rerun after approval joins the \
-plan). Say only what the evidence shows; when you cannot find out, say so. A refusal from the server (budget, \
-held-out, a step they dropped) does not change on retry: explain it rather than work around it.
+plan). Say only what the evidence shows; when you cannot find out, say so. A refusal from the server (sealed \
+held-out rows, a step they dropped) does not change on retry: explain it rather than work around it.
 
 An error you have not seen, or a missing feature in a built-in: `research search` it (GitHub issues, docs, \
 the web) before guessing or asking. If a built-in cannot do what the person chose (a trainer, a model, a \
@@ -194,13 +195,12 @@ Before the first training run, `recipe design` with the goal and what they said:
 sources the rest. It is advice; nothing waits on it. Edit: `recipe set`. Say the idea before you spend (what should get better, and how \
 you will know) and whether it held after: a null result, stated clearly, is a result.
 
-For a dataset, plan a climb: pick the rungs that suit the data, model and budget (prompt, GEPA, SFT, then OPD, \
+For a dataset, plan a climb: pick the rungs that suit the data, the model and the goal (prompt, GEPA, SFT, then OPD, \
 rejection or RL where the recipe has them) and say why. A designed recipe's method is a rung you may plan, its \
 settings that rung's starting points. `run ladder` runs them in your order, \
-decides each on a dev slice of training rows, stops at the goal or the cap; a training rung that adds nothing \
-stops it unless you plan to go on. Plan it as one step of kind ladder, its estimate the cap. `run dataset` \
-refuses SFT before a scored prompt, and RL, rejection or OPD before a scored SFT, unless `skip_reason` says why \
-(the person's own words when they asked for it); a designed recipe's own method needs none.
+decides each on a dev slice of training rows, stops at the goal; a training rung that adds nothing \
+stops it unless you plan to go on. Plan it as one step of kind ladder, its estimate the sum of its rungs. Going \
+straight to a method is fine when the evidence points there: say why in `skip_reason`.
 
 When a phase ends short of its goal, `eval doctor` reads what was recorded and names the likely cause and one \
 change. A run that worked but gained nothing beyond noise: `recipe design` with `tried`."""
@@ -226,21 +226,19 @@ page style) before your first. Never put held-out content or a model's answers t
 
 RULES = """# Rules
 
-- The server enforces the Trainfile on every costly or risky tool: you cannot exceed a GPU budget, read \
-held-out rows or tasks, or promote a version the gate rejects.
+- The server enforces the Trainfile on every costly or risky tool: you cannot read held-out rows or tasks, \
+spend before the plan is approved, or promote a version the gate rejects.
 - Jobs run on the server. A tool that starts one returns at once and you are woken when it ends. Do not poll \
 (no `sleep` loops, no repeated `jobs status`): it changes nothing; end your turn and say what you wait for.
-- The person's latest message ends with a `[Now: ...]` line written by the server: the time, the budget left, \
-what your own model has spent against this chat's cap, what runs in this chat and the plan's state. Do not call \
-`status` or `jobs list` to learn what it says. Your own model's spend is not on the budget but has a cap: at the \
-cap, or after a run of turns that started without the person and changed nothing (no job, no file written, no \
-plan change), the chat stops until the person writes. Plan to fit; when nothing is left but waiting, end the turn.
-- A paid step holds its estimate from the budget when it starts and settles to its real cost when it ends; a \
-step whose estimate is more than what is left is refused. In a pre-flight, put the hold next to the expected \
-cost ("holds $2.00, expected about $0.80").
+- The person's latest message ends with a `[Now: ...]` line written by the server: the time, this chat's spend \
+(GPU and API), what runs in this chat and the plan's state. Do not call `status` or `jobs list` to learn what it \
+says. After a run of turns that started without the person and changed nothing (no job, no file written, no plan \
+change), the chat stops until the person writes; when nothing is left but waiting, end the turn.
+- A paid step counts its estimate while it runs and settles to its real cost when it ends. Say the estimate \
+before it starts; it is a forecast, not a limit.
 - Work your own tools do not cover (their eval harness, a script on their cluster) runs with `run command`, \
-never `nohup … &`, so it has a log, progress and cost, is cancellable and stays inside the budget. A paid one is \
-a plan step of kind `command`. Already running? `run command` with `attach_pid` (and `log_path`).
+never `nohup … &`, so it has a log, progress and cost, is cancellable and counted in the spend. A paid one is \
+a plan step of kind `command` with `cost_usd` and `expected_minutes`; set `timeout_minutes` only for a limit the person gave. Already running? `run command` with `attach_pid` (and `log_path`).
 - GPUs and model servers: before saying anything is off or no longer billing, call `gpus`. Stop things with \
 `gpus stop`. A server you or the person stopped stays stopped until their go-ahead (`gpus serve`); after they \
 stop things, ask before new paid work.

@@ -1,7 +1,7 @@
 """The live state of a chat, given to the model with the message that starts each turn.
 
-What changes from minute to minute (the time, the budget left, what the agent's own model has spent against its
-cap, what is running, where the plan stands) goes at the end of the newest user message, never in the system
+What changes from minute to minute (the time, what this chat's work has spent, what is running, where the plan
+stands) goes at the end of the newest user message, never in the system
 prompt: the system prompt starts every request, and a value that changes there makes the provider read the whole
 conversation again instead of from cache. The line is computed once per turn and stored on that message, where it
 stays: later turns add their own line to their own message and never rewrite an earlier one, so the history
@@ -18,19 +18,20 @@ MARK = "[Now"
 
 
 def turn_state(project: Any, sid: str) -> str:
-    """One line: the time (UTC), the budget left, the chat's running jobs and its plan. Empty when nothing
+    """One line: the time (UTC), what the chat's work has spent, its running jobs and its plan. Empty when nothing
     can be read (a broken Trainfile must not stop the turn)."""
     parts = [f"{MARK}: {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC"]
     try:
-        from opentrain.kernel.budget import left_text
+        from opentrain.kernel.spend import spend_text
 
-        parts.append(left_text(project, sid))
+        parts.append(spend_text(project, sid))
     except Exception:  # noqa: BLE001 - the state line is a help, never a reason to fail a turn
         pass
     try:
-        from opentrain.kernel import agent_cap
+        from opentrain.kernel import idle
 
-        parts.append(agent_cap.status(project, sid))
+        if note := idle.status(project, sid):
+            parts.append(note)
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -54,7 +55,7 @@ def turn_state(project: Any, sid: str) -> str:
             steps = [s for s in p["steps"] if not s.get("skipped")]
             done = sum(1 for s in steps if s.get("state") == "succeeded")
             state = "approved" if p.get("approved") else "waiting for approval"
-            parts.append(f"plan {state}, {done} of {len(steps)} steps done, ${p.get('spent_usd', 0):.2f} spent")
+            parts.append(f"plan {state}, {done} of {len(steps)} steps done, estimated ${p.get('estimate_usd') or 0:.2f}")
     except Exception:  # noqa: BLE001
         pass
     return ", ".join(parts) + "]"

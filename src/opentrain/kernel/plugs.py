@@ -112,7 +112,7 @@ class TrainerBackend(Protocol):
         ...
 
     def estimate(self, spec: TrainSpec) -> float:
-        """Dollars this job is expected to cost. Reserved against the budget before launch."""
+        """Dollars this job is expected to cost. Counted in the spend from launch until it settles."""
         ...
 
     def launch(self, spec: TrainSpec) -> str:

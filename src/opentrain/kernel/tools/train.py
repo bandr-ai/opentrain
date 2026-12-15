@@ -1,6 +1,6 @@
 """Train tools: the typed actions that cost money, touch the evals, or change what is live.
 
-Each one goes through the server's enforcement in ``opentrain.recipes.service.RunService`` (budget ledger, eval
+Each one goes through the server's enforcement in ``opentrain.recipes.service.RunService`` (spend ledger, eval
 cap, held-out isolation, the gate, the registry) under the session's own run in the run record.
 Work that takes minutes or hours (mining, sampling, scoring, training) starts a job and returns at
 once; the job reports back into the session when it ends.
@@ -53,7 +53,7 @@ def need_model(ctx: ToolContext) -> Any:
 
 def tf_run_id(ctx: ToolContext) -> str | None:
     """This chat's run (a subagent shares its parent's)."""
-    from opentrain.kernel.budget import chat_run_id
+    from opentrain.kernel.spend import chat_run_id
 
     return chat_run_id(ctx.project, ctx.session_id)
 
@@ -242,7 +242,7 @@ def project_status(project: Any, session_id: str | None = None) -> dict[str, Any
     from opentrain.evals.personal import report as personal_report
     from opentrain.evals.registry import Registry
     from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import API, GPU, Ledger, chat_run_id, left, shown
+    from opentrain.kernel.spend import chat_summary, summary
     from opentrain.serve.serving import live_version
 
     state, d = project.state, project.directory
@@ -250,24 +250,22 @@ def project_status(project: Any, session_id: str | None = None) -> dict[str, Any
     tf = trainfile.for_chat(project, session_id)
     reg = Registry(state)
     cur = reg.current()
-    ledger, run_id = Ledger(state, tf.budget), chat_run_id(project, session_id)
-    spent = ledger.totals(run_id)
     jobs = project.services["jobs"].list(active=True)
     from opentrain.data.datasets import Datasets
     from opentrain.kernel.tools.data import summarize
 
     return {
         "trainfile": str(tf_path) if tf_path else "none (defaults apply; `status init` writes one)",
-        "policy": {"budget": tf.budget.describe(), "promote": tf.promote, "trainer": tf.trainer,
+        "policy": {"promote": tf.promote, "trainer": tf.trainer,
                    "base_model": tf.base_model if tf.chosen else None, "runtime": tf.runtime, "heldout": tf.heldout_fraction,
                    "eval_cap": tf.eval_cap, "provider": tf.provider,
                    "allowed_models": list(tf.allowed_models) or "any",
                    "serve_gpu": tf.serve_gpu or "by model size", "train_gpu": tf.train_gpu or "by model size"},
         **({} if tf.chosen else {"model": "not chosen yet: " + trainfile.NOT_CHOSEN}),
-        "budget": {"covers": "GPU time: training, serving, scoring (API calls by jobs are api_usd, not capped)",
-                   "committed_usd": round(spent[GPU]["committed"], 4), "reserved_usd": round(spent[GPU]["reserved"], 4),
-                   "remaining_usd": shown(left(ledger, run_id, spent[GPU]["committed"])),
-                   "api_usd": round(spent[API]["committed"], 4)},
+        "spend": {"this_chat": chat_summary(project, session_id),
+                  "project": summary(state, None),
+                  "covers": "GPU time (training, serving, scoring) and API calls made by jobs; running work counts "
+                            "at its estimate until it settles. Nothing is capped."},
         "datasets": [summarize(state, n) for n in Datasets(state).names()],
         "training_readiness": {
             "sft_requires_mined_tasks": False,
@@ -308,18 +306,17 @@ def _sandbox() -> str:
             "off": "OFF (OPENTRAIN_SANDBOX=off)", "none": "unavailable on this machine"}[kind()]
 
 
-def init(ctx: ToolContext, goal: str | None = None, budget: str | None = None, trainer: str | None = None,
+def init(ctx: ToolContext, goal: str | None = None, trainer: str | None = None,
          base_model: str | None = None, heldout: str = "30%") -> ToolResult:
-    """Only what the person chose is written: no budget line means no GPU spend cap, and the trainer and base
-    model stay each chat's choice (``recipe trainer``) unless they named them for the command line."""
+    """Only what the person chose is written: the trainer and base model stay each chat's choice
+    (``recipe trainer``) unless they named them for the command line."""
     from opentrain.kernel import trainfile
 
     path = ctx.project.directory / "Trainfile"
     if path.exists():
         raise ToolError("a Trainfile already exists; edit it instead")
     try:  # written in the explained layout; anything the server would not accept is refused
-        values = {"heldout": heldout, **{k: v for k, v in (("budget", budget), ("trainer", trainer),
-                                                           ("base model", base_model)) if v}}
+        values = {"heldout": heldout, **{k: v for k, v in (("trainer", trainer), ("base model", base_model)) if v}}
         if goal:  # only a command-line recipe (speed, fix, cost); in the app each chat has its own goal
             values["goal"] = goal
         trainfile.set_values(ctx.project.directory, values)
@@ -380,7 +377,7 @@ def problem_report(ctx: ToolContext, kind: str, seen: str, tool: str | None = No
 def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | None = None,
                 serve_gpu: str | None = None, train_gpu: str | None = None) -> ToolResult:
     """This chat's trainer, base model and GPUs. The project's Trainfile (its defaults for new chats, its allowed
-    models, budget and gate) is the person's and does not change."""
+    models and gate) is the person's and does not change."""
     from opentrain.kernel import trainfile
     from opentrain.recipes.backends import BACKENDS, get_backend
 
@@ -1043,15 +1040,11 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
     except (ValueError, RuntimeError) as exc:
         raise ToolError(str(exc)) from None
     step = _plan_step(ctx, "train", spend=f"one RL update on {trainer}", usd=usd)
-    from opentrain.kernel.budget import BudgetExceeded
     from opentrain.kernel.tools.data import _ask_now
 
     _ask_now(ctx, "upload", [trainer], {"what": f"{len(rows)} attempts of {sample} (prompts, answers, rewards)",
                                         "trainer": trainer})
-    try:  # GPU time: the budget caps it, and the ledger shows it
-        rid = srv.ledger.reserve(usd, f"RL update on {trainer} from {sample}", srv.run.run_id)
-    except BudgetExceeded as exc:
-        raise ToolError(str(exc)) from None
+    rid = srv.ledger.reserve(usd, f"RL update on {trainer} from {sample}", srv.run.run_id)  # GPU time, in the spend
     settings = {"sample": sample, "from": who, "updates": n, "lrs": lrs, "learning_rate": lr, "lora_rank": rank,
                 "timeouts": timeouts or "fail", "efficiency": float(efficiency), "optimizer": "carried" if carried
                 else "fresh, warming up", "attempts": len(atts), "trained_on": len(rows), **counts}
@@ -1174,14 +1167,11 @@ def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: l
         raise ToolError(teach_mod.NO_CLI)
     srv = _server(ctx)
     step = _plan_step(ctx, "teach", spend=f"teacher {who.model}: {attempts} attempts", usd=est["usd"])
-    from opentrain.kernel.budget import API, GPU, BudgetExceeded
+    from opentrain.kernel.spend import API, GPU
 
-    try:  # a teacher served on Modal is GPU time (the budget caps it); an API teacher is recorded only
-        rid = srv.ledger.reserve(est["usd"], f"teacher {who.model}: {attempts} attempts", srv.run.run_id,
-                                 kind=GPU if who.kind == "modal" else API)
-    except BudgetExceeded as exc:
-        raise ToolError(f"no budget for the teacher (about ${est['usd']:.2f}): {exc}. Fewer tasks (limit), fewer "
-                        "attempts (k) or a cheaper teacher would fit.") from None
+    # a teacher served on Modal is GPU time; an API teacher is API spend: both in the chat's spend
+    rid = srv.ledger.reserve(est["usd"], f"teacher {who.model}: {attempts} attempts", srv.run.run_id,
+                             kind=GPU if who.kind == "modal" else API)
 
     def work(job: JobContext) -> Any:
         from opentrain.kernel.progress import reporting
@@ -1387,8 +1377,8 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
                    max_tokens: int | None = None, gpu: str | None = None) -> Any:
     need_model(ctx)
     extra = _with_train_gpu(ctx, extra, gpu)
-    from opentrain.kernel.budget import budget_left, shown
     from opentrain.kernel.plugs import TrainSpec
+    from opentrain.kernel.spend import chat_summary
     from opentrain.recipes.backends import get_backend
     from opentrain.recipes.frameworks import NATIVE, capabilities, split_choice
 
@@ -1404,7 +1394,7 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     ok, why = backend.available()
     out: dict[str, Any] = {"trainer": tf.trainer, "base_model": tf.base_model, "examples": examples,
                            "max_tokens": cap, "backend_available": ok, "backend_detail": why,
-                           "budget_remaining_usd": shown(budget_left(ctx.project, ctx.session_id)),
+                           "chat_spend_usd": chat_summary(ctx.project, ctx.session_id)["total_usd"],
                            "uploads": f"{examples} redacted training examples" if tf.trainer not in ("local", "fake")
                            else "nothing (trains on this machine)"}
     if examples and (method or "sft") == "sft" and tf.trainer != "fake":
@@ -1510,7 +1500,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                       always=[est["trainer"]])
     await ctx.ask("spend", [f"${est.get('estimate_usd', 0):.2f} on {est['trainer']}"],
                   metadata={"usd": est.get("estimate_usd"), "trainer": est["trainer"],
-                            "budget_remaining_usd": est["budget_remaining_usd"]}, always=[])
+                            "chat_spend_usd": est["chat_spend_usd"]}, always=[])
     await ctx.ask("job.start", [est["trainer"]], metadata={"base_model": est["base_model"]})
     srv = await asyncio.to_thread(_server, ctx)
     r = await asyncio.to_thread(_refuse(srv.t_train_launch), epochs, lora_rank, learning_rate, method, extra,
@@ -1543,7 +1533,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         why += f" Trained with the recipe {designed}: {method}" + (
             f"; not used, this trainer has no place for them: {', '.join(unused)}" if unused else "") + "."
     return ToolResult(f"Training job {job['id']} launched on {est['trainer']} (backend id {r['job_id']}, estimated "
-                      f"${r['estimate_usd']:.2f}, reserved against the budget).{why} You will get a system reminder "
+                      f"${r['estimate_usd']:.2f}, counted in this chat's spend).{why} You will get a system reminder "
                       "when it ends; end your turn now unless there is other work." + notes, title="training launched",
                       metadata={"job_id": job["id"], "estimate_usd": r["estimate_usd"]})
 
@@ -1643,8 +1633,8 @@ def _job_command(ctx: ToolContext, **kw: Any) -> ToolResult:
     return job_command(ctx, **kw)
 
 
-def job_stop(ctx: ToolContext, job_id: str) -> Any:
-    j = _jobs(ctx).cancel(job_id, by="the agent (job_stop)")
+def job_stop(ctx: ToolContext, job_id: str, keep: bool = False) -> Any:
+    j = _jobs(ctx).cancel(job_id, by="the agent (job_stop)", keep=bool(keep))
     return {"id": j["id"], "state": j["state"], "detail": j.get("detail")}
 
 
@@ -1745,7 +1735,7 @@ def _next_after_score(state: Any, version: str, r: dict) -> str:
     if pb > pa:
         return f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}. Next: eval_comparison, version_propose {version}."
     return (f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}: not better. Next: eval_comparison, then run_doctor "
-            f"(version {version}) to rule out the setup, the format, the budget and noise; only when it finds none of "
+            f"(version {version}) to rule out the setup, the format, the token budget and noise; only when it finds none of "
             "those, recipe_design with tried before the next run.")
 
 
@@ -1891,18 +1881,17 @@ def tools() -> list[Tool]:
     ids = {"type": "array", "items": {"type": "string"}}
     T = lambda *a, **k: Tool(*a, group="train", **k)  # noqa: E731
     return [
-        T("status", "Policy (Trainfile), budget left, task counts, what is live, recent versions and running jobs. "
+        T("status", "Policy (Trainfile), spend (this chat and the project), task counts, what is live, recent "
+          "versions and running jobs. "
           "Call this first.", S(), status),
         T("init", "Write a Trainfile for this project (only when none exists and the person wants one; nothing "
-          "needs one). Pass only what they chose: budget is an optional GPU spend cap (e.g. '$30 a week'), left "
-          "out there is no cap. Every spend still waits for the person's go-ahead.",
+          "needs one). Pass only what they chose. Paid work still waits for the person's go-ahead on the plan.",
           S({"goal": {"type": "string", "description": "only for the command line's built-in recipes (speed, fix, "
                                                       "cost); leave it out: a chat's goal is recorded with `status goal`"},
-             "budget": {"type": "string"},
              "trainer": {"type": "string"}, "base_model": {"type": "string"}, "heldout": {"type": "string"}}),
           init, changes_state=True),
         T("goal_set", "Record this chat's goal: what the model should get better at, in the user's words. Each chat "
-          "has its own goal; the Trainfile (budget, trainer, limits) is shared by the project and has none.",
+          "has its own goal; the Trainfile (trainer, limits) is shared by the project and has none.",
           S({"goal": {"type": "string"}}, ["goal"]), goal_set, title=lambda a: a["goal"][:60], changes_state=True),
         T("problem_report", "Report a problem with OpenTrain or its environment, then carry on. For example a tool that "
           "fails without saying why, a description that does not say what a call needs, a credential that does "
@@ -1915,7 +1904,7 @@ def tools() -> list[Tool]:
         T("trainer_set", "Set where this chat trains (trainer: modal, runpod, fireworks, tinker, river, local), its base "
           "model and its GPUs. base_model: a Hugging Face id (e.g. Qwen/Qwen3.5-4B) within the project's allowed "
           "models; serve_gpu serves it for scoring and use (a deployed Modal server moves onto it now and restarts), "
-          "train_gpu trains it. Only this chat changes: the Trainfile's defaults, budget and gate stay.",
+          "train_gpu trains it. Only this chat changes: the Trainfile's defaults and gate stay.",
           S({"trainer": {"type": "string"}, "base_model": {"type": "string"},
              "serve_gpu": {"type": "string", "description": "a GPU name or fallback list: L4, A10, L40S, A100-40GB, "
                            "A100-80GB, H100, H200, B200 (e.g. 'L40S or H100'); 'auto': by model size"},
@@ -1982,7 +1971,7 @@ def tools() -> list[Tool]:
           "here: no token, nothing to ask, no API charge, Docker not needed; same plan limit; claude-local:<model "
           "id>, default sonnet), or modal:<Hugging Face id> (an open model served on their Modal account). "
           "estimate=true: the counts and the "
-          "price only, free. Needs a `teach` step in the approved plan and is held against the budget.",
+          "price only, free. Needs a `teach` step in the approved plan; its cost counts in the chat's spend.",
           S({"teacher": {"type": "string", "description": "auto (default), claude, anthropic/<model id>, "
                                                          "claude-code, claude-code:<model id>, claude-local, "
                                                          "claude-local:<model id>, or "
@@ -2075,7 +2064,7 @@ def tools() -> list[Tool]:
           "when the person asked for Claude runs in their own words, because it uses their Claude plan's limits. Not "
           "for a reference number: their own history is the frontier reference. "
           "where: auto (pi in each task's own container on Docker when available, else the local box), local, or a "
-          "cloud Harbor environment (modal, daytona, e2b, ...) for many attempts at once. Metered against the budget.",
+          "cloud Harbor environment (modal, daytona, e2b, ...) for many attempts at once. Metered in the chat's spend.",
           S({"task_ids": ids, "n": {"type": "integer"},
              "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier only when the person asked"},
              "where": {"type": "string", "description": "auto (default), local, docker, modal, daytona, e2b, runloop, ssh"}}),
@@ -2138,7 +2127,8 @@ def tools() -> list[Tool]:
                                                              "min_score": {"type": "number"},
                                                              "top": {"type": "integer"}}}}}}),
           data_build, changes_state=True),
-        T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, budget left. "
+        T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, this chat's "
+          "spend so far. "
           "On modal, `hardware`: minutes and dollars to finish on each GPU (from a passed smoke run's speed when "
           "there is one), the pick that is cheapest to finish, and a `preflight` line with the cheapest and fastest "
           "options for the plan step's note when the run is long.",
@@ -2189,7 +2179,7 @@ def tools() -> list[Tool]:
           "For example the user's own RL rollout, eval harness, training script, a Modal or cluster launch. Use it for "
           "anything long or paid that OpenTrain's own tools do not cover, never shell with nohup or &. It shows in "
           "Live and Runs with its log, progress and cost, job_stop ends the whole process group (and runs "
-          "cancel_command, e.g. `modal app stop <app>`), its cost counts against the budget, and you are told when "
+          "cancel_command, e.g. `modal app stop <app>`), its cost counts in the chat's spend, and you are told when "
           "it ends. A paid one (cost_usd or usd_per_hour) must be an approved plan step of kind `command`. Progress: "
           "progress_regex on its log lines (two groups done/total, or one group with `total`), or progress_files, a "
           "glob of files it writes, with `total`. log_path: a file it writes its log to, shown live. cost_command: when "
@@ -2198,13 +2188,15 @@ def tools() -> list[Tool]:
           "builds does not inherit that, so give it `.env(...)` with the same settings.",
           S({"title": {"type": "string", "description": "a few words, shown in Live and Runs"},
              "command": {"type": "string"}, "workdir": {"type": "string"},
-             "cost_usd": {"type": "number", "description": "the approved estimate; reserved from the budget. A "
-                          "metered job (usd_per_hour or cost_command) is stopped at a ceiling with headroom above "
-                          "it, and you are warned at 80% of that"},
+             "cost_usd": {"type": "number", "description": "what you expect it to cost in all: the estimate the "
+                          "person approves. Past it you and the person are told, and the job goes on"},
              "usd_per_hour": {"type": "number", "description": "for a cost that grows with time (a GPU): metered"},
-             "timeout_minutes": {"type": "number", "description": "stop it after this long. Required, with "
-                                 "cost_usd, for a command that starts billed provider work (modal run or deploy, "
-                                 "runpodctl create, sky launch) unless usd_per_hour meters it"},
+             "expected_minutes": {"type": "number", "description": "how long you expect it to run; required for "
+                                  "work a provider bills. Past it (and at 2x, 4x) you are told and must tell the "
+                                  "person what it cost and whether it is still progressing. It is never stopped for it"},
+             "timeout_minutes": {"type": "number", "description": "a hard stop after this long: only when the person "
+                                 "gave a time or money limit up front, or as a hang guard on unpaid work. Leave it "
+                                 "out otherwise: paid work runs until the person says stop"},
              "cost_source": {"type": "string", "description": "who bills it (modal, litellm, openai…)"},
              "progress_regex": {"type": "string"}, "progress_files": {"type": "string"}, "total": {"type": "integer"},
              "attach_pid": {"type": "integer"}, "log_path": {"type": "string"}, "cancel_command": {"type": "string"},
@@ -2212,7 +2204,9 @@ def tools() -> list[Tool]:
                               "so far, read from whoever bills it (a gateway's usage API, the provider's CLI). "
                               "Checked every minute and at the end; its number replaces the estimate"}},
             ["title"]), _job_command),
-        T("job_stop", "Cancel a job.", S({"job_id": {"type": "string"}}, ["job_id"]), job_stop,
+        T("job_stop", "Cancel a job outright: a training job leaves no version. keep: true ends a training job at its "
+          "next step and keeps what it trained as a version; only when the person asked to keep it.",
+          S({"job_id": {"type": "string"}, "keep": {"type": "boolean"}}, ["job_id"]), job_stop,
           permission=lambda a: [("job.stop", a["job_id"])], changes_state=True),
         T("eval_request", "Job: the evaluator scores a version on held-out tasks (pass/fail and time per task id, "
           "never content). Capped per run. version='base' scores the untrained base model (Trainfile base_model, "

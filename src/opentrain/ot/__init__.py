@@ -1,7 +1,7 @@
 """The tools the agent sees: a fixed set of post-training verbs, the same in every chat, engine and turn.
 
 Each verb is one tool with an ``action``. An action runs one of OpenTrain's typed operations (the internal
-tools in ``kernel/tools``), with that operation's own arguments, validation, permission check and budget:
+tools in ``kernel/tools``), with that operation's own arguments, validation, permission check and spend record:
 the verb only chooses which. So the whole surface the model sees is this table, and nothing about what a
 call is allowed to do changes with it.
 

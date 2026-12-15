@@ -7,7 +7,6 @@ of two or more spaces, or after the key when the key is known.
 
     # Trainfile
     goal         speed
-    budget       $40 a week
     promote      beats current on held-out, by more than chance
     runtime      claude -p
     trainer      tinker
@@ -29,17 +28,16 @@ GOALS = ("speed", "fix", "cost", "quality")
 """Goals with a built-in recipe for coding-agent work. Any other goal is written in plain words
 (``goal  draft support replies in our tone``) and is measured on the project's datasets."""
 RUNTIMES = {"claude -p": "claude", "claude": "claude", "codex exec": "codex", "codex": "codex", "direct": "direct"}
-PERIODS = {"run": None, "day": 1, "week": 7, "month": 30}
-
-KEYS = ("goal", "budget", "promote", "runtime", "trainer", "framework", "base model", "models", "data", "watch",
+KEYS = ("goal", "promote", "runtime", "trainer", "framework", "base model", "models", "data", "watch",
         "serve", "serve gpu", "train gpu", "heldout", "eval cap", "provider")
 NAMES = {"sealed": "heldout", "scores per run": "eval cap"}
 """Plain names a person writes, for settings whose internal names are older: both are accepted."""
+RETIRED = ("budget",)
+"""Settings OpenTrain no longer has: an older Trainfile's line is read and ignored (spend is tracked, never capped)."""
 SHOWN = {v: k for k, v in NAMES.items()}
 
 EXPLAIN = {
     "goal": "What the promotion gate weighs besides the pass rate: speed (time per task), cost (tokens), fix, or plain words. In the app each chat has its own goal.",
-    "budget": "Optional: the most OpenTrain may spend on GPU time (training, serving, scoring), per chat or a day, week or month. Left out: no cap, and spend is still shown.",
     "base model": "For the command line only: the model it trains. In the app each chat picks its own, from its goal.",
     "models": "Which base models a chat may post-train: any, or a list separated by commas.",
     "trainer": "For the command line only: where it trains (modal, runpod, tinker, river or fireworks). Chats pick their own.",
@@ -55,7 +53,7 @@ EXPLAIN = {
     "train gpu": "The default GPU that trains (Modal, RunPod): one name or a fallback list, e.g. H100. A chat may pick its own. On Modal an H100 named here is that GPU exactly, never upgraded to an H200. Left out: picked by model size and method.",
     "watch": "Start a run by itself when this happens.",
 }
-ORDER = ("goal", "budget", "base model", "trainer", "models", "heldout", "eval cap", "promote", "data", "runtime",
+ORDER = ("goal", "base model", "trainer", "models", "heldout", "eval cap", "promote", "data", "runtime",
          "provider", "serve", "serve gpu", "train gpu", "watch")
 
 HEAD = """\
@@ -105,25 +103,6 @@ class TrainfileError(ValueError):
 
 
 @dataclass(frozen=True)
-class Budget:
-    """A cap on GPU spend (``kernel.budget``). ``dollars`` None: no cap (the default)."""
-    dollars: float | None
-    period_days: int | None
-    """None: the budget is per run."""
-    text: str
-
-    def describe(self) -> str:
-        if self.dollars is None:
-            return "no GPU budget"
-        if self.period_days is None:  # a run is one chat: its own budget
-            return f"${self.dollars:g} GPU budget per chat"
-        return f"${self.dollars:g} GPU budget a {({1: 'day', 7: 'week', 30: 'month'})[self.period_days]}"
-
-
-NO_BUDGET = Budget(None, None, "")
-
-
-@dataclass(frozen=True)
 class Watch:
     new_sessions: int | None = None
     nightly: bool = False
@@ -137,8 +116,6 @@ class Trainfile:
     held-out pass rate): see ``objective``."""
     objective: str = ""
     """The goal in the user's words."""
-    budget: Budget = NO_BUDGET
-    """Optional GPU spend cap; NO_BUDGET when the Trainfile has no budget line."""
     promote: str = DEFAULT_TEXT
     """In plain words: when a candidate counts as better (``opentrain.evals.rule``; ``gate`` reads it)."""
     runtime: str = "claude"
@@ -201,21 +178,6 @@ def data_may_leave(text: str) -> bool:
     return low in {"may leave", "may leave this machine", "allowed", "can leave", "can leave this machine"}
 
 
-def _budget(text: str) -> Budget:
-    if text.strip().lower() in ("none", "no", "off", "no cap", "unlimited"):
-        return NO_BUDGET
-    m = re.search(r"\$\s*(\d+(?:\.\d+)?)", text)
-    if not m:
-        raise TrainfileError(f"budget needs a dollar amount, like '$40 a week': {text!r}")
-    period = None
-    low = text.lower()
-    for word, days in PERIODS.items():
-        if re.search(rf"\b(a|per|each|/)\s*{word}\b|\b{word}ly\b", low) or (word == "day" and "daily" in low):
-            period = days
-            break
-    return Budget(float(m.group(1)), period, text.strip())
-
-
 def gpu_list(text: str) -> list[str]:
     """``L40S or H100`` / ``H100, A100-80GB`` / ``l40s`` -> Modal's GPU names, checked against the ones
     OpenTrain can price (``modal_backend.RATES``)."""
@@ -250,7 +212,7 @@ def _watch(text: str) -> Watch:
 
 def _split(line: str) -> tuple[str, str]:
     low = line.lower()
-    for key in sorted((*KEYS, *NAMES), key=len, reverse=True):
+    for key in sorted((*KEYS, *NAMES, *RETIRED), key=len, reverse=True):
         if low.startswith(key) and (len(line) == len(key) or line[len(key)].isspace()):
             return key, line[len(key):].strip()
     parts = re.split(r"\s{2,}|\t", line, maxsplit=1)
@@ -267,6 +229,8 @@ def parse(text: str, path: str | None = None) -> Trainfile:
             continue
         key, value = _split(line)
         key = NAMES.get(key, key)
+        if key in RETIRED:
+            continue
         if key not in KEYS:
             raise TrainfileError(f"line {n}: unknown setting {key!r}. Known: "
                                  f"{', '.join(SHOWN.get(k, k) for k in KEYS)}")
@@ -282,8 +246,6 @@ def parse(text: str, path: str | None = None) -> Trainfile:
         first = words[0].lower().removeprefix("goal/") if words else ""
         kw["goal"] = first if first in GOALS and len(words) == 1 else "custom"
         kw["objective"] = raw["goal"].strip()
-    if "budget" in raw:
-        kw["budget"] = _budget(raw["budget"])
     if "promote" in raw:
         from opentrain.evals.rule import RuleError, parse
 
@@ -407,7 +369,7 @@ def chat_choice(project: Any, session_id: str | None) -> dict[str, str]:
 
 
 def for_chat(project: Any, session_id: str | None) -> Trainfile:
-    """The project's rules (budget, sealed share, gate, data, allowed models) with this chat's own trainer, base
+    """The project's rules (sealed share, gate, data, allowed models) with this chat's own trainer, base
     model and GPUs (each GPU left unpicked is the Trainfile's default). What to post-train is decided in the chat, from its goal: until it picks (``trainer_set``), ``chosen`` is
     False. Without a chat (the command line) the Trainfile's own lines apply."""
     from dataclasses import replace
@@ -429,7 +391,7 @@ AUTO_GPU = ("auto", "default", "by size", "by model size")
 
 
 NOT_CHOSEN = ("this chat has not picked the model it post-trains. Decide it from the goal (what calls the model, "
-              "its size and speed budget, the trainer that is set up: `recipe backends`), say it in the plan, then "
+              "its size and speed needs, the trainer that is set up: `recipe backends`), say it in the plan, then "
               "`recipe trainer base_model=... trainer=...`")
 
 
@@ -469,6 +431,8 @@ def set_values(directory: Path, values: dict[str, str]) -> Path:
     clean: dict[str, str | None] = {}
     for key, value in values.items():
         key = NAMES.get(key, key)
+        if key in RETIRED:
+            continue
         if key not in KEYS:
             raise TrainfileError(f"unknown setting {key!r}")
         v = str(value).strip()

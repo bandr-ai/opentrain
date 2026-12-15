@@ -124,7 +124,7 @@ class _Log:
 
 def optimize(state: Path, directory: Path, dataset: str, *, task_model: str, reflection_model: str,
              seed_prompt: str | None = None, budget: int = DEFAULTS["budget"], minibatch: int = DEFAULTS["minibatch"],
-             val_rows: int = DEFAULTS["val_rows"], judge_model: str | None = None, max_usd: float | None = None,
+             val_rows: int = DEFAULTS["val_rows"], judge_model: str | None = None,
              cancelled: Callable[[], bool] | None = None, log: Callable[[str], None] | None = None,
              seed: int = 0, exclude: list[str] | None = None) -> dict[str, Any]:
     """Run GEPA on ``dataset``'s training rows (less ``exclude``, a ladder's dev slice) and return the best prompt
@@ -157,7 +157,7 @@ def optimize(state: Path, directory: Path, dataset: str, *, task_model: str, ref
         return c.text
 
     def stop(_state: Any) -> bool:
-        return bool((cancelled and cancelled()) or (max_usd is not None and spent[0] > max_usd))
+        return bool(cancelled and cancelled())
 
     adapter = Adapter(state=state, directory=directory, meta=meta, task_model=task_model, judge_model=judge_model,
                       on_cost=on_cost)

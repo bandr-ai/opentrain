@@ -8,7 +8,7 @@ Each is read when it is used, from (first match wins):
 4. the default below.
 
 So the agent or the person sets one by editing a file, and the next job uses it. What OpenTrain enforces
-(sealed tasks, budgets, approvals) is not a setting.
+(sealed tasks, approvals) is not a setting.
 """
 
 from __future__ import annotations

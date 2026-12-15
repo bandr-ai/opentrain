@@ -95,7 +95,7 @@ recorded here for what it taught the harness, not as a result:
   are followed through a log on Modal);
 - the third ran on an A100 instead of the planned L40S and cost 1.7x its estimate, so the budget
   guard stopped it at step 22 of 30 with the adapter lost (estimates now price the dearest GPU
-  Modal may pick, and a job out of budget now stops at its next step and keeps its adapter).
+  Modal may pick; since then OpenTrain never stops a run over money: a job past its estimate warns and keeps going, and a stop the person asks for ends at the next step and keeps the adapter).
 
 Training reward over the 22 steps moved between 30% and 60% without a clear trend. A three-step
 RL smoke on the same model afterwards, with the fixes, ran end to end: reward 19% → 25%, $0.23.

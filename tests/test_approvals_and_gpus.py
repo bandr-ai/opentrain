@@ -71,8 +71,7 @@ def test_every_plan_refusal_names_its_gate_and_what_clears_it(tmp_path):
         plan.require(project, sid, "train")
     job = project.store.create("job", {"session_id": sid, "kind": "eval", "state": "succeeded", "cost_usd": 20.0})
     plan.link(project, sid, "s1", job["id"])
-    with pytest.raises(plan.PlanError, match=r"\(plan spend limit\).*To clear it: revise the plan"):
-        plan.require(project, sid, "command")
+    assert plan.require(project, sid, "eval")  # spend past the estimate is never a gate
 
 
 def test_an_attended_chat_is_told_to_wait_for_the_plan(tmp_path):
@@ -147,7 +146,8 @@ def test_a_proposal_grant_is_kept_across_a_restart(tmp_path):
     Proposals(project).grant(sid, ["spend", "job.start"], 2.0, source="prp_abcdef", kinds=["eval"])
     again = Proposals(project)  # the server restarted
     assert again.granted(sid, "spend", {"usd": 1.0})
-    assert not Proposals(project).granted(sid, "spend", {"usd": 2.5})  # what it spent is kept too
+    assert not Proposals(project).granted(sid, "spend", {"usd": 2.5})  # one approval, one job: a relaunch asks
+    assert Proposals(project).grants[sid][0]["spent_usd"] == 1.0  # what it spent is kept across a restart
 
 
 # ---------------------------------------------------------------- Modal apps an agent's command starts
@@ -219,11 +219,11 @@ def test_the_bill_of_a_command_jobs_modal_app_replaces_the_estimate(tmp_path):
 
 def test_an_app_that_outlives_its_command_job_is_billed_to_the_job_until_it_stops(tmp_path):
     """The job runs 12:15-12:45 and leaves its app up until 14:00; Modal bills $1 in each hour. The job stays
-    open while the app is up, the budget gets each hour as it is billed, and the job is final at $2."""
+    open while the app is up, the spend gets each hour as it is billed, and the job is final at $2."""
     from test_billing import H13 as h13
 
-    from opentrain.kernel import billing, trainfile
-    from opentrain.kernel.budget import Ledger
+    from opentrain.kernel import billing
+    from opentrain.kernel.spend import Ledger
 
     project, sid = _project(tmp_path)
     j = project.store.create("job", {"session_id": sid, "kind": "command", "title": "launch", "state": "succeeded",
@@ -232,7 +232,7 @@ def test_an_app_that_outlives_its_command_job_is_billed_to_the_job_until_it_stop
     rows = [{"object_id": "ap-agent", "description": "my-app", "interval_start": "2026-12-01T12:00:00", "cost": "1"}]
     report = lambda **k: rows  # noqa: E731
     up = [{"app_id": "ap-agent", "state": "deployed", "stopped_at": None}]
-    spent = lambda: Ledger(project.state, trainfile.for_project(project.directory).budget).committed()  # noqa: E731
+    spent = lambda: Ledger(project.state).committed()  # noqa: E731
 
     assert billing.reconcile(project, now=h13 + 600, report=report, apps=up) == 1  # hour 12 is billed
     got = project.store.get("job", j["id"])
@@ -240,7 +240,7 @@ def test_an_app_that_outlives_its_command_job_is_billed_to_the_job_until_it_stop
     rows.append({**rows[0], "interval_start": "2026-12-01T13:00:00"})  # the app is still up: hour 13 bills too
     assert billing.reconcile(project, now=h13 + 3000, report=report, apps=up) == 1
     got = project.store.get("job", j["id"])
-    assert got["cost_usd"] == 2.0 and got["cost_source"] == "estimate" and spent() == 1.5  # the budget sees it
+    assert got["cost_usd"] == 2.0 and got["cost_source"] == "estimate" and spent() == 1.5  # the spend sees it
 
     stopped = [{"app_id": "ap-agent", "state": "stopped", "stopped_at": "2026-12-01 14:00:00+00:00"}]
     assert billing.reconcile(project, now=h13 + 3600 + 600, report=report, apps=stopped) == 0  # not settled yet
@@ -253,14 +253,13 @@ def test_an_app_that_outlives_its_command_job_is_billed_to_the_job_until_it_stop
 
 
 def _open_app_job(tmp_path):
-    """A command job whose Modal app is still up, its $0.25 estimate already in the budget."""
+    """A command job whose Modal app is still up, its $0.25 estimate already in the spend."""
     from test_billing import H13 as h13
 
-    from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import Ledger
+    from opentrain.kernel.spend import Ledger
 
     project, sid = _project(tmp_path)
-    led = Ledger(project.state, trainfile.for_project(project.directory).budget)
+    led = Ledger(project.state)
     led.charge(0.25, "launch (estimate)")
     j = project.store.create("job", {"session_id": sid, "kind": "command", "title": "launch", "state": "succeeded",
                                      "cost_usd": 0.25, "cost_source": "estimate", "modal_apps": ["ap-agent"],
@@ -270,7 +269,7 @@ def _open_app_job(tmp_path):
 
 def test_a_bill_whose_job_write_failed_is_not_charged_again_when_the_bill_grows(tmp_path, monkeypatch):
     """The ledger took the $1 bill, then marking the job failed: the $2 bill next time charged the first
-    correction again (the budget saw $2.75)."""
+    correction again (the spend saw $2.75)."""
     from opentrain.kernel import billing
 
     project, j, led, h13 = _open_app_job(tmp_path)

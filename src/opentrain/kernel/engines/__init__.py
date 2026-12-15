@@ -8,7 +8,7 @@ A model is named ``provider/model`` (``anthropic/claude-opus-5-5``, ``openrouter
   ``vllm`` and any ``providers`` entry in ``opentrain.jsonc`` with a ``base_url``.
 - Agent providers: ``claude-code``, ``codex`` and ``cursor``. They run the user's own CLI under their
   own login; that CLI runs its own loop and calls OpenTrain's tools back through the MCP bridge,
-  so permissions, budget and the event log apply exactly as with a direct provider.
+  so permissions, spend and the event log apply exactly as with a direct provider.
 
 Credentials come from the auth store (``opentrain`` ``/connect``) first, then the environment.
 """

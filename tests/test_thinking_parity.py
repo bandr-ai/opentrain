@@ -147,7 +147,7 @@ def _trained(tmp_path, monkeypatch, thinking):
 
     state = tmp_path / ".opentrain"
     state.mkdir()
-    srv = RunService(state, "trainer", None, trainfile.parse(f"trainer  modal\nbase model  {BASE}\nbudget  $5 a week"))
+    srv = RunService(state, "trainer", None, trainfile.parse(f"trainer  modal\nbase model  {BASE}"))
     rid = srv.ledger.reserve(1.0, "training", srv.run.run_id)
 
     class B:

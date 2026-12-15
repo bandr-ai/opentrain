@@ -9,13 +9,13 @@ from opentrain.evals import gate
 from opentrain.evals.registry import Registry
 from opentrain.evals.rule import Rule
 from opentrain.kernel import trainfile
-from opentrain.kernel.budget import BudgetExceeded, Ledger
 from opentrain.kernel.record import RunRecord
+from opentrain.kernel.spend import Ledger
 
 PLAN_TRAINFILE = """\
 # Trainfile
 goal         speed
-budget       $40 a week, model tokens and compute together
+budget       $40 a week, model tokens and compute together   # retired: read and ignored
 promote      beats current on held-out, no task regresses
 runtime      claude -p
 trainer      tinker
@@ -28,7 +28,7 @@ watch        when 30 new sessions arrive, or nightly
 def test_trainfile_from_the_plan_parses():
     tf = trainfile.parse(PLAN_TRAINFILE)
     assert tf.goal == "speed"
-    assert tf.budget.dollars == 40 and tf.budget.period_days == 7
+    assert not hasattr(tf, "budget")  # an old Trainfile's budget line still loads, and caps nothing
     assert tf.runtime == "claude"
     assert tf.base_model == "qwen-27b"
     assert tf.watch.new_sessions == 30 and tf.watch.nightly
@@ -39,17 +39,16 @@ def test_default_trainfile_parses():
     assert trainfile.parse(trainfile.DEFAULT).heldout_fraction == pytest.approx(0.3)
 
 
-@pytest.mark.parametrize("bad", ["goal", "budget  lots", "colour  blue", "goal  speed\ngoal  cost",
+@pytest.mark.parametrize("bad", ["goal", "colour  blue", "goal  speed\ngoal  cost",
                                  "runtime  emacs", "heldout  150%"])
 def test_trainfile_rejects(bad):
     with pytest.raises(trainfile.TrainfileError):
         trainfile.parse(bad)
 
 
-def test_budget_periods():
-    assert trainfile.parse("budget  $5 per run").budget.period_days is None
-    assert trainfile.parse("budget  $5 a day").budget.period_days == 1
-    assert trainfile.parse("budget  $100 monthly").budget.period_days == 30
+def test_a_retired_budget_line_is_ignored_whatever_it_says():
+    for line in ("budget  $5 per run", "budget  $5 a day", "budget  lots"):
+        assert trainfile.parse(f"goal  speed\n{line}\n").goal == "speed"
 
 
 def test_run_record_is_append_only_and_chained(tmp_path):
@@ -72,24 +71,21 @@ def test_run_record_is_append_only_and_chained(tmp_path):
     assert rr.get(run.run_id[:15]).run_id == run.run_id
 
 
-def test_ledger_refuses_overspend(tmp_path):
-    led = Ledger(tmp_path, trainfile.Budget(10, 7, "$10 a week"))
+def test_ledger_records_and_never_refuses(tmp_path):
+    led = Ledger(tmp_path)
     r1 = led.reserve(6, "train")
-    with pytest.raises(BudgetExceeded):
-        led.reserve(5, "sample")
+    led.reserve(500, "sample")  # far past any figure: still recorded, never refused
     led.settle(r1, 3.5)
-    assert led.remaining() == 6.5
+    assert led.committed() == 503.5
     r2 = led.reserve(6, "sample")
     led.release(r2)
-    assert led.remaining() == 6.5
+    assert led.committed() == 503.5
 
 
-def test_per_run_budget_is_scoped_to_run(tmp_path):
-    led = Ledger(tmp_path, trainfile.Budget(5, None, "$5 per run"))
+def test_spend_is_scoped_to_its_chat(tmp_path):
+    led = Ledger(tmp_path)
     led.settle(led.reserve(5, "x", run_id="a"), 5)
-    assert led.remaining("b") == 5
-    with pytest.raises(BudgetExceeded):
-        led.reserve(1, "y", run_id="a")
+    assert led.committed("b") == 0 and led.committed("a") == 5 and led.committed() == 5
 
 
 S = gate.Score
@@ -222,10 +218,10 @@ def test_verify_reference_passes_and_noop_fails(tmp_path, repo):
     assert git(repo, "worktree", "list").count("\n") == 0  # cleaned up
 
 
-def test_per_run_budget_counts_settled_amount(tmp_path):
-    led = Ledger(tmp_path, trainfile.Budget(5, None, "$5 per run"))
+def test_a_chats_spend_counts_the_settled_amount(tmp_path):
+    led = Ledger(tmp_path)
     led.settle(led.reserve(5, "x", run_id="a"), 1)
-    assert led.remaining("a") == 4
+    assert led.committed("a") == 1
 
 
 def test_heldout_id_can_never_be_added_to_training(tmp_path):

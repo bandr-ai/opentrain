@@ -22,7 +22,7 @@ from opentrain.recipes import hardware
     ("KeyError: 'messages'", "data"),
     ("modal.exception.FunctionTimeoutError: function timed out", "timeout"),
     ("https://x.modal.run/v1 did not come up: connection refused", "cold_start"),
-    ("BudgetExceeded: the week's budget is spent", "refused"),
+    ("ToolError: refused by the plan: the person removed this step", "refused"),
     ("ConnectionResetError: [Errno 54] connection reset by peer", "infrastructure"),
 ])
 def test_a_failed_jobs_log_names_its_kind_with_the_line_and_a_fix(line, kind):
@@ -86,7 +86,7 @@ def test_a_running_job_going_wrong_without_failing_is_named():
             "curve": [[i / 10, 1.0 + i * 0.1] for i in range(10)]}
     kinds = {w["kind"] for w in failures.warnings(base, {"cost_usd": 2.0, "last_save_at": now - 1900,
                                                          "save_every_s": 600}, now)}
-    assert kinds == {"quiet", "loss_rising", "over_estimate", "saves_stopped"}
+    assert kinds == {"quiet", "loss_rising", "over_estimate_1.5x", "saves_stopped"}
     nan = failures.warnings({"moved_at": now}, {"loss": math.nan}, now)
     assert [w["kind"] for w in nan] == ["loss_nan"]
     assert failures.warnings({"moved_at": now, "curve": [[0, 2.0], [1, 1.0]]}, {"loss": 1.0}, now) == []

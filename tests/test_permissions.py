@@ -154,10 +154,10 @@ def test_interrupt_cancels_a_pending_ask(live, asking):
     assert _tools(c, s["id"])[0]["state"] == "error"
 
 
-def test_the_agents_own_tokens_never_touch_the_budget(live):
-    """The budget is for training, compute and the jobs' API calls. The agent's model is the person's own
-    spend: shown on the chat, never drawn from the budget, and it never stops a turn."""
-    (live.proj / "Trainfile").write_text("goal speed\nbudget $1 a week\n")
+def test_the_agents_own_tokens_are_not_in_the_chats_spend(live):
+    """A chat's spend is training, compute and the jobs' API calls. The agent's model is the person's own:
+    shown on the chat's session, never in its spend, and it never stops a turn."""
+    (live.proj / "Trainfile").write_text("goal speed\n")
     c = live.client(live.proj)
     ScriptedProvider.register("p5", [["a"], ["b"], ["c"]], cost=0.6)
     s = c.post("/api/session", {"model": "scripted/p5"})
@@ -165,9 +165,9 @@ def test_the_agents_own_tokens_never_touch_the_budget(live):
         c.post(f"/api/session/{s['id']}/prompt", {"text": text})
         c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
     msgs = c.get(f"/api/session/{s['id']}/message")
-    assert not any("budget" in (m.get("error") or "") for m in msgs)
+    assert not any(m.get("error") for m in msgs if m["role"] == "assistant")
     assert c.get(f"/api/session/{s['id']}")["cost"] == pytest.approx(1.2)
-    assert c.get("/api/board")["budget"]["spent_usd"] == 0
+    assert c.get(f"/api/board?session_id={s['id']}")["spend"]["total_usd"] == 0
 
 
 def test_unattended_proposals_never_wait(live):

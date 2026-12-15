@@ -54,8 +54,8 @@ export function LiveRun({ job }: { job: Job }) {
   const elapsed = started ? (job.time?.ended ?? now) - started : 0;
   const exp = job.experiment;
 
-  const stop = running && <button className="btn sm ghost" disabled={job.detail === "cancelling"}
-    onClick={() => api.post(`/api/job/${job.id}/cancel`).catch(toastError)}>{job.detail === "cancelling" ? "Stopping…" : "Stop"}</button>;
+  const stop = running && <button className="btn sm ghost" disabled={job.detail === "cancelling" || !!job.stopping}
+    onClick={() => api.post(`/api/job/${job.id}/cancel?keep=1`).catch(toastError)}>{job.stopping ? "Stopping at next step…" : job.detail === "cancelling" ? "Stopping…" : "Stop"}</button>;
 
   const head = (
     <header className="lr-head">

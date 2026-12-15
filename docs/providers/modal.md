@@ -24,7 +24,7 @@ Neither bills for compute.
 **Training.** A detached worker runs the app and follows its events.
 - **Start:** the app id is recorded in the job file (`modal_app`) and in `gpus.json` before the first step.
 - **Success:** the adapter is saved, then `modal app stop -y <app>` runs, then the job log says `GPU released`.
-- **Failure, cancel, budget stop, or the worker getting SIGTERM:** the same stop runs from a `finally`.
+- **Failure, cancel, a stop the person asked for, or the worker getting SIGTERM:** the same stop runs from a `finally`.
 - **Dropped connection:** the app keeps going on Modal. The worker follows the Dict, and stops the app
   when the job ends, or after 3 hours with no news.
 - **Worker dead** (laptop asleep, process killed): the next status check, or a cancel, stops the app

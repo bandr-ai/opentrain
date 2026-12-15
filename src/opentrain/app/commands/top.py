@@ -306,8 +306,9 @@ def _describe_permission(req: dict[str, Any]) -> str:
     a, res, meta = req.get("action"), req.get("resources") or [], req.get("metadata") or {}
     who = f"{req.get('agent', 'agent')} wants to "
     if a == "spend":
-        left = meta.get("budget_remaining_usd")
-        return who + f"spend {res[0] if res else ''}" + (f"   (GPU budget left ${left:.2f})" if left is not None else "")
+        spent = meta.get("chat_spend_usd")
+        return who + f"spend {res[0] if res else ''}" + (f"   (this chat has spent ${spent:.2f})"
+                                                          if spent is not None else "")
     if a == "upload":
         return who + f"upload {meta.get('what', 'data')} to {res[0] if res else 'the trainer'}"
     if a == "job.start":
@@ -584,11 +585,10 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--model", help="provider/model for the engine")
     r.add_argument("--session", help="continue this session")
     r.add_argument("--yes", action="store_true",
-                   help="approve the plan and every ask (spend, upload, run) without prompting, within the "
-                        "Trainfile budget")
+                   help="approve the plan and every ask (spend, upload, run) without prompting")
     r.add_argument("--autonomous", action="store_true",
                    help="autonomous mode: OpenTrain approves its own plan and steps, takes its recommended answers "
-                        "and carries the work to the end, within the Trainfile budget")
+                        "and carries the work to the end")
     r.add_argument("--json", action="store_true", help="print events as JSON lines")
     r.add_argument("--detach", action="store_true",
                    help="return when the agent's turn ends, even if a job it started is still running")
