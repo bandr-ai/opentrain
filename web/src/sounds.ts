@@ -7,7 +7,7 @@ const KEY = "ot.sounds";
 
 export type SoundSettings = { mode: HearCtx["mode"]; volume: number };
 
-export const DEFAULT_SOUNDS: SoundSettings = { mode: "all", volume: 0.7 };
+const DEFAULT_SOUNDS: SoundSettings = { mode: "all", volume: 0.7 };
 
 const SRC: Record<Cue, string> = {
   "reply-complete": "/sounds/reply-complete.mp3",
@@ -66,7 +66,7 @@ export function armAudio(): void {
   }
 }
 
-export function playCue(cue: Cue, volume: number): void {
+function playCue(cue: Cue, volume: number): void {
   const a = clip(cue);
   a._unlock = null;
   try {

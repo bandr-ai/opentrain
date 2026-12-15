@@ -38,7 +38,7 @@ function ago(t?: number): string {
   return `${Math.floor(s / 86400 / 30)}mo`;
 }
 
-export function useProjects(reloadKey: unknown) {
+function useProjects(reloadKey: unknown) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   useEffect(() => {
     let live = true;

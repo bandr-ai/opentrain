@@ -10,7 +10,7 @@ const NO_TEXT = new Set(["decontaminate", "sealed"]);
 const num = (n: number | null | undefined) => (n == null ? "—" : Math.round(n).toLocaleString());
 const short = (s: string | null | undefined, n = 12) => (s ? s.slice(0, n) : "—");
 
-export function outputLabel(m: Manifest) {
+function outputLabel(m: Manifest) {
   const o = m.output!;
   const n = o.count ?? 0;
   if (o.kind === "rl") return o.tasks != null ? `${plural(o.tasks, "RL environment")}` : `${num(o.count)} ${o.unit}`;

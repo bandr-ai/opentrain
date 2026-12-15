@@ -55,7 +55,7 @@ const NEEDS: Record<string, string> = {
   serve: "serves a model", webfetch: "fetches from the web",
 };
 
-export function describe(p: Permission) {
+function describe(p: Permission) {
   const r = p.resources.join(", ");
   const md = p.metadata || {};
   switch (p.action) {

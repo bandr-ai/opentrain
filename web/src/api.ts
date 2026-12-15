@@ -127,7 +127,7 @@ export type ExperimentAttempt = {
   /** What the model is doing right now, read live from the agent's own stream. No detail on sealed runs. */
   doing?: { tool: string; detail?: string | null; steps?: number | null; at: number };
 };
-export type Experiment = {
+type Experiment = {
   version: number; revision: number; sealed: boolean; expected: number;
   started: number; ended?: number; last_activity: number; heartbeat: number; attempts: ExperimentAttempt[];
 };
@@ -270,7 +270,7 @@ export type Status = {
 
 // ------------------------------------------------------------------ a chat's plan
 
-export type PlanStepState = "planned" | "ready" | "skipped" | "running" | "succeeded" | "failed" | "cancelled";
+type PlanStepState = "planned" | "ready" | "skipped" | "running" | "succeeded" | "failed" | "cancelled";
 
 export type PlanStep = {
   parallel_group?: string;
@@ -380,7 +380,7 @@ export type TrainRun = {
   time?: { created?: number; started?: number; ended?: number };
 };
 
-export type Gate = {
+type Gate = {
   promote: boolean;
   reasons: string[];
   rows?: number;
@@ -414,8 +414,8 @@ export type Board = {
   coding?: { tasks: number; heldout: number; examples: number };
 };
 
-export type GridCell = { passed: boolean; score: number; error?: string | null; answer?: string | null; reason?: string | null };
-export type GridRow = { id: string; cells: Record<string, GridCell>; disagree: boolean; prompt?: string; reference?: string | null };
+type GridCell = { passed: boolean; score: number; error?: string | null; answer?: string | null; reason?: string | null };
+type GridRow = { id: string; cells: Record<string, GridCell>; disagree: boolean; prompt?: string; reference?: string | null };
 export type Grid = { dataset: string; columns: ScoreRow[]; rows: GridRow[]; revealed: boolean };
 
 export type ServerEvent = { type: string; data: any; time: number; seq?: number };

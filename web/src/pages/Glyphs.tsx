@@ -9,19 +9,6 @@ const svg = (size: number, className?: string) => ({
   strokeLinecap: "round" as const, strokeLinejoin: "round" as const, className, "aria-hidden": true,
 });
 
-/** A model: a score that steps up version by version. */
-export function GlyphClimb({ size = 28, className }: P) {
-  return (
-    <svg {...svg(size, className)}>
-      <path d="M5 25.5H12.5V18H20V10H27" />
-      <circle cx="5" cy="25.5" r="1.9" fill="var(--raised)" />
-      <circle cx="12.5" cy="18" r="1.9" fill="var(--raised)" />
-      <circle cx="20" cy="10" r="1.9" fill="var(--raised)" />
-      <circle cx="27" cy="10" r="2.4" className="gl-hot" />
-    </svg>
-  );
-}
-
 /** Coding, from your history: a terminal session. */
 export function GlyphTerminal({ size = 28, className }: P) {
   return (
@@ -58,7 +45,8 @@ export function GlyphCaret({ size = 28, className }: P) {
    slices lower on the page and each hiding what is behind it) make a mound, and a switchback trail climbs it from
    the near foot to the summit. The trail draws itself once, then its dashes keep walking uphill. */
 
-export const W = 360, H = 170, N = 15, XC = 222, PEAK = 7;
+export const W = 360, H = 170, N = 15;
+const XC = 222, PEAK = 7;
 
 function ridge(i: number, x: number) {
   const base = 34 + i * 8.2;

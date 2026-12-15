@@ -437,7 +437,7 @@ const madeAPage = (e: ServerEvent) =>
 
 /** Pages with a decision nobody has made yet, newest first. A plan is approved on the chat's live plan, not on
  *  a page, so an older plan page's open question is not one. */
-export function openDecisions(artifacts: Artifact[] | null): Artifact[] {
+function openDecisions(artifacts: Artifact[] | null): Artifact[] {
   return (artifacts || []).filter((a) => a.decision && !a.decision.chosen && !PLAN_PAGES.has(a.kind));
 }
 

@@ -22,7 +22,7 @@ function parse(raw: string, i: number): Line {
 }
 
 /** The job whose log is worth showing: a running one (the newest), else the one that ended last. */
-export function logJob(jobs: Job[]): Job | undefined {
+function logJob(jobs: Job[]): Job | undefined {
   const running = jobs.filter((j) => j.state === "running").sort((a, b) => (b.time?.started || 0) - (a.time?.started || 0));
   if (running.length) return running[0];
   return [...jobs].sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0))[0];

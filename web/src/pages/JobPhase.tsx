@@ -9,7 +9,7 @@ const LOG_TAIL = 20; // read back this far for a phase line; show only the newes
 const SHOWN = 5;
 
 /** The phase a running job is in, from its newest log lines (newest first wins), else from its detail. */
-export function phaseOf(job: Job, lines: string[]): string {
+function phaseOf(job: Job, lines: string[]): string {
   void lines; // logs are diagnostics, not lifecycle evidence
   if (job.detail && !looksRaw(job.detail)) return job.detail;
   if (job.kind === "train" && job.loss != null) return `Training · loss ${job.loss.toFixed(3)}`;
@@ -21,7 +21,7 @@ function looksRaw(s: string): boolean {
 }
 
 /** What a job has cost so far, and whether that is an estimate or Modal's bill. */
-export function costLine(job: Job): string {
+function costLine(job: Job): string {
   const est = job.estimate_usd ? ` of about ${money(job.estimate_usd)}` : "";
   if (!job.cost_usd) return job.estimate_usd ? `about ${money(job.estimate_usd)} planned` : "";
   if (job.cost_source === "modal") return `${money(job.cost_usd)} · billed by Modal`;
