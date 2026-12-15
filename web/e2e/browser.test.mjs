@@ -102,7 +102,7 @@ test("Settings: the project's rules as a form (no model picker), saved to the Tr
   p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(page(A, "#/settings"));
   await until(async () => (await p.getByText("Scoring limit").count()) > 0);
-  for (const rule of ["GPU budget", "Your data", "Sealed tasks"]) assert.ok((await p.getByText(rule, { exact: true }).count()) > 0, rule);
+  for (const rule of ["Spent", "Your data", "Sealed tasks"]) assert.ok((await p.getByText(rule, { exact: true }).count()) > 0, rule);
   assert.equal(await p.getByText("Base model", { exact: true }).count(), 0); // each chat picks its own model
   await p.getByLabel("Scores per chat").fill("5");
   await p.getByRole("button", { name: /^Save/ }).click();
