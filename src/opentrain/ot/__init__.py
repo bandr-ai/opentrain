@@ -49,7 +49,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                "import them, score them as training examples, and name what goes wrong (moments, themes)",
                {"list": "traces", "scan": "traces_scan", "import": "traces_import", "score": "traces_score",
                 "show": "trace_show", "moments": "moments", "themes": "themes", "themes_set": "themes_set",
-                "themes_choose": "themes_choose"}),
+                "themes_choose": "themes_choose", "profile": "traces_profile"}),
     "tasks": ("Verified coding tasks, each with a check that runs the repo's tests: mined from sessions and "
               "commits or generated from covered code, proved by controls, solved by a teacher, the newest sealed",
               {"mine": "tasks_mine", "from_history": "tasks_from_history", "generate": "tasks_generate",

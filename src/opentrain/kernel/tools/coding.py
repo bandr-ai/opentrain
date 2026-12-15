@@ -97,7 +97,8 @@ def import_traces(state: Path | None, sources: list[str] | None = None, since: s
         index.append({"trace": t.trace_id, "agent": t.agent, "path": t.path, "cwd": t.cwd, "repo": repo,
                       "started_at": t.started_at.isoformat() if t.started_at else None,
                       "requests": len(t.prompts), "edits": sum(1 for u in t.tool_uses() if changes_files(u)),
-                      "files_edited": len(t.edited_files), "examples": len(good),
+                      "files_edited": len(t.edited_files), "languages": languages_of(t.edited_files),
+                      "examples": len(good),
                       "moments": dict(Counter(m["kind"] for m in ms)), "models": t.models[:3]})
     if state is not None:
         d = state / "traces"
@@ -228,6 +229,65 @@ def themes_set(ctx, themes: list[dict[str, Any]]) -> Any:
     path.write_text(json.dumps(out, indent=1))
     return {"themes": out, "note": "They show on the data card as evidence. Train against a trainable theme seen in "
                                    "5+ sessions (themes_choose) and say so in a line, without asking (skill data/diagnose)."}
+
+
+LANGUAGES = {".py": "python", ".ts": "typescript", ".tsx": "typescript", ".js": "javascript", ".jsx": "javascript",
+             ".mjs": "javascript", ".go": "go", ".rs": "rust", ".java": "java", ".kt": "kotlin", ".swift": "swift",
+             ".rb": "ruby", ".php": "php", ".c": "c", ".h": "c", ".cc": "c++", ".cpp": "c++", ".cs": "c#",
+             ".scala": "scala", ".sql": "sql", ".sh": "shell", ".css": "css", ".html": "html", ".md": "docs",
+             ".ipynb": "python"}
+GENERATES = ("python", "typescript", "javascript", "go", "rust", "java")
+"""Languages ``tasks generate`` makes tasks in (``data/lang``; all but Python need Docker)."""
+
+
+def languages_of(paths: list[str]) -> dict[str, int]:
+    """Files edited per language, by extension."""
+    return dict(Counter(LANGUAGES.get(Path(p).suffix.lower(), "other") for p in paths))
+
+
+def traces_profile(ctx) -> Any:
+    """What the person uses their coding agent for, and how much of their own data there is to learn from.
+    A history is a profile and an eval more than a training set: it says which repos, languages and kinds of
+    work matter, and seals the newest work to measure on; its examples are usually far fewer than training
+    needs, so the volume comes from sources matched to this profile."""
+    from opentrain.data.tasks import HeldoutStore, Store
+
+    state = ctx.project.state
+    index = _read_jsonl(_dir(ctx) / "index.jsonl")
+    if not index:
+        raise ToolError("no traces imported yet: `traces scan`, then `traces import`")
+    coding = [r for r in index if r.get("edits")]
+    langs: Counter = Counter()
+    repos: dict[str, dict[str, Any]] = {}
+    for r in coding:
+        langs.update(r.get("languages") or {})
+        g = repos.setdefault(r.get("repo") or "(no repo)", {"sessions": 0, "languages": Counter(), "requests": 0})
+        g["sessions"] += 1
+        g["requests"] += int(r.get("requests") or 0)
+        g["languages"].update(r.get("languages") or {})
+    exs = _read_jsonl(_dir(ctx) / "examples.jsonl")
+    well = sum(1 for e in exs if ((e.get("meta") or {}).get("outcome") or {}).get("ended_well"))
+    moments = Counter()
+    for r in coding:
+        moments.update(r.get("moments") or {})
+    top = [k for k, _ in langs.most_common() if k not in ("other", "docs")][:4]
+    out = {"coding_sessions": len(coding), "sessions": len(index),
+           "repos": [{"repo": k, "sessions": v["sessions"], "requests": v["requests"],
+                      "languages": dict(v["languages"].most_common(3))}
+                     for k, v in sorted(repos.items(), key=lambda kv: -kv[1]["sessions"])[:12]],
+           "languages": dict(langs.most_common(8)),
+           "what_goes_wrong": dict(moments.most_common(6)),
+           "own_data": {"examples": len(exs), "ended_well": well, "training_tasks": len(Store(state).ids()),
+                        "sealed_tasks": len(HeldoutStore(state).ids())},
+           "volume_sources": {
+               "generated_tasks": [lang for lang in top if lang in GENERATES] or "none of the main languages: "
+               "generated tasks need Python, TypeScript/JavaScript, Go, Rust or Java with tests",
+               "public_trajectories": "`data public_traces` filtered to these languages (where= on the "
+                                      "dataset's language column) and kinds of work",
+               "teacher_passes": "a teacher solving generated tasks (`tasks teach`), only with the person's say"}}
+    if not any(r.get("languages") for r in coding):
+        out["note"] = "these traces were imported before languages were recorded: `traces import` again for them"
+    return out
 
 
 def themes(ctx) -> Any:
@@ -983,6 +1043,11 @@ def tools() -> list[Tool]:
           "work; false: a rule or setting fixes it) and the fix (the training data, or the rule).",
           S({"themes": {"type": "array", "items": {"type": "object"}}}, ["themes"]), themes_set, changes_state=True),
         T("themes", "The saved themes and which ones the person chose to fix.", S(), themes, verbatim=True),
+        T("traces_profile", "What the person uses their coding agent for, and how much of their own data there is. "
+          "Repos, languages and what goes wrong; examples that ended well, training and sealed tasks; and which "
+          "sources can add volume matched to it (generated tasks in these languages, public trajectories, a "
+          "teacher). Read it before planning training: a history is a profile and an eval, rarely enough data.",
+          S(), traces_profile),
         T("themes_choose", "Train against these themes: the trainable ones seen in 5+ sessions you read as real "
           "(data/diagnose), or ones the person named. Decide and say so in a line; never offer a menu of themes.",
           S({"names": strs}, ["names"]), themes_choose, changes_state=True),

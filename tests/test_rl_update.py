@@ -154,3 +154,4 @@ def test_on_tinker_an_update_resumes_the_training_save_of_the_weights_that_sampl
     world.sampled("s3", other.version, [("a", True), ("a", False)])
     with pytest.raises(ToolError, match="no training save on Tinker"):
         train.rl_update(world.ctx, sample="s3")
+

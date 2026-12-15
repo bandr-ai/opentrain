@@ -34,10 +34,36 @@ their Claude plan's limits, and it is not needed. Their history already is the f
 only they know it: what should their model be better at (repos or folders, kinds of work), and how do
 they want it done? Their CLAUDE.md is a good start for the rules (show lists the rules files it found). Save it with
 `eval personal` (`step=focus`: `about`, `repos`, `folders`, `rules`); items they want checked go in with
-`items`. Then `traces scan`, `traces import`, and `eval personal` (`step=build`). One line: sessions, repos,
-each track's sealed items. Its result gives **how their
+`items`. Then `traces scan`, `traces import`, `traces profile` and `eval personal` (`step=build`). One line: sessions,
+repos, main languages, each track's sealed items. Its result gives **how their
 agent did on this work, from their history**: the frontier reference for every later comparison; call
 it exactly that, never a measured score.
+
+## What their history is for, and where the volume comes from
+
+Their history is a **profile** and an **eval** first, and only a small part of the training data:
+- **Profile**: `traces profile` says which repos, languages and kinds of work they use the agent for, and what
+  goes wrong. Every data choice below follows it.
+- **Eval**: the newest ~30% of each repo's work is sealed. That is what "better" means for them.
+- **Their own examples**: the sessions that ended well teach their conventions and style. They are usually
+  tens to a few hundred after sealing, far fewer than a model needs to get more capable: SWE-Gym trained on
+  491 trajectories, SWE-smith on 5,016, and R2E-Gym's 14B kept improving to 800.
+
+So size the volume before you plan training, from the profile's counts, and say it in one line ("312
+examples of yours, 40 training tasks: enough to learn your style, not enough to get better at the work").
+Then add volume matched to the profile, cheapest and closest first:
+1. **Generated tasks in their repos** (`tasks generate`, step 2): their code, their tests, hundreds per repo.
+   The best volume there is, when their main languages are ones it supports (the profile says).
+2. **Public trajectories matched to the profile** (`data public_traces`): same languages (`where` on the
+   dataset's language column), same kinds of work. This is the coding version of searching for data
+   (data/find); weight it in the data recipe's mix.
+3. **A teacher's passes on generated tasks** (`tasks teach`): only when the person agreed to use their
+   Claude plan or a key for it.
+
+Expect what the volume allows, and say it: their examples alone move style and conventions; a capability
+gain needs the volume above, and the sealed eval is the judge. Without any volume source (an unsupported
+language, no tests, no public data that fits), say so before proposing paid training: a better prompt
+(`run prompt` with their CLAUDE.md) may be the honest first step.
 
 ## SFT does not depend on task mining
 
@@ -64,7 +90,7 @@ mining status belong on that page even before a paid approval plan can be estima
   `rejections` first: environment and reference failures are usually the machine (a missing tool, the
   wrong runner), fixed per repo with `tasks repo_env` and then mined again; only then raise `limit` (mining
   again reaches older commits) or `max_lines`.
-- `tasks generate` on each repo with tests (Python, pytest today), `limit` 100 to start: bugs its own
+- `tasks generate` on each repo with tests (Python; TypeScript/JavaScript, Go, Rust and Java in Docker), `limit` 100 to start: bugs its own
   tests catch, in their code. This is the volume the ladder needs (hundreds of verified training
   tasks); SWE-smith and R2E-Gym found such synthetic tasks train about as well as real ones.
   What each level is and which languages need Docker: references/task-levels.md.
@@ -82,11 +108,12 @@ Ask only what to connect when none is.
 
 `cook set` both recipes, with the idea under test:
 - **data**: their sessions that ended well, verified passes, generated tasks' passes, the chosen
-  themes; whether and how much public data (`data public_traces`, the recipe's mix.public weight) is your call
-  from evidence: few good examples of their own or a large personal eval gap argue for it, and an ablation
-  on the sealed personal eval (with vs without the share) settles it; state sources, shares and licenses;
-  what is left out (sealed tasks' sessions, sessions that did not end well, loops) and why.
-- **training**: rung 1 then rung 2 of the ladder (SFT, then a keep-what-passes round); the student;
+  themes, and public trajectories matched to the profile. The shares follow the volume count above: few
+  examples of their own means a larger public share. An ablation on the sealed personal eval (with vs
+  without the public share) settles it. State sources, shares and licenses, and what is left out (sealed
+  tasks' sessions, sessions that did not end well, loops) and why.
+- **training**: rung 1 then rung 2 (SFT, then a keep-what-passes round); RL rounds (`run rl`, post-train
+  "Driving RL rounds") only when sampling shows enough training tasks it solves sometimes; the student;
   rank 32, lr 1e-4, 2 epochs unless the data says otherwise (references/recipes.md), and why.
 
 ## 4. One plan, one go-ahead
