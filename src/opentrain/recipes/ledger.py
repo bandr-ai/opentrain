@@ -8,7 +8,7 @@ A row is written whenever a version goes through a gate (``dataset_promote``, ``
 dataset or goal, the task kind, the method (``prompt``, ``sft``, ``rl``...), the base model and its size, the
 trainer, the full recipe it trained with (``recipe``: epochs, LoRA rank, learning rate, batch size, max length,
 seed, and the loop's steps and samples), the training data (``data``: its hash, the data recipe's hash, rows),
-the baseline it was scored against, the held-out score difference with its paired 95% bootstrap interval, and
+the baseline it was scored against, the held-out score difference with its paired test (``paired``), and
 what the version cost to make (dollars, minutes).
 
 ``scoreboard`` reads it back per dataset: the best recipe by gain per dollar, and each run's regret (the
@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from opentrain.evals.rule import CHANCE, MIN_GAIN
 from opentrain.kernel.state import read_jsonl, write_jsonl
 
 MIN_USD = 0.01
@@ -36,14 +37,17 @@ def _path(state: Path) -> Path:
     return state / "recipes" / "ledger.jsonl"
 
 
-def paired(candidate: dict[str, float], baseline: dict[str, float]) -> dict[str, Any]:
-    """Mean score difference over the rows (or tasks) both were scored on, with its 95% bootstrap interval."""
-    from opentrain.evals.harness.decisions.stats import bootstrap
+def paired(candidate: dict[str, float], baseline: dict[str, float], chance: float = CHANCE) -> dict[str, Any]:
+    """Mean score difference over the rows (or tasks) both were scored on, by the gate's paired test
+    (``stats.paired_test``): ``ci`` its interval (two-sided at ``level``), ``p`` the one-sided chance of a gain this
+    size, ``better`` whether ``p`` clears ``chance``, ``decided`` False when the rows cannot tell a gain of 5 points
+    from none (better beyond chance, or ruled out: anything else is undecided and teaches nothing)."""
+    from opentrain.evals.harness.decisions.stats import paired_test
 
     common = sorted(set(candidate) & set(baseline))
-    diffs = [float(candidate[i]) - float(baseline[i]) for i in common]
-    delta = sum(diffs) / len(diffs) if diffs else 0.0
-    return {"rows": len(common), "delta": round(delta, 4), "ci": list(bootstrap(diffs))}
+    t = paired_test([float(candidate[i]) for i in common], [float(baseline[i]) for i in common], chance=chance)
+    return {"rows": len(common), "delta": t["gain"], "ci": list(t["interval"]), "level": t["level"], "p": t["p"],
+            "better": t["better"], "decided": t["better"] or t["interval"][1] < MIN_GAIN}
 
 
 def _home_path() -> Path:

@@ -14,7 +14,7 @@ type Setting = { key: string; name: string; explain: string; value: string };
 type SettingsT = {
   path: string | null; exists: boolean; error: string | null; text: string; settings: Setting[]; target: string;
   ignored: { path: string; text: string } | null;
-  spent: number | null; sealed: { sealed: number; training: number } | null;
+  spent: number | null; api_spent: number | null; sealed: { sealed: number; training: number } | null;
 };
 type Conn = {
   id: string; name: string; group: string; what: string; env?: string | null; url?: string; connected: boolean;
@@ -46,8 +46,8 @@ export default function Settings() {
 
 // ------------------------------------------------------------------ this project: the Trainfile as a form
 //
-// Only the rules every chat shares: the server keeps them and no chat can change them (budget, data, the gate,
-// the sealed share). What to post-train is not here: each chat picks its base model and trainer from its own goal.
+// Only the rules every chat shares: the server keeps them and no chat can change them (the optional GPU budget,
+// data, the gate, the sealed share). What to post-train is not here: each chat picks its base model and trainer from its own goal.
 // Every rule is a real control, not free text, so no phrasing can quietly flip a safety rule.
 
 const PERIODS = [["week", "a week"], ["day", "a day"], ["month", "a month"], ["run", "per chat"]] as const;
@@ -60,8 +60,9 @@ function parseBudget(v: string): { dollars: string; period: string } {
   const period = /day|daily/.test(low) ? "day" : /month/.test(low) ? "month" : /week/.test(low) ? "week" : "run";
   return { dollars: d, period };
 }
+// No dollars: no budget line, so no cap (spend is still shown).
 const budgetText = (dollars: string, period: string) =>
-  `$${dollars || 0} ${PERIODS.find(([p]) => p === period)?.[1] ?? "a week"}, model tokens and compute together`;
+  dollars ? `$${dollars} ${PERIODS.find(([p]) => p === period)?.[1] ?? "a week"}` : "";
 const mayLeave = (v: string) => ["may leave", "may leave this machine", "allowed", "can leave", "can leave this machine"]
   .includes(v.toLowerCase().split(/\s+/).join(" "));
 const home = (p?: string | null) => (p || "").replace(/^\/Users\/[^/]+/, "~");
@@ -98,6 +99,7 @@ function Project() {
   const pct = (draft.heldout ?? "30%").replace(/\s*%\s*$/, "");
   const win = { week: "this week", day: "today", month: "this month", run: "" }[b.period] ?? "";
   const limit = Number(b.dollars) || 0;
+  const windowed = limit > 0 && b.period !== "run";  // spend in the budget's window, against the cap
 
   return (
     <section className="proj-set">
@@ -116,19 +118,26 @@ function Project() {
 
       {asText ? <AsText data={data} onSaved={() => { setAsText(false); after(); }} /> : (
         <>
-          <Row title="Budget" explain="GPUs and model calls together. Work stops here.">
+          <Row title="GPU budget" explain="Optional. Caps GPU spend: training, serving and scoring on your GPU accounts. Empty: no cap.">
             <div className="budget-in">
               <span>$</span>
-              <input className="input" inputMode="decimal" value={b.dollars} aria-label="Dollars"
+              <input className="input" inputMode="decimal" value={b.dollars} aria-label="Dollars" placeholder="no cap"
                 onChange={(e) => set({ budget: budgetText(e.target.value.replace(/[^\d.]/g, ""), b.period) })} />
-              <select className="input" value={b.period} aria-label="Per" onChange={(e) => set({ budget: budgetText(b.dollars, e.target.value) })}>
+              <select className="input" value={b.period} aria-label="Per" disabled={!b.dollars}
+                onChange={(e) => set({ budget: budgetText(b.dollars, e.target.value) })}>
                 {PERIODS.map(([p, l]) => <option key={p} value={p}>{l}</option>)}
               </select>
             </div>
-            {data.spent != null && b.period !== "run" && (
+            {data.spent != null && (
               <div className="spend">
-                <div className="spend-bar"><i style={{ width: `${Math.min(100, limit ? (data.spent / limit) * 100 : 0)}%` }} /></div>
-                <span className="small muted">${data.spent.toFixed(2)} spent {win} · ${Math.max(0, limit - data.spent).toFixed(2)} left</span>
+                {windowed && <div className="spend-bar"><i style={{ width: `${Math.min(100, (data.spent / limit) * 100)}%` }} /></div>}
+                <span className="small muted">
+                  {windowed
+                    ? `$${data.spent.toFixed(2)} of GPU time ${win} · $${Math.max(0, limit - data.spent).toFixed(2)} left`
+                    : `$${data.spent.toFixed(2)} of GPU time in this project so far${limit > 0 ? " · the cap applies to each chat" : ""}`}
+                  {data.api_spent ? ` · $${data.api_spent.toFixed(2)} on model APIs by jobs (not capped)` : ""}
+                </span>
+                <span className="small faint">The agent's own model is not counted here; its cost shows on each chat.</span>
               </div>
             )}
           </Row>

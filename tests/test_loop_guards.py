@@ -58,7 +58,7 @@ def test_a_third_identical_failing_call_never_runs(live):
     _run(c, s["id"], "go")
     tools = [p["tool"] for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"] if p["type"] == "tool"]
     assert [t["error"] for t in tools[:2]] == ["nope", "nope"]
-    assert tools[2]["error"].startswith("Not run: this exact boom call already failed 2 times")
+    assert tools[2]["error"].startswith("Not run: this exact `boom` call already failed 2 times")
 
 
 def test_an_unknown_verb_action_repeated_stops_the_turn(live):
@@ -263,3 +263,20 @@ def test_watching_a_running_job_is_reminded_once_then_stopped():
     for i in range(8):  # a finished job read many times, or plain work, is not watching
         done.record("job_logs", {"job_id": "j", "tail": i}, '{"status": "succeeded"}', False)
     assert not done.stop
+
+
+def test_the_guards_name_calls_as_the_model_makes_them():
+    """The refusal and the cycle note are added after the result is spoken in verbs: they named `job_status`,
+    an operation the model cannot call, instead of `jobs status`."""
+    from opentrain.kernel.loop_guard import LoopGuard
+
+    guard = LoopGuard()
+    for _ in range(2):
+        guard.record("job_status", {"job_id": "j"}, "boom", failed=True)
+    said = guard.refusal("job_status", {"job_id": "j"})
+    assert "`jobs status`" in said and "job_status" not in said
+    guard = LoopGuard()
+    note = None
+    for i in range(4):
+        note = guard.record(["dataset_show", "evals"][i % 2], {}, f"out {i // 2}", failed=False) or note
+    assert note and "data show, eval results" in note and "dataset_show" not in note

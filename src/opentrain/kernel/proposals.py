@@ -1,11 +1,14 @@
-"""Next steps: the agent proposes one step at a time and the user approves, changes or skips it.
+"""One-off steps: a paid or gated step outside any plan (`ask approve`), approved, changed or skipped.
 
-A proposal is how the engine asks for anything that costs money, sends data out, trains or changes
-what is live. It says what the step is, why, what it costs and how long it takes, and which gated
-actions it needs (``spend``, ``upload``, ``job.start``, ``promote``, ``serve``, ``webfetch``, ``download``).
-Approving it grants exactly those actions to the session for that step, so the user answers once
-instead of once per permission. The Trainfile budget is still enforced by the ledger, and a grant
-never covers ``shell``, ``edit`` or ``write``.
+The approval model (see ``kernel.permission``): a run's paid work is approved once, in its plan
+(``kernel.plan``); a single gated step with no plan step for it (one eval the person asked for, an import,
+a push to Hugging Face) is a proposal. It says what the step is, why, what it costs and how long it takes,
+and which gated actions it needs (``spend``, ``upload``, ``job.start``, ``promote``, ``serve``,
+``webfetch``, ``download``). Approving it grants exactly those actions, for that step and up to its cost
+(x``SPEND_SLACK`` + $0.05), so the person answers once instead of once per permission; anything beyond
+that asks with a card. Each approval is its own grant: a second approved step never replaces the first. A
+plan page's go-ahead (``approves``) is a grant too. The Trainfile budget is still enforced by the ledger, and
+a grant never covers ``shell``, ``edit`` or ``write``.
 
 The ``propose`` tool blocks on the answer like ``question`` does; clients answer through
 ``POST /api/session/{sid}/proposal/{pid}/reply``.
@@ -30,14 +33,23 @@ PLAN_GRANT_SECONDS = 12 * 3600  # an approved plan covers its whole run: baselin
 SPEND_SLACK = 1.5  # a granted step may spend up to 1.5x its estimate (+5 cents) before asking again
 
 
+def slack(usd: float) -> float:
+    """What an approved estimate of ``usd`` lets spend before asking again: x``SPEND_SLACK`` + $0.05."""
+    return usd * SPEND_SLACK + 0.05
+
+
 class Proposals:
     def __init__(self, project: Any):
         self.project = project
         self.store = project.store
         self.waiting: dict[str, asyncio.Future] = {}
-        # session id -> the approved step's grant; kept in the store so a restart does not forget an approval
-        self.grants: dict[str, dict[str, Any]] = {
-            g["session_id"]: g for g in self.store.find("grant") if g.get("session_id") and g.get("until", 0) > time.time()}
+        # session id -> its live grants, one per approved step; kept in the store so a restart forgets none
+        self.grants: dict[str, list[dict[str, Any]]] = {}
+        for g in self.store.find("grant"):
+            if g.get("session_id") and g.get("until", 0) > time.time():
+                self.grants.setdefault(g["session_id"], []).append(g)
+            else:  # expired: nothing reads it again
+                self.store.delete("grant", g["id"])
         for p in self.store.find("proposal"):  # proposals orphaned by a restart
             if p.get("status") == "pending":
                 self.store.update("proposal", p["id"], {"status": "cancelled"})
@@ -80,18 +92,25 @@ class Proposals:
 
     def grant(self, sid: str, needs: list[str], cap_usd: float, *, source: str,
               seconds: float = GRANT_SECONDS, kinds: list[str] | None = None) -> None:
-        """The person approved a step (a proposal, or a plan page's go-ahead): its gated actions need no
-        further asking, and its spending up to about ``cap_usd``. ``kinds``: the plan kinds of job it covers
-        (none named: the first kind it is used for). A newer approval replaces an older one."""
-        self.grants[sid] = {"id": f"grant-{sid}", "session_id": sid, "source": source,
-                            "needs": [n for n in needs if n in GRANTABLE], "cap_usd": float(cap_usd or 0.0),
-                            "spent_usd": 0.0, "until": time.time() + seconds, "kinds": list(kinds or [])}
-        self.save(sid)
+        """The person approved a step (a proposal, or a page's go-ahead): its gated actions need no further
+        asking, and its spending up to about ``cap_usd``. ``kinds``: the plan kinds of job it covers (none
+        named: the first kind it is used for). Grants add up: each approval keeps its own."""
+        g = {"id": f"grant-{source}", "session_id": sid, "source": source,
+             "needs": [n for n in needs if n in GRANTABLE], "cap_usd": float(cap_usd or 0.0),
+             "spent_usd": 0.0, "until": time.time() + seconds, "kinds": list(kinds or [])}
+        live = self.live(sid)
+        for x in self.grants.get(sid, []):
+            if x not in live:
+                self.store.delete("grant", x["id"])  # expired
+        self.grants[sid] = [*(x for x in live if x["source"] != source), g]
+        self.save(g)
 
-    def save(self, sid: str) -> None:
-        """Write the session's grant to the store (it replaces the last one), as a plan's approval is kept."""
-        if (g := self.grants.get(sid)) is not None:
-            self.store.create("grant", g)
+    def save(self, g: dict[str, Any]) -> None:
+        """Write a grant to the store (it replaces its own last record), as a plan's approval is kept."""
+        self.store.create("grant", g)
+
+    def live(self, sid: str) -> list[dict[str, Any]]:
+        return [g for g in self.grants.get(sid, []) if time.time() <= g.get("until", 0)]
 
     @staticmethod
     def harmless(p: dict[str, Any]) -> bool:
@@ -140,18 +159,20 @@ class Proposals:
     # ------------------------------------------------------------------ grants
 
     def granted(self, sid: str, action: str, metadata: dict[str, Any]) -> bool:
-        """True when the approved step covers this action; spends are counted against its estimate."""
-        g = self.grants.get(sid)
-        if not g or time.time() > g["until"] or action not in g["needs"]:
-            return False
-        if action == "spend":
-            usd = metadata.get("usd")
-            if isinstance(usd, (int, float)):
-                if g["spent_usd"] + usd > g["cap_usd"] * SPEND_SLACK + 0.05:
-                    return False
-                g["spent_usd"] += usd
-                self.save(sid)
-        return True
+        """True when an approved step covers this action; a spend is counted against the first grant whose
+        estimate it still fits."""
+        for g in self.live(sid):
+            if action not in g["needs"]:
+                continue
+            if action == "spend":
+                usd = metadata.get("usd")
+                if isinstance(usd, (int, float)):
+                    if g["spent_usd"] + usd > slack(g["cap_usd"]):
+                        continue
+                    g["spent_usd"] += usd
+                    self.save(g)
+            return True
+        return False
 
 
 async def propose_tool(ctx: ToolContext, title: str, why: str = "", cost_usd: float = 0.0,
@@ -175,8 +196,9 @@ async def propose_tool(ctx: ToolContext, title: str, why: str = "", cost_usd: fl
                     "do them and say what you did in a line.")
         covered = ", ".join(needs or []) or "nothing gated"
         return (f"Approved: {title}. Do it now. This step's approval covers {covered}"
-                + (f" up to about ${cost_usd:.2f}" if cost_usd else "") + "; anything beyond that still asks. "
-                "When it is done, report the result in a line or two and go on.")
+                + (f" up to about ${cost_usd:.2f}" if cost_usd else "") + "; a spend, upload, promote or serve it does "
+                "not cover (or spend past that) stops at a card for the person. When it is done, report the result in a line or "
+                "two and go on.")
     if reply == "message":
         return (f"Not approved yet: instead of choosing, the person wrote: {message}\nAnswer that first, briefly. "
                 "Do not run this step unless they asked you to; propose it again afterwards if it still makes sense.")

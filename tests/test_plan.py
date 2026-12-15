@@ -105,14 +105,24 @@ def test_a_cancelled_run_does_not_stay_on_its_step_when_the_plan_changes(tmp_pat
     assert shown["steps"][0].get("job_id") is None and shown["steps"][0]["state"] == "planned"
 
 
-def test_go_typed_in_the_chat_approves_a_waiting_plan_and_nothing_else_does(tmp_path):
+def test_only_words_about_the_plan_or_a_reply_to_its_card_approve_it(tmp_path):
+    """A "yes" typed in the chat may answer anything ("yes, use that dataset"): it approves nothing. Words clearly
+    about the plan do, and so does a bare go-ahead sent as a reply to the plan card."""
     p = _project(tmp_path)
-    assert not plan.approve_in_words(p, "ses_a", "go")  # no plan yet
+    assert not plan.approve_in_words(p, "ses_a", "approve the plan")  # no plan yet
     plan.set_plan(p, "ses_a", "own-model", STEPS)
-    for text in ("go? what will it cost", "how long will it take", "no tinker", "go but use an H100"):
-        assert not plan.approve_in_words(p, "ses_a", text)
-    assert plan.approve_in_words(p, "ses_a", "Go ahead!")
+    for text in ("go? what will it cost", "how long will it take", "no tinker", "go but use an H100", "yes",
+                 "Go ahead!", "yes, use that dataset", "ok", "approve the plan but drop the SFT step",
+                 "run the plan on an H100?"):
+        assert not plan.approve_in_words(p, "ses_a", text), text
+    assert not plan.show(p, "ses_a")["approved"]
+    assert not plan.approve_in_words(p, "ses_a", "yes, use that dataset", reply_to="plan")
+    assert plan.approve_in_words(p, "ses_a", "Go ahead!", reply_to="plan")
     assert plan.show(p, "ses_a")["approved_by"] == "person (in words)"
+    for text in ("Approve the plan", "go ahead with the plan.", "yes, run the plan", "plan approved, go",
+                 "I approve this plan!", "The plan looks good"):
+        plan.set_plan(p, "ses_a", "own-model", [*STEPS, {"kind": "eval", "label": text, "estimate_usd": 1.0}])
+        assert plan.approve_in_words(p, "ses_a", text), text
 
 
 def test_turning_autonomous_off_hands_unrun_steps_back(tmp_path):
@@ -211,10 +221,13 @@ def test_an_approved_proposal_is_the_go_ahead_for_its_step(tmp_path):
     page was not approved: two gates for one decision. The proposal's approval now runs it, shown in the plan."""
     import time as _time
 
+    from opentrain.kernel.proposals import Proposals
+
     p = _project(tmp_path)
-    props = SimpleNamespace(grants={"ses_a": {"source": "prp_000abc123456", "needs": ["job.start", "spend"],
-                                              "cap_usd": 3.0, "spent_usd": 0.0, "until": _time.time() + 60}})
-    p.services = {"proposals": props}
+    p.services = {}
+    p.services["proposals"] = props = Proposals(p)
+    props.grants["ses_a"] = [{"source": "prp_000abc123456", "needs": ["job.start", "spend"], "cap_usd": 3.0,
+                              "spent_usd": 0.0, "until": _time.time() + 60}]
     plan.set_plan(p, "ses_a", "own-model", STEPS)
     step = plan.require(p, "ses_a", "command")
     shown = plan.show(p, "ses_a")
@@ -231,14 +244,17 @@ def test_an_approved_proposal_counts_when_the_plan_is_already_approved(tmp_path)
     import time as _time
 
     p = _project(tmp_path)
-    p.services = {"proposals": SimpleNamespace(grants={})}
+    from opentrain.kernel.proposals import Proposals
+
+    p.services = {}
+    p.services["proposals"] = Proposals(p)
     plan.set_plan(p, "ses_a", "own-model", STEPS)
     plan.approve(p, "ses_a", by="test")
     with pytest.raises(plan.PlanError, match=r"\(plan scope\)"):
         plan.require(p, "ses_a", "serve")
-    p.services["proposals"].grants["ses_a"] = {"source": "prp_000abc123456", "needs": ["serve", "spend"],
-                                               "kinds": ["serve"], "cap_usd": 0.6, "spent_usd": 0.0,
-                                               "until": _time.time() + 60}
+    p.services["proposals"].grants["ses_a"] = [{"source": "prp_000abc123456", "needs": ["serve", "spend"],
+                                                "kinds": ["serve"], "cap_usd": 0.6, "spent_usd": 0.0,
+                                                "until": _time.time() + 60}]
     step = plan.require(p, "ses_a", "serve")
     added = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == step)
     assert added["kind"] == "serve" and added["note"] == "approved through a proposal"

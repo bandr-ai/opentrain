@@ -46,7 +46,9 @@ def test_commands_run_in_a_session(live):
     assert c.get(f"/api/session/{s['id']}")["agent"] == "data"
 
 
-def test_system_prompt_has_skills_and_instructions(live):
+def test_system_prompt_has_skills_and_the_instructions_named_for_opentrain_not_the_repos_own(live):
+    """AGENTS.md / CLAUDE.md are written for coding in the repo, not for post-training a model on it: they stay
+    out; files the person names under ``instructions`` in the OpenTrain config go in."""
     (live.proj / "AGENTS.md").write_text("Always use uv.")
     (live.proj / "notes.md").write_text("Prefer Qwen.")
     (live.proj / "opentrain.json").write_text(json.dumps({"instructions": ["notes.md"]}))
@@ -56,7 +58,7 @@ def test_system_prompt_has_skills_and_instructions(live):
     c.post(f"/api/session/{s['id']}/prompt", {"text": "hi"})
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
     sysp = prov.requests[0].system
-    assert "Always use uv." in sysp and "Prefer Qwen." in sysp and "goal/coding" in sysp
+    assert "Always use uv." not in sysp and "Prefer Qwen." in sysp and "goal/coding" in sysp
     assert "You are OpenTrain's train agent" in sysp
 
 
@@ -74,7 +76,7 @@ def test_agent_kind_picked_on_home_reaches_the_system_prompt(live):
     assert "# What this chat is training" not in unpicked
 
 
-def test_first_prompt_writes_a_default_trainfile(live):
+def test_first_prompt_writes_no_trainfile(live):
     subprocess.run(["git", "init", "-q", str(live.proj)], check=True)
     c = live.client(live.proj)
     ScriptedProvider.register("tf", [["ok"]])
@@ -82,7 +84,7 @@ def test_first_prompt_writes_a_default_trainfile(live):
     assert not (live.proj / "Trainfile").exists()
     c.post(f"/api/session/{s['id']}/prompt", {"text": "hi"})
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
-    assert (live.proj / "Trainfile").read_text().startswith("# What OpenTrain may do")
+    assert not (live.proj / "Trainfile").exists()  # nothing is written into the person's folder
 
 
 def test_an_mcp_server_adds_tools(live, tmp_path):
@@ -113,3 +115,25 @@ def test_an_mcp_server_adds_tools(live, tmp_path):
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
     t = [p["tool"] for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"] if p["type"] == "tool"][0]
     assert t["output"] == "HI"
+
+
+def test_every_step_of_a_chat_gets_the_same_system_prompt_even_when_a_skill_changes(live):
+    """The system prompt is frozen per chat: a skill edited mid-chat does not change it (or break its cache)."""
+    skill = live.proj / ".opentrain" / "skills" / "my-recipe" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: my-recipe\ndescription: First wording.\n---\nBody.\n")
+    c = live.client(live.proj)
+    edited = "---\nname: my-recipe\ndescription: Second wording.\n---\nBody.\n"
+    prov = ScriptedProvider.register("frozen", [[{"tool": "read", "input": {"path": str(skill)}}],
+                                                [{"tool": "write", "input": {"path": str(skill), "content": edited}}],
+                                                ["done"], ["ok"]])
+    s = c.post("/api/session", {"model": "scripted/frozen"})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "hi"})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    assert skill.read_text() == edited  # the first step changed the skill
+    before, after = prov.requests[1].system, prov.requests[2].system  # the steps either side of the edit
+    assert before == after and "First wording." in before
+    fresh = c.post("/api/session", {"model": "scripted/frozen"})  # a new chat sees the change
+    c.post(f"/api/session/{fresh['id']}/prompt", {"text": "hi"})
+    c.post(f"/api/session/{fresh['id']}/wait", {"timeout": 20})
+    assert "Second wording." in prov.requests[3].system

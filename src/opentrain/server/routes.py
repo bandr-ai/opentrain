@@ -28,7 +28,9 @@ async def prompt(request: web.Request):
         from opentrain.app import artifacts
         from opentrain.kernel.plan import approve_in_words
 
-        if approve_in_words(project_of(request), sid, text):
+        # only words clearly about the plan, or a go-ahead sent as a reply to the plan card (reply_to: plan),
+        # approve it; a "yes" that answers something else ("yes, use that dataset") does not
+        if approve_in_words(project_of(request), sid, text, reply_to=b.get("reply_to")):
             text += "\n\n(The person approved the plan by typing this: run its steps now.)"
         closed = artifacts.answer_in_words(project_of(request).state, sid, text)
         if closed:
@@ -100,6 +102,18 @@ async def outside_call(request: web.Request):
 @routes.get("/api/agent")
 async def agents(request: web.Request):
     return ok([a.public() for a in project_of(request).services["agents"].list()])
+
+
+@routes.get("/api/engine")
+async def engine(request: web.Request):
+    """The model a new chat's agent runs on, and what to install or connect first when nothing here can run it,
+    so a first chat says so before it is sent rather than failing."""
+    import asyncio
+
+    from opentrain.kernel.engines import engine_check
+
+    ref, why = await asyncio.to_thread(engine_check)
+    return ok({"model": ref, "missing": why})
 
 
 @routes.get("/api/provider")
@@ -608,7 +622,7 @@ async def settings_get(request: web.Request):
 
 
 def _settings_facts(p: Any, tf: Any) -> dict[str, Any]:
-    out: dict[str, Any] = {"spent": None, "sealed": None}
+    out: dict[str, Any] = {"spent": None, "api_spent": None, "sealed": None}
     try:
         from opentrain.data.tasks import HeldoutStore, Store
 
@@ -617,9 +631,11 @@ def _settings_facts(p: Any, tf: Any) -> dict[str, Any]:
         pass
     if tf is not None:
         try:
-            from opentrain.kernel.budget import Ledger
+            from opentrain.kernel.budget import API, Ledger
 
-            out["spent"] = round(Ledger(p.state, tf.budget).committed(None), 2)
+            ledger = Ledger(p.state, tf.budget)  # GPU spend in the budget's window (all of it, per chat or no budget)
+            out["spent"] = round(ledger.committed(None), 2)
+            out["api_spent"] = round(ledger.committed(None, kind=API), 2)
         except Exception:  # noqa: BLE001
             pass
     return out

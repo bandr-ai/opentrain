@@ -7,6 +7,7 @@ import pytest
 from opentrain.data.tasks import Controls, HeldoutStore, Store, Task, TaskRejected, split_store, task_toml
 from opentrain.evals import gate
 from opentrain.evals.registry import Registry
+from opentrain.evals.rule import Rule
 from opentrain.kernel import trainfile
 from opentrain.kernel.budget import BudgetExceeded, Ledger
 from opentrain.kernel.record import RunRecord
@@ -31,7 +32,7 @@ def test_trainfile_from_the_plan_parses():
     assert tf.runtime == "claude"
     assert tf.base_model == "qwen-27b"
     assert tf.watch.new_sessions == 30 and tf.watch.nightly
-    assert tf.uploads_need_approval and not tf.allow_regressions
+    assert tf.uploads_need_approval and tf.gate.regressions != "allow"
 
 
 def test_default_trainfile_parses():
@@ -127,7 +128,7 @@ def _many(passes: str, copies: int = 8) -> list:
 
 
 def test_gate_custom_goal_decides_on_pass_rate():
-    # Hack Hour writes a goal in the person's words ("custom"): it used to be refused as an unknown goal
+    # a goal in the person's words ("custom"): it used to be refused as an unknown goal
     cur, better = _many("FFTF"), _many("TTTF")
     d = gate.decide(cur, better, "custom")
     assert d.promote and d.summary["gain"] == pytest.approx(0.5) and "unknown goal" not in d.explain()
@@ -142,7 +143,7 @@ def test_gate_quality_tolerates_a_regression_only_when_fixes_outweigh_it():
     one_fixed_one_lost = _many("TFFFF", 16)
     assert not gate.decide(cur, one_fixed_one_lost, "quality").promote  # a coin flip is not a gain
     small = _many("TTFFF", 16)
-    assert not gate.decide(cur, small, "quality", min_gain=0.3).promote  # +20 points under a 30-point bar
+    assert not gate.decide(cur, small, "quality", rule=Rule(min_gain=0.3)).promote  # +20 points under a 30-point bar
 
 
 def test_gate_first_version():

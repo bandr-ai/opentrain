@@ -47,9 +47,9 @@ export function useAutonomousDefault(): [boolean, (on: boolean) => void] {
 }
 
 const AUTO_ON = "Autonomous: OpenTrain approves its own plan and steps, takes its recommended answers, and runs the "
-  + "work to the end without stopping for you. The budget still caps what it spends. Click to have it ask you again.";
+  + "work to the end without stopping for you. A GPU budget, if one is set in Settings, still caps GPU spend. Click to have it ask you again.";
 const AUTO_OFF = "Turn on autonomous mode: OpenTrain approves its own plan and steps, makes the calls itself, and "
-  + "runs the work to the end, within the budget.";
+  + "runs the work to the end, within the GPU budget if one is set.";
 
 function AutonomousSwitch({ on, set }: { on: boolean; set: (on: boolean) => void }) {
   return (

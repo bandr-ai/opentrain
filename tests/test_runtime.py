@@ -20,7 +20,7 @@ from opentrain.evals.runtime import SYSTEM_PROMPT, TOOLS, DirectRunner, Headless
 from opentrain.evals.runtime.direct import ToolError, resolve
 from opentrain.evals.runtime.headless import parse_events, transcript
 from opentrain.evals.sample import filter_tasks, load_attempts, sample, shortest
-from opentrain.kernel.budget import BudgetExceeded, Ledger
+from opentrain.kernel.budget import Ledger
 from opentrain.kernel.plugs import AgentRunner, Attempt, Endpoint
 from opentrain.kernel.record import RunRecord
 from opentrain.kernel.trainfile import Budget
@@ -206,7 +206,7 @@ def test_sample_verifies_records_and_shortest_picks_fewest_steps(task, tmp_path)
     assert sorted(p.name for p in (state / "attempts" / "t1").iterdir()) == ["0.json", "1.json", "2.json"]
     spends = [e for e in run.events() if e["kind"] == "spend"]
     assert len(spends) == 3 and run.verify()
-    assert ledger.committed(run.run_id) == pytest.approx(0.3)  # reservations settled with the real cost
+    assert ledger.committed(run.run_id, kind="api") == pytest.approx(0.3)  # settled with the real cost
 
     best = shortest(atts)
     assert best["t1"].steps == 2 and best["t1"].passed
@@ -214,14 +214,13 @@ def test_sample_verifies_records_and_shortest_picks_fewest_steps(task, tmp_path)
     assert rep.mixed == ["t1"] and rep.rates["t1"] == (2, 3)
 
 
-def test_sample_stops_when_the_budget_refuses(task, tmp_path):
+def test_sample_api_calls_are_recorded_not_capped_by_the_gpu_budget(task, tmp_path):
     state = tmp_path / ".opentrain"
     ledger = Ledger(state, Budget(1.0, 7, "$1 a week"))
     run = RunRecord(state).open("test", {})
-    with pytest.raises(BudgetExceeded):
-        sample([task], ScriptedRunner([(1, True)] * 3), 3, state, ledger, run, est_usd_per_attempt=0.95)
-    assert len(load_attempts(state)) == 1  # $0.95 reserved, $0.10 settled; the next $0.95 does not fit
-    assert "stopped by the budget" in run.last("note")["data"]["text"]
+    sample([task], ScriptedRunner([(1, True)] * 3), 3, state, ledger, run, est_usd_per_attempt=0.95)
+    assert len(load_attempts(state)) == 3
+    assert ledger.committed() == 0 and ledger.committed(kind="api") == pytest.approx(0.3)
 
 
 def test_sample_refuses_heldout_tasks(task, tmp_path):

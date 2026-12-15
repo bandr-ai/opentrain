@@ -57,10 +57,6 @@ MAX_STEPS_NOTE = ("You have reached the step limit for this turn. Do not call to
                   "what is left, and what the user should decide next.")
 
 
-FILE_TOOLS = frozenset({"shell", "read", "write", "edit", "glob", "grep"})
-"""Their output is the person's files and commands, passed through word for word."""
-
-
 class PermissionRejected(ToolError):
     pass
 
@@ -103,18 +99,60 @@ class Runner:
         self.tasks: dict[str, asyncio.Task] = {}
         self.turns: dict[str, Turn] = {}
         self.heard: dict[str, list[tuple[str, str | None]]] = {}  # written during a turn, not yet handed over
-        self._settle_crashed()
+        cut = self._settle_crashed()
+        self.resumed: Any = None  # the restart's leftovers being taken up (a concurrent future)
+        if self.loop is not None:  # once the server runs (its jobs service too), take up what the restart left,
+            # off the event loop: it reads every plan, page and inbox item
+            self.resumed = asyncio.run_coroutine_threadsafe(asyncio.to_thread(self._resume, cut), self.loop)
 
     # ------------------------------------------------------------------ admission
 
-    def _settle_crashed(self) -> None:
-        """Parts and messages left running by a process that died are closed as interrupted."""
+    RESTARTED = ("The OpenTrain server restarted during your last turn: tool calls that were running were stopped "
+                 "(jobs on a trainer keep running and report when they end). Check `status` and the plan, then carry "
+                 "on with the approved work, or say in one line what is left.")
+
+    def _settle_crashed(self) -> list[str]:
+        """Parts and messages left running by a process that died are closed as interrupted. Returns the
+        sessions whose turn the restart cut."""
         for p in self.store.find("part"):
             if p.get("type") == "tool" and p.get("tool", {}).get("state") in ("pending", "running"):
                 self.store.update("part", p["id"], {"tool": {"state": "error", "error": "the server restarted"}})
+        cut = []
         for s in self.store.find("session"):
-            if s.get("status") not in (None, "idle"):
-                self.store.update("session", s["id"], {"status": "idle"})
+            meta = s.get("metadata") or {}
+            if s.get("status") not in (None, "idle") or meta.get("cut_by_restart"):
+                self.store.update("session", s["id"], {"status": "idle", "metadata": {"cut_by_restart": False}})
+                cut.append(s["id"])
+        return cut
+
+    def _resume(self, cut: list[str]) -> None:
+        """After a restart, nothing queued is stranded: a chat with inbox items still pending (a job's result, a
+        message written as it went down) is woken to take them, and a chat whose turn the restart cut is told so
+        and woken when its work goes on without the person (autonomous mode, or an approved plan with steps
+        left), so an unattended run does not silently stop."""
+        from opentrain.app import artifacts
+        from opentrain.kernel import autonomy
+
+        pages: list[dict[str, Any]] | None = None
+        for sid in cut:
+            try:
+                if pages is None:
+                    pages = artifacts.list_all(self.project.state)
+                go_on = autonomy.is_on(self.project, sid) or self._plan_unfinished(sid, after_failure=True,
+                                                                                   pages=pages)
+            except Exception:  # noqa: BLE001 - resuming is a help, never a reason the server cannot start
+                go_on = False
+            if go_on and not self._pending(sid):
+                self.store.create("inbox", {"session_id": sid, "text": self.RESTARTED, "delivery": "queue",
+                                            "status": "pending", "synthetic": True, "files": [],
+                                            "time": {"created": _now()}})
+        woken = {i["session_id"] for i in self.store.find("inbox") if i.get("status") == "pending" and i.get("session_id")}
+        for sid in woken:
+            try:
+                self.project.session(sid)
+            except KeyError:
+                continue
+            self.wake(sid)
 
     def prompt(self, sid: str, text: str, *, delivery: str = "steer", agent: str | None = None,
                model: str | None = None, synthetic: bool = False, files: list[str] | None = None) -> dict[str, Any]:
@@ -124,8 +162,6 @@ class Runner:
         patch = {k: v for k, v in {"agent": agent, "model": model}.items() if v}
         if patch:
             self.store.update("session", sid, patch)
-        if not synthetic:
-            self._first_run()
         item = self.store.create("inbox", {"session_id": sid, "text": text, "delivery": delivery, "status": "pending",
                                            "synthetic": synthetic, "files": files or [], "time": {"created": _now()}})
         if not synthetic and delivery == "steer" and self._waiting_on_person(sid):
@@ -244,10 +280,11 @@ class Runner:
                 return False
         return False
 
-    def _plan_unfinished(self, sid: str, after_failure: bool = False) -> bool:
+    def _plan_unfinished(self, sid: str, after_failure: bool = False,
+                         pages: list[dict[str, Any]] | None = None) -> bool:
         """An approved plan with steps not yet run, nothing of the chat running, and no page of the chat waiting
         on the person's decision. ``after_failure``: also when the last job failed (autonomous mode: the agent,
-        not the person, decides what changes)."""
+        not the person, decides what changes). ``pages``: every page (``artifacts.list_all``), when already read."""
         try:
             from opentrain.kernel.plan import show
 
@@ -264,7 +301,7 @@ class Runner:
             from opentrain.app import artifacts
 
             return not any(a.get("session_id") == sid and (a.get("decision") or {}) and not a["decision"].get("chosen")
-                           for a in artifacts.list_all(self.project.state))
+                           for a in (artifacts.list_all(self.project.state) if pages is None else pages))
         except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
             return False
 
@@ -333,19 +370,6 @@ class Runner:
             fn(*args)
         else:
             loop.call_soon_threadsafe(fn, *args)
-
-    def _first_run(self) -> None:
-        """The first prompt in a project writes the default Trainfile, so the policy is visible and
-        editable from the start; nothing is ever required before it."""
-        from opentrain.kernel import trainfile
-
-        d = self.project.directory
-        if trainfile.find(d) is None and (d / ".git").exists():
-            try:
-                (d / "Trainfile").write_text(trainfile.default_text())
-                self.store.publish("trainfile.created", {"path": str(d / "Trainfile")})
-            except OSError:
-                pass
 
     def wake(self, sid: str) -> None:
         loop = self.loop or asyncio.get_event_loop()
@@ -431,6 +455,8 @@ class Runner:
         except asyncio.CancelledError:
             hub = self.project.services.get("hub")
             stopping = getattr(hub, "stop_event", None)
+            if stopping and stopping.is_set():  # the next start takes this chat up again (``_resume``)
+                self.store.update("session", sid, {"metadata": {"cut_by_restart": True}})
             self._close_turn(sid, "interrupted", ("interrupted: the server restarted" if getattr(hub, "restart_requested", "")
                                                   else "interrupted: the server stopped") if (stopping and stopping.is_set())
                              else "interrupted by the user")
@@ -505,15 +531,20 @@ class Runner:
                 idle = 0 if self._progress_mark(sid) != before else agent_cap.idle_turns(self.project, sid) + 1
                 self.store.update("session", sid, {"metadata": {"idle_turns": idle}})
 
-    PROGRESS_TOOLS = frozenset({"write", "edit"})
-
     def _progress_mark(self, sid: str) -> tuple:
-        """What a turn that made progress changes: the chat's jobs (evals included), the files the agent wrote
-        and its plan's steps."""
+        """What a turn that made progress changes: the chat's jobs (evals included), its completed calls that
+        change state (files, the plan, data and graders, recipes, versions put live or registered, comparisons,
+        stops) and its plan's steps."""
         jobs = self.project.services.get("jobs")
+        tools = getattr(self.project.services.get("tools"), "tools", {})
+
+        def changed(name: str) -> bool:
+            t = tools.get(name.split("__")[-1])
+            return t is not None and t.changes_state
+
         written = sum(1 for p in self.store.find("part", session_id=sid)
                       if p.get("type") == "tool" and (p.get("tool") or {}).get("state") == "completed"
-                      and (p.get("tool") or {}).get("name", "").split("__")[-1] in self.PROGRESS_TOOLS)
+                      and changed((p.get("tool") or {}).get("name", "")))
         try:
             from opentrain.kernel.plan import show
 
@@ -754,12 +785,12 @@ class Runner:
             tool = self.project.services["tools"].get(name)
             perms = self.project.services.get("permissions")
             if perms is not None and perms.hidden(agent, name):
-                raise ToolError(f"the {agent.name} agent cannot use {name}; use one of the tools in your list")
+                raise ToolError(f"the {agent.name} agent cannot use `{name}`; use one of the tools in your list")
             title = tool.title(args) if tool.title else None
             if title:
                 self.store.update("part", part["id"], {"tool": {"title": title}})
             result = await run(tool, ctx, args)
-            if name not in FILE_TOOLS:  # the operation's own words name operations: say them as verbs
+            if not tool.verbatim:  # its own words name operations: say them as verbs
                 result = ToolResult(speak(result.output), title=result.title, metadata=result.metadata)
             note = turn.guard.record(name, args, result.output, failed=bool(result.metadata.get("error")))
             if note:  # the call closed a cycle: the reminder rides on its result, in the chat too

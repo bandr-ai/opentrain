@@ -1,6 +1,6 @@
 ---
 name: goal/coding
-description: The playbook for "make my own coding model", "train on my coding", "build my own Claude Code", "Hack Hour", "my agent keeps doing X". Verified tasks from the person's sessions, commits and generated bugs; the base student scored by pi in each task's container on the sealed ones; trained on their history; scored again on the same tasks; reported with an interval.
+description: The playbook for "make my own coding model", "train on my coding", "build my own Claude Code", "my agent keeps doing X". Verified tasks from the person's sessions, commits and generated bugs; the base student scored by pi in each task's container on the sealed ones; trained on their history; scored again on the same tasks; reported with an interval.
 ---
 
 # goal/coding
@@ -67,6 +67,7 @@ mining status belong on that page even before a paid approval plan can be estima
 - `tasks generate` on each repo with tests (Python, pytest today), `limit` 100 to start: bugs its own
   tests catch, in their code. This is the volume the ladder needs (hundreds of verified training
   tasks); SWE-smith and R2E-Gym found such synthetic tasks train about as well as real ones.
+  What each level is and which languages need Docker: references/task-levels.md.
 - `tasks prove` is optional: mining already certified every task on this machine. Use it before
   scoring in Docker or a cloud environment, so tasks that only pass on the laptop are dropped.
 - While jobs run, read `traces moments` (skill data/diagnose). A trainable theme seen in 5+ sessions goes in
@@ -91,7 +92,7 @@ Ask only what to connect when none is.
 ## 4. One plan, one go-ahead
 
 Match the requested scope. When they ask for SFT only, build data directly from imported sessions
-(`run build` with `task_ids: []` for traces only), estimate it and propose the SFT training step.
+(`run build` with `task_ids: []` for traces only), estimate it and put the SFT training step in the plan (`plan set`): the person approves it once there.
 Do not require a task smoke test, mining, generated bugs, RFT or RL before that step. Add evaluation
 only when requested and there is an uncontaminated sealed set. A mining job does not block a
 separately approved SFT job; the server tracks and snapshots both independently.

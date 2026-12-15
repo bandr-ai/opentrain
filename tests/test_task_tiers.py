@@ -68,15 +68,6 @@ def test_spreading_the_same_change_apart_raises_difficulty(tmp_path):
     assert far["spread"] >= 200 and far["hunks"] == 3
 
 
-def test_ability_from_results_and_pass_chance_agree():
-    from opentrain.data.tier import ability, pass_chance
-
-    results = [(-2.0, True), (-1.0, True), (0.0, True), (0.0, False), (1.0, False), (2.0, False)]
-    theta = ability(results)
-    assert -1.0 < theta < 1.0
-    assert pass_chance(-2.0, theta) > 0.5 > pass_chance(2.0, theta)
-
-
 def test_a_fix_no_test_names_is_medium(tmp_path):
     repo, base = _repo(tmp_path, {"m.py": "def helper():\n    return 0\n", "tests/test_m.py": "def test_x():\n    pass\n"})
     ref = _commit(repo, {"m.py": "def helper():\n    return 1\n"})

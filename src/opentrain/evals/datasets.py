@@ -14,17 +14,19 @@ A row that never reached a verdict about the model (the model's server failed, t
 judge errored) is ungraded: it keeps its error, has no score, and is left out of every mean and pass
 rate, counted on its own. A cancelled eval is not saved: its rows are not a result.
 
-The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded: it must
-score at least ``MIN_GAIN`` higher with the 95% interval of the paired gain (bootstrap over rows) above 0,
-must not lose rows the baseline passed (unless the Trainfile allows regressions), needs enough graded rows
-to mean anything (``OPENTRAIN_MIN_HELDOUT``), and its training data must not contain held-out text.
+The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded, by the bar the
+Trainfile's promote line sets (``opentrain.evals.rule``): by default a mean at least 5 points higher that
+the paired test (exact for pass/fail rows: fixed against regressed) says chance gives at most 1 time in 20,
+split over the versions tried on these rows in this chat; regressions are weighed by that test unless the Trainfile says no
+row may regress. It needs enough graded rows to mean anything (``OPENTRAIN_MIN_HELDOUT``), both models answered
+the same way where they could have been (``mixed_paths``), and training data free of held-out text.
 
 Each held-out eval records a hash of the held-out rows and the system prompt, and the inference settings
 (max_tokens, thinking); evals that differ in any of them never compare. The eval that speaks for a model
 is its first full one (``latest``), and a model has at most ``OPENTRAIN_HELDOUT_EVALS`` held-out evals on a
-dataset as it is now: no best of many. The
-first held-out eval also seals the dataset (``<state>/heldout/datasets/<name>.seal.json``): from then on
-its held-out rows and its grader are fixed for the agent (changing the grader takes the person, in the app).
+dataset, whatever settings each ran with: no best of many. The first held-out eval also seals the dataset
+(``<state>/heldout/datasets/<name>.seal.json``): from then on its held-out rows, its grader and how rows are asked
+(inference settings, system prompt) are fixed for the agent (changing the grader takes the person, in the app).
 """
 
 from __future__ import annotations
@@ -71,8 +73,6 @@ ROW_SECONDS = 300  # the longest one request waits for its answer (``complete``'
 STALL_SECONDS = 600
 DOWN_AFTER = 3  # requests in a row that got no answer: the server stopped answering
 WATCH_SECONDS = 1.0
-MIN_GAIN = 0.05
-"""How much higher the candidate's mean held-out score must be: the coding gate's default (``gate.decide``)."""
 UNPAID = "not run: the budget is spent"
 
 
@@ -116,26 +116,63 @@ HELDOUT_EVALS = 3
 
 
 def heldout_eval_cap() -> int:
-    """Held-out evals one model may have on one dataset as it is now (``OPENTRAIN_HELDOUT_EVALS``)."""
+    """Held-out evals one model may have on one dataset, whatever settings or system prompt each ran with: one
+    budget per dataset, never a fresh one per setting (``OPENTRAIN_HELDOUT_EVALS``)."""
     import os
 
     return int(os.environ.get("OPENTRAIN_HELDOUT_EVALS", str(HELDOUT_EVALS)))
 
 
-def _seal(state: Path, directory: Path, dataset: str, spec: dict[str, Any]) -> None:
-    """Record the grader at the first held-out eval; after that a script grader must be the one recorded,
-    sandbox or not: a script swapped in between evals could read held-out answers and leak them in its
-    scores. (The agent's tools refuse any grader change by then; this also catches a meta.json edited by hand.)"""
+def sealed_scoring(state: Path, dataset: str) -> dict[str, Any] | None:
+    """How held-out rows of ``dataset`` are answered since its seal (``{"inference": settings}``), or None:
+    not sealed yet, or sealed by an older version that did not record it (the next held-out eval records it)."""
+    p = _seal_file(state, dataset)
+    return json.loads(p.read_text()).get("scoring") if p.exists() else None
+
+
+def frozen_message(dataset: str, what: str, scoring: dict[str, Any] | None = None) -> str:
+    """Why ``what`` (the inference settings, the system prompt) cannot change after the seal, and what to do."""
+    was = f" ({_describe(settings(scoring['inference']))})" if scoring and scoring.get("inference") else ""
+    return (f"{dataset}'s held-out rows have been scored, so how they are asked is fixed: the {what}{was} they were "
+            "first scored with cannot change. A change would start a new eval set, and every change would give each "
+            "model fresh looks at the same sealed rows. To ask another way, put new evaluation rows in a new dataset "
+            "(a new name, heldout=1) with the settings you want and evaluate every model there.")
+
+
+def _seal(state: Path, directory: Path, dataset: str, spec: dict[str, Any],
+          inference: dict[str, Any] | None = None) -> None:
+    """Record the grader and how rows are asked (``inference``) at the first held-out eval; after that a script
+    grader must be the one recorded, sandbox or not: a script swapped in between evals could read held-out
+    answers and leak them in its scores. And every held-out eval answers with the settings recorded then: a new
+    setting would be a new eval set on the same sealed rows. (The agent's tools refuse either change by then;
+    this also catches a meta.json edited by hand.)"""
     p = _seal_file(state, dataset)
     now = fingerprint(spec, directory)
-    if not p.exists():
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"since": time.time(), "grader": now}))
+    scoring = {"inference": settings(inference)} if inference is not None else None
+    p.parent.mkdir(parents=True, exist_ok=True)
+    try:  # made once: of two evals starting together, one seals and the other is checked against it
+        with open(p, "x") as f:
+            f.write(json.dumps({"since": time.time(), "grader": now, **({"scoring": scoring} if scoring else {})}))
         return
-    if is_script(spec) and json.loads(p.read_text()).get("grader") != now:
+    except FileExistsError:
+        pass
+    for _ in range(50):  # the other writer may be mid-write
+        try:
+            rec = json.loads(p.read_text())
+            break
+        except ValueError:
+            time.sleep(0.01)
+    else:
+        rec = json.loads(p.read_text())
+    if is_script(spec) and rec.get("grader") != now:
         raise GraderError(f"the grader of {dataset} changed after its first held-out eval; a grader is fixed once "
                           "held-out rows have been scored. Ask the person to set or approve this grader in the "
                           "OpenTrain app.")
+    if scoring and rec.get("scoring") is None:  # sealed before this was recorded: from now on
+        p.write_text(json.dumps({**rec, "scoring": scoring}))
+    elif scoring and rec["scoring"].get("inference") != scoring["inference"]:
+        raise DatasetError(frozen_message(dataset, "inference settings", rec["scoring"])
+                           + f" This eval would have answered with {_describe(scoring['inference'])}; nothing ran.")
 
 
 def concurrency(target: str, state: Path | None = None) -> int:
@@ -193,7 +230,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         judge_model: str | None = None, budget: Meter | None = None,
         progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
         ids: list[str] | None = None, batched: bool | None = None,
-        admitted: dict[str, Any] | None = None) -> dict[str, Any]:
+        admitted: dict[str, Any] | None = None, session_id: str | None = None) -> dict[str, Any]:
     """Answer and grade ``target`` on the dataset's rows and save the eval. An open model on Modal answers every
     row in one batch (``batched``: None picks that when it can, False sends rows to its server one request
     each); any other model gets ``concurrency`` requests at once. Either way the answers are graded here, and
@@ -222,12 +259,17 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     if not rows:
         raise DatasetError(f"{dataset} has no {split} rows to evaluate")
     spec, held_sha, inference = conf["grader"], conf["heldout_sha"], conf["inference"]
+    from opentrain.kernel.complete import thinking_mismatch
+
+    why = thinking_mismatch(state, target, inference.get("thinking"))  # scored as it was trained and is served
+    if why:
+        raise DatasetError(why)
     plan = batch_target(target, state) if batched is not False else None
     if batched and plan is None:
         raise DatasetError(f"{target} cannot be answered in one batch: that is for open models on Modal (modal/<id>, "
                            "a version trained there or registered with `ship register`); leave batched unset")
     if split == "heldout":
-        _seal(state, directory, dataset, spec)
+        _seal(state, directory, dataset, spec, inference)
     max_tokens = int(inference.get("max_tokens") or 2048)
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     lock = threading.Lock()
@@ -371,6 +413,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         raise DatasetError(f"{dataset}'s grader code changed while this eval ran; start it again so every verdict "
                            "comes from one version of the grader")
     record = {"id": eid, "dataset": dataset, "target": target, "split": split, "grader": spec, "time": time.time(),
+              **({"session_id": session_id} if session_id else {}),  # the chat it ran in: the gate's tries
               "inference": {"max_tokens": int(inference.get("max_tokens") or 2048),
                             "thinking": bool(inference.get("thinking"))},
               "answered": "one batch on Modal" if plan else f"{workers} requests at a time",
@@ -493,7 +536,8 @@ def get(state: Path, eval_id: str) -> dict[str, Any]:
     return json.loads(p.read_text())
 
 
-def list_evals(state: Path, dataset: str | None = None, target: str | None = None) -> list[dict[str, Any]]:
+def _records(state: Path, dataset: str | None = None, target: str | None = None) -> list[dict[str, Any]]:
+    """Every saved eval (whole records), newest first."""
     d = _dir(state)
     out = []
     for p in sorted(d.glob("eval_*.json"), reverse=True) if d.exists() else []:
@@ -503,8 +547,19 @@ def list_evals(state: Path, dataset: str | None = None, target: str | None = Non
             continue
         if (dataset and rec["dataset"] != dataset) or (target and rec["target"] != target):
             continue
-        out.append({k: rec[k] for k in ("id", "dataset", "target", "split", "time", "summary")})
+        out.append(rec)
     return out
+
+
+def _cancelled(rec: dict[str, Any]) -> bool:
+    """A cancelled run (saved by older versions): not a result."""
+    return any(x.get("error") == "cancelled" for x in rec.get("rows") or [])
+
+
+def list_evals(state: Path, dataset: str | None = None, target: str | None = None) -> list[dict[str, Any]]:
+    """Each eval's summary, newest first; ``cancelled`` marks one that is not a result."""
+    return [{k: r[k] for k in ("id", "dataset", "target", "split", "time", "summary")}
+            | ({"cancelled": True} if _cancelled(r) else {}) for r in _records(state, dataset, target)]
 
 
 def settings(inference: dict[str, Any] | None) -> dict[str, Any]:
@@ -517,29 +572,45 @@ def _describe(s: dict[str, Any]) -> str:
     return f"max_tokens {s['max_tokens']}, thinking {'on' if s['thinking'] else 'off'}"
 
 
-def comparable(state: Path, dataset: str, target: str) -> list[dict[str, Any]]:
+class Scan:
+    """One read of ``dataset``'s evals and of how it scores now, for a decision that asks several questions of
+    them (``latest``, ``tries``) without reading every eval file each time."""
+
+    def __init__(self, state: Path, dataset: str) -> None:
+        self.state, self.dataset = state, dataset
+        self.records = _records(state, dataset)
+        ds, meta = Datasets(state), None
+        try:
+            meta = ds.meta(dataset)
+            self.grader, self.rows_now = meta.get("grader") or {"type": "judge"}, ds.heldout_hash(dataset)
+            self.settings = settings(meta.get("inference"))
+        except DatasetError:
+            self.grader, self.rows_now, self.settings = None, None, settings(None)
+        self.asked = settings(meta.get("inference")) if meta is not None else None
+        """How the dataset answers now, None when it cannot be read (``settings`` is the defaults then)."""
+
+    def heldout(self, target: str | None = None) -> list[dict[str, Any]]:
+        return [r for r in self.records if r["split"] == "heldout" and (target is None or r["target"] == target)]
+
+
+def comparable(state: Path, dataset: str, target: str, path: str | None = None,
+               scan: Scan | None = None) -> list[dict[str, Any]]:
     """``target``'s held-out evals on ``dataset`` as it is now, oldest first: the grader it has now, its
     held-out rows and system prompt now (older evals carry no hash) and its inference settings now. Any other
-    eval measured something else."""
-    try:
-        meta = Datasets(state).meta(dataset)
-        grader, rows_now = meta.get("grader") or {"type": "judge"}, Datasets(state).heldout_hash(dataset)
-    except DatasetError:
-        meta, grader, rows_now = {}, None, None
-    now = settings(meta.get("inference"))
-    recs = sorted((get(state, e["id"]) for e in list_evals(state, dataset, target) if e["split"] == "heldout"),
-                  key=lambda r: r["time"])
-    return [r for r in recs if (grader is None or _same_grader(r.get("grader"), grader))
-            and r.get("heldout_sha") in (None, rows_now) and settings(r.get("inference")) == now
-            # a cancelled run (saved by older versions) is not a result
-            and not any(x.get("error") == "cancelled" for x in r["rows"])]
+    eval measured something else. ``path`` (``batch``, ``served``): only evals answered that way (``path_of``)."""
+    s = scan or Scan(state, dataset)
+    recs = sorted(s.heldout(target), key=lambda r: r["time"])
+    return [r for r in recs if (s.grader is None or _same_grader(r.get("grader"), s.grader))
+            and r.get("heldout_sha") in (None, s.rows_now) and settings(r.get("inference")) == s.settings
+            and not _cancelled(r) and (path is None or path_of(r) == path)]
 
 
-def latest(state: Path, dataset: str, target: str) -> dict[str, Any] | None:
+def latest(state: Path, dataset: str, target: str, path: str | None = None,
+           scan: Scan | None = None) -> dict[str, Any] | None:
     """The held-out eval that speaks for ``target``: the first of those grading the most rows. It is fixed
     once made: running the same eval again until a lucky draw never replaces it, and a quick eval on a few
     rows (or one where many rows errored) never stands in for a full one at the gate."""
-    held = comparable(state, dataset, target)
+    held = comparable(state, dataset, target, path, scan)
     if not held:
         return None
     n = lambda r: r["summary"].get("graded", r["summary"]["rows"])  # noqa: E731
@@ -552,14 +623,10 @@ def _same_grader(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
     return strip(a) == strip(b)
 
 
-def _missing(state: Path, dataset: str, target: str, role: str) -> str:
+def _missing(scan: Scan, target: str, role: str) -> str:
     """Why ``target`` has no eval the gate can use, naming what differs when it was evaluated another way."""
-    try:
-        now = settings(Datasets(state).meta(dataset).get("inference"))
-    except DatasetError:
-        now = None
-    other = [settings(get(state, e["id"]).get("inference")) for e in list_evals(state, dataset, target)
-             if e["split"] == "heldout"]
+    dataset, now = scan.dataset, scan.asked
+    other = [settings(r.get("inference")) for r in scan.heldout(target)]
     if now is not None and other and now not in other:
         return (f"{role} {target} was evaluated on {dataset} with {_describe(other[0])}, and {dataset} now answers "
                 f"with {_describe(now)}: scores under different settings do not compare. Re-evaluate {target} "
@@ -601,22 +668,75 @@ def contamination(state: Path, dataset: str, training_file: Path) -> list[dict[s
     return out
 
 
-def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_regressions: bool = False,
-           min_rows: int | None = None, min_gain: float = MIN_GAIN) -> dict[str, Any]:
+def path_of(rec: dict[str, Any]) -> str | None:
+    """How an eval's answers were made: ``batch`` (every row in one offline batch on Modal), ``served`` (one
+    request per row to the model's server or API), or None (an older eval that did not record it)."""
+    how = rec.get("answered") or ""
+    return "batch" if how.startswith("one batch") else "served" if how else None
+
+
+_PATHS = {"batch": "in one batch on Modal (offline vLLM)", "served": "one request per row to its server or API"}
+
+
+def mixed_paths(state: Path, a: dict[str, Any], b: dict[str, Any]) -> tuple[str | None, bool]:
+    """(why two evals answered through different paths, in plain words; whether that refuses the comparison).
+    A mix refuses when the one answered row by row could have been answered in one batch too: then the path,
+    not the model, may be what changed (sampling, the chat template), and re-scoring it batched settles it. When it
+    cannot be batched (an API model, an endpoint someone set) the mix is unavoidable and only noted."""
+    pa, pb = path_of(a), path_of(b)
+    if pa is None or pb is None or pa == pb:
+        return None, False
+    served = a if pa == "served" else b
+    why = (f"{a['target']} was answered {_PATHS[pa]} and {b['target']} {_PATHS[pb]}")
+    if batch_target(served["target"], state) is not None:
+        return (why + f"; {served['target']} can be answered in one batch too, so a difference could be the path's, "
+                f"not the model's. Re-evaluate {served['target']} with batched=true (dataset_eval) so both are "
+                "scored the same way"), True
+    return why + f"; {served['target']} cannot be answered in one batch, so this mix cannot be avoided", False
+
+
+def tries(state: Path, dataset: str, baseline: str | None = None, scan: Scan | None = None,
+          chat: str | None = None) -> list[str]:
+    """The versions scored on ``dataset``'s held-out rows in chat ``chat`` (``baseline`` aside): each is one more
+    look at the sealed rows in the same climb, so the gate splits its chance rate over them (``rule.Rule.bar``).
+    Another chat is another climb and starts its own count, so the bar does not tighten forever. An eval from
+    before chats were recorded, or with no chat, counts with every eval that has none."""
+    return sorted({r["target"] for r in (scan or Scan(state, dataset)).heldout()
+                   if is_version(r["target"]) and r["target"] != baseline and r.get("session_id") == chat})
+
+
+def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows: int | None = None,
+           rule: Any = None, scan: Scan | None = None) -> dict[str, Any]:
+    """The dataset gate: is ``candidate`` better than ``baseline`` on the held-out rows both graded, by the bar
+    ``rule`` sets (``opentrain.evals.rule``)? ``verdict`` says it in plain words. ``scan``: the dataset's evals
+    read once for several decisions."""
     from opentrain.evals.gate import noise_hint
-    from opentrain.evals.harness.decisions.stats import bootstrap
+    from opentrain.evals.harness.decisions.stats import paired_test
+    from opentrain.evals.rule import Rule, luck
     from opentrain.kernel.integrity import min_heldout
 
+    rule = rule or Rule()
+    scan = scan or Scan(state, dataset)
     need = min_rows if min_rows is not None else min_heldout()
-    cand, base = latest(state, dataset, candidate), latest(state, dataset, baseline)
+    cand, base = latest(state, dataset, candidate, scan=scan), latest(state, dataset, baseline, scan=scan)
     reasons: list[str] = []
     if cand is None:
-        return {"promote": False, "reasons": [_missing(state, dataset, candidate, "the candidate")]}
+        return {"promote": False, "reasons": [_missing(scan, candidate, "the candidate")]}
     if base is None:
-        return {"promote": False, "reasons": [_missing(state, dataset, baseline, "the baseline")]}
+        return {"promote": False, "reasons": [_missing(scan, baseline, "the baseline")]}
     if cand.get("heldout_sha") != base.get("heldout_sha"):
         return {"promote": False, "reasons": [f"{candidate} and {baseline} were evaluated on different held-out rows "
                                               f"or system prompts of {dataset}; re-evaluate both on what it has now"]}
+    mixed, refuse = mixed_paths(state, cand, base)
+    if mixed:  # each has an eval answered the other's way too: compare those
+        for way in (path_of(base), path_of(cand)):
+            c2, b2 = latest(state, dataset, candidate, way, scan), latest(state, dataset, baseline, way, scan)
+            if c2 and b2 and c2.get("heldout_sha") == b2.get("heldout_sha"):
+                cand, base, mixed, refuse = c2, b2, None, False
+                break
+    if refuse:
+        return {"promote": False, "reasons": [mixed], "candidate": candidate, "baseline": baseline,
+                "candidate_eval": cand["id"], "baseline_eval": base["id"]}
     c_rows = {r["id"]: r for r in cand["rows"]}
     b_rows = {r["id"]: r for r in base["rows"]}
     both = set(c_rows) & set(b_rows)
@@ -633,26 +753,39 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, allow_re
     common = sorted(both - set(errored))
     c_mean = statistics.fmean(c_rows[i]["score"] for i in common) if common else 0.0
     b_mean = statistics.fmean(b_rows[i]["score"] for i in common) if common else 0.0
-    # paired: the gain on each row both graded, and the 95% interval of its mean (bootstrap over rows)
-    low, high = bootstrap([c_rows[i]["score"] - b_rows[i]["score"] for i in common])
+    tried = tries(state, dataset, baseline, scan, chat=cand.get("session_id"))
+    k = max(1, len(tried))
+    bar = rule.bar(k)
+    # paired, row by row: an exact sign test for pass/fail rows, a sign-flip permutation test for scores
+    t = paired_test([c_rows[i]["score"] for i in common], [b_rows[i]["score"] for i in common], chance=bar)
+    low, high = t["interval"]
     hint = noise_hint(len(common), b_mean, c_mean - b_mean, "held-out rows",
                       "add held-out rows (a new dataset with heldout=1; evaluate both there)", floor=need)
+    regressed = [i for i in common if b_rows[i]["passed"] and not c_rows[i]["passed"]]
+    fixed = [i for i in common if c_rows[i]["passed"] and not b_rows[i]["passed"]]
+    worse = "worse" if t["kind"] == "pass/fail" else "lower"
+    counts = (f"{'better' if t['kind'] == 'pass/fail' else 'higher'} on {t['fixed']} rows, {worse} on "
+              f"{t['regressed']} of {len(common)}")
     if len(common) < need:
         reasons.append(f"only {len(common)} held-out rows graded for both (need {need})"
                        + (f"; {len(errored)} more errored on one side, fix that and re-evaluate" if errored else "")
                        + f"; {hint}")
-    regressed = [i for i in common if b_rows[i]["passed"] and not c_rows[i]["passed"]]
-    fixed = [i for i in common if c_rows[i]["passed"] and not b_rows[i]["passed"]]
-    if c_mean - b_mean < min_gain:
-        reasons.append(f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f}: a gain under "
-                       f"{min_gain:.2f}")
-    elif low <= 0 and len(common) >= need:
-        reasons.append(f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f}, but the gain's 95% "
-                       f"interval ({low:+.3f} to {high:+.3f}) includes no gain: it may be noise; {hint}")
-    if regressed and not allow_regressions:
-        reasons.append(f"{len(regressed)} rows regressed")
+    scores = f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f}"
+    if not rule.gained(c_mean - b_mean):
+        reasons.append(f"{scores}: a gain under {rule.min_gain:.2f}" if rule.min_gain > 0 else f"{scores}: no gain")
+    elif not t["better"] and len(common) >= need:
+        reasons.append(f"{scores} ({counts}), but {luck(t['p'])}, and the bar is {rule.needs(k)}: it may be noise "
+                       f"(the gain's {t['level']:.0%} interval is {low:+.3f} to {high:+.3f}); {hint}")
+    if regressed and rule.regressions == "none":
+        reasons.append(f"{len(regressed)} rows regressed, and the Trainfile says no row may regress")
+    verdict = rule.verdict(counts, t, k)
     return {"promote": not reasons, "reasons": reasons, "rows": len(common), "errored": len(errored),
             "candidate": candidate,
             "baseline": baseline, "candidate_score": round(c_mean, 4), "baseline_score": round(b_mean, 4),
-            "gain_interval": [low, high], "settings": settings(cand.get("inference")),
+            "gain_interval": [low, high], "interval_level": t["level"], "p": t["p"], "chance_bar": round(bar, 5),
+            "test": "exact sign test on the rows that changed" if t["kind"] == "pass/fail"
+                    else "sign-flip permutation test of the mean difference",
+            "versions_tried": len(tried), "bar": rule.describe(k), "verdict": verdict,
+            **({"paths": mixed} if mixed else {}),
+            "settings": settings(cand.get("inference")),
             "fixed": fixed, "regressed": regressed, "candidate_eval": cand["id"], "baseline_eval": base["id"]}

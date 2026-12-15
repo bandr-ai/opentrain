@@ -81,7 +81,11 @@ def test_a_teacher_labelling_rows_charges_what_it_cost(tmp_path, monkeypatch):
     monkeypatch.setattr("opentrain.kernel.complete.complete",
                         lambda *a, **k: Completion(text="answer", seconds=0.1, cost=0.25))
     ctx = SimpleNamespace(project=project, session_id=sid)
+    with pytest.raises(ToolError, match="plan gate"):  # a paid teacher is a plan step, like any paid job
+        data.dataset_label(ctx, "d", teacher="some/teacher")
+    _approved(project, sid, [{"kind": "teach", "label": "Teacher writes answers", "estimate_usd": 1.0}])
     out = data.dataset_label(ctx, "d", teacher="some/teacher")
+    assert plan.show(project, sid)["steps"][0]["job_id"] == out.metadata["job_id"]  # it completes with its job
     job = project.services["jobs"].get(out.metadata["job_id"])
     for _ in range(100):
         job = project.services["jobs"].get(out.metadata["job_id"])
@@ -89,13 +93,14 @@ def test_a_teacher_labelling_rows_charges_what_it_cost(tmp_path, monkeypatch):
             break
         time.sleep(0.05)
     assert job["state"] == "succeeded", job
-    assert _ledger(project).committed() == 0.75
+    # API calls by a job: recorded and shown, never drawn from the GPU budget
+    assert _ledger(project).committed(kind="api") == 0.75 and _ledger(project).committed() == 0
 
 
 # ---------------------------------------------------------------------- one figure for what is left
 
 
-def test_dataset_costs_count_against_a_per_run_budget(tmp_path, monkeypatch):
+def test_api_costs_are_recorded_beside_a_per_run_gpu_budget(tmp_path, monkeypatch):
     from opentrain.kernel.complete import Completion
     from opentrain.kernel.tools import data
 
@@ -104,9 +109,10 @@ def test_dataset_costs_count_against_a_per_run_budget(tmp_path, monkeypatch):
     monkeypatch.setattr("opentrain.kernel.complete.complete",
                         lambda *a, **k: Completion(text="hi", seconds=0.1, cost=1.5))
     data.model_try(SimpleNamespace(project=project, session_id=sid), "some/model", "hello")
-    assert budget_left(project, sid) == 3.5  # the try was charged to this chat's run
-    other = project.create_session()["id"]
-    assert budget_left(project, other) == 5.0  # another chat's run is untouched
+    assert budget_left(project, sid) == 5.0  # API spend is not on the GPU budget
+    from opentrain.kernel.budget import chat_run_id
+
+    assert _ledger(project).committed(chat_run_id(project, sid), kind="api") == 1.5  # but recorded on this run
 
 
 def test_the_state_line_shows_the_chats_budget_left(tmp_path):
@@ -215,12 +221,15 @@ def test_an_approved_proposal_covers_only_the_kind_it_was_for(tmp_path):
     project, sid = _project(tmp_path)
     grant = {"source": "prp_000abc123456", "needs": ["job.start", "spend"], "cap_usd": 3.0, "spent_usd": 0.0,
              "until": time.time() + 60, "kinds": ["eval"]}
-    project.services["proposals"] = SimpleNamespace(grants={sid: grant})
+    from opentrain.kernel.proposals import Proposals
+
+    project.services["proposals"] = props = Proposals(project)
+    props.grants[sid] = [grant]
     assert plan.require(project, sid, "eval")
     with pytest.raises(plan.PlanError):
         plan.require(project, sid, "train")
     unnamed = {**grant, "kinds": []}  # a proposal that named no kind covers the first job it is used for
-    project.services["proposals"] = SimpleNamespace(grants={sid: unnamed})
+    props.grants[sid] = [unnamed]
     assert plan.require(project, sid, "command")
     with pytest.raises(plan.PlanError):
         plan.require(project, sid, "train")

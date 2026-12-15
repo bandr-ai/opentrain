@@ -163,7 +163,7 @@ def brief(ctx, question: str, trigger: str, kind: str | None = None, tried: str 
     if goal:
         lines.append(f"Goal: {goal}")
     try:
-        from opentrain.kernel.budget import budget_left
+        from opentrain.kernel.budget import left_text
         from opentrain.recipes.defaults import teacher_for
 
         tf = trainfile.for_chat(project, chat)
@@ -171,7 +171,7 @@ def brief(ctx, question: str, trigger: str, kind: str | None = None, tried: str 
         teacher = teacher_for(tf.base_model, tf.trainer)
         lines.append(f"Base model: {tf.base_model} on {tf.trainer}, LoRA; methods here: sft, rejection, rl"
                      + (f", opd (teacher {teacher})" if teacher else "") + ".")
-        lines.append(f"Budget left: ${budget_left(project, chat):.2f} of {tf.budget.describe()}.")
+        lines.append(left_text(project, chat) + ".")
     except Exception:  # noqa: BLE001 - a brief without the Trainfile still helps
         pass
     rec = recipes(project, chat)
@@ -238,23 +238,23 @@ def tools() -> list[Tool]:
     T = lambda *a, **k: Tool(*a, group="train", **k)  # noqa: E731
     strs = {"type": "array", "items": {"type": "string"}}
     return [
-        T("research_search", "Search papers and practice at once, free and keyless: arXiv, Hugging Face Papers, "
-          "OpenAlex, OpenReview, Semantic Scholar (papers, merged across sources and ranked by agreement, code, "
-          "citations, upvotes, venue, recency), plus GitHub, Hacker News and the web, X and Reddit (practice: leads, "
-          "not evidence). Give 2 to 4 short queries from different angles (the method, the symptom, the setting), "
+        T("research_search", "Search papers (arXiv, Hugging Face Papers, OpenAlex, OpenReview, Semantic Scholar) and "
+          "practice (GitHub, Hacker News, the web, X, Reddit) at once, free and keyless. Papers are merged across "
+          "sources and ranked by agreement, code, citations, upvotes, venue, recency; practice gives leads, not "
+          "evidence. Give 2 to 4 short queries from different angles (the method, the symptom, the setting), "
           "each describing the technique and the failure, never the person's code, repo names or data. Rows are "
           "compact: title, year, venue, citations, code, a two-sentence TL;DR. Read abstracts here before reading "
           "any paper. `unavailable` lists sources that did not answer.",
           S({"queries": strs, "sources": strs, "limit": {"type": "integer"},
-             "since_year": {"type": "integer"}}, ["queries"]), research_search),
-        T("paper_read", "Read one paper cheaply: without `sections`, its title, abstract, code links and outline "
+             "since_year": {"type": "integer"}}, ["queries"]), research_search, verbatim=True),
+        T("paper_read", "Read one paper cheaply. Without `sections`, its title, abstract, code links and outline "
           "(section names and sizes); then call again with `sections` (words from the outline: \"method\", "
           "\"ablation\", \"limitations\", \"4.2\") for only those. arXiv ids or URLs, Hugging Face paper URLs; "
           "OpenReview forums when OpenReview allows it. Ask only for the sections you need.",
-          S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read),
+          S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read, verbatim=True),
         T("page_read", "Read the start of one web page as text: a model card, a dataset card, a repository's "
           "README (training settings are often there). For the research subagent.",
-          S({"url": {"type": "string"}}, ["url"]), page_read, title=lambda a: a.get("url", "")),
+          S({"url": {"type": "string"}}, ["url"]), page_read, title=lambda a: a.get("url", ""), verbatim=True),
         T("recipes_report", "File the research result: the question, up to 6 recipe rows best first, the first pick "
           "and why, and what is thin. Each row: source (short name), url, result (the measured number, on what, "
           "from what), data (kind, size), format_match (yes|partly|no: their data has our shape?), method (as the "
@@ -266,7 +266,7 @@ def tools() -> list[Tool]:
              "try_first": {"type": "string"}, "thin": {"type": "string"}, "dropped": {"type": "string"},
              "trigger": {"type": "string"}}, ["question", "rows", "try_first"]), recipes_report),
         T("research_recipes", "Find recipes that worked elsewhere for this job, in a research subagent with its own "
-          "context: it reads papers and model and dataset cards and returns a ranked table, each row a measured "
+          "context. It reads papers and model and dataset cards and returns a ranked table, each row a measured "
           "result tied to its recipe and mapped onto OpenTrain's methods, filed as a page in the Live tab. Use it "
           "before the first paid run when nothing measured here fits the task kind and model size, and after a run "
           "that fell short and is not noise (run_doctor says weak). `question`: what to find out, one line, in your "

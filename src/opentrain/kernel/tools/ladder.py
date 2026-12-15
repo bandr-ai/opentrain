@@ -38,38 +38,27 @@ class _Capped(Exception):
     """The ladder's spend reached its cap while a rung ran: that rung was stopped."""
 
 
-def _eval_usd(target: str, rows: int) -> float:
-    """A rough price for ``rows`` answers from ``target`` (a model we host bills GPU time instead: 0 here)."""
-    from opentrain.kernel.engines import model_info
-    from opentrain.recipes.prompt_opt import TOKENS
-
-    try:
-        m = model_info(target)
-    except ValueError:
-        return 0.0
-    tin, tout = TOKENS["task"]
-    return rows * (tin * m.input_price + tout * m.output_price) / 1e6
-
-
 def _estimates(ctx: ToolContext, name: str, climb: list[str], pm: str, gepa: dict[str, Any],
                settings: dict[str, Any], dev: int) -> dict[str, float | None]:
     """Each rung's price: its job and its dev eval. None when a training rung cannot be priced here."""
     from opentrain.kernel.tools import data as D
     from opentrain.recipes.prompt_opt import estimate
 
-    ev = round(_eval_usd(pm, dev), 2)
+    mt = int((D._ds(ctx).meta(name).get("inference") or {}).get("max_tokens") or 2048)
+    usd = D.usd_estimate(ctx.project.state, pm, dev, mt)
+    ev = None if usd is None else round(usd, 2)
     out: dict[str, float | None] = {"base": ev}
     for rung in climb:
         if rung == "prompt":
             out[rung] = ev
         elif rung == "gepa":
             x = {**D.recipe_for(ctx, name, "prompt", gepa)["extra"], **gepa}
-            out[rung] = estimate(int(x["budget"]), int(x["minibatch"]), x["model"], x["reflection_model"])["usd"] + ev
+            out[rung] = D._plus(estimate(int(x["budget"]), int(x["minibatch"]), x["model"],
+                                         x["reflection_model"])["usd"], ev)
         else:
             r = D.recipe_for(ctx, name, rung)
             r = {**r, **_train_args(settings.get(rung)), "extra": {**r["extra"], **_train_settings(settings.get(rung))}}
-            usd = D.recipe_cost(ctx, name, r).get("usd")
-            out[rung] = None if usd is None else round(usd + ev, 2)
+            out[rung] = D._plus(D.recipe_cost(ctx, name, r).get("usd"), ev)
     return out
 
 
@@ -375,7 +364,7 @@ class _Climb:
                 self.wait(i)
         except (RuntimeError, ToolError, _Capped) as exc:
             return {"error": str(exc)[:400]}
-        d = decide(state, self.name, version, self.pm, allow_regressions=D._tf(self.ctx).allow_regressions)
+        d = decide(state, self.name, version, self.pm, rule=D._tf(self.ctx).gate)
         return {"candidate_score": d.get("candidate_score"), "baseline_score": d.get("baseline_score"),
                 "gate_would_pass": bool(d.get("promote")), "reasons": d.get("reasons") or []}
 
@@ -385,7 +374,13 @@ class _Climb:
         lines = [f"Recipe ladder on {self.name}: {res['stopped']}. ${res['cost_usd']:.2f} spent of the ${self.cap:.2f} cap.",
                  table(res["rungs"])]
         w, h = res.get("winner"), res.get("heldout") or {}
-        if not w:
+        undecided = [r["rung"] for r in res["rungs"] if str(r.get("decision") or "").startswith("undecided")]
+        if not w and undecided:
+            lines.append(f"No rung beat {self.pm} beyond noise on the dev slice of {len(self.dev)} rows, and "
+                         f"{', '.join(undecided)} came back undecided: the slice is too small to tell, not a sign of no "
+                         "gain. Nothing was scored on the held-out rows. Add training rows or pass a larger dev_rows "
+                         "before reading this as a failure.")
+        elif not w:
             lines.append(f"No rung beat {self.pm} beyond noise on the dev slice, so nothing was scored on the held-out "
                          "rows. Run `eval doctor`, or research before another rung (skill research/after-failure).")
         elif h.get("error"):
@@ -407,8 +402,8 @@ def _base_model(ctx: ToolContext) -> str:
 def tools() -> list[Tool]:
     S = schema
     return [Tool(
-        "dataset_ladder", "Job: climb the recipe ladder on a dataset, cheapest rung first: the base model with a "
-        "hand-written system prompt (system), GEPA on that prompt, SFT, then opd, rejection and rl where the recipe "
+        "dataset_ladder", "Job: climb the recipe ladder on a dataset, cheapest rung first, and stop at the first rung "
+        "good enough. Rungs: the base model with a hand-written system prompt (system), GEPA on that prompt, SFT, then opd, rejection and rl where the recipe "
         "has them. Each rung is an ordinary job scored on a dev slice of training rows kept out of every rung's "
         "training (never the held-out rows). The climb stops when a rung meets the goal, when the next rung costs "
         "more than the cap has left, or when a training rung does not beat the best so far beyond noise; only the "
@@ -423,7 +418,8 @@ def tools() -> list[Tool]:
            "goal": {"type": "number", "description": "mean dev score that is good enough (default: from the plan's "
                     "done line)"},
            "max_usd": {"type": "number", "description": "a lower cap than the plan step's estimate"},
-           "dev_rows": {"type": "integer", "description": "training rows in the dev slice (default a quarter, 12-60)"},
+           "dev_rows": {"type": "integer", "description": "training rows in the dev slice (default a quarter, 30-100; "
+                        "fewer rows decide less)"},
            "settings": {"type": "object", "description": "per rung overrides, e.g. {\"gepa\": {\"budget\": 80}, "
                         "\"sft\": {\"epochs\": 1}}"},
            "skip_reason": {"type": "string", "description": "why rungs below the first one you ask for are skipped "

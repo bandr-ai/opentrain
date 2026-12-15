@@ -63,10 +63,13 @@ def test_a_clear_paired_gain_on_enough_rows_promotes(tmp_path, monkeypatch):
 
 
 def test_the_gate_refuses_evals_made_with_other_inference_settings(tmp_path, monkeypatch):
-    """Baseline at 2048 tokens, thinking off; candidate at 9999, thinking on: not a comparison."""
+    """Baseline at 2048 tokens, thinking off; candidate at 9999, thinking on: not a comparison. (A seal made
+    before the settings were recorded with it: a new seal refuses the second setting outright, below.)"""
     ds = _rows(tmp_path, "d", 40)
     _model(monkeypatch, lambda n: n < 10)
     evals.run(tmp_path, tmp_path, "d", "base")
+    seal = evals._seal_file(tmp_path, "d")
+    seal.write_text(json.dumps({k: v for k, v in json.loads(seal.read_text()).items() if k != "scoring"}))
     ds.update_meta("d", inference={"max_tokens": 9999, "thinking": True})
     _model(monkeypatch, lambda n: n < 30)
     evals.run(tmp_path, tmp_path, "d", "cand")
@@ -77,6 +80,17 @@ def test_the_gate_refuses_evals_made_with_other_inference_settings(tmp_path, mon
     evals.run(tmp_path, tmp_path, "d", "base")  # both answer the same way now
     assert evals.latest(tmp_path, "d", "base")["inference"]["max_tokens"] == 9999
     assert evals.decide(tmp_path, "d", "cand", "base")["promote"]
+
+
+def test_inference_settings_are_fixed_at_the_seal(tmp_path, monkeypatch):
+    """Each new setting used to buy every model fresh held-out evals: now the first held-out eval fixes them."""
+    ds = _rows(tmp_path, "d", 10)
+    _model(monkeypatch, lambda n: n < 5)
+    evals.run(tmp_path, tmp_path, "d", "base")
+    assert evals.sealed_scoring(tmp_path, "d") == {"inference": {"max_tokens": 2048, "thinking": False}}
+    ds.update_meta("d", inference={"max_tokens": 4096})  # by hand: the eval still refuses
+    with pytest.raises(evals.DatasetError, match="cannot change.*new dataset.*max_tokens 4096"):
+        evals.run(tmp_path, tmp_path, "d", "base")
 
 
 def test_a_changed_system_prompt_makes_older_evals_incomparable(tmp_path, monkeypatch):
@@ -272,8 +286,9 @@ def _job(c, out):
 
 
 def test_an_admitted_eval_runs_with_the_settings_it_was_admitted_with(live, monkeypatch):
-    """The review's case: A admitted at 1024, inference changed to 2048, B admitted, both dispatched. A answers
-    at 1024 and records 1024, so only B counts against the cap at 2048."""
+    """The review's case: A admitted at 1024, inference changed to 2048 (nothing sealed yet), B admitted, both
+    dispatched. The first to run answers at the setting it was admitted with and seals the dataset there; the
+    other refuses (settings are fixed at the seal) instead of opening a second eval set on the same sealed rows."""
     from opentrain.kernel import complete as complete_mod
 
     asked: list[int] = []
@@ -283,7 +298,7 @@ def test_an_admitted_eval_runs_with_the_settings_it_was_admitted_with(live, monk
         return Completion("no", 0.0)
 
     monkeypatch.setattr(complete_mod, "_provider", provider)
-    monkeypatch.setenv("OPENTRAIN_HELDOUT_EVALS", "1")
+    monkeypatch.setenv("OPENTRAIN_HELDOUT_EVALS", "2")
     c = live.client(live.proj)
     _upload(c, "q", n=10)
     _call(c, "dataset_edit", name="q", grader={"type": "exact"}, inference={"max_tokens": 1024})
@@ -294,12 +309,36 @@ def test_an_admitted_eval_runs_with_the_settings_it_was_admitted_with(live, monk
     err, b = _call(c, "dataset_eval", name="q", model="fake/m")
     assert not err, b
     go.set()
-    ra, rb = _job(c, a), _job(c, b)
-    assert ra["state"] == rb["state"] == "succeeded", (ra, rb)
+    ra, rb = _job(c, a), _job(c, b)  # whichever runs first seals: the other refuses, at the setting it was admitted
+    done = [r for r in (ra, rb) if r["state"] == "succeeded"]
+    failed = [r for r in (ra, rb) if r["state"] == "failed"]
+    assert len(done) == len(failed) == 1 and "cannot change" in failed[0]["error"], (ra, rb)
     state = project_state(live.proj)
-    made = [evals.get(state, r["result"]["eval"])["inference"]["max_tokens"] for r in (ra, rb)]
-    assert made == [1024, 2048] and sorted(set(asked)) == [1024, 2048], (made, asked)
-    assert len(evals.comparable(state, "q", "fake/m")) == 1
+    made = evals.get(state, done[0]["result"]["eval"])["inference"]["max_tokens"]
+    assert made == (1024 if done[0] is ra else 2048) and set(asked) == {made}
+    # and the agent cannot change them now: it is told to make a new dataset
+    err, out = _call(c, "dataset_edit", name="q", inference={"max_tokens": 4096})
+    assert err and "cannot change" in out and "new dataset" in out
+    err, out = _call(c, "dataset_edit", name="q", system="Answer in French.")
+    assert err and "system prompt" in out and "new dataset" in out
+
+
+def test_one_heldout_budget_per_model_whatever_the_settings(live, monkeypatch):
+    """The cap used to be per setting: each change of max_tokens gave the same model fresh held-out evals."""
+    from opentrain.kernel import complete as complete_mod
+
+    monkeypatch.setattr(complete_mod, "_provider", lambda ref, messages, max_tokens, t0: Completion("no", 0.0))
+    monkeypatch.setenv("OPENTRAIN_HELDOUT_EVALS", "1")
+    c = live.client(live.proj)
+    _upload(c, "w", n=10)
+    _call(c, "dataset_edit", name="w", grader={"type": "exact"})
+    err, out = _call(c, "dataset_eval", name="w", model="fake/m")
+    assert not err, out
+    _wait(c, out)
+    state = project_state(live.proj)
+    dsm.Datasets(state).update_meta("w", system="Be brief.")  # the person changed it in the app: a new hash
+    err, out = _call(c, "dataset_eval", name="w", model="fake/m")
+    assert err and "already has 1 held-out evals" in out and "whatever settings" in out
 
 
 def test_an_admitted_eval_fails_when_its_dataset_changed_before_it_started(live, monkeypatch):
@@ -375,3 +414,195 @@ def test_the_doctor_reads_dataset_evals(tmp_path, monkeypatch):
     assert s.version == "cand" and seen["baseline"] == "base" and seen["sealed_tasks_compared"] == 10
     assert all(k.startswith("row") for k in s.scores)  # held-out ids stay sealed
     assert any(f.rule == "within_noise" for f in doctor.diagnose(s))
+
+
+# ---------------------------------------------------------------------- the bar: exact tests, plain words
+
+
+def test_four_fixed_none_lost_on_thirty_rows_is_not_enough_five_is(tmp_path, monkeypatch):
+    """A percentile bootstrap passed 4 fixed / 0 regressed on 30 rows; the exact sign test says 1 in 16."""
+    _rows(tmp_path, "d", 30)
+    _model(monkeypatch, lambda n: n < 10)
+    evals.run(tmp_path, tmp_path, "d", "base")
+    _model(monkeypatch, lambda n: n < 14)
+    evals.run(tmp_path, tmp_path, "d", "four")
+    d = evals.decide(tmp_path, "d", "four", "base")
+    assert not d["promote"] and d["p"] == 0.0625 and d["gain_interval"][0] <= 0
+    assert d["verdict"].startswith("better on 4 rows, worse on 0 of 30; a gain this size happens by chance about "
+                                   "1 time in 16, so it does not count yet")
+    _model(monkeypatch, lambda n: n < 15)
+    evals.run(tmp_path, tmp_path, "d", "five")
+    d = evals.decide(tmp_path, "d", "five", "base")
+    assert d["promote"] and d["gain_interval"][0] > 0 and "so it counts" in d["verdict"]
+    assert d["test"].startswith("exact sign test")
+
+
+def test_fixes_outweigh_regressions_by_default_and_a_strict_trainfile_refuses_any(tmp_path, monkeypatch):
+    from opentrain.evals.rule import parse
+
+    _rows(tmp_path, "d", 40)
+    _model(monkeypatch, lambda n: n < 20)
+    evals.run(tmp_path, tmp_path, "d", "base")
+    _model(monkeypatch, lambda n: n < 30 and n not in (0, 1))  # 10 fixed, 2 lost
+    evals.run(tmp_path, tmp_path, "d", "cand")
+    d = evals.decide(tmp_path, "d", "cand", "base")
+    assert d["promote"] and len(d["regressed"]) == 2 and len(d["fixed"]) == 10
+    assert d["verdict"].startswith("better on 10 rows, worse on 2 of 40")
+    strict = evals.decide(tmp_path, "d", "cand", "base", rule=parse("beats current, no row may regress"))
+    assert not strict["promote"] and "no row may regress" in strict["reasons"][-1]
+    lenient = evals.decide(tmp_path, "d", "cand", "base", rule=parse("beats current, gain of at least 30 points"))
+    assert not lenient["promote"] and "a gain under 0.30" in lenient["reasons"][0]
+
+
+def test_every_version_tried_on_the_same_rows_raises_the_bar(tmp_path, monkeypatch):
+    """Best of N on the sealed rows: the chance rate is split over the versions scored there."""
+    from opentrain.evals.rule import parse
+
+    monkeypatch.setattr(evals, "prepare", lambda *a, **k: None)  # versions here are names only
+    _rows(tmp_path, "d", 30)
+    _model(monkeypatch, lambda n: n < 10)
+    evals.run(tmp_path, tmp_path, "d", "base")
+    _model(monkeypatch, lambda n: n < 16)  # 6 fixed: 1 in 64
+    evals.run(tmp_path, tmp_path, "d", "v1")
+    assert evals.decide(tmp_path, "d", "v1", "base")["promote"]
+    for v in ("v2", "v3", "v4"):
+        _model(monkeypatch, lambda n: n < 11)
+        evals.run(tmp_path, tmp_path, "d", v)
+    d = evals.decide(tmp_path, "d", "v1", "base")
+    assert not d["promote"] and d["versions_tried"] == 4 and d["chance_bar"] == 0.0125
+    assert "1 in 80 (4 versions tried on these rows in this chat)" in d["verdict"]
+    assert evals.decide(tmp_path, "d", "v1", "base", rule=parse("each version on its own"))["promote"]
+    # another chat is another climb: its tries start from one, not from every version ever scored
+    _model(monkeypatch, lambda n: n < 16)
+    evals.run(tmp_path, tmp_path, "d", "v5", session_id="ses_other")
+    fresh = evals.decide(tmp_path, "d", "v5", "base")
+    assert fresh["promote"] and fresh["versions_tried"] == 1
+
+
+def test_a_comparison_never_mixes_batched_and_served_answers_it_could_have_avoided(tmp_path, monkeypatch):
+    monkeypatch.setattr(evals, "prepare", lambda *a, **k: None)
+    _rows(tmp_path, "d", 40)
+    _model(monkeypatch, lambda n: n < 10)
+    base = evals.run(tmp_path, tmp_path, "d", "modal/org/base", batched=False)
+    _model(monkeypatch, lambda n: n < 30)
+    cand = evals.run(tmp_path, tmp_path, "d", "claude-code/haiku")
+    assert evals.path_of(base) == evals.path_of(cand) == "served"
+    p = evals._dir(tmp_path) / f"{cand['id']}.json"
+    rec = json.loads(p.read_text())
+    p.write_text(json.dumps({**rec, "answered": "one batch on Modal"}))  # as if batched (it cannot be: the point)
+    d = evals.decide(tmp_path, "d", "claude-code/haiku", "modal/org/base")
+    assert not d["promote"] and "batched=true" in d["reasons"][0] and "modal/org/base" in d["reasons"][0]
+    p.write_text(json.dumps(rec))
+    q = evals._dir(tmp_path) / f"{base['id']}.json"
+    q.write_text(json.dumps({**json.loads(q.read_text()), "answered": "one batch on Modal"}))
+    d = evals.decide(tmp_path, "d", "claude-code/haiku", "modal/org/base")
+    assert d["promote"] and "cannot be answered in one batch" in d["paths"]  # unavoidable: said, not refused
+
+
+def test_the_paired_test_holds_at_small_n_for_scores_too():
+    from opentrain.evals.harness.decisions.stats import one_in, paired_test
+
+    # 6 rows each a little better: exact sign flips say 1 in 64, under the default 1 in 20
+    t = paired_test([0.6, 0.7, 0.5, 0.8, 0.9, 0.4], [0.5, 0.6, 0.4, 0.7, 0.8, 0.3])
+    assert t["kind"] == "scores" and t["p"] == round(1 / 64, 4) and t["better"] and t["interval"][0] > 0
+    # 3 rows a lot better, 2 a little worse: not enough rows to call it
+    t = paired_test([0.9, 0.9, 0.9, 0.4, 0.4], [0.2, 0.2, 0.2, 0.5, 0.5])
+    assert not t["better"] and t["p"] > 0.05
+    # no change on a few rows is undecided, never "no gain is possible"
+    assert paired_test([0.5] * 8, [0.5] * 8)["interval"][1] > 0.05
+    assert one_in(0.04) == "about 1 time in 25" and one_in(0.0625) == "about 1 time in 16"
+
+
+def test_the_coding_gate_uses_the_exact_test_and_the_trainfiles_bar():
+    from opentrain.evals.rule import parse
+
+    cur = [S(f"t{i}", i < 10) for i in range(30)]
+    four = [S(f"t{i}", i < 14) for i in range(30)]  # 4 fixed, 0 lost: 1 in 16
+    d = gate.decide(cur, four, "quality")
+    assert not d.promote and "1 time in 16" in d.explain() and d.summary["p"] == 0.0625
+    assert gate.decide(cur, four, "quality", rule=parse("chance 1 in 10")).promote  # a lenient Trainfile
+    lost = [S(f"t{i}", (i < 20) and i != 0) for i in range(30)]  # 10 fixed, 1 lost
+    assert gate.decide(cur, lost, "quality").promote
+    d = gate.decide(cur, lost, "quality", rule=parse("no task may regress"))
+    assert not d.promote and "no task may regress" in d.explain()
+
+
+def test_the_prompt_bar_is_picked_on_training_rows_when_it_can_be(tmp_path, monkeypatch):
+    """The best of N prompt versions on the sealed rows is partly luck; picked on training rows, it is not."""
+    from opentrain.evals.registry import Registry
+    from opentrain.kernel.tools.data import best_prompt_version
+
+    monkeypatch.setattr(evals, "prepare", lambda *a, **k: None)
+    ds = dsm.Datasets(tmp_path)
+    ds.add("d", [{"prompt": f"say {i}", "completion": "done"} for i in range(80)], heldout=0.5)
+    ds.update_meta("d", grader={"type": "exact"})
+    reg = Registry(tmp_path)
+    a = reg.add_prompt("scripted/m", "A", base_model="m", dataset="d", how="hand").version
+    b = reg.add_prompt("scripted/m", "B", base_model="m", dataset="d", how="hand").version
+    _model(monkeypatch, lambda n: n % 2 == 0)
+    evals.run(tmp_path, tmp_path, "d", a)  # luckier on the sealed rows
+    evals.run(tmp_path, tmp_path, "d", b, split="train")
+    _model(monkeypatch, lambda n: n % 3 == 0)
+    evals.run(tmp_path, tmp_path, "d", b)
+    assert best_prompt_version(tmp_path, "d") == a  # only one was scored on training rows: held-out decides
+    evals.run(tmp_path, tmp_path, "d", a, split="train")  # a, on training rows, at 1 in 3
+    assert best_prompt_version(tmp_path, "d") == b
+
+
+def test_the_prompt_bar_keeps_a_strict_trainfile_strict(tmp_path, monkeypatch):
+    """Training must beat the best prompt version by the person's own bar: 'no row may regress' holds there too."""
+    from opentrain.evals.registry import Registry
+    from opentrain.evals.rule import parse
+    from opentrain.kernel.tools.data import gate_and_promote
+
+    _rows(tmp_path, "d", 40)
+    reg = Registry(tmp_path)
+    prompt = reg.add_prompt("scripted/m", "A", base_model="m", dataset="d", how="hand").version
+    trained = reg.update(reg.add(run_id=None, base_model="m", backend="fake", checkpoint="fake://y").version,
+                         dataset="d")
+    _model(monkeypatch, lambda n: n < 10)
+    evals.run(tmp_path, tmp_path, "d", "base")
+    _model(monkeypatch, lambda n: n < 20)
+    evals.run(tmp_path, tmp_path, "d", prompt)
+    _model(monkeypatch, lambda n: n < 32 and n != 0)  # 12 fixed, 1 lost against the prompt version
+    evals.run(tmp_path, tmp_path, "d", trained.version)
+    d = gate_and_promote(tmp_path, trained, "base")
+    assert d["promote"] and d["prompt_bar"]["beaten"]
+    d = gate_and_promote(tmp_path, reg.get(trained.version), "base", rule=parse("no row may regress"))
+    assert not d["promote"] and not d["prompt_bar"]["beaten"]
+    assert any("no row may regress" in r for r in d["reasons"])
+
+
+def test_the_exact_interval_has_both_ends_right():
+    from opentrain.evals.harness.decisions.stats import clopper_pearson
+
+    # each tail 5%; references from the binomial tails by brute force
+    for (k, n), (lo, hi) in {(7, 9): (0.4504, 0.9590), (3, 10): (0.0873, 0.6066), (0, 10): (0.0, 0.2589),
+                             (10, 10): (0.7411, 1.0), (5, 10): (0.2224, 0.7776)}.items():
+        got = clopper_pearson(k, n, 0.05)
+        assert abs(got[0] - lo) < 1e-3 and abs(got[1] - hi) < 1e-3, (k, n, got)
+
+
+def test_a_rung_that_only_loses_rows_stops_the_climb():
+    from opentrain.recipes import ladder
+    from opentrain.recipes.ledger import paired
+
+    worse = paired({i: 0.0 for i in range(30)}, {i: 1.0 if i < 10 else 0.0 for i in range(30)})
+    assert worse["ci"][1] < 0 and worse["decided"]  # 0 fixed, 10 lost: ruled out, not "undecided"
+    _, _, stops = ladder.judge("sft", 0.0, worse, "prompt", None)
+    assert stops
+
+
+def test_a_promote_line_the_gate_cannot_read_is_refused_not_read_as_the_default():
+    from opentrain.evals.rule import DEFAULT_TEXT, LEGACY_DEFAULT, RuleError, parse
+
+    for bad in ("beats current on held-out, only if every task passes", "never promote", "chance 5%",
+                "alpha 0.01"):
+        with pytest.raises(RuleError, match="cannot read"):
+            parse(bad)
+    for ok in (DEFAULT_TEXT, "beats current on held-out, by more than chance", "beats current, no row may regress",
+               "beats current, chance 1 in 100 and gain of at least 2 points", "regressions allowed, any gain",
+               "beats current, p <= 0.01", "each version on its own"):
+        parse(ok)
+    assert parse(LEGACY_DEFAULT + ".").regressions == parse(DEFAULT_TEXT).regressions  # the old default, one way
+    assert parse(LEGACY_DEFAULT + ", chance 1 in 100").regressions == "none"  # changed by hand: as written

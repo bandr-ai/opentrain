@@ -40,8 +40,10 @@ def test_required_settings_cannot_be_emptied(tmp_path):
     (tmp_path / "Trainfile").write_text(OLD)
     import pytest
 
-    with pytest.raises(trainfile.TrainfileError, match="budget cannot be empty"):
-        trainfile.set_values(tmp_path, {"budget": ""})
+    with pytest.raises(trainfile.TrainfileError, match="trainer cannot be empty"):
+        trainfile.set_values(tmp_path, {"trainer": ""})
+    trainfile.set_values(tmp_path, {"budget": ""})  # the GPU budget is optional: removing it means no cap
+    assert trainfile.parse((tmp_path / "Trainfile").read_text()).budget == trainfile.NO_BUDGET
     trainfile.set_values(tmp_path, {"promote": ""})  # an optional one can go
     assert "promote" not in trainfile.parse((tmp_path / "Trainfile").read_text()).raw
 
@@ -55,12 +57,12 @@ def test_removing_a_setting_takes_its_sentence_with_it(tmp_path):
 
 
 def test_a_rule_that_mentions_regressing_blocks_regressions():
-    from opentrain.kernel.trainfile import regressions_allowed
+    from opentrain.evals.rule import parse
 
-    assert not regressions_allowed("beats current on held-out, no task regresses")
-    assert not regressions_allowed("never let a task regress")
-    assert regressions_allowed("beats current on held-out")
-    assert regressions_allowed("beats current, regressions allowed")
+    assert parse("beats current on held-out, no task regresses").regressions == "weigh"  # the old default line
+    assert parse("never let a task regress").regressions == "none"
+    assert parse("beats current on held-out").regressions == "weigh"
+    assert parse("beats current, regressions allowed").regressions == "allow"
 
 
 def test_a_trainfile_in_home_does_not_govern_projects_under_it(tmp_path, monkeypatch):
@@ -104,13 +106,42 @@ def test_an_allowlist_without_the_cli_default_still_lets_a_chat_pick_an_allowed_
 
 
 def test_a_rule_that_forbids_regressions_is_not_read_as_allowing_them():
-    from opentrain.kernel.trainfile import parse, regressions_allowed
+    from opentrain.evals.rule import parse as rule
+    from opentrain.kernel.trainfile import parse
 
-    assert not parse("promote  do not allow regressions\n").allow_regressions
-    for rule in ("do not allow regressions", "never allow regressions", "don't allow any regressions",
-                 "beats current, does not allow task regressions", "regressions are not allowed",
-                 "regressions not allowed"):
-        assert not regressions_allowed(rule), rule
-    for rule in ("allow regressions", "beats current, allow regressions", "allows a regression",
-                 "regressions are ok", "a task may regress"):
-        assert regressions_allowed(rule), rule
+    assert parse("promote  do not allow regressions\n").gate.regressions == "none"
+    for words in ("do not allow regressions", "never allow regressions", "don't allow any regressions",
+                  "beats current, does not allow task regressions", "regressions are not allowed",
+                  "regressions not allowed"):
+        assert rule(words).regressions == "none", words
+    for words in ("allow regressions", "beats current, allow regressions", "allows a regression",
+                  "regressions are ok", "a task may regress"):
+        assert rule(words).regressions == "allow", words
+
+
+def test_the_gate_bar_is_set_in_plain_words_on_the_promote_line():
+    import pytest
+
+    from opentrain.evals.rule import parse as rule
+
+    default = trainfile.parse("budget  $5\n").gate
+    assert (default.regressions, default.chance, default.min_gain, default.per_try) == ("weigh", 0.05, 0.05, True)
+    # the line every Trainfile was written with: never the person's choice, so it reads as the default
+    assert trainfile.parse(OLD).gate == type(default)(text=trainfile.parse(OLD).promote)
+    assert trainfile.parse(OLD).gate.regressions != "allow"
+    for words in ("beats current on held-out, no row may regress", "do not allow regressions",
+                  "regressions are not allowed", "never let a task regress"):
+        assert rule(words).regressions == "none", words
+    for words in ("beats current, regressions allowed", "a task may regress"):
+        assert rule(words).regressions == "allow", words
+    assert rule("fixes may outweigh regressions").regressions == "weigh"
+    assert rule("beats current, chance 1 in 100").chance == 0.01
+    assert rule("beats current, p < 0.1").chance == 0.1
+    assert rule("beats current, gain of at least 2 points").min_gain == 0.02
+    assert rule("beats current by 3 points").min_gain == 0.03
+    assert rule("any gain beyond chance").min_gain == 0.0
+    assert not rule("each version on its own").per_try
+    assert rule("").bar(4) == 0.0125 and rule("each version on its own").bar(4) == 0.05
+    assert "1 in 80" in rule("").describe(4) and "no row may regress" in rule("no row may regress").describe()
+    with pytest.raises(trainfile.TrainfileError, match="1 in 4"):
+        trainfile.parse("promote  beats current, chance 1 in 2\n")

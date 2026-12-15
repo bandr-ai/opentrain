@@ -8,12 +8,15 @@ scores with, so the model is trained in the harness it is measured in. Each step
    by default). The task's own tests score each attempt: 1 passed, 0 not. Nothing grades itself.
 2. An attempt that errored or was never graded (the container did not build, the verifier crashed, the
    endpoint failed) is masked: it is neither a 0 nor a 1, because training on an infrastructure failure
-   teaches the model to cause one. A task whose graded attempts all passed or all failed carries no signal
+   teaches the model to cause one. So is one that ran out of time: running out of time is not evidence the
+   agent was wrong. The step log counts both. A task whose graded attempts all passed or all failed carries no signal
    and is skipped (Dr. GRPO advantage: the attempt's reward minus its task's mean).
 3. Each graded transcript is rendered with pi's own tools (``scaffolds.get("pi")``) by the same renderer
    SFT on Tinker uses, so only the model's turns carry the advantage (tool output and instructions do
    not), and trained with Tinker's ``importance_sampling`` loss against the sampling weights' logprobs of
-   that rendering (``compute_logprobs``), divided by the batch's trained tokens.
+   that rendering (``compute_logprobs``), token mean over each update. A round is several updates, one
+   per task by default (``algorithm.round_updates``), at the run's warmed-up rates (``algorithm.round_lrs``),
+   as on Modal.
 
 A run that never takes a step (every group was all-pass or all-fail, or every attempt was masked) registers
 no adapter: an adapter nothing trained is the base model under a new name.
@@ -33,8 +36,10 @@ from pathlib import Path
 from typing import Any
 
 from opentrain.recipes.backends import JobStore, missing_modules, spec_from_dict
+from opentrain.recipes.defaults import AGENT_RL
 
-DEFAULTS = {"steps": 10, "prompts_per_step": 4, "samples": 4, "temperature": 1.0, "max_new_tokens": 2048,
+DEFAULTS = {"steps": AGENT_RL["steps"], "prompts_per_step": AGENT_RL["per_step"], "samples": AGENT_RL["k"],
+            "temperature": 1.0, "max_new_tokens": AGENT_RL["max_new_tokens"],
             "max_turns": 30, "workers": 8, "context_tokens": 16000, "where": "docker"}
 """Per step: ``prompts_per_step`` tasks, ``samples`` attempts each, run ``workers`` at a time in ``where``
 (docker, or a Harbor cloud environment). ``context_tokens`` and ``max_turns`` are only for the estimate:
@@ -43,7 +48,8 @@ pi decides its own turns, and its request caps each answer."""
 
 def settings(extra: dict[str, Any]) -> dict[str, Any]:
     return {**DEFAULTS, **{k: v for k, v in (extra or {}).items()
-                           if k in DEFAULTS or k in ("seed", "tasks", "dry_run")}}
+                           if k in DEFAULTS or k in ("seed", "tasks", "dry_run", "updates_per_round", "warmup_rounds",
+                                                     "timeouts")}}
 
 
 def tokens_estimate(extra: dict[str, Any]) -> dict[str, int]:
@@ -87,14 +93,37 @@ def transcript(att: Any) -> list[dict[str, Any]]:
     return ex["messages"] if ex else []
 
 
-def graded(att: Any) -> bool:
-    """Scored by the task's tests: not an infrastructure error and not left ungraded."""
+def timed_out(att: Any) -> bool:
+    """The agent ran out of time (Harbor's ``AgentTimeoutError``)."""
+    return getattr(att, "end_reason", None) == "timed_out"
+
+
+TIMEOUTS = ("fail", "skip")
+
+
+def timeout_rule(setting: Any, task_id: str) -> str:
+    """How an attempt that ran out of time at ``task_id`` trains, picked per run or per task (``setting``: one
+    value, or ``{task_id: value, "*": default}``): ``fail`` scores it 0, as evals do, so a model that stalls
+    until the cap is penalised (a short task with a fair cap); ``skip`` leaves it out (a cap tight for the
+    task, or slow infrastructure: running out of time there says little). Unset: ``fail``, as evals count it."""
+    v = setting.get(task_id, setting.get("*")) if isinstance(setting, dict) else setting
+    v = v or "fail"
+    if v not in TIMEOUTS:
+        raise ValueError(f"timeouts must be fail or skip (per task: {{task_id: fail|skip, '*': ...}}), not {v!r}")
+    return v
+
+
+def graded(att: Any, timeouts: Any = None) -> bool:
+    """Scored by the task's tests and fit to learn from: not an infrastructure error and not left ungraded. An
+    attempt that ran out of time counts as a fail or is left out, as ``timeouts`` says (``timeout_rule``)."""
+    if timed_out(att):
+        return timeout_rule(timeouts, att.task_id) == "fail"
     if att.passed is None:
         return False
     if not att.error:
         return True
-    # trial_attempt sets passed=False only when Harbor received a valid verdict.
-    # A verified zero after an agent timeout is a learning signal.
+    # trial_attempt sets passed=False only when Harbor received a valid verdict: a verified zero after the
+    # model's own failure (out of context, a refusal) is a learning signal.
     from opentrain.evals.harbor import MODEL_OWN
 
     return att.passed is False and getattr(att, "end_reason", None) in MODEL_OWN.values()
@@ -128,25 +157,43 @@ def task_reward(passed: bool, tokens: int, efficiency: float) -> float:
     return 1.0 - efficiency * min(tokens / 8192, 1.0) if passed else 0.0
 
 
-def advantages(attempts: list[Any], *, efficiency: float = 0.0) -> tuple[list[tuple[Any, float]], dict[str, int]]:
-    """``[(attempt, advantage)]`` for the attempts that carry signal, and counts of what was left out."""
+def advantages(attempts: list[Any], *, efficiency: float = 0.0,
+               timeouts: Any = None) -> tuple[list[tuple[Any, float]], dict[str, int]]:
+    """``[(attempt, advantage)]`` for the attempts that carry signal, and counts of what was left out
+    (``timed_out``: the attempts that ran out of time and were left out, ``timeouts="skip"``)."""
     groups: dict[str, list[Any]] = defaultdict(list)
-    masked = 0
+    masked = left_out = 0
     for a in attempts:
-        if graded(a) and not (efficiency and a.passed and not a.tokens_out):
+        if graded(a, timeouts) and not (efficiency and a.passed and not a.tokens_out):
             groups[a.task_id].append(a)
         else:
             masked += 1
+            left_out += timed_out(a)
     out: list[tuple[Any, float]] = []
     flat = 0
     for group in groups.values():
-        r = [task_reward(a.passed, a.tokens_out if efficiency else 0, efficiency) for a in group]
+        r = [task_reward(bool(a.passed), a.tokens_out if efficiency else 0, efficiency) for a in group]
         if len(r) < 2 or max(r) - min(r) < 1e-6:
             flat += 1  # No reward variation within this task.
             continue
         mean = sum(r) / len(r)
         out += [(a, g - mean) for a, g in zip(group, r)]
-    return out, {"masked": masked, "flat_tasks": flat, "tasks": len(groups)}
+    return out, {"masked": masked, "timed_out": left_out, "flat_tasks": flat, "tasks": len(groups)}
+
+
+def masked_note(counts: dict[str, int]) -> str:
+    """How many attempts were left out of the update, and why, in words."""
+    other = counts["masked"] - counts.get("timed_out", 0)
+    parts = ([f"{counts['timed_out']} ran out of time"] if counts.get("timed_out") else []) + \
+        ([f"{other} errored or went ungraded"] if other else [])
+    return f"{counts['masked']} masked" + (f" ({', '.join(parts)}; not counted as fails)" if parts else "")
+
+
+def token_mean(rendered: list[tuple[list[int], list[float], float, Any]]) -> list[list[float]]:
+    """Per-token advantages for each rendered window ``(tokens, mask, advantage, task)`` of one update: the
+    token mean over the update, as Modal's ``gpu_train.masked_step`` does."""
+    trained = sum(sum(mask) for _, mask, _, _ in rendered) or 1.0
+    return [[adv / trained if m else 0.0 for m in mask] for _, mask, adv, _ in rendered]
 
 
 def _tasks(state: Path, s: dict[str, Any]) -> list[Any]:
@@ -228,7 +275,7 @@ def run_harbor(store: JobStore, job: dict[str, Any]) -> None:
     rng = random.Random(int(s.get("seed", 0)))
     pool: list[Any] = []
     rewards_seen: list[float] = []
-    done = trained_steps = 0
+    done = trained_steps = timeouts_seen = 0
     t0 = time.time()
     for step in range(steps):
         if store.cancel_requested(jid):
@@ -246,39 +293,45 @@ def run_harbor(store: JobStore, job: dict[str, Any]) -> None:
         for att in attempts:
             usage["prefill"] += att.tokens_in
             usage["sample"] += att.tokens_out
-        scored, counts = advantages(attempts)
-        rewards = [1.0 if a.passed else 0.0 for a in attempts if graded(a)]
+        scored, counts = advantages(attempts, timeouts=s.get("timeouts"))
+        rewards = [1.0 if a.passed else 0.0 for a in attempts if graded(a) or timed_out(a)]  # as evals count
         rewards_seen += rewards
-        rendered: list[tuple[list[int], list[float], float]] = []
+        timeouts_seen += counts["timed_out"]
+        rendered: list[tuple[list[int], list[float], float, Any]] = []
         for att, adv in scored:
             msgs = transcript(att)
             if msgs:
-                rendered += [(full, mask, adv) for full, mask in token_rows(msgs, tokenizer, spec, log)]
+                rendered += [(full, mask, adv, att.task_id) for full, mask in token_rows(msgs, tokenizer, spec, log)]
         loss = 0.0
         if rendered:
+            from opentrain.recipes.backends.algorithm import round_lrs, round_updates
+
             sampler = service.create_sampling_client(model_path=path).result()
-            trained = sum(sum(m) for _, m, _ in rendered) or 1.0
-            futures = [sampler.compute_logprobs(tinker.ModelInput.from_ints(full)) for full, _, _ in rendered]
-            data = []
-            for (full, mask, adv), f in zip(rendered, futures):
-                lps = [float(v) if v is not None else 0.0 for v in list(f.result())[1:]]
-                usage["prefill"] += len(full)
-                usage["train"] += len(full)
-                data.append(tinker.Datum(model_input=tinker.ModelInput.from_ints(full[:-1]), loss_fn_inputs={
-                    "target_tokens": full[1:], "logprobs": lps,
-                    "advantages": [adv / trained if m else 0.0 for m in mask]}))
-            fwd = training.forward_backward(data, "importance_sampling")
-            opt = training.optim_step(tinker.AdamParams(learning_rate=spec.learning_rate, beta1=0.9, beta2=0.99,
-                                                        grad_clip_norm=1.0))
-            loss = float(fwd.result().metrics.get("loss:sum") or 0.0)
-            opt.result()
+            futures = [sampler.compute_logprobs(tinker.ModelInput.from_ints(full)) for full, _, _, _ in rendered]
+            lps = [[float(v) if v is not None else 0.0 for v in list(f.result())[1:]] for f in futures]
+            chunks = round_updates([g for *_, g in rendered], s.get("updates_per_round"))
+            lrs = round_lrs(step, steps, len(chunks), float(spec.learning_rate), s.get("warmup_rounds"))
+            for idx, lr in zip(chunks, lrs):  # several small updates, each a task's attempts together
+                part = [rendered[i] for i in idx]
+                data = []
+                for (full, _, _, _), w, lp in zip(part, token_mean(part), [lps[i] for i in idx]):
+                    usage["prefill"] += len(full)
+                    usage["train"] += len(full)
+                    data.append(tinker.Datum(model_input=tinker.ModelInput.from_ints(full[:-1]), loss_fn_inputs={
+                        "target_tokens": full[1:], "logprobs": lp, "advantages": w}))
+                fwd = training.forward_backward(data, "importance_sampling")
+                opt = training.optim_step(tinker.AdamParams(learning_rate=lr, beta1=0.9, beta2=0.99,
+                                                            grad_clip_norm=1.0))
+                loss += float(fwd.result().metrics.get("loss:sum") or 0.0)
+                opt.result()
+            log(f"step {step + 1}: {len(chunks)} updates at learning rate " + ", ".join(f"{v:.2g}" for v in lrs))
             trained_steps += 1
         done = step + 1
         reward = sum(rewards) / max(1, len(rewards))
         passed = sum(1 for a in attempts if a.passed)
         log(f"step {done}/{steps} loss={loss} reward={reward:.3f} ({passed}/{len(attempts)} attempts passed, "
-            f"{counts['masked']} masked as infrastructure errors, {counts['flat_tasks']} of {counts['tasks']} tasks "
-            f"without signal, {len(rendered)} transcripts trained) ~${cost()} ({round(time.time() - t0)}s)")
+            f"{masked_note(counts)}, {counts['flat_tasks']} of {counts['tasks']} tasks without signal, "
+            f"{len({t for *_, t in rendered})} transcripts trained) ~${cost()} ({round(time.time() - t0)}s)")
         store.update(jid, progress=round(done / steps, 4), loss=loss, reward=reward, cost_usd=cost(),
                      usage=dict(usage), detail=f"step {done}/{steps} · {passed}/{len(attempts)} attempts passed · "
                                                f"~${cost()} (estimate; Tinker billing is authoritative)")
@@ -291,7 +344,9 @@ def run_harbor(store: JobStore, job: dict[str, Any]) -> None:
                      detail=f"no adapter: 0 of {done} steps had signal; ~${cost()} spent on attempts")
         return
     _finish(store, jid, training, cost(), f"done: Harbor RL with pi, {done} steps ({trained_steps} trained), "
-                                          f"{mean:.0%} of graded attempts passed, ~${cost()} "
+                                          f"{mean:.0%} of attempts passed"
+                                          + (f" ({timeouts_seen} ran out of time: counted as fails here, as "
+                                             "evals count them, and left out of training: timeouts=skip)" if timeouts_seen else "") + f", ~${cost()} "
                                           "(estimate; Tinker billing is authoritative)", usage=dict(usage),
             summary={"steps": done, "trained_steps": trained_steps, "environment": "harbor", "agent": "pi",
-                     "tasks": len(tasks), "pass_rate": round(mean, 4)})
+                     "tasks": len(tasks), "pass_rate": round(mean, 4), "timed_out": timeouts_seen})

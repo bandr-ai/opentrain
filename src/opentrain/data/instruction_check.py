@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import re
 import subprocess
-from typing import Any
 
 _PATH = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.(?:py|pyi|ts|tsx|js|jsx|mjs|cjs|go|rs|rb|java|kt|swift|"
                    r"c|cc|cpp|h|hpp|cs|php|scala|sh|sql|toml|yaml|yml|json|vue|svelte))(?![\w/])")
@@ -133,6 +132,3 @@ def strip_answer(text: str, repo: str, base: str, ref: str, test_files: tuple[st
     return re.sub(r"\n{3,}", "\n\n", "\n".join(keep)).strip()
 
 
-def problems_of(task: Any) -> list[str]:
-    """The problems of a stored task's current instruction."""
-    return check(task.instruction, task.repo, task.base_commit, task.reference_commit, task.test_files)[1]

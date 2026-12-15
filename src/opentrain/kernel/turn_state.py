@@ -22,11 +22,9 @@ def turn_state(project: Any, sid: str) -> str:
     can be read (a broken Trainfile must not stop the turn)."""
     parts = [f"{MARK}: {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC"]
     try:
-        from opentrain.kernel import trainfile
-        from opentrain.kernel.budget import budget_left
+        from opentrain.kernel.budget import left_text
 
-        tf = trainfile.for_project(project.directory)
-        parts.append(f"budget ${budget_left(project, sid):.2f} left of {tf.budget.describe()}")
+        parts.append(left_text(project, sid))
     except Exception:  # noqa: BLE001 - the state line is a help, never a reason to fail a turn
         pass
     try:

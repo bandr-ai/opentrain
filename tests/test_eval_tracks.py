@@ -1,11 +1,11 @@
-"""Hack Hour tracks: rows from a person's traces, OpenTrain's own logs left out, the newest sessions sealed."""
+"""Personal eval tracks: rows from a person's traces, OpenTrain's own logs left out, the newest sessions sealed."""
 
 import subprocess
 from datetime import UTC, datetime, timedelta
 
 from opentrain.data.datasets import Datasets
 from opentrain.data.traces import Step, ToolUse, Trace
-from opentrain.evals import tracks as hack
+from opentrain.evals import tracks
 from opentrain.evals.graders import load_reward
 
 
@@ -32,14 +32,14 @@ def test_opentrain_logs_are_not_the_persons_work(tmp_path):
     repo = _repo(tmp_path)
     judge = Trace("j", "claude-code", "/l/j.jsonl", str(tmp_path), None, None,
                   steps=[Step("user", "You are grading one answer. Be strict.")])
-    assert hack.is_opentrain(judge) and hack.is_opentrain(_trace(0, repo, own=True))
-    assert not hack.is_opentrain(_trace(0, repo))
+    assert tracks.is_opentrain(judge) and tracks.is_opentrain(_trace(0, repo, own=True))
+    assert not tracks.is_opentrain(_trace(0, repo))
 
 
 def test_tracks_are_built_and_the_newest_sessions_are_sealed(tmp_path):
     repo = _repo(tmp_path)
     traces = [_trace(i, repo) for i in range(8)] + [_trace(9, repo, own=True)]
-    b = hack.build(traces, sealed=lambda t: t.trace_id in {"t6", "t7"})
+    b = tracks.build(traces, sealed=lambda t: t.trace_id in {"t6", "t7"})
     assert b["sessions"] == 8 and b["opentrain_own_skipped"] == 1
     files, cmd = b["tracks"]["files"], b["tracks"]["command"]
     assert files["train"] and files["test"] and files["train"][0]["answer"] == "src/a.py"
@@ -47,14 +47,14 @@ def test_tracks_are_built_and_the_newest_sessions_are_sealed(tmp_path):
     newest = {r["session"] for r in files["test"]}
     assert newest == {"t7", "t6"}  # the two newest of eight sessions
     assert not newest & {r["session"] for r in files["train"]}
-    saved = hack.save(tmp_path / "state", b, {"files": "personal-files", "command": "personal-command"})
+    saved = tracks.save(tmp_path / "state", b, {"files": "personal-files", "command": "personal-command"})
     ds = Datasets(tmp_path / "state")
     assert saved["files"]["test"] == 2 and len(ds.heldout_rows("personal-files")) == 2
     assert ds.meta("personal-files")["grader"]["type"] == "python"
 
 
 def test_rewards_score_what_matters(tmp_path):
-    files, cmd = load_reward(hack.FILES_REWARD), load_reward(hack.COMMAND_REWARD)
+    files, cmd = load_reward(tracks.FILES_REWARD), load_reward(tracks.COMMAND_REWARD)
     assert files("", "src/a.py\n./src/b.py", "src/a.py\nsrc/b.py")[0] == 1.0
     assert files("", "- src/a.py", "src/a.py\nsrc/c.py")[0] == 2 * 1 * 0.5 / 1.5
     assert cmd("", "`pytest -q 2>&1 | tail -20`", "pytest -q")[0] == 1.0

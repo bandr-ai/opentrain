@@ -5,6 +5,7 @@ color: yellow
 steps: 120
 permissions:
   "*": deny
+  "*_help": allow
   "read": allow
   "glob": allow
   "grep": allow

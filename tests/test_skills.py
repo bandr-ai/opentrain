@@ -54,7 +54,7 @@ def test_every_backticked_tool_name_in_a_playbook_is_a_real_tool_or_parameter():
     tools = _tools()
     from opentrain.kernel import settings
 
-    known = {t.name for t in tools} | _params(tools) | set(plan.KINDS) | set(settings.KNOWN) | VOCAB
+    known = {t.name for t in tools} | _params(tools) | set(plan.KINDS) | set(plan.STEP_FIELDS) | set(settings.KNOWN) | VOCAB
     bad = {}
     for name, text in _texts(DOCS):
         for tok in re.findall(r"`([a-z][a-z0-9]*_[a-z0-9_]+)", text):
@@ -240,7 +240,7 @@ def test_every_verb_schema_lists_exactly_its_own_actions():
     ot.register(reg)
     for verb, (_, actions) in ot.VERBS.items():
         if verb in reg.tools:
-            assert reg.tools[verb].schema["properties"]["action"]["enum"] == list(actions), verb
+            assert reg.tools[verb].schema["properties"]["action"]["enum"] == [*actions, ot.HELP], verb
 
 
 def test_an_argument_two_actions_share_says_what_it_means_for_each():

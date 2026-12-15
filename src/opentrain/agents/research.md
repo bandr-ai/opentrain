@@ -5,6 +5,7 @@ color: purple
 steps: 30
 permissions:
   "*": deny
+  "*_help": allow
   "research_search": allow
   "paper_read": allow
   "page_read": allow

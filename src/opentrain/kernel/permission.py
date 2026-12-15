@@ -5,8 +5,22 @@ deny. Rules are read in layers, last match wins:
 
 1. the base: everything allowed, except reading ``.env`` files (ask)
 2. the agent's own rules (its Markdown front matter)
-3. ``permissions`` in ``opentrain.jsonc`` (global, then project)
-4. the session's rules
+3. the floor: ``spend``, ``upload``, ``promote`` and ``serve`` ask (``plan.GATED``). An agent's rules cannot
+   allow them; only the person can, below. Not for the ``outside`` agent (Claude Code through ``opentrain
+   mcp``): its own permission prompt, in front of the person, asks for each call
+4. ``permissions`` in ``opentrain.jsonc`` (global, then project)
+5. the session's rules
+
+An ask is settled without a card when the person already approved what it is (one approval, never two):
+
+- a job's spend, its training rows going to the person's own trainer, and its start: the approved plan step it
+  runs under (``plan.covers``), within that step's estimate or the plan's room. A step with no price, or a
+  job past its step's estimate, asks once with the real figure, and approving it prices the step;
+- ``promote``, ``serve`` and publishing weights: an approved plan step that names them (``approves``), or a
+  page's go-ahead (eval compare's "Ship it?");
+- anything else: an approved proposal (``ask approve``) that lists it, within its cost.
+
+Otherwise the person gets a card that says what goes where, or what goes live.
 
 An ``ask`` that the user once answered with "always" is settled by the saved approval. In an
 unattended session (``opentrain run`` without a terminal; ``--yes`` excluded) nobody can answer, so ask
@@ -27,7 +41,7 @@ import fnmatch
 import time
 from typing import Any
 
-from opentrain.kernel import autonomy
+from opentrain.kernel import autonomy, plan
 from opentrain.kernel.questions import _after_wait
 from opentrain.kernel.tool import ToolContext, ToolError
 
@@ -38,6 +52,7 @@ BASE: list[dict[str, Any]] = [
     {"action": "read", "resource": "*.env.example", "effect": "allow"},
 ]
 REPLIES = ("once", "always", "reject")
+FLOOR: list[dict[str, Any]] = [{"action": a, "resource": "*", "effect": "ask"} for a in plan.GATED]
 
 
 class PermissionRejected(ToolError):
@@ -67,6 +82,19 @@ def evaluate(rules: list[dict[str, Any]], action: str, resource: str) -> str:
     return effect
 
 
+def _unattended(project: Any, sid: str) -> bool:
+    """Nobody can answer a card: ``opentrain run`` without a person at the app (``--yes``, ``--autonomous``, piped)."""
+    from opentrain.kernel.plan import root_session
+
+    for s in {sid, root_session(project, sid)}:
+        try:
+            if ((project.session(s) or {}).get("metadata") or {}).get("unattended"):
+                return True
+        except KeyError:
+            continue
+    return False
+
+
 class Permissions:
     def __init__(self, project: Any):
         self.project = project
@@ -83,6 +111,8 @@ class Permissions:
 
         cfg = config.load(self.project.directory)
         out = list(BASE) + list(getattr(agent, "permissions", []) or [])
+        if getattr(agent, "name", None) != "outside":  # a coding agent outside OpenTrain (`opentrain mcp`): its
+            out += FLOOR  # own permission prompt, in front of the person, is the approval (agent.OUTSIDE_DENIED)
         out += _rules(cfg.get("permissions"))
         if session:
             out += list(session.get("permissions") or [])
@@ -102,9 +132,10 @@ class Permissions:
             return "allow" if any(fnmatch.fnmatchcase(action, a) for a in auto) else "deny"
         return e
 
-    def hidden(self, agent: Any, tool: str) -> bool:
-        """A tool is hidden from an agent when its whole action is denied and no narrower rule opens it."""
-        rules = self.rules(agent)
+    def hidden(self, agent: Any, tool: str, rules: list[dict[str, Any]] | None = None) -> bool:
+        """A tool is hidden from an agent when its whole action is denied and no narrower rule opens it.
+        ``rules``: the agent's rules (``rules``), when already read for other tools."""
+        rules = self.rules(agent) if rules is None else rules
         if evaluate(rules, tool, "*") != "deny":
             return False
         # a narrower rule opens it only if it comes after the last blanket deny (later rules win)
@@ -134,11 +165,48 @@ class Permissions:
                                          "that rule (opentrain.jsonc `permissions`)")
             if e == "ask":
                 need.append(r)
+        step = getattr(ctx, "plan_step", None)
+
+        def covers() -> dict[str, Any]:  # the plan is read once for a call's asks, again only once it changed
+            view = getattr(ctx, "plan_view", None)
+            if view is None or view.sid != ctx.session_id or not view.current():
+                view = ctx.plan_view = plan.View(self.project, ctx.session_id)
+            return plan.covers(self.project, ctx.session_id, action, metadata, step, view)
+
+        person_only = False
         if not need:
-            return
+            # allowed with no card. By the person's own rule (a saved "Always") that is their yes. By autonomous
+            # mode or --yes, two things still wait for the person: publishing weights a plan they approved does
+            # not name, and a step's price raised past what they approved (with no GPU budget nothing else stops it)
+            publish = action == "upload" and bool(metadata.get("publish"))
+            if not (publish or (action == "spend" and step)):
+                return
+            c = covers()
+            if publish and c["ok"]:
+                return
+            if not publish and not c.get("reprice"):
+                return
+            if not autonomy.approver(self.project, ctx.session_id):
+                if c.get("reprice"):  # the real price joins the plan, so its spend limit counts it
+                    plan.reprice(self.project, ctx.session_id, c["reprice"], c.get("usd"))
+                return
+            what = (f"publishing weights to Hugging Face ({metadata['publish']}, "
+                    f"{'public' if metadata.get('public') else 'private'})" if publish else
+                    f"raising a step's price: {c.get('why') or 'this costs more than its plan step said'}")
+            if _unattended(self.project, ctx.session_id):
+                raise PermissionRejected(
+                    f"Not run: {what} needs the person's own yes, even in autonomous mode, and nobody is here to "
+                    "give it. Stop here and say what you would do; they can approve it in the app")
+            need, person_only = list(resources), True  # a card autonomous mode does not answer
+            metadata = {**metadata, "person_only": True}
+        covered = covers()
+        if covered["ok"]:
+            return  # the approved plan says this, and the person approved it
         props = self.project.services.get("proposals")
-        if props is not None and props.granted(ctx.session_id, action, metadata):
+        if not person_only and props is not None and props.granted(ctx.session_id, action, metadata):
             return  # the user approved the step this belongs to
+        if covered.get("why"):
+            metadata = {**metadata, "why": covered["why"]}
         req = self.store.create("permission", {
             "session_id": ctx.session_id, "message_id": ctx.message_id, "call_id": ctx.call_id,
             "agent": ctx.agent.name, "action": action, "resources": need, "metadata": metadata,
@@ -154,10 +222,13 @@ class Permissions:
             raise
         finally:
             self.waiting.pop(req["id"], None)
+            ctx.plan_view = None  # the plan may have changed while the card waited
             _after_wait(self.project, ctx.session_id)
         if reply == "reject":
             raise PermissionRejected("the user rejected this" + (f": {message}" if message else
                                                                  "; ask what they want instead"))
+        if covered.get("reprice"):  # the person approved the step's real price: the plan carries it
+            plan.reprice(self.project, ctx.session_id, covered["reprice"], covered.get("usd"))
 
     def reply(self, pid: str, reply: str, message: str | None = None) -> dict[str, Any]:
         if reply not in REPLIES:

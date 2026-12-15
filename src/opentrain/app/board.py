@@ -85,7 +85,7 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
           proposals: list[dict[str, Any]] | None = None, run_id: str | None = None) -> dict[str, Any]:
     """``run_id``: the chat's run, for a budget set per run (``budget.chat_run_id``)."""
     from opentrain.kernel import trainfile
-    from opentrain.kernel.budget import Ledger, left
+    from opentrain.kernel.budget import API, GPU, Ledger, left, shown
     from opentrain.kernel.tools.data import summarize
 
     jobs = jobs or []
@@ -100,10 +100,13 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
     focus = next((s for s in summaries if s["name"] == name), None)
 
     ledger = Ledger(state, tf.budget)
-    held = ledger.reserved(run_id)
-    budget = {"spent_usd": round(ledger.committed(run_id) - held, 4), "reserved_usd": round(held, 4),
-              "remaining_usd": round(left(ledger, run_id), 4),
-              "limit_usd": tf.budget.dollars, "text": tf.budget.describe()}
+    totals = ledger.totals(run_id)
+    held = totals[GPU]["reserved"]
+    # GPU spend (what the optional budget caps); the API calls jobs made are shown beside it, never capped
+    gpu, api = (totals[GPU]["committed"], totals[API]["committed"]) if ledger.windowed(run_id) else (0.0, 0.0)
+    budget = {"spent_usd": round(gpu - held, 4), "reserved_usd": round(held, 4),
+              "remaining_usd": shown(left(ledger, run_id, totals[GPU]["committed"])), "limit_usd": tf.budget.dollars,
+              "api_usd": round(api, 4), "text": tf.budget.describe()}
 
     versions = [v for v in reg.versions() if name and v.dataset == name]
     board_rows = scoreboard(state, name, live) if name else []
@@ -161,7 +164,7 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
     newest = versions[-1].version if versions else None
     gate = None
     if newest and newest in proven and baselines:
-        gate = decide(state, name, newest, baselines[0]["target"], allow_regressions=False)
+        gate = decide(state, name, newest, baselines[0]["target"])
     if eval_running and any(_is_version(j.get("target") or "") for j in eval_running):
         stages["prove"] = {"state": "running", "summary": "evaluating…"}
     elif newest and newest in proven:

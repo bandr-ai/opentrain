@@ -6,12 +6,16 @@ same-family teacher, a grader that runs in the training loop). ``run ladder`` (`
 runs each rung as an ordinary job; this module holds the rules that decide between them.
 
 Every decision is made on a dev slice: training rows kept out of every rung's training (GEPA's and SFT's
-alike), scored against the best so far, row by row (a paired 95% bootstrap interval on the difference).
-The sealed held-out rows are never read here; only the winner is scored on them, then gated as usual.
+alike), scored against the best so far, row by row (the gate's paired test, ``stats.paired_test``: exact for
+pass/fail rows). The sealed held-out rows are never read here; only the winner is scored on them, then gated as
+usual: picked on dev, confirmed once on held-out, so the gate counts it as one try.
 
-The climb stops when a rung meets the goal, when the next rung's estimate is more than the cap has left, or
-when a training rung does not beat the best so far beyond noise. The two prompt rungs are the bar, not a
-reason to stop: a prompt that does not help says nothing about training.
+A rung's comparison ends one of three ways: better beyond chance (the new best), no gain worth climbing for
+(the interval rules out a gain of ``rule.MIN_GAIN``: a training rung stops the climb), or undecided (the dev slice is
+too small to tell; the climb goes on, and the table says so instead of "no gain"). The climb stops when a rung
+meets the goal, when the next rung's estimate is more than the cap has left, or when a training rung is decided
+no better. The two prompt rungs are the bar, not a reason to stop: a prompt that does not help says nothing
+about training.
 """
 
 from __future__ import annotations
@@ -23,8 +27,11 @@ from typing import Any
 ORDER = ("prompt", "gepa", "sft", "opd", "rejection", "rl")
 """Every rung, cheapest first."""
 PROMPT = ("prompt", "gepa")
-DEV_ROWS = (12, 60)
-"""The fewest and most training rows a dev slice takes (a quarter of them in between)."""
+DEV_ROWS = (30, 100)
+"""The most and the usual fewest training rows a dev slice takes (a quarter of them in between): under 30
+pass/fail rows a gain must fix 5 rows and lose none to count, so smaller slices mostly come back undecided."""
+MIN_DEV = 12
+"""The fewest a dev slice ever takes, and the fewest it leaves to train on."""
 
 
 class LadderError(ValueError):
@@ -47,10 +54,10 @@ def dev_slice(ids: list[str], size: int | None = None) -> list[str]:
     """Training rows kept out of every rung's training to decide between rungs: the same rows on every run of the
     ladder on this dataset (picked by a hash of the id, not by position)."""
     lo, hi = DEV_ROWS
-    n = int(size) if size else max(lo, min(hi, len(ids) // 4))
-    if len(ids) - n < 12:
+    n = int(size) if size else max(MIN_DEV, min(max(lo, min(hi, len(ids) // 4)), len(ids) - MIN_DEV))
+    if len(ids) - n < MIN_DEV or n < MIN_DEV:
         raise LadderError(f"only {len(ids)} training rows: a dev slice of {n} leaves too few to train on (aim for "
-                          "60 or more)")
+                          f"{lo + 4 * MIN_DEV} or more)")
     return sorted(ids, key=lambda i: hashlib.sha256(f"ladder:{i}".encode()).hexdigest())[:n]
 
 
@@ -65,15 +72,22 @@ def goal_from(text: str | None) -> float | None:
 
 def judge(rung: str, score: float, vs: dict[str, Any], bar: str, goal: float | None) -> tuple[str, bool, bool]:
     """(the decision in words, whether it is the new best, whether the climb stops) for a rung that scored
-    ``score`` on the dev slice, ``vs`` its paired difference from the best so far (``bar``)."""
-    beats = vs["ci"][0] > 0
+    ``score`` on the dev slice, ``vs`` its paired difference from the best so far (``bar``; ``ledger.paired``)."""
     if goal is not None and score >= goal:
         return f"meets the goal {goal:g}: stop here", True, True
-    if beats:
+    if vs["better"]:
         return f"beats {bar} beyond noise: the new best", True, False
+    rows, (low, high) = vs.get("rows", 0), vs["ci"]
+    if vs["decided"]:  # not better, and the interval rules out a gain worth having
+        if rung in PROMPT:
+            return f"within noise of {bar}", False, False
+        return (f"no gain over {bar} worth the next rung: at most {high:+.3f} on {rows} dev rows; stop climbing",
+                False, True)
+    undecided = (f"undecided against {bar}: {rows} dev rows cannot tell this gain from noise (interval {low:+.3f} "
+                 f"to {high:+.3f})")
     if rung in PROMPT:
-        return f"within noise of {bar}", False, False
-    return f"no gain over {bar} beyond noise: stop climbing", False, True
+        return f"within noise of {bar} ({undecided})", False, False
+    return f"{undecided}; climbing on", False, False
 
 
 def fits(rung: str, estimate: float | None, left: float) -> str | None:
