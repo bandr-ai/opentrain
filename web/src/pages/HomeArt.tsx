@@ -45,9 +45,9 @@ export function HomeArt({ shape, live, scale = 1 }: { shape: Shape; live: boolea
   );
 }
 
-/* The two pictures that show their own subject, drawn as greyscale images the shader dithers: grey becomes the
-   muted ink, white the accent. Each is one tile drawn three times, so while its card is hovered the picture can
-   scroll a whole tile and land where it began (a session streaming by, rows coming in). */
+/* The coding-session picture, a greyscale image the shader dithers: grey becomes the muted ink, white the accent.
+   It is one tile drawn three times, so while its card is hovered it can scroll a whole tile and land where it began,
+   like a session streaming by. */
 
 const rng = (seed: number) => () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 const TW = 420, TH = 260;
@@ -93,41 +93,20 @@ const TRACE_IMG = (() => {
   return tiled(out);
 })();
 
-/** A dataset: rows of prompt and answer, each with its label lit. Kept to the left of the tile: the small cards
-    show only that part. */
-const DATASET_IMG = (() => {
-  const r = rng(11);
-  const rowH = 26, rows = TH / rowH;
-  let out = "";
-  for (let k = 0; k < rows; k++) {
-    const y = k * rowH;
-    out += `<rect x="14" y="${y}" width="226" height="1.5" fill="${G.line}"/>`;
-    out += bar(22, y + 10, 50 + r() * 50, 6, G.text);
-    out += bar(132, y + 10, 26 + r() * 40, 6, G.soft);
-    out += r() < 0.75
-      ? `<path d="M213 ${y + 13} l4 4 8 -8" stroke="${G.hot}" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`
-      : bar(211, y + 10, 16, 6, G.soft);
-  }
-  out += `<rect x="122" y="0" width="1.5" height="${TH}" fill="${G.line}"/><rect x="200" y="0" width="1.5" height="${TH}" fill="${G.line}"/>`;
-  return tiled(out);
-})();
-
-export function TileArt({ kind, live }: { kind: "trace" | "dataset"; live: boolean }) {
+export function TileArt({ live }: { live: boolean }) {
   const { back, front, dim } = useInk();
   return (
-    <span className={`home-tile ${kind}${live && !still ? " live" : ""}`}>
-      <ImageDithering className="home-tile-px" image={kind === "trace" ? TRACE_IMG : DATASET_IMG} colorBack={back}
+    <span className={`home-tile${live && !still ? " live" : ""}`}>
+      <ImageDithering className="home-tile-px" image={TRACE_IMG} colorBack={back}
         colorFront={dim} colorHighlight={front} type="4x4" size={2} colorSteps={2} fit="cover" speed={0} />
     </span>
   );
 }
 
-/* Concrete pictures that keep the live shader: the same moving dither as the other cards fills the picture, and a
-   real object is drawn over it in the card's dark ink with windows cut through it (a table's cells, a terminal's
-   screen, the face of an example card), so the live pattern shows through exactly where the object holds its
-   content. The stencil is scaled to cover the box from the left, like the picture under it. */
+/* The dataset picture keeps the live shader and still shows a real table: the same moving dither as the other cards
+   fills the picture, and the table is drawn over it in the card's ink with its cells cut through, so the live pattern
+   shows exactly where the data goes. The stencil is scaled to cover the box from the left, like the picture under it. */
 
-type StencilKind = "table" | "terminal" | "cards";
 const svgUrl = (vb: [number, number], body: string) =>
   `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${vb[0]}" height="${vb[1]}" viewBox="0 0 ${vb[0]} ${vb[1]}">${body}</svg>`)}")`;
@@ -157,45 +136,11 @@ function tableArt(c: string) {
   return { vb, shape: "simplex" as const, scale: 0.4, over: svgUrl(vb, ink(vb, holes, c) + over) };
 }
 
-/** a dataset as a stack of examples: the cards behind show their edges, the front one its question, answer, check */
-function cardsArt(c: string) {
-  const vb: [number, number] = [280, 300];
-  const holes = rp(56, 26, 196, 40, 12) + " " + rp(38, 50, 196, 40, 12) + " " + rp(18, 76, 200, 196, 14);
-  const gaps = blk(48, 62, 200, 8, c, 4) + blk(30, 88, 200, 8, c, 4);                // each card's edge over the next
-  const face = blk(36, 100, 26, 14, c, 4) + blk(70, 100, 120, 14, c) + blk(36, 128, 150, 9, c) + blk(36, 146, 128, 9, c)
-    + blk(36, 182, 26, 14, c, 4) + blk(70, 182, 96, 14, c) + blk(36, 210, 140, 9, c) + tick(176, 236, 26, c, 7);
-  return { vb, shape: "swirl" as const, scale: 0.42, over: svgUrl(vb, ink(vb, holes, c) + gaps + face) };
-}
-
-/** a coding-agent session as a terminal: its window, and the prompt and code knocked out of a live screen */
-function terminalArt(c: string) {
-  const r = rng(3), vb: [number, number] = [470, 320];
-  const holes = [30, 48, 66].map((x) => rp(x - 5.5, 24.5, 11, 11, 5.5)).join(" ") + " " + rp(16, 46, 438, 320, 10);
-  let over = "", y = 70;
-  const prompt = (w: number) => {
-    over += `<path d="M34 ${y} l11 9 -11 9" fill="none" stroke="${c}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>`;
-    over += blk(60, y + 1, w, 16, c, 5); y += 36;
-  };
-  const code = (n: number) => {
-    for (let k = 0; k < n; k++) {
-      let x = 60 + [0, 22, 44, 44, 22, 0][k % 6];
-      for (let t = 0, m = 2 + Math.floor(r() * 3); t < m && x < 410; t++) {
-        const w = 26 + r() * 70; over += blk(x, y, w, 13, c, 4); x += w + 11;
-      }
-      y += 24;
-    }
-    y += 12;
-  };
-  prompt(200); code(6); prompt(150);
-  over += blk(60, y, 12, 18, c, 2);                                                  // the cursor, waiting
-  return { vb, shape: "simplex" as const, scale: 0.5, over: svgUrl(vb, ink(vb, holes, c) + over) };
-}
-
-export function StencilArt({ kind, live }: { kind: StencilKind; live: boolean }) {
+export function TableArt({ live }: { live: boolean }) {
   const { back, front, card } = useInk();
-  const a = (kind === "table" ? tableArt : kind === "cards" ? cardsArt : terminalArt)(card);
+  const a = tableArt(card);
   return (
-    <span className={`home-stencil ${kind}`}>
+    <span className="home-stencil">
       <Dithering className="home-art" colorBack={mix(back, front, 0.2)} colorFront={front} shape={a.shape} type="4x4"
         size={2} scale={a.scale} speed={live && !still ? 0.5 : 0} frame={12000} />
       <span className="home-stencil-ink" style={{ backgroundImage: a.over }} />

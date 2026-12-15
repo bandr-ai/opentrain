@@ -187,11 +187,10 @@
   background:linear-gradient(90deg, transparent 35%, var(--raised) 98%); }
 .home-bento .tall .home-pic::after { background:linear-gradient(180deg, transparent 50%, var(--raised)); }
 .home-art { position:absolute; inset:0; width:100%; height:100%; }
-/* a picture of its own subject, three tiles tall: hovering scrolls it one tile, which looks just like where it began */
+/* the session picture, three tiles tall: hovering scrolls it one tile, which looks just like where it began */
 .home-tile { position:absolute; left:0; top:0; width:150%; aspect-ratio:420/780; display:block;
   animation:home-scroll 9s linear infinite paused; }
 .home-bento .tall .home-tile { width:100%; }
-.home-tile.dataset { animation-duration:7s; }
 .home-tile.live { animation-play-state:running; }
 .home-tile-px { position:absolute; inset:0; width:100%; height:100%; }
 @keyframes home-scroll { to { transform:translateY(-33.3333%); } }

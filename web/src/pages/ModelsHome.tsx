@@ -7,7 +7,7 @@ import { current, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
 import { GlyphCaret, GlyphTable, GlyphTerminal } from "./Glyphs";
-import { ClimbDither, HomeArt, StencilArt, TileArt } from "./HomeArt";
+import { ClimbDither, HomeArt, TableArt, TileArt } from "./HomeArt";
 import { planPending } from "./Plan";
 
 const TEMPLATES = [
@@ -21,9 +21,6 @@ const start = (kind: string, name: string, n: number) => kind === "coding"
   ? `Review my coding traces and suggest any additional imports. Keep my ${n} sealed tasks fixed and propose a baseline evaluation.`
   : `Start a model from ${name}: score the base model on its ${n} held-out rows, then plan a first post-training run.`;
 
-// TEMP for comparing two sets of pictures: ?art=b in the address shows the second
-const ARTS = new URLSearchParams(location.search).get("art") === "b" ? "b" : "a";
-
 /** One way to start, on the empty home: its picture moves while the card is hovered or focused. */
 function StartCard({ title, hint, art, tall, onPick }: {
   title: string; hint: string; art: "trace" | "dataset" | "swirl"; tall: boolean; onPick: () => void;
@@ -34,8 +31,7 @@ function StartCard({ title, hint, art, tall, onPick }: {
       onMouseLeave={() => setLive(false)} onFocus={() => setLive(true)} onBlur={() => setLive(false)}>
       <span className="home-pic">{art === "swirl"
         ? <HomeArt shape="swirl" live={live} scale={tall ? 0.55 : 0.7} />
-        : art === "trace" ? (ARTS === "b" ? <StencilArt kind="terminal" live={live} /> : <TileArt kind="trace" live={live} />)
-        : <StencilArt kind={ARTS === "b" ? "cards" : "table"} live={live} />}</span>
+        : art === "trace" ? <TileArt live={live} /> : <TableArt live={live} />}</span>
       <span className="home-words"><strong>{title}</strong><small>{hint}</small></span>
     </button>
   );
