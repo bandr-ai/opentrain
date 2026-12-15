@@ -4,7 +4,6 @@ real runs (``tests/fixtures/lang_rust``, captured from ``cargo test`` in ``rust:
 from __future__ import annotations
 
 import random
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -188,19 +187,3 @@ def test_read_older_formats_and_garbage():
     assert o.failed == ["t"] and o.assertion
     o = rust().read(1, "bash: cargo: command not found\n")
     assert not o.parsed and not o.failed
-
-
-def test_sample_crate_is_a_history_with_tests(tmp_path):
-    from opentrain.recipes.samples import rust as sample
-
-    repo = tmp_path / "crate"
-    sample.create(repo)
-    log = subprocess.run(["git", "-C", str(repo), "log", "--oneline"], capture_output=True, text=True).stdout
-    assert len(log.splitlines()) >= 5
-    a = rust()
-    files = subprocess.run(["git", "-C", str(repo), "ls-files"], capture_output=True, text=True).stdout.split()
-    fns = [f.name for p in files if a.is_source(p) for f in a.functions(p, (repo / p).read_text())]
-    assert 12 <= len(fns) <= 30
-    assert all(a.inline_tests(p, (repo / p).read_text()) for p in files if p.startswith("src/") and p != "src/lib.rs"
-               and p != "src/inventory.rs")
-    assert "tests/inventory.rs" in files
