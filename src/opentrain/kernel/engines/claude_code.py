@@ -35,6 +35,11 @@ INIT_NOTE = ("Your tools are served by OpenTrain over MCP (names start with mcp_
              "everything: there is no other shell or file access.")
 
 
+USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens",
+              "cacheCreationEphemeral5mInputTokens", "cacheCreationEphemeral1hInputTokens")
+"""What a Claude Code result's ``modelUsage`` says per model, kept on the turn's message."""
+
+
 def _billing(init: dict[str, Any]) -> str:
     return "subscription" if init.get("apiKeySource") == "none" else "api"
 
@@ -110,6 +115,7 @@ class ClaudeCodeProvider:
                                                     limit=64 * 1024 * 1024)
         turn.process = proc
         usage, cost, billing, finish, error = llm.Usage(), 0.0, "api", "stop", None
+        by_model: dict[str, dict[str, int]] = {}
         context, window = 0, None  # what the latest model call read, and the model's window
         try:
             assert proc.stdout is not None
@@ -142,6 +148,11 @@ class ClaudeCodeProvider:
                     usage = llm.Usage(input=u.get("input_tokens", 0) or 0, output=u.get("output_tokens", 0) or 0,
                                       cache_read=u.get("cache_read_input_tokens", 0) or 0,
                                       cache_write=u.get("cache_creation_input_tokens", 0) or 0)
+                    usage.requests = int(ev.get("num_turns") or 0) or 1
+                    # per model and per cache TTL: Claude Code writes the cache with the 1-hour TTL (2x input),
+                    # and side calls (titles, summaries) run on other models; the turn's totals hide both
+                    by_model = {name: {k: int((m or {}).get(k) or 0) for k in USAGE_KEYS}
+                                for name, m in (ev.get("modelUsage") or {}).items()}
                     cost = float(ev.get("total_cost_usd") or 0.0)
                     window = max((int((m or {}).get("contextWindow") or 0) for m in
                                   (ev.get("modelUsage") or {}).values()), default=0) or window
@@ -166,7 +177,9 @@ class ClaudeCodeProvider:
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
                                                        "cache_read": usage.cache_read,
-                                                       "cache_write": usage.cache_write},
+                                                       "cache_write": usage.cache_write,
+                                                       "requests": usage.requests},
+                                            "model_usage": by_model,
                                             "time": {"completed": runner_now()}})
         usage.cost = cost
         runner._account(sid, msg["id"], usage, cost if billing == "api" else 0.0)

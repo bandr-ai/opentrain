@@ -223,3 +223,31 @@ print(json.dumps({{"type": "result", "subtype": "error_max_turns", "usage": {{}}
     assert "--max-budget-usd" not in first and "--max-budget-usd" not in second  # the agent's model is never capped
     err = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "assistant"][0]["error"]
     assert "limit of 200 model calls" in err
+
+
+def test_a_claude_code_turn_records_every_billing_type_and_its_requests(live, tmp_path, monkeypatch):
+    """Cache writes (Claude Code writes the 1-hour TTL, 2x input) were the largest part of real chats' bills and
+    were dropped from the session's totals; one turn is many model calls, and each model's share is kept."""
+    script = tmp_path / "bin" / "claude"
+    script.parent.mkdir()
+    script.write_text("""#!/usr/bin/env python3
+import json, sys
+sid = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else sys.argv[sys.argv.index("--session-id") + 1]
+print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "apiKeySource": "none"}))
+print(json.dumps({"type": "result", "subtype": "success", "num_turns": 7, "total_cost_usd": 0.3,
+                  "usage": {"input_tokens": 3, "output_tokens": 40, "cache_read_input_tokens": 9000,
+                            "cache_creation_input_tokens": 1200},
+                  "modelUsage": {"claude-opus-5-5": {"inputTokens": 3, "outputTokens": 40,
+                                                     "cacheReadInputTokens": 9000, "cacheCreationInputTokens": 1200,
+                                                     "cacheCreationEphemeral1hInputTokens": 1200}}}))
+""")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{script.parent}{os.pathsep}{os.environ['PATH']}")
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "claude-code/opus", "agent": "train"})
+    _run(c, s["id"], "one")
+    msg = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "assistant"][0]
+    assert msg["tokens"]["cache_write"] == 1200 and msg["tokens"]["requests"] == 7
+    assert msg["model_usage"]["claude-opus-5-5"]["cacheCreationEphemeral1hInputTokens"] == 1200
+    tokens = live.hub.project(live.proj).session(s["id"])["tokens"]
+    assert tokens["cache_write"] == 1200 and tokens["cache_read"] == 9000 and tokens["requests"] == 7

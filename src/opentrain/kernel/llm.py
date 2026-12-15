@@ -64,6 +64,7 @@ class Usage:
     cache_read: int = 0
     cache_write: int = 0
     cost: float | None = None  # dollars, when the provider reports or we can price it
+    requests: int = 1  # model calls these tokens cover (an agent provider's turn is many)
 
 
 @dataclass
