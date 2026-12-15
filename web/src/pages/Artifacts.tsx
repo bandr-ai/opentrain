@@ -5,11 +5,12 @@ import { api, ApiError, withDir } from "../api";
 import { useResource } from "../useResource";
 import { ago, Empty, money, toast, toastError } from "../ui";
 import { go, PLAN_PAGES, useApp } from "../App";
+import { RecipeVersionBadge, RecipeVersionBar } from "./RecipeVersions";
 
 // Artifacts: the pages that lead the work. Each one shows evidence for one step; a few ask the one
 // thing that is the person's to decide (spending on a plan, what goes live).
 //   #/a           every artifact, newest first
-//   #/a/<id>      one artifact (its latest version), its decision, its links
+//   #/a/<id>      one artifact (its latest version), its decision, its links · #/a/<id>?v=<n> that version
 
 type Decision = {
   question: string; options: string[]; chosen?: string; note?: string; at?: string; by?: string;
@@ -205,7 +206,7 @@ export function livePages(artifacts: Artifact[] | null, sid: string): { main: Ar
 export function LiveDocument({ shown, headRef }: { shown: Artifact; headRef?: Ref<HTMLHeadingElement> }) {
   return (
     <article className="live-doc" aria-label={shown.title}>
-      <DocHead a={shown} headRef={headRef} />
+      <DocHead a={shown} headRef={headRef} compact={shown.kind === "recipe_design"} />
       <ArtifactFrame id={shown.id} version={shown.version} title={shown.title} />
     </article>
   );
@@ -231,12 +232,14 @@ export function EarlierPages({ pages }: { pages: Artifact[] }) {
 }
 
 /** A page's heading as the app draws it: kind and time, the title, and opening it in a new tab as a quiet action. */
-function DocHead({ a, headRef }: { a: Artifact; headRef?: Ref<HTMLHeadingElement> }) {
+function DocHead({ a, headRef, old, compact }: { a: Artifact; headRef?: Ref<HTMLHeadingElement>; old?: boolean; compact?: boolean }) {
+  const recipe = a.kind === "recipe_design";
   return (
-    <header className="doc-head">
+    <header className={`doc-head${compact ? " compact" : ""}`}>
       <div className="doc-meta">
-        <span>{kindLabel(a.kind)}{a.version > 1 ? ` · version ${a.version}` : ""} · updated {ago(a.created)}</span>
-        <a className="doc-open" href={withDir(`/api/artifacts/${encodeURIComponent(a.id)}/html`)} target="_blank" rel="noreferrer"
+        {recipe && compact && <RecipeVersionBadge page={a.id} at={a.version} />}
+        <span>{kindLabel(a.kind)}{!recipe && a.version > 1 ? ` · version ${a.version}` : ""} · {old ? "saved" : "updated"} {ago(a.created)}</span>
+        <a className="doc-open" href={withDir(`/api/artifacts/${encodeURIComponent(a.id)}/html${old ? `?version=${a.version}` : ""}`)} target="_blank" rel="noreferrer"
           aria-label={`Open “${a.title}” in a new tab`} title="Open in a new tab">Open ↗</a>
       </div>
       <h2 className="doc-title" ref={headRef} tabIndex={-1}>{a.title}</h2>
@@ -245,8 +248,11 @@ function DocHead({ a, headRef }: { a: Artifact; headRef?: Ref<HTMLHeadingElement
 }
 
 export default function Artifacts({ id }: { id?: string }) {
-  // keyed by the page, so a note typed on one page is never sent with another page's decision
-  return id ? <ArtifactView key={id} id={id} /> : <ArtifactList />;
+  // keyed by the page, so a note typed on one page is never sent with another page's decision.
+  // `<id>?v=<n>` opens that version of the page (a recipe as it was filed), not the newest.
+  const [page, query] = (id || "").split("?");
+  const v = Number(new URLSearchParams(query || "").get("v")) || undefined;
+  return page ? <ArtifactView key={id} id={page} at={v} /> : <ArtifactList />;
 }
 
 function ArtifactList() {
@@ -291,11 +297,13 @@ function ArtifactList() {
   );
 }
 
-function ArtifactView({ id }: { id: string }) {
+function ArtifactView({ id, at }: { id: string; at?: number }) {
   const { sid } = useApp();
   const { artifact: a, error: err } = useArtifact(id);
   const [note, setNote] = useState("");
   const { decide: send, pending, stale } = useDecide(a);
+  // an older version, as it was saved: its own title, version and date for the header
+  const then = useResource<Artifact>(at ? `/api/artifacts/${encodeURIComponent(id)}?version=${at}` : null).data;
 
   if (err) return <div className="card"><Empty title="Not found">{err}</Empty></div>;
   if (!a) return <div className="faint">Loading…</div>;
@@ -309,10 +317,17 @@ function ArtifactView({ id }: { id: string }) {
     toast(!option ? "Sent to the agent." : sid ? `Decided: ${option}. Sent to the agent.` : `Decided: ${option}.`);
   };
 
+  const old = at && at < a.version ? at : undefined;
   return (
     <article className="artifact">
-      <DocHead a={a} />
-      <ArtifactFrame id={a.id} version={a.version} title={a.title} />
+      <DocHead a={then && old ? then : a} old={!!(then && old)} />
+      {a.kind === "recipe_design" && <RecipeVersionBar page={a.id} at={old || a.version} latest={a.version} />}
+      {old && a.kind !== "recipe_design" && (
+        <div className="card card-pad art-old">
+          This is the page as it was at version {old}. <a href={`#/a/${encodeURIComponent(a.id)}`}>Open the current version</a>
+        </div>
+      )}
+      <ArtifactFrame key={old || a.version} id={a.id} version={old || a.version} title={a.title} />
       {a.links.length > 0 && (
         <p className="small faint">Built on: {a.links.map((l, i) => (
           <span key={l}>{i ? ", " : ""}<a href={`#/a/${encodeURIComponent(l)}`}>{l}</a></span>))}</p>

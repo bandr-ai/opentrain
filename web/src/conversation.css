@@ -45,9 +45,8 @@
 .agent .composer-bar { gap:6px; flex-wrap:wrap; padding:6px 10px 10px; }
 .agent .composer-bar button { border-radius:6px; }
 .agent .composer-bar .btn.primary:disabled { background:var(--sunken); color:var(--muted); opacity:1; border-color:var(--line); }
-.chat-usage { padding:14px 18px; gap:20px; background:none; }
 .chat-usage .usage-c + .usage-c { border:0; }
-.chat-usage .usage-c { color:var(--muted); font-size:13px; background:none; padding:0; gap:8px; }
+.chat-usage .usage-c { color:var(--muted); font-size:13px; background:none; padding:0; gap:8px; display:grid; }
 .chat-usage .usage-c > div:first-child { display:flex; flex-wrap:wrap; gap:5px; justify-content:space-between; }
 .chat-usage b { color:var(--text); font-weight:550; font-variant-numeric:tabular-nums; }
 .chat-usage .usage-segments { display:grid; gap:1px; }

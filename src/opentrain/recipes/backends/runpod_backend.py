@@ -222,14 +222,17 @@ def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "S
     raise RunPodError("no RunPod GPU available: " + "; ".join(refusals))
 
 
-def delete_pod(pod_id: str, log=None) -> bool:
+def delete_pod(pod_id: str, log=None, record=None) -> bool:
     """Terminate the pod (``DELETE``: stopping would keep billing its disk), retried, and checked: 204 or
-    404 means it is gone. Says so in ``log`` either way."""
-    from opentrain.serve.gpus import forget, runpod_terminate
+    404 means it is gone. Says so in ``log`` either way, and hands ``record`` the job's ``release`` record. A
+    failed delete keeps the registry entry, so ``reconcile`` tries again."""
+    from opentrain.serve.gpus import forget, release_record, runpod_terminate
 
     ok, msg = runpod_terminate(pod_id)
     if ok:
         forget(pod_id)
+    if record:
+        record(release_record("released" if ok else "failed", msg))
     if log:
         log(("GPU released: " + msg) if ok else f"{msg}. It may still be billing: run `opentrain gpus --stop`")
     return ok
@@ -332,8 +335,14 @@ class RunPodBackend:
         self.store.request_cancel(job_id)
         job = self.store.load(job_id)
         if job["state"] not in ("succeeded", "failed", "cancelled") and job.get("pod") and not pid_alive(job.get("pid")):
-            delete_pod(job["pod"], log=lambda line: self.store.log(job["job_id"], line))
-            self.store.update(job["job_id"], state="cancelled", detail="cancelled; the pod was terminated from here")
+            from opentrain.serve.gpus import write_release
+
+            got: dict[str, Any] = {}
+            ok = delete_pod(job["pod"], log=lambda line: self.store.log(job["job_id"], line), record=got.update)
+            # cancelled either way (nothing follows the job any more); the release says whether the pod is gone
+            write_release(self.store, job["job_id"], got, state="cancelled",
+                              detail="cancelled; the pod was terminated from here" if ok else
+                              f"cancelled, but {got['evidence']}: it may still be billing (opentrain gpus --stop)")
 
 
 def adapter_path(job_id: str) -> Path:
@@ -363,7 +372,10 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
 
     remember("runpod", "training", pod["id"], name=f"opentrain-{jid}", job_id=jid, state_dir=str(store.root.parent),
              usd_per_hour=pod["hourly"])
-    store.update(jid, pod=pod["id"], detail=f"pod {pod['id']} starting on {pod['gpu_id']}")
+    from opentrain.serve.gpus import release_record
+
+    store.update(jid, pod=pod["id"], detail=f"pod {pod['id']} starting on {pod['gpu_id']}",
+                 release=release_record("pending", f"pod {pod['id']} is held by this job until it ends"))
     t0, per_s = time.time(), pod["hourly"] / 3600
     keep = False
     try:
@@ -397,6 +409,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 time.sleep(10)
                 continue
             n = got["next"]
+            from opentrain.recipes.backends.algorithm import metrics_of
+
             for ev in got["events"]:
                 if ev["event"] == "step":
                     total = ev["total"] or 1
@@ -405,7 +419,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                         f" · kl {ev['kl']:.3f}" if "kl" in ev else "")
                     store.update(jid, progress=round(ev["step"] / total, 4), loss=ev["loss"], cost_usd=cost,
                                  detail=f"step {ev['step']}/{total} · loss {ev['loss']:.3f}{shown} · {pod['gpu']}",
-                                 **extra)
+                                 **extra, metrics=metrics_of(ev))
                     log(f"step {ev['step']}/{total} loss {ev['loss']:.4f}"
                         + "".join(f" {k}={v}" for k, v in extra.items()))
                 elif ev["event"] == "log":
@@ -433,6 +447,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                     capped = f"{cap_note(ev.get('step') or 0)} · " if ev.get("stopped_at_cap") else ""
                     store.update(jid, state="succeeded", progress=1.0, checkpoint=f"runpod://{jid}", cost_usd=cost,
                                  adapter_rank=spec.lora_rank, **patch,
+                                 release=release_record("not_needed", f"pod {pod['id']} was handed to serving the "
+                                                        "adapter; it deletes itself after 15 idle minutes"),
                                  detail=f"{capped}done in {round((time.time() - t0) / 60, 1)} min on {pod['gpu']} · "
                                         f"${cost:.2f}; the pod now serves it and stops itself after 15 idle minutes")
                     return
@@ -444,7 +460,9 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             remember("runpod", "serving", pod["id"], name=f"opentrain-{jid}", base=spec.base_model,
                      usd_per_hour=pod["hourly"])
         else:
-            delete_pod(pod["id"], log=log)
+            from opentrain.serve.gpus import record_release
+
+            delete_pod(pod["id"], log=log, record=lambda rec: record_release(store, jid, pod["id"], rec))
 
 
 # ------------------------------------------------------------------ serving

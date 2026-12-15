@@ -253,3 +253,16 @@ def test_what_code_deep_in_a_job_says_lands_in_the_job_log(jobs):
         _time.sleep(0.05)
     text = "\n".join(j.logs(job["id"]))
     assert "waiting for the model" in text and "server: row 0" in text and "server: row 1" in text
+
+
+def test_a_methods_other_numbers_become_one_series_each_and_a_repeated_reading_is_drawn_once(jobs):
+    p, j, sid, statuses, runner, _ = jobs
+    job = j.track_backend(sid, "b1", "fake", "train", None, 1.0)
+    statuses += [{"state": "running", "progress": 0.1, "loss": 2.0, "metrics": {"val_loss": 2.1, "kl": 0.5}},
+                 {"state": "running", "progress": 0.2, "loss": 1.8, "metrics": {"val_loss": 2.1, "kl": 0.4}},
+                 {"state": "running", "progress": 0.3, "loss": 1.6, "metrics": {"val_loss": 1.9, "kl": 0.3}}]
+    for _ in range(3):
+        j.refresh(job["id"])
+    series = j.get(job["id"])["series"]
+    assert [p[:2] for p in series["kl"]] == [[0.1, 0.5], [0.2, 0.4], [0.3, 0.3]]
+    assert [p[:2] for p in series["val_loss"]] == [[0.1, 2.1], [0.3, 1.9]]  # measured now and then: drawn once

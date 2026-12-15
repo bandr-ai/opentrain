@@ -154,14 +154,23 @@ export type Job = {
   error?: string;
   result?: any;
   loss?: number | null;
-  curve?: [number, number][];
+  curve?: Pt[];
   reward?: number | null;
-  reward_curve?: [number, number][];
+  reward_curve?: Pt[];
+  /** Other numbers the method reports as it trains (val_loss, kl, signal, length, solved, kept; best/candidate for GEPA). */
+  series?: Record<string, Pt[]>;
   method?: string;
+  epochs?: number | null;
+  steps_seen?: { total?: number } | null;
   /** Running counts some local jobs report (generated bugs: kept, tried, dropped by reason). */
   counts?: { kept: number; tried: number; dropped: Record<string, number>; limit: number };
   time?: { created?: number; started?: number; ended?: number };
 };
+
+/** Where in a run a reading was taken; each is a possible x axis. `t` is seconds since the job started. */
+export type At = { step?: number; epoch?: number; round?: number; candidate?: number; t?: number };
+/** A chart point: [progress 0..1, value, where]. Older jobs have no `where`. */
+export type Pt = [number, number, At?];
 
 export type Permission = {
   id: string;
@@ -505,6 +514,14 @@ export type DataUsed = {
   steps: { step: string; dropped: number; why: string }[];
 };
 export type Recipe = { id: string; name?: string; what: string; proven?: string | null };
+/** A recipe designed for a goal, from any project, with how it did when a scored run trained from it. */
+export type DesignedRecipe = {
+  id: string; goal: string; kind?: string; base_model?: string; size_b?: number | null; method?: string;
+  settings?: Record<string, unknown>; datasets: string[]; sources: number; result?: string | null;
+  replaces?: string | null; replaced_by?: string | null; project?: string; page?: string; here: boolean; saved_at?: number;
+  version?: number; projects?: string[];
+  variants?: { id: string; changes: Record<string, unknown>; result?: string | null; page?: string | null; version?: number }[];
+};
 export type Attempt = {
   baseline_comparison?: {tasks:number; before:number; after:number; fixed:number; regressed:number};
   name: string; time?: string; base_model?: string; method?: string | null; data?: DataUsed | null; live: boolean;

@@ -173,6 +173,7 @@ def optimize(state: Path, directory: Path, dataset: str, *, task_model: str, ref
     scores = list(res.val_aggregate_scores)
     return {"prompt": res.candidates[best][COMPONENT], "seed_prompt": seed_text,
             "val_score": round(scores[best], 4), "seed_val_score": round(scores[0], 4) if scores else None,
-            "candidates": len(res.candidates), "metric_calls": res.total_metric_calls,
+            "candidates": len(res.candidates), "candidate_scores": [round(x, 4) for x in scores],
+            "metric_calls": res.total_metric_calls,
             "train_rows": len(train), "val_rows": len(val), "cost_usd": round(spent[0], 4),
             "stopped_early": stop(None)}

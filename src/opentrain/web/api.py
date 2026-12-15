@@ -1061,15 +1061,51 @@ def sealed_tasks(state: Path, model: str) -> dict[str, Any]:
     return {"model": model, "columns": columns, "tasks": rows}
 
 
+def web_search(state: Path) -> dict[str, Any]:
+    """What web search is using, for the person (the recipe design's live checklist): never starts anything."""
+    from opentrain.recipes import searxng
+
+    return searxng.engines()
+
+
 def recipes(state: Path) -> dict[str, Any]:
-    """Proven recipes, in two kinds: data (what the training set is made of) and training (how the model learns
-    from it), each with where it is proven. What each did on the person's own models comes from ``models``
-    (every trained version names its method and its data); recipes from papers are the agent's research pages."""
+    """Every recipe in one list: the built-in data recipes and training methods, each with where it is proven, and
+    the designed recipes from every project (``designed``), each with how it did. What the built-ins did on the
+    person's own models comes from ``models``."""
+    from opentrain.recipes import library
     from opentrain.recipes.data.recipe import PRESETS
     from opentrain.recipes.defaults import METHODS, PROVEN
 
     return {"data": [{"id": k, "name": p["name"], "what": p["what"], "proven": p["proven"]} for k, p in PRESETS.items()],
-            "methods": [{"id": k, "what": v, "proven": PROVEN.get(k)} for k, v in METHODS.items()]}
+            "methods": [{"id": k, "what": v, "proven": PROVEN.get(k)} for k, v in METHODS.items()],
+            "designed": library.listing(state)}
+
+
+def recipe_export(state: Path, recipe_id: str, fmt: str = "md") -> tuple[str, str]:
+    """One saved recipe to share, as Markdown or JSON: links, steps, settings and sources, never data rows."""
+    import json as _json
+
+    from opentrain.recipes import design, library
+
+    r = library.find(recipe_id)
+    if not r:
+        raise NotFound(f"no saved recipe {recipe_id!r}")
+    keep = {k: v for k, v in r.items() if k not in ("state", "page", "saved_at", "project", "uses", "version")}
+    done = library.results()
+    variants = [{"id": v.get("id"), "changes": v.get("changes"), "result": done.get(v.get("id") or "")}
+                for v in r.get("variants") or []]
+    keep["variants"] = variants
+    if fmt != "json":
+        try:
+            md = design.render(design.check(keep))
+            if variants:  # the recipe as designed, then each variant that ran, with its own score
+                md += "\n\n## Variants\n\n" + "\n".join(
+                    f"- {v['id']}: " + ", ".join(f"{k} {_json.dumps(x, default=str)}" for k, x in (v["changes"] or {}).items())
+                    + f" ({v['result'] or 'not run yet'})" for v in variants)
+            return md + "\n", "text/markdown"
+        except design.RecipeError:  # saved under an older format: its JSON still says everything
+            pass
+    return _json.dumps(keep, indent=1, default=str) + "\n", "application/json"
 
 
 # ---------------------------------------------------------------- a chat's evidence, for the Live workspace

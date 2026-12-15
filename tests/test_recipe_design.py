@@ -1,0 +1,606 @@
+"""Designing the recipe: the recipe agent finds datasets and papers within a budget, then compares them with the
+recipes that already exist, files one checked recipe that lands on the Live tab and in the library, cannot spend, and the chat's
+data and training recipe come from it."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from opentrain.kernel.engines.scripted import ScriptedProvider
+from opentrain.recipes import design as D
+from opentrain.recipes import library as L
+from opentrain.recipes import research as R
+
+RECIPE = {
+    "goal": "a text to speech model for support calls",
+    "kind": "other",
+    "base_model": "Qwen/Qwen3.5-4B",
+    "datasets": [{"name": "LibriTTS-R", "url": "https://huggingface.co/datasets/mythicinfinity/libritts_r",
+                  "license": "cc-by-4.0", "size": "585 hours", "use": "train"},
+                 {"name": "support clips", "url": "https://huggingface.co/datasets/example/support",
+                  "license": "unknown", "size": "2 hours", "use": "eval"}],
+    "data_steps": ["drop clips under 1 second", "trim silence", "mix 70/30 public and own"],
+    "training": {"method": "custom", "settings": {"lr": 1e-4, "epochs": 2}, "why": "the paper fine-tuned this way."},
+    "how": "fine-tune with the model's own training script through run command",
+    "sources": [{"claim": "lr 1e-4, 2 epochs", "url": "https://arxiv.org/abs/2501.00001"}],
+    "eval": "held-out support clips: word error rate and a listening score",
+    "alternatives": [{"option": "train from scratch", "why_not": "far beyond the budget"}],
+    "gaps": "no source measured support-call audio",
+}
+
+
+# ------------------------------------------------------------------ the recipe
+
+
+def test_a_recipe_ties_every_choice_to_a_source_and_renders_the_same_everywhere():
+    r = D.check(RECIPE)
+    assert r.method == "custom" and r.id.startswith("a-text-to-speech-model")
+    text = D.render(r)
+    assert "## Datasets" in text and "[LibriTTS-R](https://" in text and "lr 1e-4, 2 epochs: https://" in text
+    assert "**Not confirmed:**" in text
+    p = D.page(r)
+    assert p["kind"] == "recipe_design" and p["title"] == "A text to speech model for support calls"
+    assert p["summary"].startswith("Custom training of") and "LibriTTS-R (585 hours)" in p["summary"]
+    assert "word error rate" in p["summary"]
+    html = "".join(b.get("html", "") for b in p["blocks"])
+    assert ">1. Data<" in html and ">2. Training<" in html and ">3. Eval<" in html
+    assert "<summary>Sources <span>" in html and "learning rate</dt><dd>1e-4" in html
+    assert D.check(r.public()).id == r.id  # what is saved checks again as the same recipe
+
+
+@pytest.mark.parametrize("bad, why", [
+    ({"datasets": []}, "datasets"),
+    ({"datasets": [{**RECIPE["datasets"][0], "url": "libritts"}]}, "url"),
+    ({"datasets": [{**RECIPE["datasets"][0], "license": ""}]}, "license"),
+    ({"training": {"method": "magic", "why": "x"}}, "training.method"),
+    ({"how": ""}, "how"),
+    ({"sources": []}, "sources"),
+    ({"eval": ""}, "eval"),
+])
+def test_a_recipe_without_links_sources_or_an_eval_is_refused(bad, why):
+    with pytest.raises(D.RecipeError, match=why):
+        D.check({**RECIPE, **bad})
+
+
+def test_a_built_in_method_needs_no_how_and_a_reused_recipe_is_named():
+    r = D.check({**RECIPE, "how": "", "training": {"method": "sft", "why": "measured here"}, "data_steps": [],
+                 "starts_from": "library:old-1", "sources": [{"claim": "the whole recipe", "url": "library:old-1"}]})
+    assert r.method == "sft" and r.starts_from == "library:old-1"
+    with pytest.raises(D.RecipeError, match="starts_from"):
+        D.check({**RECIPE, "starts_from": "my old one"})
+
+
+# ------------------------------------------------------------------ existing recipes
+
+
+def test_measured_runs_moved_with_their_rules():
+    assert L.measured("label", "Qwen/Qwen2.5-0.5B-Instruct")["measured"]
+    m = L.measured("label", "Qwen/Qwen3.5-4B")
+    assert not m["measured"] and any("76%" in n for n in m["nearby"])
+    assert not L.measured("coding", "Qwen/Qwen3.5-4B")["measured"]
+
+
+def test_saved_recipes_are_found_again_for_a_similar_goal():
+    r = D.check(RECIPE).public()
+    L.save(r)
+    have = L.existing("speech model for support calls", "other", "Qwen/Qwen3.5-4B")
+    assert [s["id"] for s in have["saved"]] == [r["id"]]
+    assert not L.existing("classify invoices into five labels", "label", "Qwen/Qwen3.5-4B")["saved"]
+
+
+def test_a_scored_run_records_its_gain_against_the_recipe_it_trained_from():
+    from opentrain.recipes import ledger
+
+    r = D.check(RECIPE).public()
+    L.save(r)
+    assert L.existing(RECIPE["goal"], "other", "Qwen/Qwen3.5-4B")["saved"][0]["result"] == "not run yet"
+    p = ledger._home_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"at": 1, "design": r["id"], "delta": 0.12, "ci": [0.02, 0.2], "baseline": "base"}) + "\n")
+    got = L.existing(RECIPE["goal"], "other", "Qwen/Qwen3.5-4B")["saved"][0]["result"]
+    assert got.startswith("+0.120 vs base") and "95% CI" in got
+
+
+def test_the_page_shows_the_recommended_recipe_then_what_else_was_considered():
+    r = D.check(RECIPE)
+    p = D.page(r)
+    folds = p["blocks"][-1]["html"]
+    assert "Also considered <span>1</span>" in folds and "train from scratch" in folds and "far beyond the budget" in folds
+    assert "## Also considered" in D.render(r)  # the chat's text and the page say the same
+
+
+def test_a_redesign_is_another_recipe_and_never_inherits_a_result():
+    a = D.check(RECIPE)
+    b = D.check({**RECIPE, "training": {**RECIPE["training"], "settings": {"lr": 5e-5, "epochs": 2}}})
+    c = D.check({**RECIPE, "why_changes_nothing": True, "gaps": "other words, same recipe"})
+    assert a.id != b.id and a.id == c.id and a.id.startswith("a-text-to-speech")
+
+
+def test_built_in_methods_write_their_data_steps_as_the_data_recipe_that_runs():
+    sft = {**RECIPE, "how": "", "training": {"method": "sft", "why": "x"}}
+    with pytest.raises(D.RecipeError, match="data_recipe"):
+        D.check(sft)  # words are not run
+    r = D.check({**sft, "data_steps": [], "data_recipe": {"filters": ["dedup", "min_chars:20"], "mix": {"a": 1}}})
+    assert r.data_recipe["filters"] == ["dedup", "min_chars:20"] and "min_chars:20" in D.render(r)
+    with pytest.raises(D.RecipeError, match="data_recipe"):
+        D.check({**sft, "data_steps": [], "data_recipe": {"filters": ["edits_only"]}})  # a coding filter on a dataset
+
+
+# ------------------------------------------------------------------ the reading budget
+
+
+def test_budget_warns_then_refuses_and_never_reads_the_same_thing_twice():
+    b = R.Budget()
+    args = {"paper": "2501.00001", "sections": None}
+    assert b.refuse("paper_read", args) is None
+    assert b.charge("paper_read", args, 100) == ""
+    assert "already read" in b.refuse("paper_read", args)
+    notes = [b.charge("research_search", {"queries": [f"q{i}"]}, 10) for i in range(b.MAX_CALLS)]
+    assert any("quarter" in n for n in notes) and any("10%" in n for n in notes)
+    assert "recipe file" in b.refuse("page_read", {"url": "https://x"})
+    assert R.Budget.load({"research_budget": b.dump()}).calls == b.calls
+
+
+# ------------------------------------------------------------------ the recipe agent end to end
+
+
+ALLOW = [{"action": "*", "resource": "*", "effect": "allow"}]
+
+
+def test_recipe_agent_searches_compares_and_files_a_recipe_whose_every_source_it_saw(live, monkeypatch):
+    from opentrain.data import datasets as dsm
+
+    searched, read, found, peeked = [], [], [], []
+    monkeypatch.setattr(R, "search", lambda qs, sources, n, since: searched.append(qs) or
+                        {"papers": [{"title": "Fine-tuning TTS", "arxiv": "2501.00001", "tldr": "lr 1e-4."}],
+                         "practice": [], "unavailable": []})
+    monkeypatch.setattr(R, "read", lambda paper, sections: read.append((paper, sections)) or
+                        {"title": "Fine-tuning TTS", "sections": {"method": "lr 1e-4, 2 epochs."}})
+    monkeypatch.setattr(dsm, "search_hf", lambda qs, limit, errors=None, **kw: found.append(qs) or [])
+    monkeypatch.setattr(dsm, "search_kaggle", lambda qs, limit, **kw: [])
+    monkeypatch.setattr(dsm, "peek_hf", lambda hf, **kw: peeked.append(hf) or {"id": hf, "license": "cc-by-4.0"})
+    made_up = {**RECIPE, "sources": [*RECIPE["sources"], {"claim": "warmup 10%", "url": "https://blog.example/tts"}]}
+    c = live.client(live.proj)
+    ScriptedProvider.register("rd", [
+        # the main agent hands the goal over
+        [{"tool": "recipe_design", "input": {"goal": RECIPE["goal"]}}],
+        # the recipe agent, in its own session
+        [{"tool": "recipe_library", "input": {}}],  # what exists: open whenever it helps
+        [{"tool": "dataset_search", "input": {"queries": ["tts speech dataset", "call center audio"]}}],
+        [{"tool": "dataset_peek", "input": {"hf": "mythicinfinity/libritts_r"}}],
+        [{"tool": "dataset_peek", "input": {"hf": "example/support"}}],
+        [{"tool": "research_search", "input": {"queries": ["fine-tune tts small data"]}}],
+        [{"tool": "paper_read", "input": {"paper": "2501.00001", "sections": ["method"]}}],
+        [{"tool": "paper_read", "input": {"paper": "2501.00001", "sections": ["method"]}}],  # the same read twice
+        [{"tool": "job_start", "input": {}}],  # a spend tool: not its to use
+        [{"tool": "recipe_file", "input": {**RECIPE, "eval": ""}}],  # refused: fix it
+        [{"tool": "recipe_file", "input": made_up}],  # refused: a source it never saw
+        [{"tool": "recipe_file", "input": {**RECIPE, "model_why": {  # no model picked yet: the recipe chooses it
+            "why": "the paper fine-tuned a 4B model on this data", "url": "https://arxiv.org/abs/2501.00001"}}}],
+        ["Recommended: LibriTTS-R plus support clips, custom fine-tune. Also considered: from scratch (budget)."],
+        # back in the main agent
+        ["The recipe: LibriTTS-R plus support clips, fine-tuned at lr 1e-4 for 2 epochs."],
+    ])
+    s = c.post("/api/session", {"model": "scripted/rd", "permissions": ALLOW})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "design the recipe"})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
+
+    parent = [p["tool"] for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"] if p["type"] == "tool"]
+    assert parent[0]["name"] == "recipe_design" and parent[0]["state"] == "completed", parent[0]
+    out = json.loads(parent[0]["output"])
+    assert out["recipe"]["method"] == "custom" and out["recipe"]["datasets"][0]["name"] == "LibriTTS-R"
+    assert "considered" in out["next"]
+
+    child = next(x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"])
+    assert child["agent"] == "recipe"
+    tools = [p["tool"] for m in c.get(f"/api/session/{child['id']}/message") for p in m["parts"]
+             if p["type"] == "tool"]
+    by = [(t["name"], t["state"]) for t in tools]
+    assert by[:6] == [("recipe_library", "completed"), ("dataset_search", "completed"),
+                      ("dataset_peek", "completed"), ("dataset_peek", "completed"),
+                      ("research_search", "completed"), ("paper_read", "completed")], by
+    assert by[6] == ("paper_read", "error") and "already read" in tools[6]["error"]
+    assert by[7] == ("job_start", "error")
+    assert by[8] == ("recipe_file", "error") and "eval" in tools[8]["error"]
+    assert by[9] == ("recipe_file", "error") and "https://blog.example/tts was not returned" in tools[9]["error"]
+    assert by[10] == ("recipe_file", "completed")
+    assert len(read) == 1 and searched and found and peeked
+
+    brief = c.get(f"/api/session/{child['id']}/message")[0]["parts"][0]["text"]
+    assert brief.startswith("Recipe brief") and "Known already" in brief and "task kind" in brief
+    assert "library:" not in brief  # counts of what exists, never a recipe to copy
+
+    pages = [a for a in c.get("/api/artifacts") if a.get("kind") == "recipe_design"]
+    assert len(pages) == 1 and pages[0]["session_id"] == s["id"] and pages[0]["tab"] == "live"
+    assert [r["goal"] for r in L.saved()] == [RECIPE["goal"]]  # in the library for the next goal like it
+
+    # the chat's data and training recipe now come from the design
+    rec = (c.get(f"/api/session/{s['id']}").get("metadata") or {})["recipes"]
+    assert rec["training"]["method"] == "custom" and rec["training"]["design"] == out["recipe"]["id"]
+    assert rec["data"]["steps"] == RECIPE["data_steps"]
+
+
+def test_only_the_recipe_agent_files_a_recipe(live):
+    c = live.client(live.proj)
+    ScriptedProvider.register("rd2", [[{"tool": "recipe_file", "input": RECIPE}], ["ok"]])
+    s = c.post("/api/session", {"model": "scripted/rd2", "permissions": ALLOW})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    t = [p["tool"] for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"] if p["type"] == "tool"][0]
+    assert t["state"] == "error" and "only the recipe agent" in t["error"]
+
+
+def test_the_recipe_agent_can_only_read_and_file():
+    import tempfile
+    from pathlib import Path
+
+    from opentrain.kernel.agent import Agents
+
+    class P:
+        def __init__(self, d):
+            self.directory = d
+
+    a = Agents(P(Path(tempfile.mkdtemp()))).find("recipe")
+    assert a is not None and a.subagent and not a.primary and a.steps <= 40
+    allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
+    assert allowed == {"*_help", "recipe_library", "dataset_search", "dataset_peek", "research_search", "paper_read",
+                       "page_read", "recipe_file", "todo"}
+    assert {"action": "*", "resource": "*", "effect": "deny"} in a.permissions
+
+
+def test_only_a_run_with_the_recipes_method_is_credited_to_it():
+    from opentrain.kernel.tools.data import design_credit
+
+    planned = {"method": "sft", "design": "tts-support-abc123"}
+    assert design_credit(planned, "sft") == "tts-support-abc123"
+    assert design_credit(planned, "prompt") is None  # the prompt rung's gain is not the SFT recipe's
+    assert design_credit(planned, "rl") is None
+    assert design_credit({"method": "sft"}, "sft") is None  # no designed recipe in this chat
+
+
+def test_every_model_is_credited_to_the_recipe_its_chat_had_when_it_was_made(tmp_path, monkeypatch):
+    """However a model was made (a training job, a prompt, an import) and however many recipes the chat designed."""
+    import types
+    from datetime import UTC, datetime
+
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.tools.data import design_of
+    from opentrain.recipes import recipe as rc
+
+    p = Project(tmp_path)
+    chat = p.store.create("session", {"title": "run"})["id"]
+    for at, name, method in [(100.0, "a", "sft"), (300.0, "b", "sft"), (500.0, "c", "prompt")]:  # A failed, then B, C
+        monkeypatch.setattr(rc.time, "time", lambda at=at: at)
+        rc.intend(p, chat, "training", {"name": name, "method": method, "design": f"recipe-{name}"})
+    v = types.SimpleNamespace(created_at=None)
+
+    def job(started, **kw):
+        return {"session_id": chat, "time": {"started": started}, **kw}
+
+    assert design_of(p, v, job(200), "sft", None) == "recipe-a"  # trained under A, scored after B was designed
+    assert design_of(p, v, job(400), "sft", None) == "recipe-b"
+    assert design_of(p, v, job(400), "rl", None) is None  # another method tried in the same chat
+    assert design_of(p, v, job(400, smoke=True), "sft", None) is None
+    assert design_of(p, v, job(50), "sft", None) is None  # made before any recipe was designed
+    made = types.SimpleNamespace(created_at=datetime.fromtimestamp(600, UTC).isoformat())
+    assert design_of(p, made, {}, "prompt", chat) == "recipe-c"  # a prompt version: no job, its creation time
+    assert design_of(p, made, {}, "sft", chat) is None
+    monkeypatch.setattr(rc.time, "time", lambda: 700.0)
+    rc.intend(p, chat, "training", {"name": "tts", "method": "custom", "design": "recipe-tts"})
+    imported = types.SimpleNamespace(created_at=datetime.fromtimestamp(800, UTC).isoformat())
+    assert design_of(p, imported, {}, "custom", chat) == "recipe-tts"  # trained by its own script, then imported
+
+
+def test_training_uses_the_designed_method_and_settings_not_the_tested_defaults():
+    from opentrain.kernel.tools.data import with_design
+
+    tested = {"method": "sft", "epochs": 3, "learning_rate": 2e-4, "lora_rank": 16, "extra": {"max_tokens": 4096},
+              "why": "the tested default"}
+    designed = {"method": "sft", "design": "tts-abc", "why": "the paper fine-tuned this way",
+                "settings": {"lr": "1e-4", "epochs": 2, "max_tokens": 2048, "warmup": "10%"}}
+    r = with_design(tested, designed)
+    assert (r["learning_rate"], r["epochs"], r["lora_rank"]) == (1e-4, 2, 16)
+    assert r["extra"]["max_tokens"] == 2048 and r["from_design"] == "tts-abc"
+    assert r["design_unused"] == ["warmup"]  # never passed to a trainer that has no place for it
+    assert r["why"].startswith("the recipe tts-abc: the paper")
+    assert with_design(tested, {**designed, "method": "rl"}) is tested  # a design for another method changes nothing
+
+
+def _raw(c, path, **query):
+    import urllib.request
+
+    with urllib.request.urlopen(urllib.request.Request(c._url(path, query), headers=c.headers), timeout=20) as r:
+        return r.read().decode()
+
+
+def test_the_recipes_page_lists_every_designed_recipe_with_its_result_and_lineage(live):
+    from opentrain.kernel.project import Project
+    from opentrain.recipes import ledger
+
+    state = Project(live.proj).state
+
+    a = D.check(RECIPE).public()
+    b = D.check({**RECIPE, "training": {**RECIPE["training"], "settings": {"lr": 5e-5}}, "replaces": a["id"]}).public()
+    L.save({**a, "project": "tts-app", "state": "/elsewhere"})
+    L.save({**b, "project": "proj", "state": str(state), "page": "page-1"})
+    ledger.record(state, {"version": "v1", "dataset": "calls", "task_kind": "other", "method": "custom",
+                                       "baseline": "base", "delta": 0.12, "ci": [0.05, 0.2], "design": a["id"]})
+    c = live.client(live.proj)
+    got = {r["id"]: r for r in c.get("/api/recipes")["designed"]}
+    assert got[a["id"]]["result"].startswith("+0.120 vs base") and got[a["id"]]["replaced_by"] == b["id"]
+    assert got[b["id"]]["result"] is None and got[b["id"]]["replaces"] == a["id"]  # never inherits A's gain
+    assert got[b["id"]]["here"] and not got[a["id"]]["here"] and got[a["id"]]["project"] == "tts-app"
+    assert c.get("/api/recipes")["data"] and c.get("/api/recipes")["methods"]  # the built-ins stay
+
+
+def test_a_saved_recipe_downloads_as_markdown_or_json_without_where_it_was_kept(live):
+    r = D.check(RECIPE).public()
+    L.save({**r, "state": "/secret/path", "page": "p1"})
+    c = live.client(live.proj)
+    md = _raw(c, f"/api/recipes/{r['id']}/export")
+    assert md.startswith("# a text to speech model") and "## Also considered" in md
+    js = json.loads(_raw(c, f"/api/recipes/{r['id']}/export", format="json"))
+    assert js["id"] == r["id"] and "state" not in js and "page" not in js
+
+
+# ------------------------------------------------------------------ what a user hit (the bug hunt)
+
+
+def _chat(tmp_path, agent="recipe"):
+    import types
+
+    from opentrain.kernel.project import Project
+
+    p = Project(tmp_path)
+    sid = p.store.create("session", {"title": "run"})["id"]
+    return types.SimpleNamespace(project=p, session_id=sid, agent=types.SimpleNamespace(name=agent))
+
+
+def test_a_redesign_replaces_the_recipe_that_runs_and_keeps_the_old_one_on_record(tmp_path):
+    from opentrain.recipes import recipe as rc
+
+    ctx = _chat(tmp_path)
+    p, sid = ctx.project, ctx.session_id
+    rc.intend(p, sid, "training", {"method": "sft", "settings": {"lr": 2e-4, "epochs": 5, "lora_rank": 64},
+                                   "design": "a"}, replace=True)
+    rc.intend(p, sid, "data", {"recipe": {"filters": ["dedup", "min_chars:200"], "mix": {"x": 1}}, "design": "a"},
+              replace=True)
+    rc.used(p, sid, "training", {"job": "j1"})
+    rc.intend(p, sid, "training", {"method": "sft", "settings": {"lr": 5e-5}, "design": "b"}, replace=True)
+    rc.intend(p, sid, "data", {"recipe": {}, "design": "b"}, replace=True)
+    now = rc.get(p, sid)
+    assert now["training"] == {"method": "sft", "settings": {"lr": 5e-5}, "design": "b"}  # nothing of A, not used
+    assert not now["data"].get("recipe")  # A's filters and mix are gone
+    assert [h["change"].get("design") for h in now["history"] if h["part"] == "training" and h.get("replace")] == ["a", "b"]
+
+
+def test_every_run_is_scored_as_the_recipe_it_actually_ran(tmp_path):
+    """Design SFT, run it, switch to RL, tweak a setting, pass one on the call, set the same data recipe again."""
+    from opentrain.kernel.tools.data import credit_id, recipe_changes, run_credit
+    from opentrain.recipes import recipe as rc
+    from opentrain.recipes.data.recipe import DataRecipe
+
+    ctx = _chat(tmp_path)
+    p, sid = ctx.project, ctx.session_id
+    r = D.check({**RECIPE, "data_steps": [], "how": "", "data_recipe": {"filters": ["dedup"]},
+                 "training": {"method": "sft", "settings": {"lr": 1e-4, "epochs": 2, "lora_rank": 32}, "why": "w"}})
+    pub = r.public()
+    rc.write_meta(p, sid, {"recipe_design": {"recipe": pub, "page": "pg", "at": 1}})
+    rc.intend(p, sid, "data", {"recipe": r.data_recipe, "design": r.id}, replace=True)
+    rc.intend(p, sid, "training", {"method": "sft", "settings": r.settings, "design": r.id}, replace=True)
+
+    assert run_credit(ctx, "sft") == (r.id, {})  # the design as filed
+    rc.used(p, sid, "training", {"job": "j1"})  # a run happened
+    assert run_credit(ctx, "sft", {"learning_rate": 5e-5})[0] != r.id  # a call override is a variant, not the design
+
+    rc.intend(p, sid, "training", {"method": "rl"})  # it fell short: try RL
+    rl, changes = run_credit(ctx, "rl")
+    assert changes == {"method": "rl"} and rl == credit_id(pub, {"method": "rl"})  # same change, same name anywhere
+    assert "settings" not in rc.get(p, sid)["training"]  # SFT's learning rate never trains RL
+
+    rc.intend(p, sid, "training", {"method": "sft"})
+    rc.intend(p, sid, "training", {"settings": {"epochs": 3}})  # one setting tweaked
+    assert rc.get(p, sid)["training"]["settings"] == {"epochs": 3}  # (the switch away dropped the rest)
+    rc.intend(p, sid, "training", {"settings": {"lr": 1e-4, "lora_rank": 32}})
+    assert rc.get(p, sid)["training"]["settings"] == {"epochs": 3, "lr": 1e-4, "lora_rank": 32}  # merged, not replaced
+    assert run_credit(ctx, "sft")[1] == {"epochs": 3}
+
+    same = DataRecipe.parse(r.data_recipe, "dataset").to_dict()  # set again as the tool stores it
+    assert "data_recipe" not in recipe_changes(pub, "sft", r.settings, same)
+
+
+def test_reads_at_once_each_count_and_each_link_is_remembered(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from opentrain.kernel.tools import research as T
+
+    ctx = _chat(tmp_path)
+    urls = [f"https://example.com/post-{i}" for i in range(8)]
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda u: T._budgeted(ctx, "page_read", {"url": u}, lambda u=u: {"url": u, "text": "x"}), urls))
+    seen = set(T.seen_by(ctx)["links"])
+    assert {R.link_key(u) for u in urls} <= seen
+    meta = ctx.project.session(ctx.session_id)["metadata"]
+    assert R.Budget.load(meta).calls == 8
+
+
+def test_the_persons_own_data_a_link_they_gave_and_listed_runs_are_sources_made_up_ones_are_not(tmp_path):
+    from opentrain.data.datasets import Datasets
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.research import note_links
+
+    ctx = _chat(tmp_path)
+    Datasets(ctx.project.state).add("tickets", [{"prompt": "q", "completion": "a"}] * 3, heldout=0.0)
+    meta = ctx.project.session(ctx.session_id).get("metadata") or {}
+    said = "日本語のサポート返信モデル、データは https://huggingface.co/datasets/acme/private だけ"
+    ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "recipe_said": said}})
+    note_links(ctx, {}, None, None, ["run:tickets/sft/Qwen3.5-4B", "measured:support tickets to 4 labels: 42% to 96%"])
+
+    def recipe(urls):
+        return D.check({**RECIPE, "datasets": [{"name": "d", "url": u, "license": "theirs", "size": "3 rows"}
+                                               for u in urls], "data_steps": [],
+                        "training": {"method": "sft", "why": "w"}, "how": "",
+                        "sources": [{"claim": "c", "url": "said:日本語のサポート返信モデル"}]})
+
+    ok = recipe(["project:tickets", "https://huggingface.co/datasets/acme/private", "run:tickets/sft/Qwen3.5-4B",
+                 "measured:support tickets to 4 labels"])
+    assert RD.unsourced(ctx, ok, ctx.session_id) == []
+    bad = recipe(["project:emails", "run:made/up", "measured:a run nobody listed", "https://example.com/never-seen"])
+    assert len(RD.unsourced(ctx, bad, ctx.session_id)) == 4
+
+
+def test_a_mix_names_only_data_here_or_a_listed_dataset_by_its_import_name(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _chat(tmp_path)
+
+    def recipe(mix, name="libritts-r"):
+        return D.check({**RECIPE, "data_steps": [], "how": "", "training": {"method": "sft", "why": "w"},
+                        "datasets": [{**RECIPE["datasets"][0], "name": name}],
+                        "data_recipe": {"mix": mix}})
+
+    assert RD.unmixable(ctx, recipe({"libritts-r": 1.0})) == []
+    assert RD.unmixable(ctx, recipe({"nowhere": 1.0}))
+    assert RD.unmixable(ctx, recipe({"LibriTTS-R": 1.0}, "LibriTTS-R"))  # not a name a dataset is imported under
+
+
+def test_a_recipe_trains_the_chat_model_and_another_model_is_only_a_suggestion():
+    r = D.check({**RECIPE, "suggest_model": {"model": "Qwen/Qwen3.5-9B", "why": "4B too small for this",
+                                             "url": "https://arxiv.org/abs/2501.00001"}})
+    text = D.render(r)
+    assert "**Trains:** Qwen/Qwen3.5-4B" in text and "Suggested model:** Qwen/Qwen3.5-9B" in text
+    assert "nothing switches" in text
+
+
+def test_a_dataset_run_mixes_in_the_persons_agent_sessions_as_rows(tmp_path):
+    from opentrain.data.datasets import Datasets
+
+    ds = Datasets(tmp_path)
+    ds.add("tickets", [{"prompt": f"q{i}", "completion": f"a{i}"} for i in range(4)], heldout=0.0)
+    (tmp_path / "traces").mkdir()
+    session = {"messages": [{"role": "user", "content": "fix the test"}, {"role": "assistant", "content": "done"}],
+               "tools": [{"name": "bash"}]}
+    (tmp_path / "traces" / "examples.jsonl").write_text(json.dumps(session) + "\n")
+    ds.training_file("tickets", tmp_path / "out.jsonl", {"mix": {"tickets": 1, "traces": 1}})
+    rows = [json.loads(x) for x in (tmp_path / "out.jsonl").read_text().splitlines()]
+    assert any(r.get("tools") for r in rows) and any(not r.get("tools") for r in rows)  # both, the session with its tools
+
+
+@pytest.mark.parametrize("scaffold", ["pi", "opentrain"])
+def test_real_agent_sessions_pass_the_format_filter_and_are_mixed_in(tmp_path, scaffold):
+    """A session as traces_sft writes it: replies that only call tools (no text), several tool results in a
+    row when the agent called tools at once, content as parts in the pi format. None of it is out of order."""
+    from datetime import UTC, datetime
+
+    from opentrain.data.datasets import Datasets
+    from opentrain.data.traces import Step, ToolUse, Trace
+    from opentrain.recipes.data.traces_sft import examples
+
+    t0 = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+
+    def tool(i, kind, name, out, **a):
+        return ToolUse(id=f"t{i}", name=name, kind=kind, args=a, output=out)
+
+    rows = []
+    for i in range(3):
+        steps = [Step("user", f"fix pager {i}"),
+                 Step("agent", "", [tool(1, "read", "Read", "x", path="/repo/a.py"),
+                                    tool(2, "read", "Read", "y", path="/repo/b.py")]),
+                 Step("agent", "", [tool(3, "edit", "Edit", "ok", path="/repo/a.py", old="x", new="z")]),
+                 Step("agent", "Fixed.")]
+        trace = Trace(trace_id=f"tr{i}", agent="claude-code", path="/x.jsonl", cwd="/repo", started_at=t0,
+                      ended_at=t0, steps=steps)
+        good, _ = examples(trace, scaffold=scaffold) if scaffold != "pi" else examples(trace)
+        rows += good
+    assert rows
+    from opentrain.recipes.data.recipe import fmt
+
+    kept, _ = fmt([("traces", r) for r in rows], None, {})
+    assert len(kept) == len(rows)
+    ds = Datasets(tmp_path)
+    ds.add("qa", [{"prompt": f"q{i}", "answer": f"a{i}"} for i in range(40)], heldout=0.0)
+    (tmp_path / "traces").mkdir()
+    (tmp_path / "traces" / "examples.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    m = ds.training_file("qa", tmp_path / "out.jsonl", {"filters": ["dedup", "decontaminate", "format"],
+                                                        "mix": {"qa": 0.5, "traces": 0.5}})
+    assert m["sources"].get("traces") == len(rows)
+
+
+def test_the_format_filter_still_drops_a_tool_result_nothing_asked_for_and_an_empty_reply():
+    from opentrain.recipes.data.recipe import fmt
+
+    user = {"role": "user", "content": "go"}
+    stray = {"messages": [user, {"role": "tool", "tool_call_id": "t1", "content": "out"},
+                          {"role": "assistant", "content": "done"}]}
+    empty = {"messages": [user, {"role": "assistant", "content": ""}]}
+    called = {"messages": [user, {"role": "assistant", "content": "", "tool_calls": [{"id": "t1"}]},
+                           {"role": "tool", "tool_call_id": "t1", "content": ""},
+                           {"role": "assistant", "content": "done"}]}
+    kept, _ = fmt([("a", stray), ("b", empty), ("c", called)], None, {})
+    assert [s for s, _ in kept] == ["c"]
+
+
+def test_filing_the_same_recipe_from_another_project_keeps_the_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(L, "library_dir", lambda: tmp_path / "lib")
+    r = {"id": "tts-1234abcd", "goal": "tts", "training": {"method": "sft"}}
+    L.save({**r, "project": "one", "state": "/a", "page": "p1"})
+    L.save({**r, "project": "two", "state": "/b", "page": "p2"})
+    row = L.listing("/a")[0]
+    assert row["here"] and row["page"] == "p1" and row["projects"] == ["one", "two"]
+
+
+def test_a_pasted_link_ends_at_punctuation_in_any_script():
+    from opentrain.kernel.tools.recipe_design import _links
+
+    got = _links("データは https://huggingface.co/datasets/acme/private。これだけ \"https://x.example/a\"")
+    assert got == {R.link_key("https://huggingface.co/datasets/acme/private"), R.link_key("https://x.example/a")}
+
+
+def test_run_train_takes_the_designed_settings_as_its_own_arguments():
+    from opentrain.kernel.tools.data import designed_args
+
+    top, rest = designed_args({"method": "rl", "settings": {"lr": "1e-5", "epochs": 2, "warmup": 10}})
+    assert top == {"learning_rate": 1e-5, "epochs": 2} and rest == ["warmup"]
+
+
+def test_an_older_recipe_opens_its_page_as_it_was_filed_and_a_variant_its_own_version(tmp_path, monkeypatch):
+    from opentrain.kernel.tools.recipe_design import show_variant
+    from opentrain.recipes import recipe as rc
+
+    monkeypatch.setattr(L, "library_dir", lambda: tmp_path / "lib")
+    ctx = _chat(tmp_path)
+    r = D.check(RECIPE)
+    L.save({**r.public(), "page": "pg", "version": 1, "state": str(ctx.project.state), "project": "x"})
+    rc.write_meta(ctx.project, ctx.session_id, {"recipe_design": {"recipe": r.public(), "page": "pg", "version": 1}})
+    show_variant(ctx, r.id + "-v1", {"epochs": 3})
+    row = L.listing(ctx.project.state)[0]
+    assert row["version"] == 1  # "Read it" opens the page as this recipe was filed, not what it shows now
+    v = row["variants"][0]
+    assert v["page"] and v["version"] >= 1
+
+
+def test_a_changed_setting_is_shown_with_its_new_value(tmp_path):
+    """`recipe_changes` stores a setting flat ({"epochs": 3}); the page read only {"settings": {...}}, so it showed
+    the old value, labelled "epochs changed"."""
+    from opentrain.kernel.tools.data import changed_settings, recipe_changes, with_settings
+    from opentrain.kernel.tools.recipe_design import _change_words
+
+    r = D.check({**RECIPE, "data_steps": [], "how": "", "training": {**RECIPE["training"], "method": "sft"}})  # lr 1e-4, epochs 2
+    changes = recipe_changes(r.public(), "sft", {"lr": 1e-4, "epochs": 3}, r.public().get("data_recipe"))
+    assert changes == {"epochs": 3}
+    assert _change_words(r, changes) == ["epochs 2 → 3"]
+    assert with_settings(r.settings, changed_settings(changes)) == {"lr": 1e-4, "epochs": 3}
+    assert with_settings({"lr": 1e-4}, {"learning_rate": 5e-5}) == {"learning_rate": 5e-5}  # one key per setting
+    assert _change_words(r, {"method": "rl", "learning_rate": 1e-5}) == ["method sft → rl", "learning rate 1e-05"]
+    assert _change_words(r, {"settings": {"epochs": 4}}) == ["epochs 2 → 4"]  # an older record's shape
+
+
+def test_past_runs_say_which_model_they_trained(tmp_path, monkeypatch):
+    """The ledger keeps the model as base_model; the library looked for "model", so runs on a 4B and a 32B model
+    looked the same."""
+    row = {"method": "sft", "delta": 0.1, "base_model": "Qwen/Qwen3.5-4B", "model_b": 4.0, "dataset": "gsm"}
+    got = L._brief_run(row)
+    assert got["base_model"] == "Qwen/Qwen3.5-4B" and got["model_b"] == 4.0
+    assert got["cite"] == "run:gsm/sft/Qwen/Qwen3.5-4B"

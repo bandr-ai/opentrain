@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,23 @@ def _refuse(fn):
         except McpToolError as exc:
             raise ToolError(str(exc)) from None
     return wrapped
+
+
+def after_launch(ctx: ToolContext, job_id: str, what: str, fn: Any, *args: Any, **kw: Any) -> str:
+    """Bookkeeping once a paid job is running (credit, plan link, the recipe's record). It never fails the tool:
+    an error here would read as "the launch failed" and the agent would launch, and pay, a second time. The
+    error goes to the job's log and comes back as a note instead."""
+    try:
+        fn(*args, **kw)
+        return ""
+    except Exception as e:  # noqa: BLE001 - the job is running and paid for whatever went wrong here
+        line = f"{what} was not recorded ({type(e).__name__}: {e}); the job itself is running"
+        logging.getLogger("opentrain").warning("%s: %s", job_id, line)
+        try:
+            _jobs(ctx).append_log(job_id, line)
+        except Exception:  # noqa: BLE001
+            pass
+        return f" Note: {line}; do not launch it again."
 
 
 def _jobs(ctx: ToolContext):
@@ -283,7 +301,7 @@ def _sandbox() -> str:
 def init(ctx: ToolContext, goal: str | None = None, budget: str | None = None, trainer: str | None = None,
          base_model: str | None = None, heldout: str = "30%") -> ToolResult:
     """Only what the person chose is written: no budget line means no GPU spend cap, and the trainer and base
-    model stay each chat's choice (``cook trainer``) unless they named them for the command line."""
+    model stay each chat's choice (``recipe trainer``) unless they named them for the command line."""
     from opentrain.kernel import trainfile
 
     path = ctx.project.directory / "Trainfile"
@@ -1257,7 +1275,7 @@ def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str 
                recipe: dict[str, Any] | None = None) -> Any:
     from opentrain.recipes.recipe import declared_data, used
 
-    if recipe is None:  # the data recipe this run declared with cook set, when it fits coding data
+    if recipe is None:  # the data recipe this run declared with recipe set, when it fits coding data
         from opentrain.recipes.data.recipe import DataRecipe
 
         declared = declared_data(ctx.project, ctx.session_id)
@@ -1295,12 +1313,39 @@ def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: d
             except ValueError:
                 raise ToolError(f"data.recipe: {exc}") from None
         data = {**data, "recipe": dr.to_dict(), "recipe_hash": dr.hash()}
+    before = get(ctx.project, ctx.session_id)
     if data:
         intend(ctx.project, ctx.session_id, "data", data)
     if training:
         intend(ctx.project, ctx.session_id, "training", training)
+    out: dict[str, Any] = {}
+    from opentrain.kernel.tools.data import credit_id, filed_design, recipe_changes
+
+    pub = filed_design(ctx)
+    now = get(ctx.project, ctx.session_id)
+    if pub and now["training"].get("design") == pub.get("id") and (data or training):
+        # a change to the designed recipe is a variant of it, named by what changed; changing it back is the design
+        from opentrain.kernel.tools.recipe_design import show_variant
+        from opentrain.recipes.recipe import vary
+
+        t = now["training"]
+        designed = pub.get("training") or {}
+        if training and training.get("method") == designed.get("method") and "settings" not in training \
+                and t.get("method") == designed.get("method") and before["training"].get("method") != t.get("method"):
+            # back to the designed method: its designed settings come back with it
+            intend(ctx.project, ctx.session_id, "training", {"settings": designed.get("settings") or {}})
+            now = get(ctx.project, ctx.session_id)
+            t = now["training"]
+        changes = recipe_changes(pub, t.get("method"), t.get("settings"), (now.get("data") or {}).get("recipe"))
+        vid = credit_id(pub, changes) if changes else None
+        if vid != (before["training"].get("variant") or None):
+            vary(ctx.project, ctx.session_id, vid, changes)
+            show_variant(ctx, vid or pub["id"], changes, ran=False)
+            out["variant"] = (f"{vid}: the designed recipe {pub['id']} with {', '.join(changes)} changed. Its runs are "
+                              f"scored as {vid}; the Live page shows it." if vid else
+                              f"back to the designed recipe {pub['id']} as filed")
     r = get(ctx.project, ctx.session_id)
-    return {"data": r["data"], "training": r["training"]}
+    return {"data": r["data"], "training": r["training"], **out}
 
 
 def _with_train_gpu(ctx: ToolContext, extra: dict[str, Any] | None, gpu: str | None) -> dict[str, Any] | None:
@@ -1404,10 +1449,35 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                     learning_rate: float | None = None, method: str | None = None,
                     extra: dict[str, Any] | None = None, batch_size: int | None = None,
                     smoke: bool = False, max_tokens: int | None = None, gpu: str | None = None,
-                    override_data_check: str | None = None) -> ToolResult:
-    extra = _with_train_gpu(ctx, extra, gpu)
+                    override_data_check: str | None = None, skip_reason: str | None = None,
+                    credit: bool = True) -> ToolResult:
+    """``credit``: score the run against the chat's designed recipe here (``run dataset`` does it itself, with what
+    it knows of the call); not an argument the agent sees."""
     if not smoke:
         _smoke_gate(ctx)
+    designed, unused = None, []
+    asked = {k: v for k, v in (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate),
+                               ("batch_size", batch_size)) if v is not None}  # what the call itself set
+    if method is None:  # `run train` itself: the chat's designed recipe is what trains (run dataset passes its own)
+        from opentrain.kernel.tools.data import chat_training, designed_args, refuse_custom
+        from opentrain.recipes.defaults import METHODS
+
+        t = chat_training(ctx)
+        if not smoke:
+            refuse_custom(t, None, "the training set")
+        if t.get("method") == "prompt" and not smoke:
+            raise ToolError("Not started: this chat's recipe is the prompt method (a system prompt, no training). "
+                            "Make that version with `run prompt`; to train instead, switch the recipe's method with "
+                            "`recipe set training={method: sft}` (or rejection, rl, opd), then `run train`.")
+        if t.get("method") in METHODS and t["method"] != "prompt":
+            method = t["method"]
+            top, unused = designed_args(t)
+            epochs = epochs if epochs is not None else top.get("epochs")
+            lora_rank = lora_rank if lora_rank is not None else top.get("lora_rank")
+            learning_rate = learning_rate if learning_rate is not None else top.get("learning_rate")
+            batch_size = batch_size if batch_size is not None else top.get("batch_size")
+            designed = t.get("variant") or t.get("design") or t.get("name")
+    extra = _with_train_gpu(ctx, extra, gpu)
     try:
         est = await asyncio.to_thread(train_estimate, ctx, epochs, lora_rank, method, extra, max_tokens)
     except (ValueError, RuntimeError) as exc:  # a backend that cannot run this method says why
@@ -1434,12 +1504,19 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     title = f"{'smoke run: ' if smoke else ''}{est['base_model']} on {est['trainer']}"
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
-    ctx.project.store.update("job", job["id"], {"method": method or "sft"})  # a smoke run calibrates its method only
+    ctx.project.store.update("job", job["id"], {"method": method or "sft", "epochs": epochs,  # smoke: method only
+                                                **({"skip_reason": skip_reason.strip()[:300]}
+                                                   if (skip_reason or "").strip() else {})})
     _jobs(ctx).append_log(job["id"], rendering_note(est["base_model"], method or "sft", extra))
-    _plan_link(ctx, step, job)
     from opentrain.recipes.recipe import used
 
-    used(ctx.project, ctx.session_id, "training", {
+    notes = after_launch(ctx, job["id"], "the plan link", _plan_link, ctx, step, job)
+    if credit and not smoke:
+        from opentrain.kernel.tools.data import record_credit
+
+        notes += after_launch(ctx, job["id"], "the recipe credit", record_credit, ctx, job["id"], method or "sft",
+                              asked)
+    notes += after_launch(ctx, job["id"], "the training settings", used, ctx.project, ctx.session_id, "training", {
         "method": method or "sft", "base_model": est["base_model"], "trainer": est["trainer"],
         "framework": (est.get("trainer_runs") or {}).get("framework"), "epochs": epochs,
         "lora_rank": lora_rank, "learning_rate": learning_rate, "batch_size": batch_size,
@@ -1447,9 +1524,12 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         "settings": extra or None, "examples": est.get("examples"), "estimate_usd": r.get("estimate_usd"),
         "job_id": job["id"]})
     why = f" Estimate: {r['estimate']}" if r.get("estimate") else ""
+    if designed:
+        why += f" Trained with the recipe {designed}: {method}" + (
+            f"; not used, this trainer has no place for them: {', '.join(unused)}" if unused else "") + "."
     return ToolResult(f"Training job {job['id']} launched on {est['trainer']} (backend id {r['job_id']}, estimated "
                       f"${r['estimate_usd']:.2f}, reserved against the budget).{why} You will get a system reminder "
-                      "when it ends; end your turn now unless there is other work.", title="training launched",
+                      "when it ends; end your turn now unless there is other work." + notes, title="training launched",
                       metadata={"job_id": job["id"], "estimate_usd": r["estimate_usd"]})
 
 
@@ -1478,8 +1558,40 @@ def job_status(ctx: ToolContext, job_id: str) -> Any:
     if j.get("backend_job") and j["state"] not in ("succeeded", "failed", "cancelled"):
         _jobs(ctx).refresh(job_id)
         j = _jobs(ctx).get(job_id)
-    return {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
-                                  "version", "error", "result", "time")}
+    from opentrain.kernel.charts import for_agent
+
+    out = {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
+                                 "version", "error", "result", "time")}
+    charts = for_agent(j)
+    if charts:
+        out["charts"] = charts  # every series it reported, what is recommended, warnings, and what is shown
+    return out
+
+
+def job_charts(ctx: ToolContext, job_id: str, live: list[str], metrics: list[str] | None = None,
+               why: dict[str, str] | None = None, x: str | None = None) -> Any:
+    """Choose which of a job's series the person sees: ``live`` on the Live tab (at most 3, first is the main
+    chart), ``metrics`` on the Metrics tab (default: all). ``why`` says, per chart, why it is worth watching.
+    ``x`` is the x axis for all of them: one of the job's ``x_axes`` (progress, step, epoch, round, candidate,
+    time); left out, the recommended one."""
+    from opentrain.kernel.charts import LIVE_MAX, axes_of, recommend, series_of
+
+    j = _jobs(ctx).get(job_id)
+    have = series_of(j)
+    names = list(live) + list(metrics or [])
+    unknown = [n for n in names if n not in have]
+    if unknown:
+        raise ToolError(f"{', '.join(unknown)}: not reported by this job. It has: {', '.join(have) or 'nothing yet'}")
+    if not live or len(live) > LIVE_MAX:
+        raise ToolError(f"live takes 1 to {LIVE_MAX} charts, the most important first")
+    rec = recommend(j)
+    if x and x not in axes_of(j):
+        raise ToolError(f"x={x}: this job's readings were not taken by {x}. It has: {', '.join(axes_of(j))}")
+    chosen = {"live": list(dict.fromkeys(live)), "metrics": list(dict.fromkeys(metrics or rec["metrics"])),
+              "x": x or rec["x"],
+              "why": {k: str(v)[:240] for k, v in (why or {}).items() if k in have}, "by": "agent", "at": time.time()}
+    ctx.project.store.update("job", job_id, {"charts": chosen})
+    return {"shown": chosen}
 
 
 async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
@@ -1619,7 +1731,7 @@ def _next_after_score(state: Any, version: str, r: dict) -> str:
         return f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}. Next: eval_comparison, version_propose {version}."
     return (f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}: not better. Next: eval_comparison, then run_doctor "
             f"(version {version}) to rule out the setup, the format, the budget and noise; only when it finds none of "
-            "those, skill research/after-failure before the next run.")
+            "those, recipe_design with tried before the next run.")
 
 
 def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
@@ -1976,7 +2088,9 @@ def tools() -> list[Tool]:
           "why, the size you aim for; training: name, method, base model, the settings that matter and why. `data.recipe` is the data "
           "recipe's steps, which training then uses: {preset} (a dataset: clean, graded, teacher_checked) or "
           "{filters: [dedup, near_dedup:0.9, decontaminate, format, min_chars:N, max_chars:N, grader, teacher, "
-          "rejection:<train eval ids>], mix: {dataset: weight}, seed}. Each chat is one run with "
+          "rejection:<train eval ids>], mix: {dataset: weight; traces: the person's agent sessions}, seed}. "
+          "Changing the method, settings or data recipe of a designed recipe makes a variant of it (scored on its "
+          "own; the Live page shows it). Each chat is one run with "
           "its own recipes; set them when you choose them and again when you change them. What run dataset, data_build and "
           "job_start actually used is recorded beside them by those tools, with the recipe's hash.",
           S({"data": {"type": "object", "description": "e.g. {name, why, sources, leave_out, aim, recipe}"},
@@ -2027,11 +2141,25 @@ def tools() -> list[Tool]:
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"},
              "override_data_check": {"type": "string", "description": "Only when the person agreed: the reason to "
                                      "train on a set that fails the data check (too few examples, or under 60% "
-                                     "ending in a verified edit). Recorded with the job."}}),
+                                     "ending in a verified edit). Recorded with the job."},
+             "skip_reason": {"type": "string", "description": "Why this run starts where it does (the person's "
+                             "own words, or what was measured). Recorded with the job."}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),
           job_status),
+        T("job_charts", "Choose which of a training job's charts the person sees, and why. job_status lists every "
+          "series the job reports (loss, reward, val_loss, kl, signal, length, solved, kept, or a script's own "
+          "OPENTRAIN_METRIC lines), what is recommended, and any warning (e.g. no prompts with signal). "
+          "Recommended charts show until you choose; pin what matters for this run, with a one-line reason each, "
+          "and the x axis that reads best (step, epoch, round, candidate, time or progress).",
+          S({"job_id": {"type": "string"},
+             "live": {"type": "array", "items": {"type": "string"}, "description": "1 to 3 series for the Live tab, the main one first"},
+             "metrics": {"type": "array", "items": {"type": "string"}, "description": "series for the Metrics tab; left out: all"},
+             "why": {"type": "object", "additionalProperties": {"type": "string"}, "description": "per series: why to watch it, in one line"},
+             "x": {"type": "string", "enum": ["progress", "step", "epoch", "round", "candidate", "time"],
+                   "description": "x axis for these charts, one of job_status charts.x_axes; left out: the recommended one"}},
+            ["job_id", "live"]), job_charts),
         T("job_wait", "Wait until a job ends (or up to `timeout` seconds, default 600) and return its result. Use it "
           "instead of polling job_status.", S({"job_id": {"type": "string"}, "timeout": {"type": "integer"}},
                                               ["job_id"]), job_wait),

@@ -1,6 +1,6 @@
 # Students: which model to train
 
-Read from skill train/post-train. The catalog is src/opentrain/recipes/models.py; the `cook students` tool prints
+Read from skill train/post-train. The catalog is src/opentrain/recipes/models.py; the `recipe students` tool prints
 it live, with which trainers are connected here (`ready_on`). Vendor coding scores are the vendors' own,
 on their own harnesses: they say what is worth trying, not what wins on the person's repos.
 
@@ -20,7 +20,7 @@ on their own harnesses: they say what is worth trying, not what wins on the pers
 
 Prices are from TRAIN_USD_PER_MTOK in src/opentrain/recipes/backends/tinker.py (as of 2026-11-27); longer
 context variants cost more (Qwen3.5-4B at 262K: $1.34; Qwen3.8-27B at 262K: $7.46). Modal and RunPod
-bill GPU time: see `cook estimate`, never a guess.
+bill GPU time: see `recipe estimate`, never a guess.
 
 ## How to pick
 

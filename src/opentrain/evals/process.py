@@ -77,7 +77,7 @@ def _trainfile(state: Path, trainer: str | None, base_model: str | None, serve_g
         tf = replace(tf, serve_gpu=None if serve_gpu.lower() in AUTO_GPU else serve_gpu)
     if not tf.allows(tf.base_model):
         raise ToolError(f"base model {tf.base_model!r} is not one of the allowed models in the Trainfile "
-                        f"({', '.join(tf.allowed_models)}). Pick an allowed one with `cook trainer`.")
+                        f"({', '.join(tf.allowed_models)}). Pick an allowed one with `recipe trainer`.")
     return tf
 
 

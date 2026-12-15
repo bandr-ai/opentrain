@@ -183,14 +183,14 @@ def test_an_outside_agent_gets_the_tools_and_the_rules(live):
     """`opentrain mcp`: Claude Code calls OpenTrain's tools; held-out stays sealed, calls show in a session."""
     c = live.client(live.proj)
     names = {t["name"] for t in c.get("/api/outside/tools")}
-    assert {"data", "eval", "run", "cook", "status", "research"} <= names  # the verbs, not 91 operations
+    assert {"data", "eval", "run", "recipe", "status", "research"} <= names  # the verbs, not 91 operations
     assert not names & {"shell", "edit", "write", "read", "subagent", "dataset_eval"}, names
     content = "".join(json.dumps({"question": f"q{i}", "answer": "yes"}) + "\n" for i in range(30))
     c.post("/api/dataset/oa/upload", {"filename": "oa.jsonl", "content": content})
-    r = c.post("/api/outside/call", {"name": "cook", "input": {"action": "recipe", "name": "oa"}})
+    r = c.post("/api/outside/call", {"name": "recipe", "input": {"action": "defaults", "name": "oa"}})
     assert r["is_error"] and "has not picked the model" in r["output"]  # what to post-train is the chat's call
     c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-8B"}})  # each chat picks its model
-    r = c.post("/api/outside/call", {"name": "cook", "input": {"action": "recipe", "name": "oa"}})
+    r = c.post("/api/outside/call", {"name": "recipe", "input": {"action": "defaults", "name": "oa"}})
     assert not r["is_error"] and "\"plan\"" in r["output"]
     r = c.post("/api/outside/call", {"name": "status", "input": {"action": "goal", "goal": "answer yes reliably"}})
     assert not r["is_error"]

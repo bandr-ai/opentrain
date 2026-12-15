@@ -366,10 +366,13 @@ class ModalBackend:
         job = self.store.load(job_id)
         if job["state"] not in ("succeeded", "failed", "cancelled") and job.get("modal_app") \
                 and not pid_alive(job.get("pid")):
-            from opentrain.serve.gpus import release_job
+            from opentrain.serve.gpus import release_job, write_release
 
-            release_job(job, log=lambda line: self.store.log(job["job_id"], line))
-            self.store.update(job["job_id"], state="cancelled", detail="cancelled; the Modal app was stopped from here")
+            rec = release_job(job, log=lambda line: self.store.log(job["job_id"], line))
+            # cancelled either way (nothing follows the job any more); the release says whether the app stopped
+            write_release(self.store, job["job_id"], rec, state="cancelled",
+                              detail="cancelled; the Modal app was stopped from here" if rec["state"] != "failed"
+                              else f"cancelled, but {rec['evidence']}: it may still be billing (opentrain gpus --stop)")
 
     def stop_early(self, job_id: str) -> bool:
         """End at the next step and keep the adapter (the budget ran out); False if it could not ask."""
@@ -497,8 +500,11 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             extra = {k: ev[k] for k in ("reward", "kl") if k in ev}
             shown = (f" · reward {ev['reward']:.0%}" if "reward" in ev else "") + (
                 f" · kl {ev['kl']:.3f}" if "kl" in ev else "")
+            from opentrain.recipes.backends.algorithm import metrics_of
+
             store.update(jid, progress=round(ev["step"] / total, 4), loss=ev["loss"], cost_usd=cost,
-                         detail=f"step {ev['step']}/{total} · loss {ev['loss']:.3f}{shown} · {gpu}", **extra)
+                         detail=f"step {ev['step']}/{total} · loss {ev['loss']:.3f}{shown} · {gpu}", **extra,
+                         metrics=metrics_of(ev))
             store.log(jid, f"step {ev['step']}/{total} loss {ev['loss']:.4f}"
                            + "".join(f" {k}={v}" for k, v in extra.items()) + (f" ({ev['note']})" if ev.get("note") else ""))
         elif ev["event"] == "log":
@@ -536,7 +542,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         store.update(jid, state="cancelled", cost_usd=cost, detail="cancelled; no adapter saved")
         return True
 
-    from opentrain.serve.gpus import remember
+    from opentrain.serve.gpus import release_record, remember
 
     # Every way out of here stops the app: the stream ending, an error, a cancel, the worker being told to
     # stop (SIGTERM). Only a lost stream hands over to _follow, and the app is stopped when that ends too.
@@ -546,7 +552,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 st["app"] = mod.app.app_id
                 remember("modal", "training", st["app"], name="opentrain-train", job_id=jid,
                          state_dir=str(store.root.parent), usd_per_hour=round(st["per_s"] * 3600, 2))
-                store.update(jid, modal_app=st["app"])
+                store.update(jid, modal_app=st["app"], release=release_record(
+                    "pending", f"Modal app {st['app']} is held by this job until it ends"))
                 for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
                     if handle(ev) or cancelled():
                         break
@@ -566,15 +573,27 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
 
 
 def release(st: dict[str, Any], store: JobStore, jid: str) -> None:
-    """Stop the job's Modal app once, and say in the job log whether its GPU is released."""
-    if not st.get("app") or st.get("released"):
-        return
-    from opentrain.serve.gpus import forget
+    """Stop the job's Modal app once, say in the job log whether its GPU is released, and write the job's
+    ``release`` record (``not_needed`` when no app was started)."""
+    from opentrain.serve.gpus import confirm_modal_stopped, forget, record_release, release_record, stopped_state
 
+    if st.get("released"):
+        return
+    if not st.get("app"):
+        try:
+            if not store.load(jid).get("release"):
+                store.update(jid, release=release_record("not_needed", "no Modal app was started"))
+        except (KeyError, OSError, ValueError):
+            pass
+        return
     ok, msg = stop_app(st["app"])
-    st["released"] = ok
+    confirmed = ok
     if ok:
+        ok, msg, confirmed = confirm_modal_stopped(st["app"], msg)
+    st["released"] = ok
+    if confirmed:
         forget(st["app"])
+    record_release(store, jid, st["app"], release_record(stopped_state(ok, confirmed), msg))
     store.log(jid, ("GPU released: " + msg) if ok else
               f"{msg}. It may still be billing: run `opentrain gpus --stop`, or `modal app stop -y {st['app']}`")
 

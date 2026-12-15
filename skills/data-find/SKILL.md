@@ -51,7 +51,7 @@ templates rather than scripts: `input_template="{question}\n\n{options_lettered}
 
 Run data/triage on it and set the grader (`data edit`; the import suggests one when it can).
 A poor fit: drop it and try the next candidate. Several sources can feed one dataset name, or keep each
-under its own name and weigh them in the data recipe (`cook set` with `data.recipe.mix`).
+under its own name and weigh them in the data recipe (`recipe set` with `data.recipe.mix`).
 
 ## 4. Measure on something you did not train on
 
@@ -63,4 +63,4 @@ dataset's own held-out rows.
 ## 5. Report
 
 The data you chose and why (fit, size, license), what you dropped and why, the grader, and the next
-step: baselines, then `cook recipe`.
+step: baselines, then `recipe defaults`.
