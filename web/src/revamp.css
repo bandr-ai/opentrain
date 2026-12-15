@@ -60,16 +60,8 @@
 .rv-num small, .rv-big small { font-size: 13px; font-weight: 400; color: var(--muted); letter-spacing: 0; }
 
 /* model cards on Models */
-.rv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
-.rv-model { display: flex; flex-direction: column; gap: 6px; padding: 20px 20px 16px; color: var(--text); text-align: left; font: inherit;
-  transition: border-color .15s; cursor: pointer; }
-.rv-model:hover { border-color: var(--line-strong); text-decoration: none; }
 .rv-model-name { font-size: 20px; font-weight: 600; letter-spacing: -0.025em; }
 .rv-big { margin-top: 8px; font-size: 44px; font-weight: 600; letter-spacing: -0.04em; line-height: 1; font-variant-numeric: tabular-nums; }
-.rv-new { border-style: dashed; background: transparent; justify-content: center; min-height: 200px; }
-.rv-templates { display: flex; flex-wrap: wrap; gap: 10px; }
-.rv-template { flex: 1 1 220px; display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; border-style: dashed; text-align: left;
-  font: inherit; color: var(--text); cursor: pointer; background: transparent; }
 
 /* the climb */
 .rv-climb { width: 100%; height: auto; display: block; margin: 6px 0 2px; overflow: visible; }
@@ -214,25 +206,12 @@
 }
 
 @keyframes rv-draw { to { stroke-dashoffset: 0; } }
-@keyframes rv-pop { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: scale(1); } }
-
-/* the sealed tasks, one square each: the same marks the model page draws */
-.rv-seal { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 4px; margin-top: 10px; }
-.rv-seal i { width: 11px; height: 11px; border-radius: 3px; background: var(--sunken); box-shadow: inset 0 0 0 1.5px var(--line-strong);
-  animation: rv-pop .3s cubic-bezier(.3, 1.4, .5, 1) backwards; }
-
-
-.rv-new { align-items: flex-start; }
-@media (prefers-reduced-motion: reduce) {
-    .rv-seal i { animation: none; opacity: 1; }
-}
 
 /* which model a chat is about: a plain pill, no label; the pick is said by weight, not a box */
 .rv-about-pop .mp-opt.on { font-weight: 600; color: var(--text); }
 .rv-about-btn.on { border-color: color-mix(in srgb, var(--accent) 45%, var(--line-strong)); }
 .rv-about-h { padding: 6px 10px 4px; font-size: 11.5px; color: var(--faint); }
 .rv-about-new { border-top: 1px solid var(--line); margin-top: 4px; color: var(--muted); }
-
 
 /* the hill's trail and flag (drawn over its dithered picture) */
 .rv-trail { stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 3 4;
@@ -261,7 +240,6 @@
   border-radius: var(--rv-r); padding: clamp(14px,2vw,22px); border: 1px solid var(--line);
   background: var(--raised);
 }
-.ws-kicker { color: var(--teal); font: 600 11px var(--mono); letter-spacing: .09em; text-transform: uppercase; }
 .ws-tools, .ws-line { display:flex; flex-wrap:wrap; gap:14px; align-items:center; }
 .ws-tools select:focus { border-color:var(--teal); box-shadow:0 4px 18px #00776e18; }
 .ws-line a, .ws-table a { color:var(--teal); }
@@ -325,7 +303,6 @@
   .row-detail { padding:16px; }
   .row-browser select.ws-search { max-width:100%; }
 }
-
 
 /* One reading line for each pending conversation. */
 .attention-row { display:flex; gap:12px; align-items:center; color:var(--text); font-size:14px; }
