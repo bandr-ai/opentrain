@@ -1,6 +1,6 @@
 # OpenTrain
 
-**An agent that post-trains open models: give it a goal, and it ships a model only when the model wins on data it never saw.**
+**An agent that post-trains open models: give it a goal, and it finds the data, trains the model and ships it.**
 
 [![test](https://github.com/bandr-ai/opentrain/actions/workflows/test.yml/badge.svg)](https://github.com/bandr-ai/opentrain/actions/workflows/test.yml)
 ![python](https://img.shields.io/badge/python-3.11%E2%80%933.14-blue)
@@ -18,7 +18,7 @@ not the medicine). About 2.5 minutes; nothing spent until the plan is approved.<
 
 You say what the model should get better at. OpenTrain's agent finds or builds the data, measures the base
 model, picks the cheapest method that could work (a better prompt, SFT, distillation, RL), trains it on
-**your own GPU account**, and scores every version on a sealed held-out set. Anything that costs money asks
+**your own GPU account**, and scores every version. Anything that costs money asks
 you first, with a price. The weights are yours.
 
 The main use case is coding: a model trained on your repos and your coding agent's sessions. The same loop
@@ -75,15 +75,15 @@ opentrain run "make Qwen3.5-4B better at USMLE-style questions"
    or Excel. For coding, it imports task environments (SWE-bench-style datasets, Harbor's registry).
 3. **Builds a check.** A grader for every row, or your repo's tests for every coding task. Each task is
    proved: the reference answer passes and doing nothing fails.
-4. **Measures the base model** on a held-out set it seals away, so no training run can look at it.
+4. **Measures the base model.**
 5. **Plans the cheapest route.** It chooses its own steps (prompt optimization first, then SFT, rejection
    sampling, distillation or RL), each with an estimate, and says why. You approve the plan once.
-6. **Trains on your account** and scores each version on the same sealed rows.
+6. **Trains on your account** and scores each version.
 7. **Ships only a winner.** The gate promotes a version only when it beats the base by more than chance,
    with its regressions weighed against its fixes. Otherwise it says so, and prices what to try next.
 8. **Serves or exports it.** An endpoint on your GPU account, or the weights to Hugging Face.
 
-The strategy is the agent's; the guards are code. Sealed rows stay sealed, spend stays within what you
+The strategy is the agent's; the guards are code. Spend stays within what you
 approved, and a model the gate rejects is never promoted, whatever the agent decides.
 
 ## Results
@@ -92,7 +92,7 @@ Two runs on record, with their caveats, in [docs/RECIPES.md](https://github.com/
 
 | Run | Base | Trained | Cost | Outcome |
 | --- | --- | --- | --- | --- |
-| Support-ticket labels, 24 sealed rows (2026-11) | Qwen2.5-0.5B: 42% | **96–100%** (LoRA, 30 s on an L40S) | **$0.02** GPU | Promoted: 14 rows fixed, none regressed |
+| Support-ticket labels, 24 rows (2026-11) | Qwen2.5-0.5B: 42% | **96–100%** (LoRA, 30 s on an L40S) | **$0.02** GPU | Promoted: 14 rows fixed, none regressed |
 | USMLE questions from no data (2026-11-27) | Qwen3.5-4B: 76% | 70%, then 75% (SFT) | **$0.32** all in | **Not promoted.** The agent found MedQA itself, saw that training on answer letters teaches format and not medicine, and stopped |
 
 The second is the point: given only a goal and a $3 cap, it found the data, built and fixed its own
@@ -121,7 +121,7 @@ opentrain mcp --install
 ```
 
 Then ask Claude Code: *"use opentrain to find the cheapest model that handles my tickets dataset, and
-train one if it's worth it."* Every call runs on the OpenTrain server, so the budget, the sealed rows and
+train one if it's worth it."* Every call runs on the OpenTrain server, so the budget and
 the gate hold. Its calls show live in the web app.
 
 ## Approvals, money and your data
@@ -140,7 +140,7 @@ the gate hold. Its calls show live in the web app.
 
 TRL, Axolotl and Unsloth are training libraries: you bring the data, the method and the config. OpenTrain
 is the harness above them. It decides what to train on and how, runs it on your account, and checks the
-result against data it never trained on. It can drive TRL, ART or SkyRL as its training loop, or yours
+result. It can drive TRL, ART or SkyRL as its training loop, or yours
 (`run command`).
 
 ## Docs
