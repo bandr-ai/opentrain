@@ -308,6 +308,32 @@ def _filter_words(f: Any) -> str:
     return f"{words} ({arg})" if arg else words
 
 
+_METHOD_PLAIN = {
+    "prompt": "No weight training: the system prompt is rewritten from graded answers.",
+    "sft": "The model learns to give the reference answers.",
+    "rejection": "The model answers each prompt several times; the answers the grader passes become its training data.",
+    "opd": "A bigger model of the same family grades the student's own answers, word by word.",
+    "rl": "The model answers each prompt several times and is pushed toward the answers that score higher.",
+}
+
+
+def _short(text: str, n: int) -> str:
+    """``text`` cut at a word before ``n`` characters."""
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0].rstrip(",.;:") + "…"
+
+
+def _gist(r: Recipe) -> str:
+    """The recipe in one sentence: what trains, on what, judged how."""
+    model = (r.base_model or "the chat model").rsplit("/", 1)[-1]
+    train = [d for d in r.datasets if d.use.strip().lower() != "eval"] or r.datasets
+    on = (" and ".join(f"{d.name} ({d.size})" for d in train) if len(train) <= 2
+          else f"{len(train)} datasets")
+    what = {"prompt": "Prompt optimisation for", CUSTOM: "Custom training of"}.get(
+        r.method, f"{_METHOD_NAME.get(r.method, r.method)} of")
+    return f"{what} {model} on {on}, judged by {_short(r.eval, 90).rstrip('.')}."
+
+
 def _use_words(use: str) -> str:
     u = use.strip().lower()
     return {"train": "for training", "eval": "for eval"}.get(u, use)
@@ -347,12 +373,12 @@ def page(r: Recipe) -> dict[str, Any]:
 
     model = r.base_model or "the chat model"
     blocks: list[dict[str, Any]] = []
-    if len(r.goal) > 60:
+    if len(r.goal) > 80:
         blocks.append({"type": "text", "text": f"**Goal.** {r.goal}"})
 
     rows = "".join(
         f'<li><div class="rc-ds">{inline(_ds_link(d))}</div><div class="rc-meta">'
-        f'{esc(d.size)} · {esc(d.license)} · {esc(_use_words(d.use))}</div></li>'
+        f'{esc(d.size)} · licence {esc(d.license)} · {esc(_use_words(d.use))}</div></li>'
         for d in r.datasets)
     data = f'<ul class="rc-list">{rows}</ul>'
     if r.method != CUSTOM:
@@ -377,16 +403,16 @@ def page(r: Recipe) -> dict[str, Any]:
     kv = [("model", esc(model))] + ([("starts from", esc(r.starts_from))] if r.starts_from else [])
     kv += [(_SETTING.get(k, k.replace("_", " ")), esc(_value(v))) for k, v in r.settings.items()]
     train = (f'<div class="rc-method">{esc(_METHOD_NAME.get(r.method, r.method))}</div>'
-             + (f'<p class="rc-muted">{esc(METHODS[r.method])}</p>' if r.method in METHODS else "")
+             + (f'<p class="rc-muted">{esc(_METHOD_PLAIN[r.method])}</p>' if r.method in _METHOD_PLAIN else "")
              + '<dl class="rc-kv">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in kv) + "</dl>"
-             + (f'<p class="rc-note">{inline(r.why)}</p>' if r.why else "")
+             + (f'<p class="rc-note">{inline(r.why[:1].upper() + r.why[1:])}</p>' if r.why else "")
              + (f'<p class="rc-note"><b>How.</b> {inline(r.how)}</p>' if r.how else "")
              + (f'<p class="rc-note"><b>Why {esc(model)}.</b> {inline(r.model_why["why"])} '
                 f'{_source_html(r.model_why["url"])}</p>' if r.model_why else ""))
     if not r.settings:
         train = train.replace('<dl class="rc-kv">', '<dl class="rc-kv"><dt>settings</dt><dd>the method\'s defaults</dd>', 1)
     blocks.append({"type": "html", "html": '<div class="rc">' + _card(1, "Data", data) + _card(2, "Training", train)
-                   + _card(3, "Eval", f"<p>{inline(r.eval)}</p>", wide=True) + "</div>"})
+                   + _card(3, "Eval", f"<p>{inline(r.eval[:1].upper() + r.eval[1:])}</p>", wide=True) + "</div>"})
     if r.suggest_model:
         sm = r.suggest_model
         blocks.append({"type": "callout", "tone": "info", "title": f"Suggested model: {sm['model']}",
@@ -414,7 +440,6 @@ def page(r: Recipe) -> dict[str, Any]:
                                                 else f"Replaces <code>{esc(r.replaces)}</code>.") + "</p>")
     if folds:
         blocks.append({"type": "html", "html": '<div class="rc-folds">' + "".join(folds) + "</div>"})
-    return {"kind": "recipe_design", "title": f"Recipe: {r.goal[:60]}",
-            "summary": f"{r.method} on {model} with {len(r.datasets)} dataset"
-                       f"{'s' if len(r.datasets) != 1 else ''}" + (f", from {r.starts_from}" if r.starts_from else ""),
+    goal = _short(r.goal, 80)
+    return {"kind": "recipe_design", "title": goal[:1].upper() + goal[1:], "summary": _gist(r),
             "blocks": blocks}

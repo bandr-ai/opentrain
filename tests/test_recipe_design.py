@@ -41,7 +41,9 @@ def test_a_recipe_ties_every_choice_to_a_source_and_renders_the_same_everywhere(
     assert "## Datasets" in text and "[LibriTTS-R](https://" in text and "lr 1e-4, 2 epochs: https://" in text
     assert "**Not confirmed:**" in text
     p = D.page(r)
-    assert p["kind"] == "recipe_design" and "2 datasets" in p["summary"]
+    assert p["kind"] == "recipe_design" and p["title"] == "A text to speech model for support calls"
+    assert p["summary"].startswith("Custom training of") and "LibriTTS-R (585 hours)" in p["summary"]
+    assert "word error rate" in p["summary"]
     html = "".join(b.get("html", "") for b in p["blocks"])
     assert ">1. Data<" in html and ">2. Training<" in html and ">3. Eval<" in html
     assert "<summary>Sources <span>" in html and "learning rate</dt><dd>1e-4" in html
