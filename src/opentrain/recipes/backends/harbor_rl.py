@@ -194,7 +194,7 @@ def run_update(store: JobStore, job: dict[str, Any]) -> None:
     (``extra.sampler``, else the base model). Saves its state, so the next update goes on from here."""
     import tinker
 
-    from opentrain.recipes.backends.algorithm import round_updates
+    from opentrain.recipes.backends.algorithm import ADAM, round_updates
     from opentrain.recipes.backends.tinker import read_examples
     from opentrain.recipes.backends.tinker_worker import StateSaves, _clients, _finish, resume_point, tml_model
 
@@ -237,7 +237,7 @@ def run_update(store: JobStore, job: dict[str, Any]) -> None:
             data.append(tinker.Datum(model_input=tinker.ModelInput.from_ints(full[:-1]), loss_fn_inputs={
                 "target_tokens": full[1:], "logprobs": lp, "advantages": w}))
         fwd = training.forward_backward(data, "importance_sampling")
-        opt = training.optim_step(tinker.AdamParams(learning_rate=lr, beta1=0.9, beta2=0.99, grad_clip_norm=1.0))
+        opt = training.optim_step(tinker.AdamParams(learning_rate=lr, **ADAM))
         loss += float(fwd.result().metrics.get("loss:sum") or 0.0)
         opt.result()
         log(f"update {n}/{len(chunks)}: learning rate {lr:.2g}, {len(part)} windows")

@@ -304,7 +304,7 @@ class Policy:
         self.model = get_peft_model(model, LoraConfig(r=r, lora_alpha=2 * r, lora_dropout=0.0,
                                                       target_modules=lora_targets(self.s), task_type="CAUSAL_LM"))
         params = [p for p in self.model.parameters() if p.requires_grad]
-        self.opt = torch.optim.AdamW(params, lr=float(spec["learning_rate"]), betas=(0.9, 0.99),
+        self.opt = torch.optim.AdamW(params, lr=float(spec["learning_rate"]), betas=(algorithm.ADAM["beta1"], algorithm.ADAM["beta2"]),
                                      weight_decay=0.0)
         self.params = params
 
@@ -468,7 +468,7 @@ class Policy:
             loss = loss / tokens
             loss.backward()
             total += float(loss.detach())
-        torch.nn.utils.clip_grad_norm_(self.params, 1.0)
+        torch.nn.utils.clip_grad_norm_(self.params, algorithm.ADAM["grad_clip_norm"])
         self.opt.step()
         self.sync()
         self._stepped()
@@ -505,7 +505,7 @@ class Policy:
             loss.backward()
             total += float(loss.detach())
             del logits, loss
-        torch.nn.utils.clip_grad_norm_(self.params, 1.0)
+        torch.nn.utils.clip_grad_norm_(self.params, algorithm.ADAM["grad_clip_norm"])
         self.opt.step()
         self.sync()
         self._stepped()

@@ -18,12 +18,10 @@ from contextlib import closing
 from typing import Any
 
 from opentrain.recipes.backends import JobStore, spec_from_dict, worker_main
+from opentrain.recipes.backends.algorithm import ADAM
 from opentrain.recipes.backends.river import CONSOLE, KEY_ENV
 from opentrain.recipes.backends.tinker import read_examples
 from opentrain.recipes.backends.tinker_worker import PROBE, loop_items
-
-ADAM = {"beta1": 0.9, "beta2": 0.99, "grad_clip_norm": 1.0}
-"""Adam as the GPU loop and Tinker loop run it for RL, OPD and rejection sampling."""
 
 
 def lora_config(river: Any, spec) -> Any:

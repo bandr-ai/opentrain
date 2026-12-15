@@ -20,6 +20,7 @@ import time
 from typing import Any
 
 from opentrain.recipes.backends import JobStore, missing_modules, spec_from_dict, worker_main
+from opentrain.recipes.backends.algorithm import ADAM
 from opentrain.recipes.backends.tinker import (
     hf_messages,
     hf_supervised_tokens,
@@ -640,8 +641,7 @@ class TinkerPolicy:
             data.append(tinker.Datum(model_input=tinker.ModelInput.from_ints(full[:-1]), loss_fn_inputs=inputs))
             self.usage["train"] += len(full)
         fwd = self.training.forward_backward(data, "cross_entropy" if supervised else "importance_sampling")
-        opt = self.training.optim_step(tinker.AdamParams(learning_rate=self.lr, beta1=0.9, beta2=0.99,
-                                                         grad_clip_norm=1.0))
+        opt = self.training.optim_step(tinker.AdamParams(learning_rate=self.lr, **ADAM))
         loss = fwd.result().metrics.get("loss:sum")
         opt.result()
         self.sampler = self.training.save_weights_and_get_sampling_client().result()  # sample the new weights

@@ -55,6 +55,8 @@ SAMPLING = ("rejection", "opd", "rl")
 # Defaults per method, from ``recipes/defaults.py`` (the one place they are written); spec["extra"] overrides
 # any of them.
 DEFAULTS: dict[str, dict[str, Any]] = {"sft": {}, **{m: dict(v) for m, v in _defaults.SAMPLING.items()}}
+ADAM: dict[str, float] = dict(_defaults.ADAM)
+"""Adam's betas and gradient clip for the sampling methods (``recipes/defaults.py``)."""
 
 
 def settings(spec: dict[str, Any]) -> dict[str, Any]:
