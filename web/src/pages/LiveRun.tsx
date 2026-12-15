@@ -1,7 +1,6 @@
 import { ReactNode, useEffect, useState } from "react";
 import { api, events, ExperimentAttempt, Job } from "../api";
 import { dur, money, toastError, useNow } from "../ui";
-import { SketchBox } from "../sketch";
 import { Curve } from "./Board";
 
 // The job running now, readable in one look: what it is, how far, what each attempt is doing this second,
@@ -76,7 +75,7 @@ export function LiveRun({ job }: { job: Job }) {
     const stale = running && (!connected || now - exp.heartbeat > 20);
     const busy = (["preparing", "solving", "verifying"] as Cell[]).filter((c) => n(c) > 0);
     return (
-      <SketchBox seed={job.id} fill="var(--raised)" className="lr" as="section" aria-label={`${job.title}, running`}>
+      <section className="lr" aria-label={`${job.title}, running`}>
         {head}
         <div className="lr-figs">
           <div className="lr-fig lr-main"><b className="sk-hand">{done}<small>/{exp.expected}</small></b><span>done</span></div>
@@ -114,7 +113,7 @@ export function LiveRun({ job }: { job: Job }) {
         </p>}
         {!running && <p className="lr-pulse">{job.state === "failed" ? job.error?.slice(0, 200) || "Stopped with an error" : job.state === "cancelled" ? "Stopped" : `Finished in ${dur(elapsed)}`}</p>}
         <Foot job={job} />
-      </SketchBox>
+      </section>
     );
   }
 
@@ -122,7 +121,7 @@ export function LiveRun({ job }: { job: Job }) {
   const known = job.progress != null;
   const curve = (job.curve?.length ?? 0) > 1 ? job.curve : (job.reward_curve?.length ?? 0) > 1 ? job.reward_curve : null;
   return (
-    <SketchBox seed={job.id} fill="var(--raised)" className="lr" as="section" aria-label={job.title}>
+    <section className="lr" aria-label={job.title}>
       {head}
       {known ? (
         <div className="lr-bar-wrap">
@@ -141,7 +140,7 @@ export function LiveRun({ job }: { job: Job }) {
       {curve && <figure className="lr-curve"><Curve run={{ ...job, curve }} height={110} /><figcaption>{job.curve === curve ? "loss" : "reward"}</figcaption></figure>}
       {job.error && <p className="lr-pulse warn">{job.error.slice(0, 240)}</p>}
       <Foot job={job} />
-    </SketchBox>
+    </section>
   );
 }
 

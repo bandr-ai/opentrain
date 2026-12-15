@@ -318,7 +318,9 @@ export function Curve({ run, height = 110 }: { run: TrainRun; height?: number })
   const W = 600, H = height, pad = 4;
   const ys = pts.map((p) => p[1]);
   const lo = Math.min(...ys), hi = Math.max(...ys);
-  const x = (v: number) => pad + v * (W - 2 * pad);
+  const xs = pts.map((p) => p[0]);
+  const xlo = Math.min(0, ...xs), xhi = Math.max(1, ...xs);
+  const x = (v: number) => pad + ((v - xlo) / (xhi - xlo)) * (W - 2 * pad);
   const y = (v: number) => pad + (hi === lo ? 0.5 : (hi - v) / (hi - lo)) * (H - 2 * pad);
   const d = pts.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" ");
   return (

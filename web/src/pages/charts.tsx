@@ -31,11 +31,14 @@ export function LineChart({ points, height = 150, label, format = tick, xLabel =
   const span = hi - lo || Math.abs(hi) || 1;
   const y0 = lo - span * 0.08, y1 = hi + span * 0.08;
   const iw = Math.max(10, w - L - R), ih = height - T - B;
-  const X = (v: number) => L + v * iw;
+  // x is progress in 0..1; anything else (raw step numbers) is scaled to fit rather than drawn off the edge
+  const xs = points.map((p) => p[0]);
+  const xlo = Math.min(0, ...xs), xhi = Math.max(1, ...xs);
+  const X = (v: number) => L + ((v - xlo) / (xhi - xlo)) * iw;
   const Y = (v: number) => T + ((y1 - v) / (y1 - y0)) * ih;
   const d = points.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
   const move = (e: PointerEvent<SVGSVGElement>) => {
-    const x = (e.clientX - e.currentTarget.getBoundingClientRect().left - L) / iw;
+    const x = xlo + ((e.clientX - e.currentTarget.getBoundingClientRect().left - L) / iw) * (xhi - xlo);
     let best = 0;
     points.forEach((p, i) => { if (Math.abs(p[0] - x) < Math.abs(points[best][0] - x)) best = i; });
     setHover(best);
@@ -70,7 +73,7 @@ export function LineChart({ points, height = 150, label, format = tick, xLabel =
         )}
         {h && (
           <div className="tip" style={{ left: Math.min(Math.max(X(h[0]) - 60, 0), Math.max(0, w - 130)), top: 0 }}>
-            <b>{format(h[1])}</b> <span className="faint">at {Math.round(h[0] * 100)}%</span>
+            <b>{format(h[1])}</b> <span className="faint">at {Math.round(((h[0] - xlo) / (xhi - xlo)) * 100)}%</span>
           </div>
         )}
       </div>

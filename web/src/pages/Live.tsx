@@ -9,7 +9,7 @@ import { LiveLog } from "./LiveLog";
 import { LiveRun } from "./LiveRun";
 import { Artifact, EarlierPages, LiveDocument, livePages } from "./Artifacts";
 import { groupSteps, planPending, PlanView, stationOf, usePlan } from "./Plan";
-import { SketchArrow, SketchBox, SketchDot, Station, STATION_FILL } from "../sketch";
+import { Station } from "../sketch";
 import { ThisRun } from "./Recipes";
 import { RecipeDesignLive } from "./RecipeLive";
 
@@ -227,16 +227,16 @@ function PlanSketch({ stations, active, onPlan }: { stations: PlanNode[]; active
       <div className="work-path">
         {visible.map((row, i) => (
           <Fragment key={row[0].id}>
-            {i > 0 && <SketchArrow seed={row[0].id} />}
+            {i > 0 && <span className="work-arrow" aria-hidden="true" />}
             {row.length > 1 && !concurrent && <span className="branch-label">Planned in parallel</span>}
             <div className="work-branches">
               {row.map((s) => (
-                <SketchBox key={s.id} seed={s.id} fill="transparent" dashed={s.state === "skipped"} className={`work-node st-${s.state}`}>
+                <div key={s.id} className={`work-node st-${s.state}`}>
                   <button onClick={onPlan}>
                     <small>{stations.indexOf(s) + 1} · {s.cancelled ? "cancelled" : STATION_WORD[s.state]}</small>
                     <strong>{s.label}</strong>
                   </button>
-                </SketchBox>
+                </div>
               ))}
             </div>
           </Fragment>
@@ -258,7 +258,7 @@ function ResultRow({ job: j }: { job: Job }) {
     : r.state === "failed" ? { text: "machine may still be running", warn: true } : { text: "release unconfirmed", warn: true };
   return (
     <a className="sk-result" href={`#/jobs/${j.id}`}>
-      <SketchDot seed={`${j.id}:r`} size={28} fill={STATION_FILL[mark]} dashed={mark === "skipped"}>{mark === "failed" ? "✕" : mark === "skipped" ? "–" : "✓"}</SketchDot>
+      <span className={`res-dot st-${mark}`} aria-hidden="true">{mark === "failed" ? "✕" : mark === "skipped" ? "–" : "✓"}</span>
       <div><b>{j.title}</b>
         <span>{m && m.graded ? `${m.passed} of ${m.graded} passed` : j.state === "failed" ? "failed before measuring anything" : j.state === "cancelled" ? "cancelled" : j.kind === "train" ? "training finished" : "finished"}
           {j.time?.ended ? ` · ${ago(j.time.ended)}` : ""}{rel && <span className={rel.warn ? "sk-rel warn" : "sk-rel"}> · {rel.text}</span>}</span>
