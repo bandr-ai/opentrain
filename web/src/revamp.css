@@ -171,6 +171,16 @@
 .model-actions { display:flex; flex-wrap:wrap; gap:10px; }
 .model-actions button { display:flex; align-items:center; gap:9px; padding:10px 14px; font:500 14px var(--sans); background:var(--raised); color:var(--text); border:1px solid var(--line); border-radius:9px; cursor:pointer; }
 .model-actions svg { color:var(--teal); }
+/* the empty home: the hill, one line, then the three starts as large cards */
+.home-hero { display:flex; flex-direction:column; align-items:center; gap:6px; margin:8px 0 4px; }
+.home-hero .rv-hill { width:min(460px, 80%); margin:0; }
+.home-hero p { margin:0; color:var(--muted); font-size:14px; text-align:center; }
+.model-actions.big { display:grid; grid-template-columns:repeat(3, 1fr); gap:14px; }
+.model-actions.big button { flex-direction:column; align-items:flex-start; gap:14px; padding:22px 22px 24px; border-radius:12px; text-align:left; }
+.model-actions.big span { display:flex; flex-direction:column; gap:6px; }
+.model-actions.big strong { font:600 16.5px var(--sans); }
+.model-actions.big small { font-size:13.5px; color:var(--muted); line-height:1.45; }
+@media (max-width: 860px) { .model-actions.big { grid-template-columns:1fr; } }
 .model-entry, .home-item { display:grid; align-items:center; gap:18px; color:var(--text); text-decoration:none; border-bottom:1px solid var(--line); padding:15px 8px; font-size:14px; overflow-wrap:anywhere; }
 .model-entry { grid-template-columns: minmax(0,1.4fr) minmax(0,1fr) minmax(145px,1fr) 18px; padding-block:22px; }
 .model-entry strong { font-size:17px; font-weight:550; }
@@ -224,7 +234,7 @@
 @keyframes rv-walk { to { stroke-dashoffset: -14; } }
 @keyframes rv-fade { from { opacity: 0; } }
 @keyframes rv-wave { 0%, 100% { transform: scaleX(1) skewY(0); } 50% { transform: scaleX(.82) skewY(4deg); } }
-@media (max-width: 860px) { .rv-hill { display: none; } }
+@media (max-width: 860px) { .rv-hill { display: none; } .home-hero .rv-hill { display: block; } }
 @media (prefers-reduced-motion: reduce) {
   .rv-ridge, .rv-flag, .rv-flag-cloth, .rv-trail { animation: none; }
   .rv-hill-reveal { animation: none; stroke-dashoffset: 0; }

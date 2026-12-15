@@ -6,14 +6,14 @@ import { ago, money } from "../ui";
 import { current, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
-import { GlyphCaret, GlyphTable, GlyphTerminal } from "./Glyphs";
+import { ClimbHero, GlyphCaret, GlyphTable, GlyphTerminal } from "./Glyphs";
 import { planPending } from "./Plan";
 
 const TEMPLATES = [
-  { key: "coding", title: "Import coding traces", Glyph: GlyphTerminal,
+  { key: "coding", title: "Import coding traces", Glyph: GlyphTerminal, hint: "Train on how you already work.",
     text: "Help me choose repositories and import coding traces for review. Show me the data before we plan training." },
-  { key: "dataset", title: "Use a dataset", Glyph: GlyphTable, text: "Help me choose or import a dataset for a new model." },
-  { key: "describe", title: "Describe a model", Glyph: GlyphCaret, text: "Help me define a new model. Ask me what it should do and what data I have." },
+  { key: "dataset", title: "Use a dataset", Glyph: GlyphTable, hint: "Bring prompts or examples you have.", text: "Help me choose or import a dataset for a new model." },
+  { key: "describe", title: "Describe a model", Glyph: GlyphCaret, hint: "Say what it should do; the agent builds the data.", text: "Help me define a new model. Ask me what it should do and what data I have." },
 ];
 
 const start = (kind: string, name: string, n: number) => kind === "coding"
@@ -29,6 +29,8 @@ export default function ModelsHome() {
   const models = all.filter((m) => m.scored), ready = all.filter((m) => !m.scored);
   const [about, setAbout] = useState("");
   const [query, setQuery] = useState("");
+  // nothing trained yet: the start cards are the page, under the hill
+  const empty = !!res.data && !models.length;
   const hasVersions = models.some(m => m.attempts.length > 0);
   const term = query.trim().toLowerCase();
   const shown = models.flatMap(m => {
@@ -59,10 +61,15 @@ export default function ModelsHome() {
           {open.map(page => <PendingDecision key={page.id} page={page}
             chat={displayTitle(sessions.find(s => s.id === page.session_id)?.title, "Open chat")} />)}
         </div>}
-        <section className="model-actions" aria-label="Start a model">
-            {TEMPLATES.map(({ key, title, Glyph, text }) => (
+        {empty && <div className="home-hero">
+          <ClimbHero />
+          <p>Every run is scored on tasks it never trained on. Only improvements are kept.</p>
+        </div>}
+        <section className={"model-actions" + (empty ? " big" : "")} aria-label="Start a model">
+            {TEMPLATES.map(({ key, title, hint, Glyph, text }) => (
               <button key={key} onClick={() => { setAbout(""); fillComposer(text); }}>
-                <Glyph size={19} />{title}
+                <Glyph size={empty ? 26 : 19} />
+                {empty ? <span><strong>{title}</strong><small>{hint}</small></span> : title}
               </button>
             ))}
         </section>
