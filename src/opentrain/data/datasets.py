@@ -30,7 +30,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -224,8 +224,7 @@ def parse_bytes(data: bytes, filename: str) -> list[dict[str, Any]]:
     text = data.decode("utf-8-sig", errors="replace")
     name = filename.lower()
     if name.endswith(".csv") or name.endswith(".tsv"):
-        reader = csv.DictReader(io.StringIO(text), delimiter="\t" if name.endswith(".tsv") else ",")
-        return [dict(r) for r in reader]
+        return list(csv_rows(io.StringIO(text), tsv=name.endswith(".tsv")))
     stripped = text.lstrip()
     if stripped.startswith("["):
         rows = json.loads(text)
@@ -242,14 +241,23 @@ def parse_bytes(data: bytes, filename: str) -> list[dict[str, Any]]:
                 if isinstance(obj.get(k), list):
                     return obj[k]
             return [obj]
-    rows = []
-    for n, line in enumerate(text.splitlines(), 1):
+    return list(json_lines(text.splitlines()))
+
+
+def csv_rows(fh: Iterable[str], *, tsv: bool = False) -> Iterator[dict[str, Any]]:
+    """The rows of a CSV (or TSV) text stream, read as they are asked for."""
+    csv.field_size_limit(1 << 30)
+    return (dict(r) for r in csv.DictReader(fh, delimiter="\t" if tsv else ","))
+
+
+def json_lines(lines: Iterable[str], label: str = "") -> Iterator[Any]:
+    """One JSON value per non-blank line, read as they are asked for; ``label`` prefixes the error."""
+    for n, line in enumerate(lines, 1):
         if line.strip():
             try:
-                rows.append(json.loads(line))
+                yield json.loads(line)
             except ValueError as exc:
-                raise DatasetError(f"line {n} is not JSON: {exc}") from None
-    return rows
+                raise DatasetError(f"{label}line {n} is not JSON: {exc}") from None
 
 
 def _get_json(url: str, timeout: float = 30) -> Any:
