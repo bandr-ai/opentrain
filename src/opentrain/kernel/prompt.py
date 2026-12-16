@@ -221,8 +221,7 @@ needs joins the plan, marked; never run a kind of step they dropped. `plan set` 
 shape or the person asks for more after it finished: that needs a new approval;
 - after scoring: `eval compare` (asks "Ship it?"); on a promoted version: a `release`.
 
-For any other page, `artifact make`; read skill `artifact/design` (and `excalidraw-diagram` for the person's \
-page style) before your first. Never put held-out content or a model's answers to it in an artifact."""
+For any other page, `artifact make`; read skill `artifact/design` before your first. Never put held-out content or a model's answers to it in an artifact."""
 
 RULES = """# Rules
 

@@ -7,8 +7,7 @@ import { useResource } from "../useResource";
 import { LiveLog } from "./LiveLog";
 import { LiveRun } from "./LiveRun";
 import { Artifact, EarlierPages, LiveDocument, livePages } from "./Artifacts";
-import { groupSteps, planPending, PlanView, stationOf, usePlan } from "./Plan";
-import { Station } from "../sketch";
+import { groupSteps, planPending, PlanView, Station, stationOf, usePlan } from "./Plan";
 import { ThisRun } from "./Recipes";
 import { RecipeDesignLive } from "./RecipeLive";
 
@@ -247,7 +246,7 @@ function PlanSketch({ stations, active, onPlan }: { stations: PlanNode[]; active
 
 const STATION_WORD: Record<Station["state"], string> = { done: "done", failed: "failed", running: "running", todo: "planned", skipped: "dropped" };
 
-/** One finished job: a hand-drawn mark for how it ended, what it measured, and a link to its log. */
+/** One finished job: a mark for how it ended, what it measured, and a link to its log. */
 function ResultRow({ job: j }: { job: Job }) {
   const m = measured(j);
   const mark = j.state === "failed" ? "failed" : j.state === "cancelled" ? "skipped" : "done";

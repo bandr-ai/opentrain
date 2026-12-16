@@ -4,7 +4,6 @@ import { useApp } from "../App";
 import { dur, money, toast, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { fillComposer } from "./Composer";
-import { Station } from "../sketch";
 
 // The chat's plan, live: the recipe's steps in order, what each costs (estimated, or as billed), how far it got.
 // Before approval each step can be dropped and one button runs the rest; after it, each step follows its job.
@@ -16,6 +15,9 @@ const STATE_LABEL: Record<string, string> = {
 
 const ACTIVE = new Set(["running"]);
 const FINISHED = new Set(["succeeded", "failed", "cancelled"]);
+
+/** Where a step stands, in the states the plan map shows. */
+export type Station = { id: string; label: string; state: "done" | "failed" | "running" | "todo" | "skipped" };
 
 /** Whether a chat's plan waits for the person's go-ahead. */
 export const planPending = (p: Plan | null | undefined): p is Plan => !!p && !p.approved && p.steps.length > 0;

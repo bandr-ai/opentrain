@@ -119,12 +119,11 @@ footer{font-size:12.5px;color:var(--faint)}
 .flow-row{display:flex;flex-wrap:wrap;gap:10px;width:100%;justify-content:center}
 .fs{position:relative;display:grid;align-content:center;justify-items:center;gap:3px;text-align:center;
   box-sizing:border-box;flex:1 1 180px;max-width:340px;padding:12px 16px;min-width:0;
-  overflow-wrap:anywhere;--stroke:var(--muted);background:var(--raised);color:var(--ink);border-radius:10px}
-.fs svg{position:absolute;inset:0;width:100%;height:100%;color:var(--stroke);pointer-events:none}
+  overflow-wrap:anywhere;--stroke:var(--line);border:1px solid var(--stroke);background:var(--raised);color:var(--ink);border-radius:10px}
 .fs b{font:600 15px/1.35 var(--display)}
 .fs-n,.flow-caption{font:500 12px/1.35 var(--text);color:var(--muted)}
 .fs-note{font-size:13px;color:var(--muted);line-height:1.4}
-.fs.done{--stroke:var(--good)}.fs.running{--stroke:var(--warn)}
+.fs.done{--stroke:color-mix(in srgb,var(--good) 45%,var(--line))}.fs.running{--stroke:var(--warn)}
 .funnel{display:grid;gap:10px}
 .fu-row{display:grid;grid-template-columns:minmax(120px,30%) 1fr auto;gap:4px 14px;align-items:center;font-size:14px}
 .fu-track{height:14px;background:var(--soft);border-radius:4px;overflow:hidden}
@@ -406,11 +405,6 @@ def block(b: dict[str, Any]) -> str:
         return f"<section>{head}{chart_svg(b)}</section>"
     if t == "flow":
         steps = [x for x in b.get("steps") or [] if isinstance(x, dict)]
-        # Static SVG keeps embedded and standalone pages identical without requiring scripts.
-        outline = ('<svg aria-hidden="true" viewBox="0 0 180 90" preserveAspectRatio="none">'
-                   '<path d="M9 3 Q85 1 171 4 Q178 3 177 11 L178 81 Q178 87 170 87 Q81 89 8 86 '
-                   'Q2 87 3 78 L2 11 Q2 2 12 4 M6 4 Q74 2 157 3" vector-effect="non-scaling-stroke" '
-                   'fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>')
         labels = {"done": "Done", "running": "In progress", "skip": "Skipped", "todo": "Planned"}
         groups: list[list[str]] = []
         previous = None
@@ -422,7 +416,7 @@ def block(b: dict[str, Any]) -> str:
             previous = group
             meta = " · ".join(esc(st[k]) for k in ("cost", "time") if st.get(k))
             groups[-1].append(
-                f'<div class="fs {state}">{outline}<span class="fs-n">{i + 1} · {labels[state]}'
+                f'<div class="fs {state}"><span class="fs-n">{i + 1} · {labels[state]}'
                 + (f" · {meta}" if meta else "") + f'</span><b>{esc(st.get("label"))}</b>'
                 + (f'<span class="fs-note">{inline(st["note"])}</span>' if st.get("note") else "") + "</div>")
         stages = []

@@ -61,9 +61,9 @@ before building the training data. After that boundary is fixed, train while rem
 proving and base scoring run. If they request SFT without waiting for an eval set, explain that later
 evaluation must use genuinely unseen work; do not later mine evaluation tasks from the trained sessions.
 
-Publish a sketch-style Live overview at the start, then update it while these jobs run. Import and
-mining status belong on that page even before a paid approval plan can be estimated. Follow
-`excalidraw-diagram` and `artifact/design`. An overview never authorizes training.
+Publish a Live overview at the start, then update it while these jobs run. Import and mining status
+belong on that page even before a paid approval plan can be estimated. Follow `artifact/design`. An
+overview never authorizes training.
 
 ## 2. Tasks: real ones to seal, generated ones for volume (free, local)
 

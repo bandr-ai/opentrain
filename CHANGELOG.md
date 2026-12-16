@@ -6,6 +6,14 @@ says so here.
 
 ## [Unreleased]
 
+### No hand-drawn look left
+The Excalidraw-style look was taken out of the app on Dec 15, but some of it stayed. Now it is all gone.
+- Flow boxes on agent pages (`flow` block) are plain bordered rounded boxes, not a wobbly SVG outline.
+- The bundled `excalidraw-diagram` skill is removed, and the prompt, `artifact/design` and `goal/coding` no
+  longer send the agent to it. A project can still add its own page skill.
+- The Excalidraw pastel colours, the wobbly cost tag, the Kalam font and the "Lettering" choice in Settings
+  are gone. The test grid on a running job uses the theme's own colours.
+
 ### Spend, not a budget
 OpenTrain now estimates each paid step and counts what each chat has spent. It no longer caps spend or
 stops work over money.

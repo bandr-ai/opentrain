@@ -60,7 +60,7 @@ export function LiveRun({ job }: { job: Job }) {
   const head = (
     <header className="lr-head">
       <span className={`lr-live ${running ? "on" : ""}`} aria-hidden="true" />
-      <h2 className="sk-hand">{job.title}</h2>
+      <h2>{job.title}</h2>
       <span className="lr-clock">{dur(elapsed) || "0s"}</span>
       {stop}
     </header>
@@ -78,10 +78,10 @@ export function LiveRun({ job }: { job: Job }) {
       <section className="lr" aria-label={`${job.title}, running`}>
         {head}
         <div className="lr-figs">
-          <div className="lr-fig lr-main"><b className="sk-hand">{done}<small>/{exp.expected}</small></b><span>done</span></div>
-          <div className="lr-fig good"><b className="sk-hand">{n("passed")}</b><span>passed{graded ? ` of ${graded}` : ""}</span></div>
-          <div className="lr-fig bad"><b className="sk-hand">{n("failed")}</b><span>failed</span></div>
-          {running && <div className="lr-fig busy"><b className="sk-hand">{n("preparing") + n("solving") + n("verifying")}</b><span>working now</span></div>}
+          <div className="lr-fig lr-main"><b>{done}<small>/{exp.expected}</small></b><span>done</span></div>
+          <div className="lr-fig good"><b>{n("passed")}</b><span>passed{graded ? ` of ${graded}` : ""}</span></div>
+          <div className="lr-fig bad"><b>{n("failed")}</b><span>failed</span></div>
+          {running && <div className="lr-fig busy"><b>{n("preparing") + n("solving") + n("verifying")}</b><span>working now</span></div>}
         </div>
         <div className={`lr-grid ${cells.length > 60 ? "dense" : ""}`} role="img"
           aria-label={ORDER.filter((c) => n(c)).map((c) => `${n(c)} ${CELL[c].label}`).join(", ")}>
@@ -124,7 +124,7 @@ export function LiveRun({ job }: { job: Job }) {
       {head}
       {known ? (
         <div className="lr-bar-wrap">
-          <b className="sk-hand lr-pct">{Math.round(job.progress! * 100)}%</b>
+          <b className="lr-pct">{Math.round(job.progress! * 100)}%</b>
           <div className="lr-bar" role="progressbar" aria-valuenow={Math.round(job.progress! * 100)} aria-valuemin={0} aria-valuemax={100}>
             <i style={{ width: `${job.progress! * 100}%` }} /></div>
         </div>
@@ -132,9 +132,9 @@ export function LiveRun({ job }: { job: Job }) {
         <p className="lr-pulse">{job.detail && job.detail !== "cancelling" ? job.detail : running ? "Started, no progress reported yet" : job.state}</p>
       )}
       {job.counts && <div className="lr-figs">
-        <div className="lr-fig good"><b className="sk-hand">{job.counts.kept}</b><span>kept</span></div>
-        <div className="lr-fig"><b className="sk-hand">{job.counts.tried}</b><span>tried</span></div>
-        <div className="lr-fig bad"><b className="sk-hand">{Object.values(job.counts.dropped).reduce((a, b) => a + b, 0)}</b><span>dropped</span></div>
+        <div className="lr-fig good"><b>{job.counts.kept}</b><span>kept</span></div>
+        <div className="lr-fig"><b>{job.counts.tried}</b><span>tried</span></div>
+        <div className="lr-fig bad"><b>{Object.values(job.counts.dropped).reduce((a, b) => a + b, 0)}</b><span>dropped</span></div>
       </div>}
       <TrainCharts job={job} only="main" />
       {job.error && <p className="lr-pulse warn">{job.error.slice(0, 240)}</p>}
@@ -147,8 +147,8 @@ function Foot({ job }: { job: Job }) {
   const cost = job.cost_usd != null ? `${job.cost_source === "estimate" ? "≈" : ""}${money(job.cost_usd)}` : job.estimate_usd ? `~${money(job.estimate_usd)} planned` : null;
   return (
     <footer className="lr-foot">
-      {cost && <span className="sk-tag">{cost}</span>}
-      {job.model && <span className="sk-tag">{job.model.split("/").pop()}</span>}
+      {cost && <span className="lr-tag">{cost}</span>}
+      {job.model && <span className="lr-tag">{job.model.split("/").pop()}</span>}
       <span className="grow" />
       <a href={`#/jobs/${encodeURIComponent(job.id)}`}>Full log ↗</a>
     </footer>
