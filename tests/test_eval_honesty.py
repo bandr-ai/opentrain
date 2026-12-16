@@ -3,6 +3,7 @@ launch differs from the filed design, and a look at the data for the recipe agen
 
 from __future__ import annotations
 
+import asyncio
 import json
 import types
 
@@ -121,7 +122,12 @@ def test_a_launch_says_how_it_differs_from_the_filed_design(tmp_path):
     out = differs_from_design(ctx, "rl", "Qwen/Qwen3-8B", {}, None)
     assert "base model: Qwen/Qwen3.5-4B in the design, Qwen/Qwen3-8B in the run" in out
     assert "method: sft in the design, rl in the run" in out
-    assert "grader: the design's eval names judge, ev grades with exact" in out
+    assert not any("grade" in line for line in out)  # the eval is shown as facts, never guessed from words
+    from opentrain.kernel.tools.data import eval_against_design
+
+    said = eval_against_design(ctx, None)
+    assert said == ('the design\'s eval is "held-out questions, a judge scores each answer against the docs"; '
+                    "ev grades with exact")
     assert "epochs: 2 in the design, 3 in the run" in differs_from_design(ctx, "sft", "Qwen/Qwen3.5-4B",
                                                                           {"epochs": 3}, None)
 
@@ -169,8 +175,8 @@ def test_the_recipe_agent_may_sample_data_and_rows_still_never_reach_a_search(tm
     ctx = _chat(tmp_path, agent="recipe")
     a = Agents(ctx.project).find("recipe")
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
-    assert {"datasets", "data_sample", "traces", "trace_show"} <= allowed
-    assert not allowed & {"dataset_grade", "dataset_eval", "dataset_import", "subagent"}
+    assert {"datasets", "data_sample"} <= allowed
+    assert not allowed & {"traces", "trace_show", "dataset_grade", "dataset_eval", "dataset_import", "subagent"}
 
     task = HeldoutStore(ctx.project.state).folder("t1")
     task.mkdir(parents=True)
@@ -178,3 +184,19 @@ def test_the_recipe_agent_may_sample_data_and_rows_still_never_reach_a_search(tm
     (task / "instruction.md").write_text("Please fix the flaky retry in the payments webhook handler so it stops")
     with pytest.raises(ToolError, match="sealed task"):
         research_search(ctx, ["fix the flaky retry in the payments webhook handler"])
+
+
+
+def test_a_row_the_recipe_agent_read_never_leaves_in_a_search(tmp_path):
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.data import data_sample, dataset_search
+    from opentrain.kernel.tools.research import research_search
+
+    ctx = _chat(tmp_path, agent="recipe")
+    row = "our billing service retries the stripe webhook three times then drops the invoice silently"
+    Datasets(ctx.project.state).add("mine", [{"prompt": row, "completion": "fix it"}] * 4)
+    data_sample(ctx, "mine")
+    with pytest.raises(ToolError, match="the person's data"):
+        research_search(ctx, ["retries the stripe webhook three times then drops"])
+    with pytest.raises(ToolError, match="the person's data"):
+        asyncio.run(dataset_search(ctx, query="retries the stripe webhook three times then drops the invoice"))

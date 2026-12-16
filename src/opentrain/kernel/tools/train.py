@@ -1605,6 +1605,8 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     why = f" Estimate: {r['estimate']}" if r.get("estimate") else ""
     if differs:
         why += " Differs from the filed design: " + "; ".join(differs) + "."
+    if (graded := None if smoke else eval_of_design(ctx)):
+        why += f" Eval: {graded}; check they are the same check."
     if designed:
         why += f" Trained with the recipe {designed}: {method}" + (
             f"; not used, this trainer has no place for them: {', '.join(unused)}" if unused else "") + "."
@@ -1613,6 +1615,19 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                       "when it ends; end your turn now unless there is other work." + notes, title="training launched",
                       metadata={"job_id": job["id"], "estimate_usd": r["estimate_usd"],
                                 **({"differs_from_design": differs} if differs else {})})
+
+
+def eval_of_design(ctx: ToolContext) -> str | None:
+    """The design's eval next to the grader that will score this run (``eval_against_design``), never a failure."""
+    from opentrain.kernel.runspace import training_set
+    from opentrain.kernel.tools.data import eval_against_design
+
+    try:
+        mpath = training_set(ctx.project.state, tf_run_id(ctx))[1]
+        return eval_against_design(ctx, json.loads(mpath.read_text()) if mpath.is_file() else None)
+    except Exception as e:  # noqa: BLE001 - a fact for the agent, never a reason to fail a paid launch
+        logging.getLogger("opentrain").warning("eval comparison failed: %s", e)
+        return None
 
 
 def design_diff(ctx: ToolContext, job_id: str, method: str, base_model: str, ran: dict[str, Any]) -> list[str]:

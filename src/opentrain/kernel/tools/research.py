@@ -142,14 +142,41 @@ def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
     return out
 
 
+ROWS_SEEN = 60
+"""How many of the texts `data sample` showed the recipe agent are kept for the outbound check."""
+
+
+def rows_seen(ctx, texts: list[str] | None = None) -> list[str]:
+    """The person's rows the recipe agent read here (``data sample``), kept so no query carries them off this
+    machine; ``texts`` adds to them."""
+    if not getattr(ctx, "session_id", None):
+        return []
+    meta = dict((ctx.project.session(ctx.session_id) or {}).get("metadata") or {})
+    kept = list(meta.get("recipe_rows") or [])
+    if texts:
+        kept = [*kept, *texts][-ROWS_SEEN:]
+        ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "recipe_rows": kept}})
+    return kept
+
+
+def leaves(ctx, queries: list[str]) -> str | None:
+    """Why ``queries`` must not leave this machine, or None: they repeat a sealed task's text or a row of the
+    person's data the recipe agent read."""
+    if R.leaks(queries, _sealed_texts(ctx)):
+        return ("a query repeats text from a sealed task; describe the method and the failure in your own words, "
+                "without the task's wording")
+    if R.leaks(queries, rows_seen(ctx)):
+        return "a query repeats a row of the person's data; describe the task in your own words"
+    return None
+
+
 def research_search(ctx, queries: list[str] | str, sources: list[str] | None = None, limit: int = 10,
                     since_year: int | None = None) -> Any:
     qs = [queries] if isinstance(queries, str) else [q for q in queries if q and q.strip()]
     if not qs:
         raise ToolError("give one to four queries")
-    if R.leaks(qs, _sealed_texts(ctx)):
-        raise ToolError("a query repeats text from a sealed task; describe the method and the failure in your own "
-                        "words, without the task's wording")
+    if why := leaves(ctx, qs):
+        raise ToolError(why)
     bad = [s for s in sources or [] if s not in R.SOURCES]
     if bad:
         raise ToolError(f"unknown source {', '.join(bad)}; use any of {', '.join(R.SOURCES)}")

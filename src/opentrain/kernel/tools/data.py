@@ -227,9 +227,13 @@ def data_sample(ctx: ToolContext, name: str | None = None, n: int = 6) -> Any:
         text = _text(m.get("content")) or json.dumps(m.get("tool_calls") or "", default=str)
         return {"role": m.get("role"), "content": text[:1200] + ("…" if len(text) > 1200 else "")}
 
-    return {"from": where, "rows": len(rows), "positions": picked,
-            "examples": [{**({"id": rows[i]["id"]} if rows[i].get("id") else {}),
-                          "messages": [clip(m) for m in rows[i].get("messages") or []]} for i in picked]}
+    examples = [{**({"id": rows[i]["id"]} if rows[i].get("id") else {}),
+                 "messages": [clip(m) for m in rows[i].get("messages") or []]} for i in picked]
+    from opentrain.kernel.tools.research import is_recipe_agent, rows_seen
+
+    if is_recipe_agent(ctx):  # what it read stays here: its searches are checked against these
+        rows_seen(ctx, [m["content"] for e in examples for m in e["messages"] if m["content"]])
+    return {"from": where, "rows": len(rows), "positions": picked, "examples": examples}
 
 
 def _when(t: Any) -> Any:
@@ -1017,10 +1021,13 @@ async def dataset_search(ctx: ToolContext, query: str | None = None, queries: li
                          language: str | None = None, size: str | None = None, author: str | None = None,
                          filetype: str | None = None) -> Any:
     from opentrain.data.datasets import kaggle_license, rank_candidates, search_github, search_hf, search_kaggle
+    from opentrain.kernel.tools.research import leaves
 
     qs = [x for x in [query, *(queries or [])] if isinstance(x, str) and x.strip()]
     if not qs:
         raise ToolError("give a query (or several in queries)")
+    if why := leaves(ctx, qs):
+        raise ToolError(why)
     limit = max(1, min(int(limit), 20))
     out: dict[str, Any] = {"queries": qs[:4]}
     filters = {"task": task, "license": license, "language": language, "size": size, "author": author}
@@ -1190,8 +1197,8 @@ def run_credit(ctx: ToolContext, method: str, call: dict[str, Any] | None = None
 def differs_from_design(ctx: ToolContext, method: str, base_model: str | None, ran: dict[str, Any] | None,
                         manifest: dict[str, Any] | None) -> list[str]:
     """What a run about to start does differently from the recipe this chat filed, one plain line each: the base
-    model, method, settings and data recipe (``recipe_changes``), and the grader its eval dataset has against the
-    grader kinds the design's eval names (judge, exact, regex). Empty with nothing filed."""
+    model, method, settings and data recipe (``recipe_changes``), one plain
+    line each. Empty with nothing filed."""
     from opentrain.recipes.recipe import declared_data
 
     pub = filed_design(ctx)
@@ -1213,16 +1220,24 @@ def differs_from_design(ctx: ToolContext, method: str, base_model: str | None, r
     if "data_recipe" in changes:
         out.append(f"data recipe: {json.dumps(pub.get('data_recipe') or 'the default', default=str)[:160]} in the "
                    f"design, {json.dumps(data or 'the default', default=str)[:160]} in the run")
+    return out
+
+
+def eval_against_design(ctx: ToolContext, manifest: dict[str, Any] | None) -> str | None:
+    """The design's own words for its eval next to the grader the eval dataset actually has, for the agent to
+    compare (a judge in the design can end up an exact match in the data). None with nothing filed or no eval."""
+    pub = filed_design(ctx)
+    if not pub or not (designed := " ".join(str(pub.get("eval") or "").split())):
+        return None
+    m = manifest or {}
     ds = _ds(ctx)
     named = [d for d in pub.get("datasets") or [] if isinstance(d, dict) and d.get("name")]
     evals = [d["name"] for d in named if str(d.get("use") or "").strip().lower() == "eval" and ds.exists(d["name"])]
     graded = evals[0] if evals else m.get("dataset") if m.get("dataset") and ds.exists(m["dataset"]) else None
     if graded:
         kind = (ds.meta(graded).get("grader") or {"type": "judge"}).get("type")
-        said = [k for k in ("judge", "exact", "regex") if re.search(rf"\b{k}\b", str(pub.get("eval") or ""), re.I)]
-        if said and kind not in said:
-            out.append(f"grader: the design's eval names {' or '.join(said)}, {graded} grades with {kind}")
-    return out
+        return f"the design's eval is \"{designed[:200]}\"; {graded} grades with {kind}"
+    return None
 
 
 def record_credit(ctx: ToolContext, job_id: str | None, method: str, call: dict[str, Any] | None = None) -> str | None:

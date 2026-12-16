@@ -255,7 +255,7 @@ def test_the_recipe_agent_can_only_read_and_file():
     assert a is not None and a.subagent and not a.primary and a.steps <= 40
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
     assert allowed == {"*_help", "recipe_library", "dataset_search", "dataset_peek", "datasets", "data_sample",
-                       "traces", "trace_show", "research_search", "paper_read", "page_read", "model_search",
+                       "research_search", "paper_read", "page_read", "model_search",
                        "recipe_file", "todo"}
     assert {"action": "*", "resource": "*", "effect": "deny"} in a.permissions
 

@@ -11,8 +11,6 @@ permissions:
   "dataset_peek": allow
   "datasets": allow
   "data_sample": allow
-  "traces": allow
-  "trace_show": allow
   "research_search": allow
   "paper_read": allow
   "page_read": allow
@@ -100,9 +98,8 @@ It is the recipe that runs, not a description of one.
 # Look at the data
 
 Before recommending how to train on data here, look at it: `data sample` (a dataset by name, or the chat's
-training set with no name), `traces show` for the person's sessions. Say what an example looks like, what
-supervision it has (a reference answer, a test, a score, nothing), what is missing, and whether it teaches the
-behaviour the person asked for. Rows stay here: never put their text in a query.
+training set with no name). Say what an example looks like, what supervision it has (a reference answer, a test, a score, nothing), what is missing, and whether it teaches the
+behaviour the person asked for. Rows stay here: a query that repeats one is refused.
 
 # The eval
 
