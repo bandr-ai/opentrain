@@ -494,6 +494,10 @@ def _follow(ctx: ToolContext, child: dict[str, Any], agent: str, description: st
     return job, send
 
 
+MANY_SUBAGENTS = 4
+"""Running subagents in one chat from which a new one is still started, with a question whether it is needed."""
+
+
 def _running_siblings(ctx: ToolContext) -> list[str]:
     jobs = ctx.project.services["jobs"].list(ctx.session_id, active=True)
     return [j.get("title") or "" for j in jobs if j.get("kind") == "subagent"]
@@ -513,7 +517,8 @@ async def _subagent_tool(ctx: ToolContext, agent: str, prompt: str, description:
         return ToolResult(f"Sent to subagent {sid}, which is still working: it reads this at its next step. Its "
                           "report reaches you when it ends.", title=description or agent,
                           metadata={"session_id": sid, "agent": agent})
-    if siblings := _running_siblings(ctx):
+    siblings = _running_siblings(ctx)
+    if siblings:
         prompt += ("\n\n(Other subagents of the same chat are working at the same time on: "
                    + "; ".join(siblings) + ".)")
     ctx.progress(session_id=sid, agent=agent)
@@ -521,10 +526,15 @@ async def _subagent_tool(ctx: ToolContext, agent: str, prompt: str, description:
     send(prompt)
     from opentrain.ot import speak
 
+    many = ""
+    if len(siblings) >= MANY_SUBAGENTS:  # never refused: the model decides, with the cost in front of it
+        calls = max((a.steps for a in ctx.project.services["agents"].subagents()), default=0)
+        many = (f"\n\n{len(siblings)} subagents are already running in this chat (each can make up to {calls} model "
+                "calls). Is another one needed?")
     return ToolResult(speak(f"Started subagent {sid} as job {job['id']}; it works in the background. Its report "
                             "reaches you as a reminder when it ends. Meanwhile do anything else, or end your turn; do "
                             f"not poll or wait on it. To add to its task while it runs, call subagent with "
-                            f"session_id={sid}; job_stop {job['id']} stops it."), title=description or agent,
+                            f"session_id={sid}; job_stop {job['id']} stops it.{many}"), title=description or agent,
                       metadata={"session_id": sid, "agent": agent, "job_id": job["id"]})
 
 

@@ -240,6 +240,28 @@ def test_a_subagent_cut_at_its_call_limit_hands_the_decision_back():
     assert "call subagent with session_id=ses_k" in out
 
 
+def test_a_fifth_running_subagent_starts_with_a_question(live):
+    """Never refused: the model is asked whether it needs another while four already run, each up to 120 calls."""
+    c = live.client(live.proj)
+    sp = _split("sub5", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "more", "description": "e"}}],
+                         ["ok"], ["ok"]], [["done"]])
+    s = c.post("/api/session", {"model": "scripted/sub5"})
+    sp.parent_sid = s["id"]
+    p = live.hub.project(live.proj)
+    for i in range(4):
+        p.store.create("job", {"session_id": s["id"], "kind": "subagent", "title": f"area {i}", "state": "running",
+                               "time": {"created": time.time()}})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    t = _until(lambda: next((p["tool"] for p in _parts(c, s["id"]) if p["type"] == "tool"
+                             and p["tool"]["state"] == "completed"), None))
+    assert "Started subagent" in t["output"]
+    assert ("4 subagents are already running in this chat (each can make up to 120 model calls). Is another one "
+            "needed?") in t["output"]
+    started = [j for j in p.services["jobs"].list(s["id"]) if j["kind"] == "subagent" and j.get("subagent_session")]
+    assert len(started) == 1
+    _until(lambda: p.services["jobs"].get(started[0]["id"])["state"] == "succeeded")
+
+
 def test_a_subagent_cut_by_a_restart_is_handed_back_to_its_chat(live):
     from opentrain.kernel.jobs import Jobs
 
