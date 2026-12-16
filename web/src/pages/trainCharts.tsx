@@ -1,6 +1,7 @@
+import { ReactNode } from "react";
 import { At, Job, Pt } from "../api";
 import { dur, pct } from "../ui";
-import { LineChart, PROGRESS, Second, XAxis } from "./charts";
+import { LineChart, NOISY, PROGRESS, Second, smoothed, XAxis } from "./charts";
 
 // A training job's charts. Which ones show is not fixed: the server recommends (the method's main chart, plus
 // any chart a warning points at: `charts_auto`), and the agent decides (`charts`, set with its job_charts tool,
@@ -38,6 +39,8 @@ function look(name: string, method: string): Look {
     case "kept": return { label: "answers kept", format: count, domain: ZERO, note: "Correct answers kept to train on this round. Few kept means little to learn from." };
     case "best": return { label: "best prompt so far", format: pct, domain: RATE,
       note: "Each dot is a prompt GEPA wrote and scored on held-out rows; the line is the best so far. It only moves when a new prompt beats the old best." };
+    case "token_acc": return { label: "token accuracy", format: pct, domain: RATE,
+      note: "Share of answer tokens the model predicts exactly. It should rise." };
     case "val_loss": return { label: "validation loss", note: "Loss on rows held out from training. It should fall with training loss." };
     default: return { label: name.replace(/_/g, " "), note: "Reported by the run itself." };
   }
@@ -109,7 +112,38 @@ function describeAt(p: Pt, j: Job, x: Axis): string {
 }
 
 export type Spec = { key: string; label: string; points: Pts; format?: (v: number) => string; second?: Second; note: string;
-  domain?: [number, number]; why?: string; x: XAxis; describe: (i: number) => string };
+  domain?: [number, number]; why?: string; x: XAxis; describe: (i: number) => string;
+  readout?: { text: ReactNode; warn?: boolean }; marks?: { x: number; label: string }[] };
+
+const f3 = (v: number) => v.toFixed(3);
+
+/** What the loss curves say now, from their own numbers: where validation was lowest, how far it has come back up,
+ *  and where training loss is. Rising validation while training falls is memorising, said in words. */
+function lossReadout(train: Pts, val: Pts | undefined, at: (p: Pt) => string): Spec["readout"] {
+  if (train.length < 2) return undefined;
+  const ys = train.map((p) => p[1]);
+  const t = train.length > NOISY ? smoothed(ys) : ys;  // the same trend the chart draws
+  const now = t[t.length - 1];
+  if (!val?.length) return { text: <>Training loss went from <b>{f3(t[0])}</b> to <b>{f3(now)}</b>.</> };
+  const best = val.reduce((a, b) => (b[1] < a[1] ? b : a)), last = val[val.length - 1];
+  const up = last[1] - best[1];
+  // up by more than noise (0.01, or 3% of its best) over at least three readings: memorising, not a wobble
+  if (val.length >= 3 && last !== best && up > Math.max(0.01, best[1] * 0.03))
+    return { warn: true, text: <>Validation loss was lowest at <b>{f3(best[1])}</b> ({at(best)}) and is up <b>+{f3(up)}</b> since,
+      while training loss kept falling to <b>{f3(now)}</b>: the model is starting to memorise its training set.</> };
+  if (last === best) return { text: <>Validation loss is still falling: <b>{f3(last[1])}</b> now, its lowest yet. Training
+    loss <b>{f3(now)}</b>, a gap of <b>{f3(last[1] - now)}</b>.</> };
+  return { text: <>Validation loss is close to its best (<b>{f3(best[1])}</b> at {at(best)}; <b>{f3(last[1])}</b> now). Training
+    loss <b>{f3(now)}</b>.</> };
+}
+
+/** Where each epoch starts, on the chart's x axis (a dashed line each, labelled). */
+function epochMarks(j: Job, a: Axis): Spec["marks"] {
+  const n = j.epochs || 0, total = j.steps_seen?.total || 0;
+  if (n < 2) return undefined;
+  const at = (k: number) => (a === "epoch" ? k : a === "step" && total ? (total / n) * k : a === "progress" ? k / n : null);
+  return Array.from({ length: n - 1 }, (_, i) => i + 1).flatMap((k) => { const x = at(k); return x == null ? [] : [{ x, label: `epoch ${k + 1}` }]; });
+}
 
 export function chartsFor(j: Job, where: "live" | "metrics" = "metrics"): Spec[] {
   const have = seriesOf(j);
@@ -118,12 +152,19 @@ export function chartsFor(j: Job, where: "live" | "metrics" = "metrics"): Spec[]
   const a = axisOf(j as Job & JobCharts, have), key = AT_KEY[a];
   const onX = (pts: Pts): Pts => (key ? pts.map((p) => [p[2]![key]!, p[1], p[2]] as Pt) : pts);
   const x = xAxis(a, j, have);
+  const at = (p: Pt) => (a === "progress" ? `${Math.round(p[0] * 100)}% through` : `${x.label} ${x.format(p[0])}`);
+  const marks = epochMarks(j, a);
   return (where === "live" ? c.live : c.metrics).filter((n) => have[n]?.length).map((n) => {
     const l = look(n, m);
-    const second: Second | undefined = n === "loss" && have.val_loss ? { label: "validation", points: onX(have.val_loss) }
+    const val = n === "loss" && have.val_loss ? onX(have.val_loss) : undefined;
+    const second: Second | undefined = val ? { label: "validation", points: val }
       : n === "best" && have.candidate ? { label: "each candidate", points: onX(have.candidate), dots: true } : undefined;
     const warn = c.warnings.find((w) => w.chart === n)?.why;
-    return { key: n, ...l, points: onX(have[n]), second, why: c.why?.[n] || warn, x,
+    // the SFT note compares the two curves: without a validation curve it talks about training loss alone
+    if (n === "loss" && !have.val_loss) l.note = "Training loss: it should fall and level off.";
+    const points = onX(have[n]);
+    return { key: n, ...l, points, second, why: c.why?.[n] || warn, x, marks,
+      readout: n === "loss" ? lossReadout(points, val, at) : undefined,
       describe: (i: number) => describeAt(have[n][i], j, a) };
   }).filter((s) => s.points.length > 1 || (s.second?.points.length ?? 0) > 0);
 }
@@ -143,8 +184,11 @@ export function TrainCharts({ job, only }: { job: Job; only?: "main" }) {
         {specs.map((c) => (
           <div key={c.key}>
             <LineChart label={c.label} points={c.points} format={c.format} second={c.second} domain={c.domain}
-              note={c.why && j.charts?.why?.[c.key] ? `${c.note} Watching because: ${c.why}` : c.note} live={live}
-              x={c.x} describe={c.describe} height={where === "live" ? 140 : 150} />
+              readout={c.readout} marks={c.marks} full={where !== "live"}
+              // on the live card the readout says it; the page of its own has room for the rule as well
+              note={where === "live" && c.readout ? undefined
+                : c.why && j.charts?.why?.[c.key] ? `${c.note} Watching because: ${c.why}` : c.note} live={live}
+              x={c.x} describe={c.describe} height={where === "live" ? 170 : 240} />
           </div>
         ))}
       </div>

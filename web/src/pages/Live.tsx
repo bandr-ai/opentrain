@@ -178,7 +178,8 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
       {running.length > 0 && <section className="live-evidence" aria-label="Current work">
         {running.map((j) => <LiveRun key={j.id} job={j} />)}
       </section>}
-      {doc.shown && <LiveDocument shown={doc.shown} headRef={head} />}
+      {doc.shown && <LiveDocument shown={doc.shown} headRef={head}
+        folded={doc.shown.kind === "recipe_design" && running.length > 0} />}
       {!firstApproval && done.length > 0 && <section className="sk-results">
         <h3 className="live-k">{finished ? "Results" : "Latest results"}</h3>
         {done.map((j) => <ResultRow key={j.id} job={j} />)}
