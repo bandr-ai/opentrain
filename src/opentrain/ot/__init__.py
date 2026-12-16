@@ -116,6 +116,16 @@ READS: frozenset[str] = frozenset({
 """Operations that only read. For an agent outside OpenTrain a tool is listed read-only only if every action it
 shows is one of these: a verb that also writes (``data`` shows and labels) is listed as writing."""
 
+CHEAP_WRITES: frozenset[str] = frozenset({
+    "artifact_make", "data_card", "eval_comparison", "framework_file", "goal_set", "init", "job_charts", "key_request",
+    "plan_set", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
+    "run_doctor", "tasks_lint", "tasks_pick", "themes_choose", "themes_set", "traces_profile", "traces_scan",
+    "trainer_set", "web_search_engine",
+})
+"""Operations that are neither ``COSTLY`` nor ``READS``: they write the chat's own notes, settings or pages, or look at
+this machine, and cost nothing, so a repeat of one does no harm. Every operation is in exactly one of the three
+(``tests/test_bridge.py``), so a new one that spends cannot miss ``Repeats`` by being left out."""
+
 HELP = "help"
 """Every verb's last action: the full description of its actions. A verb's own description carries one line per
 action (the first sentence of the operation's description); the rules, defaults, costs and formats in the rest of

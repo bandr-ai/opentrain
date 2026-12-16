@@ -109,3 +109,12 @@ def test_a_failed_call_can_be_made_again():
     asyncio.run(r.once(key, fails))
     asyncio.run(r.once(key, fails))
     assert len(n) == 2
+
+
+def test_every_operation_is_costly_read_or_a_cheap_write():
+    """A new operation must be sorted, or a costly one would run twice on a replay (``Repeats`` checks ``COSTLY``)."""
+    from opentrain.ot import CHEAP_WRITES, COSTLY, HELP, READS, VERBS
+
+    ops = {o for _, acts in VERBS.values() for a, o in acts.items() if a != HELP}
+    assert not COSTLY & READS and not COSTLY & CHEAP_WRITES and not READS & CHEAP_WRITES
+    assert ops - COSTLY - READS - CHEAP_WRITES == set()

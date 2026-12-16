@@ -506,7 +506,8 @@ def _follow(ctx: ToolContext, child: dict[str, Any], agent: str, description: st
 
 
 MANY_SUBAGENTS = 4
-"""Running subagents in one chat from which a new one is still started, with a question whether it is needed."""
+"""Subagents running in one chat, counting the new one, from which it is still started but with a question whether
+it is needed."""
 
 
 def _running_siblings(ctx: ToolContext) -> list[str]:
@@ -550,10 +551,10 @@ async def _subagent_tool(ctx: ToolContext, agent: str, prompt: str, description:
     from opentrain.ot import speak
 
     many = ""
-    if len(siblings) >= MANY_SUBAGENTS:  # never refused: the model decides, with the cost in front of it
+    if len(siblings) + 1 >= MANY_SUBAGENTS:  # never refused: the model decides, with the cost in front of it
         calls = max((a.steps for a in ctx.project.services["agents"].subagents()), default=0)
-        many = (f"\n\n{len(siblings)} subagents are already running in this chat (each can make up to {calls} model "
-                "calls). Is another one needed?")
+        many = (f"\n\n{len(siblings) + 1} subagents are now running in this chat (each can make up to {calls} model "
+                "calls). Is each one needed?")
     return ToolResult(speak(f"Started subagent {sid} as job {job['id']}; it works in the background. Its report "
                             "reaches you as a reminder when it ends. Meanwhile do anything else, or end your turn; do "
                             f"not poll or wait on it. To add to its task while it runs, call subagent with "
