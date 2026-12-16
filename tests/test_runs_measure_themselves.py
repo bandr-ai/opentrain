@@ -488,3 +488,63 @@ def test_the_first_update_running_out_of_memory_retries_smaller_only_when_the_ru
     t.state.global_step = 5  # an update already finished: a later out-of-memory is not the micro-batch's first
     with pytest.raises(_OOM):
         runtime.train_fitting(t, batch, train, lambda _m: None)
+
+
+# ------------------------------------------------------------------ what earlier runs measured
+
+def _finished(model="org/Some-4B", tps=150, sps=4.0, device="NVIDIA A100-SXM4-80GB", db=2, effective=8, steps=40):
+    return {"id": "job_1", "kind": "train", "base_model": model, "method": "sft",
+            "observed": {"tokens_per_s": tps, "seconds_per_step": sps, "steps_measured": steps, "peak_memory_gb": 30},
+            "runtime": {"device": device, "settings": {"device_batch": db, "effective": effective},
+                        "versions": {"torch": "x"}}}
+
+
+def test_a_measured_run_is_kept_per_model_gpu_and_length_band():
+    from opentrain.recipes import measured
+
+    assert measured.record({**_finished(), "observed": {"tokens_per_s": 150, "seconds_per_step": 4,
+                                                        "steps_measured": 3}}) is None  # too few steps to trust
+    rec = measured.record(_finished())
+    assert rec["gpu"] == "A100-80GB" and rec["band"] == 128  # 150 * 4 / 8 = 75 tokens a row
+    measured.record(_finished(device="NVIDIA L40S", tps=300, sps=2.0))  # twice as fast, the same 75 tokens a row
+    assert measured.best("org/Some-4B", "sft", 75, ["L40S", "A100-80GB"])["tokens_per_s"] == 300
+    assert measured.best("org/Some-4B", "sft", 75, ["H100"])["gpu"] in ("L40S", "A100-80GB")  # any GPU, scaled later
+    assert measured.best("org/Other-4B", "sft") is None and measured.best("org/Some-4B", "rl") is None
+    assert measured.hints("org/Some-4B", "sft", 8, 75) == {"NVIDIA L40S": 2, "NVIDIA A100-SXM4-80GB": 2}
+    assert measured.hints("org/Some-4B", "sft", 3, 75) == {}  # 2 does not divide an effective batch of 3
+    assert measured.hints("org/Some-4B", "sft", 8, 5000) == {}  # longer rows need their own measurement
+
+
+def test_a_quote_uses_the_measured_pace_of_this_model_before_the_rule_of_thumb(tmp_path):
+    import json as _json
+
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes import measured
+    from opentrain.recipes.backends import modal_backend as mb
+
+    data = tmp_path / "t.jsonl"
+    data.write_text("\n".join(_json.dumps({"messages": [{"role": "user", "content": "q " * 40},
+                                                        {"role": "assistant", "content": "a " * 40}]})
+                              for _ in range(400)))
+    spec = TrainSpec(base_model="org/Some-4B", data=data, method="sft", epochs=2)
+    guess = mb.quote(spec)
+    assert "rules of thumb" in guess["basis"]
+    per_row = guess["breakdown"]["trained_tokens"] / 2 / guess["breakdown"]["examples"]
+    measured.record(_finished(tps=150, sps=150 * 0 + per_row * 8 / 150))  # the same band as this run
+    q = mb.quote(spec)
+    assert q["basis"] == "measured on an earlier run of this model" and "150 tokens/s measured on A100-80GB" in q["note"]
+    assert q["minutes"] > guess["minutes"]  # 150 tokens/s, not the ~2,000 the rule of thumb assumes for 4B
+
+
+def test_a_launch_hands_the_worker_what_fit_before_unless_the_batch_was_set():
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes import measured
+    from opentrain.recipes.service import _with_hints
+
+    measured.record(_finished())
+    b = {"trained_tokens": 75 * 400 * 2, "examples": 400}
+    spec = TrainSpec(base_model="org/Some-4B", data=Path("x"), method="sft", epochs=2, batch_size=8)
+    assert _with_hints(spec, b).extra["runtime_hint"] == {"NVIDIA A100-SXM4-80GB": 2}
+    pinned = TrainSpec(base_model="org/Some-4B", data=Path("x"), method="sft", epochs=2, extra={"device_batch": 1})
+    assert "runtime_hint" not in _with_hints(pinned, b).extra  # what the agent set is theirs
+    assert "runtime_hint" not in _with_hints(TrainSpec(base_model="org/Some-4B", data=Path("x"), method="rl"), b).extra

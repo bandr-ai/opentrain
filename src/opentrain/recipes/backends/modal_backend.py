@@ -212,13 +212,29 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
         smoke = None  # a supervised smoke run measures a different update
     gpus = job_gpus(spec)
     sps = (smoke or {}).get("seconds_per_step")
+    measured_on = (smoke or {}).get("gpu")
+    before = None
+    if not sps and spec.method == "sft" and b.get("trained_tokens"):
+        # an earlier run of this model on this machine measured its real pace: it replaces the rule of thumb
+        from opentrain.recipes import measured
+
+        per_row = b["trained_tokens"] / max(1, spec.epochs) / max(1, b.get("examples") or 1)
+        before = measured.best(spec.base_model, "sft", per_row, gpus)
+        if before:
+            b["train_s"] = b["trained_tokens"] / before["tokens_per_s"]
+            b["train_tokens_per_s"] = before["tokens_per_s"]
+            measured_on = before["gpu"]
     opts = hardware.options(spec.base_model, spec.method, b["sample_s"] + b["train_s"] + b["teacher_s"],
-                            gpus=gpus, setup_s=b["setup_s"], measured_on=(smoke or {}).get("gpu"),
-                            sec_per_step=sps, steps=b["steps"])
+                            gpus=gpus, setup_s=b["setup_s"], measured_on=measured_on,
+                            sec_per_step=sps, steps=b["steps"],
+                            basis=(f"measured {before['tokens_per_s']:,} tokens/s on an earlier run of this model "
+                                   f"on {before['gpu']}") if before else None)
     dearest = max(opts, key=lambda o: o["usd"])
     first = next(o for o in opts if o["gpu"] == gpus[0])
     usd = round(first["usd"] * PAD, 4)
-    work = f"{b['steps']} steps at {sps} s/step, measured by the smoke run" if sps else _work_line(spec, b)
+    work = (f"{b['steps']} steps at {sps} s/step, measured by the smoke run" if sps else
+            _work_line(spec, b) + (f" at {before['tokens_per_s']:,} tokens/s measured on {before['gpu']}"
+                                   if before else ""))
     method = "Agent RL" if weighted else spec.method
     if weighted:
         work = f"{len(rows)} trajectories, one reward-weighted update"
@@ -228,7 +244,8 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
             + (f"; up to ${dearest['usd']:.2f} if Modal runs it on {dearest['gpu']}" if dearest is not first else "")
             + ".")
     return {"usd": usd, "gpus": gpus, "minutes": first["minutes"], "steps": b["steps"],
-            "basis": "measured by the smoke run" if sps else "throughput rules of thumb (a smoke run measures it)",
+            "basis": "measured by the smoke run" if sps else "measured on an earlier run of this model" if before
+            else "throughput rules of thumb (the run measures itself once it starts)",
             "breakdown": {k: round(v) if isinstance(v, float) else v for k, v in b.items()}, "options": opts,
             "note": note}
 

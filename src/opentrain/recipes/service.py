@@ -11,7 +11,7 @@ import json
 import os
 import time
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +138,21 @@ STOP_GRACE_S = 300  # an SFT step is seconds, plus saving the adapter
 STOP_GRACE_SLOW_S = 900  # RL, rejection and distillation steps sample rollouts first: minutes each
 SLOW_METHODS = ("rl", "rejection", "opd")
 """How long a training job asked to stop at its next step may take before it is cancelled outright."""
+
+
+def _with_hints(spec: TrainSpec, breakdown: dict[str, Any]) -> TrainSpec:
+    """An SFT spec whose micro-batch is left to the runtime ("auto") carries what earlier runs of this model
+    measured to fit, per GPU (``measured.hints``), so the worker uses it instead of probing. A micro-batch the
+    agent or the person set is theirs and stays."""
+    if spec.method != "sft" or spec.extra.get("device_batch") not in (None, "auto"):
+        return spec
+    from opentrain.recipes import measured
+
+    per_row = None
+    if breakdown.get("trained_tokens") and breakdown.get("examples"):
+        per_row = breakdown["trained_tokens"] / max(1, spec.epochs) / breakdown["examples"]
+    found = measured.hints(spec.base_model, "sft", spec.batch_size, per_row)
+    return replace(spec, extra={**spec.extra, "runtime_hint": found}) if found else spec
 
 
 class RunService:
@@ -438,6 +453,7 @@ class RunService:
             if hasattr(backend, "quote"):
                 q = backend.quote(spec, measured)
                 est, note, minutes = q["usd"], q["note"], q.get("minutes")
+                spec = _with_hints(spec, q.get("breakdown") or {})
             else:
                 est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
