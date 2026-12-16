@@ -846,6 +846,27 @@ def read_kaggle(dataset: str, *, file: str | None = None, limit: int = 2000,
 # ---------------------------------------------------------------------- the store
 
 
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _locked(fn: Any) -> Any:
+    """Run a method that changes a dataset with that dataset's lock held. Its files are read, changed and written
+    back (rows appended against a snapshot of what is there, meta.json rewritten whole), so two subagents adding to
+    the same dataset at once would otherwise drop one's rows or its sources."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(self: Datasets, name: str, *args: Any, **kwargs: Any) -> Any:
+        key = str(self._dir(name).resolve())
+        with _LOCKS_GUARD:
+            lock = _LOCKS.setdefault(key, threading.RLock())
+        with lock:
+            return fn(self, name, *args, **kwargs)
+
+    return run
+
+
 class Datasets:
     def __init__(self, state: Path):
         self.state = Path(state)
@@ -894,6 +915,7 @@ class Datasets:
         (d / "meta.json").write_text(json.dumps(meta, indent=2))
         return meta
 
+    @_locked
     def update_meta(self, name: str, **fields: Any) -> dict[str, Any]:
         m = self.meta(name)
         m.update({k: v for k, v in fields.items() if v is not None})
@@ -910,6 +932,7 @@ class Datasets:
         """For the evaluator only."""
         return _read(self.sealed / f"{name}.jsonl")
 
+    @_locked
     def add(self, name: str, raw_rows: Iterable[dict[str, Any]], *, description: str | None = None,
             source: dict[str, Any] | None = None, input_key: str | None = None, output_key: str | None = None,
             system: str | None = None, heldout: float = 0.3, seed: int = 0) -> dict[str, Any]:
@@ -977,6 +1000,7 @@ class Datasets:
                 "skipped": skipped, "errors": errors, "counts": meta["counts"],
                 **({"moved_to_heldout": moved} if moved else {})}
 
+    @_locked
     def label(self, name: str, row_id: str, answer: str, *, by: str = "agent", how: str = "edit") -> None:
         """Set the reference answer of a training row (a teacher's, ``how="teacher"``, or one written by hand).
         The row keeps the reference it came with (``original_reference``, None when it had none) and a
@@ -997,6 +1021,7 @@ class Datasets:
         _write(self._dir(name) / "train.jsonl", rows)
         self._write_meta(name, self.meta(name))
 
+    @_locked
     def remove_rows(self, name: str, ids: list[str]) -> int:
         """Remove training rows. Held-out rows stay: dropping the ones a model fails would raise its score."""
         drop = set(ids)
@@ -1018,6 +1043,7 @@ class Datasets:
         system = self.meta(name).get("system")
         return _sha([*body, ["system", system]] if system else body)[:16]  # no system prompt: the hash it always had
 
+    @_locked
     def delete(self, name: str) -> None:
         import shutil
 

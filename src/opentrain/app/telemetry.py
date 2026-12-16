@@ -71,7 +71,7 @@ AGENTS = frozenset({p.stem for p in (Path(__file__).parent.parent / "agents").gl
 """OpenTrain's own agents (``agents/*.md``), Claude Code through ``opentrain mcp`` (outside), and the harness."""
 FINISH = frozenset({"stop", "error", "interrupted", "length", "other"})
 JOB_KINDS = frozenset({"train", "command", "eval", "score", "generate", "import", "label", "ladder", "lint", "mine", "prove",
-                       "rewrite", "sample", "teach", "other"})
+                       "rewrite", "sample", "subagent", "teach", "other"})
 """Every kind a job is started as (``jobs.start_local``; a test keeps them in step)."""
 BACKENDS = frozenset({"tinker", "river", "modal", "runpod", "local", "fireworks", "fake", "other", "none"})
 JOB_STATES = frozenset({"succeeded", "failed", "cancelled", "other"})

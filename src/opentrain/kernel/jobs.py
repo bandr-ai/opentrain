@@ -185,6 +185,23 @@ class Jobs:
                     self.store.update("job", j["id"], {"experiment": exp})
                 self.store.update("job", j["id"], {"state": "failed", "error": "the server restarted during the job",
                                                    "time": {"ended": _now()}, **self._settle_holds(j)})
+                if j.get("kind") == "subagent":
+                    self._subagent_cut(j)
+
+    def _subagent_cut(self, j: dict[str, Any]) -> None:
+        """A subagent the restart cut: its chat is told (queued, so the restart wakes it) with the session that
+        holds the work, and decides whether it carries on."""
+        sid, child = j.get("session_id"), j.get("subagent_session")
+        if not sid or self.store.get("session", sid) is None:
+            return
+        where = (f" Its work so far is in session {child}; to let it carry on, call subagent with session_id={child} "
+                 "and what is left.") if child else ""
+        from opentrain.ot import speak
+
+        self.store.create("inbox", {"session_id": sid, "delivery": "queue", "status": "pending", "synthetic": True,
+                                    "files": [], "time": {"created": _now()},
+                                    "text": speak(f"Job {j['id']} (subagent: {j.get('title')}) was cut by a server "
+                                                  f"restart before it reported.{where}")})
 
     def _settle_holds(self, j: dict[str, Any]) -> dict[str, Any]:
         """A local job ended by a restart leaves no hold open: what it reserved inside (serving, sampling

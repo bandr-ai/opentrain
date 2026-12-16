@@ -85,6 +85,67 @@ class Turn:
 
 
 # outside agents get no system reminders: tell them to check instead of waiting for one
+REPEAT_WINDOW = 120.0
+"""Seconds a finished call to a costly operation is remembered, so the same call again returns its result."""
+
+
+class Repeats:
+    """Calls from an agent provider (through the MCP bridge) to operations that start work, spend or delete
+    (``opentrain.ot.COSTLY``) run once. Claude Code repeats a call marked read-only that was in flight when its MCP
+    connection dropped, and every OpenTrain tool is marked read-only for its own CLI sessions (kernel/bridge.py), so
+    a training launch or a subagent could otherwise start twice. A call is the CLI's own call id when it sends one
+    (Claude Code ``claudecode/toolUseId``, Codex ``itemId``); otherwise the chat, the operation and its arguments.
+    The same call while the first runs waits for it; after it, within ``REPEAT_WINDOW``, gets its result. A call
+    that failed is forgotten when it ends, so it can be tried again. Only calls through the bridge are checked: a
+    call from the ``ot`` CLI, the app or a test is never replayed, and the same arguments again there are a new call
+    (a second eval after the dataset changed). Kept in memory: a server restart forgets."""
+
+    def __init__(self, window: float = REPEAT_WINDOW) -> None:
+        self.window = window
+        self.calls: dict[tuple[str, ...], tuple[float, float | None, asyncio.Future]] = {}  # made, ended, result
+
+    @staticmethod
+    def key(sid: str, name: str, args: dict[str, Any], call_id: str | None) -> tuple[str, ...] | None:
+        """``call_id``: the CLI's id for the call, "" for a bridge call without one, None for a call not made
+        through the bridge (never held back)."""
+        from opentrain.ot import COSTLY
+
+        if call_id is None or name not in COSTLY:
+            return None
+        if call_id:
+            return (sid, "id", call_id)
+        return (sid, name, json.dumps(args, sort_keys=True, default=str))
+
+    async def once(self, key: tuple[str, ...] | None, call: Any) -> ToolResult:
+        if key is None:
+            return await call()
+        now = time.monotonic()
+        for k, (_, ended, _) in list(self.calls.items()):
+            if ended is not None and now - ended > self.window:
+                del self.calls[k]
+        if key in self.calls:
+            made, _, fut = self.calls[key]
+            first = await asyncio.shield(fut)
+            return ToolResult(f"Same call as one made {round(now - made)} s ago; returning its result, nothing ran "
+                              f"twice.\n\n{first.output}", title=first.title, metadata=first.metadata)
+        fut = asyncio.get_running_loop().create_future()
+        self.calls[key] = (now, None, fut)
+        try:
+            res = await call()
+        except BaseException as exc:
+            self.calls.pop(key, None)
+            fut.set_result(ToolResult(f"The same call made a moment ago ended without a result ({type(exc).__name__}"
+                                      f"{': ' + str(exc) if str(exc) else ''}); check what it started before "
+                                      "calling again.", metadata={"error": True}))
+            raise
+        fut.set_result(res)
+        if res.metadata.get("error"):
+            self.calls.pop(key, None)
+        else:
+            self.calls[key] = (now, time.monotonic(), fut)
+        return res
+
+
 OUTSIDE_WAIT = re.compile(r"(?i)you will get a system reminder[^.]*\.(\s*Do not poll\.)?")
 
 
@@ -100,6 +161,7 @@ class Runner:
         self.tasks: dict[str, asyncio.Task] = {}
         self.turns: dict[str, Turn] = {}
         self.heard: dict[str, list[tuple[str, str | None]]] = {}  # written during a turn, not yet handed over
+        self.repeats = Repeats()
         cut = self._settle_crashed()
         self.resumed: Any = None  # the restart's leftovers being taken up (a concurrent future)
         if self.loop is not None:  # once the server runs (its jobs service too), take up what the restart left,
@@ -812,8 +874,15 @@ class Runner:
                 self.store.update("message", mid, {"answered_in_turn": True})
         return " ".join(f'"{t}"' for t, _ in items)
 
-    async def external_tool_call(self, sid: str, name: str, args: dict[str, Any], call_id: str) -> ToolResult:
-        """A tool call from an agent provider (through the MCP bridge), recorded in the current turn."""
+    async def external_tool_call(self, sid: str, name: str, args: dict[str, Any], call_id: str,
+                                 repeat_id: str | None = None) -> ToolResult:
+        """A tool call from an agent provider (through the MCP bridge), recorded in the current turn. A costly call
+        made again through the bridge runs once (``Repeats``, ``repeat_id``)."""
+        op, op_args = self._resolve(name, args)[:2]
+        return await self.repeats.once(Repeats.key(sid, op, op_args, repeat_id),
+                                       lambda: self._external_tool_call(sid, name, args, call_id))
+
+    async def _external_tool_call(self, sid: str, name: str, args: dict[str, Any], call_id: str) -> ToolResult:
         turn = self.turns.get(sid)
         if turn is None or turn.message_id is None:
             raise ToolError("no turn is running in this session")
@@ -859,9 +928,15 @@ class Runner:
         finally:
             heard.cancel()
 
-    async def outside_call(self, name: str, args: dict[str, Any]) -> ToolResult:
+    async def outside_call(self, name: str, args: dict[str, Any], repeat_id: str | None = None) -> ToolResult:
         """A tool call from an agent outside OpenTrain (``opentrain mcp``), recorded as one message in
-        the project's "outside" session so the web app shows it like any other step."""
+        the project's "outside" session so the web app shows it like any other step. A costly call made again
+        runs once (``Repeats``)."""
+        op, op_args = self._resolve(name, args)[:2]
+        return await self.repeats.once(Repeats.key("outside", op, op_args, repeat_id),
+                                       lambda: self._outside_call(name, args))
+
+    async def _outside_call(self, name: str, args: dict[str, Any]) -> ToolResult:
         sid = self.outside_session()
         agent = self.project.services["agents"].get("outside")
         call_id = f"out_{uuid.uuid4().hex[:16]}"

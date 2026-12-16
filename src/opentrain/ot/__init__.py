@@ -89,6 +89,43 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
 
 DEFAULTS = {"status": "show", "traces": "list", "jobs": "list", "gpus": "list"}
 
+COSTLY: frozenset[str] = frozenset({
+    # start work on a trainer, a GPU or a teacher
+    "dataset_ladder", "dataset_train", "data_build", "job_start", "sample_run", "rl_update", "prompt_version",
+    "job_command", "dataset_eval", "eval_request", "model_try", "personal_eval", "dataset_label", "dataset_grade",
+    "traces_score", "tasks_mine", "tasks_from_history", "tasks_generate", "tasks_prove", "tasks_teach",
+    "recipe_design", "framework_design", "subagent",
+    # add, import or delete data
+    "dataset_import", "coding_data_import", "dataset_add", "dataset_edit", "traces_import", "tasks_import",
+    "task_add", "tasks_rewrite",
+    # change what is live, stop what runs, approve spending, file an issue
+    "version_propose", "dataset_promote", "version_register", "version_use", "export", "gpu_stop", "serving_start",
+    "server_restart", "job_stop", "plan_approve", "problem_report",
+})
+"""Operations that start work, spend money, delete, or change what is live. The same call again from Claude Code or
+Codex runs once (``kernel/loop.py`` ``Repeats``); for an agent outside OpenTrain, a verb with one of these is
+listed as destructive (``kernel/bridge.py``)."""
+
+READS: frozenset[str] = frozenset({
+    "plan_show", "artifacts", "artifact_show", "status", "research_search", "paper_read", "page_read",
+    "dataset_search", "dataset_peek", "datasets", "dataset_show", "traces", "trace_show", "moments", "themes",
+    "tasks_list", "task_show", "attempt_show", "recipe_show", "dataset_recipe", "train_estimate", "model_search",
+    "backends", "students", "recipe_library", "frameworks_list", "jobs", "job_status", "job_logs", "job_wait",
+    "evals", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
+} | {f"{v}_help" for v in VERBS})
+"""Operations that only read. For an agent outside OpenTrain a tool is listed read-only only if every action it
+shows is one of these: a verb that also writes (``data`` shows and labels) is listed as writing."""
+
+CHEAP_WRITES: frozenset[str] = frozenset({
+    "artifact_make", "data_card", "eval_comparison", "framework_file", "goal_set", "init", "job_charts", "key_request",
+    "plan_set", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
+    "run_doctor", "tasks_lint", "tasks_pick", "themes_choose", "themes_set", "traces_profile", "traces_scan",
+    "trainer_set", "web_search_engine",
+})
+"""Operations that are neither ``COSTLY`` nor ``READS``: they write the chat's own notes, settings or pages, or look at
+this machine, and cost nothing, so a repeat of one does no harm. Every operation is in exactly one of the three
+(``tests/test_bridge.py``), so a new one that spends cannot miss ``Repeats`` by being left out."""
+
 HELP = "help"
 """Every verb's last action: the full description of its actions. A verb's own description carries one line per
 action (the first sentence of the operation's description); the rules, defaults, costs and formats in the rest of

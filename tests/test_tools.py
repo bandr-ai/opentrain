@@ -101,20 +101,246 @@ def test_question_waits_for_the_user(live):
     assert "A: Qwen3-32B" in t["output"]
 
 
-def test_subagent_runs_in_a_child_session(live):
+class _Split:
+    """A scripted provider with one script for the parent chat and one for its subagents (they share a model)."""
+    kind = "step"
+
+    def __init__(self, parent, child, child_delay=0.0):
+        self.parent_sid = None
+        self.parent = ScriptedProvider("p", parent)
+        self.child = ScriptedProvider("c", child, delay=child_delay)
+        self.started: list[float] = []
+
+    async def stream(self, req):
+        if self.parent_sid is None or req.session == self.parent_sid:
+            async for e in self.parent.stream(req):
+                yield e
+        else:
+            self.started.append(time.time())
+            async for e in self.child.stream(req):
+                yield e
+
+
+def _split(name, parent, child, child_delay=0.0):
+    from opentrain.kernel.engines import scripted
+
+    sp = _Split(parent, child, child_delay)
+    scripted._SCRIPTS[name] = sp
+    return sp
+
+
+def _parts(c, sid):
+    return [p for m in c.get(f"/api/session/{sid}/message") for p in m["parts"]]
+
+
+def _until(check, timeout=30):
+    end = time.time() + timeout
+    while time.time() < end:
+        got = check()
+        if got:
+            return got
+        time.sleep(0.05)
+    raise AssertionError("timed out")
+
+
+def test_subagent_runs_in_the_background_and_reports_when_it_ends(live):
+    """2026-12-16: a subagent call blocked the parent for 17-46 min. It now returns at once, the parent goes on,
+    and the subagent's report wakes the parent as a reminder."""
     c = live.client(live.proj)
-    ScriptedProvider.register("sub", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "check jobs",
-                                                                      "description": "watch"}}],
-                                      ["No jobs are running."], ["parent done"]])
+    sp = _split("sub", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "check jobs",
+                                                        "description": "watch"}}],
+                        ["parent goes on"], ["read the report"]],
+                [["Looked around. No jobs are running."]], child_delay=0.5)
     s = c.post("/api/session", {"model": "scripted/sub"})
+    sp.parent_sid = s["id"]
     c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
-    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
-    t = [p["tool"] for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"] if p["type"] == "tool"][0]
-    assert t["state"] == "completed" and "No jobs are running." in t["output"]
+    t = _until(lambda: next((p["tool"] for p in _parts(c, s["id"]) if p["type"] == "tool"
+                             and p["tool"]["state"] == "completed"), None))
+    assert "works in the background" in t["output"] and "jobs stop" in t["output"]
     children = [x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]]
     assert len(children) == 1 and children[0]["agent"] == "data"
+    def texts():
+        return " ".join(p.get("text", "") for p in _parts(c, s["id"]) if p["type"] == "text")
+    _until(lambda: "parent goes on" in texts())
+    _until(lambda: "Its report" in texts())
+    assert "No jobs are running." in texts() and "subagent: watch) succeeded" in texts()
+    _until(lambda: "read the report" in texts())
+    job = [j for j in live.hub.project(live.proj).services["jobs"].list(s["id"]) if j["kind"] == "subagent"][0]
+    assert job["state"] == "succeeded" and job["subagent_session"] == children[0]["id"]
     t, _ = call(live, "sub2", "subagent", {"agent": "plan", "prompt": "x"})
     assert t["state"] == "error" and "no subagent 'plan'" in t["error"]
+
+
+def test_subagents_started_in_one_reply_run_side_by_side(live):
+    c = live.client(live.proj)
+    go = [{"tool": "subagent", "input": {"agent": "data", "prompt": f"area {i}", "description": f"area {i}"}}
+          for i in range(3)]
+    sp = _split("sub3", [go, ["started three"]] + [["ok"]] * 6, [["rows written"]] * 3, child_delay=1.0)
+    s = c.post("/api/session", {"model": "scripted/sub3"})
+    sp.parent_sid = s["id"]
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    jobs = live.hub.project(live.proj).services["jobs"]
+    _until(lambda: [j for j in jobs.list(s["id"]) if j["kind"] == "subagent"
+                    and j["state"] == "succeeded"].__len__() == 3)
+    assert len(sp.started) == 3 and max(sp.started) - min(sp.started) < 1.0  # not one after another (1 s each)
+    kids = [x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]]
+    later = [k for k in kids if "Other subagents of the same chat" in
+             " ".join(p.get("text", "") for p in _parts(c, k["id"]))]
+    assert len(later) == 2  # the second and third were told what the others work on
+
+
+def test_stopping_the_parent_leaves_its_subagent_working(live):
+    """2026-12-16 08:14: a message sent with interrupt stopped the parent's turn and killed the subagent with
+    it, 4 min of its work lost. Only the parent stops now; the subagent reports when it ends."""
+    c = live.client(live.proj)
+    sp = _split("subw", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "slow", "description": "slow",
+                                                         "wait": True}}], ["after the report"]],
+                [["still here, done."]], child_delay=1.5)
+    s = c.post("/api/session", {"model": "scripted/subw"})
+    sp.parent_sid = s["id"]
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    _until(lambda: sp.started)
+    c.post(f"/api/session/{s['id']}/interrupt", {})
+    kid = [x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]][0]
+    _until(lambda: "still here, done." in " ".join(p.get("text", "") for p in _parts(c, kid["id"])))
+    def texts():
+        return " ".join(p.get("text", "") for p in _parts(c, s["id"]) if p["type"] == "text")
+    _until(lambda: "Its report" in texts() and "still here, done." in texts())
+
+
+def test_stopping_a_subagents_job_stops_the_subagent(live):
+    c = live.client(live.proj)
+    sp = _split("subx", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "long",
+                                                         "description": "long"}}], ["ok"], ["ok"]],
+                [["one", "two", "three", "four", "five"]], child_delay=2.0)
+    s = c.post("/api/session", {"model": "scripted/subx"})
+    sp.parent_sid = s["id"]
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    jobs = live.hub.project(live.proj).services["jobs"]
+    job = _until(lambda: next((j for j in jobs.list(s["id"]) if j["kind"] == "subagent"), None))
+    _until(lambda: sp.started)
+    jobs.cancel(job["id"])
+    assert _until(lambda: jobs.get(job["id"])["state"] in ("cancelled",))
+    runner = live.hub.project(live.proj).services["runner"]
+    assert not runner.busy(job["subagent_session"] if "subagent_session" in job else jobs.get(job["id"])["subagent_session"])
+
+
+def test_a_subagent_cut_at_its_call_limit_hands_the_decision_back():
+    from opentrain.kernel.tools.general import _report
+
+    class P:
+        def messages(self, sid):
+            return [{"role": "assistant", "error": "Stopped: this turn reached the agent's limit of 120 model calls "
+                                                   "in one turn.",
+                     "parts": [{"type": "text", "text": "Reading the source."}, {"type": "tool"},
+                               {"type": "text", "text": "Batch 5 is in: 137 rows so far."}]}]
+
+    out = _report(P(), "ses_k")
+    assert out.startswith("Batch 5 is in: 137 rows so far.") and "Reading the source" not in out
+    assert "call subagent with session_id=ses_k" in out
+
+
+def test_a_fourth_running_subagent_starts_with_a_question(live):
+    """Never refused: starting the fourth, the model is asked whether each is needed, each up to 120 calls."""
+    c = live.client(live.proj)
+    sp = _split("sub5", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "more", "description": "e"}}],
+                         ["ok"], ["ok"]], [["done"]])
+    s = c.post("/api/session", {"model": "scripted/sub5"})
+    sp.parent_sid = s["id"]
+    p = live.hub.project(live.proj)
+    for i in range(3):
+        p.store.create("job", {"session_id": s["id"], "kind": "subagent", "title": f"area {i}", "state": "running",
+                               "time": {"created": time.time()}})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    t = _until(lambda: next((p["tool"] for p in _parts(c, s["id"]) if p["type"] == "tool"
+                             and p["tool"]["state"] == "completed"), None))
+    assert "Started subagent" in t["output"]
+    assert ("4 subagents are now running in this chat (each can make up to 120 model calls). Is each one "
+            "needed?") in t["output"]
+    started = [j for j in p.services["jobs"].list(s["id"]) if j["kind"] == "subagent" and j.get("subagent_session")]
+    assert len(started) == 1
+    _until(lambda: p.services["jobs"].get(started[0]["id"])["state"] == "succeeded")
+
+
+def test_a_follow_up_to_a_subagent_nothing_follows_still_reports(live):
+    """A busy subagent with no job following it (after a server restart, or prompted in the app) only got the
+    follow-up queued, and its report never reached the parent. A job follows it now."""
+    c = live.client(live.proj)
+    sp = _split("subf", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "and this too",
+                                                         "session_id": "KID", "description": "rows"}}],
+                         ["parent goes on"], ["read the report"]],
+                [["first part"], ["follow-up done."]], child_delay=1.5)
+    s = c.post("/api/session", {"model": "scripted/subf"})
+    sp.parent_sid = s["id"]
+    p = live.hub.project(live.proj)
+    kid = p.create_session(title="rows", agent="data", model=p.session(s["id"])["model"], parent_id=s["id"])
+    sp.parent.turns[0][0]["input"]["session_id"] = kid["id"]
+    c.post(f"/api/session/{kid['id']}/prompt", {"text": "work"})  # prompted in the app: no job follows it
+    _until(lambda: sp.started)
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    t = _until(lambda: next((p["tool"] for p in _parts(c, s["id"]) if p["type"] == "tool"
+                             and p["tool"]["state"] == "completed"), None))
+    assert "No job was following it" in t["output"]
+    job = [j for j in p.services["jobs"].list(s["id"]) if j["kind"] == "subagent"][0]
+    assert job["subagent_session"] == kid["id"]
+
+    def texts():
+        return " ".join(p.get("text", "") for p in _parts(c, s["id"]) if p["type"] == "text")
+    _until(lambda: "Its report" in texts() and "follow-up done." in texts())
+
+
+def test_a_subagent_job_with_nothing_sent_fails(live, monkeypatch):
+    from opentrain.kernel.tool import ToolContext
+    from opentrain.kernel.tools import general
+
+    monkeypatch.setattr(general, "FOLLOW_START", 0.2)
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "scripted/none"})
+    p = live.hub.project(live.proj)
+    kid = p.create_session(title="rows", agent="data", parent_id=s["id"])
+    ctx = ToolContext(p, s["id"], "", "c1", p.services["agents"].get("train"))
+    job, _send = general._follow(ctx, kid, "data", "rows")  # send never called
+    jobs = p.services["jobs"]
+    done = _until(lambda: jobs.get(job["id"])["state"] in ("failed", "succeeded") and jobs.get(job["id"]))
+    assert done["state"] == "failed" and "nothing was sent to subagent" in done["error"]
+
+
+def test_stopping_the_parent_stays_a_stop_when_its_subagent_cannot_be_followed(live, monkeypatch):
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools import general
+
+    def refuse(*a, **k):
+        raise ToolError("Not started: failed twice")
+
+    monkeypatch.setattr(general, "_follow", refuse)
+    c = live.client(live.proj)
+    sp = _split("subc", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "slow", "description": "slow",
+                                                         "wait": True}}], ["after"]],
+                [["done."]], child_delay=1.5)
+    s = c.post("/api/session", {"model": "scripted/subc"})
+    sp.parent_sid = s["id"]
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    _until(lambda: sp.started)
+    c.post(f"/api/session/{s['id']}/interrupt", {})
+    t = _until(lambda: next((p["tool"] for p in _parts(c, s["id"]) if p["type"] == "tool"
+                             and p["tool"]["state"] != "running"), None))
+    assert t["state"] == "error" and t["error"] == "interrupted"
+    kid = [x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]][0]
+    _until(lambda: not live.hub.project(live.proj).services["runner"].busy(kid["id"]))
+
+
+def test_a_subagent_cut_by_a_restart_is_handed_back_to_its_chat(live):
+    from opentrain.kernel.jobs import Jobs
+
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "scripted/none"})
+    p = live.hub.project(live.proj)
+    kid = p.create_session(title="rows", agent="data", parent_id=s["id"])
+    p.store.create("job", {"session_id": s["id"], "kind": "subagent", "title": "rows", "state": "running",
+                           "subagent_session": kid["id"], "time": {"created": time.time()}})
+    Jobs(p)  # what a server start does with the jobs it finds running
+    told = [i for i in p.store.find("inbox", session_id=s["id"]) if i["status"] == "pending"]
+    assert told and f"session_id={kid['id']}" in told[-1]["text"] and "server restart" in told[-1]["text"]
 
 
 def test_status_init_and_versions(live):
