@@ -318,7 +318,11 @@ def observe(job: dict[str, Any], now: float | None = None) -> dict[str, Any] | N
     if job.get("base_model") and out.get("tokens_per_s"):
         from opentrain.recipes.models import active_b
 
-        u = utilization(active_b(job["base_model"]), out["tokens_per_s"], out.get("gpu"))
+        st = rt.get("settings") or {}
+        share = (st["trainable_params"] / st["total_params"]
+                 if st.get("trainable_params") and st.get("total_params") else None)
+        u = utilization(active_b(job["base_model"]), out["tokens_per_s"], out.get("gpu"), trainable_share=share,
+                        checkpointing=st.get("gradient_checkpointing"), devices=int(st.get("devices") or 1))
         if u is not None:
             out["utilization"] = u
     return out or None

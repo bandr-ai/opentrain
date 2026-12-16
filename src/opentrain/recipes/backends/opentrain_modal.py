@@ -231,8 +231,8 @@ if MODE == "train":
                 # warmup_steps under 1 is a ratio of the steps: transformers 5 dropped warmup_ratio
                 config = SFTConfig(
                     output_dir=_saves_of(job_id), num_train_epochs=spec["epochs"],
-                    # 1 until measured: what fits differs by model (a ~248k vocabulary's output scores for one
-                    # 16k-token piece take ~16 GB), so "auto" probes the longest examples once the model is loaded
+                    # 1 until measured: what fits differs by model, vocabulary and length, so "auto" probes the
+                    # longest examples once the model is loaded
                     per_device_train_batch_size=batch["device_batch"],
                     gradient_accumulation_steps=batch["accumulation"],
                     include_num_input_tokens_seen="non_padding",  # real tokens, for speed and GPU use

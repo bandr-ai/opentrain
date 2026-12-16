@@ -92,6 +92,25 @@ def test_gpu_use_reads_the_same_for_any_model_from_three_numbers():
     assert active_b("Qwen/Qwen3-30B-A3B") == 3 and active_b("org/Dense-8B") == 8
 
 
+def test_the_compute_per_token_comes_from_what_the_run_trains_not_an_assumed_method():
+    assert hardware.flops_per_token(0.0, True) == 6 and hardware.flops_per_token(1.0, True) == 8
+    assert hardware.flops_per_token(0.0, False) == 4 and hardware.flops_per_token() == 6  # unknown: LoRA + checkpointing
+    lora = hardware.utilization(4, 150, "A100-80GB", trainable_share=0.01)
+    full = hardware.utilization(4, 150, "A100-80GB", trainable_share=1.0)
+    assert full / lora == pytest.approx(8 / 6.02, rel=0.01)
+    assert hardware.utilization(4, 150, "A100-80GB", devices=2) == pytest.approx(lora / 2, rel=0.01)
+    job = _running(20)
+    job["runtime"]["settings"] = {"trainable_params": 100, "total_params": 100, "gradient_checkpointing": False}
+    assert failures.observe(job, 393)["utilization"] == pytest.approx(
+        hardware.utilization(4, 116, "A100-80GB", trainable_share=1.0, checkpointing=False), rel=0.02)
+
+
+def test_the_optimizer_memory_counted_is_the_runs_own_optimizer():
+    assert runtime.optimizer_bytes("adamw_torch") == 8 and runtime.optimizer_bytes(None) == 8  # unknown: the safe side
+    assert runtime.optimizer_bytes("adamw_bnb_8bit") == 2 and runtime.optimizer_bytes("paged_adamw_8bit") == 2
+    assert runtime.optimizer_bytes("sgd") == 4 and runtime.optimizer_bytes("adafactor") == 4
+
+
 def _running(steps: int, sps: float = 4.47, total: int = 1080, tokens: int = 520, model="Qwen/Qwen3.5-4B",
              quoted: float | None = 8.0, started: float = 0.0, load_s: float = 315.0) -> dict:
     rt: dict = runtime.fold({}, {"event": "started", "gpu": "NVIDIA A100-SXM4-80GB", "memory_gb": 79.3},

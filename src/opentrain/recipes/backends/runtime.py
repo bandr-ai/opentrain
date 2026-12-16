@@ -165,8 +165,22 @@ PROBE_MIN_STEPS = 50
 measured (checked once on this run's longest examples) or 1."""
 
 OPTIMIZER_BYTES = 8
-"""Memory per trainable parameter the first optimizer update adds and a forward and backward never shows: Adam's
-two fp32 moments. Counted against the headroom so a micro-batch that fits the probe also fits the update."""
+"""Memory per trainable parameter the first optimizer update adds and a forward and backward never shows, for an
+optimizer this does not recognise: Adam's two fp32 moments, the common case and the safe side. Counted against the
+headroom so a micro-batch that fits the probe also fits the update (``optimizer_bytes`` reads the run's own)."""
+
+
+def optimizer_bytes(optim: Any) -> float:
+    """State bytes per trainable parameter for the trainer's optimizer setting (its name): 8-bit Adam keeps two
+    bytes, SGD with momentum and Adafactor about four, plain SGD none; anything else counts as Adam in fp32."""
+    name = str(getattr(optim, "value", optim) or "").lower()
+    if "8bit" in name or "8_bit" in name:
+        return 2.0
+    if name.startswith("sgd"):
+        return 4.0
+    if "adafactor" in name:
+        return 4.0
+    return float(OPTIMIZER_BYTES)
 
 PROBE_REPEATS = 2
 """Timed passes per candidate after one untimed warm-up (first-use kernels and allocator growth would otherwise
@@ -238,11 +252,18 @@ def pick_device_batch(step_fn: Callable[[int], float], candidates: list[int], lo
     return max(fits, key=lambda t: t["tokens_per_s"])["device_batch"], trials
 
 
-def _trainable_bytes(model: Any) -> float:
+def params(model: Any) -> tuple[int, int] | None:
+    """(trainable, total) parameters of a model, or None when it cannot tell."""
     try:
-        return float(sum(p.numel() for p in model.parameters() if p.requires_grad)) * OPTIMIZER_BYTES
-    except Exception:  # noqa: BLE001 - unknown: count nothing extra
-        return 0.0
+        ps = list(model.parameters())
+        return sum(p.numel() for p in ps if p.requires_grad), sum(p.numel() for p in ps)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _trainable_bytes(model: Any, optim: Any = None) -> float:
+    n = params(model)
+    return float(n[0]) * optimizer_bytes(optim) if n else 0.0
 
 
 def probe_trainer(trainer: Any, effective: int, log: Callable[[str], None], hint: int | None = None,
@@ -263,6 +284,7 @@ def probe_trainer(trainer: Any, effective: int, log: Callable[[str], None], hint
         return None  # nothing to check: the trainer's own setting stays, and the model is not touched
     data = trainer.train_dataset
     if data is None or not len(data) or "input_ids" not in getattr(data, "column_names", []):
+        log("micro-batch not measured: the training set has no tokenized rows to probe; it keeps its setting")
         return None
     lengths = [len(x) for x in data["input_ids"]]
     longest = sorted(range(len(lengths)), key=lambda i: -lengths[i])
@@ -273,7 +295,7 @@ def probe_trainer(trainer: Any, effective: int, log: Callable[[str], None], hint
     if hasattr(model, "enable_input_require_grads"):
         model.enable_input_require_grads()
     model.train()
-    reserve = _trainable_bytes(model)
+    reserve = _trainable_bytes(model, getattr(trainer.args, "optim", None))
 
     def step(b: int) -> float:
         out = batch = None
@@ -442,5 +464,7 @@ def settings_of(trainer: Any, batch: dict[str, Any], **more: Any) -> dict[str, A
            "device_batch_asked": batch.get("asked"), "trials": batch.get("trials"),
            **{k: batch[k] for k in ("probe_seconds", "longest_tokens", "retried_from", "note") if batch.get(k)},
            "gradient_checkpointing": getattr(args, "gradient_checkpointing", None),
-           "packing": getattr(args, "packing", None), **more}
+           "packing": getattr(args, "packing", None), "optim": str(getattr(getattr(args, "optim", None), "value",
+                                                                            getattr(args, "optim", None)) or "") or None,
+           **dict(zip(("trainable_params", "total_params"), params(getattr(trainer, "model", None)) or ())), **more}
     return {k: v for k, v in out.items() if v is not None}
