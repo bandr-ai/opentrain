@@ -690,6 +690,31 @@ def test_a_model_the_person_picked_stays_unless_they_name_another(tmp_path):
     assert _trains(ctx) == "Qwen/Qwen3.5-9B"
 
 
+def test_words_that_do_not_name_the_model_never_switch_the_persons_pick(tmp_path):
+    """Review of #173: "train on Modal" is the person's words, but no choice of model, so 4B stays."""
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.train import trainer_set
+
+    ctx = _filing(tmp_path)
+    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B")
+    _said(ctx, "train on Modal")
+    out = RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B",
+                                 "model_why": {"why": "they asked", "url": "said:train on Modal"}}).output
+    assert _trains(ctx) == "Qwen/Qwen3.5-4B" and "Suggested model:** Qwen/Qwen3.5-9B" in out
+
+
+@pytest.mark.parametrize("quote, model, named", [
+    ("use the 9B qwen instead", "Qwen/Qwen3.5-9B", True),
+    ("train on Modal", "Qwen/Qwen3.5-9B", False),
+    ("use qwen", "Qwen/Qwen3.5-9B", False),  # names the family both share, not this model
+    ("try llama", "meta-llama/Llama-3.1-8B", True),
+])
+def test_a_quote_names_a_model_by_what_sets_it_apart(quote, model, named):
+    from opentrain.kernel.tools.recipe_design import names_model
+
+    assert names_model(quote, model, "Qwen/Qwen3.5-4B") is named
+
+
 # ------------------------------------------------------------------ whose words the recipe keeps (02-trl)
 
 
@@ -818,6 +843,30 @@ def test_the_brief_shows_the_first_and_latest_messages_each_clipped(tmp_path):
     assert len(shown) == RD.HEARD_MESSAGES and shown[0].startswith("1. message 0 ")
     assert shown[-1].startswith(f"{RD.HEARD_MESSAGES + 3}. message {RD.HEARD_MESSAGES + 2} ")
     assert all(line.endswith("…") for line in shown)
+
+
+def test_a_message_that_repeats_a_sealed_task_never_reaches_the_recipe_agent(tmp_path, monkeypatch):
+    """Review of #173: the arguments were checked against sealed tasks, the person's messages in the brief were not."""
+    import asyncio
+
+    from opentrain.kernel.tool import ToolResult
+    from opentrain.kernel.tools import general
+    from opentrain.kernel.tools import recipe_design as RD
+
+    sealed = "Fix the retry loop in fetch_batch so that a timeout after three attempts raises QuotaError"
+    monkeypatch.setattr(RD, "_sealed_texts", lambda ctx: [sealed])
+    seen = []
+
+    async def subagent(ctx, agent, text, **kw):
+        seen.append(text)
+        return ToolResult("notes", title="", metadata={})
+
+    monkeypatch.setattr(general, "_subagent", subagent)
+    ctx = _chat(tmp_path)
+    _said(ctx, "train a coding helper")
+    _said(ctx, "make sure it can do this: " + sealed)
+    asyncio.run(RD.recipe_design(ctx, goal="a coding helper"))
+    assert seen and "QuotaError" not in seen[0] and RD.WITHHELD in seen[0] and "train a coding helper" in seen[0]
 
 
 def test_the_recipe_agent_researches_the_questions_that_could_change_the_experiment():

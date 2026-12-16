@@ -125,6 +125,9 @@ def _goal(ctx, goal: str | None) -> str:
     return " ".join(str(g).split())
 
 
+WITHHELD = "(withheld: this message repeats a sealed eval task's text)"
+
+
 def brief(ctx, goal: str, tried: str = "", ideas: str = "", observations: str = "") -> tuple[str, dict[str, Any]]:
     """What the recipe agent needs, each part labelled by who it comes from: the person's own messages (the only
     choices that are theirs), the main agent's goal summary, observations and ideas, what was tried, the model and
@@ -134,7 +137,9 @@ def brief(ctx, goal: str, tried: str = "", ideas: str = "", observations: str = 
     base, trainer = _model(ctx)
     kind = _kind(ctx)
     facts: dict[str, Any] = {"goal": goal, "base_model": base, "trainer": trainer, "kind": kind}
-    lines = ["Recipe brief", *_heard(person_messages(ctx, _chat(ctx))), "",
+    sealed = _sealed_texts(ctx)  # a message that repeats a sealed task's text is withheld, like the arguments are
+    heard = [WITHHELD if R.leaks([m], sealed) else m for m in person_messages(ctx, _chat(ctx))]
+    lines = ["Recipe brief", *_heard(heard), "",
              f"Goal summary (the main agent's reading of the request; anything it adds to their words is its "
              f"interpretation, not their choice): {goal}"]
     if observations:
@@ -224,6 +229,8 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "", ideas: st
     chat = _chat(ctx)
     started = time.time()
     text, _facts = brief(ctx, goal, tried, ideas, observations)
+    if R.leaks([text], _sealed_texts(ctx)):  # the whole brief, as the recipe agent would read it
+        raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
     searxng.address()  # warm the local web search while the agent looks at datasets; never waits
     res = await _subagent(ctx, RECIPE_AGENT, text, description="recipe: design")
     filed = _meta(ctx, chat).get("recipe_design") or {}
@@ -272,14 +279,15 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     switch, kept = False, ""
     if base and asked and asked.lower() != base.lower():
         mw = payload.get("model_why") if isinstance(payload.get("model_why"), dict) else {}
-        if _picked_by_recipe(ctx) or _person_said(ctx, chat, str(mw.get("url") or "")):
-            switch = True  # an earlier recipe's pick is not the person's; or they named this one
+        url = str(mw.get("url") or "")
+        if _picked_by_recipe(ctx) or (_person_said(ctx, chat, url) and names_model(url[5:], asked, base)):
+            switch = True  # an earlier recipe's pick is not the person's; or their words name this one
         else:  # the evidence favours another: shown as a suggestion, never dropped without a word
             if not payload.get("suggest_model") and mw.get("why") and mw.get("url"):
                 payload = {**payload, "suggest_model": {"model": asked, "why": mw["why"], "url": mw["url"]}}
             kept = (f" The chat's model {base} is the one the person picked, so it is kept and {asked} is shown "
                     f"as a suggestion. If they asked for {asked}, file again with their words in model_why "
-                    "(said:<their words>).")
+                    "(said:<their words naming it>).")
     if base and not switch:
         payload = {**payload, "base_model": base}
         sm = payload.get("suggest_model")
@@ -438,6 +446,13 @@ def _change_words(r, changes: dict[str, Any]) -> list[str]:
 def _person_said(ctx, chat: str, url: str) -> bool:
     """``url`` is ``said:<words>`` and the words are a choice the person made in one of their messages."""
     return url.startswith("said:") and not_said(person_messages(ctx, chat), url[5:]) is None
+
+
+def names_model(quote: str, model: str, instead_of: str) -> bool:
+    """``quote`` names ``model`` and not just anything: it has a word of the model's name that ``instead_of``'s
+    name lacks ("9b" for Qwen3.5-9B over Qwen3.5-4B), so "train on Modal" never switches a model."""
+    said, theirs = set(_words(quote)), set(_words(instead_of.rsplit("/", 1)[-1]))
+    return bool(said & (set(_words(model.rsplit("/", 1)[-1])) - theirs))
 
 
 def person_messages(ctx, chat: str) -> list[str]:
