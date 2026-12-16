@@ -502,6 +502,25 @@ class Runner:
             pass
         return True
 
+    async def stop(self, sid: str) -> dict[str, Any]:
+        """The person's Stop: the turn is interrupted, and so is every subagent of the chat that is working: those
+        running as jobs (their jobs are cancelled without waking this chat) and one the turn waited on inline
+        (``subagent wait=true``, recipe design). Other jobs (training, GPUs, evals) go on: they are returned,
+        so the person is shown what is still running."""
+        jobs = self.project.services["jobs"]
+        active = jobs.list(sid, active=True)
+        followed = [j for j in active if j.get("kind") == "subagent"]
+        for j in followed:
+            jobs.cancel(j["id"], quiet=True)
+        # the inline ones first: then the turn's cancelled call finds its subagent idle and starts no job for it
+        inline = [c["id"] for c in self.store.find("session", parent_id=sid) if self.busy(c["id"])
+                  and c["id"] not in {j.get("subagent_session") for j in followed}]
+        for child in inline:
+            await self.interrupt(child)
+        return {"interrupted": await self.interrupt(sid), "subagents": len(followed) + len(inline),
+                "running": [{k: j.get(k) for k in ("id", "kind", "title", "detail", "progress")}
+                            for j in active if j.get("kind") != "subagent"]}
+
     async def wait_idle(self, sid: str, timeout: float | None = None) -> None:
         t = self.tasks.get(sid)
         if t and not t.done():

@@ -1,6 +1,6 @@
 import { displayTitle } from "./names";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, events, Message, Session } from "../api";
+import { api, ApiError, events, Job, Message, Session } from "../api";
 import { go, useApp } from "../App";
 import { toastError } from "../ui";
 import { useResource } from "../useResource";
@@ -132,6 +132,11 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
   const shownJobs = new Set<string>(messages.flatMap((m) => m.parts.map((p) => p.tool?.metadata?.job_id)
     .filter((j): j is string => typeof j === "string" && !!jobById[j])));
   const sessionJobs = jobs.filter((j) => j.session_id === sid && j.state === "running");
+  // after Stop, until the chat works again: how many subagents it stopped, and which jobs go on
+  const [stopped, setStopped] = useState<{ sid: string; subagents: number } | null>(null);
+  useEffect(() => { if (isBusy) setStopped(null); }, [isBusy]);
+  const stop = (id: string) => api.post<{ subagents: number }>(`/api/session/${id}/interrupt`, { stop_subagents: true })
+    .then((r) => setStopped({ sid: id, subagents: r.subagents })).catch(toastError);
 
   // autonomous mode: the chat's own setting once it exists, the remembered default before
   const [autoDefault, setAutoDefault] = useAutonomousDefault();
@@ -195,12 +200,26 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
         {perms.map((p) => <PermissionAsk key={p.id} p={p} onDone={reloadAsks} />)}
         {questions.map((q) => <QuestionAsk key={q.id} q={q} onDone={reloadAsks} />)}
         {isBusy && state !== "waiting" && <Working messages={messages} />}
+        {stopped?.sid === sid && !isBusy && <StopNote subagents={stopped.subagents} running={sessionJobs.filter((j) => j.kind !== "subagent")} />}
         <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} commands={commands}
           autonomous={autonomous} setAutonomous={setAutonomous}
           redirect={isBusy && state !== "waiting"} waiting={state === "waiting"}
-          onStop={sid && isBusy ? () => { api.post(`/api/session/${sid}/interrupt`).catch(toastError); } : undefined}
+          onStop={sid && isBusy ? () => { void stop(sid); } : undefined}
           placeholder={state === "waiting" ? "Type your answer…" : isBusy ? "Redirect the current turn…" : sid ? "Reply…" : "what should the model get better at?"} />
       </div>
     </aside>
+  );
+}
+
+/** What the person's Stop left running: it stops the agent and its subagents, never a training run or a GPU. */
+function StopNote({ subagents, running }: { subagents: number; running: Job[] }) {
+  return (
+    <div className="msg-synth" role="status">
+      <span>Stopped the agent{subagents ? ` and ${subagents} subagent${subagents === 1 ? "" : "s"}` : ""}.
+        {running.length > 0 && " Still running: "}
+        {running.map((j, i) => <span key={j.id}>{i > 0 && "; "}{j.kind} job {j.title}{j.detail ? ` (${j.detail})` : ""} · <button type="button" className="btn sm ghost"
+          onClick={() => api.post(`/api/job/${j.id}/cancel?keep=1`).catch(toastError)}>stop it</button></span>)}
+      </span>
+    </div>
   );
 }

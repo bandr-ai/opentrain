@@ -153,8 +153,8 @@ def cmd_run(a: argparse.Namespace) -> int:
                 c.post(f"/api/session/{sid}/wait", {"timeout": 24 * 3600})
                 break
     except KeyboardInterrupt:
-        c.post(f"/api/session/{sid}/interrupt")
-        print("\ninterrupted", file=sys.stderr)
+        stopped = c.post(f"/api/session/{sid}/interrupt", {"stop_subagents": True})
+        print(f"\n{_stopped_line(stopped)}", file=sys.stderr)
         return 130
     except ClientError as exc:
         print(f"opentrain run: {exc.message}", file=sys.stderr)
@@ -181,6 +181,16 @@ def _subject(inp: Any) -> str:
             extra = f" ({inp['method']})" if k == "name" and isinstance(inp.get("method"), str) else ""
             return v[:60] + extra
     return ""
+
+
+def _stopped_line(stopped: dict[str, Any]) -> str:
+    """What Ctrl-C stopped (the agent and its subagents), and the jobs that go on, each with how to stop it."""
+    n = stopped.get("subagents") or 0
+    line = "interrupted" + (f" the agent and {n} subagent{'s' * (n != 1)}" if n else "")
+    for j in stopped.get("running") or []:
+        line += (f"\n  still running: {j['kind']} job {j['id']} ({j['title']}"
+                 f"{', ' + j['detail'] if j.get('detail') else ''}); stop it: ot jobs stop job_id={j['id']}")
+    return line
 
 
 def _active_jobs(c, sid: str) -> list[dict[str, Any]]:
