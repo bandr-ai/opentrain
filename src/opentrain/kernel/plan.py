@@ -111,6 +111,9 @@ def _rules(i: int, then: Any) -> list[dict[str, str]]:
     """A step's decision rules, written before it runs: what each kind of result leads to next."""
     if not then:
         return []
+    if isinstance(then, str):  # one rule in a sentence ("beats base: promote; within noise: doctor"), the form
+        # models write most often: kept as it was written instead of refused and sent again
+        return [{"if": "when it ends", "next": then.strip()[:320]}]
     if not isinstance(then, list) or len(then) > 4:
         raise PlanError(f"step {i + 1}: then is a list of up to 4 {{if, next}} rules")
     out = []

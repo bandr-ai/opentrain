@@ -793,10 +793,14 @@ class Runner:
     def _account(self, sid: str, mid: str, usage: llm.Usage, cost: float) -> None:
         s = self.project.session(sid)
         tok = s.get("tokens") or {}
+        # every billing type is kept: cache writes cost more than plain input (1.25x, or 2x on the 1-hour TTL)
+        # and are often the largest part of a long chat's bill
         self.store.update("session", sid, {"cost": round((s.get("cost") or 0.0) + cost, 6),
                                            "tokens": {"input": tok.get("input", 0) + usage.input,
                                                       "output": tok.get("output", 0) + usage.output,
-                                                      "cache_read": tok.get("cache_read", 0) + (usage.cache_read or 0)}})
+                                                      "cache_read": tok.get("cache_read", 0) + (usage.cache_read or 0),
+                                                      "cache_write": tok.get("cache_write", 0) + (usage.cache_write or 0),
+                                                      "requests": tok.get("requests", 0) + (usage.requests or 0)}})
 
     # ------------------------------------------------------------------ parts
 

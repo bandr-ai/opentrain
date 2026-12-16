@@ -578,6 +578,24 @@ async def session_messages(request: web.Request):
     return ok(p.messages(request.match_info["sid"]))
 
 
+@routes.get("/api/session/{sid}/part/{pid}/output")
+async def part_output(request: web.Request):
+    """The whole output of a tool call too long to show inline (``kernel/tool.py`` saved it), for the chat's
+    tool dropdown. Only a file under the project's ``tool-output`` folder is served."""
+    from opentrain.kernel.tool import SPILL_DIR
+
+    p = project_of(request)
+    part = p.store.get("part", request.match_info["pid"]) or {}
+    if part.get("session_id") != request.match_info["sid"]:
+        raise ApiError(404, "no such part in this chat")
+    path = ((part.get("tool") or {}).get("metadata") or {}).get("full_output")
+    root = (Path(p.state) / SPILL_DIR).resolve()
+    f = Path(path).resolve() if isinstance(path, str) and path else None
+    if f is None or root not in f.parents or not f.is_file():
+        raise ApiError(404, "this call's whole output was not saved")
+    return ok({"output": f.read_text(errors="replace")})
+
+
 @routes.post("/api/pair")
 async def pair(request: web.Request):
     code = request.app[AUTH].pair()
