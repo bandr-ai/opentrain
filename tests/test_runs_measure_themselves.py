@@ -492,11 +492,17 @@ def test_the_first_update_running_out_of_memory_retries_smaller_only_when_the_ru
 
 # ------------------------------------------------------------------ what earlier runs measured
 
-def _finished(model="org/Some-4B", tps=150, sps=4.0, device="NVIDIA A100-SXM4-80GB", db=2, effective=8, steps=40):
-    return {"id": "job_1", "kind": "train", "base_model": model, "method": "sft",
+SHAPE = {"method": "sft", "lora_rank": 32, "max_tokens": 16384, "framework": "", "extra": {}}
+
+
+def _finished(model="org/Some-4B", tps=150, sps=4.0, device="NVIDIA A100-SXM4-80GB", db=2, effective=8, steps=40,
+              shape=SHAPE, **job):
+    return {"id": job.pop("id", f"job_{device}_{tps}_{sps}"), "kind": "train", "base_model": model, "method": "sft",
+            "state": "succeeded", "shape": shape,
             "observed": {"tokens_per_s": tps, "seconds_per_step": sps, "steps_measured": steps, "peak_memory_gb": 30},
-            "runtime": {"device": device, "settings": {"device_batch": db, "effective": effective},
-                        "versions": {"torch": "x"}}}
+            "runtime": {"device": device, "settings": {"device_batch": db, "effective": effective,
+                                                       "longest_tokens": 700},
+                        "versions": {"torch": "x"}}, **job}
 
 
 def test_a_measured_run_is_kept_per_model_gpu_and_length_band():
@@ -505,14 +511,80 @@ def test_a_measured_run_is_kept_per_model_gpu_and_length_band():
     assert measured.record({**_finished(), "observed": {"tokens_per_s": 150, "seconds_per_step": 4,
                                                         "steps_measured": 3}}) is None  # too few steps to trust
     rec = measured.record(_finished())
-    assert rec["gpu"] == "A100-80GB" and rec["band"] == 128  # 150 * 4 / 8 = 75 tokens a row
+    assert rec["gpu"] == "A100-80GB" and rec["band"] == 128 and rec["longest_tokens"] == 700  # 150*4/8 = 75 a row
     measured.record(_finished(device="NVIDIA L40S", tps=300, sps=2.0))  # twice as fast, the same 75 tokens a row
     assert measured.best("org/Some-4B", "sft", 75, ["L40S", "A100-80GB"])["tokens_per_s"] == 300
     assert measured.best("org/Some-4B", "sft", 75, ["H100"])["gpu"] in ("L40S", "A100-80GB")  # any GPU, scaled later
     assert measured.best("org/Other-4B", "sft") is None and measured.best("org/Some-4B", "rl") is None
-    assert measured.hints("org/Some-4B", "sft", 8, 75) == {"NVIDIA L40S": 2, "NVIDIA A100-SXM4-80GB": 2}
-    assert measured.hints("org/Some-4B", "sft", 3, 75) == {}  # 2 does not divide an effective batch of 3
-    assert measured.hints("org/Some-4B", "sft", 8, 5000) == {}  # longer rows need their own measurement
+    assert measured.hints("org/Some-4B", "sft", 8, 75, SHAPE) == {"NVIDIA L40S": 2, "NVIDIA A100-SXM4-80GB": 2}
+    assert measured.hints("org/Some-4B", "sft", 3, 75, SHAPE) == {}  # 2 does not divide an effective batch of 3
+    assert measured.hints("org/Some-4B", "sft", 8, 5000, SHAPE) == {}  # longer rows need their own measurement
+
+
+def test_a_micro_batch_is_handed_on_only_to_a_run_of_the_same_shape_and_known_length():
+    from opentrain.recipes import measured
+
+    measured.record(_finished())
+    assert measured.hints("org/Some-4B", "sft", 8, None, SHAPE) == {}  # length unknown: probe instead
+    assert measured.hints("org/Some-4B", "sft", 8, 75, None) == {}  # shape unknown: probe instead
+    for changed in ({**SHAPE, "max_tokens": 4096}, {**SHAPE, "lora_rank": 64}, {**SHAPE, "framework": "trl"},
+                    {**SHAPE, "extra": {"gradient_checkpointing": False}}, {**SHAPE, "extra": {"load_in_4bit": True}}):
+        assert measured.hints("org/Some-4B", "sft", 8, 75, changed) == {}, changed
+
+    from opentrain.kernel.plugs import TrainSpec
+
+    spec = TrainSpec(base_model="m", data=Path("x"), extra={"device_batch": "auto", "runtime_hint": {"x": 1},
+                                                             "packing": True, "some_new_setting": 3})
+    assert measured.shape(spec)["extra"] == {"packing": True, "some_new_setting": 3}  # unknown settings count
+
+
+def test_a_run_that_ran_out_of_memory_or_failed_never_becomes_a_known_fit():
+    from opentrain.recipes import measured
+
+    assert measured.record(_finished(state="failed", error="OutOfMemoryError: CUDA out of memory")) is None
+    rec = measured.record(_finished(state="failed", error="the server restarted during the job"))
+    assert rec["device_batch"] is None and rec["tokens_per_s"] == 150  # its pace counts, not its micro-batch
+    assert measured.hints("org/Some-4B", "sft", 8, 75, SHAPE) == {}
+
+
+def test_a_quote_says_which_earlier_runs_it_rests_on_and_takes_their_median():
+    import time as _time
+
+    from opentrain.recipes import measured
+
+    for i, tps in enumerate((100, 400, 150)):  # one run fast, one slow: the median is the middle
+        measured.record(_finished(tps=tps, sps=600 / tps, id=f"j{i}"))
+    exact = measured.best("org/Some-4B", "sft", 75, ["A100-80GB"])
+    assert exact["tokens_per_s"] == 150 and exact["runs"] == 3 and exact["match"] == "exact"
+    assert "median of 3 earlier runs" in exact["evidence"] and "newest today" in exact["evidence"]
+    assert measured.best("org/Some-4B", "sft", 75, ["H100"])["match"] == "other GPU"
+    far = measured.best("org/Some-4B", "sft", 3000, ["A100-80GB"])
+    assert far["match"] == "other length" and "not this run's 4096" in far["evidence"]
+    old = measured.load()
+    for r in old:
+        r["at"] = _time.time() - 40 * 86400
+    measured.path().write_text(__import__("json").dumps(old))
+    assert measured.best("org/Some-4B", "sft", 75) is None  # stale: the rule of thumb again
+
+
+def test_two_jobs_finishing_together_both_land_and_repeats_do_not_evict_other_models():
+    import threading
+
+    from opentrain.recipes import measured
+
+    jobs = [_finished(model=f"org/M{i % 4}-4B", id=f"j{i}") for i in range(40)]
+    threads = [threading.Thread(target=measured.record, args=(j,)) for j in jobs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    rows = measured.load()  # readable, and every model kept its newest runs
+    assert {r["base_model"] for r in rows} == {f"org/M{i}-4B" for i in range(4)}
+    assert all(sum(r["base_model"] == f"org/M{i}-4B" for r in rows) == measured.PER_CONFIG for i in range(4))
+    for i in range(30):  # many repeats of one model
+        measured.record(_finished(model="org/M0-4B", id=f"again{i}"))
+    assert sum(r["base_model"] == "org/M1-4B" for r in measured.load()) == measured.PER_CONFIG
+    assert not list(measured.path().parent.glob("measured.*.tmp"))
 
 
 def test_a_quote_uses_the_measured_pace_of_this_model_before_the_rule_of_thumb(tmp_path):
@@ -528,12 +600,17 @@ def test_a_quote_uses_the_measured_pace_of_this_model_before_the_rule_of_thumb(t
                               for _ in range(400)))
     spec = TrainSpec(base_model="org/Some-4B", data=data, method="sft", epochs=2)
     guess = mb.quote(spec)
-    assert "rules of thumb" in guess["basis"]
+    assert "rules of thumb" in guess["basis"] and "measured_from" not in guess
     per_row = guess["breakdown"]["trained_tokens"] / 2 / guess["breakdown"]["examples"]
-    measured.record(_finished(tps=150, sps=150 * 0 + per_row * 8 / 150))  # the same band as this run
+    measured.record(_finished(tps=150, sps=per_row * 8 / 150))  # the same band as this run
     q = mb.quote(spec)
-    assert q["basis"] == "measured on an earlier run of this model" and "150 tokens/s measured on A100-80GB" in q["note"]
+    assert q["basis"].startswith("measured on an earlier run of this model (") and "150 tokens/s measured on" in q["note"]
+    assert q["measured_from"]["runs"] == 1 and "earlier run of this model" in q["note"]
     assert q["minutes"] > guess["minutes"]  # 150 tokens/s, not the ~2,000 the rule of thumb assumes for 4B
+    smoke = mb.quote(spec, {"seconds_per_step": 2.0, "gpu": "A100-80GB"})
+    assert smoke["basis"] == "measured by the smoke run"  # this run's own smoke run comes first
+    rl = mb.quote(TrainSpec(base_model="org/Some-4B", data=data, method="rl", epochs=1))
+    assert "measured_from" not in rl  # RL keeps its own estimate
 
 
 def test_a_launch_hands_the_worker_what_fit_before_unless_the_batch_was_set():
@@ -541,10 +618,12 @@ def test_a_launch_hands_the_worker_what_fit_before_unless_the_batch_was_set():
     from opentrain.recipes import measured
     from opentrain.recipes.service import _with_hints
 
-    measured.record(_finished())
-    b = {"trained_tokens": 75 * 400 * 2, "examples": 400}
     spec = TrainSpec(base_model="org/Some-4B", data=Path("x"), method="sft", epochs=2, batch_size=8)
+    measured.record(_finished(shape=measured.shape(spec)))
+    b = {"trained_tokens": 75 * 400 * 2, "examples": 400}
     assert _with_hints(spec, b).extra["runtime_hint"] == {"NVIDIA A100-SXM4-80GB": 2}
     pinned = TrainSpec(base_model="org/Some-4B", data=Path("x"), method="sft", epochs=2, extra={"device_batch": 1})
     assert "runtime_hint" not in _with_hints(pinned, b).extra  # what the agent set is theirs
     assert "runtime_hint" not in _with_hints(TrainSpec(base_model="org/Some-4B", data=Path("x"), method="rl"), b).extra
+    longer = TrainSpec(base_model="org/Some-4B", data=Path("x"), method="sft", epochs=2, max_tokens=32768)
+    assert "runtime_hint" not in _with_hints(longer, b).extra  # another shape: probed, not assumed

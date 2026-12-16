@@ -227,14 +227,14 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
     opts = hardware.options(spec.base_model, spec.method, b["sample_s"] + b["train_s"] + b["teacher_s"],
                             gpus=gpus, setup_s=b["setup_s"], measured_on=measured_on,
                             sec_per_step=sps, steps=b["steps"],
-                            basis=(f"measured {before['tokens_per_s']:,} tokens/s on an earlier run of this model "
-                                   f"on {before['gpu']}") if before else None)
+                            basis=(f"measured {before['tokens_per_s']:,} tokens/s: {before['evidence']}")
+                            if before else None)
     dearest = max(opts, key=lambda o: o["usd"])
     first = next(o for o in opts if o["gpu"] == gpus[0])
     usd = round(first["usd"] * PAD, 4)
     work = (f"{b['steps']} steps at {sps} s/step, measured by the smoke run" if sps else
-            _work_line(spec, b) + (f" at {before['tokens_per_s']:,} tokens/s measured on {before['gpu']}"
-                                   if before else ""))
+            _work_line(spec, b) + (f" at {before['tokens_per_s']:,} tokens/s measured on {before['gpu']} "
+                                   f"({before['evidence']})" if before else ""))
     method = "Agent RL" if weighted else spec.method
     if weighted:
         work = f"{len(rows)} trajectories, one reward-weighted update"
@@ -244,8 +244,10 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
             + (f"; up to ${dearest['usd']:.2f} if Modal runs it on {dearest['gpu']}" if dearest is not first else "")
             + ".")
     return {"usd": usd, "gpus": gpus, "minutes": first["minutes"], "steps": b["steps"],
-            "basis": "measured by the smoke run" if sps else "measured on an earlier run of this model" if before
-            else "throughput rules of thumb (the run measures itself once it starts)",
+            "basis": "measured by the smoke run" if sps else f"measured on an earlier run of this model ({before['match']})"
+            if before else "throughput rules of thumb (the run measures itself once it starts)",
+            **({"measured_from": {k: before.get(k) for k in ("match", "gpu", "band", "runs", "evidence")}}
+               if before and not sps else {}),
             "breakdown": {k: round(v) if isinstance(v, float) else v for k, v in b.items()}, "options": opts,
             "note": note}
 
