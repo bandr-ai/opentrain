@@ -5,9 +5,6 @@ import "./styles.css";
 import "./revamp.css";
 import "./surfaces.css";
 import "./conversation.css";
-import { applyLettering } from "./sketch";
-
-applyLettering();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

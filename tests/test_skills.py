@@ -182,9 +182,9 @@ def test_a_verb_call_that_cannot_resolve_still_counts_toward_stopping_the_turn()
     assert guard.stop and stopped
 
 
-def test_the_sketch_style_is_a_skill_loaded_when_pages_are_made_not_in_every_prompt(tmp_path, monkeypatch):
-    """The style (~480 tokens) rode in every train chat's system prompt, and again on every resumed Codex or
-    Cursor turn, whether or not a page was made. The prompt points to it; a project's own version wins."""
+def test_no_sketch_style_is_bundled_and_a_project_can_still_bring_its_own_page_skill(tmp_path, monkeypatch):
+    """The hand-drawn page style is gone: no bundled skill, nothing in the prompt sends the agent to one. A project
+    that wants its own page style can still add a skill, and it loads."""
     from types import SimpleNamespace
 
     from opentrain.kernel import prompt
@@ -194,12 +194,12 @@ def test_the_sketch_style_is_a_skill_loaded_when_pages_are_made_not_in_every_pro
     monkeypatch.setattr('opentrain.kernel.context.environment', lambda _: 'test environment')
     project = SimpleNamespace(directory=tmp_path)
     text = system_prompt(project, SimpleNamespace(name='train', prompt='Help with training'))
-    assert 'native sketch renderer' not in text and 'excalidraw-diagram' in text  # listed among the skills
-    assert '`excalidraw-diagram`' in prompt.DEFAULT
-    folder = tmp_path / '.opentrain/skills/excalidraw-diagram'
+    assert 'excalidraw' not in text.lower() and 'excalidraw' not in prompt.DEFAULT.lower()
+    assert not any('excalidraw' in name for name in Skills(tmp_path).all())
+    folder = tmp_path / '.opentrain/skills/page-style'
     folder.mkdir(parents=True)
-    (folder / 'SKILL.md').write_text('---\nname: excalidraw-diagram\n---\nUse my project sketch preference.')
-    assert 'Use my project sketch preference.' in Skills(tmp_path).get('excalidraw-diagram').body
+    (folder / 'SKILL.md').write_text('---\nname: page-style\n---\nUse my project page preference.')
+    assert 'Use my project page preference.' in Skills(tmp_path).get('page-style').body
 
 
 def test_every_playbook_names_calls_the_agent_can_make():

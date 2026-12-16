@@ -101,3 +101,4 @@ def test_flow_groups_only_explicit_adjacent_parallel_steps():
     assert html.count('class="flow-stage"') == 3
     assert html.count("Planned in parallel") == 1
     assert "Workflow snapshot" in html
+    assert "<svg" not in html  # plain bordered boxes, no hand-drawn outline

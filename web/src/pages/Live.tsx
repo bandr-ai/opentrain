@@ -7,8 +7,7 @@ import { useResource } from "../useResource";
 import { LiveLog } from "./LiveLog";
 import { LiveRun } from "./LiveRun";
 import { Artifact, EarlierPages, LiveDocument, livePages } from "./Artifacts";
-import { groupSteps, planPending, PlanView, stationOf, usePlan } from "./Plan";
-import { Station } from "../sketch";
+import { groupSteps, planPending, PlanView, Station, stationOf, usePlan } from "./Plan";
 import { ThisRun } from "./Recipes";
 import { RecipeDesignLive } from "./RecipeLive";
 
@@ -170,17 +169,17 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   const empty = !recent.length && !status && !waiting && !firstApproval && !doc.shown && !evidence;
 
   return (
-    <div className="now live-view sk-live" ref={root}>
+    <div className="now live-view live-panel" ref={root}>
       {doc.pending && <div className="live-new-wrap"><button className="live-new" onClick={showNew}>New findings ↑</button></div>}
       {firstApproval ? <PlanView sid={sid} /> : waiting && <Waiting page={asks.q.length + asks.p.length + asks.perms.length ? undefined : pages[0]} />}
       {status}
-      {showPlan && <PlanSketch stations={stations} active={at} onPlan={onPlan} />}
+      {showPlan && <PlanMap stations={stations} active={at} onPlan={onPlan} />}
       {running.length > 0 && <section className="live-evidence" aria-label="Current work">
         {running.map((j) => <LiveRun key={j.id} job={j} />)}
       </section>}
       {doc.shown && <LiveDocument shown={doc.shown} headRef={head}
         folded={doc.shown.kind === "recipe_design" && running.length > 0} />}
-      {!firstApproval && done.length > 0 && <section className="sk-results">
+      {!firstApproval && done.length > 0 && <section className="live-results">
         <h3 className="live-k">{finished ? "Results" : "Latest results"}</h3>
         {done.map((j) => <ResultRow key={j.id} job={j} />)}
       </section>}
@@ -203,7 +202,7 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
 type PlanNode = Station & { parallel?: string; cancelled: boolean };
 
 /** A declared group describes intent. Jobs running together are direct evidence. */
-function PlanSketch({ stations, active, onPlan }: { stations: PlanNode[]; active: number; onPlan?: () => void }) {
+function PlanMap({ stations, active, onPlan }: { stations: PlanNode[]; active: number; onPlan?: () => void }) {
   const rows: PlanNode[][] = [];
   for (const step of stations) {
     const last = rows[rows.length - 1];
@@ -247,7 +246,7 @@ function PlanSketch({ stations, active, onPlan }: { stations: PlanNode[]; active
 
 const STATION_WORD: Record<Station["state"], string> = { done: "done", failed: "failed", running: "running", todo: "planned", skipped: "dropped" };
 
-/** One finished job: a hand-drawn mark for how it ended, what it measured, and a link to its log. */
+/** One finished job: a mark for how it ended, what it measured, and a link to its log. */
 function ResultRow({ job: j }: { job: Job }) {
   const m = measured(j);
   const mark = j.state === "failed" ? "failed" : j.state === "cancelled" ? "skipped" : "done";
@@ -256,13 +255,13 @@ function ResultRow({ job: j }: { job: Job }) {
   const rel = !r || r.state === "not_needed" ? null : r.state === "released" ? { text: "machine released", warn: false }
     : r.state === "failed" ? { text: "machine may still be running", warn: true } : { text: "release unconfirmed", warn: true };
   return (
-    <a className="sk-result" href={`#/jobs/${j.id}`}>
+    <a className="live-result" href={`#/jobs/${j.id}`}>
       <span className={`res-dot st-${mark}`} aria-hidden="true">{mark === "failed" ? "✕" : mark === "skipped" ? "–" : "✓"}</span>
       <div><b>{j.title}</b>
         <span>{m && m.graded ? `${m.passed} of ${m.graded} passed` : j.state === "failed" ? "failed before measuring anything" : j.state === "cancelled" ? "cancelled" : j.kind === "train" ? "training finished" : "finished"}
-          {j.time?.ended ? ` · ${ago(j.time.ended)}` : ""}{rel && <span className={rel.warn ? "sk-rel warn" : "sk-rel"}> · {rel.text}</span>}</span>
-        {j.state === "failed" && j.error && <span className="sk-err">{j.error.slice(0, 200)}</span>}</div>
-      {pct !== null && <span className="sk-meter" aria-hidden="true"><i style={{ width: `${Math.max(pct * 100, 3)}%` }} /></span>}
+          {j.time?.ended ? ` · ${ago(j.time.ended)}` : ""}{rel && <span className={rel.warn ? "live-rel warn" : "live-rel"}> · {rel.text}</span>}</span>
+        {j.state === "failed" && j.error && <span className="live-err">{j.error.slice(0, 200)}</span>}</div>
+      {pct !== null && <span className="live-meter" aria-hidden="true"><i style={{ width: `${Math.max(pct * 100, 3)}%` }} /></span>}
       <span aria-hidden="true" className="faint">↗</span>
     </a>
   );

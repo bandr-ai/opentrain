@@ -43,14 +43,14 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     assert.equal(await panel.getByRole("button", { name: /^Approve & run · est\./ }).count(), 0, "the approved plan still asks");
     const doc = panel.getByRole("article", { name: "Testing import fixes" });
     const current = panel.getByRole("region", { name: "Current work" });
-    const sketch = panel.getByRole("region", { name: "Plan progress" });
-    await sketch.getByText("Try two tasks").waitFor();
+    const planMap = panel.getByRole("region", { name: "Plan progress" });
+    await planMap.getByText("Try two tasks").waitFor();
     await doc.frameLocator("iframe").getByText("Check imports").waitFor();
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 844 });
       if (width === 390) await page.getByRole("tab", { name: /Live & details/ }).click();
       await current.waitFor();
-      // Rough.js redraws the resized SVGs via ResizeObserver after the pane is revealed.
+      // let fonts load and the resized pane lay out before measuring it
       await panel.evaluate(async el => {
         await el.ownerDocument.fonts.ready;
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -71,13 +71,8 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     await writeFile(process.env.OT_EXPERIMENT_RELEASE, "finish");
     await current.waitFor({ state: "detached" });
     await doc.waitFor();
-    await panel.locator(".sk-results").waitFor();
-    assert.ok((await doc.boundingBox()).y < (await panel.locator(".sk-results").boundingBox()).y);
-    const dot = panel.locator(".sk-results .sk-dot").first();
-    const sketchTheme = await page.addStyleTag({ content: "svg * { fill: currentColor !important }" });
-    const [fill, ink] = await dot.evaluate(el => [getComputedStyle(el.querySelector(".sk-fill")).backgroundColor, getComputedStyle(el).color]);
-    assert.notEqual(fill, ink, "a theme that recolors SVG icons does not paint sketch backgrounds in ink");
-    await sketchTheme.evaluate(el => el.remove());
+    await panel.locator(".live-results").waitFor();
+    assert.ok((await doc.boundingBox()).y < (await panel.locator(".live-results").boundingBox()).y);
     await tab("Runs").click();
     await panel.getByText(outcome(0, 2)).first().waitFor({ timeout: 10000 });
     await page.reload();
@@ -105,10 +100,10 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     await history.getByText("Review sessions").click();
     await history.locator("pre").first().waitFor();
     assert.equal(await usage.getByRole("meter", { name: "Budget committed" }).locator("i").count(), 20);
-    await sketch.getByText("Planned in parallel").waitFor();
-    const first = await sketch.getByText("Train candidate").boundingBox();
-    const base = await sketch.getByText("Evaluate base").boundingBox();
-    const candidate = await sketch.getByText("Evaluate candidate").boundingBox();
+    await planMap.getByText("Planned in parallel").waitFor();
+    const first = await planMap.getByText("Train candidate").boundingBox();
+    const base = await planMap.getByText("Evaluate base").boundingBox();
+    const candidate = await planMap.getByText("Evaluate candidate").boundingBox();
     assert.ok(first.y < base.y && base.x < candidate.x && Math.abs(base.y - candidate.y) < 2);
     await tab("Plan").click();
     await panel.getByText("Planned in parallel · compare").first().waitFor();
