@@ -21,12 +21,17 @@ def lora(spec: dict[str, Any]):
 def reporter(stopped: list[bool]):
     from transformers import TrainerCallback
 
+    last = [None]  # the latest training loss, carried on a validation step so the loss curve is not pulled to 0
+
     class Report(TrainerCallback):
         def on_log(self, args, state, control, logs=None, **kw):
             logs = logs or {}
             if "loss" in logs or "reward" in logs:  # Trainer logs "loss"; GRPO adds "reward", "kl", ...
+                last[0] = logs.get("loss", last[0])
                 common.step(state.global_step, state.max_steps, logs.get("loss"), reward=logs.get("reward"),
                             kl=logs.get("kl"))
+            if "eval_loss" in logs:  # SFT's held-out rows (see ``held_out``): drawn with the training loss
+                common.step(state.global_step, state.max_steps, last[0], val_loss=logs["eval_loss"])
 
         def on_step_end(self, args, state, control, **kw):
             if common.stop_requested() and not stopped[0]:
@@ -65,18 +70,52 @@ def sft_examples(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=Non
     return out
 
 
+MIN_HELD_OUT = 20
+"""Fewer distinct rows than this: nothing is held out (a validation loss on one or two rows is noise, and the
+rows are worth more trained on)."""
+
+
+def held_out(rows: list[dict[str, Any]], fraction: float, seed: int = 0):
+    """Rows to train on and rows to measure validation loss on, split by session before windowing (all parts of a
+    trace on one side), as the Tinker loop splits (``data/diagnostics.validation_split``)."""
+    import hashlib
+    import json
+
+    if not 0 <= fraction < 1:
+        raise ValueError("validation_fraction must be between 0 and 1")
+
+    def key(row):
+        return (row.get("meta") or {}).get("trace") or hashlib.sha256(
+            json.dumps(row.get("messages"), sort_keys=True, default=str).encode()).hexdigest()
+
+    keys = sorted({key(r) for r in rows}, key=lambda k: hashlib.sha256(f"{seed}:{k}".encode()).hexdigest())
+    if not fraction or len(keys) < MIN_HELD_OUT:
+        return rows, []
+    held = set(keys[:max(1, round(len(keys) * fraction))])
+    return [r for r in rows if key(r) not in held], [r for r in rows if key(r) in held]
+
+
 def sft(spec, rows, s):
     from datasets import Dataset
     from trl import SFTConfig, SFTTrainer
 
-    data = sft_examples(spec, rows)
-    device = int((spec.get("extra") or {}).get("device_batch", 4))
+    extra = spec.get("extra") or {}
+    train, val = held_out(rows, float(extra.get("validation_fraction", .05)), int(extra.get("seed", 0)))
+    data = sft_examples(spec, train)
+    device = int(extra.get("device_batch", 4))
+    evals = {}
+    if val:
+        common.log(f"validation: {len(val)} of {len(rows)} rows held out; loss on them every "
+                   f"{int(extra.get('validation_every', 20))} steps")
+        evals = {"eval_strategy": "steps", "eval_steps": max(1, int(extra.get("validation_every", 20))),
+                 "per_device_eval_batch_size": device}
     cfg = SFTConfig(num_train_epochs=spec["epochs"], per_device_train_batch_size=device,
                     gradient_accumulation_steps=max(1, int(spec["batch_size"]) // device),
                     lr_scheduler_type="cosine", warmup_steps=0.05, max_length=spec["max_tokens"],
-                    **common_args(spec, s))
+                    **evals, **common_args(spec, s))
+    held = {"eval_dataset": Dataset.from_list(sft_examples(spec, val))} if val else {}
     return lambda cb: SFTTrainer(model=spec["base_model"], args=cfg, train_dataset=Dataset.from_list(data),
-                                 peft_config=lora(spec), callbacks=[cb])
+                                 peft_config=lora(spec), callbacks=[cb], **held)
 
 
 def grpo_reward(score):

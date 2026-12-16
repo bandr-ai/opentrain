@@ -905,12 +905,12 @@ svg.monkey > rect { fill: var(--pixel) !important; }
 .run .label { color: var(--faint); }
 
 /* charts */
-.chart { margin: 6px 0 10px; }
+.chart { margin: 6px 0 10px; min-width: 0; }
 .chart figcaption { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
 .chart figcaption .label { color: var(--faint); }
 .chart figcaption b { font-variant-numeric: tabular-nums; font-weight: 500; }
-.chart-box { position: relative; }
-.chart-box svg { display: block; overflow: hidden; }
+.chart-box { position: relative; min-width: 0; overflow: hidden; }
+.chart-box svg { display: block; overflow: hidden; position: absolute; inset: 0 auto auto 0; }
 .chart .grid { stroke: var(--line); stroke-width: 1; }
 .chart .axis { stroke: var(--line-strong); stroke-width: 1; }
 .chart .axis-t { fill: var(--faint); font: 10.5px var(--mono); }
@@ -1560,6 +1560,16 @@ body { letter-spacing: -0.005em; }
 /* the main document: the app draws its heading, the page follows without a frame */
 .live-doc { display: grid; gap: var(--sp-2); min-width: 0; }
 .doc-head { display: grid; gap: var(--sp-1); min-width: 0; }
+.live-doc-folded { display: block; border: 1px solid var(--line); border-radius: 12px; }
+.live-doc-folded > summary { display: flex; align-items: baseline; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); cursor: pointer; list-style: none; min-width: 0; }
+.live-doc-folded > summary::-webkit-details-marker { display: none; }
+.live-doc-folded > summary b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.live-doc-k { flex: none; font: var(--t-meta); color: var(--muted); }
+.live-doc-more { margin-left: auto; flex: none; font: var(--t-meta); color: var(--muted); }
+.live-doc-more::after { content: "Show ▾"; }
+.live-doc-folded[open] .live-doc-more::after { content: "Hide ▴"; }
+.live-doc-folded > summary:hover .live-doc-more { color: var(--text); }
+.live-doc-body { display: grid; gap: var(--sp-2); padding: 0 var(--sp-4) var(--sp-4); min-width: 0; }
 .doc-meta { display: flex; align-items: center; gap: var(--sp-3); font: var(--t-meta); color: var(--muted); }
 .doc-meta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .doc-open { margin-left: auto; flex: none; display: inline-flex; align-items: center; min-height: 28px; padding: 0 var(--sp-2); margin-right: calc(-1 * var(--sp-2));

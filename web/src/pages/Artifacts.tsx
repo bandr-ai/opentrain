@@ -203,7 +203,17 @@ export function livePages(artifacts: Artifact[] | null, sid: string): { main: Ar
 /** The main document on Live, drawn without a frame around it: its title in the app's own type with a small
  *  action to open it on its own, then the page. `shown` is the version on screen, which may lag the newest one
  *  while the reader is further down (Live offers "New findings" instead of moving the page under them). */
-export function LiveDocument({ shown, headRef }: { shown: Artifact; headRef?: Ref<HTMLHeadingElement> }) {
+export function LiveDocument({ shown, headRef, folded }: { shown: Artifact; headRef?: Ref<HTMLHeadingElement>; folded?: boolean }) {
+  // A recipe already in use (its run is going) is folded to one line under the run: open it to read it again.
+  if (folded) return (
+    <details className="live-doc live-doc-folded" aria-label={shown.title}>
+      <summary><span className="live-doc-k">Recipe in use</span><b>{shown.title}</b><span className="live-doc-more" aria-hidden="true" /></summary>
+      <div className="live-doc-body">
+        <DocHead a={shown} headRef={headRef} compact />
+        <ArtifactFrame id={shown.id} version={shown.version} title={shown.title} />
+      </div>
+    </details>
+  );
   return (
     <article className="live-doc" aria-label={shown.title}>
       <DocHead a={shown} headRef={headRef} compact={shown.kind === "recipe_design"} />
