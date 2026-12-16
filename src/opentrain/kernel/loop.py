@@ -152,13 +152,13 @@ class Repeats:
                                       f"{': ' + str(exc) if str(exc) else ''}); check what it started before "
                                       "calling again.", metadata={"error": True}))
             raise
+        fut.set_result(res)  # first: a call waiting on this one never hangs on the store below
         if res.metadata.get("error"):
             self._forget(key)
         else:
             self.running.pop(key, None)
             self.store.update("repeat", key, {"ended": _now(), "output": res.output, "title": res.title,
                                               "metadata": res.metadata})
-        fut.set_result(res)
         return res
 
     def _forget(self, key: str) -> None:
