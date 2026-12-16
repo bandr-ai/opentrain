@@ -857,7 +857,7 @@ def _locked(fn: Any) -> Any:
     import functools
 
     @functools.wraps(fn)
-    def run(self: "Datasets", name: str, *args: Any, **kwargs: Any) -> Any:
+    def run(self: Datasets, name: str, *args: Any, **kwargs: Any) -> Any:
         key = str(self._dir(name).resolve())
         with _LOCKS_GUARD:
             lock = _LOCKS.setdefault(key, threading.RLock())

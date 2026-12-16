@@ -159,7 +159,8 @@ def test_subagent_runs_in_the_background_and_reports_when_it_ends(live):
     assert "works in the background" in t["output"] and "jobs stop" in t["output"]
     children = [x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]]
     assert len(children) == 1 and children[0]["agent"] == "data"
-    texts = lambda: " ".join(p.get("text", "") for p in _parts(c, s["id"]) if p["type"] == "text")
+    def texts():
+        return " ".join(p.get("text", "") for p in _parts(c, s["id"]) if p["type"] == "text")
     _until(lambda: "parent goes on" in texts())
     _until(lambda: "Its report" in texts())
     assert "No jobs are running." in texts() and "subagent: watch) succeeded" in texts()
@@ -202,7 +203,8 @@ def test_stopping_the_parent_leaves_its_subagent_working(live):
     c.post(f"/api/session/{s['id']}/interrupt", {})
     kid = [x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]][0]
     _until(lambda: "still here, done." in " ".join(p.get("text", "") for p in _parts(c, kid["id"])))
-    texts = lambda: " ".join(p.get("text", "") for p in _parts(c, s["id"]) if p["type"] == "text")
+    def texts():
+        return " ".join(p.get("text", "") for p in _parts(c, s["id"]) if p["type"] == "text")
     _until(lambda: "Its report" in texts() and "still here, done." in texts())
 
 
