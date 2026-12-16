@@ -115,7 +115,10 @@ def record(job: dict[str, Any]) -> dict[str, Any] | None:
     from opentrain.kernel.failures import FORECAST_AFTER_STEPS
     from opentrain.recipes.hardware import gpu_key
 
-    seen, rt = job.get("observed") or {}, job.get("runtime") or {}
+    seen, rt = dict(job.get("observed") or {}), job.get("runtime") or {}
+    for k in ("tokens_per_s", "seconds_per_step"):  # what the run cost overall, not its last few steps
+        if seen.get(f"{k}_run"):
+            seen[k] = seen[f"{k}_run"]
     settings = rt.get("settings") or {}
     if not (job.get("base_model") and seen.get("tokens_per_s") and seen.get("seconds_per_step")
             and seen.get("steps_measured", 0) >= FORECAST_AFTER_STEPS) or _ran_out_of_memory(job):

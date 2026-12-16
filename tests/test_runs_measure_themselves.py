@@ -538,6 +538,15 @@ def test_a_micro_batch_is_handed_on_only_to_a_run_of_the_same_shape_and_known_le
     assert measured.shape(spec)["extra"] == {"packing": True, "some_new_setting": 3}  # unknown settings count
 
 
+def test_a_record_keeps_the_whole_runs_rate_not_its_last_steps():
+    from opentrain.recipes import measured
+
+    job = _finished()
+    job["observed"].update(tokens_per_s_run=300, seconds_per_step_run=2.0)
+    rec = measured.record(job)
+    assert rec["tokens_per_s"] == 300 and rec["seconds_per_step"] == 2.0
+
+
 def test_a_run_that_ran_out_of_memory_or_failed_never_becomes_a_known_fit():
     from opentrain.recipes import measured
 
