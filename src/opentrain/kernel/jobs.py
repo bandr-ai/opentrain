@@ -95,8 +95,9 @@ class JobContext:
             moved = getattr(self.jobs, "moved", {})  # a stand-in Jobs (tests) may not watch
             if self.job_id in moved:
                 moved[self.job_id] = time.time()
-            if "progress" in patch:  # the clock a forecast reads for a job that reports only a fraction done
-                seen = dict((self.jobs.store.get("job", self.job_id) or {}).get("progress_seen") or {})
+            get = getattr(self.jobs.store, "get", None)  # a stand-in store (tests) may not read
+            if "progress" in patch and get:  # the clock a forecast reads for a job that reports only a fraction done
+                seen = dict((get("job", self.job_id) or {}).get("progress_seen") or {})
                 point = [time.time(), patch["progress"]]
                 if "first" not in seen and patch["progress"] > 0:
                     seen["first"] = point
