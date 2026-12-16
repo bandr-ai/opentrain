@@ -1316,36 +1316,36 @@ body { letter-spacing: -0.005em; }
 /* ---------------------------------------------------------------- Plan and Live */
 
 /* plan */
-.sk-plan { display: grid; gap: 18px; padding: 4px 2px 24px; }
-.sk-more > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
-.sk-more p { margin: 8px 0 0; font-size: 13.5px; line-height: 1.55; max-width: 72ch; }
-.sk-setup { margin: 10px 0 4px; padding: 10px 14px; border: 1.3px dashed var(--line-strong); border-radius: 10px; display: grid; gap: 4px; font-size: 13.5px; }
-.sk-setup p { margin: 0; }
-.sk-setup b { margin-right: 6px; }
+.plan-view { display: grid; gap: 18px; padding: 4px 2px 24px; }
+.plan-history > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.plan-history p { margin: 8px 0 0; font-size: 13.5px; line-height: 1.55; max-width: 72ch; }
+.plan-setup { margin: 10px 0 4px; padding: 10px 14px; border: 1.3px dashed var(--line-strong); border-radius: 10px; display: grid; gap: 4px; font-size: 13.5px; }
+.plan-setup p { margin: 0; }
+.plan-setup b { margin-right: 6px; }
 .lr-tag { padding: 1px 9px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--raised); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.sk-runs { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
-.sk-runs > span { margin-left: 4px; }
-.sk-run { width: 11px; height: 11px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--raised); }
-.sk-run.st-done { background: var(--good); border-color: var(--good); } .sk-run.st-failed { background: var(--bad); border-color: var(--bad); } .sk-run.st-skipped { border-style: dashed; }
-.sk-go { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
-.sk-go-btn { font-size: 15px; padding: 10px 18px; }
+.plan-runs { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.plan-runs > span { margin-left: 4px; }
+.plan-run { width: 11px; height: 11px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--raised); }
+.plan-run.st-done { background: var(--good); border-color: var(--good); } .plan-run.st-failed { background: var(--bad); border-color: var(--bad); } .plan-run.st-skipped { border-style: dashed; }
+.plan-go { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.plan-go-btn { font-size: 15px; padding: 10px 18px; }
 
 /* live */
-.sk-live { gap: 20px; }
-.sk-results { display: grid; gap: 4px; }
-.sk-results h2 { font-size: 20px; margin: 0 0 4px; }
-.sk-result { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 8px 4px; color: var(--text); text-decoration: none; border-radius: 8px; }
-.sk-result:hover { background: var(--hover); }
+.live-panel { gap: 20px; }
+.live-results { display: grid; gap: 4px; }
+.live-results h2 { font-size: 20px; margin: 0 0 4px; }
+.live-result { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 8px 4px; color: var(--text); text-decoration: none; border-radius: 8px; }
+.live-result:hover { background: var(--hover); }
 .res-dot { width: 26px; height: 26px; border-radius: 50%; display: inline-grid; place-items: center; font: 700 13px/1 var(--sans); flex: none;
   color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent); }
 .res-dot.st-failed { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
 .res-dot.st-skipped { color: var(--muted); background: var(--sunken); }
-.sk-result > div { display: grid; gap: 1px; min-width: 0; }
-.sk-result b { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sk-result span { font-size: 12.5px; color: var(--muted); }
-.sk-meter { width: 64px; height: 6px; border-radius: 999px; overflow: hidden; background: var(--sunken); }
-.sk-meter i { display: block; height: 100%; background: var(--good); }
-@media (max-width: 520px) { .sk-meter { display: none; } }
+.live-result > div { display: grid; gap: 1px; min-width: 0; }
+.live-result b { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-result span { font-size: 12.5px; color: var(--muted); }
+.live-meter { width: 64px; height: 6px; border-radius: 999px; overflow: hidden; background: var(--sunken); }
+.live-meter i { display: block; height: 100%; background: var(--good); }
+@media (max-width: 520px) { .live-meter { display: none; } }
 
 /* the job running now (LiveRun) */
 .lr { border: 1px solid var(--line); border-radius: 12px; background: var(--raised); padding: 16px 18px 14px; display: grid; gap: 14px; }
@@ -1533,7 +1533,7 @@ body { letter-spacing: -0.005em; }
 .pstep-more[open] > summary::before { content: "− "; }
 .pstep-more p, .pstep-more ul { margin: 4px 0 0; padding: 0; list-style: none; }
 .pstep-more b { font-weight: 500; color: var(--text); }
-.sk-plan > .plan-card + .plan-card { margin-top: 0; }
+.plan-view > .plan-card + .plan-card { margin-top: 0; }
 
 /* ---------------------------------------------------------------- Live: one status line, what waits on you, the
    current answer, the evidence the app measures, what is next, then the detail. One left edge, one type scale
@@ -1585,10 +1585,10 @@ body { letter-spacing: -0.005em; }
 .live-new:hover { background: color-mix(in srgb, var(--text) 86%, var(--bg)); }
 
 .live-evidence { display: grid; gap: var(--sp-6); min-width: 0; }
-.sk-results { display: grid; gap: var(--sp-1); }
-.sk-results > .live-k { margin-bottom: var(--sp-1); }
-.sk-result .sk-rel.warn { color: var(--warn); }
-.sk-result .sk-err { color: var(--bad); white-space: normal; overflow-wrap: anywhere; }
+.live-results { display: grid; gap: var(--sp-1); }
+.live-results > .live-k { margin-bottom: var(--sp-1); }
+.live-result .live-rel.warn { color: var(--warn); }
+.live-result .live-err { color: var(--bad); white-space: normal; overflow-wrap: anywhere; }
 .live-empty { margin: 0; font: var(--t-body); color: var(--muted); max-width: 52ch; }
 
 /* the detail, folded: usage, the job's log, the recipes */

@@ -69,7 +69,7 @@ export function PlanView({ sid }: { sid: string }) {
     return { billed, estimated, keep, keepUsd: keep.reduce((a, s) => a + (s.estimate_usd || 0), 0) };
   }, [plan, dropped]);
 
-  if (loading) return <section className="sk-plan"><p className="faint small">Loading the plan…</p></section>;
+  if (loading) return <section className="plan-view"><p className="faint small">Loading the plan…</p></section>;
   if (!plan) {
     return (
       <p className="rv-muted">No plan yet.</p>
@@ -103,7 +103,7 @@ export function PlanView({ sid }: { sid: string }) {
   const [headline, ...restGoal] = splitGoal(plan.goal || plan.recipe || "The plan");
   const done = groups.filter((g) => FINISHED.has(g.step.state) || g.step.state === "skipped").length;
   return (
-    <section className={`sk-plan ${pending ? "is-pending" : ""}`} aria-label="The plan">
+    <section className={`plan-view ${pending ? "is-pending" : ""}`} aria-label="The plan">
       <header className="plan-card">
         <div className="plan-top">
           <h2 className="plan-title">{headline}</h2>
@@ -128,8 +128,8 @@ export function PlanView({ sid }: { sid: string }) {
       </ol>
 
       {pending && (
-        <div className="sk-go">
-          <button className="btn primary sk-go-btn" disabled={busy || totals.keep.length === 0} onClick={approve}>
+        <div className="plan-go">
+          <button className="btn primary plan-go-btn" disabled={busy || totals.keep.length === 0} onClick={approve}>
             {busy ? "Approving…" : `Approve & run · est. ${money(totals.keepUsd)}`}
           </button>
           {dropped.size > 0 && <span className="small muted">
@@ -137,7 +137,7 @@ export function PlanView({ sid }: { sid: string }) {
           </span>}
         </div>
       )}
-      {(plan.approvals?.length ?? 0) > 0 && <details className="sk-more"><summary>Approval history · revision {plan.revision}</summary>
+      {(plan.approvals?.length ?? 0) > 0 && <details className="plan-history"><summary>Approval history · revision {plan.revision}</summary>
         {plan.approvals!.map((a) => <div key={`${a.revision}:${a.at}`} className="small"><b>Revision {a.revision}</b> · {new Date(a.at * 1000).toLocaleString()}
           <ul>{a.steps.map((s) => <li key={s.id}>{s.label}{s.skipped ? " · dropped" : ""}</li>)}</ul></div>)}
       </details>}
@@ -219,7 +219,7 @@ const NEED_LABEL: Record<Need["state"], string> = {
 function Setup({ r, approved }: { r: Readiness; approved: boolean }) {
   const later = r.set_up_later, you = r.needs_you;
   return (
-    <div className="sk-setup">
+    <div className="plan-setup">
       {you.length > 0 && <p><b>Needs you</b>{you.map((n) => <span key={n.name}> · {n.name}: {n.fix || n.detail}</span>)}</p>}
       {later.length > 0 && <p><b>{approved ? "Setting up" : "Sets up after you approve"}</b> {later.map((n) => n.fix || n.name).join(", ")}. No need to do it yourself.</p>}
 
@@ -271,9 +271,9 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
           {out && <p className={failed ? "err" : ""}>{out.slice(0, 220)}</p>}
           {!finished && shown.length > 0 && <p>{shown.map((x) => `${x.name}: ${NEED_LABEL[x.state]}`).join(" · ")}</p>}
           <div className="pstep-links">
-            {group.runs.length > 0 && <span className="sk-runs" aria-label={`${group.runs.length} more runs`}>
+            {group.runs.length > 0 && <span className="plan-runs" aria-label={`${group.runs.length} more runs`}>
               {group.runs.map((r) => <a key={r.id} href={r.job_id ? `#/jobs/${encodeURIComponent(r.job_id)}` : undefined}
-                className={`sk-run st-${stationOf(r)}`} title={`${STATE_LABEL[r.state] || r.state}${r.result ? `: ${r.result}` : ""}`} />)}
+                className={`plan-run st-${stationOf(r)}`} title={`${STATE_LABEL[r.state] || r.state}${r.result ? `: ${r.result}` : ""}`} />)}
               <span>+{group.runs.length} run{group.runs.length > 1 ? "s" : ""}</span>
             </span>}
             {s.job_id && <a href={`#/jobs/${encodeURIComponent(s.job_id)}`}>log ↗</a>}
