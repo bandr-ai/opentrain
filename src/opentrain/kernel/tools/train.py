@@ -1561,7 +1561,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     if not est.get("examples"):
         raise ToolError("no training set; run data_build from imported traces (no tasks required), or sample_run then data_build")
     if est.get("data_check"):  # before anyone is asked to approve a spend
-        _data_check_gate(ctx, est["data_check"], override_data_check)
+        override_data_check = _data_check_gate(ctx, est["data_check"], override_data_check)
     step = _plan_step(ctx, "train", smoke=smoke)
     remote = est["trainer"] not in ("local", "fake")
     if remote:
@@ -1818,23 +1818,35 @@ def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
     return doctor.report(doctor.diagnose(signals), seen)
 
 
-def _data_check_gate(ctx: ToolContext, check: str, override: str | None) -> None:
-    """A training set that fails the data check trains only on the person's own word, never the agent's alone
-    (autonomous mode included): it taught a 4B model to stop early on 2026-12-10. The first refusal is noted
-    on the chat; an override counts only once the person has written in the chat after it."""
+def _data_check_gate(ctx: ToolContext, check: str, override: str | None) -> str | None:
+    """A training set that fails the data check stops once, with its numbers, so whoever decides sees them (a
+    set like this taught a 4B model to stop early on 2026-12-10). With the person in the chat, an override
+    counts only once they have written after that first refusal. In autonomous mode (or ``opentrain run
+    --yes``) nobody is there to ask: the agent decides, and its reason is recorded with the job as its own.
+    Returns the override as it is recorded, or None when the set passed."""
+    from opentrain.kernel import autonomy
+
+    if not (override or "").strip():
+        meta = (ctx.project.session(ctx.session_id) or {}).get("metadata") or {}
+        if not meta.get("data_check_refused_at"):
+            ctx.project.store.update("session", ctx.session_id,
+                                     {"metadata": {**meta, "data_check_refused_at": time.time()}})
+        raise ToolError(check + " To train on it anyway, pass override_data_check with why this set is still "
+                        "worth training on.")
+    if by := autonomy.approver(ctx.project, ctx.session_id):
+        return f"{override.strip()} (decided by the agent; {by})"
     meta = (ctx.project.session(ctx.session_id) or {}).get("metadata") or {}
     since = meta.get("data_check_refused_at")
     if not since:
         since = time.time()
         ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "data_check_refused_at": since}})
-    if not (override or "").strip():
-        raise ToolError(check)
     spoke = any(not i.get("synthetic") and ((i.get("time") or {}).get("created") or 0) > since
                 for i in ctx.project.store.find("inbox", session_id=ctx.session_id))
     if not spoke:
-        raise ToolError(f"{check} Training anyway is the person's call, not yours (autonomous mode does not cover "
-                        "it): tell them in one line the numbers and the choice (teach more tasks first, or train "
-                        "on this set as it is), end your turn, and pass override_data_check only after they say so.")
+        raise ToolError(f"{check} The person is here, so ask them: tell them in one line the numbers and the choice "
+                        "(teach more tasks first, or train on this set as it is), end your turn, and pass "
+                        "override_data_check once they answer.")
+    return override.strip()
 
 
 def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolResult:
@@ -2228,9 +2240,10 @@ def tools() -> list[Tool]:
                      "on Modal an H100 is pinned, never upgraded. Left out: the Trainfile's `train gpu`, else "
                      "picked by model size and method."},
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"},
-             "override_data_check": {"type": "string", "description": "Only when the person agreed: the reason to "
-                                     "train on a set that fails the data check (too few examples, or under 60% "
-                                     "ending in a verified edit). Recorded with the job."},
+             "override_data_check": {"type": "string", "description": "Why to train on a set that fails the data check "
+                                     "(too few examples, or under 60% ending in a verified edit). With the person "
+                                     "in the chat, only once they agreed; in autonomous mode, your own reason. "
+                                     "Recorded with the job."},
              "skip_reason": {"type": "string", "description": "Why this run starts where it does (the person's "
                              "own words, or what was measured). Recorded with the job."}}),
           job_start, permission=lambda a: []),

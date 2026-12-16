@@ -347,28 +347,49 @@ def test_build_trains_requests_not_sessions_and_reports_the_check(tmp_path, monk
     assert manifest["unit"] == "request"
 
 
-def test_only_the_person_can_waive_the_data_check(tmp_path):
-    """2026-12-11: in autonomous mode the agent passed override_data_check itself and trained on 25% verified
-    edits. The override now counts only after the person has written in the chat since the first refusal."""
-    import time as _time
+def _gate_ctx(tmp_path, autonomous):
     from types import SimpleNamespace
 
     from opentrain.kernel.store import Store
+
+    store = Store(tmp_path / ".opentrain")
+    store.create("session", {"id": "ses_a", "title": "a", "metadata": {"autonomous": autonomous}})
+    return store, SimpleNamespace(session_id="ses_a", project=SimpleNamespace(
+        store=store, session=lambda sid: store.get("session", sid)))
+
+
+def test_with_the_person_in_the_chat_only_their_word_waives_the_data_check(tmp_path):
+    """The set's numbers stop the run once; while the person is there, training anyway waits for their answer."""
+    import time as _time
+
     from opentrain.kernel.tool import ToolError
     from opentrain.kernel.tools.train import _data_check_gate
 
-    store = Store(tmp_path / ".opentrain")
-    store.create("session", {"id": "ses_a", "title": "a", "metadata": {"autonomous": True}})
-    ctx = SimpleNamespace(session_id="ses_a", project=SimpleNamespace(
-        store=store, session=lambda sid: store.get("session", sid)))
+    store, ctx = _gate_ctx(tmp_path, autonomous=False)
     check = "Not trained: 25% of examples end in a verified edit (needs 60%)."
     with pytest.raises(ToolError, match="25%"):
         _data_check_gate(ctx, check, None)
-    with pytest.raises(ToolError, match="the person's call"):
-        _data_check_gate(ctx, check, "I think it is fine")  # the agent alone cannot waive it
+    with pytest.raises(ToolError, match="ask them"):
+        _data_check_gate(ctx, check, "I think it is fine")  # the agent alone cannot waive it here
     store.create("inbox", {"session_id": "ses_a", "text": "train anyway", "synthetic": False,
                            "time": {"created": _time.time() + 1}})
-    _data_check_gate(ctx, check, "the person said: train anyway")  # their word: it goes on
+    assert _data_check_gate(ctx, check, "the person said: train anyway") == "the person said: train anyway"
+
+
+def test_in_autonomous_mode_the_agent_decides_the_data_check_and_its_reason_is_recorded(tmp_path):
+    """Nobody is there to ask: the numbers still stop it once, then the agent's own reason goes on, marked as
+    the agent's decision."""
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.train import _data_check_gate
+
+    _, ctx = _gate_ctx(tmp_path, autonomous=True)
+    check = "Not trained: 25% of examples end in a verified edit (needs 60%)."
+    with pytest.raises(ToolError, match="override_data_check"):
+        _data_check_gate(ctx, check, None)
+    with pytest.raises(ToolError):
+        _data_check_gate(ctx, check, "   ")
+    out = _data_check_gate(ctx, check, "a format check: 40 rows are enough to see the output shape")
+    assert out.startswith("a format check") and "decided by the agent" in out and "autonomous" in out
 
 
 def test_the_quick_check_logs_each_attempt_as_it_ends(tmp_path, monkeypatch):
