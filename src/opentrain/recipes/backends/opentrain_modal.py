@@ -70,7 +70,11 @@ vllm_mounts = {**mounts, "/root/.cache/vllm": modal.Volume.from_name(VLLM_CACHE,
 # between a smoke run and the real one; bump these on purpose, all at once. "started" reports what loaded.
 # fla-core: the Triton kernels for Qwen3.5's gated-DeltaNet layers (most of its layers). Without it transformers
 # runs them on a plain-PyTorch fallback ("The fast path is not available ...") and training is far slower.
-# causal-conv1d is left out: it ships only as source that needs nvcc; only the small short convolution stays on torch.
+# causal-conv1d: the CUDA kernel for those layers' short convolution (2.3x faster forward and backward than the
+# torch fallback on an L4, 2026-12-17) and what keeps packed sequences apart. Never pinned: the image installs the
+# newest release, which takes a prebuilt wheel matching torch and CUDA when one exists and compiles otherwise
+# (~15 minutes, once per image). The build needs the CUDA toolkit torch was built with (TRAIN_CUDA). A failed build
+# leaves the torch fallback, and "started" says which ran and the version, so a run never fails for it.
 VLLM = os.environ.get("OT_VLLM", "")
 if MODE in ("train", "serve", "eval") and not VLLM:
     raise RuntimeError("OT_VLLM is not set: deploy and run this app through OpenTrain (modal_backend sets it)")
@@ -79,6 +83,8 @@ SERVE_TRANSFORMERS = os.environ.get("OT_TRANSFORMERS") or TRANSFORMERS  # the se
 TRAIN_PACKAGES = (f"torch=={TORCH}", "torchvision==0.29.0", "pillow==13.0.0", f"transformers=={TRANSFORMERS}",
                   "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0",
                   "fla-core==0.6.1")
+TRAIN_CUDA = "13.0.1"  # torch 2.14.0's wheels are built for CUDA 13.0; bump with TORCH
+TRAIN_ARCHS = "8.0;8.6;8.9;9.0;10.0"  # the GPUs Modal rents: A100, A10, L4/L40S, H100/H200, B200
 LOOP_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}", "peft==0.22.0")
 SERVE_PACKAGES = (f"vllm=={VLLM}", f"transformers=={SERVE_TRANSFORMERS}")
 
@@ -156,6 +162,13 @@ def slug(base: str) -> str:
     return f"{s[:32].rstrip('-')}-{hashlib.sha256(base.encode()).hexdigest()[:7]}"
 
 
+def linear_attention(fla: bool, conv: str | None) -> str:
+    """What a run's linear-attention layers execute on, for its log: the gated-delta rule and the short convolution,
+    each a kernel (with its version) or the torch fallback."""
+    return (("fla kernels" if fla else "torch fallback for the delta rule (slow)") + "; "
+            + (f"causal-conv1d {conv}" if conv else "torch fallback for the short convolution"))
+
+
 # Every image runs with these: known crashes on Modal GPUs, turned off once here instead of fixed per run.
 # - FlashInfer's sampler JIT-compiles on first use and crashed vLLM at start in every bench run (2026-12-08).
 # - transformers fetches "hub kernels" from Hugging Face at model load: rate-limited (429) or refused as untrusted,
@@ -167,9 +180,15 @@ SAFE_ENV = {"HF_XET_HIGH_PERFORMANCE": "1", "VLLM_USE_FLASHINFER_SAMPLER": "0", 
 if MODE == "train":
     app = modal.App("opentrain-train")
     train_image = (
-        modal.Image.debian_slim(python_version="3.12")
+        modal.Image.from_registry(f"nvidia/cuda:{TRAIN_CUDA}-devel-ubuntu22.04", add_python="3.12")
+        .entrypoint([])
+        .apt_install("build-essential")  # the image's default C++ compiler is not one CUDA accepts
         # torchvision and pillow: vision-language bases (Qwen3.5, Gemma 3) load an image processor
         .uv_pip_install(*TRAIN_PACKAGES)
+        .uv_pip_install("ninja", "packaging", "setuptools", "wheel")  # to build causal-conv1d
+        .env({"TORCH_CUDA_ARCH_LIST": TRAIN_ARCHS, "MAX_JOBS": "8", "CC": "gcc", "CXX": "g++"})
+        .run_commands("python -m pip install --no-build-isolation causal-conv1d "
+                      "|| echo 'causal-conv1d did not build: the short convolution runs on torch'")
         .env(SAFE_ENV)
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu_train.py"),
                         "/root/gpu_train.py")
@@ -203,12 +222,13 @@ if MODE == "train":
         os.environ.setdefault("TRITON_CACHE_DIR", TRITON_CACHE)
         os.makedirs(TRITON_CACHE, exist_ok=True)
         import torch
-        from transformers.utils.import_utils import is_flash_linear_attention_available
+        from transformers.utils.import_utils import is_causal_conv1d_available, is_flash_linear_attention_available
 
         yield keep({"event": "started", "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
                     "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "trl")},
-                    # whether linear-attention layers (Qwen3.5's gated DeltaNet) run on fla's kernels or the slow fallback
-                    "linear_attention": "fla kernels" if is_flash_linear_attention_available() else "torch fallback (slow)"})
+                    # what linear-attention layers (Qwen3.5's gated DeltaNet) run on: kernels or the slower torch fallback
+                    "linear_attention": linear_attention(is_flash_linear_attention_available(),
+                                                         (is_causal_conv1d_available() and pkg_version("causal-conv1d")) or None)})
 
         def work() -> None:
             try:

@@ -253,3 +253,26 @@ def test_a_save_records_when_it_landed_so_quiet_saves_are_noticed():
     assert rec["save_every_s"] == 600 and abs(rec["last_save_at"] - time.time()) < 5
     late = {**rec, "last_save_at": time.time() - 1300}
     assert any(w["kind"] == "saves_stopped" for w in warnings({"state": "running"}, late, time.time()))
+
+
+def test_the_train_image_builds_the_newest_causal_conv1d_and_a_failed_build_keeps_the_fallback():
+    """causal-conv1d is never pinned (the newest release, its prebuilt wheel or a compile against the image's torch),
+    builds against the CUDA toolkit torch was built with, and a build that fails leaves the image usable."""
+    app = (Path(caps.__file__).parent / "opentrain_modal.py").read_text()
+    assert "causal-conv1d" not in " ".join(_modal_packages()["TRAIN_PACKAGES"])
+    install = re.search(r'run_commands\("python -m pip install --no-build-isolation causal-conv1d "\s*"\|\| echo', app)
+    assert install, "the install must be unpinned and must not fail the image"
+    assert 'from_registry(f"nvidia/cuda:{TRAIN_CUDA}-devel-ubuntu22.04"' in app
+
+
+def test_started_says_what_linear_attention_runs_on():
+    import ast
+
+    app = (Path(caps.__file__).parent / "opentrain_modal.py").read_text()  # imports modal: read the one function
+    fn = next(n for n in ast.parse(app).body if isinstance(n, ast.FunctionDef) and n.name == "linear_attention")
+    ns: dict = {}
+    exec(compile(ast.Module([fn], []), "opentrain_modal.py", "exec"), ns)
+    linear_attention = ns["linear_attention"]
+    assert linear_attention(True, "1.7.0") == "fla kernels; causal-conv1d 1.7.0"
+    assert linear_attention(True, None) == "fla kernels; torch fallback for the short convolution"
+    assert linear_attention(False, None).startswith("torch fallback for the delta rule (slow)")
