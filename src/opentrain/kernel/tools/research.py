@@ -178,11 +178,11 @@ def page_read(ctx, url: str) -> Any:
             text, via = R.read_page(url)
         except Exception as exc:  # noqa: BLE001 - a page that does not answer is said plainly, not a crash
             raise ToolError(f"{url} did not answer: {str(exc)[:160]}") from None
-        # a card as its author wrote it is read as is (benchmark tables are its evidence); a rendered page whose
-        # text is navigation and embedded JSON is said to be unusable, not passed off as content
-        if via not in ("hf-raw-card", "hf-card-data") and (why := R.unusable(text)):
-            return {"url": url, "via": via, "text": None, "unusable": why, "chars": len(text)}
-        return {"url": url, "via": via, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS}
+        # the text always comes back: whether it is worth reading is the agent's call; a page that looks like
+        # navigation or embedded JSON carries a warning saying so (a card as its author wrote it never does)
+        why = None if via in ("hf-raw-card", "hf-card-data") else R.unusable(text)
+        return {"url": url, "via": via, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS,
+                **({"warning": why} if why else {})}
 
     return _budgeted(ctx, "page_read", {"url": url}, read)
 

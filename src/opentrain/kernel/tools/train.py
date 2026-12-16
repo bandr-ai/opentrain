@@ -450,9 +450,10 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
     from opentrain.recipes.support import support
 
     trainer = trainer or trainfile.for_chat(ctx.project, ctx.session_id).trainer
+    failed: list[str] = []
     try:
         found = models.search(query, limit=limit if max_b is None else min(50, limit * 3), sort=sort, author=author,
-                              originals=not finetunes)
+                              originals=not finetunes, failed=failed)
     except OSError as exc:
         raise ToolError(f"The Hugging Face Hub did not answer ({exc}); any model id still works with "
                         "`recipe trainer base_model=<id>`, which reads it from the Hub when it answers.") from None
@@ -471,6 +472,9 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
     if any(m.get("kind") == "unknown" for m in out):
         res["note"] += (" kind: unknown is a repo whose lineage the Hub does not record (a new release, or anyone's "
                         "upload): check its card before relying on one.")
+    if failed:
+        res["note"] += (" Not searched: " + "; ".join(failed) + ", so models listed only there are missing: search "
+                        "again before concluding a model is not on the Hub.")
     from opentrain.kernel.tools.research import note_links
 
     note_links(ctx, res)  # a model found here is one a recipe may cite

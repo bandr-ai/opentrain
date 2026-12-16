@@ -191,7 +191,7 @@ def test_a_page_is_parsed_before_clipping_so_attributes_and_scripts_never_fill_t
     assert R._strip('<span data-props="{&quot;x&quot;: &quot;a > b&quot;}">kept</span>') == "kept"
 
 
-def test_an_extract_with_no_prose_is_said_to_be_unusable_not_passed_off_as_the_card(monkeypatch):
+def test_an_extract_with_no_prose_comes_back_with_a_warning_and_the_agent_decides(monkeypatch):
     shell = R.page_text(_fix("hf_card_shell.html"))
     assert "only" in R.unusable(shell)
     blob = json.dumps({"chat_template": "{%- for m in messages %}{{- '<|im_start|>' + m.role }}{%- endfor %}",
@@ -203,7 +203,7 @@ def test_an_extract_with_no_prose_is_said_to_be_unusable_not_passed_off_as_the_c
 
     monkeypatch.setattr(R, "read_page", lambda url: (blob, "direct"))
     out = T.page_read(None, "https://example.com/card")
-    assert out["text"] is None and "mostly code or data" in out["unusable"] and out["chars"] == len(blob)
+    assert out["text"] == blob[:T.PAGE_CHARS] and "mostly code or data" in out["warning"]
     monkeypatch.setattr(R, "read_page", lambda url: (_fix("hf_qwen3.5-9b_README.md"), "hf-raw-card"))
     assert T.page_read(None, "https://huggingface.co/Qwen/Qwen3.5-9B")["text"].startswith("---")
 
@@ -319,8 +319,23 @@ def test_a_card_of_benchmark_tables_is_read_as_the_card(monkeypatch):
     from opentrain.kernel.tools import research as T
 
     card = "# M\n\nA base model.\n\n" + "\n".join(f"| bench{i} | 71.2 | 68.4 |" for i in range(60))
-    assert R.unusable(card)  # the heuristic alone would withhold it
+    assert R.unusable(card)  # the heuristic alone would warn
     monkeypatch.setattr(R, "read_page", lambda url: (card, "hf-raw-card"))
     monkeypatch.setattr(T, "_budgeted", lambda ctx, what, args, fn: fn())
     out = T.page_read(_t.SimpleNamespace(), "https://huggingface.co/x/m")
-    assert out["text"].startswith("# M") and "unusable" not in out
+    assert out["text"].startswith("# M") and "warning" not in out
+
+
+def test_a_hub_list_that_fails_is_said_not_dropped(monkeypatch):
+    """One of the two Hub task lists failing used to vanish: the other's rows came back as if they were all."""
+    from opentrain.recipes import models as M
+
+    def hub(params, task):
+        if task == "image-text-to-text":
+            raise OSError("Hugging Face answered HTTP 503")
+        return [{"id": "someone/Qwen3.5-9B-GGUF", "tags": ["gguf"], "downloads": 5}]
+
+    monkeypatch.setattr(M, "_hub_models", hub)
+    failed: list[str] = []
+    M.search("Qwen3.5", failed=failed, originals=False)
+    assert failed == ["the Hub's image-text-to-text list (Hugging Face answered HTTP 503)"]

@@ -406,7 +406,7 @@ def _hub_models(params: list[tuple[str, str]], task: str) -> list[dict]:
 
 
 def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: str = "",
-           author: str = "", originals: bool = True) -> list[dict[str, Any]]:
+           author: str = "", originals: bool = True, failed: list[str] | None = None) -> list[dict[str, Any]]:
     """Any model on the Hugging Face Hub, not a list written here: ids matching ``query`` (words in the id; empty
     for the most downloaded), with their size, architecture, downloads, whether they are gated and where they come
     from (``lineage``). Language models are listed under two Hub tasks (Qwen3.5's own releases are image-text-to-text,
@@ -415,7 +415,8 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
     run starts from (their Base and Instruct releases); then repos of unknown lineage,
     labelled so. Off: community fine-tunes, quantized copies, adapters and merges too. ``sort``: downloads, likes,
     trending or updated. ``author``: one org (Qwen, meta-llama). Discovery only: whether a model trains here is
-    ``support``'s answer. ``OSError`` when the Hub cannot be reached."""
+    ``support``'s answer. ``OSError`` when the Hub cannot be reached; when one of the Hub tasks fails and another
+    answers, the rows of the one that answered, and ``failed`` (a list the caller passes) gets what failed."""
     sorts = {"downloads": "downloads", "likes": "likes", "trending": "trendingScore", "updated": "lastModified"}
     want = max(1, min(int(limit), 50))
     key = sorts.get(sort, "downloads")
@@ -427,14 +428,16 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
     params += [("expand[]", k) for k in ("safetensors", "config", "downloads", "likes", "gated", "lastModified",
                                           "pipeline_tag", "tags")]
     tasks = [task] if task in SEARCH_TASKS else list(SEARCH_TASKS)
-    lists, failed = [], []
+    lists, errors = [], []
     for t in tasks:
         try:
             lists.append(_hub_models(params, t))
         except OSError as exc:
-            failed.append(exc)
+            errors.append((t, exc))
     if not lists:
-        raise failed[0]
+        raise errors[0][1]
+    if failed is not None:
+        failed += [f"the Hub's {t} list ({exc})" for t, exc in errors]
     rows, seen = [], set()
     # each list comes back ranked; merge by the sort's own field where the rows carry it, else by rank
     ranked = [(i, r, m) for r, part in enumerate(lists) for i, m in enumerate(part or [])]
