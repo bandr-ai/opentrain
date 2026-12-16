@@ -128,6 +128,7 @@ def test_a_forecast_waits_for_a_real_pace_then_says_time_money_and_gpu_use():
     now = 393.0
     seen = failures.observe(job, now)
     assert seen["seconds_per_step"] == pytest.approx(4.47) and seen["tokens_per_s"] == pytest.approx(116, abs=1)
+    assert seen["seconds_per_step_run"] == pytest.approx(4.47) and seen["tokens_per_s_run"] == pytest.approx(116, abs=1)
     assert seen["seconds_left"] == pytest.approx(1060 * 4.47, rel=0.01) and seen["usd_left"] == pytest.approx(3.58, abs=0.05)
     (w,) = failures.forecast(job, seen, now)
     t = w["text"]

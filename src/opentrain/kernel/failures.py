@@ -292,6 +292,11 @@ def observe(job: dict[str, Any], now: float | None = None) -> dict[str, Any] | N
                    seconds_measured=round(last[0] - first[0], 1), basis="steps")
         if a[2] is not None and b[2] is not None and b[2] > a[2] and b[0] > a[0]:
             out["tokens_per_s"] = round((b[2] - a[2]) / (b[0] - a[0]))
+        # the whole run's rate beside the recent one: the recent pace forecasts what is left, the whole run's is
+        # what this model, GPU and shape cost (what a later quote should be built from), less swayed by a slow end
+        out["seconds_per_step_run"] = round((last[0] - first[0]) / (last[1] - first[1]), 2)
+        if first[2] is not None and last[2] is not None and last[2] > first[2]:
+            out["tokens_per_s_run"] = round((last[2] - first[2]) / (last[0] - first[0]))
         total = int(clock.get("total") or 0)
         if total:
             out["steps_total"] = total
