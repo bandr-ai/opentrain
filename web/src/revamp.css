@@ -195,6 +195,9 @@
 .home-words strong { font:600 18px/1.25 var(--sans); }
 .home-bento .tall .home-words strong { font-size:22px; }
 .home-words small { font-size:14px; line-height:1.5; color:var(--muted); max-width:34ch; }
+/* the one wide start, when the home has more below it */
+.home-bento.is-wide { flex:none; grid-template-columns:1fr; grid-template-rows:auto; min-height:0; height:170px; }
+.home-bento.is-wide .home-pic { flex-basis:34%; }
 @media (max-width: 860px) {
   .home-bento { grid-template-columns:1fr; grid-template-rows:none; }
   .home-bento button.tall { grid-row:auto; }
@@ -238,7 +241,7 @@
 }
 
 /* no rule between the page and the chat bar on home */
-.rv-home .rv-dock { border-top: 0; background: transparent; }
+.rv-home .rv-dock { border-top: 0; background: var(--bg); }
 
 /* Workspace accents inherit the current theme's foreground contrast. */
 :root {
