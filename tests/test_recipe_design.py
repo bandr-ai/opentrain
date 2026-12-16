@@ -624,14 +624,17 @@ def test_every_problem_in_a_recipe_is_listed_in_one_refusal():
     assert "gaps 400" in D.limits_text()
 
 
-def test_the_model_the_person_named_is_trained_and_another_stays_a_suggestion(tmp_path):
+def test_a_said_quote_is_only_checked_for_being_their_words(tmp_path):
+    """What the words meant is the recipe agent's to read; the server only checks the person wrote them."""
     from opentrain.kernel.tools import recipe_design as RD
 
     ctx = _chat(tmp_path)
     _said(ctx, "train qwen 180B on my repo")
-    assert RD._person_said(ctx, ctx.session_id, "said:qwen 180B")
-    assert not RD._person_said(ctx, ctx.session_id, "said:a 27B model is enough")
-    assert not RD._person_said(ctx, ctx.session_id, "https://huggingface.co/Qwen")
+    heard = RD.person_messages(ctx, ctx.session_id)
+    assert RD.quoted(heard, "qwen 180B") and RD.quoted(heard, "Qwen 180b")
+    assert not RD.quoted(heard, "a 27B model is enough") and not RD.quoted(heard, "  ")
+    assert not RD.quoted(["reuse SFT checkpoints"], "use SFT")  # whole words
+    assert not RD.quoted(["use SFT", "on Qwen"], "use SFT on Qwen")  # one message, not two pieced together
 
 
 def _filing(tmp_path):
@@ -674,7 +677,7 @@ def test_a_model_an_earlier_recipe_chose_is_replaced_by_the_one_the_person_asks_
     assert "suggestion" not in out
 
 
-def test_a_model_the_person_picked_stays_unless_they_name_another(tmp_path):
+def test_a_model_the_person_picked_stays_and_another_is_a_suggestion(tmp_path):
     from opentrain.kernel.tools import recipe_design as RD
     from opentrain.kernel.tools.train import trainer_set
 
@@ -683,36 +686,13 @@ def test_a_model_the_person_picked_stays_unless_they_name_another(tmp_path):
     out = RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B", "model_why": {
         "why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}).output
     assert _trains(ctx) == "Qwen/Qwen3.5-4B" and "Suggested model:** Qwen/Qwen3.5-9B" in out
-    assert "the person picked" in out
-    _said(ctx, "use the 9B qwen instead")
+    assert "trainer set" in out
+    _said(ctx, "I tried a 9B model last month. Keep using the 4B.")  # review of #173: no words switch it
     RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B",
-                           "model_why": {"why": "they asked", "url": "said:use the 9B qwen instead"}})
+                           "model_why": {"why": "they asked", "url": "said:I tried a 9B model last month"}})
+    assert _trains(ctx) == "Qwen/Qwen3.5-4B"
+    trainer_set(ctx, base_model="Qwen/Qwen3.5-9B")  # the main agent switches it when they want it
     assert _trains(ctx) == "Qwen/Qwen3.5-9B"
-
-
-def test_words_that_do_not_name_the_model_never_switch_the_persons_pick(tmp_path):
-    """Review of #173: "train on Modal" is the person's words, but no choice of model, so 4B stays."""
-    from opentrain.kernel.tools import recipe_design as RD
-    from opentrain.kernel.tools.train import trainer_set
-
-    ctx = _filing(tmp_path)
-    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B")
-    _said(ctx, "train on Modal")
-    out = RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B",
-                                 "model_why": {"why": "they asked", "url": "said:train on Modal"}}).output
-    assert _trains(ctx) == "Qwen/Qwen3.5-4B" and "Suggested model:** Qwen/Qwen3.5-9B" in out
-
-
-@pytest.mark.parametrize("quote, model, named", [
-    ("use the 9B qwen instead", "Qwen/Qwen3.5-9B", True),
-    ("train on Modal", "Qwen/Qwen3.5-9B", False),
-    ("use qwen", "Qwen/Qwen3.5-9B", False),  # names the family both share, not this model
-    ("try llama", "meta-llama/Llama-3.1-8B", True),
-])
-def test_a_quote_names_a_model_by_what_sets_it_apart(quote, model, named):
-    from opentrain.kernel.tools.recipe_design import names_model
-
-    assert names_model(quote, model, "Qwen/Qwen3.5-4B") is named
 
 
 # ------------------------------------------------------------------ whose words the recipe keeps (02-trl)
@@ -776,37 +756,6 @@ def test_a_method_the_person_typed_is_their_choice_and_the_data_and_eval_stay_op
     assert get(ctx.project, ctx.session_id)["training"]["method"] == "sft"
 
 
-@pytest.mark.parametrize("messages, quote, why", [
-    (["Would SFT work for this?"], "SFT", "question"),
-    (["Is SFT fine for TRL 1.18.2?"], "SFT", "question"),  # the dots in a version end no sentence
-    (["Don't use SFT, the data is too thin."], "use SFT", "ruled out"),
-    (["SFT, not RL."], "RL", "ruled out"),
-    (["Use SFT.", "Actually, do not use SFT; try RL."], "use SFT", "ruled out"),  # a later correction wins
-    (["use SFT", "on Qwen"], "use SFT on Qwen", "not in any message"),  # one message, not two pieced together
-    (["reuse SFT checkpoints"], "use SFT", "not in any message"),
-    (["use SFT"], "  ", "no words"),
-])
-def test_a_question_a_ruled_out_choice_or_a_corrected_one_is_no_choice(messages, quote, why):
-    from opentrain.kernel.tools.recipe_design import not_said
-
-    assert why in (not_said(messages, quote) or "")
-
-
-@pytest.mark.parametrize("messages, quote", [
-    (["Use SFT."], "use sft"),
-    (["Don't use SFT, the data is too thin."], "don't use SFT"),  # ruling it out is the choice
-    (["SFT, not RL."], "SFT"),
-    (["Don't use SFT.", "OK, use SFT after all."], "use SFT"),
-    (["Would SFT work? If so, use SFT."], "SFT"),
-    (["Use SFT from https://huggingface.co/x?rev=2 on it."], "use SFT"),  # a link's ? asks nothing
-    (["日本語のサポート返信モデル、データはこれだけ"], "サポート返信モデル"),
-])
-def test_a_choice_the_person_made_is_theirs(messages, quote):
-    from opentrain.kernel.tools.recipe_design import not_said
-
-    assert not_said(messages, quote) is None
-
-
 def test_only_what_the_person_typed_backs_said_never_the_agent_a_report_or_an_old_record(tmp_path):
     from opentrain.kernel.tools import recipe_design as RD
 
@@ -817,7 +766,7 @@ def test_only_what_the_person_typed_backs_said_never_the_agent_a_report_or_an_ol
     meta = ctx.project.session(ctx.session_id).get("metadata") or {}
     ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "recipe_said": "use SFT"}})
     assert RD.person_messages(ctx, ctx.session_id) == []
-    assert not RD._person_said(ctx, ctx.session_id, "said:use SFT")
+    assert not RD.quoted(RD.person_messages(ctx, ctx.session_id), "use SFT")
 
 
 def test_an_older_client_with_only_a_goal_plans_from_it_and_nothing_in_it_is_the_persons(tmp_path):

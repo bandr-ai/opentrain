@@ -160,7 +160,7 @@ def brief(ctx, goal: str, tried: str = "", ideas: str = "", observations: str = 
 
         teacher = teacher_for(base, trainer)
         lines.append(f"Base model: {base} on {trainer}, LoRA (the chat's pick: the recipe trains it, unless the "
-                     "person now names another: then that one in base_model, model_why with said:<their words>). "
+                     "person wants another: then name it in suggest_model, and the main agent switches it). "
                      "Built-in methods: prompt, sft, rejection, rl"
                      + (f", opd (teacher {teacher})" if teacher else "") + "; anything else is custom.")
     else:
@@ -279,15 +279,13 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     switch, kept = False, ""
     if base and asked and asked.lower() != base.lower():
         mw = payload.get("model_why") if isinstance(payload.get("model_why"), dict) else {}
-        url = str(mw.get("url") or "")
-        if _picked_by_recipe(ctx) or (_person_said(ctx, chat, url) and names_model(url[5:], asked, base)):
-            switch = True  # an earlier recipe's pick is not the person's; or their words name this one
-        else:  # the evidence favours another: shown as a suggestion, never dropped without a word
+        if _picked_by_recipe(ctx):
+            switch = True  # an earlier recipe's pick is not the person's: this recipe chooses again
+        else:  # the chat's pick stays: another model is a suggestion, and the main agent switches if they want it
             if not payload.get("suggest_model") and mw.get("why") and mw.get("url"):
                 payload = {**payload, "suggest_model": {"model": asked, "why": mw["why"], "url": mw["url"]}}
-            kept = (f" The chat's model {base} is the one the person picked, so it is kept and {asked} is shown "
-                    f"as a suggestion. If they asked for {asked}, file again with their words in model_why "
-                    "(said:<their words naming it>).")
+            kept = (f" The chat's model {base} is kept and {asked} is shown as a suggestion: if the person wants "
+                    f"{asked}, the main agent switches it with `trainer set`.")
     if base and not switch:
         payload = {**payload, "base_model": base}
         sm = payload.get("suggest_model")
@@ -443,18 +441,6 @@ def _change_words(r, changes: dict[str, Any]) -> list[str]:
     return out or ["no change"]
 
 
-def _person_said(ctx, chat: str, url: str) -> bool:
-    """``url`` is ``said:<words>`` and the words are a choice the person made in one of their messages."""
-    return url.startswith("said:") and not_said(person_messages(ctx, chat), url[5:]) is None
-
-
-def names_model(quote: str, model: str, instead_of: str) -> bool:
-    """``quote`` names ``model`` and not just anything: it has a word of the model's name that ``instead_of``'s
-    name lacks ("9b" for Qwen3.5-9B over Qwen3.5-4B), so "train on Modal" never switches a model."""
-    said, theirs = set(_words(quote)), set(_words(instead_of.rsplit("/", 1)[-1]))
-    return bool(said & (set(_words(model.rsplit("/", 1)[-1])) - theirs))
-
-
 def person_messages(ctx, chat: str) -> list[str]:
     """What the person typed in this chat, oldest first: the only words `said:` may quote. Never the agent's
     replies, a job's or subagent's report delivered into the chat (role ``synthetic``), a compaction summary or a
@@ -476,49 +462,20 @@ def _heard(messages: list[str]) -> list[str]:
     shown = list(enumerate(messages, 1))
     if len(shown) > HEARD_MESSAGES:
         shown = [shown[0], *shown[-(HEARD_MESSAGES - 1):]]
-    out = ["The person's own words, oldest first. Only these back a said: source, and only a choice they made: "
-           "\"would SFT work?\" asks, \"don't use SFT\" rules it out, and a later message overrides an earlier one. "
-           "Keep each choice within the scope they gave it; when the scope is unclear, leave the choice open."]
+    out = ["The person's own words, oldest first. Only these back a said: source, and only for a choice they "
+           "made: a question asks, a \"don't\" rules out, a later message overrides an earlier one, and a choice "
+           "keeps the scope they gave it."]
     for n, text in shown:
         clipped = text if len(text) <= HEARD_CHARS else text[:HEARD_CHARS] + "…"
         out.append(f"{n}. " + " ".join(clipped.split()))
     return out
 
 
-_SENTENCE_END = re.compile(r"[\n。！？]|[.!?](?=\s|$)")  # not the dots in "1.18.2" or the ? in a link
-_CLAUSE_START = re.compile(r"[\n。！？，；]|[.!?,;:](?=\s|$)|\bbut\b")
-_NEGATION = re.compile(r"\b(?:not|no|never|without|avoid|skip|dont|instead of|rather than)\b|n['’]t\b")
-
-
-def not_said(messages: list[str], quote: str) -> str | None:
-    """Why ``quote`` is not a choice the person made, or None when it is. Its words must be in one of their messages;
-    the latest message that has them decides, at its last mention, so a later correction wins. A question there
-    ("would SFT work?") or words their clause rules out ("use SFT" in "don't use SFT") are no choice; a quote that
-    holds the negation ("don't use SFT") is. A correction that never repeats the words is the recipe agent's to
-    read: the brief lists the messages in order. English negations only."""
-    words = _words(quote)
-    if not words:
-        return "quotes no words"
-    for text in reversed(messages):
-        low = text.lower()
-        if hit := _last_mention(low, words):
-            start, end = hit
-            if (stop := _SENTENCE_END.search(low, end)) and stop.group() in "?？":
-                return "is from a question the person asked, not a choice they made"
-            clause = max((m.end() for m in _CLAUSE_START.finditer(low, 0, start)), default=0)
-            if _NEGATION.search(low, clause, start):
-                return "is something the person ruled out"
-            return None
-    return "is not in any message the person wrote"
-
-
-def _last_mention(low: str, words: list[str]) -> tuple[int, int] | None:
-    """Where ``words`` last appear in order in ``low`` (lowercased text), as (start, end). A Latin word matches
-    whole ("use sft" is not in "reuse sft"); in scripts written without spaces a quote may start or end inside a
-    run of characters."""
-    pattern = r"(?<![a-z0-9])" + r"\W+".join(map(re.escape, words)) + r"(?![a-z0-9])"
-    hits = list(re.finditer(pattern, low))
-    return (hits[-1].start(), hits[-1].end()) if hits else None
+def quoted(messages: list[str], quote: str) -> bool:
+    """``quote`` is the person's own words: they appear, in order, in one of their messages. What they meant by
+    them (a question, a choice, something ruled out) is the recipe agent's to read, never the server's."""
+    words = " ".join(_words(quote))
+    return bool(words) and any(f" {words} " in f" {' '.join(_words(m))} " for m in messages)
 
 
 def _words(text: str) -> list[str]:
@@ -596,7 +553,7 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
             ok = link_key(url) in seen or link_key(url) in given
             return None if ok else "was not returned by a search, opened in this design, or given by the person"
         if url.startswith("said:"):
-            return not_said(heard, url[5:])
+            return None if quoted(heard, url[5:]) else "is not in any message the person wrote"
         if url.startswith("project:"):
             name = url[8:].strip()
             return None if name in here else (f"is not data in this project (here: {', '.join(here) or 'none'})")
