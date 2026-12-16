@@ -21,7 +21,7 @@ import sys
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from opentrain.kernel import flags, llm
+from opentrain.kernel import llm
 from opentrain.kernel.context import system_prompt
 from opentrain.kernel.turn_state import turn_state
 
@@ -38,18 +38,6 @@ INIT_NOTE = ("Your tools are served by OpenTrain over MCP (names start with mcp_
 USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens",
               "cacheCreationEphemeral5mInputTokens", "cacheCreationEphemeral1hInputTokens")
 """What a Claude Code result's ``modelUsage`` says per model, kept on the turn's message."""
-
-
-def cli_env() -> dict[str, str]:
-    """Claude Code settings for the switches in kernel/flags.py (user settings are not loaded, so these go in the
-    environment)."""
-    out = {}
-    window = flags.number("OPENTRAIN_CC_COMPACT_WINDOW", 0, least=100_000)
-    if window:
-        out["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(window)
-    if flags.on("OPENTRAIN_CC_TOOL_SEARCH"):
-        out["ENABLE_TOOL_SEARCH"] = "true"
-    return out
 
 
 def _billing(init: dict[str, Any]) -> str:
@@ -118,9 +106,9 @@ class ClaudeCodeProvider:
             argv += ["--session-id", claude_session]
         msg = store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name, "model": ref,
                                        "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
-                                       "cost": 0.0, "flags": flags.active()})
+                                       "cost": 0.0})
         turn.message_id = msg["id"]
-        env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000), "MCP_TIMEOUT": "60000", **cli_env()}
+        env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000), "MCP_TIMEOUT": "60000"}
         proc = await asyncio.create_subprocess_exec(*argv, cwd=str(runner.project.directory), env=env,
                                                     stdin=asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,

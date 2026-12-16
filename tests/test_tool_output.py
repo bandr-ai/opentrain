@@ -42,12 +42,10 @@ def test_without_a_state_folder_the_result_is_clipped_as_before():
     assert "characters cut" in clip(text) and len(clip(text)) < MAX_OUTPUT + 100
 
 
-def test_a_one_line_result_is_saved_in_lines_read_can_page(tmp_path, monkeypatch):
-    """`read` cuts a line at 2000 characters: a one-line compact JSON or log is saved indented and line-broken."""
-    monkeypatch.setenv("OPENTRAIN_COMPACT_JSON", "1")
+def test_a_one_line_result_is_saved_in_lines_read_can_page(tmp_path):
+    """`read` cuts a line at 2000 characters: a structured result is saved indented, a one-line log line-broken."""
     rows = [{"id": i, "text": "y" * 50} for i in range(2000)]
-    out = asyncio.run(run(Tool("j", "J.", schema(), lambda ctx: rows), _ctx(tmp_path), {})).output
-    assert "\n" not in out.split("\n\n... [")[0]  # the agent still sees compact JSON inline
+    asyncio.run(run(Tool("j", "J.", schema(), lambda ctx: rows), _ctx(tmp_path), {}))
     whole = (tmp_path / "state" / "tool-output" / "ses_1" / "call_1.txt").read_text()
     assert json.loads(whole) == rows and whole.count("\n") > 2000
     flat = "z" * (MAX_OUTPUT + SAVED_LINE * 5 + 7)

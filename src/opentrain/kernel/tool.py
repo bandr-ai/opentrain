@@ -135,17 +135,12 @@ def _normalize(result: Any, ctx: ToolContext | None = None, limit: int | None = 
     """A tool's return value as the agent sees it. Past ``limit`` characters the head and tail are shown and the
     whole is saved (structured results indented, long lines broken), its path in ``metadata["full_output"]`` so
     the web UI can show all of it when the call is opened."""
-    from opentrain.kernel import flags
-
-    if limit is None:
-        limit = flags.number("OPENTRAIN_TOOL_INLINE_CHARS", MAX_OUTPUT, least=2000)
+    limit = MAX_OUTPUT if limit is None else limit
     structured = not isinstance(result, (ToolResult, str))
     if isinstance(result, ToolResult):
         text, title, metadata = result.output, result.title, result.metadata
     elif isinstance(result, str):
         text, title, metadata = result, None, {}
-    elif flags.on("OPENTRAIN_COMPACT_JSON"):
-        text, title, metadata = json.dumps(result, separators=(",", ":"), ensure_ascii=False, default=str), None, {}
     else:
         text, title, metadata = json.dumps(result, indent=1, default=str), None, {}
     if len(text) <= limit:
