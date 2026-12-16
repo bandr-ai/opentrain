@@ -1,0 +1,167 @@
+[
+ {
+  "id": "Thaurock-z/Qwen3.5-122B-A10B-abliterated-GGUF",
+  "pipeline_tag": "text-generation",
+  "downloads": 119798,
+  "likes": 2,
+  "gated": false,
+  "lastModified": "2026-11-08T02:09:36.000Z",
+  "tags": [
+   "gguf",
+   "conversational",
+   "base_model:wangzhang/Qwen3.5-122B-A10B-abliterix",
+   "base_model:quantized:wangzhang/Qwen3.5-122B-A10B-abliterix"
+  ],
+  "config": {}
+ },
+ {
+  "id": "txn545/Qwen3.5-122B-A10B-NVFP4",
+  "pipeline_tag": "text-generation",
+  "downloads": 91398,
+  "likes": 24,
+  "gated": false,
+  "lastModified": "2026-03-01T16:06:36.000Z",
+  "tags": [
+   "safetensors",
+   "conversational",
+   "base_model:Qwen/Qwen3.5-122B-A10B",
+   "base_model:quantized:Qwen/Qwen3.5-122B-A10B"
+  ],
+  "safetensors": {
+   "total": 64354266864
+  },
+  "config": {
+   "architectures": [
+    "Qwen3_5MoeForConditionalGeneration"
+   ],
+   "model_type": "qwen3_5_moe"
+  }
+ },
+ {
+  "id": "Jackrong/Qwen3.5-4B-Claude-4.6-Opus-Reasoning-Distilled-GGUF",
+  "pipeline_tag": "text-generation",
+  "downloads": 86505,
+  "likes": 195,
+  "gated": false,
+  "lastModified": "2026-04-06T02:08:54.000Z",
+  "tags": [
+   "gguf",
+   "base_model:Qwen/Qwen3.5-4B",
+   "base_model:adapter:Qwen/Qwen3.5-4B",
+   "conversational"
+  ],
+  "config": {
+   "architectures": [
+    "Qwen3_5ForConditionalGeneration"
+   ],
+   "model_type": "qwen3_5"
+  }
+ },
+ {
+  "id": "bumbuk/Qwen3.5-4B-AWQ-text-flat",
+  "pipeline_tag": "text-generation",
+  "downloads": 84717,
+  "likes": 0,
+  "gated": false,
+  "lastModified": "2026-08-24T14:20:33.000Z",
+  "tags": [
+   "transformers",
+   "safetensors",
+   "conversational",
+   "base_model:kumar2235/Qwen3.5-4B-AWQ",
+   "base_model:quantized:kumar2235/Qwen3.5-4B-AWQ"
+  ],
+  "config": {
+   "architectures": [
+    "Qwen3_5ForCausalLM"
+   ],
+   "model_type": "qwen3_5_text"
+  }
+ },
+ {
+  "id": "nvidia/Qwen3.5-397B-A17B-NVFP4-V2",
+  "pipeline_tag": "text-generation",
+  "downloads": 82515,
+  "likes": 15,
+  "gated": false,
+  "lastModified": "2026-06-30T02:46:57.000Z",
+  "tags": [
+   "safetensors",
+   "conversational",
+   "base_model:Qwen/Qwen3.5-397B-A17B",
+   "base_model:quantized:Qwen/Qwen3.5-397B-A17B"
+  ],
+  "safetensors": {
+   "total": 210124400624
+  },
+  "config": {
+   "architectures": [
+    "Qwen3_5MoeForConditionalGeneration"
+   ],
+   "model_type": "qwen3_5_moe"
+  }
+ },
+ {
+  "id": "Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B-MTP-GGUF",
+  "pipeline_tag": "text-generation",
+  "downloads": 69382,
+  "likes": 224,
+  "gated": false,
+  "lastModified": "2026-11-17T08:22:28.000Z",
+  "tags": [
+   "transformers",
+   "gguf",
+   "base_model:unsloth/Qwen3.5-9B",
+   "base_model:quantized:unsloth/Qwen3.5-9B",
+   "conversational"
+  ],
+  "config": {}
+ },
+ {
+  "id": "ccore/Qwen3.5-4B-GLB-3D-Coder",
+  "pipeline_tag": "text-generation",
+  "downloads": 56615,
+  "likes": 353,
+  "gated": false,
+  "lastModified": "2026-11-06T00:47:29.000Z",
+  "tags": [
+   "safetensors",
+   "gguf",
+   "conversational",
+   "base_model:Qwen/Qwen3.5-4B",
+   "base_model:finetune:Qwen/Qwen3.5-4B"
+  ],
+  "safetensors": {
+   "total": 4539265536
+  },
+  "config": {
+   "architectures": [
+    "Qwen3_5ForConditionalGeneration"
+   ],
+   "model_type": "qwen3_5"
+  }
+ },
+ {
+  "id": "z-lab/Qwen3.5-9B-DFlash",
+  "pipeline_tag": "text-generation",
+  "downloads": 51867,
+  "likes": 56,
+  "gated": false,
+  "lastModified": "2026-06-19T21:07:06.000Z",
+  "tags": [
+   "transformers",
+   "safetensors",
+   "base_model:Qwen/Qwen3.5-9B",
+   "base_model:finetune:Qwen/Qwen3.5-9B"
+  ],
+  "safetensors": {
+   "total": 1291904512
+  },
+  "config": {
+   "architectures": [
+    "DFlashDraftModel"
+   ],
+   "model_type": "qwen3"
+  }
+ }
+]

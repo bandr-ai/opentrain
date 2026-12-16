@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import itertools
 import json
 import os
 import re
@@ -34,6 +35,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from typing import Any
 
 UA = "opentrain-research/1.0 (+https://github.com/bandr-ai/opentrain)"
@@ -89,9 +91,27 @@ def _keywords(q: str, k: int) -> str:
     return " ".join(words[:k])
 
 
+_ARXIV_ALONE = re.compile(r"\s*(?:arxiv[:\s]\s*)?(\d{4}\.\d{4,5})(?:v\d+)?\s*", re.I)
+_ARXIV_IN = re.compile(r"(?:arxiv\.org/(?:abs|pdf|html|format)/|huggingface\.co/papers/|10\.48550/arxiv\.|\barxiv:\s*)"
+                       r"(\d{4}\.\d{4,5})(?!\d)", re.I)
+
+
 def _arxiv_id(s: str) -> str | None:
-    m = re.search(r"(\d{4}\.\d{4,5})(v\d+)?", s or "")
+    """An arXiv id only where something says it is one: the id alone (``2501.00001``, ``arXiv:2501.00001v2``), an
+    arxiv.org or Hugging Face Papers link, or arXiv's DOI (``10.48550/arXiv.2501.00001``). Digits that only look like
+    one are not: DOI ``10.1145/3673791.3698415`` is no arXiv paper."""
+    s = s or ""
+    m = _ARXIV_ALONE.fullmatch(s) or _ARXIV_IN.search(s)
     return m.group(1) if m else None
+
+
+def _arxiv_from(*values: Any) -> str | None:
+    """The arXiv id among a record's fields (a DOI, an ids dict, a URL), each read on its own."""
+    for v in values:
+        for x in (v.values() if isinstance(v, dict) else [v]):
+            if isinstance(x, str) and (aid := _arxiv_id(x)):
+                return aid
+    return None
 
 
 # ---------------------------------------------------------------- sources: papers
@@ -189,7 +209,7 @@ def _openalex(q: str, n: int, get: Callable = _json) -> list[dict]:
         inv = w.get("abstract_inverted_index") or {}
         words = sorted(((i, wd) for wd, idx in inv.items() for i in idx))
         loc = (w.get("primary_location") or {}).get("source") or {}
-        aid = _arxiv_id(json.dumps(w.get("ids") or {}) + (w.get("doi") or ""))
+        aid = _arxiv_from(w.get("ids") or {}, w.get("doi"))
         out.append({"id": f"arxiv:{aid}" if aid else (w.get("doi") or w.get("title")), "arxiv": aid,
                     "title": _clip(w.get("title"), 200), "year": w.get("publication_year"),
                     "abstract": " ".join(wd for _, wd in words), "citations": w.get("cited_by_count"),
@@ -238,6 +258,144 @@ def _s2(q: str, n: int, get: Callable = _json) -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------- page text and bot checks
+
+class Challenge(RuntimeError):
+    """A source answered with a bot check (a CAPTCHA, an anomaly page) instead of results."""
+
+
+class Rows(list):
+    """A source's rows, with what it said besides them (``notes``): one engine of two refusing, say."""
+
+    notes: list[str]
+
+    def __init__(self, rows: Any = (), notes: list[str] | None = None) -> None:
+        super().__init__(rows)
+        self.notes = list(notes or [])
+
+
+_CHALLENGE = (
+    ("anomaly-modal", "DuckDuckGo's anomaly page"), ("bots use duckduckgo", "DuckDuckGo's anomaly page"),
+    ("challenge-form", "a challenge form"), ("cf-chl-", "Cloudflare's browser check"),
+    ("challenge-platform", "Cloudflare's browser check"), ("just a moment...", "Cloudflare's browser check"),
+    ("attention required! | cloudflare", "Cloudflare's browser check"), ("g-recaptcha", "a reCAPTCHA"),
+    ("h-captcha", "an hCaptcha"), ("are you a robot", "a robot check"), ("unusual traffic", "an unusual-traffic check"),
+    ("verify you are human", "a human check"), ("captcha", "a CAPTCHA"))
+
+
+def challenge(page: str) -> str | None:
+    """What bot check a page is, when it is one (recognised by its own markup, never by an empty result list)."""
+    low = (page or "")[:60000].lower()
+    return next((said for mark, said in _CHALLENGE if mark in low), None)
+
+
+class _Text(HTMLParser):
+    """Text of HTML. Attribute values never leak into it (a ``>`` inside ``data-props`` is still an attribute),
+    entities are decoded, scripts and styles are dropped; for a whole page, the site's navigation and footer too, and
+    ``main`` / ``article`` is kept apart so the content can be preferred."""
+
+    SKIP = {"script", "style", "noscript", "svg", "template", "iframe", "canvas", "object", "select", "math"}
+    CHROME = {"nav", "footer", "aside", "header"}
+    MAIN = {"main", "article"}
+    BLOCK = {"p", "div", "br", "li", "tr", "td", "th", "dd", "dt", "h1", "h2", "h3", "h4", "h5", "h6", "pre",
+             "blockquote", "section", "table", "ul", "ol", "hr", "figcaption", "main", "article", "header", "footer"}
+
+    def __init__(self, page: bool) -> None:
+        super().__init__(convert_charrefs=True)
+        self.page = page
+        self.skip = self.chrome = self.main = 0
+        self.role_main: list = []  # [tag, depth] of a <div role="main">-style element: closed by its own end tag
+        self.all: list[str] = []
+        self.content: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.SKIP:
+            self.skip += 1
+        elif self.page and tag in self.MAIN:
+            self.main += 1
+        elif self.page and not self.role_main and dict(attrs).get("role") == "main":
+            self.main += 1
+            self.role_main = [tag, 1]
+        elif self.role_main and tag == self.role_main[0]:
+            self.role_main[1] += 1
+        elif self.page and tag in self.CHROME and not self.main:
+            self.chrome += 1
+        if tag in self.BLOCK:
+            self._add("\n")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.BLOCK:
+            self._add("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.SKIP:
+            self.skip = max(0, self.skip - 1)
+        elif self.page and tag in self.MAIN:
+            self.main = max(0, self.main - 1)
+        elif self.role_main and tag == self.role_main[0]:
+            self.role_main[1] -= 1
+            if not self.role_main[1]:
+                self.main, self.role_main = max(0, self.main - 1), []
+        elif self.page and tag in self.CHROME and self.chrome:
+            self.chrome -= 1
+        if tag in self.BLOCK:
+            self._add("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self.skip:
+            self._add(data)
+
+    def _add(self, t: str) -> None:
+        if self.skip:
+            return
+        if not self.chrome or self.main:
+            self.all.append(t)
+        if self.main:
+            self.content.append(t)
+
+
+def _strip(s: str) -> str:
+    """Text of an HTML fragment (a title, a snippet, a section): tags dropped, entities decoded."""
+    if not s or ("<" not in s and "&" not in s):
+        return s or ""
+    p = _Text(page=False)
+    p.feed(s)
+    p.close()
+    return "".join(p.all)
+
+
+def _lines(parts: list[str]) -> str:
+    return "\n".join(x for x in (" ".join(line.split()) for line in "".join(parts).split("\n")) if x)
+
+
+def page_text(page: str) -> str:
+    """The readable text of a whole HTML page: its ``main`` or ``article`` when that holds the content, else the body
+    without navigation, header, footer, scripts or styles. Parsed before any clipping, so attributes and embedded
+    JSON never fill the window."""
+    p = _Text(page=True)
+    p.feed(page)
+    p.close()
+    content = _lines(p.content)
+    return content if len(content.split()) >= 40 else _lines(p.all)
+
+
+_PROSE = re.compile(r"[(\"'“]?[A-Za-z][a-z'’-]*[)\"'”]?[.,;:!?]?")
+
+
+def unusable(text: str) -> str | None:
+    """Why an extract is not worth reading, or None: almost no text, or mostly JSON and template code (``{%``,
+    ``"key":``) rather than sentences."""
+    words = (text or "").split()
+    if len(words) < 25:
+        return f"only {len(words)} words of text: the page's content did not come through (it may load it by script)"
+    prose = sum(1 for w in words if _PROSE.fullmatch(w)) / len(words)
+    code = sum(text.count(c) for c in '{}[]"<>|\\=%') / max(1, len(text))
+    if prose < 0.35 or (code > 0.06 and prose < 0.6):
+        return (f"mostly code or data, not prose ({round(prose * 100)}% words, {round(code * 100)}% JSON/template "
+                "symbols): the page holds no readable card or article")
+    return None
+
+
 # ---------------------------------------------------------------- sources: code and practice
 
 def _github(q: str, n: int, get: Callable = _json) -> list[dict]:
@@ -249,19 +407,24 @@ def _github(q: str, n: int, get: Callable = _json) -> list[dict]:
 
 
 def _hn(q: str, n: int, get: Callable = _json) -> list[dict]:
+    """Hacker News stories and comments. Algolia returns comment and story text as HTML (``<p>``, ``&gt;``); the
+    rows carry plain text. ``thread``: the story a comment belongs to, so one discussion fills one row."""
     d = get(f"https://hn.algolia.com/api/v1/search?query={_q(_keywords(q, 3))}&hitsPerPage={n}")
-    return [{"title": h.get("title") or _clip(h.get("comment_text"), 120),
-             "url": h.get("url") or f"https://news.ycombinator.com/item?id={h.get('objectID')}",
-             "points": h.get("points"), "snippet": _clip(h.get("story_text") or h.get("comment_text"), 200),
-             "updated": (h.get("created_at") or "")[:10]} for h in (d.get("hits") or [])[:n]]
+    out = []
+    for h in (d.get("hits") or [])[:n]:
+        body = _strip(h.get("story_text") or h.get("comment_text") or "")
+        story = h.get("story_id") or h.get("objectID")
+        title = h.get("title") or (f"Comment on: {_strip(h['story_title'])}" if h.get("story_title") else body)
+        out.append({"title": _clip(title, 120),
+                    "url": h.get("url") or f"https://news.ycombinator.com/item?id={h.get('objectID')}",
+                    "points": h.get("points"), "snippet": _clip(body, 200),
+                    "updated": (h.get("created_at") or "")[:10], "thread": f"hn:{story}"})
+    return out
 
 
 _DDG_A = re.compile(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.S)
 _DDG_S = re.compile(r'class="result__snippet"[^>]*>(.*?)</a>', re.S)
-
-
-def _strip(s: str) -> str:
-    return html.unescape(re.sub(r"<[^>]+>", "", s or ""))
+_DDG_NONE = re.compile(r"no-results|No results found|No more results", re.I)
 
 
 def _real(url: str | None) -> bool:
@@ -279,16 +442,27 @@ def _local_json(url: str, timeout: float = 20) -> Any:
 
 def _searxng(base: str, q: str, n: int, get: Callable = _local_json) -> list[dict]:
     d = get(f"{base.rstrip('/')}/search?q={_q(q)}&format=json")
-    return [{"title": _clip(r.get("title"), 160), "url": r.get("url"), "snippet": _clip(r.get("content"), 220)}
+    rows = [{"title": _clip(_strip(r.get("title")), 160), "url": r.get("url"),
+             "snippet": _clip(_strip(r.get("content")), 220)}
             for r in (d.get("results") or []) if _real(r.get("url"))][:n]
+    checks = [str(e[0]) for e in d.get("unresponsive_engines") or []
+              if isinstance(e, (list, tuple)) and len(e) > 1 and re.search(r"captcha|denied|blocked", str(e[1]), re.I)]
+    if not rows and checks:
+        raise Challenge(f"SearXNG's engines showed bot checks ({', '.join(checks[:4])})")
+    return Rows(rows, [f"bot checks on {', '.join(checks[:4])}"] if checks else None)
 
 
 def _ddg(q: str, n: int, get: Callable = _get) -> list[dict]:
-    """DuckDuckGo's HTML page: keyless, and it refuses automated callers at times."""
+    """DuckDuckGo's HTML page: keyless, and it refuses automated callers at times (its anomaly page: a bot check,
+    said as such). A page of no results is an empty answer, not a refusal."""
     page = get(f"https://html.duckduckgo.com/html/?q={_q(q)}").decode(errors="replace")
     links, snips = _DDG_A.findall(page), _DDG_S.findall(page)
-    if not links and "result" not in page[:20000]:
-        raise RuntimeError("DuckDuckGo refused an automated search")
+    if not links:
+        if said := challenge(page):
+            raise Challenge(f"DuckDuckGo refused an automated search: {said}")
+        if _DDG_NONE.search(page):
+            return []
+        raise RuntimeError("DuckDuckGo refused an automated search: the page had no results list")
     out = []
     for i, (href, title) in enumerate(links[:n]):
         u = urllib.parse.parse_qs(urllib.parse.urlparse(html.unescape(href)).query).get("uddg", [href])[0]
@@ -302,19 +476,23 @@ def _open_web(q: str, n: int, get: Callable = _get, searx: Callable | None = Non
               base: str | None = None) -> list[dict]:
     """The open web from every keyless engine at once: the local SearXNG (Google, Bing, Brave, Startpage and more,
     started by ``searxng.address()`` when Docker is here) and DuckDuckGo, interleaved and deduplicated. One of them
-    refusing is fine; both refusing is the error."""
+    refusing is fine (said in the rows' ``notes``); both refusing is the error (a ``Challenge`` when a bot check
+    was one of the reasons)."""
     from . import searxng
 
     base = base if base is not None else searxng.address()
     asks: list[tuple[str, Callable[[], list[dict]]]] = [("duckduckgo", lambda: _ddg(q, n, get))]
     if base:
         asks.insert(0, ("searxng", lambda: _searxng(base, q, n, searx or _local_json)))
-    lists, errors = [], []
+    lists, errors, notes, checked = [], [], [], False
     with ThreadPoolExecutor(max_workers=len(asks)) as pool:
         for name, fut in [(name, pool.submit(f)) for name, f in asks]:
             try:
-                lists.append(fut.result())
+                got = fut.result()
+                lists.append(list(got))
+                notes += [f"{name}: {x}" for x in getattr(got, "notes", [])]
             except Exception as exc:  # noqa: BLE001
+                checked = checked or isinstance(exc, Challenge)
                 errors.append(f"{name}: {_clip(str(exc), 80)}")
                 if name == "searxng" and base == searxng.LOCAL:  # ours went away: start it again next search
                     searxng.lost()
@@ -325,8 +503,9 @@ def _open_web(q: str, n: int, get: Callable = _get, searx: Callable | None = Non
             seen.add(key)
             out.append(row)
     if not out and errors:
-        raise RuntimeError("; ".join(errors + ([] if base else [searxng.status()])))
-    return out[:n]
+        why = "; ".join(errors + ([] if base else [searxng.status()]))
+        raise (Challenge if checked else RuntimeError)(why)
+    return Rows(out[:n], errors + notes)
 
 
 def _web(q: str, n: int, get: Callable = _get) -> list[dict]:
@@ -349,7 +528,6 @@ FETCH: dict[str, Callable[[str, int], list[dict]]] = {
 # ---------------------------------------------------------------- read a page a search found
 
 _REDDIT = re.compile(r"^https?://(?:www\.|old\.|new\.)?reddit\.com/r/[^/]+/comments/([a-z0-9]+)", re.I)
-_CODE = re.compile(r"<(script|style|noscript|svg|template)\b[^>]*>.*?</\1\s*>|<!--.*?-->", re.S | re.I)
 _TWEET = re.compile(r"^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([^/]+)/status/(\d+)", re.I)
 
 
@@ -385,20 +563,58 @@ def _jina(url: str, get: Callable = _get) -> str:
     return get(f"https://r.jina.ai/{url}", timeout=40).decode("utf-8", errors="replace")
 
 
+_HF_REPO = re.compile(r"^https?://(?:www\.)?huggingface\.co/(datasets/)?([\w.-]+)/([\w.-]+)/?(?:[?#].*)?$")
+_HF_NOT_ORG = {"papers", "spaces", "docs", "blog", "models", "datasets", "collections", "organizations", "api",
+               "learn", "settings", "join", "login", "pricing", "tasks", "posts", "chat", "new", "enterprise"}
+
+
+def _hf_card(dataset: bool, rid: str, get: Callable = _get, get_json: Callable = _json) -> tuple[str, str]:
+    """A Hugging Face model or dataset card as its author wrote it: the repo's raw README.md. The rendered page
+    carries the config and chat template in ``data-props`` attributes, which fill a reading window before any of the
+    card's prose. Without a README, the Hub's card metadata (``cardData``) says what there is."""
+    kind = "datasets/" if dataset else ""
+    try:
+        text = get(f"https://huggingface.co/{kind}{rid}/raw/main/README.md", timeout=20).decode("utf-8", "replace")
+        if text.strip() and not text.lstrip().lower().startswith(("<!doctype", "<html")):
+            return text, "hf-raw-card"
+    except Exception:  # noqa: BLE001 - no README (or gated): the Hub's metadata next
+        pass
+    info = get_json(f"https://huggingface.co/api/{'datasets' if dataset else 'models'}/{rid}") or {}
+    card = info.get("cardData") or {}
+    facts = {"pipeline": info.get("pipeline_tag"), "library": info.get("library_name"),
+             "downloads": info.get("downloads"), "likes": info.get("likes"), "gated": info.get("gated"),
+             "tags": ", ".join(t for t in info.get("tags") or [] if ":" not in t)[:400] or None}
+    lines = [f"{k}: {v if isinstance(v, str) else json.dumps(v, default=str)}"
+             for k, v in {**card, **facts}.items() if v not in (None, "", [], {})]
+    if not lines:
+        raise RuntimeError("the repo has no card and the Hub listed nothing about it")
+    return f"{rid}: no README card could be read; what the Hub lists about it:\n" + "\n".join(lines), "hf-card-data"
+
+
 def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tuple[str, str]:
     """A page as plain text, and how it was read. Reddit threads through Arctic Shift, X posts through FxTwitter,
-    everything else directly, then through Jina Reader when the site refuses or the page is a PDF."""
+    Hugging Face model and dataset pages as their raw card, everything else directly (the page's main content,
+    parsed before any clipping), then through Jina Reader when the site refuses, shows a bot check, or the page is a
+    PDF. ``unusable`` says whether the text is worth reading."""
     if m := _REDDIT.match(url):
         return _reddit_thread(m.group(1), get_json), "arctic-shift"
     if m := _TWEET.match(url):
         return _tweet(m.group(1), m.group(2), get_json), "fxtwitter"
+    if (m := _HF_REPO.match(url)) and (m.group(1) or m.group(2).lower() not in _HF_NOT_ORG):
+        try:
+            return _hf_card(bool(m.group(1)), f"{m.group(2)}/{m.group(3)}", get, get_json)
+        except Exception:  # noqa: BLE001 - the page itself next
+            pass
     try:
         raw = get(url, timeout=20)
         if raw[:5] == b"%PDF-":
             raise RuntimeError("a PDF")
         text = raw.decode("utf-8", errors="replace")
         if "<" in text[:500]:
-            text = " ".join(_strip(_CODE.sub(" ", text)).split())
+            body = page_text(text)
+            if len(body.split()) < 300 and (said := challenge(text)):
+                raise Challenge(f"the site showed {said}")
+            text = body
         return text, "direct"
     except Exception as first:  # noqa: BLE001
         try:
@@ -495,7 +711,7 @@ def foundations(papers: list[dict], n: int = 5, at_least: int = 3, get: Callable
             continue
         inv = w.get("abstract_inverted_index") or {}
         words = sorted((i, wd) for wd, idx in inv.items() for i in idx)
-        aid = _arxiv_id(json.dumps(w.get("ids") or {}) + (w.get("doi") or ""))
+        aid = _arxiv_from(w.get("ids") or {}, w.get("doi"))
         out.append({"id": f"arxiv:{aid}" if aid else (w.get("doi") or w.get("title")), "arxiv": aid,
                     "title": _clip(w.get("title"), 200), "year": w.get("publication_year"),
                     "citations": w.get("cited_by_count"), "cited_by_results": counts[k],
@@ -504,36 +720,99 @@ def foundations(papers: list[dict], n: int = 5, at_least: int = 3, get: Callable
     return out
 
 
+def _thread(row: dict) -> str:
+    """What discussion or page a lead is: an HN story for each of its comments, a Reddit post for each permalink,
+    else the link itself."""
+    if row.get("thread"):
+        return str(row["thread"])
+    if m := _REDDIT.match(row.get("url") or ""):
+        return f"reddit:{m.group(1).lower()}"
+    return link_key(row.get("url") or "")
+
+
+def _interleave(lists: list[list[dict]]) -> list[dict]:
+    """The first of every list, then the second of every list, and so on."""
+    return [x for group in itertools.zip_longest(*lists) for x in group if x is not None]
+
+
+def _practice(buckets: dict[tuple[str, int], list[dict]], srcs: list[str], cap: int) -> tuple[list[dict], dict]:
+    """Practice leads that stay diverse: each source's rows interleaved across the queries, then the sources
+    interleaved, one row per thread or link (``more_in_thread`` counts the rest), kept up to ``cap``. Returns the
+    rows and what was dropped, so nothing disappears unsaid."""
+    per_source = [_interleave([b for (s, _), b in sorted(buckets.items(), key=lambda kv: kv[0][1]) if s == src])
+                  for src in srcs]
+    kept, by_thread, dropped = [], {}, {"same_thread": 0, "over_limit": {}}
+    for row in _interleave([x for x in per_source if x]):
+        t = _thread(row)
+        if t in by_thread:
+            by_thread[t]["more_in_thread"] = by_thread[t].get("more_in_thread", 0) + 1
+            dropped["same_thread"] += 1
+            continue
+        if len(kept) >= cap:
+            dropped["over_limit"][row["source"]] = dropped["over_limit"].get(row["source"], 0) + 1
+            by_thread[t] = {}
+            continue
+        row = {k: v for k, v in row.items() if k != "thread"}
+        by_thread[t] = row
+        kept.append(row)
+    return kept, {k: v for k, v in dropped.items() if v}
+
+
+def _status(s: str, outcomes: list[list[dict] | Exception], kept: list[dict]) -> dict[str, Any]:
+    """One source over every query: ``ok`` (rows came back, even if some queries failed), ``empty`` (it answered,
+    with nothing), ``challenge`` (a bot check stood in the way) or ``failed`` (with the reason); how many rows it
+    returned and how many made the result; how many kept rows had their text clipped."""
+    rows = [o for o in outcomes if not isinstance(o, Exception)]
+    fails = [o for o in outcomes if isinstance(o, Exception)]
+    n = sum(len(o) for o in rows)
+    status = "ok" if n else "empty" if not fails else "challenge" if any(isinstance(f, Challenge) for f in fails) \
+        else "failed"
+    out: dict[str, Any] = {"status": status, "returned": n, "kept": len(kept)}
+    if fails:
+        msg = str(fails[0])
+        out["reason"] = ("rate-limited (set S2_API_KEY to lift it)" if s == "s2" and "429" in msg
+                         else _clip(msg, 120))
+        out["failed_queries"] = len(fails)
+    if clipped := sum(1 for r in kept if str(r.get("tldr") or r.get("snippet") or "").endswith("…")):
+        out["clipped"] = clipped
+    if notes := sorted({x for o in rows for x in getattr(o, "notes", [])}):
+        out["notes"] = [_clip(x, 120) for x in notes[:3]]
+    return out
+
+
 def search(queries: list[str], sources: list[str] | None = None, limit: int = 10, since: int | None = None,
            fetch: dict[str, Callable] | None = None, chase: Callable | None = None) -> dict[str, Any]:
     """Every query on every source at once; papers merged and ranked, then the papers most of them cite
-    (``foundations``); practice kept as leads."""
+    (``foundations``); practice kept as diverse leads (``_practice``). ``providers``: each source's status and
+    counts; ``unavailable`` (each source that failed a query, and why) and ``practice_dropped`` say what is missing."""
     if chase is None and fetch is None:
         chase = foundations
     fetch = fetch or FETCH
     srcs = [s for s in (sources or DEFAULT) if s in fetch]
     per = max(5, min(12, limit))
-    jobs = [(s, q) for q in queries[:4] for s in srcs]
+    jobs = [(s, qi, q) for qi, q in enumerate(queries[:4]) for s in srcs]
     found: dict[str, list[dict]] = {}
-    leads: list[dict] = []
+    buckets: dict[tuple[str, int], list[dict]] = {}
+    outcomes: dict[str, list[list[dict] | Exception]] = {s: [] for s in srcs}
     errors: dict[str, str] = {}
 
-    def one(sq: tuple[str, str]) -> tuple[str, list[dict] | Exception]:
-        s, q = sq
+    def one(job: tuple[str, int, str]) -> list[dict] | Exception:
+        s, _, q = job
         try:
-            return s, fetch[s](q, per)
+            return fetch[s](q, per)
         except Exception as exc:  # noqa: BLE001 - one source down never stops the search
-            return s, exc
+            return exc
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for s, r in pool.map(one, jobs):
+        for (s, qi, _), r in zip(jobs, pool.map(one, jobs)):
+            outcomes[s].append(r)
             if isinstance(r, Exception):
                 msg = str(r)
                 errors[s] = "rate-limited (set S2_API_KEY to lift it)" if s == "s2" and "429" in msg else _clip(msg, 120)
             elif s in PAPERS:
                 found.setdefault(s, []).extend(r)
             else:
-                leads += [{**x, "source": s} for x in r]
+                buckets[(s, qi)] = [{**x, "source": s} for x in r]
     merged = _merge_papers(found, since)
     papers = merged[:limit]
     base: list[dict] = []
@@ -543,14 +822,11 @@ def search(queries: list[str], sources: list[str] | None = None, limit: int = 10
             base = [f for f in chase(merged) if f.get("arxiv") not in listed or not f.get("arxiv")]
         except Exception as exc:  # noqa: BLE001 - the search stands without its foundations
             errors["foundations"] = _clip(str(exc), 120)
-    seen, practice = set(), []
-    for x in leads:
-        if x["url"] in seen:
-            continue
-        seen.add(x["url"])
-        practice.append(x)
-    return {"papers": papers, "foundations": base or None, "practice": practice[: max(6, limit)],
-            "unavailable": errors or None}
+    practice, dropped = _practice(buckets, srcs, max(6, limit))
+    providers = {s: _status(s, outcomes[s], [p for p in papers if s in p["sources"]] if s in PAPERS
+                            else [x for x in practice if x["source"] == s]) for s in srcs}
+    return {"papers": papers, "foundations": base or None, "practice": practice,
+            "practice_dropped": dropped or None, "providers": providers, "unavailable": errors or None}
 
 
 # ---------------------------------------------------------------- read: outline first, then sections

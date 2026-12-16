@@ -85,7 +85,7 @@ def test_the_search_keeps_the_labs_own_releases_and_leaves_community_copies_out(
     from opentrain.recipes import models
 
     assert models.lineage("Qwen/Qwen3-8B", ["base_model:finetune:Qwen/Qwen3-8B-Base"]) == {"kind": "original"}
-    assert models.lineage("Qwen/Qwen3-8B-Base", []) == {"kind": "original"}
+    assert models.lineage("Qwen/Qwen3-8B-Base", [], {"qwen/qwen3-8b-base"}) == {"kind": "original"}
     assert models.lineage("someone/qwen3-coder-sft", ["base_model:finetune:Qwen/Qwen3-8B"]) == \
         {"kind": "finetune", "of": "Qwen/Qwen3-8B"}
     assert models.lineage("Qwen/Qwen3-8B-FP8", ["base_model:quantized:Qwen/Qwen3-8B"])["kind"] == "quantized"

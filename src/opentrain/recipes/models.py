@@ -352,60 +352,123 @@ SEARCH_TASKS = ("text-generation", "image-text-to-text")
 """What the Hub calls the models OpenTrain post-trains: language models, and the ones that also read images."""
 
 
-def lineage(model_id: str, tags: list[str]) -> dict[str, str]:
-    """Where a model comes from, read from the Hub's ``base_model:<relation>:<id>`` tags. ``original``: released by
-    the lab that made it (no parent, or a parent of its own org, as Qwen/Qwen3-8B is of Qwen/Qwen3-8B-Base);
-    ``finetune``, ``quantized``, ``adapter`` or ``merge`` of another org's model otherwise (``of``: the parent)."""
+_QUANT_NAME = re.compile(r"(?:^|[-_.])(gguf|awq|gptq|nvfp4|mxfp4|fp8|int4|int8|w4a16|w8a8|exl2|exl3|mlx|bnb|"
+                         r"[2-8]bit|[2-8]-bit|q[2-8]_[0-9a-z_]+|iq[1-4]_\w+)(?:$|[-_.])", re.I)
+_QUANT_TAGS = {"gguf", "mlx", "awq", "gptq", "exl2", "exl3", "4-bit", "8-bit", "bitsandbytes"}
+
+
+def _parents(tags: list[str]) -> list[tuple[str, str]]:
+    """(relation, parent id) from the Hub's ``base_model:<relation>:<id>`` tags."""
+    return [(t.split(":", 2)[1], t.split(":", 2)[2]) for t in tags if t.startswith("base_model:") and t.count(":") >= 2]
+
+
+def labs(rows: list[dict]) -> set[str]:
+    """What the Hub itself shows releasing its own models, read from a search's rows so no list of labs is kept here:
+    an org one of whose repos names another of its repos as its base (Qwen, from Qwen/Qwen3.5-9B of
+    Qwen/Qwen3.5-9B-Base), and a repo id other repos name as their base (Qwen/Qwen3.5-9B-Base, from its fine-tunes)."""
+    out: set[str] = set()
+    for m in rows:
+        org = m["id"].split("/")[0].lower()
+        for _, parent in _parents(m.get("tags") or []):
+            out.add(parent.lower())
+            if parent.split("/")[0].lower() == org:
+                out.add(org)
+    return out
+
+
+def lineage(model_id: str, tags: list[str], released: set[str] | frozenset[str] = frozenset()) -> dict[str, str]:
+    """Where a model comes from, read from the Hub's ``base_model:<relation>:<id>`` tags and the repo itself.
+    ``quantized``: tagged so, or a quantized format by name or library (GGUF, AWQ, GPTQ, NVFP4, EXL2, MLX...), tags or
+    not; ``adapter`` or ``merge``: tagged so; ``finetune``: a parent of another org; ``original``: released by the lab
+    that made it (a parent of its own org, as Qwen/Qwen3-8B is of Qwen/Qwen3-8B-Base; or no parent, from an org in
+    ``released`` or named as a base there, see ``labs``); ``unknown``: no lineage tags, which says nothing about where
+    it came from (``of``: the parent)."""
     org = model_id.split("/")[0].lower()
-    parents = [(t.split(":", 2)[1], t.split(":", 2)[2]) for t in tags if t.startswith("base_model:") and t.count(":") >= 2]
+    parents = _parents(tags)
     for rel, parent in parents:
         if rel in ("quantized", "adapter", "merge"):
             return {"kind": rel, "of": parent}
+    if _QUANT_NAME.search(model_id.split("/")[-1]) or _QUANT_TAGS & {t.lower() for t in tags}:
+        return {"kind": "quantized", **({"of": parents[0][1]} if parents else {})}
     for _rel, parent in parents:
         if parent.split("/")[0].lower() != org:
             return {"kind": "finetune", "of": parent}
-    return {"kind": "original"}
+    if parents or org in released or model_id.lower() in released:
+        return {"kind": "original"}
+    return {"kind": "unknown"}
 
 
-def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: str = "text-generation",
-           author: str = "", originals: bool = True) -> list[dict[str, Any]]:
+def _hub_models(params: list[tuple[str, str]], task: str) -> list[dict]:
+    try:
+        return _fetch(f"{HF}/api/models?{urllib.parse.urlencode([*params, ('pipeline_tag', task)])}") or []
+    except urllib.error.HTTPError as exc:
+        raise OSError(f"Hugging Face answered HTTP {exc.code}") from None
+
+
+def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: str = "",
+           author: str = "", originals: bool = True, failed: list[str] | None = None) -> list[dict[str, Any]]:
     """Any model on the Hugging Face Hub, not a list written here: ids matching ``query`` (words in the id; empty
     for the most downloaded), with their size, architecture, downloads, whether they are gated and where they come
-    from (``lineage``). ``originals``: only models released by the lab that made them, the base models a
-    post-training run starts from (their Base and Instruct releases); off, community fine-tunes, quantized copies,
-    adapters and merges too. ``sort``: downloads, likes, trending or updated. ``author``: one org (Qwen,
-    meta-llama). ``OSError`` when the Hub cannot be reached."""
+    from (``lineage``). Language models are listed under two Hub tasks (Qwen3.5's own releases are image-text-to-text,
+    its GGUF copies text-generation), so both are asked unless ``task`` names one, and the lists are merged and
+    ranked together. ``originals``: only models released by the lab that made them, the base models a post-training
+    run starts from (their Base and Instruct releases); then repos of unknown lineage,
+    labelled so. Off: community fine-tunes, quantized copies, adapters and merges too. ``sort``: downloads, likes,
+    trending or updated. ``author``: one org (Qwen, meta-llama). Discovery only: whether a model trains here is
+    ``support``'s answer. ``OSError`` when the Hub cannot be reached; when one of the Hub tasks fails and another
+    answers, the rows of the one that answered, and ``failed`` (a list the caller passes) gets what failed."""
     sorts = {"downloads": "downloads", "likes": "likes", "trending": "trendingScore", "updated": "lastModified"}
     want = max(1, min(int(limit), 50))
-    params = [("limit", str(min(100, want * 4) if originals else want)), ("sort", sorts.get(sort, "downloads")), ("direction", "-1"),
-              ("pipeline_tag", task if task in SEARCH_TASKS else "text-generation")]
+    key = sorts.get(sort, "downloads")
+    params = [("limit", str(min(100, want * 4) if originals else want)), ("sort", key), ("direction", "-1")]
     if query.strip():
         params.append(("search", " ".join(query.split())))
     if author.strip():
         params.append(("author", author.strip()))
     params += [("expand[]", k) for k in ("safetensors", "config", "downloads", "likes", "gated", "lastModified",
                                           "pipeline_tag", "tags")]
-    try:
-        rows = _fetch(f"{HF}/api/models?{urllib.parse.urlencode(params)}")
-    except urllib.error.HTTPError as exc:
-        raise OSError(f"Hugging Face answered HTTP {exc.code}") from None
-    out = []
-    for m in rows or []:
+    tasks = [task] if task in SEARCH_TASKS else list(SEARCH_TASKS)
+    lists, errors = [], []
+    for t in tasks:
+        try:
+            lists.append(_hub_models(params, t))
+        except OSError as exc:
+            errors.append((t, exc))
+    if not lists:
+        raise errors[0][1]
+    if failed is not None:
+        failed += [f"the Hub's {t} list ({exc})" for t, exc in errors]
+    rows, seen = [], set()
+    # each list comes back ranked; merge by the sort's own field where the rows carry it, else by rank
+    ranked = [(i, r, m) for r, part in enumerate(lists) for i, m in enumerate(part or [])]
+    if key in ("downloads", "likes") and all(key in m for _, _, m in ranked):
+        ranked.sort(key=lambda x: (-(x[2].get(key) or 0), x[0]))
+    elif key == "lastModified" and all(key in m for _, _, m in ranked):
+        ranked.sort(key=lambda x: x[2].get(key) or "", reverse=True)
+    else:
+        ranked.sort(key=lambda x: (x[0], x[1]))
+    found = []
+    for _, _, m in ranked:
+        mid = m.get("id") or m.get("modelId")
+        if mid and mid not in seen:
+            seen.add(mid)
+            found.append({**m, "id": mid})
+    released = labs(found)
+    for m in found:
+        mid = m["id"]
         total = (m.get("safetensors") or {}).get("total")
         cfg = m.get("config") or {}
         archs = cfg.get("architectures") or []
-        mid = m.get("id") or m.get("modelId")
-        if not mid:
-            continue
-        line = lineage(mid, m.get("tags") or [])
-        if originals and line["kind"] != "original":
-            continue
-        out.append({"id": mid, "params_b": round(total / 1e9, 2) if total else None,
-                    "architecture": archs[0] if archs else None, "model_type": cfg.get("model_type"),
-                    "downloads": m.get("downloads"), "likes": m.get("likes"), "gated": bool(m.get("gated")),
-                    "updated": (m.get("lastModified") or "")[:10] or None, "pipeline": m.get("pipeline_tag"),
-                    **line})
-    return out[:want]
+        rows.append({"id": mid, "params_b": round(total / 1e9, 2) if total else None,
+                     "architecture": archs[0] if archs else None, "model_type": cfg.get("model_type"),
+                     "downloads": m.get("downloads"), "likes": m.get("likes"), "gated": bool(m.get("gated")),
+                     "updated": (m.get("lastModified") or "")[:10] or None, "pipeline": m.get("pipeline_tag"),
+                     **lineage(mid, m.get("tags") or [], released)})
+    if originals:
+        # after the releases the Hub records, the repos it records nothing about (a lab's model too new for anyone
+        # to have built on it, or anyone's upload), labelled unknown
+        rows = [r for r in rows if r["kind"] == "original"] + [r for r in rows if r["kind"] == "unknown"]
+    return rows[:want]
 
 
 def cached(model_id: str) -> dict[str, Any] | None:

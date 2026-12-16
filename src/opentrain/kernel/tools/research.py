@@ -178,7 +178,11 @@ def page_read(ctx, url: str) -> Any:
             text, via = R.read_page(url)
         except Exception as exc:  # noqa: BLE001 - a page that does not answer is said plainly, not a crash
             raise ToolError(f"{url} did not answer: {str(exc)[:160]}") from None
-        return {"url": url, "via": via, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS}
+        # the text always comes back: whether it is worth reading is the agent's call; a page that looks like
+        # navigation or embedded JSON carries a warning saying so (a card as its author wrote it never does)
+        why = None if via in ("hf-raw-card", "hf-card-data") else R.unusable(text)
+        return {"url": url, "via": via, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS,
+                **({"warning": why} if why else {})}
 
     return _budgeted(ctx, "page_read", {"url": url}, read)
 
@@ -201,11 +205,12 @@ def tools() -> list[Tool]:
           "OpenAlex, OpenReview, Semantic Scholar (papers, merged across sources and ranked by agreement, code, citations, "
           "upvotes, venue, recency; arXiv's own word search only when named in `sources`), plus GitHub, Hacker News "
           "and the web, X and Reddit (practice: leads, not evidence). `foundations`: the papers most of the results "
-          "cite, which is where the original method paper turns up when the results are its follow-ups. Give 3 or "
-          "4 short queries worded differently: one in plain words, one in the field's terms, one about the setting, "
-          "never the person's code, repo names or data. Rows are compact: title, year, venue, citations, code, a "
+          "cite, which is where the original method paper turns up when the results are its follow-ups. Give up to "
+          "four short queries, each for a question that could change the recipe, never the person's code, repo "
+          "names or data. Rows are compact: title, year, venue, citations, code, a "
           "two-sentence TL;DR. Read abstracts here before reading any paper. `unavailable` lists sources that did "
-          "not answer.",
+          "not answer; `providers` gives each source's status (ok, empty, failed, challenge: a bot check) with rows "
+          "returned and kept; `practice_dropped` says which leads were left out.",
           S({"queries": strs, "sources": strs, "limit": {"type": "integer"},
              "since_year": {"type": "integer"}}, ["queries"]), research_search, verbatim=True,
           title=lambda a: "; ".join(a.get("queries") or []) if isinstance(a.get("queries"), list) else str(a.get("queries") or "")),
