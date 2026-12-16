@@ -32,7 +32,11 @@ def resolve_batch(effective: int, device_batch: Any = None, devices: int = 1) ->
     measurement, see ``pick_device_batch``) or None (1). A pinned number that does not divide the batch per
     device is lowered to the largest divisor below it, and the result says so: the effective batch is what the
     run trains with, the micro-batch only how it is executed. Returns ``{asked, device_batch, accumulation,
-    effective, auto, note}``."""
+    effective, auto, exact, note}``.
+
+    The effective batch is exact whenever it splits evenly over ``devices`` (always on one device, which is every
+    path OpenTrain runs today). When it does not (7 over 2, or fewer rows than devices), ``exact`` is False, the
+    ``effective`` returned is the one that will run, and ``note`` says so, before any training starts."""
     effective = max(1, int(effective or 1))
     devices = max(1, int(devices or 1))
     per_device = max(1, effective // devices)
@@ -43,14 +47,15 @@ def resolve_batch(effective: int, device_batch: Any = None, devices: int = 1) ->
     db = ok[-1]
     note = None
     if effective % devices:
-        note = (f"effective batch {effective} does not split evenly over {devices} devices: "
-                f"{per_device * devices} rows per step")
+        note = (f"effective batch {effective} does not split evenly over {devices} devices: it runs at "
+                f"{per_device * devices} rows per step; a multiple of {devices} keeps it exact")
     elif asked is not None and db != asked:
         note = (f"device_batch {asked} does not divide the batch of {per_device} per device, so it runs at {db} "
                 f"with accumulation {per_device // db} (effective batch stays {effective}); divisors: "
                 + ", ".join(map(str, divisors(per_device))))
     return {"asked": "auto" if auto else asked, "device_batch": db, "accumulation": per_device // db,
-            "effective": db * (per_device // db) * devices, "auto": auto, "note": note}
+            "effective": db * (per_device // db) * devices, "auto": auto,
+            "exact": db * (per_device // db) * devices == effective, "note": note}
 
 
 # ------------------------------------------------------------------ memory
@@ -68,6 +73,16 @@ def memory() -> dict[str, float]:
                 "memory_gb": round(total / 2**30, 1)}
     except Exception:  # noqa: BLE001 - a measurement, never a reason to fail the run
         return {}
+
+
+def device_name() -> str | None:
+    """This process's GPU name (what measured hints are keyed by), or None without CUDA."""
+    try:
+        import torch
+
+        return torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def enrich(ev: dict[str, Any]) -> dict[str, Any]:
@@ -142,19 +157,43 @@ class Notices:
 # ------------------------------------------------------------------ the micro-batch, measured
 
 HEADROOM = 0.8
-"""The share of GPU memory the worst-case batch may reach: the optimizer's state and fragmentation need the rest."""
+"""The share of GPU memory the worst-case batch may reach, counting the optimizer's state the probe never
+allocates (``OPTIMIZER_BYTES``): fragmentation and activations it did not see need the rest."""
 
 PROBE_MIN_STEPS = 50
-"""Runs shorter than this many optimizer steps are not worth a probe: they keep the default micro-batch."""
+"""Runs shorter than this many optimizer steps are not worth a full probe: they keep a micro-batch an earlier run
+measured (checked once on this run's longest examples) or 1."""
+
+OPTIMIZER_BYTES = 8
+"""Memory per trainable parameter the first optimizer update adds and a forward and backward never shows: Adam's
+two fp32 moments. Counted against the headroom so a micro-batch that fits the probe also fits the update."""
+
+PROBE_REPEATS = 2
+"""Timed passes per candidate after one untimed warm-up (first-use kernels and allocator growth would otherwise
+make the smallest candidate look slow); the median is kept."""
+
+
+def _free() -> None:
+    import gc
+
+    import torch
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def pick_device_batch(step_fn: Callable[[int], float], candidates: list[int], log: Callable[[str], None],
-                      headroom: float = HEADROOM) -> tuple[int | None, list[dict[str, Any]]]:
-    """The fastest micro-batch among ``candidates`` (ascending) whose worst-case forward and backward stays under
-    ``headroom`` of GPU memory. ``step_fn(b)`` runs one forward and backward on the ``b`` longest examples and
-    returns the tokens it processed (no optimizer step: training state is untouched). Stops at the first
-    candidate that runs out of memory or goes past the headroom. Returns ``(choice or None, trials)``; None when
-    nothing could be measured (no CUDA, or the first candidate failed), so the caller keeps its default."""
+                      headroom: float = HEADROOM, reserve_bytes: float = 0.0,
+                      repeats: int = PROBE_REPEATS) -> tuple[int | None, list[dict[str, Any]]]:
+    """The fastest micro-batch among ``candidates`` (ascending) whose worst-case forward and backward, plus
+    ``reserve_bytes`` (the optimizer's state, which no forward and backward allocates), stays under ``headroom``
+    of GPU memory. ``step_fn(b)`` runs one forward and backward on the ``b`` longest examples, leaves no
+    gradients behind (even when it fails) and returns the tokens it processed. The first candidate gets one
+    untimed warm-up pass; each is then timed ``repeats`` times and the median kept. Stops at the first candidate
+    that runs out of memory or goes past the headroom. Returns ``(choice or None, trials)``; None when nothing
+    could be measured (no CUDA, or the first candidate failed), so the caller keeps its default."""
+    import statistics
     import time
 
     import torch
@@ -163,80 +202,188 @@ def pick_device_batch(step_fn: Callable[[int], float], candidates: list[int], lo
         return None, []
     total = torch.cuda.get_device_properties(0).total_memory
     trials: list[dict[str, Any]] = []
+    warmed = False
     for b in candidates:
-        torch.cuda.empty_cache()
+        _free()
         torch.cuda.reset_peak_memory_stats()
         try:
-            torch.cuda.synchronize()
-            t = time.time()
-            tokens = step_fn(b)
-            torch.cuda.synchronize()
-            dt = max(time.time() - t, 1e-6)
+            if not warmed:
+                step_fn(b)
+                warmed = True
+            times, tokens = [], 0.0
+            for _ in range(max(1, repeats)):
+                torch.cuda.synchronize()
+                t = time.time()
+                tokens = step_fn(b)
+                torch.cuda.synchronize()
+                times.append(max(time.time() - t, 1e-6))
+            dt = statistics.median(times)
         except torch.OutOfMemoryError:
             trials.append({"device_batch": b, "oom": True})
-            torch.cuda.empty_cache()
             break
         except Exception as exc:  # noqa: BLE001 - a probe that cannot run leaves the default
             log(f"micro-batch probe stopped at {b}: {type(exc).__name__}: {str(exc)[:200]}")
             break
-        peak = torch.cuda.max_memory_allocated() / total
+        finally:
+            _free()
+        peak = (torch.cuda.max_memory_allocated() + reserve_bytes) / total
         trials.append({"device_batch": b, "tokens_per_s": round(tokens / dt), "memory_share": round(peak, 3)})
         if peak > headroom:
             break
     fits = [t for t in trials if not t.get("oom") and t["memory_share"] <= headroom]
-    torch.cuda.empty_cache()
+    _free()
     torch.cuda.reset_peak_memory_stats()
     if not fits:
         return None, trials
     return max(fits, key=lambda t: t["tokens_per_s"])["device_batch"], trials
 
 
-def probe_trainer(trainer: Any, effective: int, log: Callable[[str], None],
-                  hint: int | None = None) -> dict[str, Any] | None:
-    """Pick a Hugging Face ``Trainer``'s micro-batch by measuring it, then set it, keeping the effective batch.
+def _trainable_bytes(model: Any) -> float:
+    try:
+        return float(sum(p.numel() for p in model.parameters() if p.requires_grad)) * OPTIMIZER_BYTES
+    except Exception:  # noqa: BLE001 - unknown: count nothing extra
+        return 0.0
 
-    ``hint``: a micro-batch measured on an earlier run of the same model on the same GPU; it is used as is
-    (no probe). Otherwise every divisor of ``effective`` is tried on the longest examples of the training set.
-    Returns the resolved batch with its trials, or None when the trainer's own setting stays (it could not be
-    measured)."""
+
+def probe_trainer(trainer: Any, effective: int, log: Callable[[str], None], hint: int | None = None,
+                  full: bool = True) -> dict[str, Any] | None:
+    """Pick a Hugging Face ``Trainer``'s micro-batch by measuring it on this run's longest examples, then set it,
+    keeping the effective batch.
+
+    ``hint``: a micro-batch an earlier run measured (or the checkpoint a resume continues from). It is checked
+    first, on this run's own longest examples with the optimizer's state counted: kept when it fits, and when it
+    does not, the smaller divisors are probed (``full``) or the trainer's own setting stays. Without a hint every
+    divisor is probed when ``full``. Returns the resolved batch with its trials and the seconds the probe took,
+    or None when the trainer's own setting stays."""
+    import time
+
+    t0 = time.time()
     cands = divisors(effective)
-    if hint and hint in cands:
-        choice, trials = hint, [{"device_batch": hint, "from": "an earlier run of this model on this GPU"}]
-    else:
-        data = trainer.train_dataset
-        if data is None or not len(data):
-            return None
-        lengths = [len(x) for x in data["input_ids"]] if "input_ids" in data.column_names else None
-        if lengths is None:
-            return None
-        longest = sorted(range(len(lengths)), key=lambda i: -lengths[i])
-        model = trainer.model
-        if getattr(trainer.args, "gradient_checkpointing", False) and hasattr(model, "gradient_checkpointing_enable"):
-            model.gradient_checkpointing_enable(gradient_checkpointing_kwargs=getattr(
-                trainer.args, "gradient_checkpointing_kwargs", None) or {"use_reentrant": False})
-        if hasattr(model, "enable_input_require_grads"):
-            model.enable_input_require_grads()
-        model.train()
+    if not full and not (hint and hint in cands):
+        return None  # nothing to check: the trainer's own setting stays, and the model is not touched
+    data = trainer.train_dataset
+    if data is None or not len(data) or "input_ids" not in getattr(data, "column_names", []):
+        return None
+    lengths = [len(x) for x in data["input_ids"]]
+    longest = sorted(range(len(lengths)), key=lambda i: -lengths[i])
+    model = trainer.model
+    if getattr(trainer.args, "gradient_checkpointing", False) and hasattr(model, "gradient_checkpointing_enable"):
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs=getattr(
+            trainer.args, "gradient_checkpointing_kwargs", None) or {"use_reentrant": False})
+    if hasattr(model, "enable_input_require_grads"):
+        model.enable_input_require_grads()
+    model.train()
+    reserve = _trainable_bytes(model)
 
-        def step(b: int) -> float:
-            rows = [data[i] for i in longest[:b]]
-            batch = trainer.data_collator(rows)
+    def step(b: int) -> float:
+        out = batch = None
+        try:
+            batch = trainer.data_collator([data[i] for i in longest[:b]])
             batch = {k: v.to(model.device) for k, v in batch.items() if hasattr(v, "to")}
             out = model(**batch)
             out.loss.backward()
-            model.zero_grad(set_to_none=True)
             mask = batch.get("attention_mask")
             return float(mask.sum()) if mask is not None else float(batch["input_ids"].numel())
+        finally:  # a failed pass leaves no gradients or activations behind for the next one, or for training
+            model.zero_grad(set_to_none=True)
+            del out, batch
 
-        choice, trials = pick_device_batch(step, cands, log)
+    trials: list[dict[str, Any]] = []
+    choice = None
+    if hint and hint in cands:
+        ok, tried = pick_device_batch(step, [hint], log, reserve_bytes=reserve, repeats=1)
+        trials += [{**t, "from": "an earlier measurement, checked on this run"} for t in tried]
+        if ok:
+            choice = hint
+        else:
+            log(f"micro-batch {hint} measured earlier does not fit this run's longest examples "
+                f"({max(lengths)} tokens): probing smaller" if full else
+                f"micro-batch {hint} measured earlier does not fit this run's longest examples: keeping the default")
+            cands = [c for c in cands if c < hint]
+    if choice is None:
+        if not full or not cands:
+            return None
+        choice, tried = pick_device_batch(step, cands, log, reserve_bytes=reserve)
+        trials += tried
         if choice is None:
             return None
     r = resolve_batch(effective, choice)
+    set_batch(trainer, r)
+    return {**r, "asked": "auto", "trials": trials, "probe_seconds": round(time.time() - t0, 1),
+            "longest_tokens": max(lengths)}
+
+
+def set_batch(trainer: Any, r: dict[str, Any]) -> None:
     args = trainer.args
     args.per_device_train_batch_size = r["device_batch"]
     args.gradient_accumulation_steps = r["accumulation"]
     trainer._train_batch_size = args.train_batch_size
-    return {**r, "asked": "auto", "trials": trials}
+
+
+def checkpoint_batch(path: str | None) -> int | None:
+    """The micro-batch a checkpoint was trained with (its ``trainer_state.json``), for a resume to continue at."""
+    import json
+    import os
+
+    try:
+        with open(os.path.join(path or "", "trainer_state.json")) as f:
+            v = json.load(f).get("train_batch_size")
+        return int(v) if v else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def auto_batch(trainer: Any, effective: int, steps: int, log: Callable[[str], None], hint: int | None = None,
+               resume: str | None = None) -> dict[str, Any] | None:
+    """The one rule every SFT path (OpenTrain's own, TRL) follows for ``device_batch="auto"``, any model:
+
+    - a resume continues at the micro-batch its checkpoint was trained with, checked on this run;
+    - a run of ``PROBE_MIN_STEPS`` steps or more probes every divisor, an earlier measurement (``hint``) first;
+    - a shorter run checks only the earlier measurement, once, and otherwise keeps 1.
+
+    Returns the resolved batch, or None when the trainer's own setting stays. Never fails the run."""
+    try:
+        if resume:
+            return probe_trainer(trainer, effective, log, hint=checkpoint_batch(resume), full=False)
+        return probe_trainer(trainer, effective, log, hint=hint, full=steps >= PROBE_MIN_STEPS)
+    except Exception as exc:  # noqa: BLE001 - the probe is an optimization: keep the default
+        log(f"micro-batch probe skipped: {type(exc).__name__}: {str(exc)[:200]}")
+        return None
+
+
+def train_fitting(trainer: Any, batch: dict[str, Any], train: Callable[[], Any], log: Callable[[str], None],
+                  on_change: Callable[[dict[str, Any]], None] | None = None) -> Any:
+    """``train()``, and when the run's first optimizer update runs out of memory on a micro-batch the runtime
+    chose (``batch["auto"]``), again from a clean state with the next smaller divisor: same effective batch,
+    same data, nothing trained lost (no update had finished). A micro-batch the agent or the person pinned is
+    theirs: its out-of-memory error stands, with what to try in the log. ``on_change`` gets each new batch."""
+    try:
+        import torch
+    except ImportError:  # no GPU stack here (a test, a CPU run): nothing to fit
+        return train()
+    while True:
+        try:
+            return train()
+        except torch.OutOfMemoryError:
+            db = int(getattr(trainer.args, "per_device_train_batch_size", 1) or 1)
+            step = int(getattr(getattr(trainer, "state", None), "global_step", 0) or 0)
+            smaller = [d for d in divisors(batch["effective"]) if d < db]
+            if not batch.get("auto") or step > 0 or not smaller:
+                if not batch.get("auto") and smaller:
+                    log(f"out of memory at the pinned micro-batch {db}: a smaller device_batch (divisors: "
+                        + ", ".join(map(str, smaller)) + ") keeps the same effective batch")
+                raise
+            log(f"out of memory in the first optimizer update at micro-batch {db}: retrying at {smaller[-1]} "
+                f"(effective batch stays {batch['effective']})")
+            trainer.optimizer = trainer.lr_scheduler = None
+            trainer.model_wrapped = trainer.model
+            trainer.model.zero_grad(set_to_none=True)
+            _free()
+            batch = {**resolve_batch(batch["effective"], smaller[-1]), "asked": "auto", "auto": True,
+                     "trials": batch.get("trials"), "retried_from": db}
+            set_batch(trainer, batch)
+            if on_change:
+                on_change(batch)
 
 
 # ------------------------------------------------------------------ the server's side: one record per job
@@ -293,6 +440,7 @@ def settings_of(trainer: Any, batch: dict[str, Any], **more: Any) -> dict[str, A
     out = {"device_batch": db, "accumulation": acc,
            "effective": db * acc if isinstance(db, int) and isinstance(acc, int) else None,
            "device_batch_asked": batch.get("asked"), "trials": batch.get("trials"),
+           **{k: batch[k] for k in ("probe_seconds", "longest_tokens", "retried_from", "note") if batch.get(k)},
            "gradient_checkpointing": getattr(args, "gradient_checkpointing", None),
            "packing": getattr(args, "packing", None), **more}
     return {k: v for k, v in out.items() if v is not None}

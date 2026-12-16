@@ -6,6 +6,8 @@ names a model or a task: the numbers do the work."""
 from __future__ import annotations
 
 import logging
+import sys
+import types
 import warnings
 from pathlib import Path
 
@@ -36,7 +38,10 @@ def test_auto_is_measured_later_and_a_split_over_devices_that_cannot_be_even_is_
     assert auto["auto"] and auto["asked"] == "auto" and auto["device_batch"] == 1 and not auto["note"]
     assert runtime.resolve_batch(8, 2, devices=2)["effective"] == 8
     odd = runtime.resolve_batch(7, None, devices=2)
-    assert odd["effective"] == 6 and "does not split evenly" in odd["note"]
+    assert odd["effective"] == 6 and not odd["exact"] and "does not split evenly" in odd["note"]
+    few = runtime.resolve_batch(1, None, devices=2)  # fewer rows than devices: one each, and said
+    assert few["effective"] == 2 and not few["exact"] and "2 rows per step" in few["note"]
+    assert runtime.resolve_batch(8, 3)["exact"] and runtime.resolve_batch(8, 2, devices=2)["exact"]
 
 
 def test_every_sft_path_resolves_the_batch_the_same_way():
@@ -50,6 +55,13 @@ def test_every_sft_path_resolves_the_batch_the_same_way():
 
 
 # ------------------------------------------------------------------ the run's own record
+
+def test_both_gpu_sft_paths_share_one_rule_for_auto_and_the_retry():
+    for f in ("recipes/backends/opentrain_modal.py", "recipes/frameworks/runners/trl_run.py"):
+        text = (SRC / f).read_text()
+        assert "runtime.auto_batch(" in text and "runtime.train_fitting(" in text, f
+        assert "PROBE_MIN_STEPS" not in text, f  # the threshold lives in one place
+
 
 def test_the_runtime_record_folds_the_workers_events():
     rt: dict = {}
@@ -101,18 +113,53 @@ def test_a_forecast_waits_for_a_real_pace_then_says_time_money_and_gpu_use():
     (w,) = failures.forecast(job, seen, now)
     t = w["text"]
     assert "1,060 of 1,080 steps left" in t and "79 min more" in t and "against 8 min quoted" in t
-    assert "of the NVIDIA A100-SXM4-80GB's peak compute" in t and "peak memory 31 of 79.3 GB" in t
+    assert "estimated model FLOPs utilization" in t and "of the NVIDIA A100-SXM4-80GB's peak" in t
+    assert "peak memory 31 of 79.3 GB" in t
     assert "job_stop with keep=true" in t
     assert "Qwen" not in t and "countdown" not in t.lower()  # nothing about the model is guessed
 
 
-def test_the_same_forecast_is_said_once_and_again_only_when_the_projection_moves():
+def _told(job: dict, w: dict) -> dict:
+    """The job as ``say_warnings`` leaves it after saying ``w``."""
+    return {**job, "warned": [*(job.get("warned") or []), w["kind"]], "forecast_said_s": w["total_s"]}
+
+
+def test_the_same_forecast_is_said_once_and_again_only_when_the_projection_moves_by_its_step():
     job = _running(20)
-    first = failures.forecast(job, failures.observe(job, 393), 393)[0]["kind"]
-    later = _running(40)
-    assert failures.forecast(later, failures.observe(later, 482), 482)[0]["kind"] == first  # deduped by kind
-    slower = _running(40, sps=9.0)  # the pace halved: the projection moved past another 1.5x
-    assert failures.forecast(slower, failures.observe(slower, 700), 700)[0]["kind"] != first
+    (w,) = failures.forecast(job, failures.observe(job, 393), 393)
+    assert w["kind"] == "forecast_1"
+    later = _told(_running(40), w)  # same pace: nothing new
+    assert failures.forecast(later, failures.observe(later, 482), 482) == []
+    near = _told(_running(40, sps=5.5), w)  # 1.2x slower: a small move near any boundary is not news
+    assert failures.forecast(near, failures.observe(near, 540), 540) == []
+    slower = _told(_running(40, sps=9.0), w)  # about 2x slower
+    (w2,) = failures.forecast(slower, failures.observe(slower, 700), 700)
+    assert w2["kind"] == "forecast_2" and "libraries said" not in w2["text"]
+    back = _told(_told(_running(40), w), w2)  # back to the first pace: 1.5x faster than last said, said again
+    (w3,) = failures.forecast(back, failures.observe(back, 482), 482)
+    assert w3["kind"] == "forecast_3" and w3["total_s"] < w2["total_s"] / 1.5
+
+
+def test_the_forecast_shows_the_whole_money_picture_when_there_is_one():
+    job = {**_running(20), "estimate_usd": 0.33}
+    (w,) = failures.forecast(job, failures.observe(job, 393), 393, spent=0.30)
+    assert "quoted $0.33, spent $0.30, ≈ $3.58 to go, ≈ $3.88 in all" in w["text"]
+    (w,) = failures.forecast(_running(20), failures.observe(_running(20), 393), 393)
+    assert "no quote" in w["text"] and "spent" not in w["text"]
+
+
+def test_a_script_that_reports_peak_memory_but_not_the_devices_total_still_says_it():
+    job = {"kind": "command", "time": {"started": 0.0}, "progress_seen": {"first": [10.0, 0.1], "last": [130.0, 0.4]},
+           "series": {"peak_memory_gb": [[0.4, 12.5, {}]]}}
+    (w,) = failures.forecast(job, failures.observe(job, 130.0), 130.0)
+    assert "peak memory 12.5 GB" in w["text"] and "only what it reports" in w["text"]
+
+
+def test_many_notices_say_how_many_there_were():
+    job = _running(20)
+    job["runtime"]["notices"] = [f"lib: note {i}" for i in range(8)]
+    (w,) = failures.forecast(job, failures.observe(job, 393), 393)
+    assert "(first 5 of 8)" in w["text"] and "note 4" in w["text"] and "note 5" not in w["text"]
 
 
 def test_any_model_size_gets_the_same_mechanism():
@@ -120,7 +167,7 @@ def test_any_model_size_gets_the_same_mechanism():
                                ("org/Big-70B", 12.0, 9000)):
         job = _running(30, sps=sps, tokens=tokens, model=model, quoted=None)
         (w,) = failures.forecast(job, failures.observe(job, 400 + 30 * sps), 400 + 30 * sps)
-        assert "steps left" in w["text"] and "peak compute" in w["text"] and "quoted" not in w["text"]
+        assert "steps left" in w["text"] and "FLOPs utilization" in w["text"] and "quoted" not in w["text"]
 
 
 def test_a_native_trainers_job_gets_the_time_alert_a_command_has():
@@ -185,6 +232,7 @@ def test_the_agent_hears_the_forecast_once_with_the_libraries_notices(jobs, monk
     assert "not an instruction" in said[0]
     rec = j.get(job["id"])
     assert rec["observed"]["seconds_per_step"] == pytest.approx(4.47) and rec["runtime"]["notices"]
+    assert rec["forecast_said_s"] > 0 and rec["warned"] == ["forecast_1"]  # what the next forecast is held against
 
 
 def test_a_commands_progress_is_its_clock(jobs):
@@ -225,3 +273,198 @@ def test_library_warnings_at_start_are_kept_once_each_whatever_the_library():
     assert not any("not a warning" in g for g in got)
     logging.getLogger("somelib.models.x").warning("after stop")
     assert not any("after stop" in g for g in got)
+
+
+# ------------------------------------------------------------------ the micro-batch, measured (a stand-in GPU)
+
+
+class _OOM(RuntimeError):
+    pass
+
+
+class _GPU:
+    """A stand-in for ``torch``: ``fill(bytes)`` is what a pass allocates; past ``total`` it runs out of memory."""
+
+    def __init__(self, total: float = 100.0):
+        self.total, self.peak, self.freed = total, 0.0, 0
+        gpu = self
+
+        class Cuda:
+            @staticmethod
+            def is_available():
+                return True
+
+            @staticmethod
+            def get_device_properties(_i):
+                return types.SimpleNamespace(total_memory=gpu.total)
+
+            @staticmethod
+            def max_memory_allocated():
+                return gpu.peak
+
+            @staticmethod
+            def reset_peak_memory_stats():
+                gpu.peak = 0.0
+
+            @staticmethod
+            def empty_cache():
+                gpu.freed += 1
+
+            @staticmethod
+            def synchronize():
+                pass
+
+        self.cuda, self.OutOfMemoryError = Cuda, _OOM
+
+    def fill(self, n: float) -> None:
+        if n > self.total:
+            raise _OOM("out of memory")
+        self.peak = max(self.peak, n)
+
+
+@pytest.fixture
+def gpu(monkeypatch):
+    import itertools
+    import time
+
+    g = _GPU()
+    monkeypatch.setitem(sys.modules, "torch", g)
+    ticks = itertools.count()
+    monkeypatch.setattr(time, "time", lambda: float(next(ticks)))  # every pass takes one second
+    return g
+
+
+def test_the_probe_warms_up_then_keeps_the_fastest_that_fits_with_the_optimizer_counted(gpu):
+    calls: list[int] = []
+
+    def step(b):
+        calls.append(b)
+        gpu.fill(10 + 15 * b)
+        return 1000.0 * b
+
+    choice, trials = runtime.pick_device_batch(step, [1, 2, 4, 8], lambda _m: None)
+    assert choice == 4 and [t["device_batch"] for t in trials] == [1, 2, 4, 8]  # 8 is past the 80% headroom
+    assert calls[:3] == [1, 1, 1]  # one untimed warm-up, then the timed repeats
+    # the optimizer's state the probe never allocates is counted: with 20 more, 4 no longer fits
+    choice, _ = runtime.pick_device_batch(step, [1, 2, 4, 8], lambda _m: None, reserve_bytes=20)
+    assert choice == 2
+
+
+def test_a_pass_that_runs_out_of_memory_ends_the_probe_and_nothing_is_left_behind(gpu):
+    def step(b):
+        gpu.fill(40 * b)
+        return float(b)
+
+    before = gpu.freed
+    choice, trials = runtime.pick_device_batch(step, [1, 2, 4], lambda _m: None)
+    assert choice == 2 and trials[-1] == {"device_batch": 4, "oom": True} and gpu.freed > before
+    assert runtime.pick_device_batch(lambda b: gpu.fill(1000), [1, 2], lambda _m: None)[0] is None  # first fails
+
+
+class _Data(list):
+    column_names = ["input_ids"]
+
+    def __getitem__(self, k):
+        return [r["input_ids"] for r in self] if k == "input_ids" else list.__getitem__(self, k)
+
+
+class _Model:
+    def __init__(self, gpu, per_token: float):
+        self.gpu, self.per_token, self.device, self.zeroed = gpu, per_token, "cuda", 0
+
+    def parameters(self):
+        return [types.SimpleNamespace(numel=lambda: 1, requires_grad=True)]
+
+    def train(self):
+        pass
+
+    def zero_grad(self, set_to_none=True):
+        self.zeroed += 1
+
+    def __call__(self, input_ids):
+        self.gpu.fill(self.per_token * input_ids.n)
+        return types.SimpleNamespace(loss=types.SimpleNamespace(backward=lambda: None))
+
+
+class _Ids:
+    def __init__(self, n):
+        self.n = n
+
+    def to(self, _d):
+        return self
+
+    def numel(self):
+        return self.n
+
+
+class _Args(types.SimpleNamespace):
+    @property
+    def train_batch_size(self):
+        return self.per_device_train_batch_size
+
+
+def _trainer(gpu, lengths, per_token):
+    args = _Args(per_device_train_batch_size=1, gradient_accumulation_steps=8, gradient_checkpointing=False)
+    return types.SimpleNamespace(
+        args=args, model=_Model(gpu, per_token), _train_batch_size=1,
+        train_dataset=_Data({"input_ids": [0] * n} for n in lengths),
+        data_collator=lambda rows: {"input_ids": _Ids(sum(len(r["input_ids"]) for r in rows))})
+
+
+def test_a_hint_from_an_earlier_run_is_checked_on_this_runs_longest_examples(gpu):
+    t = _trainer(gpu, [100] * 30 + [1000], per_token=0.01)  # one long row: 4 rows of it fit
+    got = runtime.probe_trainer(t, 8, lambda _m: None, hint=4)
+    assert got["device_batch"] == 4 and got["accumulation"] == 2 and got["trials"][0]["from"].startswith("an earlier")
+    assert t.args.per_device_train_batch_size == 4 and t._train_batch_size == 4
+    long = _trainer(gpu, [100] * 30 + [4096] * 4, per_token=0.01)  # same mean band, a much longer tail
+    logs: list[str] = []
+    got = runtime.probe_trainer(long, 8, logs.append, hint=4)
+    assert got["device_batch"] < 4 and got["effective"] == 8 and "does not fit" in logs[0]
+    assert long.model.zeroed >= len(got["trials"])  # every pass, failed or not, cleared its gradients
+    # a short run only checks the hint: when it does not fit, the default stays and nothing is probed
+    short = _trainer(gpu, [4096] * 8, per_token=0.01)
+    assert runtime.probe_trainer(short, 8, lambda _m: None, hint=4, full=False) is None
+    assert runtime.probe_trainer(short, 8, lambda _m: None, hint=None, full=False) is None
+    assert short.model.zeroed == 1 + 0  # one check pass (it ran out at once), no warm-up repeats past it
+
+
+def test_one_rule_for_every_sft_path_short_runs_resumes_and_long_runs(gpu, tmp_path):
+    t = _trainer(gpu, [100] * 20, per_token=0.01)
+    assert runtime.auto_batch(t, 8, 20, lambda _m: None) is None  # short, no hint: 1, no probe
+    assert t.model.zeroed == 0
+    assert runtime.auto_batch(t, 8, 20, lambda _m: None, hint=2)["device_batch"] == 2  # short: the hint, checked
+    assert runtime.auto_batch(t, 8, 60, lambda _m: None)["device_batch"] in (1, 2, 4, 8)  # long: probed
+    (tmp_path / "trainer_state.json").write_text('{"train_batch_size": 2, "global_step": 40}')
+    assert runtime.checkpoint_batch(str(tmp_path)) == 2 and runtime.checkpoint_batch(None) is None
+    got = runtime.auto_batch(t, 8, 60, lambda _m: None, hint=8, resume=str(tmp_path))
+    assert got["device_batch"] == 2 and got["accumulation"] == 4  # a resume continues as its checkpoint ran
+    broken = types.SimpleNamespace(args=None, train_dataset=None)
+    logs: list[str] = []
+    assert runtime.auto_batch(broken, 8, 60, logs.append) is None  # never fails the run
+
+
+def test_the_first_update_running_out_of_memory_retries_smaller_only_when_the_runtime_chose(gpu):
+    t = _trainer(gpu, [100] * 20, per_token=0.01)
+    batch = {**runtime.resolve_batch(8, 4), "asked": "auto", "auto": True}
+    runtime.set_batch(t, batch)
+    t.state, t.optimizer, t.lr_scheduler, t.model_wrapped = types.SimpleNamespace(global_step=0), "adam", "s", "w"
+    seen: list[dict] = []
+
+    def train():
+        if t.args.per_device_train_batch_size > 2:
+            raise _OOM("out of memory")
+        return "trained"
+
+    assert runtime.train_fitting(t, batch, train, lambda _m: None, seen.append) == "trained"
+    assert (t.args.per_device_train_batch_size, t.args.gradient_accumulation_steps) == (2, 4)
+    assert seen[-1]["retried_from"] == 4 and seen[-1]["effective"] == 8 and t.optimizer is None
+    pinned = {**runtime.resolve_batch(8, 4), "auto": False}
+    runtime.set_batch(t, pinned)
+    logs: list[str] = []
+    with pytest.raises(_OOM):
+        runtime.train_fitting(t, pinned, train, logs.append)
+    assert "pinned micro-batch 4" in logs[0] and "divisors: 1, 2" in logs[0]
+    runtime.set_batch(t, batch)
+    t.state.global_step = 5  # an update already finished: a later out-of-memory is not the micro-batch's first
+    with pytest.raises(_OOM):
+        runtime.train_fitting(t, batch, train, lambda _m: None)

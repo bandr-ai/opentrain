@@ -138,6 +138,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
     batch = resolve_batch(spec.batch_size, None if isinstance(want, str) else want)
     if batch["note"]:
         store.log(jid, f"notice: {batch['note']}")
+    if isinstance(want, str) or want is None:
+        store.log(jid, "micro-batch 1 (no probe on a local machine; set device_batch to pin one)")
     config = SFTConfig(
         output_dir=str(out / "checkpoints"),  # resumable saves next to the adapter; the newest few are kept
         save_total_limit=every["keep"],

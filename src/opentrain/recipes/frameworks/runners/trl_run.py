@@ -162,17 +162,18 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
     if method == "sft" and BATCH:
         batch = BATCH[0]
         steps = runtime.planned_steps(trainer, spec["epochs"], spec["batch_size"])
-        if batch["auto"] and steps >= runtime.PROBE_MIN_STEPS:
-            try:
-                import torch
+        if batch["auto"]:  # the rule every SFT path shares (runtime.auto_batch)
+            hint = ((spec.get("extra") or {}).get("runtime_hint") or {}).get(runtime.device_name())
+            batch = runtime.auto_batch(trainer, int(spec["batch_size"]), steps, common.log, hint=hint) or batch
 
-                hint = ((spec.get("extra") or {}).get("runtime_hint") or {}).get(torch.cuda.get_device_name(0))
-                batch = runtime.probe_trainer(trainer, int(spec["batch_size"]), common.log, hint=hint) or batch
-            except Exception as exc:  # noqa: BLE001 - the probe is an optimization: keep the default
-                common.log(f"micro-batch probe skipped: {type(exc).__name__}: {exc}")
-        common.emit("settings", settings=runtime.settings_of(trainer, batch, max_length=spec["max_tokens"],
-                                                             steps_planned=steps or None))
-    trainer.train()
+        def said(b: dict[str, Any]) -> None:
+            common.emit("settings", settings=runtime.settings_of(trainer, b, max_length=spec["max_tokens"],
+                                                                 steps_planned=steps or None))
+
+        said(batch)
+        runtime.train_fitting(trainer, batch, trainer.train, common.log, said)
+    else:
+        trainer.train()
     trainer.save_model(out)
     common.finish(out, method=method, steps=trainer.state.global_step, stopped_early=stopped[0])
 

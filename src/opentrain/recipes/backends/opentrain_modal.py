@@ -295,25 +295,26 @@ if MODE == "train":
                 trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
                                      callbacks=[Report(), saves])
                 steps = runtime.planned_steps(trainer, spec["epochs"], spec["batch_size"])
-                if batch["auto"] and not extra.get("resume_from"):
-                    # measured, not assumed: the fastest micro-batch whose longest examples fit, on this GPU and
-                    # model; a short run keeps 1 (a probe would cost more than it saves); a resume keeps its saves'
-                    hint = (extra.get("runtime_hint") or {}).get(torch.cuda.get_device_name(0))
-                    try:
-                        picked = (runtime.probe_trainer(trainer, spec["batch_size"], lambda n: events.put(
-                            {"event": "log", "note": n}), hint=hint)
-                                  if hint or steps >= runtime.PROBE_MIN_STEPS else None)
-                    except Exception as exc:  # noqa: BLE001 - the probe is an optimization: keep the default
-                        picked = None
-                        events.put({"event": "log", "note": f"micro-batch probe skipped: {type(exc).__name__}: {exc}"})
-                    if picked:
-                        batch = picked
-                events.put({"event": "settings", "settings": runtime.settings_of(
-                    trainer, batch, max_length=spec["max_tokens"], steps_planned=steps or None)})
                 resume = checkpoints.latest(_saves_of(extra["resume_from"])) if extra.get("resume_from") else None
                 if resume:
                     events.put({"event": "log", "note": f"resuming from the save at step {resume[0]}"})
-                trainer.train(resume_from_checkpoint=resume[1] if resume else None)
+
+                def note(n: str) -> None:
+                    events.put({"event": "log", "note": n})
+
+                def said(b: dict) -> None:
+                    events.put({"event": "settings", "settings": runtime.settings_of(
+                        trainer, b, max_length=spec["max_tokens"], steps_planned=steps or None)})
+
+                if batch["auto"]:
+                    # measured, not assumed, by the rule every SFT path shares (runtime.auto_batch): the fastest
+                    # micro-batch whose longest examples fit, on this GPU and model, the effective batch unchanged
+                    hint = (extra.get("runtime_hint") or {}).get(torch.cuda.get_device_name(0))
+                    batch = runtime.auto_batch(trainer, spec["batch_size"], steps, note, hint=hint,
+                                               resume=resume[1] if resume else None) or batch
+                said(batch)
+                runtime.train_fitting(trainer, batch, lambda: trainer.train(
+                    resume_from_checkpoint=resume[1] if resume else None), note, said)
                 out = f"{ADAPTERS}/{job_id}"
                 trainer.save_model(out)
                 vol.commit()

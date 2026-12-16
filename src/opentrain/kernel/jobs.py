@@ -573,9 +573,12 @@ class Jobs:
         new = [w for w in found if w["kind"] not in said]
         for w in new:
             self.append_log(job_id, f"warning: {w['text']}")
-            self.store.publish("job.warning", {"id": job_id, "session_id": j.get("session_id"), **w})
+            self.store.publish("job.warning", {"id": job_id, "session_id": j.get("session_id"),
+                                               **{k: v for k, v in w.items() if k != "total_s"}})
         if new:
-            self.store.update("job", job_id, {"warned": sorted(said | {w["kind"] for w in new})})
+            told = [w["total_s"] for w in new if w["kind"].startswith("forecast_") and "total_s" in w]
+            self.store.update("job", job_id, {"warned": sorted(said | {w["kind"] for w in new}),
+                                              **({"forecast_said_s": told[-1]} if told else {})})
             try:
                 tail = "\n".join(self.logs(job_id, 10))
             except (KeyError, OSError):

@@ -255,7 +255,8 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
         started = (job.get("time") or {}).get("started")
         if job.get("backend_job") and started is not None:  # a trainer's job gets the time alert a command has (command.py)
             out += over_time(job.get("estimate_minutes"), now - started)
-        out += forecast(job, observe(job, now), now)  # any job that measures its pace: trainer, command, local
+        # any job that measures its pace: trainer, command, local
+        out += forecast(job, observe(job, now), now, spent=status.get("cost_usd") or job.get("cost_usd"))
     saved, every = status.get("last_save_at"), status.get("save_every_s")
     if isinstance(saved, (int, float)) and isinstance(every, (int, float)) and now - saved > 2 * every:
         out.append({"kind": "saves_stopped", "text": f"no save for {int((now - saved) // 60)} min (every "
@@ -327,10 +328,12 @@ def _minutes(seconds: float) -> str:
     return f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
 
 
-def forecast(job: dict[str, Any], seen: dict[str, Any] | None, now: float | None = None) -> list[dict[str, str]]:
+def forecast(job: dict[str, Any], seen: dict[str, Any] | None, now: float | None = None,
+             spent: Any = None) -> list[dict[str, Any]]:
     """Once a running job has measured its pace, what it will take: time and dollars left against what it was
     quoted, how much of the GPU and its memory it uses, and what the libraries said while it started. Said once,
-    then again only when the projected total moves past another ``FORECAST_STEP`` multiple. Information for the
+    then again only when the projected total has moved ``FORECAST_STEP`` times (either way) from the projection
+    last said (``forecast_said_s``, kept by the job's ``say_warnings``): a small move never repeats it. Information for the
     agent, never an instruction: what to do about a slow run is the agent's call."""
     if not seen or seen.get("seconds_left") is None:
         return []
@@ -343,7 +346,10 @@ def forecast(job: dict[str, Any], seen: dict[str, Any] | None, now: float | None
     now = now or time.time()
     started = (job.get("time") or {}).get("started") or now
     total_s = (now - started) + seen["seconds_left"]
-    bucket = round(math.log(max(total_s, 60.0) / 60.0, FORECAST_STEP))
+    last = job.get("forecast_said_s")
+    if isinstance(last, (int, float)) and last > 0 and 1 / FORECAST_STEP < total_s / last < FORECAST_STEP:
+        return []
+    said_n = sum(1 for k in job.get("warned") or [] if k.startswith("forecast_"))
     parts = []
     if seen.get("basis") == "steps":
         pace = f"{seen['seconds_per_step']} s/step"
@@ -354,24 +360,35 @@ def forecast(job: dict[str, Any], seen: dict[str, Any] | None, now: float | None
         parts.append(f"measured {pace}; {left} ≈ {_minutes(seen['seconds_left'])} more")
     else:
         parts.append(f"{seen['progress']:.0%} done; at this pace ≈ {_minutes(seen['seconds_left'])} more")
-    if seen.get("usd_left") is not None:
-        parts[-1] += f" (≈ ${seen['usd_left']:.2f} more)"
     quoted = job.get("estimate_minutes") or job.get("expected_minutes")
     parts.append(f"about {_minutes(total_s)} in all" + (f", against {quoted:g} min quoted" if quoted else ""))
+    left, est = seen.get("usd_left"), job.get("estimate_usd")
+    spent = spent if isinstance(spent, (int, float)) else None
+    if left is not None or spent is not None:
+        money = [f"quoted ${est:.2f}" if isinstance(est, (int, float)) else "no quote",
+                 f"spent ${spent:.2f}" if spent is not None else None,
+                 f"≈ ${left:.2f} to go" if left is not None else None,
+                 f"≈ ${spent + left:.2f} in all" if spent is not None and left is not None else None]
+        parts.append("money: " + ", ".join(m for m in money if m))
     if seen.get("utilization") is not None:
-        parts.append(f"it uses about {seen['utilization']:.1%} of the {seen.get('gpu') or 'GPU'}'s peak compute")
-    if seen.get("peak_memory_gb") and seen.get("memory_gb"):
-        parts.append(f"peak memory {seen['peak_memory_gb']:g} of {seen['memory_gb']:g} GB")
+        parts.append(f"estimated model FLOPs utilization about {seen['utilization']:.1%} of the "
+                     f"{seen.get('gpu') or 'GPU'}'s peak (from tokens/s and the model's active parameters)")
+    if seen.get("peak_memory_gb"):
+        parts.append(f"peak memory {seen['peak_memory_gb']:g}"
+                     + (f" of {seen['memory_gb']:g} GB" if seen.get("memory_gb") else " GB"))
     settings = (job.get("runtime") or {}).get("settings") or {}
     if settings:
         parts.append("runs with " + ", ".join(f"{k} {settings[k]}" for k in (
             "device_batch", "accumulation", "gradient_checkpointing", "packing") if k in settings))
     notes = (job.get("runtime") or {}).get("notices") or []
-    if notes and not any(k.startswith("forecast_") for k in job.get("warned") or []):  # said with the first one
-        parts.append("the libraries said at start: " + " | ".join(notes[:5]))
+    if notes and not said_n:  # said with the first forecast only
+        parts.append("the libraries said at start" + (f" (first 5 of {len(notes)})" if len(notes) > 5 else "")
+                     + ": " + " | ".join(notes[:5]))
     if job.get("backend_job"):
         parts.append("to end it early and keep what it has trained, job_stop with keep=true (a cancel keeps nothing)")
-    return [{"kind": f"forecast_{bucket}", "text": "; ".join(parts)}]
+    if seen.get("basis") == "progress" or not seen.get("tokens_per_s"):
+        parts.append("a script's own run shows only what it reports (step n/total, OPENTRAIN_METRIC lines)")
+    return [{"kind": f"forecast_{said_n + 1}", "text": "; ".join(parts), "total_s": round(total_s)}]
 
 
 OVER = (1.5, 3.0)
