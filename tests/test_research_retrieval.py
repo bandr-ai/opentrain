@@ -339,3 +339,12 @@ def test_a_hub_list_that_fails_is_said_not_dropped(monkeypatch):
     failed: list[str] = []
     M.search("Qwen3.5", failed=failed, originals=False)
     assert failed == ["the Hub's image-text-to-text list (Hugging Face answered HTTP 503)"]
+
+
+def test_a_role_main_section_ends_at_its_own_closing_tag_so_the_footer_stays_out():
+    """Sphinx and ReadTheDocs pages mark the content with <div role="main">: its </div> ends it."""
+    body = " ".join(["The trainer packs sequences by default."] * 10)
+    html = (f'<html><body><nav>Home Docs</nav><div class="wrap"><div role="main"><div><p>{body}</p></div></div>'
+            '<footer>Copyright 2026 Built with Sphinx</footer></div></body></html>')
+    text = R.page_text(html)
+    assert "packs sequences" in text and "Sphinx" not in text and "Home Docs" not in text

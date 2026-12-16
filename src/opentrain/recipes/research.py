@@ -304,14 +304,20 @@ class _Text(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.page = page
         self.skip = self.chrome = self.main = 0
+        self.role_main: list = []  # [tag, depth] of a <div role="main">-style element: closed by its own end tag
         self.all: list[str] = []
         self.content: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in self.SKIP:
             self.skip += 1
-        elif self.page and (tag in self.MAIN or dict(attrs).get("role") == "main"):
+        elif self.page and tag in self.MAIN:
             self.main += 1
+        elif self.page and not self.role_main and dict(attrs).get("role") == "main":
+            self.main += 1
+            self.role_main = [tag, 1]
+        elif self.role_main and tag == self.role_main[0]:
+            self.role_main[1] += 1
         elif self.page and tag in self.CHROME and not self.main:
             self.chrome += 1
         if tag in self.BLOCK:
@@ -326,6 +332,10 @@ class _Text(HTMLParser):
             self.skip = max(0, self.skip - 1)
         elif self.page and tag in self.MAIN:
             self.main = max(0, self.main - 1)
+        elif self.role_main and tag == self.role_main[0]:
+            self.role_main[1] -= 1
+            if not self.role_main[1]:
+                self.main, self.role_main = max(0, self.main - 1), []
         elif self.page and tag in self.CHROME and self.chrome:
             self.chrome -= 1
         if tag in self.BLOCK:

@@ -205,9 +205,9 @@ def tools() -> list[Tool]:
           "OpenAlex, OpenReview, Semantic Scholar (papers, merged across sources and ranked by agreement, code, citations, "
           "upvotes, venue, recency; arXiv's own word search only when named in `sources`), plus GitHub, Hacker News "
           "and the web, X and Reddit (practice: leads, not evidence). `foundations`: the papers most of the results "
-          "cite, which is where the original method paper turns up when the results are its follow-ups. Give 3 or "
-          "4 short queries worded differently: one in plain words, one in the field's terms, one about the setting, "
-          "never the person's code, repo names or data. Rows are compact: title, year, venue, citations, code, a "
+          "cite, which is where the original method paper turns up when the results are its follow-ups. Give up to "
+          "four short queries, each for a question that could change the recipe, never the person's code, repo "
+          "names or data. Rows are compact: title, year, venue, citations, code, a "
           "two-sentence TL;DR. Read abstracts here before reading any paper. `unavailable` lists sources that did "
           "not answer; `providers` gives each source's status (ok, empty, failed, challenge: a bot check) with rows "
           "returned and kept; `practice_dropped` says which leads were left out.",
