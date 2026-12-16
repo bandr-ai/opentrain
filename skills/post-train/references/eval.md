@@ -20,6 +20,16 @@ say matches what it finds.
 - Environments drift: `tasks lint` (local) or `tasks prove` (containers) before trusting an eval that
   follows a long gap or a dependency change.
 
+## Before trusting a grader
+
+- Try three answers with `data grade`: a correct one, a plausible wrong one (the right parameter with
+  the wrong value) and a valid alternative. The wrong one must fail and the other two pass.
+- The eval covers each behaviour the person asked for, not only the easiest to score.
+- Split train and eval by the unit most likely to leak (the script family, the document, the
+  conversation), not by row.
+- An eval result says how many of its rows overlap this chat's training set (`overlap`); a score on
+  overlapping rows is not a score on unseen inputs.
+
 ## How wide is a pass rate? (Wilson 95% interval)
 
 A base passing about 30% of the sealed set:

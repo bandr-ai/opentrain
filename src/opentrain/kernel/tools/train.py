@@ -1606,14 +1606,53 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         "max_tokens": est["max_tokens"], "data_check_override": override_data_check or None,
         "settings": extra or None, "examples": est.get("examples"), "estimate_usd": r.get("estimate_usd"),
         "job_id": job["id"]})
+    differs = [] if smoke else design_diff(ctx, job["id"], method or "sft", est["base_model"], {
+        "epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate, "batch_size": batch_size,
+        "max_tokens": max_tokens, **(extra or {})})
     why = f" Estimate: {r['estimate']}" if r.get("estimate") else ""
+    if differs:
+        why += " Differs from the filed design: " + "; ".join(differs) + "."
+    if (graded := None if smoke else eval_of_design(ctx)):
+        why += f" Eval: {graded}; check they are the same check."
     if designed:
         why += f" Trained with the recipe {designed}: {method}" + (
             f"; not used, this trainer has no place for them: {', '.join(unused)}" if unused else "") + "."
     return ToolResult(f"Training job {job['id']} launched on {est['trainer']} (backend id {r['job_id']}, estimated "
                       f"${r['estimate_usd']:.2f}, counted in this chat's spend).{why} You will get a system reminder "
                       "when it ends; end your turn now unless there is other work." + notes, title="training launched",
-                      metadata={"job_id": job["id"], "estimate_usd": r["estimate_usd"]})
+                      metadata={"job_id": job["id"], "estimate_usd": r["estimate_usd"],
+                                **({"differs_from_design": differs} if differs else {})})
+
+
+def eval_of_design(ctx: ToolContext) -> str | None:
+    """The design's eval next to the grader that will score this run (``eval_against_design``), never a failure."""
+    from opentrain.kernel.runspace import training_set
+    from opentrain.kernel.tools.data import eval_against_design
+
+    try:
+        mpath = training_set(ctx.project.state, tf_run_id(ctx))[1]
+        return eval_against_design(ctx, json.loads(mpath.read_text()) if mpath.is_file() else None)
+    except Exception as e:  # noqa: BLE001 - a fact for the agent, never a reason to fail a paid launch
+        logging.getLogger("opentrain").warning("eval comparison failed: %s", e)
+        return None
+
+
+def design_diff(ctx: ToolContext, job_id: str, method: str, base_model: str, ran: dict[str, Any]) -> list[str]:
+    """How the run just launched differs from the chat's filed recipe design (``differs_from_design``), kept on
+    the job. A fact for the agent: it never stops or fails the launch."""
+    from opentrain.kernel.runspace import training_set
+    from opentrain.kernel.tools.data import differs_from_design
+
+    try:
+        mpath = training_set(ctx.project.state, tf_run_id(ctx))[1]
+        manifest = json.loads(mpath.read_text()) if mpath.is_file() else None
+        out = differs_from_design(ctx, method, base_model, ran, manifest)
+        if out:
+            ctx.project.store.update("job", job_id, {"differs_from_design": out})
+        return out
+    except Exception as e:  # noqa: BLE001 - the job is running and paid for whatever went wrong here
+        logging.getLogger("opentrain").warning("%s: design comparison failed: %s", job_id, e)
+        return []
 
 
 def rendering_note(base: str, method: str, extra: dict[str, Any] | None) -> str:

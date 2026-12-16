@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import threading
 from pathlib import Path
@@ -201,6 +202,38 @@ def dataset_show(ctx: ToolContext, name: str, offset: int = 0, limit: int = 10, 
                 m["content"] = m["content"][:3000] + "…"
     return {**summarize(ctx.project.state, name), "showing": f"{offset}-{offset + len(page)} of {len(rows)} training rows",
             "rows": page, "note": "held-out rows are sealed; only evals read them"}
+
+
+def data_sample(ctx: ToolContext, name: str | None = None, n: int = 6) -> Any:
+    """A few rows spread evenly across a dataset's training rows, or across this chat's built training set when no
+    dataset is named; each turn clipped. Held-out rows are never read."""
+    from opentrain.data.datasets import _text
+    from opentrain.kernel.runspace import training_set
+    from opentrain.kernel.tools.train import tf_run_id
+
+    if name:
+        rows, where = _err(_ds(ctx).rows)(name), f"training rows of {name} (held-out rows are sealed)"
+    else:
+        path = training_set(ctx.project.state, tf_run_id(ctx))[0]
+        if not path.is_file():
+            raise ToolError("this chat has no training set yet; name a dataset (`data list`)")
+        rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        where = "this chat's training set"
+    n = max(1, min(int(n), 12))
+    picked = sorted({round(i * (len(rows) - 1) / max(1, n - 1)) for i in range(n)}) if len(rows) > n \
+        else list(range(len(rows)))
+
+    def clip(m: dict[str, Any]) -> dict[str, Any]:
+        text = _text(m.get("content")) or json.dumps(m.get("tool_calls") or "", default=str)
+        return {"role": m.get("role"), "content": text[:1200] + ("…" if len(text) > 1200 else "")}
+
+    examples = [{**({"id": rows[i]["id"]} if rows[i].get("id") else {}),
+                 "messages": [clip(m) for m in rows[i].get("messages") or []]} for i in picked]
+    from opentrain.kernel.tools.research import is_recipe_agent, rows_seen
+
+    if is_recipe_agent(ctx):  # what it read stays here: its searches are checked against these
+        rows_seen(ctx, [m["content"] for e in examples for m in e["messages"] if m["content"]])
+    return {"from": where, "rows": len(rows), "positions": picked, "examples": examples}
 
 
 def _when(t: Any) -> Any:
@@ -555,6 +588,11 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                       f"rows of {name}, graded", about="version" if is_version(model) else "base",
                       planned=split == "heldout")
 
+    from opentrain.kernel.runspace import training_set
+    from opentrain.kernel.tools.train import tf_run_id
+
+    trained_on = training_set(state, tf_run_id(ctx))[0]
+
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
         rec = run(state, directory, name, model, split=split, limit=limit, ids=ids, judge_model=judge,
@@ -562,14 +600,23 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                   progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows done"), batched=batched,
                   cancelled=lambda: job.cancel_event.is_set(), session_id=ctx.session_id)
         out = {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
+        from opentrain.evals.overlap import for_eval
+
+        try:
+            if ov := for_eval(state, rec, trained_on):
+                out["overlap"] = ov
+        except Exception as e:  # noqa: BLE001 - a fact about the result, never a reason to lose it
+            logging.getLogger("opentrain").warning("%s: overlap not counted: %s", rec["id"], e)
         if split == "train":  # held-out results are aggregate only: which rows fail is part of the seal
             out["failed_ids"] = [r["id"] for r in rec["rows"] if r["passed"] is False][:40]
         return out
 
     def summary(r: Any) -> str:
+        from opentrain.evals.overlap import said
+
         return (f"{r['model']} on {r['dataset']} ({r['split']}): mean score {r['mean_score']:.3f}, "
                 f"{r['passed']}/{r['graded']} graded rows passed, {r['errors']} rows errored (not counted), "
-                f"${r['cost_usd']:.2f}. Eval id {r['eval']}.")
+                f"${r['cost_usd']:.2f}. Eval id {r['eval']}." + said(r.get("overlap")))
 
     with _HELDOUT_SLOTS:  # counted and started together: two calls at once cannot both take the last slot
         if split == "heldout":
@@ -591,7 +638,7 @@ def evals_list(ctx: ToolContext, dataset: str | None = None, eval_id: str | None
         from opentrain.evals.datasets import answers
 
         rec = _err(get)(ctx.project.state, eval_id)
-        out = {k: rec[k] for k in ("id", "dataset", "target", "split", "summary")}
+        out = {k: rec[k] for k in ("id", "dataset", "target", "split", "summary", "overlap") if k in rec}
         if rec["split"] == "heldout":  # aggregate only: which held-out rows pass is part of the seal
             out["rows"] = "held-out rows are sealed: only the summary is shown"
         else:  # training rows are yours to read: show each answer next to its score
@@ -974,10 +1021,13 @@ async def dataset_search(ctx: ToolContext, query: str | None = None, queries: li
                          language: str | None = None, size: str | None = None, author: str | None = None,
                          filetype: str | None = None) -> Any:
     from opentrain.data.datasets import kaggle_license, rank_candidates, search_github, search_hf, search_kaggle
+    from opentrain.kernel.tools.research import leaves
 
     qs = [x for x in [query, *(queries or [])] if isinstance(x, str) and x.strip()]
     if not qs:
         raise ToolError("give a query (or several in queries)")
+    if why := leaves(ctx, qs):
+        raise ToolError(why)
     limit = max(1, min(int(limit), 20))
     out: dict[str, Any] = {"queries": qs[:4]}
     filters = {"task": task, "license": license, "language": language, "size": size, "author": author}
@@ -1142,6 +1192,52 @@ def run_credit(ctx: ToolContext, method: str, call: dict[str, Any] | None = None
     settings = {**(t.get("settings") or {} if t.get("method") == method else {}), **(call or {})}
     changes = recipe_changes(pub, method, settings, (r.get("data") or {}).get("recipe"))
     return credit_id(pub, changes), changes
+
+
+def differs_from_design(ctx: ToolContext, method: str, base_model: str | None, ran: dict[str, Any] | None,
+                        manifest: dict[str, Any] | None) -> list[str]:
+    """What a run about to start does differently from the recipe this chat filed, one plain line each: the base
+    model, method, settings and data recipe (``recipe_changes``), one plain
+    line each. Empty with nothing filed."""
+    from opentrain.recipes.recipe import declared_data
+
+    pub = filed_design(ctx)
+    if not pub:
+        return []
+    t, m = pub.get("training") or {}, manifest or {}
+    designed = _canon(t.get("settings"))
+    settings = ({**designed, **{k: v for k, v in _canon(ran).items() if k in designed}}
+                if method == t.get("method") else None)
+    data = m.get("recipe") or declared_data(ctx.project, ctx.session_id)
+    changes = recipe_changes(pub, method, settings, data)
+    out = []
+    if pub.get("base_model") and base_model and pub["base_model"] != base_model:
+        out.append(f"base model: {pub['base_model']} in the design, {base_model} in the run")
+    if "method" in changes:
+        out.append(f"method: {t.get('method')} in the design, {method} in the run")
+    out += [f"{k}: {designed.get(k)} in the design, {v} in the run" for k, v in changes.items()
+            if k not in ("method", "data_recipe")]
+    if "data_recipe" in changes:
+        out.append(f"data recipe: {json.dumps(pub.get('data_recipe') or 'the default', default=str)[:160]} in the "
+                   f"design, {json.dumps(data or 'the default', default=str)[:160]} in the run")
+    return out
+
+
+def eval_against_design(ctx: ToolContext, manifest: dict[str, Any] | None) -> str | None:
+    """The design's own words for its eval next to the grader the eval dataset actually has, for the agent to
+    compare (a judge in the design can end up an exact match in the data). None with nothing filed or no eval."""
+    pub = filed_design(ctx)
+    if not pub or not (designed := " ".join(str(pub.get("eval") or "").split())):
+        return None
+    m = manifest or {}
+    ds = _ds(ctx)
+    named = [d for d in pub.get("datasets") or [] if isinstance(d, dict) and d.get("name")]
+    evals = [d["name"] for d in named if str(d.get("use") or "").strip().lower() == "eval" and ds.exists(d["name"])]
+    graded = evals[0] if evals else m.get("dataset") if m.get("dataset") and ds.exists(m["dataset"]) else None
+    if graded:
+        kind = (ds.meta(graded).get("grader") or {"type": "judge"}).get("type")
+        return f"the design's eval is \"{designed[:200]}\"; {graded} grades with {kind}"
+    return None
 
 
 def record_credit(ctx: ToolContext, job_id: str | None, method: str, call: dict[str, Any] | None = None) -> str | None:
@@ -1651,6 +1747,10 @@ def tools() -> list[Tool]:
           S({"name": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"},
              "row_id": {"type": "string"}}, ["name"]),
           dataset_show, verbatim=True),
+        T("data_sample", "A few rows spread across a dataset's training rows, or across this chat's training set "
+          "when no name is given: what an example looks like, turns clipped. Held-out rows are sealed.",
+          S({"name": {"type": "string"}, "n": {"type": "integer", "description": "rows, up to 12 (default 6)"}}),
+          data_sample, verbatim=True),
         T("dataset_import", "Create or extend a dataset from a table here, at a URL, in s3:// or gs://, on Hugging Face "
           "or on Kaggle. Tables: CSV, TSV, JSON, JSONL, Parquet or Excel, gzipped or in an archive, with chat "
           "'messages' or prompt/completion-like columns; Kaggle also takes competitions/<name>. Rows are split "
