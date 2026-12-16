@@ -5,7 +5,8 @@
 - ``event``: the append-only log. Each row is hash-chained to the one before it, so any edit to
   history is detectable (``verify``). This is the run record for everything the harness does.
 - ``object``: the projection. Sessions, messages, parts, inbox items, jobs, todos and saved
-  approvals are rows keyed by ``(kind, id)`` with their JSON body.
+  approvals are rows keyed by ``(kind, id)`` with their JSON body; so are costly bridge calls kept for a
+  while so that a replay of one does not run it twice (``repeat``, kernel/loop.py ``Repeats``).
 
 Events named ``<kind>.created`` / ``<kind>.updated`` / ``<kind>.deleted`` are projected
 generically: create inserts the body, update deep-merges into it, delete removes it. Every other
@@ -31,7 +32,7 @@ from opentrain.kernel import ids
 
 GENESIS = "0" * 64
 PROJECTED = ("session", "message", "part", "inbox", "job", "todo", "approval", "question", "permission", "proposal",
-             "plan", "problem", "grant")
+             "plan", "problem", "grant", "repeat")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS event (

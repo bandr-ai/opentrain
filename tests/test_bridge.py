@@ -92,13 +92,14 @@ def test_a_replayed_launch_runs_once(live):
     assert c.post("/api/outside/call", {"name": "job_start", "input": {"steps": 4}})["output"] == "started run 4"
 
 
-def test_a_failed_call_can_be_made_again():
+def test_a_failed_call_can_be_made_again(tmp_path):
     import asyncio
 
     from opentrain.kernel.loop import Repeats
+    from opentrain.kernel.store import Store
     from opentrain.kernel.tool import ToolResult
 
-    r, n = Repeats(), []
+    store, n = Store(tmp_path), []
 
     async def fails():
         n.append(1)
@@ -106,9 +107,38 @@ def test_a_failed_call_can_be_made_again():
 
     key = Repeats.key("ses", "job_start", {}, "")
     assert Repeats.key("ses", "jobs", {}, "") is None and Repeats.key("ses", "job_start", {}, None) is None
-    asyncio.run(r.once(key, fails))
-    asyncio.run(r.once(key, fails))
-    assert len(n) == 2
+    asyncio.run(Repeats(store).once(key, fails))
+    asyncio.run(Repeats(store).once(key, fails))  # after a restart too
+    assert len(n) == 2 and store.find("repeat") == []
+
+
+def test_a_call_is_remembered_across_a_server_restart(tmp_path):
+    """Claude Code may replay a call that was in flight when the server went down: it must not run again."""
+    import asyncio
+
+    from opentrain.kernel.loop import RESTARTED_CALL, Repeats
+    from opentrain.kernel.store import Store
+    from opentrain.kernel.tool import ToolResult
+
+    ran = []
+
+    async def launch():
+        ran.append(1)
+        return ToolResult(f"started run {len(ran)}", title="run", metadata={"job_id": "job_1"})
+
+    done, cut = Repeats.key("ses", "job_start", {}, "toolu_A"), Repeats.key("ses", "job_start", {}, "toolu_B")
+    asyncio.run(Repeats(Store(tmp_path)).once(done, launch))
+    Store(tmp_path).create("repeat", {"id": cut, "made": 0.0})  # in flight when the server stopped
+    after = Repeats(Store(tmp_path))  # the restarted server's
+    again = asyncio.run(after.once(done, launch))
+    assert again.output.endswith("started run 1") and again.output.startswith("Same call as one made")
+    assert again.metadata == {"job_id": "job_1"} and again.title == "run"
+    replay = asyncio.run(after.once(cut, launch))
+    assert replay.output == RESTARTED_CALL and replay.metadata["error"]
+    assert ran == [1]
+    after.window = -1.0  # both past the window: pruned, and the call runs as a new one
+    assert asyncio.run(after.once(cut, launch)).output == "started run 2"
+    assert [r["id"] for r in Store(tmp_path).find("repeat")] == [cut]
 
 
 def test_every_operation_is_costly_read_or_a_cheap_write():

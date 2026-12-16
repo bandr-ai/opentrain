@@ -28,6 +28,7 @@ difference.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -88,6 +89,9 @@ class Turn:
 REPEAT_WINDOW = 120.0
 """Seconds a finished call to a costly operation is remembered, so the same call again returns its result."""
 
+RESTARTED_CALL = ("This same call was in progress when the server restarted, so it may have started work. Check `jobs` "
+                  "(and `gpus`) before calling it again; nothing ran now.")
+
 
 class Repeats:
     """Calls from an agent provider (through the MCP bridge) to operations that start work, spend or delete
@@ -98,52 +102,73 @@ class Repeats:
     The same call while the first runs waits for it; after it, within ``REPEAT_WINDOW``, gets its result. A call
     that failed is forgotten when it ends, so it can be tried again. Only calls through the bridge are checked: a
     call from the ``ot`` CLI, the app or a test is never replayed, and the same arguments again there are a new call
-    (a second eval after the dataset changed). Kept in memory: a server restart forgets."""
+    (a second eval after the dataset changed).
 
-    def __init__(self, window: float = REPEAT_WINDOW) -> None:
-        self.window = window
-        self.calls: dict[tuple[str, ...], tuple[float, float | None, asyncio.Future]] = {}  # made, ended, result
+    Calls are kept in the project store (``repeat`` rows: when made and ended, and the result), so a call replayed
+    on reconnect after a server restart does not run twice either. One still in flight when the server stopped is
+    marked interrupted on startup, and the same call again is told so instead of run."""
+
+    def __init__(self, store: Any, window: float = REPEAT_WINDOW) -> None:
+        self.store, self.window = store, window
+        self.running: dict[str, tuple[float, asyncio.Future]] = {}  # made, result
+        for row in store.find("repeat"):
+            if row.get("ended") is None:  # the server stopped while it ran: the window starts now
+                store.update("repeat", row["id"], {"ended": _now(), "interrupted": True})
 
     @staticmethod
-    def key(sid: str, name: str, args: dict[str, Any], call_id: str | None) -> tuple[str, ...] | None:
+    def key(sid: str, name: str, args: dict[str, Any], call_id: str | None) -> str | None:
         """``call_id``: the CLI's id for the call, "" for a bridge call without one, None for a call not made
         through the bridge (never held back)."""
         from opentrain.ot import COSTLY
 
         if call_id is None or name not in COSTLY:
             return None
-        if call_id:
-            return (sid, "id", call_id)
-        return (sid, name, json.dumps(args, sort_keys=True, default=str))
+        parts = [sid, "id", call_id] if call_id else [sid, name, json.dumps(args, sort_keys=True, default=str)]
+        return "repeat_" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
 
-    async def once(self, key: tuple[str, ...] | None, call: Any) -> ToolResult:
+    async def once(self, key: str | None, call: Any) -> ToolResult:
         if key is None:
             return await call()
-        now = time.monotonic()
-        for k, (_, ended, _) in list(self.calls.items()):
-            if ended is not None and now - ended > self.window:
-                del self.calls[k]
-        if key in self.calls:
-            made, _, fut = self.calls[key]
+        now = _now()
+        for row in self.store.find("repeat"):
+            if row.get("ended") is not None and now - row["ended"] > self.window:
+                self.store.delete("repeat", row["id"])
+        if key in self.running:
+            made, fut = self.running[key]
             first = await asyncio.shield(fut)
-            return ToolResult(f"Same call as one made {round(now - made)} s ago; returning its result, nothing ran "
-                              f"twice.\n\n{first.output}", title=first.title, metadata=first.metadata)
+            return self._again(now - made, first.output, first.title, first.metadata)
+        if row := self.store.get("repeat", key):
+            if row.get("interrupted"):
+                return ToolResult(RESTARTED_CALL, title="not run again", metadata={"error": True})
+            return self._again(now - row["made"], row["output"], row.get("title"), row.get("metadata") or {})
         fut = asyncio.get_running_loop().create_future()
-        self.calls[key] = (now, None, fut)
+        self.running[key] = (now, fut)
+        self.store.create("repeat", {"id": key, "made": now})
         try:
             res = await call()
         except BaseException as exc:
-            self.calls.pop(key, None)
+            self._forget(key)
             fut.set_result(ToolResult(f"The same call made a moment ago ended without a result ({type(exc).__name__}"
                                       f"{': ' + str(exc) if str(exc) else ''}); check what it started before "
                                       "calling again.", metadata={"error": True}))
             raise
-        fut.set_result(res)
         if res.metadata.get("error"):
-            self.calls.pop(key, None)
+            self._forget(key)
         else:
-            self.calls[key] = (now, time.monotonic(), fut)
+            self.running.pop(key, None)
+            self.store.update("repeat", key, {"ended": _now(), "output": res.output, "title": res.title,
+                                              "metadata": res.metadata})
+        fut.set_result(res)
         return res
+
+    def _forget(self, key: str) -> None:
+        self.running.pop(key, None)
+        self.store.delete("repeat", key)
+
+    @staticmethod
+    def _again(ago: float, output: str, title: str | None, metadata: dict[str, Any]) -> ToolResult:
+        return ToolResult(f"Same call as one made {round(ago)} s ago; returning its result, nothing ran twice.\n\n"
+                          f"{output}", title=title, metadata=metadata)
 
 
 OUTSIDE_WAIT = re.compile(r"(?i)you will get a system reminder[^.]*\.(\s*Do not poll\.)?")
@@ -161,7 +186,7 @@ class Runner:
         self.tasks: dict[str, asyncio.Task] = {}
         self.turns: dict[str, Turn] = {}
         self.heard: dict[str, list[tuple[str, str | None]]] = {}  # written during a turn, not yet handed over
-        self.repeats = Repeats()
+        self.repeats = Repeats(self.store)
         cut = self._settle_crashed()
         self.resumed: Any = None  # the restart's leftovers being taken up (a concurrent future)
         if self.loop is not None:  # once the server runs (its jobs service too), take up what the restart left,
