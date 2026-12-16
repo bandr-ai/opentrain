@@ -718,7 +718,7 @@ def test_the_trl_request_keeps_the_persons_words_and_the_agents_plan_stays_an_id
                                                {"claim": "SFT", "url": "default:sft"}]}
     c = live.client(live.proj)
     ScriptedProvider.register("trl", [
-        [{"tool": "recipe_design", "input": {"goal": TRL_GOAL, "ideas": "SFT on teacher-written examples"}}],
+        [{"tool": "recipe_design", "input": {"goal": TRL_GOAL}}],
         [{"tool": "dataset_peek", "input": {"hf": "mythicinfinity/libritts_r"}}],
         [{"tool": "dataset_peek", "input": {"hf": "example/support"}}],
         [{"tool": "recipe_file", "input": agents_quote}],
@@ -735,7 +735,7 @@ def test_the_trl_request_keeps_the_persons_words_and_the_agents_plan_stays_an_id
     brief = msgs[0]["parts"][0]["text"]
     heard = [line for line in brief.splitlines() if line[:1].isdigit() and line[1:3] == ". "]
     assert heard == ["1. " + TRL_ASK]  # version, use and Modal as they wrote them; nothing of the plan
-    assert "Ideas (the main agent's, not the person's" in brief and "SFT on teacher-written examples" in brief
+    assert "Goal summary (the main agent's reading of the request" in brief  # its plan, labelled as its reading
     files = [p["tool"] for m in msgs for p in m["parts"] if p["type"] == "tool" and p["tool"]["name"] == "recipe_file"]
     assert files[0]["state"] == "error"
     assert "said:SFT on Qwen3.5-4B is not in any message the person wrote" in files[0]["error"]
@@ -749,7 +749,7 @@ def test_a_method_the_person_typed_is_their_choice_and_the_data_and_eval_stay_op
     ctx = _filing(tmp_path)
     _said(ctx, TRL_ASK + " Use SFT.")
     text, _ = RD.brief(ctx, TRL_GOAL)
-    assert "Use SFT." in text and "Ideas" not in text
+    assert "Use SFT." in text
     sourced = {**TRL_RECIPE, "sources": [{"claim": "SFT", "url": "said:use SFT"},
                                          {"claim": "lr 1e-4", "url": "https://arxiv.org/abs/2501.00001"}]}
     RD.recipe_file(ctx, **sourced)  # data and eval are the recipe's, sourced by what it saw
@@ -825,7 +825,7 @@ def test_the_recipe_agent_researches_the_questions_that_could_change_the_experim
     assert "2 to 4 short queries" not in text and "3 or 4 queries" not in text
     assert "Identify the uncertainties that could change" in text
     assert "question → finding and source → decision or remaining" in text
-    assert "Only their verified words lock a choice" in text and "Ideas are provisional" in text
+    assert "Only their verified words lock a choice" in text and "The summary decides nothing" in text
 
 
 def test_a_suggested_model_tells_the_main_agent_how_to_switch_to_it(tmp_path, monkeypatch):

@@ -17,8 +17,8 @@ Goal in, one recipe out, then train from it.
 ## How
 
 1. `recipe design` with the goal in a line ("a TTS model for support calls"). The agent reads the person's
-   own messages in the chat; only those make a choice theirs. Your own plan (a method, a teacher, a model)
-   goes in `ideas`, which it tests and may change; what you checked goes in `observations`, each with where.
+   own messages in the chat; only those make a choice theirs. Hand over no plan of your own (a method, a
+   teacher, a model): it researches before it decides. What you checked goes in `observations`, each with where.
    Never their code, repo names, task text or data rows: the agent's searches leave this machine. Without
    `goal` it uses the chat's goal.
 2. What they said in their messages decides how much is researched:

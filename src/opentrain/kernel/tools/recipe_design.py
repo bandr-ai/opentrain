@@ -128,9 +128,9 @@ def _goal(ctx, goal: str | None) -> str:
 WITHHELD = "(withheld: this message repeats a sealed eval task's text)"
 
 
-def brief(ctx, goal: str, tried: str = "", ideas: str = "", observations: str = "") -> tuple[str, dict[str, Any]]:
+def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str, dict[str, Any]]:
     """What the recipe agent needs, each part labelled by who it comes from: the person's own messages (the only
-    choices that are theirs), the main agent's goal summary, observations and ideas, what was tried, the model and
+    choices that are theirs), the main agent's goal summary and observations, what was tried, the model and
     trainer, and the data here. The recipes that already exist are left out on purpose: the agent searches first,
     then compares with them (``recipe_library``), so a past recipe does not decide what it looks for. Never the
     person's code, data rows or task text from the project: only shapes and sizes."""
@@ -145,9 +145,6 @@ def brief(ctx, goal: str, tried: str = "", ideas: str = "", observations: str = 
     if observations:
         lines.append(f"Observations (the main agent's; unverified unless one names the record it comes from): "
                      f"{observations}")
-    if ideas:
-        lines.append(f"Ideas (the main agent's, not the person's: test them, change them or drop them; never cite "
-                     f"one as said:): {ideas}")
     lines.append(f"Task kind: {kind}.")
     if base and _picked_by_recipe(ctx):
         lines.append(f"Base model: {base} on {trainer}, chosen by the last recipe here, not by the person. Choose "
@@ -219,16 +216,16 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
     return {"data": data, "method": method, "context": context}
 
 
-async def recipe_design(ctx, goal: str | None = None, tried: str = "", ideas: str = "",
+async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                         observations: str = "") -> ToolResult:
     from opentrain.kernel.tools.general import _subagent
 
     goal = _goal(ctx, goal)
-    if R.leaks([goal, tried or "", ideas or "", observations or ""], _sealed_texts(ctx)):
+    if R.leaks([goal, tried or "", observations or ""], _sealed_texts(ctx)):
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
     chat = _chat(ctx)
     started = time.time()
-    text, _facts = brief(ctx, goal, tried, ideas, observations)
+    text, _facts = brief(ctx, goal, tried, observations)
     if R.leaks([text], _sealed_texts(ctx)):  # the whole brief, as the recipe agent would read it
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
     searxng.address()  # warm the local web search while the agent looks at datasets; never waits
@@ -674,11 +671,11 @@ def tools() -> list[Tool]:
           "with its source. The recipe becomes this chat's data and training recipe (its settings the starting points "
           "for its method's rung) and a page on the Live tab. "
           "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "
-          "`goal`: what the model should do, in a line (defaults to the chat's goal). `ideas`: your own plan for "
-          "the method, data or model, which it may test, change or drop. `observations`: what you checked, each "
+          "`goal`: what the model should do, in a line (defaults to the chat's goal). Never a plan of your own: it "
+          "researches first. `observations`: what you checked, each "
           "with where (a file, a run, a tool's result). Never their code, repo names or data rows. `tried`: after "
           "a run fell short, what ran and the numbers.",
-          S({"goal": {"type": "string"}, "ideas": {"type": "string"}, "observations": {"type": "string"},
+          S({"goal": {"type": "string"}, "observations": {"type": "string"},
              "tried": {"type": "string"}}, []), recipe_design,
           title=lambda a: "recipe: " + (a.get("goal") or "design")[:60]),
         T("recipe_library", "The recipes that already exist for a goal: OpenTrain's measured runs, past runs on this "

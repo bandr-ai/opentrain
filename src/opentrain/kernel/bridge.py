@@ -82,9 +82,9 @@ What the tools are for:
 - measuring: dataset_eval (held-out: the score that counts; split=train: a quick look you may read,
   with evals eval_id= for the answers); model_try for one prompt. modal/<hf id> and runpod/<hf id>
   run open models on the user's own GPU account.
-- the recipe, before the first training run: recipe_design with the goal, and your own plan for
-  data, method or model in ideas. OpenTrain cannot see the user's messages to you, so the recipe
-  agent treats all of it as your reading, not the user's choice. It researches the recipe
+- the recipe, before the first training run: recipe_design with the goal and what you checked
+  (observations), never a plan of your own: it researches first. OpenTrain cannot see the user's
+  messages to you, so the recipe agent treats all of it as your reading, not the user's choice. It researches the recipe
   (Hugging Face and Kaggle datasets, papers, blogs, past runs here; a few minutes) and files one
   recipe (datasets, data recipe, method, settings, model when none is picked, eval, each with its
   source) that dataset_train and job_start then train with. recipe_show shows it; recipe_set
