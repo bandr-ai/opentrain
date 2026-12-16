@@ -423,8 +423,8 @@ def _report(project: Any, sid: str) -> str:
 async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str = "",
                     session_id: str | None = None) -> ToolResult:
     """Run a subagent and wait for its report (``recipe design`` and ``framework`` need the result in the same
-    call). Stopping the parent's turn stops only the parent: the subagent goes on as a background job and its
-    report reaches the parent when it ends."""
+    call). Interrupting the parent's turn stops only the parent: the subagent goes on as a background job and its
+    report reaches the parent when it ends. The person's Stop stops both (``Runner.stop``)."""
     runner = ctx.project.services["runner"]
     child = _child(ctx, agent, prompt, description, session_id)
     ctx.progress(session_id=child["id"], agent=agent)
@@ -436,6 +436,8 @@ async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str 
             await asyncio.sleep(0.2)
             await runner.wait_idle(child["id"])
     except asyncio.CancelledError:  # the parent was stopped, not the subagent: follow it as a job
+        if _stopped(ctx.project, child["id"]):
+            raise  # the person's Stop stopped it too (``Runner.stop``): there is no report to follow
         try:
             _follow(ctx, child, agent, description, item)
         except Exception:  # noqa: BLE001 - a job that cannot start must not turn the stop into a tool error
@@ -443,6 +445,12 @@ async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str 
         raise
     return ToolResult(_report(ctx.project, child["id"]), title=description or agent,
                       metadata={"session_id": child["id"], "agent": agent})
+
+
+def _stopped(project: Any, sid: str) -> bool:
+    """The subagent is not working, and its last turn was interrupted rather than ended with a report."""
+    msgs = [m for m in project.store.find("message", session_id=sid) if m["role"] == "assistant"]
+    return not project.services["runner"].busy(sid) and bool(msgs) and msgs[-1].get("finish") == "interrupted"
 
 
 def _waiting(project: Any, sid: str, item: dict[str, Any] | None) -> bool:

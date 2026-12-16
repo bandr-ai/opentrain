@@ -70,6 +70,7 @@ class JobContext:
         self.cancel_event = threading.Event()
         self.stopped: str | None = None  # why the job stopped itself (its timeout, a failed check): it failed
         self.cancelled_by: str | None = None  # who cancelled it: the person, the agent
+        self.quiet = False  # cancelled without telling its chat (the person stopped the whole chat)
         from opentrain.kernel.experiments import Observer
 
         self._observed: dict[str, tuple[str, str]] = {}
@@ -401,7 +402,8 @@ class Jobs:
                                                  **({"failure": failure} if failure else {}),
                                                  "time": {"ended": _now()}})
             summary = summarize(result) if (summarize and state == "succeeded") else None
-            self._notify(job["id"], summary)
+            if not ctx.quiet:
+                self._notify(job["id"], summary)
 
         threading.Thread(target=work, name=f"job {job['id']}", daemon=True).start()
         threading.Thread(target=watch, name=f"watch {job['id']}", daemon=True).start()
@@ -575,11 +577,12 @@ class Jobs:
 
     # ------------------------------------------------------------------ control
 
-    def cancel(self, job_id: str, by: str = "the person", keep: bool = False) -> dict[str, Any]:
+    def cancel(self, job_id: str, by: str = "the person", keep: bool = False, quiet: bool = False) -> dict[str, Any]:
         """Stop a job. ``by`` is who asked, so the job ends saying so (a person's cancel is not a failure).
         ``keep``: a training job is asked to end at its next step and keep its adapter (a version), for a run
         the person wants what it has trained so far. Otherwise, and on a second stop or a trainer that cannot
-        be asked, it is cancelled outright and leaves no version."""
+        be asked, it is cancelled outright and leaves no version. ``quiet``: a local job's end is not told to its
+        chat, which would wake the agent the person just stopped."""
         j = self.get(job_id)
         if j["state"] in TERMINAL:
             return j
@@ -603,6 +606,7 @@ class Jobs:
             self.store.update("job", job_id, {"detail": "cancelling"})
         elif job_id in self.contexts:
             self.contexts[job_id].cancelled_by = by
+            self.contexts[job_id].quiet = quiet
             self.contexts[job_id].cancel_event.set()
             self.store.update("job", job_id, {"detail": "cancelling"})
         return self.get(job_id)
