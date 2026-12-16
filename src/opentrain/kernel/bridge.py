@@ -23,6 +23,15 @@ from opentrain.app.client import Client, ClientError
 
 PROTOCOL = "2025-06-18"
 
+PARALLEL = {"readOnlyHint": True}
+"""Every tool is listed with this hint so the agent's own choice of what to run at once is kept. Claude Code and
+Codex run the calls of one reply side by side only for tools marked read-only, and one at a time otherwise
+(measured 2026-12-16: two 8-second calls took 16 s unmarked, 8 s marked, in both CLIs), so three subagents the
+model started in one reply ran one after another. OpenTrain's own engine already runs a step's calls
+concurrently (``loop.py``); the server checks each call's permission and locks what calls share (a dataset's
+files). The hint changes nothing else here: the CLIs run with every OpenTrain tool allowed and their own
+approvals off, and permission is the server's."""
+
 
 INSTRUCTIONS = """OpenTrain post-trains models: it measures models on a dataset's sealed held-out rows,
 trains a small open model when that is worth it, and ships a version only if it beats the baseline.
@@ -87,7 +96,8 @@ class Bridge:
 
     def tools(self) -> list[dict[str, Any]]:
         specs = self.client.get("/api/outside/tools" if self.outside else f"/api/session/{self.session}/tools")
-        return [{"name": t["name"], "description": t["description"], "inputSchema": t["schema"]} for t in specs]
+        return [{"name": t["name"], "description": t["description"], "inputSchema": t["schema"],
+                 "annotations": PARALLEL} for t in specs]
 
     def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
