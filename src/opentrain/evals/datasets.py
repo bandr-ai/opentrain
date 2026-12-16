@@ -775,38 +775,79 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows
             "fixed": fixed, "regressed": regressed, "candidate_eval": cand["id"], "baseline_eval": base["id"]}
 
 
-def against_previous(state: Path, rec: dict[str, Any]) -> str | None:
-    """How a finished eval compares with the newest eval of another model on the same dataset and split, in one
-    line for the agent: which conditions differ (grader, how the models answered, the rows), or, when they are
-    the same, the paired result row by row and whether it is beyond noise. Any task, any model: it reads only
-    the two records. Held-out evals say the counts and the test, never which rows."""
+def _graded(rec: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {r["id"]: r for r in rec.get("rows") or [] if not r.get("error") and r.get("score") is not None}
+
+
+COVERAGE = 0.9
+"""Below this share of the rows either side attempted, a comparison says it covers only part of the set."""
+
+
+def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None = None) -> str:
+    """One eval against another on the same dataset and split, in one line: which conditions differ, or the paired
+    result on the rows both graded with a two-sided test (so swapping the two keeps the strength of evidence and
+    flips the sign), how much of the set that covers, and what more rows would take. Held-out evals say counts
+    and the test, never which rows."""
     from opentrain.evals.gate import noise_hint
     from opentrain.evals.harness.decisions.stats import paired_test
 
-    prev = next((r for r in _records(state, rec["dataset"]) if r["id"] != rec["id"] and not _cancelled(r)
-                 and r.get("split") == rec.get("split") and r.get("target") != rec.get("target")), None)
-    if prev is None:
-        return None
-    other = f"{prev['target']} ({prev['id']})"
+    other = label or f"{prev['target']} ({prev['id']})"
     differ = [what for what, same in (
         ("grader", _same_grader(prev.get("grader"), rec.get("grader") or {"type": "judge"})),
         ("how the models answered (" + _describe(settings(prev.get("inference"))) + " vs "
          + _describe(settings(rec.get("inference"))) + ")",
          settings(prev.get("inference")) == settings(rec.get("inference"))),
         ("held-out rows", prev.get("heldout_sha") == rec.get("heldout_sha"))) if not same]
-    a = {r["id"]: r for r in rec.get("rows") or [] if not r.get("error") and r.get("score") is not None}
-    b = {r["id"]: r for r in prev.get("rows") or [] if not r.get("error") and r.get("score") is not None}
+    a, b = _graded(rec), _graded(prev)
     common = sorted(set(a) & set(b))
     if not common:
         differ.append("rows (none graded in both)")
     if differ:
         return f"Against {other}: not comparable as they stand, they differ in " + "; ".join(differ) + "."
-    t = paired_test([a[i]["score"] for i in common], [b[i]["score"] for i in common])
-    base = statistics.fmean(b[i]["score"] for i in common)
-    gain = statistics.fmean(a[i]["score"] for i in common) - base
-    beyond = "beyond noise" if t["better"] or (t["regressed"] > t["fixed"] and t["p"] >= 0.95) else "within noise"
+    ca, cb = [a[i]["score"] for i in common], [b[i]["score"] for i in common]
+    up, down = paired_test(ca, cb), paired_test(cb, ca)
+    p = min(1.0, 2 * min(up["p"], down["p"]))  # two-sided: a change either way is the claim
+    base = statistics.fmean(cb)
+    gain = statistics.fmean(ca) - base
     what = "held-out rows" if rec.get("split") == "heldout" else "rows"
+    if p <= 0.05 and abs(gain) > 1e-12:
+        verdict = f"a {'gain' if gain > 0 else 'loss'} beyond noise"
+    else:
+        verdict = f"inconclusive: {len(common)} {what} cannot tell them apart (which is not evidence they are equal)"
+    mixed = ""
+    if up["fixed"] != up["regressed"] and abs(gain) > 1e-12 and (up["fixed"] > up["regressed"]) != (gain > 0):
+        mixed = (f"; more rows {'better' if up['fixed'] > up['regressed'] else 'worse'}, yet the mean "
+                 f"{'fell' if gain < 0 else 'rose'}: a few rows moved a lot")
+    n_a, n_b = len(rec.get("rows") or []), len(prev.get("rows") or [])
+    cover = ""
+    if len(common) < COVERAGE * max(n_a, n_b, 1):
+        cover = (f" It covers only {len(common)} of {max(n_a, n_b)} {what} ({rec['target']} graded {len(a)} of "
+                 f"{n_a}, {prev['target']} {len(b)} of {n_b}; the rest errored or went ungraded): it speaks for "
+                 "those rows, not the whole set.")
     return (f"Against {other} on the {len(common)} {what} both graded, with the same grader and settings: "
-            f"{gain:+.3f} mean ({t['fixed']} rows better, {t['regressed']} worse), one-sided p {t['p']:.2f}: "
-            f"{beyond}. " + noise_hint(len(common), base, abs(gain), what, "more rows, or a bigger check set "
-                                       "built from the training data, would tell them apart") + ".")
+            f"{gain:+.3f} mean ({up['fixed']} rows better, {up['regressed']} worse{mixed}), two-sided p {p:.2f}: "
+            f"{verdict}.{cover} " + noise_hint(len(common), base, abs(gain), what, "more rows, or a bigger check "
+                                               "set built from the training data, would tell them apart") + ".")
+
+
+def against_previous(state: Path, rec: dict[str, Any]) -> str | None:
+    """How a finished eval compares with the newest eval of another model on the same dataset and split
+    (``compare_paired``), and, when that one was not the untrained model, with the untrained model's newest eval
+    too, so a run of tries is read against where it started. Any task, any model: it reads only the records.
+    These are exploratory reads after each eval; the held-out gate (``decide``) is what promotes."""
+    from opentrain.kernel.complete import is_version
+
+    pool = [r for r in _records(state, rec["dataset"]) if r["id"] != rec["id"] and not _cancelled(r)
+            and r.get("split") == rec.get("split") and r.get("target") != rec.get("target")]
+    if not pool:
+        return None
+    prev = pool[0]
+    out = compare_paired(rec, prev)
+    start = next((r for r in pool if not is_version(r.get("target") or "")), None)
+    if start is not None and start["id"] != prev["id"] and is_version(rec.get("target") or ""):
+        out += " " + compare_paired(rec, start, f"the untrained {start['target']} ({start['id']})")
+    tried = len({r["target"] for r in pool if is_version(r.get("target") or "")})
+    if tried >= 3:
+        out += (f" {tried} other versions were read against these rows: the best of many by this read alone "
+                "overstates it, and the held-out gate decides.")
+    return out

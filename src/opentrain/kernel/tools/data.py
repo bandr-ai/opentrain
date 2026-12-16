@@ -429,6 +429,26 @@ def _controls(ctx: ToolContext, name: str, spec: dict[str, Any]) -> None:
                         "Fix it (dataset_grade tries one answer) and set it again.")
 
 
+def _scorer_check(ctx: ToolContext, name: str, spec: dict[str, Any]) -> dict[str, Any] | None:
+    """How this dataset's grader treats a reference, its case changed and its spacing changed, on a few training
+    rows (``graders.variants``): free, recorded with the eval, never a refusal. None for a judge, or without
+    training rows that have a reference."""
+    from opentrain.data.datasets import prompt_text, reference_of
+    from opentrain.evals.graders import variants
+
+    try:
+        rows = _ds(ctx).rows(name)
+    except Exception:  # noqa: BLE001 - a check beside the result, never a reason to lose it
+        return None
+    cases = [(r["id"], prompt_text(r), reference_of(r)) for r in rows if reference_of(r)][:5]
+    if not cases:
+        return None
+    try:
+        return variants(spec, cases, directory=ctx.project.directory)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_missing: bool = True,
                   limit: int = 500) -> ToolResult:
     """Fill reference answers on training rows with a teacher model (distillation)."""
@@ -612,6 +632,9 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
         compared = against_previous(state, rec)  # conditions and noise against the last other model here
         if compared:
             out["compared"] = compared
+        check = _scorer_check(ctx, name, meta.get("grader") or {"type": "judge"})
+        if check:
+            out["scorer_check"] = check
         if split == "train":  # held-out results are aggregate only: which rows fail is part of the seal
             out["failed_ids"] = [r["id"] for r in rec["rows"] if r["passed"] is False][:40]
         return out
@@ -622,7 +645,9 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
         return (f"{r['model']} on {r['dataset']} ({r['split']}): mean score {r['mean_score']:.3f}, "
                 f"{r['passed']}/{r['graded']} graded rows passed, {r['errors']} rows errored (not counted), "
                 f"${r['cost_usd']:.2f}. Eval id {r['eval']}." + said(r.get("overlap"))
-                + (f" {r['compared']}" if r.get("compared") else ""))
+                + (f" {r['compared']}" if r.get("compared") else "")
+                + (" Grader on variants of the reference: " + ", ".join(f"{k} {v}" for k, v in r["scorer_check"].items())
+                   + " (whether case or spacing should count is the task's rule)." if r.get("scorer_check") else ""))
 
     with _HELDOUT_SLOTS:  # counted and started together: two calls at once cannot both take the last slot
         if split == "heldout":

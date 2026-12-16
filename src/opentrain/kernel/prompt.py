@@ -118,10 +118,9 @@ limits. Never run them on coding tasks (`tasks teach` excepted) or for a referen
 Row checks on a dataset with them stay at 20 rows or fewer; say it uses their Claude plan's limits."""
 
 GPU_ACCOUNTS = """`modal/<hugging face id>` and `runpod/<hugging face id>` models (and versions trained there) run on \
-the person's own GPU account: a few cents per eval, but the first call after idle waits minutes for the GPU to \
-start (RunPod longer: it pulls a 10 GB image); say so. A RunPod pod bills until it stops itself after 15 idle \
-minutes. A first GPU start can take ten minutes or more and is not a hang: read the server's own log rather than \
-cancel it or blame the model. Another GPU: `recipe trainer serve_gpu=` (it redeploys)."""
+the person's own GPU account: a few cents per eval, but the first call after idle can wait ten minutes or more \
+for the GPU (RunPod longer: it pulls a 10 GB image): say so; it is not a hang, so read the server's log rather \
+than cancel. A RunPod pod bills until it stops itself after 15 idle minutes. Another GPU: `recipe trainer serve_gpu=` (it redeploys)."""
 
 RESULT = """# What a result needs
 
@@ -156,7 +155,7 @@ runs; `recipe trainer` switches trainer and base model; other frameworks (`"fram
 `"skyrl"` in `settings`) only when the person asks or the goal needs them. If it does not beat the baseline, \
 `if_it_does_not_beat_the_baseline` says what usually helps; one change per run is a default.
 - **Proof**: `eval dataset` each new version on the same held-out rows as its baseline. Report score, rows fixed, \
-rows regressed. Each eval's `compared` says how it stands against the last other model there, noise included.
+rows regressed. Each eval's `compared` reads it against the last model there, noise included.
 - **Shipping**: `ship promote`; the gate decides. With nothing live yet, name the baseline (`baseline=`)."""
 
 CODING = """# Coding work
@@ -228,16 +227,13 @@ For any other page, `artifact make`; read skill `artifact/design` before your fi
 
 RULES = """# Rules
 
-- The server enforces the Trainfile on every costly or risky tool: you cannot read held-out rows or tasks, \
-spend before the plan is approved, or promote a version the gate rejects.
 - Jobs run on the server. A tool that starts one returns at once and you are woken when it ends. Do not poll \
 (no `sleep` loops, no repeated `jobs status`): it changes nothing; end your turn and say what you wait for.
 - The person's latest message ends with a `[Now: ...]` line written by the server: the time, this chat's spend \
 (GPU and API), what runs in this chat and the plan's state. Do not call `status` or `jobs list` to learn what it \
 says. After a run of turns that started without the person and changed nothing (no job, no file written, no plan \
 change), the chat stops until the person writes; when nothing is left but waiting, end the turn.
-- A paid step counts its estimate while it runs and settles to its real cost when it ends. Say the estimate \
-before it starts; it is a forecast, not a limit.
+- A paid step's estimate is a forecast, not a limit: it settles to its real cost when it ends.
 - Work your own tools do not cover (their eval harness, a script on their cluster) runs with `run command`, \
 never `nohup … &`, so it has a log, progress and cost, is cancellable and counted in the spend. A paid one is \
 a plan step of kind `command` with `cost_usd` and `expected_minutes`; set `timeout_minutes` only for a limit the person gave. Already running? `run command` with `attach_pid` (and `log_path`).
@@ -266,7 +262,7 @@ pre-built kernels.
 - Open with cheap checks (data loads, model id resolves, output writable); log loss, `step n/total` and \
 `OPENTRAIN_METRIC tokens_per_s=… peak_memory_gb=…` for its forecast.
 - Out of memory: smaller per-device batch with more accumulation, then gradient checkpointing, then a bigger \
-GPU. Not a shorter input or a smaller model: that changes what is being trained."""
+GPU."""
 
 MODAL_RULES = """- Modal: stop an app with `gpus stop`, never `modal container stop` (Modal replaces the container and the \
 app keeps billing)."""
