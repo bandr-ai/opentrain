@@ -123,9 +123,8 @@ export function chartsFor(j: Job, where: "live" | "metrics" = "metrics"): Spec[]
     const second: Second | undefined = n === "loss" && have.val_loss ? { label: "validation", points: onX(have.val_loss) }
       : n === "best" && have.candidate ? { label: "each candidate", points: onX(have.candidate), dots: true } : undefined;
     const warn = c.warnings.find((w) => w.chart === n)?.why;
-    // the SFT note compares the two curves: without a validation curve it would describe a line that is not there
-    if (n === "loss" && m === "sft" && !have.val_loss) l.note = "Training loss: it should fall and level off. This run "
-      + "reports no validation loss yet, so memorising the training set cannot be seen here.";
+    // the SFT note compares the two curves: without a validation curve it talks about training loss alone
+    if (n === "loss" && !have.val_loss) l.note = "Training loss: it should fall and level off.";
     return { key: n, ...l, points: onX(have[n]), second, why: c.why?.[n] || warn, x,
       describe: (i: number) => describeAt(have[n][i], j, a) };
   }).filter((s) => s.points.length > 1 || (s.second?.points.length ?? 0) > 0);
