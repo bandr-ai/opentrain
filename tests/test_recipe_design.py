@@ -686,7 +686,7 @@ def test_a_model_the_person_picked_stays_and_another_is_a_suggestion(tmp_path):
     out = RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B", "model_why": {
         "why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}).output
     assert _trains(ctx) == "Qwen/Qwen3.5-4B" and "Suggested model:** Qwen/Qwen3.5-9B" in out
-    assert "trainer set" in out
+    assert "`recipe trainer base_model=<id>`" in out
     _said(ctx, "I tried a 9B model last month. Keep using the 4B.")  # review of #173: no words switch it
     RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B",
                            "model_why": {"why": "they asked", "url": "said:I tried a 9B model last month"}})
@@ -826,3 +826,28 @@ def test_the_recipe_agent_researches_the_questions_that_could_change_the_experim
     assert "Identify the uncertainties that could change" in text
     assert "question → finding and source → decision or remaining" in text
     assert "Only their verified words lock a choice" in text and "Ideas are provisional" in text
+
+
+def test_a_suggested_model_tells_the_main_agent_how_to_switch_to_it(tmp_path, monkeypatch):
+    """The recipe never switches the person's model: the main agent reads the suggestion and switches it when they
+    asked for that model."""
+    import asyncio
+    import json
+
+    from opentrain.kernel.tool import ToolResult
+    from opentrain.kernel.tools import general
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.train import trainer_set
+
+    ctx = _filing(tmp_path)
+    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B")
+
+    async def subagent(c, agent, text, **kw):
+        RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B", "model_why": {
+            "why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}})
+        return ToolResult("filed", title="", metadata={})
+
+    monkeypatch.setattr(general, "_subagent", subagent)
+    out = asyncio.run(RD.recipe_design(ctx, goal="a support helper")).output
+    assert _trains(ctx) == "Qwen/Qwen3.5-4B"
+    assert "`recipe trainer base_model=Qwen/Qwen3.5-9B`" in json.loads(out)["next"]

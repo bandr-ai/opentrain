@@ -243,6 +243,9 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "", ideas: st
               if fit and not fit.get("ok") else {}),
            "next": "Reply with the recommended recipe in two lines (what it trains on, how), what else was considered "
                    "and why not, in a line, and that they can ask for another"
+                   + (f"; it suggests {sm['model']}: if that is a model the person asked for, switch to it with "
+                      f"`recipe trainer base_model={sm['model']}`, else mention it in a line"
+                      if isinstance(sm := filed["recipe"].get("suggest_model"), dict) and sm.get("model") else "")
                    + (", and runs_here.summary with what you will do about it, in a line" if fit and
                       not fit.get("ok") else "")
                    + ". Then plan from it: the chat's data and training recipe are set from it, and `run dataset` "
@@ -285,7 +288,7 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
             if not payload.get("suggest_model") and mw.get("why") and mw.get("url"):
                 payload = {**payload, "suggest_model": {"model": asked, "why": mw["why"], "url": mw["url"]}}
             kept = (f" The chat's model {base} is kept and {asked} is shown as a suggestion: if the person wants "
-                    f"{asked}, the main agent switches it with `trainer set`.")
+                    f"{asked}, the main agent switches it with `recipe trainer base_model=<id>`.")
     if base and not switch:
         payload = {**payload, "base_model": base}
         sm = payload.get("suggest_model")
