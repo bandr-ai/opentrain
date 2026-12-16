@@ -178,6 +178,8 @@ def page_read(ctx, url: str) -> Any:
             text, via = R.read_page(url)
         except Exception as exc:  # noqa: BLE001 - a page that does not answer is said plainly, not a crash
             raise ToolError(f"{url} did not answer: {str(exc)[:160]}") from None
+        if why := R.unusable(text):  # navigation and embedded JSON are not a card: said, not passed off as one
+            return {"url": url, "via": via, "text": None, "unusable": why, "chars": len(text)}
         return {"url": url, "via": via, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS}
 
     return _budgeted(ctx, "page_read", {"url": url}, read)
@@ -205,7 +207,8 @@ def tools() -> list[Tool]:
           "4 short queries worded differently: one in plain words, one in the field's terms, one about the setting, "
           "never the person's code, repo names or data. Rows are compact: title, year, venue, citations, code, a "
           "two-sentence TL;DR. Read abstracts here before reading any paper. `unavailable` lists sources that did "
-          "not answer.",
+          "not answer; `providers` gives each source's status (ok, empty, failed, challenge: a bot check) with rows "
+          "returned and kept; `practice_dropped` says which leads were left out.",
           S({"queries": strs, "sources": strs, "limit": {"type": "integer"},
              "since_year": {"type": "integer"}}, ["queries"]), research_search, verbatim=True,
           title=lambda a: "; ".join(a.get("queries") or []) if isinstance(a.get("queries"), list) else str(a.get("queries") or "")),

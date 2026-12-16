@@ -468,6 +468,9 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
                     "fine-tunes, quantized copies and merges, for when the evidence favours one. " if not finetunes
                     else "") + "Any of these, or any other Hugging Face id: `recipe trainer base_model=<id>` picks "
                                "it for this chat."}
+    if any(m.get("kind") == "unknown" for m in out):
+        res["note"] += (" No lab's own release matched, so these are repos whose lineage the Hub does not record "
+                        "(kind: unknown): check a card before relying on one.")
     from opentrain.kernel.tools.research import note_links
 
     note_links(ctx, res)  # a model found here is one a recipe may cite
