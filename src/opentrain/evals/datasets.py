@@ -773,3 +773,40 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows
             **({"paths": mixed} if mixed else {}),
             "settings": settings(cand.get("inference")),
             "fixed": fixed, "regressed": regressed, "candidate_eval": cand["id"], "baseline_eval": base["id"]}
+
+
+def against_previous(state: Path, rec: dict[str, Any]) -> str | None:
+    """How a finished eval compares with the newest eval of another model on the same dataset and split, in one
+    line for the agent: which conditions differ (grader, how the models answered, the rows), or, when they are
+    the same, the paired result row by row and whether it is beyond noise. Any task, any model: it reads only
+    the two records. Held-out evals say the counts and the test, never which rows."""
+    from opentrain.evals.gate import noise_hint
+    from opentrain.evals.harness.decisions.stats import paired_test
+
+    prev = next((r for r in _records(state, rec["dataset"]) if r["id"] != rec["id"] and not _cancelled(r)
+                 and r.get("split") == rec.get("split") and r.get("target") != rec.get("target")), None)
+    if prev is None:
+        return None
+    other = f"{prev['target']} ({prev['id']})"
+    differ = [what for what, same in (
+        ("grader", _same_grader(prev.get("grader"), rec.get("grader") or {"type": "judge"})),
+        ("how the models answered (" + _describe(settings(prev.get("inference"))) + " vs "
+         + _describe(settings(rec.get("inference"))) + ")",
+         settings(prev.get("inference")) == settings(rec.get("inference"))),
+        ("held-out rows", prev.get("heldout_sha") == rec.get("heldout_sha"))) if not same]
+    a = {r["id"]: r for r in rec.get("rows") or [] if not r.get("error") and r.get("score") is not None}
+    b = {r["id"]: r for r in prev.get("rows") or [] if not r.get("error") and r.get("score") is not None}
+    common = sorted(set(a) & set(b))
+    if not common:
+        differ.append("rows (none graded in both)")
+    if differ:
+        return f"Against {other}: not comparable as they stand, they differ in " + "; ".join(differ) + "."
+    t = paired_test([a[i]["score"] for i in common], [b[i]["score"] for i in common])
+    base = statistics.fmean(b[i]["score"] for i in common)
+    gain = statistics.fmean(a[i]["score"] for i in common) - base
+    beyond = "beyond noise" if t["better"] or (t["regressed"] > t["fixed"] and t["p"] >= 0.95) else "within noise"
+    what = "held-out rows" if rec.get("split") == "heldout" else "rows"
+    return (f"Against {other} on the {len(common)} {what} both graded, with the same grader and settings: "
+            f"{gain:+.3f} mean ({t['fixed']} rows better, {t['regressed']} worse), one-sided p {t['p']:.2f}: "
+            f"{beyond}. " + noise_hint(len(common), base, abs(gain), what, "more rows, or a bigger check set "
+                                       "built from the training data, would tell them apart") + ".")

@@ -607,6 +607,11 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                 out["overlap"] = ov
         except Exception as e:  # noqa: BLE001 - a fact about the result, never a reason to lose it
             logging.getLogger("opentrain").warning("%s: overlap not counted: %s", rec["id"], e)
+        from opentrain.evals.datasets import against_previous
+
+        compared = against_previous(state, rec)  # conditions and noise against the last other model here
+        if compared:
+            out["compared"] = compared
         if split == "train":  # held-out results are aggregate only: which rows fail is part of the seal
             out["failed_ids"] = [r["id"] for r in rec["rows"] if r["passed"] is False][:40]
         return out
@@ -616,7 +621,8 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
 
         return (f"{r['model']} on {r['dataset']} ({r['split']}): mean score {r['mean_score']:.3f}, "
                 f"{r['passed']}/{r['graded']} graded rows passed, {r['errors']} rows errored (not counted), "
-                f"${r['cost_usd']:.2f}. Eval id {r['eval']}." + said(r.get("overlap")))
+                f"${r['cost_usd']:.2f}. Eval id {r['eval']}." + said(r.get("overlap"))
+                + (f" {r['compared']}" if r.get("compared") else ""))
 
     with _HELDOUT_SLOTS:  # counted and started together: two calls at once cannot both take the last slot
         if split == "heldout":
