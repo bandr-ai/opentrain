@@ -1587,6 +1587,9 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                                    r.get("estimate_usd"), smoke=smoke)
     fw_name = (est.get("trainer_runs") or {}).get("framework")
     ctx.project.store.update("job", job["id"], {"method": method or "sft", "epochs": epochs,  # smoke: method only
+                                                "base_model": est["base_model"],
+                                                **({"estimate_minutes": r["estimate_minutes"]}
+                                                   if r.get("estimate_minutes") else {}),
                                                 **({"framework": fw_name} if fw_name else {}),
                                                 **({"skip_reason": skip_reason.strip()[:300]}
                                                    if (skip_reason or "").strip() else {})})
@@ -1683,7 +1686,11 @@ def job_status(ctx: ToolContext, job_id: str) -> Any:
     from opentrain.kernel.charts import for_agent
 
     out = {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
-                                 "version", "error", "result", "time")}
+                                 "estimate_minutes", "version", "error", "result", "time")}
+    rt = j.get("runtime") or {}
+    if j.get("observed") or rt:  # what the run measured about itself: pace, time left, GPU use, memory
+        out["observed"] = {**(j.get("observed") or {}), **{k: rt[k] for k in ("settings", "notices", "versions")
+                                                          if rt.get(k)}}
     charts = for_agent(j)
     if charts:
         out["charts"] = charts  # every series it reported, what is recommended, warnings, and what is shown

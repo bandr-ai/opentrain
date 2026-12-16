@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from opentrain.kernel.failures import classify, clean, smoke_note, smoke_result, track_steps, warnings
+from opentrain.kernel.failures import classify, clean, observe, smoke_note, smoke_result, track_steps, warnings
 from opentrain.kernel.failures import note as failure_note
 
 log = logging.getLogger("opentrain.jobs")
@@ -95,6 +95,14 @@ class JobContext:
             moved = getattr(self.jobs, "moved", {})  # a stand-in Jobs (tests) may not watch
             if self.job_id in moved:
                 moved[self.job_id] = time.time()
+            if "progress" in patch:  # the clock a forecast reads for a job that reports only a fraction done
+                seen = dict((self.jobs.store.get("job", self.job_id) or {}).get("progress_seen") or {})
+                point = [time.time(), patch["progress"]]
+                if "first" not in seen and patch["progress"] > 0:
+                    seen["first"] = point
+                if seen.get("first") and patch["progress"] >= seen["first"][1]:
+                    seen["last"] = point
+                patch["progress_seen"] = seen
             self.jobs.store.update("job", self.job_id, patch)
 
     def metrics(self, values: dict[str, float]) -> None:
@@ -509,6 +517,11 @@ class Jobs:
         clock = track_steps(j, st.get("detail") or "", now)
         if clock:
             patch["steps_seen"] = clock
+        if st.get("runtime"):  # what the run measured about itself, and what that says about the rest of it
+            patch["runtime"] = st["runtime"]
+            seen = observe({**j, **patch}, now)
+            if seen:
+                patch["observed"] = seen
         if (st.get("progress") != j.get("progress") or patch.get("loss") not in (None, j.get("loss"))
                 or (clock or {}).get("last") != (j.get("steps_seen") or {}).get("last")):
             patch["moved_at"] = now
@@ -567,13 +580,18 @@ class Jobs:
             except (KeyError, OSError):
                 tail = ""
             money = all(w["kind"].startswith(("over_estimate", "over_time", "plan_step_over")) for w in new)
+            measured = all(w["kind"].startswith("forecast_") for w in new)
             advice = ("Do not stop it for this: tell the person and let them decide." if money else
+                      "This is what the run measured, not an instruction: whether it is worth its time, and what to "
+                      "change if not, is your call; tell the person what it means for their time and spend."
+                      if measured else
                       "Read its log (jobs logs) before deciding: an image build or a weights download early on is "
                       "not a hang. If the log shows it is stuck or broken, tell the person what you see and ask "
                       "whether to stop it; stop it yourself only in autonomous mode, and say why.")
-            self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}) is still running but: "
+            lead = "is running: " if measured else "is still running but: "
+            self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}) {lead}"
                           + "; ".join(w["text"] for w in new) + ". " + advice
-                          + (f" Last log lines:\n{tail}" if tail else ""))
+                          + (f" Last log lines:\n{tail}" if tail and not measured else ""))
 
     # ------------------------------------------------------------------ control
 

@@ -14,6 +14,28 @@ from typing import Any
 SPEED = {"L4": 0.45, "A10": 0.55, "L40S": 1.0, "A100-80GB": 1.35, "H100": 2.1, "H200": 2.4, "B200": 3.3}
 """Training speed relative to an L40S (rules of thumb)."""
 
+PEAK_TFLOPS = {"T4": 65, "L4": 121, "A10": 125, "A100-40GB": 312, "A100-80GB": 312, "L40S": 362, "H100": 989,
+               "H200": 989, "B200": 2250}
+"""Vendor peak dense bf16 (fp16 for the T4) tensor throughput, TFLOPS: the ceiling a run's use of the GPU is read
+against (``utilization``). Approximate; what matters is the order of magnitude."""
+
+FLOPS_PER_TOKEN = {"lora": 6.0, "full": 8.0}
+"""Training compute per token per active parameter, with gradient checkpointing (one extra forward): forward 2,
+backward through the activations 2, the recompute 2; a full fine-tune adds the weight gradients (2)."""
+
+
+def utilization(active_b: float | None, tokens_per_s: float | None, gpu: str | None,
+                lora: bool = True) -> float | None:
+    """The share of the GPU's peak compute a training run uses: ``k * N * tokens/s / peak``. Needs only the
+    model's active parameters, the GPU and the measured real-token rate, so it reads the same for any model,
+    method or loop. None when any is unknown."""
+    peak = PEAK_TFLOPS.get(gpu_key(gpu) or "") if gpu else None
+    if not (active_b and tokens_per_s and peak):
+        return None
+    k = FLOPS_PER_TOKEN["lora" if lora else "full"]
+    return round(k * active_b * 1e9 * tokens_per_s / (peak * 1e12), 4)
+
+
 STARTUP_MIN = {"L4": 2, "A10": 2, "L40S": 2, "A100-80GB": 3, "H100": 3, "H200": 5, "B200": 8}
 """Typical minutes to get the GPU and load the model (queue plus cold start); rarer GPUs wait longer."""
 

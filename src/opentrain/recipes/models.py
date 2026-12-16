@@ -479,6 +479,16 @@ def cached(model_id: str) -> dict[str, Any] | None:
         return None
 
 
+def active_b(model_id: str) -> float | None:
+    """Billions of parameters each token goes through (what the compute costs): a mixture of experts' active
+    count (the catalog's, or ``30B-A3B`` -> 3 from the name), else ``size_b``."""
+    base = model_id.split(":")[0]
+    if base in BY_ID:
+        return BY_ID[base].active_b
+    m = re.search(r"[-_]A(\d+(?:\.\d+)?)[bB](?![a-zA-Z])", base.split("/")[-1])
+    return float(m.group(1)) if m else size_b(model_id)
+
+
 def size_b(model_id: str) -> float | None:
     """Billions of parameters (all of them: what has to fit in memory): the catalog's figure, else what the Hub
     said (``resolve``, cached), else read from the name (``Qwen3-8B`` -> 8, ``30B-A3B`` -> 30). None if unknown."""

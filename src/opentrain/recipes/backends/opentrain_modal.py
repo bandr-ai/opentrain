@@ -179,6 +179,7 @@ if MODE == "train":
                         "/root/defaults.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.py"),
                         "/root/checkpoints.py")
+        .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtime.py"), "/root/runtime.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
                                      "windows.py"), "/root/windows.py")
     )
@@ -202,13 +203,14 @@ if MODE == "train":
         # volume, so only the first run on a GPU type pays the ~3.5 min compile; vol.commit() at saves persists it
         os.environ.setdefault("TRITON_CACHE_DIR", TRITON_CACHE)
         os.makedirs(TRITON_CACHE, exist_ok=True)
+        import runtime
         import torch
-        from transformers.utils.import_utils import is_flash_linear_attention_available
 
+        # which kernels a model really runs on is not guessed here per model: the libraries say it themselves
+        # while the model loads (``runtime.Notices``), and the run's measured speed shows what it cost
         yield keep({"event": "started", "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
                     "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "trl")},
-                    # whether linear-attention layers (Qwen3.5's gated DeltaNet) run on fla's kernels or the slow fallback
-                    "linear_attention": "fla kernels" if is_flash_linear_attention_available() else "torch fallback (slow)"})
+                    **runtime.memory()})
 
         def work() -> None:
             try:
@@ -220,14 +222,20 @@ if MODE == "train":
                 data = Dataset.from_list(rows, on_mixed_types="use_json")
                 extra = spec.get("extra") or {}
                 every = checkpoints.plan(extra)
+                # the micro-batch is how the run executes, the effective batch what it trains with: resolved once,
+                # the same way on every path (``runtime.resolve_batch``); "auto" is measured below, after loading
+                batch = runtime.resolve_batch(spec["batch_size"], extra.get("device_batch", "auto"))
+                if batch["note"]:
+                    events.put({"event": "notice", "text": batch["note"]})
                 # saves on the volume, next to where the adapter lands; the trainer keeps the newest few
                 # warmup_steps under 1 is a ratio of the steps: transformers 5 dropped warmup_ratio
                 config = SFTConfig(
                     output_dir=_saves_of(job_id), num_train_epochs=spec["epochs"],
-                    # one piece per pass by default: with a ~248k vocabulary the output scores of a single 16k-token
-                    # piece take ~16 GB, so 4 at once ran out of memory on 80 GB; accumulation keeps the batch the same
-                    per_device_train_batch_size=int(extra.get("device_batch", 1)),
-                    gradient_accumulation_steps=max(1, spec["batch_size"] // int(extra.get("device_batch", 1))),
+                    # 1 until measured: what fits differs by model (a ~248k vocabulary's output scores for one
+                    # 16k-token piece take ~16 GB), so "auto" probes the longest examples once the model is loaded
+                    per_device_train_batch_size=batch["device_batch"],
+                    gradient_accumulation_steps=batch["accumulation"],
+                    include_num_input_tokens_seen="non_padding",  # real tokens, for speed and GPU use
                     learning_rate=spec["learning_rate"], lr_scheduler_type="cosine", warmup_steps=0.05,
                     max_length=spec["max_tokens"], bf16=True, logging_steps=1, save_strategy="no",
                     save_total_limit=every["keep"], report_to="none", seed=int(extra.get("seed", 0)),
@@ -264,8 +272,12 @@ if MODE == "train":
                     def on_log(self, args, state, control, logs=None, **kw):
                         logs = logs or {}
                         if "loss" in logs:
+                            if state.global_step >= 3:  # the libraries have said what they had to say at start
+                                notices.stop()
+                            tokens = logs.get("num_input_tokens_seen", getattr(state, "num_input_tokens_seen", None))
                             events.put({"event": "step", "step": state.global_step, "total": state.max_steps,
-                                        "loss": logs["loss"], "seconds": round(time.time() - t0, 1)})
+                                        "loss": logs["loss"], "seconds": round(time.time() - t0, 1),
+                                        **({"tokens": int(tokens)} if tokens else {}), **runtime.memory()})
 
                 if any("messages" in r for r in rows):
                     # Agent traces: one example per trace, loss on every assistant turn (not only the last).
@@ -279,8 +291,25 @@ if MODE == "train":
                     tok = AutoTokenizer.from_pretrained(spec["base_model"])
                     data = Dataset.from_list(windowed(tok, rows, spec["max_tokens"],
                                                       lambda note: events.put({"event": "log", "note": note})))
+                notices = runtime.Notices(lambda text: events.put({"event": "notice", "text": text})).start()
                 trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
                                      callbacks=[Report(), saves])
+                steps = runtime.planned_steps(trainer, spec["epochs"], spec["batch_size"])
+                if batch["auto"] and not extra.get("resume_from"):
+                    # measured, not assumed: the fastest micro-batch whose longest examples fit, on this GPU and
+                    # model; a short run keeps 1 (a probe would cost more than it saves); a resume keeps its saves'
+                    hint = (extra.get("runtime_hint") or {}).get(torch.cuda.get_device_name(0))
+                    try:
+                        picked = (runtime.probe_trainer(trainer, spec["batch_size"], lambda n: events.put(
+                            {"event": "log", "note": n}), hint=hint)
+                                  if hint or steps >= runtime.PROBE_MIN_STEPS else None)
+                    except Exception as exc:  # noqa: BLE001 - the probe is an optimization: keep the default
+                        picked = None
+                        events.put({"event": "log", "note": f"micro-batch probe skipped: {type(exc).__name__}: {exc}"})
+                    if picked:
+                        batch = picked
+                events.put({"event": "settings", "settings": runtime.settings_of(
+                    trainer, batch, max_length=spec["max_tokens"], steps_planned=steps or None)})
                 resume = checkpoints.latest(_saves_of(extra["resume_from"])) if extra.get("resume_from") else None
                 if resume:
                     events.put({"event": "log", "note": f"resuming from the save at step {resume[0]}"})
@@ -316,6 +345,7 @@ if MODE == "train":
         .add_local_file(os.path.join(HERE, "algorithm.py"), "/root/algorithm.py")
         .add_local_file(os.path.join(os.path.dirname(HERE), "defaults.py"), "/root/defaults.py")
         .add_local_file(os.path.join(HERE, "checkpoints.py"), "/root/checkpoints.py")
+        .add_local_file(os.path.join(HERE, "runtime.py"), "/root/runtime.py")
         .add_local_file(os.path.join(os.path.dirname(HERE), "data", "windows.py"), "/root/windows.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(HERE)), "evals", "graders.py"), "/root/graders.py")
     )
@@ -339,6 +369,8 @@ if MODE == "train":
         yield keep({"event": "started", "gpu": torch.cuda.get_device_name(0),
                     "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "vllm")}})
 
+        import runtime
+
         def work() -> None:
             try:
                 out = f"{ADAPTERS}/{job_id}"
@@ -348,7 +380,8 @@ if MODE == "train":
                 if extra.get("init_from"):  # start from that job's finished adapter (agent RL's last step)
                     vol.reload()
                     extra["init_dir"] = f"{ADAPTERS}/{extra['init_from']}"
-                summary = gpu_train.run({**spec, "extra": extra}, rows, out, events.put,
+                summary = gpu_train.run({**spec, "extra": extra}, rows, out,
+                                        lambda ev: events.put(runtime.enrich(ev)),
                                         gpu_train.grader_fn(extra.get("grader")), should_stop=keep.stop_requested,
                                         time_cap_s=LOOP_TIMEOUT_S - (time.time() - t0),
                                         on_saved=lambda step, path: vol.commit())

@@ -29,8 +29,15 @@ def emit(event: str, **kw: Any) -> None:
 
 
 def step(n: int, total: int, loss: float | None, **metrics: Any) -> None:
+    """One step event, with the GPU's memory (``runtime.memory``) unless the runner measured it itself."""
+    try:
+        import runtime
+
+        mem = runtime.memory()
+    except ImportError:  # an older image without runtime.py
+        mem = {}
     emit("step", step=int(n), total=int(total or 0), loss=float(loss or 0.0), seconds=round(time.time() - T0, 1),
-         **{k: float(v) for k, v in metrics.items() if v is not None})
+         **{**mem, **{k: float(v) for k, v in metrics.items() if v is not None}})
 
 
 def log(note: str) -> None:
