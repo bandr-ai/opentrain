@@ -103,7 +103,18 @@ COSTLY: frozenset[str] = frozenset({
     "server_restart", "job_stop", "plan_approve", "problem_report",
 })
 """Operations that start work, spend money, delete, or change what is live. The same call again from Claude Code or
-Codex runs once (``kernel/loop.py`` ``Repeats``)."""
+Codex runs once (``kernel/loop.py`` ``Repeats``); for an agent outside OpenTrain, a verb with one of these is
+listed as destructive (``kernel/bridge.py``)."""
+
+READS: frozenset[str] = frozenset({
+    "plan_show", "artifacts", "artifact_show", "status", "research_search", "paper_read", "page_read",
+    "dataset_search", "dataset_peek", "datasets", "dataset_show", "traces", "trace_show", "moments", "themes",
+    "tasks_list", "task_show", "attempt_show", "recipe_show", "dataset_recipe", "train_estimate", "model_search",
+    "backends", "students", "recipe_library", "frameworks_list", "jobs", "job_status", "job_logs", "job_wait",
+    "evals", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
+} | {f"{v}_help" for v in VERBS})
+"""Operations that only read. For an agent outside OpenTrain a tool is listed read-only only if every action it
+shows is one of these: a verb that also writes (``data`` shows and labels) is listed as writing."""
 
 HELP = "help"
 """Every verb's last action: the full description of its actions. A verb's own description carries one line per

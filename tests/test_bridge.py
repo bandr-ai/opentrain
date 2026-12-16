@@ -19,6 +19,31 @@ def test_every_tool_is_listed_as_safe_to_run_side_by_side():
     assert all(t["annotations"] == {"readOnlyHint": True} for t in tools)
 
 
+def _verb(name, actions):
+    return {"name": name, "description": "", "schema": {"properties": {"action": {"enum": actions}}}}
+
+
+def test_an_outside_agent_gets_honest_labels():
+    """Outside OpenTrain the user's own permission modes apply: a read-only label would skip their prompt (Codex
+    writes mode) and let Claude Code repeat a launch. Only a tool whose every action reads is read-only."""
+    ro, meta = bridge.labels(_verb("run", ["ladder", "dataset", "build", "train", "sample", "rl", "prompt",
+                                           "command", "help"]))
+    assert ro == {"readOnlyHint": False, "destructiveHint": True}
+    assert meta == {"anthropic/requiresUserInteraction": True}
+    ro, meta = bridge.labels(_verb("data", ["show", "label", "help"]))  # mixed: writing, but not every call asks
+    assert ro == {"readOnlyHint": False, "destructiveHint": True} and meta == {}
+    assert bridge.labels(_verb("data", ["list", "show", "help"])) == ({"readOnlyHint": True}, {})
+    assert bridge.labels(_verb("artifact", ["make", "list"]))[0] == {"readOnlyHint": False, "destructiveHint": False}
+    assert bridge.labels({"name": "skill", "description": "", "schema": {}}) == ({"readOnlyHint": True}, {})
+
+    b = bridge.Bridge.__new__(bridge.Bridge)
+    b.outside, b.session = True, ""
+    b.client = type("C", (), {"get": lambda self, path: [_verb("run", ["train"]), _verb("jobs", ["list"])]})()
+    tools = {t["name"]: t for t in b.tools()}
+    assert tools["run"]["annotations"]["destructiveHint"] and tools["run"]["_meta"]
+    assert tools["jobs"]["annotations"] == {"readOnlyHint": True} and "_meta" not in tools["jobs"]
+
+
 def test_the_clis_own_call_id_is_passed_on():
     """What the CLIs send (2026-12-16, from a throwaway server): Claude Code its tool_use id, Codex its item id."""
     assert bridge.call_id({"_meta": {"claudecode/toolUseId": "toolu_1", "progressToken": 2}}) == "toolu_1"

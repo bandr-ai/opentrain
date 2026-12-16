@@ -24,14 +24,39 @@ from opentrain.app.client import Client, ClientError
 PROTOCOL = "2025-06-18"
 
 PARALLEL = {"readOnlyHint": True}
-"""Every tool is listed with this hint so the agent's own choice of what to run at once is kept. Claude Code and
-Codex run the calls of one reply side by side only for tools marked read-only, and one at a time otherwise
-(measured 2026-12-16: two 8-second calls took 16 s unmarked, 8 s marked, in both CLIs), so three subagents the
-model started in one reply ran one after another. OpenTrain's own engine already runs a step's calls
-concurrently (``loop.py``); the server checks each call's permission and locks what calls share (a dataset's
-files). The hint changes nothing else here: the CLIs run with every OpenTrain tool allowed and their own
-approvals off, and permission is the server's. A repeated call to anything that starts work, spends or
-deletes runs once (``kernel/loop.py`` ``Repeats``)."""
+"""OpenTrain's own CLI sessions list every tool with this hint, so the agent's own choice of what to run at once is
+kept. Claude Code and Codex run the calls of one reply side by side only for tools marked read-only, and one at a
+time otherwise (measured 2026-12-16: two 8-second calls took 16 s unmarked, 8 s marked, in both CLIs), so three
+subagents the model started in one reply ran one after another.
+
+The label is not true of every tool, and it is safe here for these reasons only. The CLIs run with every OpenTrain
+tool allowed and their own approvals off, so the hint skips no prompt: the server checks each call's permission.
+OpenTrain's own engine already runs a step's calls concurrently, and the server locks what calls share (each
+dataset's files, ``data/datasets.py``). Claude Code repeats a read-only call that was in flight when its MCP
+connection dropped; the server runs such a repeat of anything that starts work, spends or deletes only once
+(``kernel/loop.py`` ``Repeats``). An agent outside OpenTrain (``opentrain mcp``) runs under its user's own
+permission modes, so it gets honest labels instead (``labels``)."""
+
+
+def labels(spec: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(annotations, _meta) for a tool listed to an agent outside OpenTrain. Read-only only when every action the
+    tool shows only reads (one name cannot be read-only for ``data show`` and not for ``data label``); destructive
+    when any action starts work, spends or deletes (``opentrain.ot.COSTLY``); and asking the user every time when
+    all of them do (``run``), since a CLI's read-only or auto-approve mode would otherwise skip the prompt."""
+    from opentrain.ot import COSTLY, HELP, READS, VERBS
+
+    name = spec["name"]
+    if name in VERBS:
+        acts = VERBS[name][1]
+        shown = ((spec.get("schema") or {}).get("properties") or {}).get("action", {}).get("enum") or list(acts)
+        ops = [acts.get(a, f"{name}_{a}") for a in shown if a != HELP]
+    else:
+        ops = [name]
+    if ops and all(o in READS for o in ops):
+        return {"readOnlyHint": True}, {}
+    costly = [o for o in ops if o in COSTLY]
+    meta = {"anthropic/requiresUserInteraction": True} if ops and len(costly) == len(ops) else {}
+    return {"readOnlyHint": False, "destructiveHint": bool(costly)}, meta
 
 
 def call_id(params: dict[str, Any]) -> str:
@@ -105,8 +130,12 @@ class Bridge:
 
     def tools(self) -> list[dict[str, Any]]:
         specs = self.client.get("/api/outside/tools" if self.outside else f"/api/session/{self.session}/tools")
-        return [{"name": t["name"], "description": t["description"], "inputSchema": t["schema"],
-                 "annotations": PARALLEL} for t in specs]
+        out = []
+        for t in specs:
+            annotations, meta = labels(t) if self.outside else (PARALLEL, {})
+            out.append({"name": t["name"], "description": t["description"], "inputSchema": t["schema"],
+                        "annotations": annotations, **({"_meta": meta} if meta else {})})
+        return out
 
     def call(self, name: str, args: dict[str, Any], cli_id: str = "") -> dict[str, Any]:
         try:
