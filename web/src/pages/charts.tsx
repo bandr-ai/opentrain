@@ -1,8 +1,9 @@
 import { PointerEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
 
 // Two charts, drawn by hand so they match the app: a line over progress (loss, reward) with a hover readout,
-// and a bar list (one bar per model or reason, labelled, value in text ink). One series per chart, so the
-// title names it and no legend is needed. Marks wear the accent; text never does.
+// and a bar list (one bar per model or reason, labelled, value in text ink). A line chart has one main series
+// and at most one second (validation, say), each keyed in the caption by its mark. Marks wear the series
+// colours; text never does.
 
 function useWidth<T extends HTMLElement>() {
   const ref = useRef<T>(null);
@@ -45,15 +46,15 @@ export function smoothed(ys: number[], span = Math.max(5, Math.round(ys.length /
   return ys.map((y) => { m = (1 - a) * m + a * y; w = (1 - a) * w + a; return m / w; });
 }
 
-/** Steps between noisy readings: the line is the trend, the readings sit faintly behind it. */
-const NOISY = 40;
+/** More readings than this: the line is their trend (`smoothed`), the readings sit faintly behind it. */
+export const NOISY = 40;
 
 /** `points`: [x, y] on the `x` axis. `second`: another series on the same axes (validation loss, or each
  *  candidate as a dot), in the second series colour, with a dot on every reading. `note`: what to look for.
  *  `readout`: what the curves say right now, worked out from them; shown above the note.
  *  `marks`: dashed lines across the chart at these x values (where each epoch starts).
  *  `describe(i)`: where point i was taken, for the hover ("step 412 of 640 · 1h 12m in").
- *  `full`: the roomy version (a page of its own): more ticks. */
+ *  `full`: the roomy version (a page of its own): five y ticks instead of three. */
 export function LineChart({ points, height = 150, label, format = tick, x = PROGRESS, describe, live, second, note, domain,
   readout, marks, full }: {
   points: XY[]; height?: number; label: string; format?: (v: number) => string; x?: XAxis; describe?: (i: number) => string;
@@ -92,16 +93,16 @@ export function LineChart({ points, height = 150, label, format = tick, x = PROG
     setHover(best);
   };
   const h = hover !== null ? points[hover] : null;
-  // the second series' reading nearest the hovered one, if it is close (validation is measured now and then)
+  // the second series' reading nearest the hovered one (validation is measured now and then, so the hover says where)
   const h2 = h && second?.points.length ? second.points.reduce((a, b) => (Math.abs(b[0] - h[0]) < Math.abs(a[0] - h[0]) ? b : a)) : null;
   const last = shown[shown.length - 1];
   const lastSecond = second?.points[second.points.length - 1];
   const dots = second && (second.dots || second.points.length <= 80);
   return (
-    <figure className={`chart${full ? " full" : ""}`}>
+    <figure className="chart">
       <figcaption><span className="chart-key"><i className="k1" /></span><span className="label">{label}</span>{last && <b>{format(last[1])}</b>}
         {trend && <span className="faint small">trend</span>}
-        {second && lastSecond && <span className="chart-second"><i className={second.dots ? "dot" : ""} />{second.label} <b>{format(lastSecond[1])}</b></span>}
+        {second && lastSecond && <span className="chart-second"><i />{second.label} <b>{format(lastSecond[1])}</b></span>}
         {live && <span className="faint small"> live</span>}</figcaption>
       <div ref={ref} className="chart-box" style={{ height }}>
         {w > 0 && points.length > 1 && (

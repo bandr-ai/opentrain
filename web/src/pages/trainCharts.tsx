@@ -1,7 +1,7 @@
+import { ReactNode } from "react";
 import { At, Job, Pt } from "../api";
 import { dur, pct } from "../ui";
-import { ReactNode } from "react";
-import { LineChart, PROGRESS, Second, smoothed, XAxis } from "./charts";
+import { LineChart, NOISY, PROGRESS, Second, smoothed, XAxis } from "./charts";
 
 // A training job's charts. Which ones show is not fixed: the server recommends (the method's main chart, plus
 // any chart a warning points at: `charts_auto`), and the agent decides (`charts`, set with its job_charts tool,
@@ -40,7 +40,7 @@ function look(name: string, method: string): Look {
     case "best": return { label: "best prompt so far", format: pct, domain: RATE,
       note: "Each dot is a prompt GEPA wrote and scored on held-out rows; the line is the best so far. It only moves when a new prompt beats the old best." };
     case "token_acc": return { label: "token accuracy", format: pct, domain: RATE,
-      note: "Share of answer tokens the model predicts exactly. It should rise; with validation, a widening gap means memorising." };
+      note: "Share of answer tokens the model predicts exactly. It should rise." };
     case "val_loss": return { label: "validation loss", note: "Loss on rows held out from training. It should fall with training loss." };
     default: return { label: name.replace(/_/g, " "), note: "Reported by the run itself." };
   }
@@ -65,8 +65,7 @@ function choiceOf(j: Job & JobCharts, have: Record<string, Pts>): Choice & { war
   const auto = j.charts_auto, warnings = auto?.warnings || [];
   if (j.charts?.live?.length) return { ...j.charts, warnings };
   if (auto?.live?.length) return { ...auto, warnings };
-  const names = Object.keys(have).filter((k) => !(k === "val_loss" && have.loss) && !(k === "candidate" && have.best)
-    && !(k === "val_token_acc" && have.token_acc));
+  const names = Object.keys(have).filter((k) => !(k === "val_loss" && have.loss) && !(k === "candidate" && have.best));
   const main = MAIN[methodOf(j)];
   const first = main && have[main] ? main : names[0];
   return { live: first ? [first] : [], metrics: first ? [first, ...names.filter((n) => n !== first)] : [], warnings };
@@ -123,11 +122,12 @@ const f3 = (v: number) => v.toFixed(3);
 function lossReadout(train: Pts, val: Pts | undefined, at: (p: Pt) => string): Spec["readout"] {
   if (train.length < 2) return undefined;
   const ys = train.map((p) => p[1]);
-  const t = train.length > 40 ? smoothed(ys) : ys;
+  const t = train.length > NOISY ? smoothed(ys) : ys;  // the same trend the chart draws
   const now = t[t.length - 1];
   if (!val?.length) return { text: <>Training loss went from <b>{f3(t[0])}</b> to <b>{f3(now)}</b>.</> };
   const best = val.reduce((a, b) => (b[1] < a[1] ? b : a)), last = val[val.length - 1];
   const up = last[1] - best[1];
+  // up by more than noise (0.01, or 3% of its best) over at least three readings: memorising, not a wobble
   if (val.length >= 3 && last !== best && up > Math.max(0.01, best[1] * 0.03))
     return { warn: true, text: <>Validation loss was lowest at <b>{f3(best[1])}</b> ({at(best)}) and is up <b>+{f3(up)}</b> since,
       while training loss kept falling to <b>{f3(now)}</b>: the model is starting to memorise its training set.</> };
@@ -156,15 +156,15 @@ export function chartsFor(j: Job, where: "live" | "metrics" = "metrics"): Spec[]
   const marks = epochMarks(j, a);
   return (where === "live" ? c.live : c.metrics).filter((n) => have[n]?.length).map((n) => {
     const l = look(n, m);
-    const second: Second | undefined = n === "loss" && have.val_loss ? { label: "validation", points: onX(have.val_loss) }
-      : n === "token_acc" && have.val_token_acc ? { label: "validation", points: onX(have.val_token_acc) }
+    const val = n === "loss" && have.val_loss ? onX(have.val_loss) : undefined;
+    const second: Second | undefined = val ? { label: "validation", points: val }
       : n === "best" && have.candidate ? { label: "each candidate", points: onX(have.candidate), dots: true } : undefined;
     const warn = c.warnings.find((w) => w.chart === n)?.why;
     // the SFT note compares the two curves: without a validation curve it talks about training loss alone
     if (n === "loss" && !have.val_loss) l.note = "Training loss: it should fall and level off.";
     const points = onX(have[n]);
     return { key: n, ...l, points, second, why: c.why?.[n] || warn, x, marks,
-      readout: n === "loss" ? lossReadout(points, n === "loss" && have.val_loss ? onX(have.val_loss) : undefined, at) : undefined,
+      readout: n === "loss" ? lossReadout(points, val, at) : undefined,
       describe: (i: number) => describeAt(have[n][i], j, a) };
   }).filter((s) => s.points.length > 1 || (s.second?.points.length ?? 0) > 0);
 }
