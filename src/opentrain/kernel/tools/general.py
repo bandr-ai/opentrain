@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import logging
 import os
 import re
 import shutil
@@ -435,7 +436,10 @@ async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str 
             await asyncio.sleep(0.2)
             await runner.wait_idle(child["id"])
     except asyncio.CancelledError:  # the parent was stopped, not the subagent: follow it as a job
-        _follow(ctx, child, agent, description, item)
+        try:
+            _follow(ctx, child, agent, description, item)
+        except Exception:  # noqa: BLE001 - a job that cannot start must not turn the stop into a tool error
+            logging.getLogger("opentrain.subagent").exception("could not follow subagent %s", child["id"])
         raise
     return ToolResult(_report(ctx.project, child["id"]), title=description or agent,
                       metadata={"session_id": child["id"], "agent": agent})
@@ -447,6 +451,11 @@ def _waiting(project: Any, sid: str, item: dict[str, Any] | None) -> bool:
         return False
     got = project.store.get("inbox", item["id"]) or {}
     return got.get("status") == "pending"
+
+
+FOLLOW_START = 60.0
+"""Seconds a subagent's job waits for its prompt to be sent before it fails: a job with nothing to follow would
+otherwise succeed at once with an empty report."""
 
 
 def _follow(ctx: ToolContext, child: dict[str, Any], agent: str, description: str,
@@ -466,7 +475,9 @@ def _follow(ctx: ToolContext, child: dict[str, Any], agent: str, description: st
         ready.set()
 
     def follow(job: Any) -> str:
-        ready.wait(60)
+        if not ready.wait(FOLLOW_START):
+            raise RuntimeError(f"nothing was sent to subagent {sid} within {FOLLOW_START:.0f} s, so there was no "
+                               "work to follow and no report; call subagent again")
         seen = {p["id"] for p in project.store.find("part", session_id=sid)}
         while runner.busy(sid) or _waiting(project, sid, sent["item"]):
             if job.cancel_event.is_set():
@@ -513,10 +524,22 @@ async def _subagent_tool(ctx: ToolContext, agent: str, prompt: str, description:
     child = _child(ctx, agent, prompt, description, session_id)
     sid = child["id"]
     if session_id and runner.busy(sid):  # still working: the follow-up reaches it at its next step
-        runner.prompt(sid, prompt)
-        return ToolResult(f"Sent to subagent {sid}, which is still working: it reads this at its next step. Its "
-                          "report reaches you when it ends.", title=description or agent,
-                          metadata={"session_id": sid, "agent": agent})
+        jobs = ctx.project.services["jobs"].list(ctx.session_id, active=True)
+        if any(j.get("subagent_session") == sid for j in jobs):
+            runner.prompt(sid, prompt)
+            return ToolResult(f"Sent to subagent {sid}, which is still working: it reads this at its next step. Its "
+                              "report reaches you when it ends.", title=description or agent,
+                              metadata={"session_id": sid, "agent": agent})
+        # no job follows it (the server restarted, or the person prompted it in the app): one does now, or its
+        # report would never reach this chat
+        job, send = _follow(ctx, child, agent, description)
+        send(prompt)
+        from opentrain.ot import speak
+
+        return ToolResult(speak(f"Sent to subagent {sid}, which is still working: it reads this at its next step. No "
+                                f"job was following it, so job {job['id']} now does: its report reaches you as a "
+                                f"reminder when it ends; job_stop {job['id']} stops it."), title=description or agent,
+                          metadata={"session_id": sid, "agent": agent, "job_id": job["id"]})
     siblings = _running_siblings(ctx)
     if siblings:
         prompt += ("\n\n(Other subagents of the same chat are working at the same time on: "
