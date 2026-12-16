@@ -26,7 +26,7 @@ def reporter(stopped: list[bool]):
             logs = logs or {}
             if "loss" in logs or "reward" in logs:  # Trainer logs "loss"; GRPO adds "reward", "kl", ...
                 common.step(state.global_step, state.max_steps, logs.get("loss"), reward=logs.get("reward"),
-                            kl=logs.get("kl"))
+                            kl=logs.get("kl"), token_acc=logs.get("mean_token_accuracy"))  # SFT logs token accuracy
 
         def on_step_end(self, args, state, control, **kw):
             if common.stop_requested() and not stopped[0]:

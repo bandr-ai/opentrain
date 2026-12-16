@@ -87,7 +87,7 @@ def shaped(score: float, tokens: int, s: dict[str, Any]) -> float:
     return score * (1.0 - lp * min(1.0, tokens / max(1, int(s.get("max_new_tokens") or 512))))
 
 
-METRICS = ("kl", "signal", "length", "solved", "kept", "round", "val_loss")
+METRICS = ("kl", "signal", "length", "solved", "kept", "round", "val_loss", "token_acc", "val_token_acc")
 """Numbers a step event may carry besides loss and reward; each is charted by name (``round`` is an x axis)."""
 
 

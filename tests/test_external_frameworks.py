@@ -501,3 +501,29 @@ def test_trl_on_modal_offers_sft_on_agent_traces(tmp_path):
     data = tmp_path / "d.jsonl"
     data.write_text(json.dumps(TRACE) + "\n")
     check("modal", TrainSpec(base_model="Qwen/Qwen3.5-4B", data=data, framework="trl"))
+
+
+def test_trl_sft_passes_on_the_token_accuracy_it_logs(runners, monkeypatch, tmp_path, capsys):
+    class SFTTrainer:
+        def __init__(self, model, args, train_dataset, peft_config, callbacks):
+            self.cb = callbacks[0]
+            self.state = types.SimpleNamespace(global_step=0, max_steps=4)
+
+        def train(self):
+            self.state.global_step = 1
+            self.cb.on_log(None, self.state, types.SimpleNamespace(), logs={"loss": 0.9, "mean_token_accuracy": 0.71})
+
+        def save_model(self, out):
+            Path(out).mkdir(parents=True, exist_ok=True)
+            Path(out, "adapter_config.json").write_text("{}")
+
+    monkeypatch.setitem(sys.modules, "trl", types.SimpleNamespace(SFTConfig=Cfg, SFTTrainer=SFTTrainer))
+    import trl_run
+
+    spec = {"method": "sft", "base_model": "Qwen/Qwen3.5-4B", "lora_rank": 8, "learning_rate": 1e-4, "epochs": 1,
+            "batch_size": 2, "max_tokens": 512, "extra": {}}
+    trl_run.run(spec, ROWS, str(tmp_path / "out"))
+    step = next(e for e in _events(capsys) if e["event"] == "step")
+    from opentrain.recipes.backends.algorithm import metrics_of
+
+    assert step["loss"] == 0.9 and metrics_of(step) == {"token_acc": 0.71}  # charted as its own series
