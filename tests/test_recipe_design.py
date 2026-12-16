@@ -442,9 +442,7 @@ def test_the_persons_own_data_a_link_they_gave_and_listed_runs_are_sources_made_
 
     ctx = _chat(tmp_path)
     Datasets(ctx.project.state).add("tickets", [{"prompt": "q", "completion": "a"}] * 3, heldout=0.0)
-    meta = ctx.project.session(ctx.session_id).get("metadata") or {}
-    said = "日本語のサポート返信モデル、データは https://huggingface.co/datasets/acme/private だけ"
-    ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "recipe_said": said}})
+    _said(ctx, "日本語のサポート返信モデル、データは https://huggingface.co/datasets/acme/private だけ")
     note_links(ctx, {}, None, None, ["run:tickets/sft/Qwen3.5-4B", "measured:support tickets to 4 labels: 42% to 96%"])
 
     def recipe(urls):
@@ -630,8 +628,7 @@ def test_the_model_the_person_named_is_trained_and_another_stays_a_suggestion(tm
     from opentrain.kernel.tools import recipe_design as RD
 
     ctx = _chat(tmp_path)
-    meta = ctx.project.session(ctx.session_id).get("metadata") or {}
-    ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "recipe_said": "train qwen 180B on my repo"}})
+    _said(ctx, "train qwen 180B on my repo")
     assert RD._person_said(ctx, ctx.session_id, "said:qwen 180B")
     assert not RD._person_said(ctx, ctx.session_id, "said:a 27B model is enough")
     assert not RD._person_said(ctx, ctx.session_id, "https://huggingface.co/Qwen")
@@ -647,9 +644,11 @@ def _filing(tmp_path):
     return ctx
 
 
-def _said(ctx, words):
-    meta = ctx.project.session(ctx.session_id).get("metadata") or {}
-    ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "recipe_said": words}})
+def _said(ctx, words, role="user"):
+    """A message in the chat as the runner stores it: role ``user`` is what the person typed."""
+    msg = ctx.project.store.create("message", {"session_id": ctx.session_id, "role": role})
+    ctx.project.store.create("part", {"session_id": ctx.session_id, "message_id": msg["id"], "type": "text",
+                                      "text": words})
 
 
 def _trains(ctx):
@@ -689,3 +688,143 @@ def test_a_model_the_person_picked_stays_unless_they_name_another(tmp_path):
     RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B",
                            "model_why": {"why": "they asked", "url": "said:use the 9B qwen instead"}})
     assert _trains(ctx) == "Qwen/Qwen3.5-9B"
+
+
+# ------------------------------------------------------------------ whose words the recipe keeps (02-trl)
+
+
+TRL_ASK = ("Bro, I use TRL 1.18.2 a lot. Train me a small model that understands this version and can help me "
+           "write training code and debug it. Run it on Modal.")
+TRL_GOAL = ("a small model that knows TRL 1.18.2 and helps write and debug training code on Modal; a teacher "
+            "writes synthetic examples, SFT on Qwen3.5-4B, a judge grades")  # 02-trl: the agent's plan appended
+TRL_RECIPE = {**RECIPE, "goal": "a TRL 1.18.2 coding helper", "how": "", "data_steps": [],
+              "training": {"method": "sft", "why": "demonstrations of the task"},
+              "model_why": {"why": "small enough to serve cheaply", "url": "default:a small model"}}
+
+
+def test_the_trl_request_keeps_the_persons_words_and_the_agents_plan_stays_an_idea(live, monkeypatch):
+    """02-trl: the main agent appended a teacher, SFT and a judge to the goal; the goal was stored as the person's
+    words, so the recipe filed "you said:" for a method they never named."""
+    from opentrain.data import datasets as dsm
+
+    monkeypatch.setattr(dsm, "peek_hf", lambda hf, **kw: {"id": hf, "license": "cc-by-4.0"})
+    agents_quote = {**TRL_RECIPE, "sources": [{"claim": "SFT", "url": "said:SFT on Qwen3.5-4B"}]}
+    persons_quote = {**TRL_RECIPE, "sources": [{"claim": "TRL 1.18.2, on Modal", "url": "said:TRL 1.18.2"},
+                                               {"claim": "SFT", "url": "default:sft"}]}
+    c = live.client(live.proj)
+    ScriptedProvider.register("trl", [
+        [{"tool": "recipe_design", "input": {"goal": TRL_GOAL, "ideas": "SFT on teacher-written examples"}}],
+        [{"tool": "dataset_peek", "input": {"hf": "mythicinfinity/libritts_r"}}],
+        [{"tool": "dataset_peek", "input": {"hf": "example/support"}}],
+        [{"tool": "recipe_file", "input": agents_quote}],
+        [{"tool": "recipe_file", "input": persons_quote}],
+        ["Recommended: SFT."],
+        ["The recipe: SFT."],
+    ])
+    s = c.post("/api/session", {"model": "scripted/trl", "permissions": ALLOW})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": TRL_ASK})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
+
+    child = next(x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"])
+    msgs = c.get(f"/api/session/{child['id']}/message")
+    brief = msgs[0]["parts"][0]["text"]
+    heard = [line for line in brief.splitlines() if line[:1].isdigit() and line[1:3] == ". "]
+    assert heard == ["1. " + TRL_ASK]  # version, use and Modal as they wrote them; nothing of the plan
+    assert "Ideas (the main agent's, not the person's" in brief and "SFT on teacher-written examples" in brief
+    files = [p["tool"] for m in msgs for p in m["parts"] if p["type"] == "tool" and p["tool"]["name"] == "recipe_file"]
+    assert files[0]["state"] == "error"
+    assert "said:SFT on Qwen3.5-4B is not in any message the person wrote" in files[0]["error"]
+    assert files[1]["state"] == "completed"
+
+
+def test_a_method_the_person_typed_is_their_choice_and_the_data_and_eval_stay_open(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.recipes.recipe import get
+
+    ctx = _filing(tmp_path)
+    _said(ctx, TRL_ASK + " Use SFT.")
+    text, _ = RD.brief(ctx, TRL_GOAL)
+    assert "Use SFT." in text and "Ideas" not in text
+    sourced = {**TRL_RECIPE, "sources": [{"claim": "SFT", "url": "said:use SFT"},
+                                         {"claim": "lr 1e-4", "url": "https://arxiv.org/abs/2501.00001"}]}
+    RD.recipe_file(ctx, **sourced)  # data and eval are the recipe's, sourced by what it saw
+    assert get(ctx.project, ctx.session_id)["training"]["method"] == "sft"
+
+
+@pytest.mark.parametrize("messages, quote, why", [
+    (["Would SFT work for this?"], "SFT", "question"),
+    (["Is SFT fine for TRL 1.18.2?"], "SFT", "question"),  # the dots in a version end no sentence
+    (["Don't use SFT, the data is too thin."], "use SFT", "ruled out"),
+    (["SFT, not RL."], "RL", "ruled out"),
+    (["Use SFT.", "Actually, do not use SFT; try RL."], "use SFT", "ruled out"),  # a later correction wins
+    (["use SFT", "on Qwen"], "use SFT on Qwen", "not in any message"),  # one message, not two pieced together
+    (["reuse SFT checkpoints"], "use SFT", "not in any message"),
+    (["use SFT"], "  ", "no words"),
+])
+def test_a_question_a_ruled_out_choice_or_a_corrected_one_is_no_choice(messages, quote, why):
+    from opentrain.kernel.tools.recipe_design import not_said
+
+    assert why in (not_said(messages, quote) or "")
+
+
+@pytest.mark.parametrize("messages, quote", [
+    (["Use SFT."], "use sft"),
+    (["Don't use SFT, the data is too thin."], "don't use SFT"),  # ruling it out is the choice
+    (["SFT, not RL."], "SFT"),
+    (["Don't use SFT.", "OK, use SFT after all."], "use SFT"),
+    (["Would SFT work? If so, use SFT."], "SFT"),
+    (["Use SFT from https://huggingface.co/x?rev=2 on it."], "use SFT"),  # a link's ? asks nothing
+    (["日本語のサポート返信モデル、データはこれだけ"], "サポート返信モデル"),
+])
+def test_a_choice_the_person_made_is_theirs(messages, quote):
+    from opentrain.kernel.tools.recipe_design import not_said
+
+    assert not_said(messages, quote) is None
+
+
+def test_only_what_the_person_typed_backs_said_never_the_agent_a_report_or_an_old_record(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _chat(tmp_path)
+    _said(ctx, "use SFT", role="assistant")
+    _said(ctx, "use SFT", role="synthetic")  # a job's or subagent's report delivered into the chat
+    _said(ctx, "use SFT", role="compaction")
+    meta = ctx.project.session(ctx.session_id).get("metadata") or {}
+    ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "recipe_said": "use SFT"}})
+    assert RD.person_messages(ctx, ctx.session_id) == []
+    assert not RD._person_said(ctx, ctx.session_id, "said:use SFT")
+
+
+def test_an_older_client_with_only_a_goal_plans_from_it_and_nothing_in_it_is_the_persons(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _filing(tmp_path)
+    text, facts = RD.brief(ctx, TRL_GOAL)
+    assert facts["goal"] == TRL_GOAL and f"interpretation, not their choice): {TRL_GOAL}" in text
+    assert "The person's own words: none in this chat" in text
+    r = D.check({**TRL_RECIPE, "sources": [{"claim": "SFT", "url": "said:SFT on Qwen3.5-4B"}]})
+    assert RD.unsourced(ctx, r, ctx.session_id) == [
+        "sources[0] said:SFT on Qwen3.5-4B is not in any message the person wrote"]
+
+
+def test_the_brief_shows_the_first_and_latest_messages_each_clipped(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _chat(tmp_path)
+    for i in range(RD.HEARD_MESSAGES + 3):
+        _said(ctx, f"message {i} " + "x" * RD.HEARD_CHARS)
+    text, _ = RD.brief(ctx, "a goal")
+    shown = [line for line in text.splitlines() if line[:1].isdigit() and ". message" in line]
+    assert len(shown) == RD.HEARD_MESSAGES and shown[0].startswith("1. message 0 ")
+    assert shown[-1].startswith(f"{RD.HEARD_MESSAGES + 3}. message {RD.HEARD_MESSAGES + 2} ")
+    assert all(line.endswith("…") for line in shown)
+
+
+def test_the_recipe_agent_researches_the_questions_that_could_change_the_experiment():
+    from importlib.resources import files
+
+    text = (files("opentrain") / "agents" / "recipe.md").read_text()
+    assert "2 to 4 short queries" not in text and "3 or 4 queries" not in text
+    assert "Identify the uncertainties that could change" in text
+    assert "question → finding and source → decision or remaining" in text
+    assert "Only their verified words lock a choice" in text and "Ideas are provisional" in text

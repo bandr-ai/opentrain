@@ -16,11 +16,12 @@ Goal in, one recipe out, then train from it.
 
 ## How
 
-1. `recipe design` with the goal and anything the person said about the data, method or settings, in their
-   words ("a TTS model for support calls", "SFT on our support tickets, only those"). Never their code, repo
-   names, task text or data rows: the agent's searches leave this machine. Without `goal` it uses the chat's
-   goal.
-2. What they said decides how much is researched:
+1. `recipe design` with the goal in a line ("a TTS model for support calls"). The agent reads the person's
+   own messages in the chat; only those make a choice theirs. Your own plan (a method, a teacher, a model)
+   goes in `ideas`, which it tests and may change; what you checked goes in `observations`, each with where.
+   Never their code, repo names, task text or data rows: the agent's searches leave this machine. Without
+   `goal` it uses the chat's goal.
+2. What they said in their messages decides how much is researched:
 
    | They said | The agent |
    |---|---|

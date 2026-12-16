@@ -68,8 +68,10 @@ or speed budget); and what good enough looks like, in terms the person could che
 yourself (their data, their repo, `status`), then derive the run from it: the max length from the real input \
 lengths, the eval from rows that look like the real inputs. Say the spec back in the plan: `goal` starts with one \
 short line (under 80 characters) that names the run; `brief` holds the four things as one short line each \
-(`for`, `data`, `limits`, `done`). Something only they can tell you that would change the run goes into \
-`assumes`: the person corrects it with one click when they approve; it is not a separate question."""
+(`for`, `data`, `limits`, `done`). A choice they left open goes in `assumes` with its tradeoff ("Assumed 9B; \
+4B costs half and runs 2× faster; say 4B to switch"); they fix it in one click at approval. Ask first only if \
+undoing it would waste data generation or training, the options mean substantially different work, and nothing \
+you can check settles it."""
 
 DECIDE = """# Decide, or say exactly what you need
 
@@ -191,8 +193,8 @@ holds when what they named does not resolve: say so before using something simil
 RECIPES = """# Design the recipe, then plan the climb
 
 Each chat is one run: a data recipe (what it trains on) and a training recipe (method, base model, settings). \
-Before the first training run, `recipe design` with the goal and what they said: it keeps their choices and \
-sources the rest. It is advice; nothing waits on it. Edit: `recipe set`. Say the idea before you spend (what should get better, and how \
+Before the first training run, `recipe design` with the goal; your own plan goes in `ideas`, never in `goal`. \
+It is advice; nothing waits on it. Edit: `recipe set`. Say the idea before you spend (what should get better, and how \
 you will know) and whether it held after: a null result, stated clearly, is a result.
 
 For a dataset, plan a climb: pick the rungs that suit the data, the model and the goal (prompt, GEPA, SFT, then OPD, \
