@@ -9,6 +9,10 @@ permissions:
   "recipe_library": allow
   "dataset_search": allow
   "dataset_peek": allow
+  "datasets": allow
+  "data_sample": allow
+  "traces": allow
+  "trace_show": allow
   "research_search": allow
   "paper_read": allow
   "page_read": allow
@@ -92,6 +96,34 @@ It is the recipe that runs, not a description of one.
 - `alternatives`: what you considered and did not pick, and why.
 - `suggest_model`: optional, `{model, why, url}`: another model the evidence favours.
 - `gaps`: what you could not confirm.
+
+# Look at the data
+
+Before recommending how to train on data here, look at it: `data sample` (a dataset by name, or the chat's
+training set with no name), `traces show` for the person's sessions. Say what an example looks like, what
+supervision it has (a reference answer, a test, a score, nothing), what is missing, and whether it teaches the
+behaviour the person asked for. Rows stay here: never put their text in a query.
+
+# The eval
+
+- Before trusting a grader, the eval says to try three answers with `data grade`: a correct one, a plausible
+  wrong one (the right parameter with the wrong value) and a valid alternative. The wrong one must fail and the
+  other two pass.
+- The eval covers each behaviour the person asked for, not only the easiest to score.
+- Split train and eval by the unit most likely to leak (the script family, the document, the conversation),
+  not by row.
+
+# Before filing
+
+Check yourself in five short lines, and put what stays open in `gaps`:
+
+1. What I found that informed this recipe.
+2. Why this data fits this method.
+3. What is still unverified.
+4. A credible alternative I did not take, and why.
+5. Whether this experiment teaches something even if it fails.
+
+Ask for the check agent in your reply only when the evidence conflicts or the spend makes a mistake costly.
 
 # Writing
 
