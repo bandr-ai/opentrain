@@ -274,7 +274,17 @@ def test_model_search_finds_the_official_checkpoints_under_either_pipeline_tag(m
 def test_missing_lineage_is_unknown_and_shown_only_when_no_original_matches(tmp_path, monkeypatch):
     assert models.lineage("someone/coder-7b", []) == {"kind": "unknown"}
     assert models.lineage("Qwen/Qwen3.5-9B", ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]) == {"kind": "original"}
-    assert models.lineage("Qwen/Qwen3.5-9B-Base", []) == {"kind": "original"}  # a known lab's own release
+    # an untagged repo is a lab's own release only when the Hub shows that org releasing its own models
+    assert models.lineage("Qwen/Qwen3.5-9B-Base", []) == {"kind": "unknown"}
+    assert models.lineage("Qwen/Qwen3.5-9B-Base", [], {"qwen"}) == {"kind": "original"}
+    assert models.labs([{"id": "Qwen/Qwen3.5-9B", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]},
+                        {"id": "x/Qwen3.5-9B-tuned", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B"]},
+                        {"id": "Qwen/Qwen3.5-9B-Base", "tags": []}]) == {"qwen", "qwen/qwen3.5-9b-base",
+                                                                          "qwen/qwen3.5-9b"}
+    # a base that only fine-tunes name is a release; an untagged copy nobody names stays unknown
+    named = models.labs([{"id": "y/Qwen3.5-9B-Base-CPT", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]}])
+    assert models.lineage("Qwen/Qwen3.5-9B-Base", [], named) == {"kind": "original"}
+    assert models.lineage("z/Qwen3.5-9B-Base", [], named) == {"kind": "unknown"}
     for name in ("x/Qwen3.5-9B-GGUF", "x/Qwen3.5-9B-AWQ", "x/m-GPTQ-Int4", "x/m-NVFP4", "x/m-exl2-4.0bpw", "x/m-Q4_K_M"):
         assert models.lineage(name, [])["kind"] == "quantized", name
     assert models.lineage("x/plain-model", ["gguf"])["kind"] == "quantized"  # the library tag alone
@@ -294,3 +304,17 @@ def test_missing_lineage_is_unknown_and_shown_only_when_no_original_matches(tmp_
                                 agent=types.SimpleNamespace(name="recipe"))
     out = model_search(ctx, query="coder", trainer="modal")
     assert [m["kind"] for m in out["models"]] == ["unknown"] and "kind: unknown" in out["note"]
+
+
+def test_a_card_of_benchmark_tables_is_read_as_the_card(monkeypatch):
+    """A model card that is mostly benchmark tables is its evidence: read as is, never called unusable."""
+    import types as _t
+
+    from opentrain.kernel.tools import research as T
+
+    card = "# M\n\nA base model.\n\n" + "\n".join(f"| bench{i} | 71.2 | 68.4 |" for i in range(60))
+    assert R.unusable(card)  # the heuristic alone would withhold it
+    monkeypatch.setattr(R, "read_page", lambda url: (card, "hf-raw-card"))
+    monkeypatch.setattr(T, "_budgeted", lambda ctx, what, args, fn: fn())
+    out = T.page_read(_t.SimpleNamespace(), "https://huggingface.co/x/m")
+    assert out["text"].startswith("# M") and "unusable" not in out

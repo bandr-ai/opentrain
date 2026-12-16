@@ -178,7 +178,9 @@ def page_read(ctx, url: str) -> Any:
             text, via = R.read_page(url)
         except Exception as exc:  # noqa: BLE001 - a page that does not answer is said plainly, not a crash
             raise ToolError(f"{url} did not answer: {str(exc)[:160]}") from None
-        if why := R.unusable(text):  # navigation and embedded JSON are not a card: said, not passed off as one
+        # a card as its author wrote it is read as is (benchmark tables are its evidence); a rendered page whose
+        # text is navigation and embedded JSON is said to be unusable, not passed off as content
+        if via not in ("hf-raw-card", "hf-card-data") and (why := R.unusable(text)):
             return {"url": url, "via": via, "text": None, "unusable": why, "chars": len(text)}
         return {"url": url, "via": via, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS}
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import itertools
 import json
 import os
 import re
@@ -721,8 +722,7 @@ def _thread(row: dict) -> str:
 
 def _interleave(lists: list[list[dict]]) -> list[dict]:
     """The first of every list, then the second of every list, and so on."""
-    return [x for group in zip(*[x + [None] * (max(map(len, lists)) - len(x)) for x in lists]) for x in group if x] \
-        if lists else []
+    return [x for group in itertools.zip_longest(*lists) for x in group if x is not None]
 
 
 def _practice(buckets: dict[tuple[str, int], list[dict]], srcs: list[str], cap: int) -> tuple[list[dict], dict]:
@@ -745,7 +745,7 @@ def _practice(buckets: dict[tuple[str, int], list[dict]], srcs: list[str], cap: 
         row = {k: v for k, v in row.items() if k != "thread"}
         by_thread[t] = row
         kept.append(row)
-    return kept, {k: v for k, v in dropped.items() if v} or {}
+    return kept, {k: v for k, v in dropped.items() if v}
 
 
 def _status(s: str, outcomes: list[list[dict] | Exception], kept: list[dict]) -> dict[str, Any]:

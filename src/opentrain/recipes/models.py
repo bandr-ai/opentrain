@@ -352,28 +352,39 @@ SEARCH_TASKS = ("text-generation", "image-text-to-text")
 """What the Hub calls the models OpenTrain post-trains: language models, and the ones that also read images."""
 
 
-OFFICIAL_ORGS = frozenset(o.lower() for o in (
-    "Qwen", "meta-llama", "google", "mistralai", "microsoft", "deepseek-ai", "allenai", "nvidia", "ibm-granite",
-    "HuggingFaceTB", "openai", "moonshotai", "zai-org", "THUDM", "01-ai", "tiiuae", "CohereLabs", "CohereForAI",
-    "LiquidAI", "baidu", "tencent", "internlm", "OpenGVLab", "stepfun-ai", "MiniMaxAI", "ByteDance-Seed",
-    "inclusionAI", "swiss-ai", "apple", "xai-org", "arcee-ai", "ServiceNow-AI", "thinkingmachines", "XiaomiMiMo",
-    "PrimeIntellect", "rednote-hilab", "Motif-Technologies", "upstage", "LGAI-EXAONE", "kakaocorp", "sarvamai"))
-"""Labs that release the base models a post-training run starts from. A repo of theirs with no lineage tags is
-their own release; anyone else's untagged repo is of unknown lineage."""
-
 _QUANT_NAME = re.compile(r"(?:^|[-_.])(gguf|awq|gptq|nvfp4|mxfp4|fp8|int4|int8|w4a16|w8a8|exl2|exl3|mlx|bnb|"
                          r"[2-8]bit|[2-8]-bit|q[2-8]_[0-9a-z_]+|iq[1-4]_\w+)(?:$|[-_.])", re.I)
 _QUANT_TAGS = {"gguf", "mlx", "awq", "gptq", "exl2", "exl3", "4-bit", "8-bit", "bitsandbytes"}
 
 
-def lineage(model_id: str, tags: list[str]) -> dict[str, str]:
+def _parents(tags: list[str]) -> list[tuple[str, str]]:
+    """(relation, parent id) from the Hub's ``base_model:<relation>:<id>`` tags."""
+    return [(t.split(":", 2)[1], t.split(":", 2)[2]) for t in tags if t.startswith("base_model:") and t.count(":") >= 2]
+
+
+def labs(rows: list[dict]) -> set[str]:
+    """What the Hub itself shows releasing its own models, read from a search's rows so no list of labs is kept here:
+    an org one of whose repos names another of its repos as its base (Qwen, from Qwen/Qwen3.5-9B of
+    Qwen/Qwen3.5-9B-Base), and a repo id other repos name as their base (Qwen/Qwen3.5-9B-Base, from its fine-tunes)."""
+    out: set[str] = set()
+    for m in rows:
+        org = m["id"].split("/")[0].lower()
+        for _, parent in _parents(m.get("tags") or []):
+            out.add(parent.lower())
+            if parent.split("/")[0].lower() == org:
+                out.add(org)
+    return out
+
+
+def lineage(model_id: str, tags: list[str], released: set[str] | frozenset[str] = frozenset()) -> dict[str, str]:
     """Where a model comes from, read from the Hub's ``base_model:<relation>:<id>`` tags and the repo itself.
     ``quantized``: tagged so, or a quantized format by name or library (GGUF, AWQ, GPTQ, NVFP4, EXL2, MLX...), tags or
     not; ``adapter`` or ``merge``: tagged so; ``finetune``: a parent of another org; ``original``: released by the lab
-    that made it (a parent of its own org, as Qwen/Qwen3-8B is of Qwen/Qwen3-8B-Base, or no parent from a known lab);
-    ``unknown``: no lineage tags from anyone else, which says nothing about where it came from (``of``: the parent)."""
+    that made it (a parent of its own org, as Qwen/Qwen3-8B is of Qwen/Qwen3-8B-Base; or no parent, from an org in
+    ``released`` or named as a base there, see ``labs``); ``unknown``: no lineage tags, which says nothing about where
+    it came from (``of``: the parent)."""
     org = model_id.split("/")[0].lower()
-    parents = [(t.split(":", 2)[1], t.split(":", 2)[2]) for t in tags if t.startswith("base_model:") and t.count(":") >= 2]
+    parents = _parents(tags)
     for rel, parent in parents:
         if rel in ("quantized", "adapter", "merge"):
             return {"kind": rel, "of": parent}
@@ -382,7 +393,7 @@ def lineage(model_id: str, tags: list[str]) -> dict[str, str]:
     for _rel, parent in parents:
         if parent.split("/")[0].lower() != org:
             return {"kind": "finetune", "of": parent}
-    if parents or org in OFFICIAL_ORGS:
+    if parents or org in released or model_id.lower() in released:
         return {"kind": "original"}
     return {"kind": "unknown"}
 
@@ -433,11 +444,15 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
         ranked.sort(key=lambda x: x[2].get(key) or "", reverse=True)
     else:
         ranked.sort(key=lambda x: (x[0], x[1]))
+    found = []
     for _, _, m in ranked:
         mid = m.get("id") or m.get("modelId")
-        if not mid or mid in seen:
-            continue
-        seen.add(mid)
+        if mid and mid not in seen:
+            seen.add(mid)
+            found.append({**m, "id": mid})
+    released = labs(found)
+    for m in found:
+        mid = m["id"]
         total = (m.get("safetensors") or {}).get("total")
         cfg = m.get("config") or {}
         archs = cfg.get("architectures") or []
@@ -445,7 +460,7 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
                      "architecture": archs[0] if archs else None, "model_type": cfg.get("model_type"),
                      "downloads": m.get("downloads"), "likes": m.get("likes"), "gated": bool(m.get("gated")),
                      "updated": (m.get("lastModified") or "")[:10] or None, "pipeline": m.get("pipeline_tag"),
-                     **lineage(mid, m.get("tags") or [])})
+                     **lineage(mid, m.get("tags") or [], released)})
     if originals:
         kept = [r for r in rows if r["kind"] == "original"]
         rows = kept or [r for r in rows if r["kind"] == "unknown"]
