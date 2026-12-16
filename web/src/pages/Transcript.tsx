@@ -1,7 +1,7 @@
 import { ActivityCard } from "./ActivityCard";
 import { ExperimentCard } from "./Experiment";
-import { useState } from "react";
-import { Job, Message, Part } from "../api";
+import { useEffect, useState } from "react";
+import { api, Job, Message, Part } from "../api";
 import { dur, Icon, Markdown, money, Monkey } from "../ui";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
 
@@ -32,8 +32,8 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
           const job = jid ? jobById[jid] : undefined;
           return (
             <div key={p.id} className="job-backed-tool">
-              {job && <JobToolDetails tool={p.tool} />}
-              {!job && <ToolView tool={p.tool} />}
+              {job && <JobToolDetails tool={p.tool} part={p} />}
+              {!job && <ToolView tool={p.tool} part={p} />}
               {job && <JobCard job={job} />}
             </div>
           );
@@ -85,7 +85,7 @@ function Steps({ parts }: { parts: Part[] }) {
         <button type="button" className="steps-line" onClick={() => setOpen(false)} aria-expanded>
           <span className="row-icon"><Icon name="terminal" /></span><span className="row-label">{parts.length} step{parts.length > 1 ? "s" : ""}</span>
           <span className="steps-caret open">›</span></button>
-        <div className="steps-list">{parts.map((p) => <ToolView key={p.id} tool={p.tool!} />)}</div>
+        <div className="steps-list">{parts.map((p) => <ToolView key={p.id} tool={p.tool!} part={p} />)}</div>
       </div>
     );
   }
@@ -199,13 +199,21 @@ function summary(t: NonNullable<Part["tool"]>) {
   return "";
 }
 
-function ToolView({ tool }: { tool: NonNullable<Part["tool"]> }) {
+function ToolView({ tool, part }: { tool: NonNullable<Part["tool"]>; part?: Part }) {
   const [open, setOpen] = useState(false);
+  // a long result was clipped for the agent and saved whole: opening the call shows all of it
+  const [full, setFull] = useState<string | null>(null);
+  const saved = !!tool.metadata?.full_output && !!part;
+  useEffect(() => {
+    if (!open || !saved || full !== null) return;
+    api.get<{ output: string }>(`/api/session/${part!.session_id}/part/${part!.id}/output`)
+      .then((r) => setFull(r.output)).catch(() => setFull(""));
+  }, [open, saved, full, part]);
   const took = tool.time?.end && tool.time?.start ? tool.time.end - tool.time.start : null;
   const running = tool.state === "running" || tool.state === "pending";
   const held = tool.state === "error" && heldForPlan(tool.error);
   const redirected = tool.state === "error" && /^(not run: you wrote first|set aside: you wrote while it ran)$/.test(tool.error || "");
-  let out = tool.state === "error" ? tool.error || "error" : tool.output || (tool.metadata?.output as string) || "";
+  let out = tool.state === "error" ? tool.error || "error" : full || tool.output || (tool.metadata?.output as string) || "";
   try {
     if (out && (out.startsWith("{") || out.startsWith("["))) out = JSON.stringify(JSON.parse(out), null, 2);
   } catch { /* not JSON */ }
@@ -236,11 +244,11 @@ function ToolView({ tool }: { tool: NonNullable<Part["tool"]> }) {
   );
 }
 
-function JobToolDetails({ tool }: { tool: NonNullable<Part["tool"]> }) {
+function JobToolDetails({ tool, part }: { tool: NonNullable<Part["tool"]>; part?: Part }) {
   return (
     <details className="job-tool-details">
       <summary>Tool inputs and output</summary>
-      <ToolView tool={tool} />
+      <ToolView tool={tool} part={part} />
     </details>
   );
 }

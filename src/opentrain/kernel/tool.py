@@ -85,17 +85,18 @@ def schema(props: dict[str, Any] | None = None, required: list[str] | None = Non
     return {"type": "object", "properties": props or {}, "required": required or [], "additionalProperties": False}
 
 
-def clip(text: str, limit: int = MAX_OUTPUT, saved: str | None = None) -> str:
-    """``text`` within ``limit`` characters, head and tail kept. ``saved``: where the whole of it was written, so
-    the middle is not lost but one ``read`` or ``grep`` away."""
+def clip(text: str, limit: int = MAX_OUTPUT, saved: tuple[str, int] | None = None) -> str:
+    """``text`` within ``limit`` characters, head and tail kept. ``saved``: where the whole of it was written and
+    how many lines that file has, so the middle is not lost but one ``read`` or ``grep`` away."""
     if len(text) <= limit:
         return text
     head, tail = text[: limit * 2 // 3], text[-limit // 3:]
     cut = len(text) - len(head) - len(tail)
     if saved:
-        lines = text.count("\n") + 1
-        note = (f"[{cut} characters not shown here. The whole output ({len(text)} characters, {lines} lines) is "
-                f"saved at {saved}: `read` it with offset and limit, or `grep` it, for the part you need.]")
+        path, lines = saved
+        note = (f"[{cut} characters not shown here. The whole output is saved at {path} ({lines} lines, none "
+                f"longer than {SAVED_LINE} characters): `read` it with offset and limit, or `grep` it, for the part "
+                "you need.]")
     else:
         note = f"[{cut} characters cut]"
     return f"{head}\n\n... {note} ...\n\n{tail}"
@@ -104,27 +105,41 @@ def clip(text: str, limit: int = MAX_OUTPUT, saved: str | None = None) -> str:
 SPILL_DIR = "tool-output"
 """Under the project's state folder: the full text of tool results too long to show inline, one file per call."""
 
+SAVED_LINE = 1000
+"""Longest line in a saved result: longer ones are broken, so ``read`` (which cuts a line at 2000 characters)
+can page through any of them, a one-line JSON or log included."""
 
-def _spill(ctx: ToolContext | None, text: str, limit: int) -> str | None:
-    """Write a result longer than ``limit`` to a file the agent can read back, and say where (None: not saved)."""
-    if ctx is None or len(text) <= limit:
+
+def _line_broken(text: str) -> str:
+    return "\n".join(ln[i:i + SAVED_LINE] for ln in text.split("\n") for i in range(0, max(len(ln), 1), SAVED_LINE))
+
+
+def _spill(ctx: ToolContext | None, whole: str) -> tuple[str, int] | None:
+    """Write a result too long to show inline to a file the agent can read back: (where, its line count), or None
+    when it could not be saved."""
+    if ctx is None:
         return None
     try:
         d = Path(ctx.project.state) / SPILL_DIR / (ctx.session_id or "outside")
         d.mkdir(parents=True, exist_ok=True)
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", ctx.call_id or ctx.part_id or "") or f"{time.time_ns()}"
         path = d / f"{name}.txt"
+        text = _line_broken(whole)
         path.write_text(text)
-        return str(path)
+        return str(path), text.count("\n") + 1
     except (OSError, AttributeError, TypeError):  # no state folder (a bare context in tests): clip as before
         return None
 
 
 def _normalize(result: Any, ctx: ToolContext | None = None, limit: int | None = None) -> ToolResult:
+    """A tool's return value as the agent sees it. Past ``limit`` characters the head and tail are shown and the
+    whole is saved (structured results indented, long lines broken), its path in ``metadata["full_output"]`` so
+    the web UI can show all of it when the call is opened."""
     from opentrain.kernel import flags
 
     if limit is None:
         limit = flags.number("OPENTRAIN_TOOL_INLINE_CHARS", MAX_OUTPUT, least=2000)
+    structured = not isinstance(result, (ToolResult, str))
     if isinstance(result, ToolResult):
         text, title, metadata = result.output, result.title, result.metadata
     elif isinstance(result, str):
@@ -133,7 +148,12 @@ def _normalize(result: Any, ctx: ToolContext | None = None, limit: int | None = 
         text, title, metadata = json.dumps(result, separators=(",", ":"), ensure_ascii=False, default=str), None, {}
     else:
         text, title, metadata = json.dumps(result, indent=1, default=str), None, {}
-    return ToolResult(clip(text, limit, _spill(ctx, text, limit)), title, metadata)
+    if len(text) <= limit:
+        return ToolResult(text, title, metadata)
+    saved = _spill(ctx, json.dumps(result, indent=1, ensure_ascii=False, default=str) if structured else text)
+    if saved:
+        metadata = {**metadata, "full_output": saved[0]}
+    return ToolResult(clip(text, limit, saved), title, metadata)
 
 
 def validate(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:

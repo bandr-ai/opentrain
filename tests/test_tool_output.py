@@ -4,10 +4,13 @@ back, so a long result costs context once and nothing in its middle is lost."""
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from opentrain.kernel.tool import MAX_OUTPUT, Tool, ToolContext, clip, run, schema
+import pytest
+
+from opentrain.kernel.tool import MAX_OUTPUT, SAVED_LINE, Tool, ToolContext, clip, run, schema
 
 
 def _ctx(tmp_path: Path) -> ToolContext:
@@ -18,10 +21,12 @@ def _ctx(tmp_path: Path) -> ToolContext:
 def test_a_long_result_is_saved_whole_and_the_inline_part_says_where(tmp_path):
     text = "".join(f"line {i}\n" for i in range(20_000))
     tool = Tool("big", "Print a lot.", schema(), lambda ctx: text)
-    out = asyncio.run(run(tool, _ctx(tmp_path), {})).output
+    res = asyncio.run(run(tool, _ctx(tmp_path), {}))
+    out = res.output
     saved = tmp_path / "state" / "tool-output" / "ses_1" / "call_1.txt"
     assert saved.read_text() == text  # nothing lost
-    assert str(saved) in out and "`read` it" in out
+    assert str(saved) in out and "`read` it" in out and "20001 lines" in out
+    assert res.metadata["full_output"] == str(saved)  # the chat's dropdown shows the whole of it
     assert out.startswith("line 0\n") and out.rstrip().endswith("line 19999")
     assert len(out) < MAX_OUTPUT + 400  # the inline part is as long as before
 
@@ -35,3 +40,37 @@ def test_a_short_result_is_not_saved(tmp_path):
 def test_without_a_state_folder_the_result_is_clipped_as_before():
     text = "x" * (MAX_OUTPUT * 2)
     assert "characters cut" in clip(text) and len(clip(text)) < MAX_OUTPUT + 100
+
+
+def test_a_one_line_result_is_saved_in_lines_read_can_page(tmp_path, monkeypatch):
+    """`read` cuts a line at 2000 characters: a one-line compact JSON or log is saved indented and line-broken."""
+    monkeypatch.setenv("OPENTRAIN_COMPACT_JSON", "1")
+    rows = [{"id": i, "text": "y" * 50} for i in range(2000)]
+    out = asyncio.run(run(Tool("j", "J.", schema(), lambda ctx: rows), _ctx(tmp_path), {})).output
+    assert "\n" not in out.split("\n\n... [")[0]  # the agent still sees compact JSON inline
+    whole = (tmp_path / "state" / "tool-output" / "ses_1" / "call_1.txt").read_text()
+    assert json.loads(whole) == rows and whole.count("\n") > 2000
+    flat = "z" * (MAX_OUTPUT + SAVED_LINE * 5 + 7)
+    asyncio.run(run(Tool("s", "S.", schema(), lambda ctx: flat), _ctx(tmp_path), {}))
+    lines = (tmp_path / "state" / "tool-output" / "ses_1" / "call_1.txt").read_text().split("\n")
+    assert "".join(lines) == flat and max(map(len, lines)) == SAVED_LINE
+
+
+def test_the_web_ui_gets_the_whole_output_of_its_own_chat_only(live):
+    from opentrain.app.client import ClientError
+
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {})["id"]
+    p = live.hub.project(live.proj)
+    f = Path(p.state) / "tool-output" / sid / "call_1.txt"
+    f.parent.mkdir(parents=True)
+    f.write_text("all of it")
+    part = p.store.create("part", {"session_id": sid, "message_id": "m", "type": "tool",
+                                   "tool": {"name": "shell", "state": "completed", "metadata": {"full_output": str(f)}}})
+    assert c.get(f"/api/session/{sid}/part/{part['id']}/output") == {"output": "all of it"}
+    with pytest.raises(ClientError):
+        c.get(f"/api/session/other/part/{part['id']}/output")
+    outside = p.store.create("part", {"session_id": sid, "message_id": "m", "type": "tool",
+                                      "tool": {"name": "shell", "metadata": {"full_output": str(live.proj)}}})
+    with pytest.raises(ClientError):
+        c.get(f"/api/session/{sid}/part/{outside['id']}/output")
