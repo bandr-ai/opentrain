@@ -64,6 +64,12 @@ async def session_tools(request: web.Request):
     return ok([t.spec() for t in p.services["runner"].tools_for(agent, sid)])
 
 
+def _repeat_id(b: dict) -> str | None:
+    """What identifies a call that may be a replay (``Runner.repeats``): the CLI's id for it, "" for a call through
+    the MCP bridge without one, None for any other caller."""
+    return b.get("repeat_id") or ("" if b.get("via_mcp") else None)
+
+
 @routes.post("/api/session/{sid}/tool-call")
 async def tool_call(request: web.Request):
     """An agent provider's tool call, arriving through the MCP bridge."""
@@ -71,7 +77,7 @@ async def tool_call(request: web.Request):
     r = _runner(request)
     try:
         res = await r.external_tool_call(request.match_info["sid"], b.get("name", ""), b.get("input") or {},
-                                         b.get("call_id") or "")
+                                         b.get("call_id") or "", _repeat_id(b))
     except Exception as exc:  # noqa: BLE001 - a slash command's failure is shown to the person, not raised
         return ok({"output": str(exc), "is_error": True})
     return ok({"output": res.output, "is_error": bool(res.metadata.get("error"))})
@@ -88,7 +94,7 @@ async def outside_tools(request: web.Request):
 async def outside_call(request: web.Request):
     b = await body_of(request)
     try:
-        res = await _runner(request).outside_call(b.get("name", ""), b.get("input") or {})
+        res = await _runner(request).outside_call(b.get("name", ""), b.get("input") or {}, _repeat_id(b))
     except Exception as exc:  # noqa: BLE001 - a slash command's failure is shown to the person, not raised
         return ok({"output": str(exc), "is_error": True})
     return ok({"output": res.output, "is_error": bool(res.metadata.get("error"))})

@@ -89,6 +89,22 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
 
 DEFAULTS = {"status": "show", "traces": "list", "jobs": "list", "gpus": "list"}
 
+COSTLY: frozenset[str] = frozenset({
+    # start work on a trainer, a GPU or a teacher
+    "dataset_ladder", "dataset_train", "data_build", "job_start", "sample_run", "rl_update", "prompt_version",
+    "job_command", "dataset_eval", "eval_request", "model_try", "personal_eval", "dataset_label", "dataset_grade",
+    "traces_score", "tasks_mine", "tasks_from_history", "tasks_generate", "tasks_prove", "tasks_teach",
+    "recipe_design", "framework_design", "subagent",
+    # add, import or delete data
+    "dataset_import", "coding_data_import", "dataset_add", "dataset_edit", "traces_import", "tasks_import",
+    "task_add", "tasks_rewrite",
+    # change what is live, stop what runs, approve spending, file an issue
+    "version_propose", "dataset_promote", "version_register", "version_use", "export", "gpu_stop", "serving_start",
+    "server_restart", "job_stop", "plan_approve", "problem_report",
+})
+"""Operations that start work, spend money, delete, or change what is live. The same call again from Claude Code or
+Codex runs once (``kernel/loop.py`` ``Repeats``)."""
+
 HELP = "help"
 """Every verb's last action: the full description of its actions. A verb's own description carries one line per
 action (the first sentence of the operation's description); the rules, defaults, costs and formats in the rest of

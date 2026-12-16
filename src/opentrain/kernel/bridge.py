@@ -3,8 +3,8 @@
 Started by the provider as ``python -m opentrain.kernel.bridge`` with the server url, password,
 session and directory in its environment. ``tools/list`` asks the server which tools the
 session's agent may see; ``tools/call`` posts the call to the server, which checks permission,
-runs it, records it in the session and returns the output. The bridge holds no state and makes
-no decisions.
+runs it (a repeated costly call once), records it in the session and returns the output. The bridge
+holds no state and makes no decisions.
 
 Protocol: JSON-RPC 2.0, one message per line (MCP stdio).
 """
@@ -30,7 +30,16 @@ Codex run the calls of one reply side by side only for tools marked read-only, a
 model started in one reply ran one after another. OpenTrain's own engine already runs a step's calls
 concurrently (``loop.py``); the server checks each call's permission and locks what calls share (a dataset's
 files). The hint changes nothing else here: the CLIs run with every OpenTrain tool allowed and their own
-approvals off, and permission is the server's."""
+approvals off, and permission is the server's. A repeated call to anything that starts work, spends or
+deletes runs once (``kernel/loop.py`` ``Repeats``)."""
+
+
+def call_id(params: dict[str, Any]) -> str:
+    """The CLI's own id for a tool call, when it sends one (seen 2026-12-16: Claude Code 2.1 sends
+    ``_meta.claudecode/toolUseId``, the model's tool_use id; Codex 0.177 sends ``_meta.itemId``, the model's
+    function-call item, beside ``callId``, an id of its own per execution)."""
+    meta = params.get("_meta") or {}
+    return str(meta.get("claudecode/toolUseId") or meta.get("itemId") or "")
 
 
 INSTRUCTIONS = """OpenTrain post-trains models: it measures models on a dataset's sealed held-out rows,
@@ -99,11 +108,12 @@ class Bridge:
         return [{"name": t["name"], "description": t["description"], "inputSchema": t["schema"],
                  "annotations": PARALLEL} for t in specs]
 
-    def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    def call(self, name: str, args: dict[str, Any], cli_id: str = "") -> dict[str, Any]:
         try:
             path = "/api/outside/call" if self.outside else f"/api/session/{self.session}/tool-call"
             r = self.client.request("POST", path,
-                                    {"name": name, "input": args or {}, "call_id": f"mcp_{uuid.uuid4().hex[:16]}"},
+                                    {"name": name, "input": args or {}, "call_id": cli_id or f"mcp_{uuid.uuid4().hex[:16]}",
+                                     "repeat_id": cli_id, "via_mcp": True},
                                     timeout=7 * 24 * 3600)
         except ClientError as exc:
             return {"content": [{"type": "text", "text": f"error: {exc.message}"}], "isError": True}
@@ -122,7 +132,7 @@ class Bridge:
                 result = {"tools": self.tools()}
             elif method == "tools/call":
                 p = msg.get("params", {})
-                result = self.call(p.get("name", ""), p.get("arguments") or {})
+                result = self.call(p.get("name", ""), p.get("arguments") or {}, call_id(p))
             elif method == "ping":
                 result = {}
             else:
