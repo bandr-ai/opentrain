@@ -271,7 +271,7 @@ def test_model_search_finds_the_official_checkpoints_under_either_pipeline_tag(m
     assert len(one[1]) == 1  # a task named is the only one asked
 
 
-def test_missing_lineage_is_unknown_and_shown_only_when_no_original_matches(tmp_path, monkeypatch):
+def test_missing_lineage_is_unknown_and_listed_after_the_originals(tmp_path, monkeypatch):
     assert models.lineage("someone/coder-7b", []) == {"kind": "unknown"}
     assert models.lineage("Qwen/Qwen3.5-9B", ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]) == {"kind": "original"}
     # an untagged repo is a lab's own release only when the Hub shows that org releasing its own models
@@ -295,6 +295,12 @@ def test_missing_lineage_is_unknown_and_shown_only_when_no_original_matches(tmp_
     monkeypatch.setattr(models, "_fetch", lambda url, timeout=15: only_unknown if "text-generation" in url else [])
     found = models.search("coder")
     assert [(m["id"], m["kind"]) for m in found] == [("someone/coder-7b", "unknown")]
+    with_one = [{"id": "lab/coder-7b", "tags": ["base_model:finetune:lab/coder-7b-base"], "downloads": 1},
+                *only_unknown]
+    monkeypatch.setattr(models, "_fetch", lambda url, timeout=15: with_one if "text-generation" in url else [])
+    assert [(m["id"], m["kind"]) for m in models.search("coder")] == [("lab/coder-7b", "original"),
+                                                                      ("someone/coder-7b", "unknown")]
+    monkeypatch.setattr(models, "_fetch", lambda url, timeout=15: only_unknown if "text-generation" in url else [])
 
     from opentrain.kernel.project import Project
     from opentrain.kernel.tools.train import model_search

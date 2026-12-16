@@ -412,7 +412,7 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
     from (``lineage``). Language models are listed under two Hub tasks (Qwen3.5's own releases are image-text-to-text,
     its GGUF copies text-generation), so both are asked unless ``task`` names one, and the lists are merged and
     ranked together. ``originals``: only models released by the lab that made them, the base models a post-training
-    run starts from (their Base and Instruct releases); repos of unknown lineage only when no original matches,
+    run starts from (their Base and Instruct releases); then repos of unknown lineage,
     labelled so. Off: community fine-tunes, quantized copies, adapters and merges too. ``sort``: downloads, likes,
     trending or updated. ``author``: one org (Qwen, meta-llama). Discovery only: whether a model trains here is
     ``support``'s answer. ``OSError`` when the Hub cannot be reached."""
@@ -462,8 +462,9 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
                      "updated": (m.get("lastModified") or "")[:10] or None, "pipeline": m.get("pipeline_tag"),
                      **lineage(mid, m.get("tags") or [], released)})
     if originals:
-        kept = [r for r in rows if r["kind"] == "original"]
-        rows = kept or [r for r in rows if r["kind"] == "unknown"]
+        # after the releases the Hub records, the repos it records nothing about (a lab's model too new for anyone
+        # to have built on it, or anyone's upload), labelled unknown
+        rows = [r for r in rows if r["kind"] == "original"] + [r for r in rows if r["kind"] == "unknown"]
     return rows[:want]
 
 
