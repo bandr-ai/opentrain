@@ -85,18 +85,19 @@ def schema(props: dict[str, Any] | None = None, required: list[str] | None = Non
     return {"type": "object", "properties": props or {}, "required": required or [], "additionalProperties": False}
 
 
-def clip(text: str, limit: int = MAX_OUTPUT, saved: tuple[str, int] | None = None) -> str:
+def clip(text: str, limit: int = MAX_OUTPUT, saved: tuple[str, int, int] | None = None) -> str:
     """``text`` within ``limit`` characters, head and tail kept. ``saved``: where the whole of it was written and
-    how many lines that file has, so the middle is not lost but one ``read`` or ``grep`` away."""
+    how many lines that file has and its longest line, so the middle is not lost but one ``read`` or ``grep`` away."""
     if len(text) <= limit:
         return text
     head, tail = text[: limit * 2 // 3], text[-limit // 3:]
     cut = len(text) - len(head) - len(tail)
     if saved:
-        path, lines = saved
-        note = (f"[{cut} characters not shown here. The whole output is saved at {path} ({lines} lines, none "
-                f"longer than {SAVED_LINE} characters): `read` it with offset and limit, or `grep` it, for the part "
-                "you need.]")
+        path, lines, longest = saved
+        note = (f"[{cut} characters not shown here. The whole output is saved, exactly, at {path} ({lines} lines): "
+                "`read` it with offset and limit, or `grep` it, for the part you need"
+                + (f"; its longest line is {longest} characters and `read` shows {READ_LINE} of a line, so parse "
+                   "that one in the shell (python, jq)" if longest > READ_LINE else "") + ".]")
     else:
         note = f"[{cut} characters cut]"
     return f"{head}\n\n... {note} ...\n\n{tail}"
@@ -105,18 +106,14 @@ def clip(text: str, limit: int = MAX_OUTPUT, saved: tuple[str, int] | None = Non
 SPILL_DIR = "tool-output"
 """Under the project's state folder: the full text of tool results too long to show inline, one file per call."""
 
-SAVED_LINE = 1000
-"""Longest line in a saved result: longer ones are broken, so ``read`` (which cuts a line at 2000 characters)
-can page through any of them, a one-line JSON or log included."""
+READ_LINE = 2000
+"""How much of one line ``read`` shows (``tools/general.py`` ``MAX_LINE``): a saved result stays exactly as it
+was, and the note says when a line is longer than this."""
 
 
-def _line_broken(text: str) -> str:
-    return "\n".join(ln[i:i + SAVED_LINE] for ln in text.split("\n") for i in range(0, max(len(ln), 1), SAVED_LINE))
-
-
-def _spill(ctx: ToolContext | None, whole: str) -> tuple[str, int] | None:
-    """Write a result too long to show inline to a file the agent can read back: (where, its line count), or None
-    when it could not be saved."""
+def _spill(ctx: ToolContext | None, whole: str) -> tuple[str, int, int] | None:
+    """Write a result too long to show inline, exactly, to a file the agent can read back: (where, its line count,
+    its longest line), or None when it could not be saved."""
     if ctx is None:
         return None
     try:
@@ -124,9 +121,8 @@ def _spill(ctx: ToolContext | None, whole: str) -> tuple[str, int] | None:
         d.mkdir(parents=True, exist_ok=True)
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", ctx.call_id or ctx.part_id or "") or f"{time.time_ns()}"
         path = d / f"{name}.txt"
-        text = _line_broken(whole)
-        path.write_text(text)
-        return str(path), text.count("\n") + 1
+        path.write_text(whole)
+        return str(path), whole.count("\n") + 1, max(map(len, whole.split("\n")))
     except (OSError, AttributeError, TypeError):  # no state folder (a bare context in tests): clip as before
         return None
 

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from opentrain.kernel.tool import MAX_OUTPUT, SAVED_LINE, Tool, ToolContext, clip, run, schema
+from opentrain.kernel.tool import MAX_OUTPUT, READ_LINE, Tool, ToolContext, clip, run, schema
 
 
 def _ctx(tmp_path: Path) -> ToolContext:
@@ -42,16 +42,19 @@ def test_without_a_state_folder_the_result_is_clipped_as_before():
     assert "characters cut" in clip(text) and len(clip(text)) < MAX_OUTPUT + 100
 
 
-def test_a_one_line_result_is_saved_in_lines_read_can_page(tmp_path):
-    """`read` cuts a line at 2000 characters: a structured result is saved indented, a one-line log line-broken."""
-    rows = [{"id": i, "text": "y" * 50} for i in range(2000)]
-    asyncio.run(run(Tool("j", "J.", schema(), lambda ctx: rows), _ctx(tmp_path), {}))
+def test_a_result_is_saved_exactly_and_a_line_too_long_for_read_is_said(tmp_path):
+    """Review of #166: lines broken at 1000 characters made a saved JSON with a long string unparseable."""
+    rows = [{"id": i, "text": "y" * 50} for i in range(2000)] + [{"id": "long", "text": "q" * 40_000}]
+    out = asyncio.run(run(Tool("j", "J.", schema(), lambda ctx: rows), _ctx(tmp_path), {})).output
     whole = (tmp_path / "state" / "tool-output" / "ses_1" / "call_1.txt").read_text()
-    assert json.loads(whole) == rows and whole.count("\n") > 2000
-    flat = "z" * (MAX_OUTPUT + SAVED_LINE * 5 + 7)
-    asyncio.run(run(Tool("s", "S.", schema(), lambda ctx: flat), _ctx(tmp_path), {}))
-    lines = (tmp_path / "state" / "tool-output" / "ses_1" / "call_1.txt").read_text().split("\n")
-    assert "".join(lines) == flat and max(map(len, lines)) == SAVED_LINE
+    assert json.loads(whole) == rows
+    assert f"`read` shows {READ_LINE} of a line, so parse that one in the shell" in out
+    flat = "z" * (MAX_OUTPUT + 7)
+    out = asyncio.run(run(Tool("s", "S.", schema(), lambda ctx: flat), _ctx(tmp_path), {})).output
+    assert (tmp_path / "state" / "tool-output" / "ses_1" / "call_1.txt").read_text() == flat
+    short = "\n".join(["w" * 100] * 400)
+    out = asyncio.run(run(Tool("t", "T.", schema(), lambda ctx: short), _ctx(tmp_path), {})).output
+    assert "saved, exactly" in out and "shell" not in out
 
 
 def test_the_web_ui_gets_the_whole_output_of_its_own_chat_only(live):
