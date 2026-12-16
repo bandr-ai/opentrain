@@ -377,8 +377,8 @@ def _skill(ctx: ToolContext, name: str) -> ToolResult:
     return ToolResult(speak(f"# Skill {sk.name}\n(from {sk.path})\n\n{sk.body}{note}"), title=sk.name)
 
 
-async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str = "",
-                    session_id: str | None = None) -> ToolResult:
+def _child(ctx: ToolContext, agent: str, prompt: str, description: str, session_id: str | None) -> dict[str, Any]:
+    """The subagent's session: a new child of this chat, or the one ``session_id`` names (a follow-up)."""
     agents = ctx.project.services["agents"]
     a = agents.find(agent)
     if a is None or not a.subagent:
@@ -386,30 +386,146 @@ async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str 
         raise ToolError(f"no subagent {agent!r}; available: {names}")
     if not getattr(ctx.agent, "primary", True) or ctx.project.session(ctx.session_id).get("parent_id"):
         raise ToolError("subagents cannot start subagents")
-    runner = ctx.project.services["runner"]
     parent = ctx.project.session(ctx.session_id)
     if session_id:
         child = ctx.project.session(session_id)
         if child.get("parent_id") != ctx.session_id:
             raise ToolError("that session is not a subagent of this one")
-    else:
-        child = ctx.project.create_session(title=description or f"{agent}: {prompt[:40]}", agent=agent,
-                                           model=parent.get("model") if not a.model else None,
-                                           parent_id=ctx.session_id)
+        return child
+    return ctx.project.create_session(title=description or f"{agent}: {prompt[:40]}", agent=agent,
+                                      model=parent.get("model") if not a.model else None, parent_id=ctx.session_id)
+
+
+LIMIT_HANDBACK = ("It stopped at its limit of model calls for one turn, before it said it was done. Its work so far "
+                  "is kept. To let it carry on, call subagent with session_id={sid} and what is left; or take it "
+                  "from here.")
+
+
+def _report(project: Any, sid: str) -> str:
+    """What a subagent hands back: the text of its last reply after its last tool call (its report, not every
+    progress line it wrote on the way), and the error that ended it, if one did."""
+    msgs = [m for m in project.messages(sid) if m["role"] == "assistant"]
+    parts = msgs[-1]["parts"] if msgs else []
+    last_tool = max((i for i, p in enumerate(parts) if p["type"] == "tool"), default=-1)
+    text = "\n".join(p.get("text", "") for p in parts[last_tool + 1:] if p["type"] == "text").strip()
+    if not text:  # it ended on a tool call: what it last said
+        text = "\n".join(p.get("text", "") for p in parts if p["type"] == "text").strip().rsplit("\n\n", 1)[-1]
+    err = msgs[-1].get("error") if msgs else None
+    out = text or "(the subagent returned no text)"
+    if err:
+        out += f"\n\nErrors: {err}"
+        if "model calls in one turn" in err or "step limit" in err:
+            out += "\n" + LIMIT_HANDBACK.format(sid=sid)
+    return out + f"\n\n[subagent session {sid}]"
+
+
+async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str = "",
+                    session_id: str | None = None) -> ToolResult:
+    """Run a subagent and wait for its report (``recipe design`` and ``framework`` need the result in the same
+    call). Stopping the parent's turn stops only the parent: the subagent goes on as a background job and its
+    report reaches the parent when it ends."""
+    runner = ctx.project.services["runner"]
+    child = _child(ctx, agent, prompt, description, session_id)
     ctx.progress(session_id=child["id"], agent=agent)
-    runner.prompt(child["id"], prompt)
+    item = runner.prompt(child["id"], prompt)
     await asyncio.sleep(0)
     try:
         await runner.wait_idle(child["id"])
-    except asyncio.CancelledError:
-        await runner.interrupt(child["id"])
+        while runner.busy(child["id"]) or _waiting(ctx.project, child["id"], item):
+            await asyncio.sleep(0.2)
+            await runner.wait_idle(child["id"])
+    except asyncio.CancelledError:  # the parent was stopped, not the subagent: follow it as a job
+        _follow(ctx, child, agent, description, item)
         raise
-    msgs = [m for m in ctx.project.messages(child["id"]) if m["role"] == "assistant"]
-    text = "\n".join(p.get("text", "") for m in msgs[-1:] for p in m["parts"] if p["type"] == "text").strip()
-    errs = [m.get("error") for m in msgs if m.get("error")]
-    return ToolResult((text or "(the subagent returned no text)") + (f"\n\nErrors: {errs[-1]}" if errs else "")
-                      + f"\n\n[subagent session {child['id']}]", title=description or agent,
+    return ToolResult(_report(ctx.project, child["id"]), title=description or agent,
                       metadata={"session_id": child["id"], "agent": agent})
+
+
+def _waiting(project: Any, sid: str, item: dict[str, Any] | None) -> bool:
+    """The subagent's turn for ``item`` has not run yet (the prompt is still in its inbox)."""
+    if not item:
+        return False
+    got = project.store.get("inbox", item["id"]) or {}
+    return got.get("status") == "pending"
+
+
+def _follow(ctx: ToolContext, child: dict[str, Any], agent: str, description: str,
+            item: dict[str, Any] | None = None) -> tuple[dict[str, Any], Any]:
+    """Start a job that follows the subagent's session until it is idle, logs what it does, and hands its report
+    to this chat as a reminder (which wakes the chat). Stopping the job stops the subagent. Returns the job and
+    ``send(text)``, which prompts the subagent once the job exists (so a job that cannot start sends nothing)."""
+    import threading
+
+    from opentrain.kernel.jobs import JobCancelled
+
+    project, runner, sid = ctx.project, ctx.project.services["runner"], child["id"]
+    loop = runner.loop
+    sent: dict[str, Any] = {"item": item}
+    ready = threading.Event()
+    if item is not None:
+        ready.set()
+
+    def follow(job: Any) -> str:
+        ready.wait(60)
+        seen = {p["id"] for p in project.store.find("part", session_id=sid)}
+        while runner.busy(sid) or _waiting(project, sid, sent["item"]):
+            if job.cancel_event.is_set():
+                if loop is not None:
+                    asyncio.run_coroutine_threadsafe(runner.interrupt(sid), loop).result(timeout=60)
+                raise JobCancelled()
+            for p in project.store.find("part", session_id=sid):
+                if p["id"] not in seen and p.get("type") == "tool":
+                    seen.add(p["id"])
+                    t = p.get("tool") or {}
+                    did = f"{t.get('name')}: {t.get('title') or ''}".rstrip(": ")
+                    job.log(did)
+                    job.progress(detail=did[:120])
+            time.sleep(1.0)
+        return _report(project, sid)
+
+    job = project.services["jobs"].start_local(ctx.session_id, "subagent", description or f"subagent {agent}",
+                                               follow, summarize=lambda r: f"Its report:\n{r}")
+    project.store.update("job", job["id"], {"subagent_session": sid})
+
+    def send(text: str) -> None:
+        sent["item"] = runner.prompt(sid, text)
+        ready.set()
+
+    return job, send
+
+
+def _running_siblings(ctx: ToolContext) -> list[str]:
+    jobs = ctx.project.services["jobs"].list(ctx.session_id, active=True)
+    return [j.get("title") or "" for j in jobs if j.get("kind") == "subagent"]
+
+
+async def _subagent_tool(ctx: ToolContext, agent: str, prompt: str, description: str = "",
+                         session_id: str | None = None, wait: bool = False) -> ToolResult:
+    """The ``subagent`` tool: starts the subagent as a background job and returns at once (``wait``: block until
+    its report, for a short job whose answer the next step needs)."""
+    if wait:
+        return await _subagent(ctx, agent, prompt, description, session_id)
+    runner = ctx.project.services["runner"]
+    child = _child(ctx, agent, prompt, description, session_id)
+    sid = child["id"]
+    if session_id and runner.busy(sid):  # still working: the follow-up reaches it at its next step
+        runner.prompt(sid, prompt)
+        return ToolResult(f"Sent to subagent {sid}, which is still working: it reads this at its next step. Its "
+                          "report reaches you when it ends.", title=description or agent,
+                          metadata={"session_id": sid, "agent": agent})
+    if siblings := _running_siblings(ctx):
+        prompt += ("\n\n(Other subagents of the same chat are working at the same time on: "
+                   + "; ".join(siblings) + ".)")
+    ctx.progress(session_id=sid, agent=agent)
+    job, send = _follow(ctx, child, agent, description)
+    send(prompt)
+    from opentrain.ot import speak
+
+    return ToolResult(speak(f"Started subagent {sid} as job {job['id']}; it works in the background. Its report "
+                            "reaches you as a reminder when it ends. Meanwhile do anything else, or end your turn; do "
+                            f"not poll or wait on it. To add to its task while it runs, call subagent with "
+                            f"session_id={sid}; job_stop {job['id']} stops it."), title=description or agent,
+                      metadata={"session_id": sid, "agent": agent, "job_id": job["id"]})
 
 
 async def _webfetch(ctx: ToolContext, url: str) -> ToolResult:
@@ -526,10 +642,14 @@ def tools() -> list[Tool]:
         Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; recipe: "
              "designs one training recipe, best started with `recipe design`, which writes its brief; check: whether a "
              "score, diagnosis or estimate holds, from the logs and records). "
-             "It runs in its own session and returns its final report. Pass session_id to follow up.",
+             "It runs in its own session as a background job and returns at once; its final report reaches you as "
+             "a reminder when it ends, so you can start several and keep working meanwhile. Pass session_id to "
+             "follow up (a running one reads it at its next step). wait=true blocks until the report instead.",
              schema({"agent": {"type": "string"}, "prompt": {"type": "string"}, "description": {"type": "string"},
-                     "session_id": {"type": "string"}}, ["agent", "prompt"]),
-             _subagent, title=lambda a: a.get("description") or a["agent"]),
+                     "session_id": {"type": "string"},
+                     "wait": {"type": "boolean", "description": "block until its report (default false)"}},
+                    ["agent", "prompt"]),
+             _subagent_tool, title=lambda a: a.get("description") or a["agent"]),
         Tool("webfetch", "Fetch a web page as text (docs, model cards, papers).",
              schema({"url": {"type": "string"}}, ["url"]), _webfetch,
              permission=lambda a: [("webfetch", a["url"])], title=lambda a: a["url"], verbatim=True),
