@@ -324,6 +324,27 @@ def research_plan(ctx, questions: Any = None) -> ToolResult:
                       title=f"plan: {len(plan)} questions")
 
 
+REVIEW_ROUNDS = 2  # follow-up rounds after the first: each only when the lead finds a gap that changes the recipe
+
+
+def research_review(ctx, follow_ups: Any = None, measure: Any = None, summary: str = "") -> ToolResult:
+    """The lead's review of all findings so far: focused follow-ups for gaps a source could settle, what only a
+    measurement can settle, and what it concludes."""
+    from opentrain.kernel.tools.research import LEAD_AGENT
+    from opentrain.recipes.recipe import write_meta
+
+    if getattr(getattr(ctx, "agent", None), "name", "") != LEAD_AGENT:
+        raise ToolError("only the research lead files a review")
+    rows = [f for f in follow_ups or [] if isinstance(f, dict) and str(f.get("question") or "").strip()][:3]
+    asks = [{k: " ".join(str(f.get(k) or "").split()) for k in ("question", "known", "missing", "affects")}
+            for f in rows]
+    tests = [" ".join(str(m).split()) for m in measure or [] if str(m).strip()]
+    write_meta(ctx.project, ctx.session_id, {"research_review": {"follow_ups": asks, "measure": tests,
+                                                                 "summary": summary.strip()}},
+               keys=("research_review",))
+    return ToolResult(f"Review filed: {len(asks)} follow-ups. Reply in one line.", title=f"review: {len(asks)}")
+
+
 def findings_file(ctx, findings: Any = None, unsettled: str = "") -> ToolResult:
     """A researcher's answer: each finding from a link it opened, with a quote."""
     from opentrain.kernel.tools.research import RESEARCHER_AGENT, seen_by
@@ -369,36 +390,68 @@ def _found_lines(plan: list[dict[str, str]], answers: list[dict[str, Any]]) -> l
 
 async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list[str]], asked: list[str]) -> list[str]:
     """The research before the design: the code searches the person's words, the lead splits the work into
-    questions, and the researchers answer them at the same time. Returns the brief's lines."""
+    questions, the researchers answer them at the same time, and the lead reviews everything they found, sending
+    focused follow-ups while a gap could change the recipe. Returns the brief's lines."""
     import asyncio
 
     from opentrain.kernel.tools.general import _subagent
     from opentrain.kernel.tools.research import LEAD_AGENT, RESEARCHER_AGENT
     from opentrain.recipes.recipe import write_meta
 
+    def meta(res: Any, key: str) -> Any:
+        sid = (getattr(res, "metadata", None) or {}).get("session_id") if not isinstance(res, BaseException) else None
+        return dict((ctx.project.session(sid) or {}).get("metadata") or {}).get(key) if sid else None
+
     first = await first_search(ctx, asked, terms)
-    heard = _heard(person_words(ctx))
-    common = [*heard, *([""] + terms_lines if terms_lines else []), *([""] + first if first else []),
-              f"Task kind: {_kind(ctx)}."]
+    common = [*_heard(person_words(ctx)), *([""] + terms_lines if terms_lines else []),
+              *([""] + first if first else []), f"Task kind: {_kind(ctx)}."]
     lead = await _subagent(ctx, LEAD_AGENT, "\n".join(["Research lead brief", *common]),
                            description="recipe: research plan")
-    sid = (lead.metadata or {}).get("session_id")
-    plan = dict((ctx.project.session(sid) or {}).get("metadata") or {}).get("research_plan") or [] if sid else []
+    lead_sid = (lead.metadata or {}).get("session_id")
+    plan = meta(lead, "research_plan") or []
     if not plan:
         return first
-    runs = await asyncio.gather(*[
-        _subagent(ctx, RESEARCHER_AGENT, "\n".join([f"Your question: {q['question']}",
-                                                    *([f"Its goal: {q['goal']}"] if q.get("goal") else []),
-                                                    "", *common]),
-                  description=f"recipe: research {i + 1}") for i, q in enumerate(plan)], return_exceptions=True)
-    answers = []
-    for r in runs:
-        rsid = (getattr(r, "metadata", None) or {}).get("session_id") if not isinstance(r, BaseException) else None
-        answers.append(dict((ctx.project.session(rsid) or {}).get("metadata") or {}).get("research_found") or {}
-                       if rsid else {})
+
+    async def answer(asks: list[dict[str, str]], round_no: int) -> list[dict[str, Any]]:
+        def task(q: dict[str, str]) -> str:
+            lines = [f"Your question: {q['question']}"]
+            lines += [f"{label}: {q[k]}" for k, label in (("goal", "Its goal"), ("known", "Already found"),
+                                                          ("missing", "Still missing"), ("affects", "It decides"))
+                      if q.get(k)]
+            return "\n".join([*lines, "", *common])
+
+        runs = await asyncio.gather(*[_subagent(ctx, RESEARCHER_AGENT, task(q),
+                                                description=f"recipe: research {round_no}.{i + 1}")
+                                      for i, q in enumerate(asks)], return_exceptions=True)
+        return [meta(r, "research_found") or {} for r in runs]
+
+    asked_qs, answers = list(plan), await answer(plan, 1)
+    review: dict[str, Any] = {}
+    for n in range(REVIEW_ROUNDS + 1):
+        text = ["Review brief: what the researchers found, from every round so far.", *_found_lines(asked_qs, answers),
+                "", "Review with `research review`: for each gap that could change the recipe, a follow-up a source "
+                "could settle (at most three), what only a measurement on their task can settle, and a summary. No "
+                "follow-ups when nothing left would change the recipe."]
+        rev = await _subagent(ctx, LEAD_AGENT, "\n".join(text), description=f"recipe: research review {n + 1}",
+                              session_id=lead_sid)
+        review = meta(rev, "research_review") or {}
+        asks = review.get("follow_ups") or []
+        if not asks or n == REVIEW_ROUNDS:
+            break
+        asked_qs += asks
+        answers += await answer(asks, n + 2)
     links = [f["url"] for a in answers for f in a.get("findings") or []]
     write_meta(ctx.project, chat, {"recipe_found": {"links": links}}, keys=("recipe_found",))
-    return _found_lines(plan, answers)
+    out = _found_lines(asked_qs, answers)
+    if review.get("summary"):
+        out.append(f"The lead's review: {review['summary']}")
+    if review.get("measure"):
+        out.append("Only a measurement on their task can settle (propose the comparison in the recipe): "
+                   + "; ".join(review["measure"]))
+    out.append("Keep what they asked for as the main candidate: build the kind of model their words name unless "
+               "the findings rule it out. Unfamiliar or more work is not ruled out; if you recommend something "
+               "else, say so first and keep theirs as an option with what it would take.")
+    return out
 
 
 ASKED_WORDS = 40   # one sentence of theirs at most: it leaves this machine as a query
@@ -1195,6 +1248,12 @@ def tools() -> list[Tool]:
           "or three, each a different angle, one per researcher.",
           S({"questions": arr}, ["questions"]), research_plan,
           title=lambda a: f"plan: {len(a.get('questions') or [])} questions"),
+        T("research_review", "Review all findings so far (research lead only): `follow_ups` [{question, known, "
+          "missing, affects}], at most three, each a gap a source could settle that could change the recipe; "
+          "`measure`: what only a measurement on their task can settle; `summary`: what you conclude.",
+          S({"follow_ups": arr, "measure": {"type": "array", "items": {"type": "string"}},
+             "summary": {"type": "string"}}, []), research_review,
+          title=lambda a: f"review: {len(a.get('follow_ups') or [])} follow-ups"),
         T("findings_file", "File your findings (researcher only): `findings` [{finding, url, quote}], each url a link "
           "you opened, quote a short line from it; `unsettled`: what you could not settle.",
           S({"findings": arr, "unsettled": {"type": "string"}}, ["findings"]), findings_file,

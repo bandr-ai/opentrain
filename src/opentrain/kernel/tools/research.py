@@ -210,8 +210,10 @@ def paper_read(ctx, paper: str, sections: list[str] | None = None) -> Any:
     return _budgeted(ctx, "paper_read", {"paper": paper, "sections": sections}, read)
 
 
-def page_read(ctx, url: str) -> Any:
-    """A page a search found, as plain text: a model card, dataset card, README, blog post, Reddit thread or X post."""
+def page_read(ctx, url: str, find: str = "", offset: int = 0) -> Any:
+    """A page a search found, as plain text: a model card, dataset card, README, blog post, Reddit thread or X post.
+    ``find`` starts at the first place the page says it (a "Training" section past the first screen), ``offset``
+    at a character: a long page is read in parts, not cut off."""
     if not url.startswith(("http://", "https://")):
         raise ToolError("url is a link (https://...) to a page: a card, a README, a post, a thread")
     parts = urllib.parse.urlsplit(url)
@@ -227,10 +229,22 @@ def page_read(ctx, url: str) -> Any:
         # navigation or embedded JSON carries a warning saying so (a card as its author wrote it, a post or a
         # thread read through its API never does)
         why = None if via in ("hf-raw-card", "hf-card-data", "fxtwitter", "arctic-shift") else R.unusable(text)
-        return {"url": url, "via": via, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS,
+        start = max(0, min(int(offset or 0), len(text)))
+        missing = None
+        if find and find.strip():
+            at = text.lower().find(find.strip().lower(), start)
+            if at < 0:
+                missing = f"{find!r} is not on this page"
+            else:
+                start = max(0, at - 200)
+        end = start + PAGE_CHARS
+        more = {"next_offset": end} if len(text) > end else {}
+        return {"url": url, "via": via, "text": text[start:end], "offset": start, "length": len(text),
+                "clipped": len(text) > end, **more, **({"not_found": missing} if missing else {}),
                 **({"warning": why} if why else {})}
 
-    return _budgeted(ctx, "page_read", {"url": url}, read)
+    args = {"url": url, **({"find": find} if find else {}), **({"offset": int(offset)} if offset else {})}
+    return _budgeted(ctx, "page_read", args, read)
 
 
 def web_search_engine(ctx, on: bool | None = None) -> Any:
@@ -266,11 +280,14 @@ def tools() -> list[Tool]:
           "OpenReview forums when OpenReview allows it. Ask only for the sections you need.",
           S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read, verbatim=True,
           title=lambda a: str(a.get("paper") or "")),
-        T("page_read", "Read the start of one web page as text. A model card, a dataset card, a repository's "
-          "README (training settings are often there), a blog post, a Reddit thread (the post and its top comments "
-          "by score) or an X post. Sites that refuse plain readers are read through free public readers. For the "
-          "recipe agent.",
-          S({"url": {"type": "string"}}, ["url"]), page_read, title=lambda a: a.get("url", ""), verbatim=True),
+        T("page_read", "Read one web page as text, 6,000 characters at a time. A model card, a dataset card, a "
+          "repository's README or one of its files (a raw.githubusercontent.com link: training code and configs), "
+          "a blog post, a Reddit thread (the post and its top comments by score) or an X post. A long page says "
+          "`next_offset`: read on with `offset`, or jump to a part with `find` (e.g. \"Training\"). Sites that "
+          "refuse plain readers are read through free public readers.",
+          S({"url": {"type": "string"}, "find": {"type": "string"}, "offset": {"type": "integer"}}, ["url"]),
+          page_read, title=lambda a: a.get("url", "") + (f" · {a['find']}" if a.get("find") else ""),
+          verbatim=True),
         T("web_search_engine", "What web search is using, and turn the local SearXNG on or off when the person asks. "
           "SearXNG runs in Docker and asks Google, Bing, Brave and others, plus DuckDuckGo; off stops its container and search goes on with DuckDuckGo alone. Without `on`, only "
           "says what is in use.",
