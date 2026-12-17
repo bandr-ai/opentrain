@@ -45,8 +45,8 @@ stops work over money.
   - While it is ending, the button reads "Stopping at next step…" and a second Stop changes nothing.
   - Cancel cancels outright. A stop that has not happened in time (5 minutes; 15 for RL, rejection and
     distillation, whose steps sample rollouts first) becomes a cancel.
-  - The agent's own stops, and the ladder's, cancel outright and leave no version unless the person asked to
-    keep it.
+  - The agent's `jobs stop` keeps what a training job trained, like Stop; `keep=false` cancels outright and
+    leaves no version. The ladder's stops cancel outright.
   - The stop note is written when the job ends, and says the adapter was kept only if it was.
   - The mid-run "over budget" kill is gone.
 - Removed:

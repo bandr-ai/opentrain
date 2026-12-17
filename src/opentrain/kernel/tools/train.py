@@ -1753,7 +1753,7 @@ def _job_command(ctx: ToolContext, **kw: Any) -> ToolResult:
     return job_command(ctx, **kw)
 
 
-def job_stop(ctx: ToolContext, job_id: str, keep: bool = False) -> Any:
+def job_stop(ctx: ToolContext, job_id: str, keep: bool = True) -> Any:
     j = _jobs(ctx).cancel(job_id, by="the agent (job_stop)", keep=bool(keep))
     return {"id": j["id"], "state": j["state"], "detail": j.get("detail")}
 
@@ -2332,8 +2332,8 @@ def tools() -> list[Tool]:
                               "so far, read from whoever bills it (a gateway's usage API, the provider's CLI). "
                               "Checked every minute and at the end; its number replaces the estimate"}},
             ["title"]), _job_command),
-        T("job_stop", "Cancel a job outright: a training job leaves no version. keep: true ends a training job at its "
-          "next step and keeps what it trained as a version; only when the person asked to keep it.",
+        T("job_stop", "Stop a job. A training job ends at its next step and keeps what it trained as a version, where "
+          "its trainer can (else it is cancelled); keep: false cancels it outright and leaves no version.",
           S({"job_id": {"type": "string"}, "keep": {"type": "boolean"}}, ["job_id"]), job_stop,
           permission=lambda a: [("job.stop", a["job_id"])], changes_state=True),
         T("eval_request", "Job: the evaluator scores a version on held-out tasks (pass/fail and time per task id, "

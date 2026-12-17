@@ -178,7 +178,7 @@ def test_the_stop_button_keeps_the_adapter_first_and_cancels_on_a_second_press(t
     assert cancelled == ["bj1"]
 
 
-def test_the_agents_stop_cancels_outright_and_leaves_no_version(tmp_path, monkeypatch):
+def test_the_agents_stop_with_keep_false_cancels_outright_and_leaves_no_version(tmp_path, monkeypatch):
     from opentrain.kernel.jobs import Jobs
     from opentrain.kernel.project import Project
     from opentrain.recipes.service import RunService
@@ -193,5 +193,5 @@ def test_the_agents_stop_cancels_outright_and_leaves_no_version(tmp_path, monkey
     monkeypatch.setattr(RunService, "t_train_stop", lambda self, jid, by: asked.append(jid) or True)
     monkeypatch.setattr("opentrain.recipes.backends.get_backend",
                         lambda name, state: types.SimpleNamespace(cancel=lambda jid: cancelled.append(jid)))
-    jobs.cancel(j["id"], by="the agent (job_stop)")  # relaunching a broken run: no junk version
+    jobs.cancel(j["id"], by="the agent (job_stop)", keep=False)  # relaunching a broken run: no junk version
     assert asked == [] and cancelled == ["bj1"]
