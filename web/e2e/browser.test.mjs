@@ -8,13 +8,14 @@ import { chromium } from "playwright-core";
 
 const URL = process.env.OT_E2E_URL || "http://127.0.0.1:7499";
 const A = process.env.OT_E2E_A, B = process.env.OT_E2E_B;
-let browser;
+let browser, storageState;
 
 async function api(dir, method, path, body) {
-  const r = await fetch(URL + path, {
+  const r = await client.fetch(URL + path, {
     method, headers: { "Content-Type": "application/json", "X-OpenTrain-Directory": encodeURIComponent(dir) },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    data: body,
   });
+  assert.ok(r.ok(), `${method} ${path} returned ${r.status()}`);
   return r.json();
 }
 const page = (dir, hash = "#/") => `${URL}/?directory=${encodeURIComponent(dir)}${hash}`;
@@ -28,15 +29,22 @@ async function until(fn, ms = 10000) {
 }
 const sidebarHas = (p, title) => p.locator(".side-chats").getByText(title, { exact: false }).count().then((n) => n > 0);
 
+let client;
 before(async () => {
+  const { request } = await import("playwright-core");
+  client = await request.newContext();
+  assert.ok(process.env.OT_E2E_SIGNIN, "Set OT_E2E_SIGNIN to a fresh sign-in code for the test server");
+  const signed = await client.get(URL + "/auth/connect/" + process.env.OT_E2E_SIGNIN + "?next=/api/health");
+  assert.ok(signed.ok(), "Test server sign-in failed");
+  storageState = await client.storageState();
   await api(A, "POST", "/api/terms", { agreed: true }); // answered once per machine, so the prompt stays out of the way
   browser = await chromium.launch({ executablePath: process.env.CHROME || undefined, channel: process.env.CHROME ? undefined : "chrome", headless: true });
 });
-after(async () => { await browser?.close(); });
+after(async () => { await browser?.close(); await client?.dispose(); });
 
 test("a reload keeps the open chat", async () => {
   const s = await api(A, "POST", "/api/session", { title: "reload check" });
-  const p = await browser.newPage();
+  const p = await browser.newPage({ storageState });
   await p.goto(page(A, `#/c/${s.id}`));
   await until(async () => (await p.locator(".agent-title-t").textContent())?.includes("reload check"));
   await p.reload();
@@ -47,7 +55,7 @@ test("a reload keeps the open chat", async () => {
 test("two tabs on two projects never mix their chats", async () => {
   await api(A, "POST", "/api/session", { title: "only in project A" });
   await api(B, "POST", "/api/session", { title: "only in project B" });
-  const pa = await browser.newPage(), pb = await browser.newPage();
+  const pa = await browser.newPage({ storageState }), pb = await browser.newPage({ storageState });
   await pa.goto(page(A)); await pb.goto(page(B));
   await until(() => sidebarHas(pa, "only in project A"));
   await until(() => sidebarHas(pb, "only in project B"));
@@ -57,7 +65,7 @@ test("two tabs on two projects never mix their chats", async () => {
 });
 
 test("after a reconnect the app catches up on what it missed", async () => {
-  const ctx = await browser.newContext();
+  const ctx = await browser.newContext({ storageState });
   const p = await ctx.newPage();
   await p.goto(page(A));
   await until(() => p.locator(".side-chats").isVisible());
@@ -72,7 +80,7 @@ test("after a reconnect the app catches up on what it missed", async () => {
 test("switching chats quickly shows the chat you switched to", async () => {
   const one = await api(A, "POST", "/api/session", { title: "first chat" });
   const two = await api(A, "POST", "/api/session", { title: "second chat" });
-  const p = await browser.newPage();
+  const p = await browser.newPage({ storageState });
   await p.goto(page(A, `#/c/${one.id}`));
   await p.evaluate((id) => { window.location.hash = `#/c/${id}`; }, two.id);
   await until(async () => (await p.locator(".agent-title-t").textContent())?.includes("second chat"));
@@ -83,7 +91,7 @@ test("switching chats quickly shows the chat you switched to", async () => {
 
 test("a chat's Data, Metrics and Runs tabs open, with no page errors", async () => {
   const s = await api(A, "POST", "/api/session", { title: "tabs check" });
-  const p = await browser.newPage();
+  const p = await browser.newPage({ storageState });
   const errors = [];
   p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(page(A, `#/c/${s.id}`));
@@ -97,7 +105,7 @@ test("a chat's Data, Metrics and Runs tabs open, with no page errors", async () 
 });
 
 test("Settings: the project's rules as a form (no model picker), saved to the Trainfile, connections by purpose", async () => {
-  const p = await browser.newPage();
+  const p = await browser.newPage({ storageState });
   const errors = [];
   p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(page(A, "#/settings"));
@@ -114,7 +122,7 @@ test("Settings: the project's rules as a form (no model picker), saved to the Tr
 });
 
 test("the brand monkey keeps its own look (no container's styles leak onto it)", async () => {
-  const p = await browser.newPage();
+  const p = await browser.newPage({ storageState });
   await p.goto(page(A, "#/"));
   await until(async () => (await p.locator(".brand svg").count()) > 0);
   const look = await p.evaluate(() => {
