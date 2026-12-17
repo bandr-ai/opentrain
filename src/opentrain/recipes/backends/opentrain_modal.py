@@ -53,6 +53,8 @@ def _runtime_adapter_env(adapters_dir: str) -> dict[str, str]:
     ``lora_filesystem_resolver``; it checks the adapter's base model against the one served)."""
     return {"VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True", "VLLM_LORA_RESOLVER_CACHE_DIR": adapters_dir}
 TRITON_CACHE = "/vol/triton-cache"
+# the optional kernel packages built for each image (``fastpath``): one folder per torch, CUDA and Python
+FASTPATH = "/vol/fastpath"
 
 VLLM_CACHE = "opentrain-vllm-cache"
 
@@ -68,22 +70,25 @@ vllm_mounts = {**mounts, "/root/.cache/vllm": modal.Volume.from_name(VLLM_CACHE,
 # defines the same images. The rest are exact versions resolved together for Linux and Python 3.12 against that
 # vLLM (vllm 0.34.0 pins torch 2.14.0, torchvision 0.29.0, transformers >=5.16.1,<5.23). Unpinned packages drift
 # between a smoke run and the real one; bump these on purpose, all at once. "started" reports what loaded.
-# fla-core: the Triton kernels for Qwen3.5's gated-DeltaNet layers (most of its layers). Without it transformers
-# runs them on a plain-PyTorch fallback ("The fast path is not available ...") and training is far slower.
-# causal-conv1d is left out: it ships only as source that needs nvcc; only the small short convolution stays on torch.
+# The optional kernel packages a model's fast paths run on (flash-linear-attention, causal-conv1d, mamba-ssm, ...)
+# are not in these lists: which ones a model wants is read from its modeling code, and each is built once per
+# image and installed before the model loads (``fastpath``, ``kernels_ready``).
 VLLM = os.environ.get("OT_VLLM", "")
 if MODE in ("train", "serve", "eval") and not VLLM:
     raise RuntimeError("OT_VLLM is not set: deploy and run this app through OpenTrain (modal_backend sets it)")
 TORCH, TRANSFORMERS = "2.14.0", "5.22.2"
+# the CUDA torch 2.14.0 is built for on PyPI (its nvidia-*-cu13 wheels): what kernel packages compile against
+TORCH_CUDA = "13.0"
 SERVE_TRANSFORMERS = os.environ.get("OT_TRANSFORMERS") or TRANSFORMERS  # the setting serve_transformers, else the pin
 TRAIN_PACKAGES = (f"torch=={TORCH}", "torchvision==0.29.0", "pillow==13.0.0", f"transformers=={TRANSFORMERS}",
-                  "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0",
-                  "fla-core==0.6.1")
+                  "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0")
 LOOP_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}", "peft==0.22.0")
 SERVE_PACKAGES = (f"vllm=={VLLM}", f"transformers=={SERVE_TRANSFORMERS}")
 
 # The CPU cores and memory (MiB) each function asks for next to its GPU: what ``modal_backend.CPU_RATE`` prices.
 CPU, MEMORY = 2.0, 16384
+# what ``kernels_ready`` asks for to compile kernel packages (no GPU): ``modal_backend.BUILD_RATE`` prices it
+BUILD_CPU, BUILD_MEMORY = 16.0, 32768
 
 
 def _cap(env: str, default_h: float) -> int:
@@ -164,6 +169,26 @@ SAFE_ENV = {"HF_XET_HIGH_PERFORMANCE": "1", "VLLM_USE_FLASHINFER_SAMPLER": "0", 
             "HF_HUB_DISABLE_KERNELS": "1", "OT_VLLM": VLLM}
 
 
+def _fast_kernels(spec: dict, say) -> dict[str, str]:
+    """Install the kernel packages the model's fast paths run on (``fastpath``), from the wheels built for
+    this image; ``{package: version, or "fallback"}`` for the run's record. Skipped with extra.kernels "off"."""
+    if (spec.get("extra") or {}).get("kernels") == "off":
+        return {}
+    import fastpath
+
+    try:
+        vol.reload()  # wheels a build just kept
+    except Exception:  # noqa: BLE001 - an open file on the volume blocks a reload; the folder is read anyway
+        pass
+    try:
+        _, sources = fastpath.modeling_sources(spec["base_model"])
+        got = fastpath.install(FASTPATH, fastpath.wanted_in(sources), say)
+    except Exception as e:  # noqa: BLE001 - the run goes on: the libraries' own fallback still trains
+        say(f"could not check the model's kernel packages ({type(e).__name__}: {e}); it runs as transformers loads it")
+        return {}
+    return {p: v or "fallback" for p, v in got.items()}
+
+
 if MODE == "train":
     app = modal.App("opentrain-train")
     train_image = (
@@ -180,6 +205,8 @@ if MODE == "train":
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.py"),
                         "/root/checkpoints.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtime.py"), "/root/runtime.py")
+        .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fastpath.py"),
+                        "/root/fastpath.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
                                      "windows.py"), "/root/windows.py")
     )
@@ -206,10 +233,12 @@ if MODE == "train":
         import runtime
         import torch
 
-        # which kernels a model really runs on is not guessed here per model: the libraries say it themselves
-        # while the model loads (``runtime.Notices``), and the run's measured speed shows what it cost
+        # the kernel packages this model's fast paths run on, from the wheels built for this image, before the
+        # model loads; what still falls back, the libraries say themselves (``runtime.Notices``) and the run's
+        # measured speed shows what it cost
+        fast = _fast_kernels(spec, lambda text: events.put({"event": "notice", "text": text}))
         yield keep({"event": "started", "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
-                    "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "trl")},
+                    "versions": {**{p: pkg_version(p) for p in ("torch", "transformers", "peft", "trl")}, **fast},
                     **runtime.memory()})
 
         def work() -> None:
@@ -347,6 +376,7 @@ if MODE == "train":
         .add_local_file(os.path.join(os.path.dirname(HERE), "defaults.py"), "/root/defaults.py")
         .add_local_file(os.path.join(HERE, "checkpoints.py"), "/root/checkpoints.py")
         .add_local_file(os.path.join(HERE, "runtime.py"), "/root/runtime.py")
+        .add_local_file(os.path.join(HERE, "fastpath.py"), "/root/fastpath.py")
         .add_local_file(os.path.join(os.path.dirname(HERE), "data", "windows.py"), "/root/windows.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(HERE)), "evals", "graders.py"), "/root/graders.py")
     )
@@ -367,8 +397,9 @@ if MODE == "train":
         events: queue.Queue = queue.Queue()
         t0 = time.time()
         keep = EventLog(job_id)
+        fast = _fast_kernels(spec, lambda text: events.put({"event": "notice", "text": text}))
         yield keep({"event": "started", "gpu": torch.cuda.get_device_name(0),
-                    "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "vllm")}})
+                    "versions": {**{p: pkg_version(p) for p in ("torch", "transformers", "peft", "vllm")}, **fast}})
 
         import runtime
 
@@ -400,6 +431,33 @@ if MODE == "train":
             yield keep(ev)
             if ev["event"] in ("done", "error"):
                 return
+
+    # The kernel packages a model's fast paths run on, built once per image on a CPU container that has the CUDA
+    # compiler and the training image's exact packages, and kept on the volume (``fastpath``); every GPU run
+    # after it installs them in seconds. Runs before the GPU container starts, so no GPU waits on a compile.
+    build_image = (
+        modal.Image.from_registry(f"nvidia/cuda:{TORCH_CUDA}.0-devel-ubuntu22.04", add_python="3.12")
+        .entrypoint([])
+        .uv_pip_install(*TRAIN_PACKAGES, "setuptools", "wheel", "ninja", "packaging", "pip")
+        .env(SAFE_ENV)
+        .add_local_file(os.path.join(HERE, "fastpath.py"), "/root/fastpath.py")
+    )
+
+    @app.function(image=build_image, cpu=BUILD_CPU, memory=BUILD_MEMORY, timeout=4 * 3600, volumes=mounts, secrets=_secrets())
+    def kernels_ready(model: str, refresh: bool = False) -> dict:
+        import sys
+
+        sys.path.insert(0, "/root")
+        import fastpath
+
+        lines: list[str] = []
+        vol.reload()
+        kind, sources = fastpath.modeling_sources(model)
+        packages = fastpath.wanted_in(sources)
+        built = fastpath.build(FASTPATH, packages, lines.append, refresh=refresh) if packages else {}
+        vol.commit()
+        return {"model_type": kind, "image": fastpath.image_key(), "packages": packages, "built": built,
+                "lines": lines}
 
 if MODE == "framework":
     # Another framework's loop (TRL, ART, SkyRL: ``opentrain.recipes.frameworks``): its pinned image, its runner script
