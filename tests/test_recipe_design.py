@@ -716,30 +716,30 @@ def test_a_model_the_person_picked_stays_and_another_is_a_suggestion(tmp_path):
     assert _trains(ctx) == "Qwen/Qwen3.5-9B"
 
 
-# ------------------------------------------------------------------ whose words the recipe keeps (02-trl)
+# ------------------------------------------------------------------ whose words the recipe keeps
 
 
-TRL_ASK = ("Bro, I use TRL 1.18.2 a lot. Train me a small model that understands this version and can help me "
-           "write training code and debug it. Run it on Modal.")
-TRL_GOAL = ("a small model that knows TRL 1.18.2 and helps write and debug training code on Modal; a teacher "
-            "writes synthetic examples, SFT on Qwen3.5-4B, a judge grades")  # 02-trl: the agent's plan appended
-TRL_RECIPE = {**RECIPE, "goal": "a TRL 1.18.2 coding helper", "how": "", "data_steps": [],
+LIB_ASK = ("I use acmelib 2.4 a lot. Train me a small model that understands this version and can help me "
+           "write code with it and debug it. Run it on Modal.")
+LIB_GOAL = ("a small model that knows acmelib 2.4 and helps write and debug code with it on Modal; a teacher "
+            "writes synthetic examples, SFT on Qwen3.5-4B, a judge grades")  # the agent's plan appended
+LIB_RECIPE = {**RECIPE, "goal": "an acmelib 2.4 coding helper", "how": "", "data_steps": [],
               "training": {"method": "sft", "why": "demonstrations of the task"},
               "model_why": {"why": "small enough to serve cheaply", "url": "default:a small model"}}
 
 
-def test_the_trl_request_keeps_the_persons_words_and_the_agents_plan_stays_an_idea(live, monkeypatch):
-    """02-trl: the main agent appended a teacher, SFT and a judge to the goal; the goal was stored as the person's
+def test_a_library_request_keeps_the_persons_words_and_the_agents_plan_stays_an_idea(live, monkeypatch):
+    """The main agent appended a teacher, SFT and a judge to the goal; the goal was stored as the person's
     words, so the recipe filed "you said:" for a method they never named."""
     from opentrain.data import datasets as dsm
 
     monkeypatch.setattr(dsm, "peek_hf", lambda hf, **kw: {"id": hf, "license": "cc-by-4.0"})
-    agents_quote = {**TRL_RECIPE, "sources": [{"claim": "SFT", "url": "said:SFT on Qwen3.5-4B"}]}
-    persons_quote = {**TRL_RECIPE, "sources": [{"claim": "TRL 1.18.2, on Modal", "url": "said:TRL 1.18.2"},
+    agents_quote = {**LIB_RECIPE, "sources": [{"claim": "SFT", "url": "said:SFT on Qwen3.5-4B"}]}
+    persons_quote = {**LIB_RECIPE, "sources": [{"claim": "acmelib 2.4, on Modal", "url": "said:acmelib 2.4"},
                                                {"claim": "SFT", "url": "default:sft"}]}
     c = live.client(live.proj)
-    ScriptedProvider.register("trl", [
-        [{"tool": "recipe_design", "input": {"goal": TRL_GOAL}}],
+    ScriptedProvider.register("lib", [
+        [{"tool": "recipe_design", "input": {"goal": LIB_GOAL}}],
         [{"tool": "dataset_peek", "input": {"hf": "mythicinfinity/libritts_r"}}],
         [{"tool": "dataset_peek", "input": {"hf": "example/support"}}],
         [{"tool": "recipe_file", "input": agents_quote}],
@@ -747,15 +747,15 @@ def test_the_trl_request_keeps_the_persons_words_and_the_agents_plan_stays_an_id
         ["Recommended: SFT."],
         ["The recipe: SFT."],
     ])
-    s = c.post("/api/session", {"model": "scripted/trl", "permissions": ALLOW})
-    c.post(f"/api/session/{s['id']}/prompt", {"text": TRL_ASK})
+    s = c.post("/api/session", {"model": "scripted/lib", "permissions": ALLOW})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": LIB_ASK})
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
 
     child = next(x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"])
     msgs = c.get(f"/api/session/{child['id']}/message")
     brief = msgs[0]["parts"][0]["text"]
     heard = [line for line in brief.splitlines() if line[:1].isdigit() and line[1:3] == ". "]
-    assert heard == ["1. " + TRL_ASK]  # version, use and Modal as they wrote them; nothing of the plan
+    assert heard == ["1. " + LIB_ASK]  # version, use and Modal as they wrote them; nothing of the plan
     assert "Goal summary (the main agent's reading of the request" in brief  # its plan, labelled as its reading
     files = [p["tool"] for m in msgs for p in m["parts"] if p["type"] == "tool" and p["tool"]["name"] == "recipe_file"]
     assert files[0]["state"] == "error"
@@ -768,10 +768,10 @@ def test_a_method_the_person_typed_is_their_choice_and_the_data_and_eval_stay_op
     from opentrain.recipes.recipe import get
 
     ctx = _filing(tmp_path)
-    _said(ctx, TRL_ASK + " Use SFT.")
-    text, _ = RD.brief(ctx, TRL_GOAL)
+    _said(ctx, LIB_ASK + " Use SFT.")
+    text, _ = RD.brief(ctx, LIB_GOAL)
     assert "Use SFT." in text
-    sourced = {**TRL_RECIPE, "sources": [{"claim": "SFT", "url": "said:use SFT"},
+    sourced = {**LIB_RECIPE, "sources": [{"claim": "SFT", "url": "said:use SFT"},
                                          {"claim": "lr 1e-4", "url": "https://arxiv.org/abs/2501.00001"}]}
     RD.recipe_file(ctx, **sourced)  # data and eval are the recipe's, sourced by what it saw
     assert get(ctx.project, ctx.session_id)["training"]["method"] == "sft"
@@ -844,10 +844,10 @@ def test_an_older_client_with_only_a_goal_plans_from_it_and_nothing_in_it_is_the
     from opentrain.kernel.tools import recipe_design as RD
 
     ctx = _filing(tmp_path)
-    text, facts = RD.brief(ctx, TRL_GOAL)
-    assert facts["goal"] == TRL_GOAL and f"interpretation, not their choice): {TRL_GOAL}" in text
+    text, facts = RD.brief(ctx, LIB_GOAL)
+    assert facts["goal"] == LIB_GOAL and f"interpretation, not their choice): {LIB_GOAL}" in text
     assert "The person's own words: none in this chat" in text
-    r = D.check({**TRL_RECIPE, "sources": [{"claim": "SFT", "url": "said:SFT on Qwen3.5-4B"}]})
+    r = D.check({**LIB_RECIPE, "sources": [{"claim": "SFT", "url": "said:SFT on Qwen3.5-4B"}]})
     assert RD.unsourced(ctx, r, ctx.session_id) == [
         "sources[0] said:SFT on Qwen3.5-4B is not in any message the person wrote"]
 

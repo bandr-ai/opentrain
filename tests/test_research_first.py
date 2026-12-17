@@ -1,9 +1,5 @@
 """Research is a required step: nothing that trains, is priced or picks the model runs before `recipe design`
-files a recipe. The recipe agent sees the person's own files, and cites them before they are imported.
-
-2026-12-17: across six research-only replays, the main agent picked a model seconds in because a price check
-refused without one, plans and training had no recipe check, and the recipe agent could not open the person's
-chats, so writing and explainer recipes were refused for citing a folder that was not imported."""
+files a recipe. The recipe agent sees the person's own files, and cites them before they are imported."""
 
 import asyncio
 
@@ -63,9 +59,9 @@ def test_the_recipe_agent_sees_the_persons_files_and_cites_a_folder_not_imported
 
     ctx = _filing(tmp_path)
     (tmp_path / "chats").mkdir()
-    (tmp_path / "chats" / "a.jsonl").write_text('{"role": "user", "text": "bro"}\n')
+    (tmp_path / "chats" / "a.jsonl").write_text('{"role": "user", "text": "hello"}\n')
     (tmp_path / "notes.md").write_text("what i want")
-    text, _ = RD.brief(ctx, "a model that writes like me")
+    text, _ = RD.brief(ctx, "a model that answers like our support team")
     assert "project:<path>" in text and "public data is unsearched" not in text
     assert RD.local_path(ctx, "chats/") and not RD.local_path(ctx, "../elsewhere") and not RD.local_path(ctx, "nope/")
     mine = {"name": "chats", "url": "project:chats/", "license": "theirs", "size": "1 file", "use": "train"}
@@ -107,8 +103,8 @@ def test_a_recipe_that_quotes_the_persons_choice_fixes_the_model(tmp_path):
 
 
 def test_an_import_that_drops_most_rows_as_duplicates_says_so_and_a_wrong_one_can_be_deleted(tmp_path):
-    """2026-12-17, 0/8 replay: 8 attempts per task imported with input_key=task kept 40 of 320 rows, silently; the
-    agent then marked the bad dataset "SUPERSEDED. Do not use" because nothing could remove it."""
+    """Several rows per key collapse to one on import: the import says how many it dropped, and a dataset
+    imported wrong can be deleted."""
     import json
 
     from opentrain.kernel.tools.data import dataset_edit, dataset_import
@@ -131,8 +127,7 @@ def test_an_import_that_drops_most_rows_as_duplicates_says_so_and_a_wrong_one_ca
 
 
 def test_model_search_can_ask_for_rerankers_and_says_they_train_custom(monkeypatch, tmp_path):
-    """Every replay searched one model family by name and only language models could come back: a reranker for
-    "pick the best 2 results, on every search" was never a candidate."""
+    """Model search can ask for other kinds of model than language models, and says they train custom."""
     from opentrain.kernel.tools.train import model_search
     from opentrain.recipes import models
 
@@ -156,25 +151,25 @@ def test_model_search_can_ask_for_rerankers_and_says_they_train_custom(monkeypat
 
 
 def test_a_github_link_is_read_at_the_version_it_names():
-    """02-trl replay: the v1.18.2 release page came back empty and the repo at that tag was never opened."""
+    """A file, a folder or a release on GitHub is read at the ref the link names."""
     from opentrain.recipes import research as R
 
     def get(url, timeout=20):
-        assert url == "https://raw.githubusercontent.com/huggingface/trl/v1.18.2/trl/trainer/sft_config.py"
-        return b"class SFTConfig:\n    max_length: int = 1024\n"
+        assert url == "https://raw.githubusercontent.com/example-org/lib/v2.4.0/lib/core/config.py"
+        return b"class Config:\n    max_length: int = 1024\n"
 
     def get_json(url):
-        if url.endswith("/releases/tags/v1.18.2"):
-            return {"name": "v1.18.2", "published_at": "2026-11-02T00:00:00Z", "body": "Fix GRPO loss scaling"}
-        assert "/contents/trl/trainer?ref=v1.18.2" in url
-        return [{"type": "file", "path": "trl/trainer/sft_config.py"}]
+        if url.endswith("/releases/tags/v2.4.0"):
+            return {"name": "v2.4.0", "published_at": "2026-11-02T00:00:00Z", "body": "Fix loss scaling"}
+        assert "/contents/lib/core?ref=v2.4.0" in url
+        return [{"type": "file", "path": "lib/core/config.py"}]
 
-    text, via = R.read_page("https://github.com/huggingface/trl/blob/v1.18.2/trl/trainer/sft_config.py", get, get_json)
+    text, via = R.read_page("https://github.com/example-org/lib/blob/v2.4.0/lib/core/config.py", get, get_json)
     assert "max_length" in text and via == "github-raw"
-    text, via = R.read_page("https://github.com/huggingface/trl/releases/tag/v1.18.2", get, get_json)
-    assert "Fix GRPO loss scaling" in text and via == "github-api"
-    text, _ = R.read_page("https://github.com/huggingface/trl/tree/v1.18.2/trl/trainer", get, get_json)
-    assert "sft_config.py" in text and "at v1.18.2" in text
+    text, via = R.read_page("https://github.com/example-org/lib/releases/tag/v2.4.0", get, get_json)
+    assert "Fix loss scaling" in text and via == "github-api"
+    text, _ = R.read_page("https://github.com/example-org/lib/tree/v2.4.0/lib/core", get, get_json)
+    assert "config.py" in text and "at v2.4.0" in text
 
 
 def test_a_page_that_loads_by_script_is_read_again_through_a_reader():
@@ -192,17 +187,17 @@ def test_a_page_that_loads_by_script_is_read_again_through_a_reader():
 
 
 def test_a_paper_read_with_no_matching_section_gives_the_abstract_and_outline():
-    """Decision-model replay: FIRST came back with sections null; the agent moved on without its abstract."""
+    """A paper with no section matching the ask still gives its abstract and outline."""
     from opentrain.recipes import research as R
 
-    page = ('<title>FIRST</title><h2 class="ltx_title ltx_title_section">Abstract</h2><p>Single token decoding makes '
-            'listwise reranking fast.</p><h2 class="ltx_title ltx_title_section">4 Experiments</h2><p>Results.</p>')
+    page = ('<title>A paper</title><h2 class="ltx_title ltx_title_section">Abstract</h2><p>The method is '
+            'fast.</p><h2 class="ltx_title ltx_title_section">4 Experiments</h2><p>Results.</p>')
     out = R.read("2406.15657", ["latency"], get=lambda url, timeout=30: page.encode())
     assert out["sections"] is None and "outline" in out and "ask again" in out["next"]
 
 
 def test_a_project_path_in_the_mix_is_told_to_be_named(monkeypatch):
-    """2026-12-17 replay: explainer and zero-hints filed mix 'project:chats/' and were refused as a bad name."""
+    """A project:<path> in the mix is where a dataset comes from, not its name: the refusal says to name it."""
     from types import SimpleNamespace
 
     from opentrain.kernel.tools import recipe_design as rd
