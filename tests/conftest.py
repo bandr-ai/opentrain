@@ -63,6 +63,15 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_meaning_search(monkeypatch):
+    """`recipe design` searches the person's own words before the agent starts: offline in tests, finding nothing,
+    unless a test fakes it."""
+    from opentrain.kernel.tools import recipe_design
+
+    monkeypatch.setattr(recipe_design, "_found", lambda q: [])
+
+
+@pytest.fixture(autouse=True)
 def _no_modal_containers(monkeypatch):
     """No test stops real Modal containers: a redeploy's retirement of the old ones is recorded, not run."""
     from opentrain.recipes.backends import modal_backend

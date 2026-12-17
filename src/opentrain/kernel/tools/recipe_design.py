@@ -129,7 +129,8 @@ def _goal(ctx, goal: str | None) -> str:
 WITHHELD = "(withheld: this message repeats a sealed eval task's text)"
 
 
-def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str, dict[str, Any]]:
+def brief(ctx, goal: str, tried: str = "", observations: str = "",
+          meaning: list[str] | None = None) -> tuple[str, dict[str, Any]]:
     """What the recipe agent needs, each part labelled by who it comes from: the person's own messages (the only
     choices that are theirs), the main agent's goal summary and observations, what was tried, the model and
     trainer, and the data here. The recipes that already exist are left out on purpose: the agent searches first,
@@ -142,6 +143,8 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
     if steps := person_approvals(ctx, _chat(ctx)):
         lines.append("Plan steps the person approved (each backs an approved:<step words> source; a step they "
                      "dropped backs nothing): " + "; ".join(steps))
+    if meaning:
+        lines += ["", *meaning]
     lines += ["",
              f"Goal summary (the main agent's reading of the request; anything it adds to their words is its "
              f"interpretation, not their choice): {goal}"]
@@ -193,8 +196,8 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
               "that has no source):",
               f"- Data: {known['data']}",
               f"- Method and settings: {known['method']}",
-              "", "Search with these facts and the task in your own words, never the person's messages, code, repo "
-              "names or data: " + known["context"],
+              "", "Search for the method and the data in the field's terms. A query may use the person's own name "
+              "for what they want; never their full messages, code, repo names or data: " + known["context"],
               "", "Every choice in the recipe needs a source: what the person said or approved in the plan, a "
               "measured run, or a page or paper you opened or a search returned in this design; an OpenTrain default "
               "is marked as one. File with `recipe file`, then reply: the recommended recipe, what else you "
@@ -223,16 +226,91 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
     return {"data": data, "method": method, "context": context}
 
 
+ASKED_WORDS = 40   # one sentence of theirs at most: it leaves this machine as a query
+CARD_WORDS = 6     # model cards match a name, not a sentence
+MEANING_WAIT = 60.0
+
+
+def _asked(ctx, asked_for: Any) -> list[str]:
+    """The person's own words for what they want, as the main agent copied them: each must appear, word for word,
+    in one of their messages, so the search below is of what they said, not of anyone's reading of it."""
+    asked = [" ".join(str(a).split()) for a in ([asked_for] if isinstance(asked_for, str) else asked_for or [])]
+    asked = list(dict.fromkeys(a for a in asked if a))[:3]
+    heard = person_words(ctx)
+    if not heard:
+        return []
+    if not asked:
+        raise ToolError("asked_for: copy, word for word from their messages, what they asked for: the sentence "
+                        "that says what they want and their own name for it (\"a small fast decision model\")")
+    bad = [a for a in asked if not quoted(heard, a)]
+    if bad:
+        raise ToolError(f"asked_for must be the person's own words, copied exactly from their messages; not "
+                        f"found word for word: {'; '.join(bad)}")
+    if long := [a for a in asked if len(_words(a)) > ASKED_WORDS]:
+        raise ToolError(f"asked_for: one sentence at most ({ASKED_WORDS} words) each; too long: {long[0][:60]}…")
+    if R.leaks(asked, _sealed_texts(ctx)):
+        raise ToolError("asked_for repeats text from a sealed task: copy only what they asked for")
+    return asked
+
+
+def _found(q: str) -> list[str]:
+    """One search of ``q`` as written: the model cards that use it (a short name only) and the web, papers and
+    practice. Lines for the brief; a source that fails is left out."""
+    from opentrain.recipes import models
+
+    out: list[str] = []
+    if len(_words(q)) <= CARD_WORDS:
+        try:
+            cards = models.search_cards(q, limit=8)
+        except Exception:  # noqa: BLE001 - the Hub is unreachable: the web results still stand
+            cards = []
+        for c in cards[:8]:
+            tags = str(c.get("tags") or "").strip("[]").replace("'", "")
+            base = str(c.get("base_model") or "").strip("[]").replace("'", "")
+            out.append(f"  - model {c['id']} ({tags[:120]}"
+                       + (f"; built on {base}" if base and base != "None" else "") + f"): {c.get('url', '')}")
+    try:
+        res = R.search([q], limit=6)
+    except Exception:  # noqa: BLE001
+        res = {}
+    for p in (res.get("papers") or [])[:5]:
+        out.append(f"  - paper {p.get('title', '')}: {p.get('url', '')}")
+    for p in (res.get("practice") or [])[:8]:
+        out.append(f"  - {p.get('source', 'page')} {str(p.get('title', ''))[:110]}: {p.get('url', '')}")
+    return out
+
+
+async def meaning(asked: list[str], find=None) -> list[str]:
+    """The brief's lines with what a search of the person's own words found, before anyone's reading of them: run
+    every time, so finding out what a term means never waits on the agent noticing it does not know."""
+    import asyncio
+
+    if not asked:
+        return []
+    find = find or _found
+    try:
+        found = await asyncio.wait_for(asyncio.gather(*(asyncio.to_thread(find, q) for q in asked)), MEANING_WAIT)
+    except Exception:  # noqa: BLE001 - too slow or down: the agent searches itself
+        return []
+    lines = ["What their own words find, searched as they wrote them before anyone reworded them. Read what these "
+             "say a term means before deciding what kind of model this is; open the ones you use."]
+    for q, rows in zip(asked, found):
+        lines.append(f'"{q}":' if rows else f'"{q}": nothing found; read it as plain words.')
+        lines += rows
+    return lines
+
+
 async def recipe_design(ctx, goal: str | None = None, tried: str = "",
-                        observations: str = "") -> ToolResult:
+                        observations: str = "", asked_for: Any = None) -> ToolResult:
     from opentrain.kernel.tools.general import _subagent
 
     goal = _goal(ctx, goal)
     if R.leaks([goal, tried or "", observations or ""], _sealed_texts(ctx)):
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
+    asked = _asked(ctx, asked_for)
     chat = _chat(ctx)
     started = time.time()
-    text, _facts = brief(ctx, goal, tried, observations)
+    text, _facts = brief(ctx, goal, tried, observations, await meaning(asked))
     if R.leaks([text], _sealed_texts(ctx)):  # the whole brief, as the recipe agent would read it
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
     searxng.address()  # warm the local web search while the agent looks at datasets; never waits
@@ -755,12 +833,15 @@ def tools() -> list[Tool]:
           "with its source. The recipe becomes this chat's data and training recipe (its settings the starting points "
           "for its method's rung) and a page on the Live tab. "
           "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "
-          "`goal`: what the model should do, in a line (defaults to the chat's goal). Never a plan of your own: it "
-          "researches first. `observations`: what you checked, each "
+          "`asked_for`: what they asked for, copied word for word from their messages: the sentence that says "
+          "what they want, and their own name for it (\"a small fast decision model\"), 1 to 3 quotes; they are "
+          "searched as written before the design starts. Never a project, company or person's name. "
+          "`goal`: what the model should do, in a line (defaults to the chat's goal), keeping their name for the "
+          "thing. Never a plan of your own: it researches first. `observations`: what you checked, each "
           "with where (a file, a run, a tool's result). Never their code, repo names or data rows. `tried`: after "
           "a run fell short, what ran and the numbers.",
-          S({"goal": {"type": "string"}, "observations": {"type": "string"},
-             "tried": {"type": "string"}}, []), recipe_design,
+          S({"asked_for": {"type": "array", "items": {"type": "string"}}, "goal": {"type": "string"},
+             "observations": {"type": "string"}, "tried": {"type": "string"}}, ["asked_for"]), recipe_design,
           title=lambda a: "recipe: " + (a.get("goal") or "design")[:60]),
         T("recipe_library", "The recipes that already exist for a goal: OpenTrain's measured runs, past runs on this "
           "machine with their gain, and the closest saved recipes with how they did. Candidates to compare with "

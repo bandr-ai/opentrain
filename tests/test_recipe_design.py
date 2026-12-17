@@ -173,7 +173,7 @@ def test_recipe_agent_searches_compares_and_files_a_recipe_whose_every_source_it
     c = live.client(live.proj)
     ScriptedProvider.register("rd", [
         # the main agent hands the goal over
-        [{"tool": "recipe_design", "input": {"goal": RECIPE["goal"]}}],
+        [{"tool": "recipe_design", "input": {"goal": RECIPE["goal"], "asked_for": ["design the recipe"]}}],
         # the recipe agent, in its own session
         [{"tool": "recipe_library", "input": {}}],  # what exists: open whenever it helps
         [{"tool": "dataset_search", "input": {"queries": ["tts speech dataset", "call center audio"]}}],
@@ -741,7 +741,8 @@ def test_a_library_request_keeps_the_persons_words_and_the_agents_plan_stays_an_
                                                {"claim": "SFT", "url": "default:sft"}]}
     c = live.client(live.proj)
     ScriptedProvider.register("lib", [
-        [{"tool": "recipe_design", "input": {"goal": LIB_GOAL}}],
+        [{"tool": "recipe_design", "input": {"goal": LIB_GOAL, "asked_for": [
+            "Train me a small model that understands this version"]}}],
         [{"tool": "dataset_peek", "input": {"hf": "mythicinfinity/libritts_r"}}],
         [{"tool": "dataset_peek", "input": {"hf": "example/support"}}],
         [{"tool": "recipe_file", "input": agents_quote}],
@@ -906,10 +907,11 @@ def test_a_message_that_repeats_a_sealed_task_never_reaches_the_recipe_agent(tmp
         return ToolResult("notes", title="", metadata={})
 
     monkeypatch.setattr(general, "_subagent", subagent)
+    monkeypatch.setattr(RD, "_found", lambda q: [])
     ctx = _chat(tmp_path)
     _said(ctx, "train a coding helper")
     _said(ctx, "make sure it can do this: " + sealed)
-    asyncio.run(RD.recipe_design(ctx, goal="a coding helper"))
+    asyncio.run(RD.recipe_design(ctx, goal="a coding helper", asked_for=["a coding helper"]))
     assert seen and "QuotaError" not in seen[0] and RD.WITHHELD in seen[0] and "train a coding helper" in seen[0]
 
 
@@ -945,6 +947,40 @@ def test_a_suggested_model_tells_the_main_agent_how_to_switch_to_it(tmp_path, mo
         return ToolResult("filed", title="", metadata={})
 
     monkeypatch.setattr(general, "_subagent", subagent)
-    out = asyncio.run(RD.recipe_design(ctx, goal="a support helper")).output
+    monkeypatch.setattr(RD, "_found", lambda q: [])
+    out = asyncio.run(RD.recipe_design(ctx, goal="a support helper", asked_for=["use qwen3.5-4b"])).output
     assert _trains(ctx) == "Qwen/Qwen3.5-4B"
     assert "`recipe trainer base_model=Qwen/Qwen3.5-9B`" in json.loads(out)["next"]
+
+
+def test_the_persons_own_words_are_searched_as_written_before_the_design_starts(tmp_path, monkeypatch):
+    """The recipe agent read "a small fast decision model" as plain words and searched reranking: what the person's
+    term means was never looked up, since it did not feel unsure. Their words are searched, as written, every time,
+    and what that finds comes first in the brief, before the main agent's reading of them."""
+    import asyncio
+
+    from opentrain.kernel.tool import ToolError, ToolResult
+    from opentrain.kernel.tools import general
+    from opentrain.kernel.tools import recipe_design as RD
+
+    searched, seen = [], []
+    monkeypatch.setattr(RD, "_found", lambda q: searched.append(q) or (
+        ["  - model org/agent-x (decision): https://huggingface.co/org/agent-x"] if "decision" in q else []))
+
+    async def subagent(ctx, agent, text, **kw):
+        seen.append(text)
+        return ToolResult("notes", title="", metadata={})
+
+    monkeypatch.setattr(general, "_subagent", subagent)
+    ctx = _chat(tmp_path)
+    _said(ctx, "bro i want a small fast decision model for my research agent. train it on modal")
+    with pytest.raises(ToolError, match="word for word"):  # their reading, not their words
+        asyncio.run(RD.recipe_design(ctx, goal="a reranker", asked_for=["a small fast reranker"]))
+    with pytest.raises(ToolError, match="asked_for"):
+        asyncio.run(RD.recipe_design(ctx, goal="a reranker"))
+    asyncio.run(RD.recipe_design(ctx, goal="a reranker", asked_for=["a small fast decision model", "for my research agent"]))
+    assert searched == ["a small fast decision model", "for my research agent"]
+    text = seen[0]
+    assert "org/agent-x" in text and '"for my research agent": nothing found; read it as plain words.' in text
+    assert text.index("What their own words find") < text.index("Goal summary")
+    assert "never the person's messages" not in text and "never their full messages, code" in text
