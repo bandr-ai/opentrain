@@ -346,10 +346,6 @@ pre.err { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; min-w
 .ask { border: 1px solid var(--warn); padding: 12px 14px; display: grid; gap: 10px; background: var(--raised); }
 .ask h3 { font-weight: 400; }
 .ask .what { font-size: var(--fs-s); }
-.ask .opts { display: flex; gap: 8px; flex-wrap: wrap; }
-.ask .opt { border: 1px solid var(--line-strong); background: transparent; padding: 5px 12px; cursor: pointer; text-align: left; font-size: var(--fs-s); }
-.ask .opt:hover { background: var(--hover); }
-.ask .opt.on { border-color: var(--text); background: var(--hover); font-weight: 700; }
 
 .composer { display: grid; grid-template-columns: auto minmax(0, 1fr); border: 1px solid var(--line-strong); background: var(--raised); }
 .composer:focus-within { border-color: var(--text); }
@@ -856,14 +852,8 @@ body.resizing iframe { pointer-events: none; }
 
 /* a question: one click answers it; the recommended option is marked and taken if nobody answers in time */
 .ask { border-radius: 0; }
-.ask-k { display: flex; align-items: center; gap: 8px; font-size: var(--fs-xs); color: var(--bad); font-weight: 600; }
 .ask-left { margin-left: auto; text-transform: none; letter-spacing: 0; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-.ask-q { display: grid; gap: 8px; }
 .ask h3 { font-weight: 600; font-size: var(--fs); line-height: 1.4; }
-.ask .opt { border-radius: 0; color: var(--text); display: inline-flex; align-items: center; gap: 8px; }
-.ask .opt.rec { border-color: var(--text); }
-.ask .opt.ghost { border-style: dashed; color: var(--muted); }
-.rec-tag { font-size: 11px; color: var(--muted); border-left: 1px solid var(--line-strong); padding-left: 8px; }
 
 /* ------------------------------------------------------------------ now: the run, live */
 .now { padding: 18px 28px 48px; display: grid; gap: 18px; }
@@ -911,7 +901,6 @@ details.now-log[open] summary { margin-bottom: 4px; }
 .kind { display: inline-block; font-size: 11.5px; color: var(--muted); background: var(--sunken); border-radius: 0; padding: 1px 6px; }
 .art-inline { border-radius: 0; background: var(--raised); }
 .ask { border-color: var(--line-strong); }
-.ask-k { color: var(--bad); }
 .btn.primary { font-weight: 600; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .link-ish { color: var(--link); }
