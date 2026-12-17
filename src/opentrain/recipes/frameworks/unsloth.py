@@ -39,7 +39,9 @@ FRAMEWORK = External(
           f"vllm=={SERVE_VLLM}", "peft==0.22.0", "datasets==5.2.0", "accelerate==1.16.0", "bitsandbytes==0.51.0",
           "pillow==13.0.0"),
     methods=("sft", "rl", "opd"),
-    options={"sft": ("lora_target",), "rl": ("length_penalty", "lora_target"), "opd": ("lora_target",)},
+    # thinking: the host stamps it on every row (``modal_backend.template_rows``) and the runner renders with it
+    options={"sft": ("thinking", "lora_target"), "rl": ("thinking", "length_penalty", "lora_target"),
+             "opd": ("thinking", "lora_target")},
     docs="unsloth main @ 9daf086: FastLanguageModel.from_pretrained(fast_inference=...) / get_peft_model, then "
          "trl 1.19.0 SFTTrainer, GRPOTrainer, trl.experimental.gkd.GKDTrainer",
     # no statistics call to the Hub on load; its compile cache in the container; vLLM in this process

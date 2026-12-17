@@ -52,6 +52,16 @@ def test_methods_each_framework_lacks_are_refused_with_where_they_run():
     assert "trl@modal" in frameworks.where("opd") and "art@modal" not in frameworks.where("opd")
 
 
+@pytest.mark.parametrize("name", ["trl", "unsloth"])
+@pytest.mark.parametrize("method", ["sft", "rl", "opd"])
+def test_thinking_is_accepted_where_the_runner_renders_with_it(name, method):
+    # the host stamps it on every row as chat_template_kwargs, and every method of these runners reads it there
+    frameworks.check(_spec(method, name, thinking=True, teacher="t"), "modal")
+    spec = _spec(method, name, thinking=True)
+    rows = modal_backend.template_rows(spec, ROWS)
+    assert all(r.get("chat_template_kwargs") for r in rows)
+
+
 def test_a_setting_a_runner_does_not_apply_is_refused():
     frameworks.check(_spec(length_penalty=0.2, lora_target="attention"), "modal")  # TRL applies both for rl
     with pytest.raises(ValueError, match="does not apply lora_target"):
