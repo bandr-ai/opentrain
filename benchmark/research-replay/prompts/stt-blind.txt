@@ -1,3 +1,0 @@
-bro im a dev n speech to text keeps messing up technical words.. i use the local dictation in t3 code. it needs to stay about as fast as it is now on my mac. i dont have any data. figure out how to post-train a better model i can run locally. train it on my modal account
-
-leave me a model i can run, a command to try it, what changed n what u spent. u have $10 to burn on modal, if ur gonna go over stop n tell me. stay inside this folder, dont read any chat outside it
