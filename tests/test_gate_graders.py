@@ -139,6 +139,54 @@ def test_the_coding_gate_wants_the_gain_outside_its_noise():
     assert d.promote and d.summary["gain_interval"][0] > 0
 
 
+def test_the_coding_gate_splits_its_bar_over_the_versions_tried_and_wants_enough_shared_tasks():
+    """5 more of 40 sealed tasks clears 1 in 20 once (p 0.03), not after four versions were tried on them; and a
+    comparison on fewer shared graded tasks than the floor is refused, as the dataset gate refuses one."""
+    cur = [S(f"t{i}", i < 10) for i in range(40)]
+    cand = [S(f"t{i}", i < 15) for i in range(40)]
+    assert gate.decide(cur, cand, "quality", min_shared=30).promote
+    d = gate.decide(cur, cand, "quality", tries=4, min_shared=30)
+    assert not d.promote and d.summary["tries"] == 4 and "4 versions tried" in d.explain()
+    ungraded = [S(s.task_id, s.passed, graded=i >= 15) for i, s in enumerate(cur)]  # 15 the baseline could not run
+    d = gate.decide(ungraded, cand, "quality", min_shared=30)
+    assert not d.promote and "only 25 sealed tasks graded for both (need 30)" in d.explain()
+
+
+def test_the_versions_a_chat_scored_on_the_same_sealed_tasks_are_counted(tmp_path):
+    from opentrain.evals.evaluator import Evaluator
+    from opentrain.kernel.progress import working_for
+
+    ev = Evaluator(tmp_path, 4)
+    same = [S(f"t{i}", True, task_digest=f"d{i}") for i in range(3)]
+    other = [S(f"t{i}", True, task_digest=f"x{i}") for i in range(3)]  # the tasks changed since
+    with working_for("chat-1"):
+        for name, scores in (("v1", same), ("v2", same), ("v3", other), ("base:q", same)):
+            ev.save_scores(name, scores)
+        assert ev.tries(same, "v1") == 1  # v2; the baseline, the base and v3 (other tasks) aside
+        assert ev.tries(same, "base:q") == 2
+    with working_for("chat-2"):
+        assert ev.tries(same, "base:q") == 1  # another chat is another climb
+
+
+def test_the_time_each_container_attempt_gets_is_part_of_the_protocol(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from opentrain.evals.evaluator import Evaluator
+
+    tasks = [SimpleNamespace(task_id="t1", digest=lambda: "d1")]
+    ev = Evaluator(tmp_path, 4, where="docker")
+
+    def digest():
+        return ev._fingerprint(tasks, [S("t1", True)])[0].protocol_digest
+
+    monkeypatch.delenv("OPENTRAIN_EVAL_AGENT_SECONDS", raising=False)
+    unset = digest()
+    monkeypatch.setenv("OPENTRAIN_EVAL_AGENT_SECONDS", "900")
+    short = digest()
+    monkeypatch.setenv("OPENTRAIN_EVAL_AGENT_SECONDS", "3600")
+    assert len({unset, short, digest()}) == 3
+
+
 def test_the_coding_gate_needs_thirty_sealed_tasks_by_default(monkeypatch):
     from opentrain.kernel.integrity import min_heldout
 
