@@ -357,13 +357,16 @@ class Runner:
         return self._remind(turn, autonomy.KEEP_GOING.format(left=autonomy.say_left(left)))
 
     def _out_of_time(self, sid: str) -> bool:
-        """No more tool calls: a timed run's time is up, or its final report is being written."""
+        """No more tool calls, in the chat or any of its subagents: a timed run's time is up, or its final report
+        is being written."""
         from opentrain.kernel import autonomy
+        from opentrain.kernel.plan import root_session
 
         try:
-            if (self.project.session(sid).get("metadata") or {}).get("auto_reporting"):
+            root = root_session(self.project, sid)
+            if (self.project.session(root).get("metadata") or {}).get("auto_reporting"):
                 return True
-            return self._timed_root(sid) and (autonomy.time_left(self.project, sid) or 0) <= 0
+            return self._timed_root(root) and (autonomy.time_left(self.project, root) or 0) <= 0
         except Exception:  # noqa: BLE001 - a check is a help, never a reason to fail a call
             return False
 

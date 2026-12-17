@@ -302,3 +302,24 @@ def test_without_a_time_limit_finished_work_is_still_left_alone(live):
     c, s = _session(live, "t4", [["All done: shipped."], ["unused"]], metadata={"autonomous": True})
     _run(c, s["id"], "go")
     assert _synthetic(c, s["id"]) == []
+
+
+def test_subagents_get_the_chats_clock_and_stop_with_it(live):
+    """The recipe, framework, data and check subagents plan to the same end time as their chat, and none of
+    them runs a tool once it is up."""
+    import time
+
+    from opentrain.kernel import autonomy
+    from opentrain.kernel.context import system_prompt
+
+    until = time.time() + 3600
+    c, s = _session(live, "t6", [["x"]], metadata={"autonomous": True, "auto_minutes": 60, "auto_until": until})
+    p = live.hub.project(live.proj)
+    child = p.create_session(title="sub", agent="recipe", parent_id=s["id"])
+    agent = p.services["agents"].get("recipe")
+    end = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
+    assert f"You have until {end}" in system_prompt(p, agent, None, child["id"])
+    runner = p.services["runner"]
+    assert not runner._out_of_time(child["id"])
+    p.store.update("session", s["id"], {"metadata": {"auto_until": time.time() - 1}})
+    assert autonomy.time_left(p, child["id"]) == 0 and runner._out_of_time(child["id"])
