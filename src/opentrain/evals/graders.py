@@ -367,6 +367,34 @@ def controls(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *, 
     return [f"it {what} on {len(labels)} of {len(cases)} rows ({', '.join(dict.fromkeys(labels[:3]))})" for what, labels in found.items()]
 
 
+def variants(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *,
+             directory: Path | None = None) -> dict[str, Any] | None:
+    """How a grader treats the reference answer as given, with its letter case changed, and with its spacing
+    changed, on a few rows (``cases`` as for ``controls``): counts that pass, plus ``controls``' findings. Local
+    and free; None for a judge (every call would be paid). It reports, it does not rule: whether case or spacing
+    should matter is the task's rule, which the agent knows and this does not."""
+    if spec.get("type") == "judge":
+        return None
+    tally: dict[str, list[int]] = {"reference": [0, 0], "case changed": [0, 0], "spacing changed": [0, 0]}
+    for _label, prompt, ref in cases:
+        if not ref:
+            continue
+        spaced = "  " + re.sub(r"(\S)\s+(\S)", r"\1  \2", ref.strip()) + " \n"
+        for what, answer in (("reference", ref), ("case changed", ref.swapcase()), ("spacing changed", spaced)):
+            if what != "reference" and answer == ref:
+                continue
+            try:
+                ok = grade(spec, prompt, answer, ref, directory=directory).passed
+            except GraderError:
+                ok = False
+            tally[what][0] += int(bool(ok))
+            tally[what][1] += 1
+    out: dict[str, Any] = {k: f"{p}/{n} pass" for k, (p, n) in tally.items() if n}
+    problems = controls(spec, cases, directory=directory)
+    out["controls"] = "; ".join(problems) if problems else "empty and wrong answers fail, the reference passes"
+    return out
+
+
 def fingerprint(spec: dict[str, Any], directory: Path | None = None) -> str:
     """What a grader is, as a hash: its spec, and the code it runs now. For a python grader, its file; for a
     command grader, every file the command names, the project's own Python modules those scripts import
