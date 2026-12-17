@@ -14,8 +14,8 @@ In it:
   approved plan has no steps left, the run ends there, and a closing offer ("Anything else?") is not a question.
 
 A time limit (``metadata.auto_minutes``, chosen beside the switch: 1h, 4h, 24h, any number of minutes, or none
-for "until done") changes when the run ends. Until ``metadata.auto_until`` (stamped when the mode is turned on, or
-at the chat's first step), the agent is pushed on even once the work is finished: to check it and keep improving
+for "until done") changes when the run ends. Until ``metadata.auto_until`` (stamped when the mode is turned on in a chat
+already under way, else at its first step), the agent is pushed on even once the work is finished: to check it and keep improving
 toward the goal. Only three replies in a row with no work in them end it early. Once the time is up the cutoff is
 hard (``Runner.cutoff``, within ``Runner.DEADLINE_EVERY`` seconds): the turn and its subagents are stopped, every
 job of the chat is cancelled (a training run ends at its next step, keeping its adapter), autonomous mode turns
@@ -148,7 +148,8 @@ _KEEP = object()
 
 def set_mode(project: Any, sid: str, on: bool, minutes: Any = _KEEP) -> dict[str, Any]:
     """Turn the mode on or off for a chat; turning it on settles everything already waiting on the person.
-    ``minutes``: the run's time limit, counted from now (None or 0: until done); left out, the limit stays."""
+    ``minutes``: the run's time limit (None or 0: until done), counted from now in a chat with messages, else from
+    its first step; left out, the limit stays."""
     from opentrain.kernel.plan import reopen_if_autonomous, root_session
 
     root = root_session(project, sid)
@@ -159,7 +160,9 @@ def set_mode(project: Any, sid: str, on: bool, minutes: Any = _KEEP) -> dict[str
         m = float(minutes or 0)
         if m < 0:
             raise ValueError("minutes must be 0 or more")
-        meta.update({"auto_minutes": m or None, "auto_until": time.time() + m * 60 if m else None,
+        # the clock starts when the work does: now in a chat already under way, else at its first step
+        started = bool(project.store.find("message", session_id=root, limit=1))
+        meta.update({"auto_minutes": m or None, "auto_until": time.time() + m * 60 if m and started else None,
                      "auto_time_up": None, "auto_nudges": None})
     session = project.store.update("session", root, {"metadata": meta})
     settled = settle_waiting(project, sid) if on else {}

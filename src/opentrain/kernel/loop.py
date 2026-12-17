@@ -245,7 +245,10 @@ class Runner:
             self.wake(sid)
 
     def prompt(self, sid: str, text: str, *, delivery: str = "steer", agent: str | None = None,
-               model: str | None = None, synthetic: bool = False, files: list[str] | None = None) -> dict[str, Any]:
+               model: str | None = None, synthetic: bool = False, files: list[str] | None = None,
+               hidden: bool = False) -> dict[str, Any]:
+        """``hidden`` (with ``synthetic``): the agent gets it, the chat does not show it (autonomous mode's own
+        prompts: turned on, keep going, write the report)."""
         self.project.session(sid)
         if delivery not in ("steer", "queue"):
             raise ValueError("delivery must be steer or queue")
@@ -253,7 +256,8 @@ class Runner:
         if patch:
             self.store.update("session", sid, patch)
         item = self.store.create("inbox", {"session_id": sid, "text": text, "delivery": delivery, "status": "pending",
-                                           "synthetic": synthetic, "files": files or [], "time": {"created": _now()}})
+                                           "synthetic": synthetic, "files": files or [], "time": {"created": _now()},
+                                           **({"hidden": True} if hidden and synthetic else {})})
         if not synthetic and delivery == "steer" and self._waiting_on_person(sid):
             # The turn is blocked on a proposal, question or permission, so a steering message would
             # sit in the inbox until someone clicks. The message is the answer: show it now and hand
@@ -323,7 +327,7 @@ class Runner:
         if self._declined(turn) and not asked:  # still asking nobody is not a decision; anything else is
             return False
         self.store.update("session", sid, {"metadata": {"auto_nudges": given + 1}})
-        return self._remind(turn, autonomy.NUDGE)
+        return self._remind(turn, autonomy.NUDGE, hidden=True)
 
     def _timed_root(self, sid: str) -> bool:
         """A chat (not a subagent: it reports back to its parent) in autonomous mode with a time limit."""
@@ -354,16 +358,19 @@ class Runner:
         turn.idle = turn.idle + 1 if self._declined(turn) else 0
         if turn.idle >= autonomy.TIMED_IDLE:
             return False
-        return self._remind(turn, autonomy.KEEP_GOING.format(left=autonomy.say_left(left)))
+        return self._remind(turn, autonomy.KEEP_GOING.format(left=autonomy.say_left(left)), hidden=True)
 
     def _out_of_time(self, sid: str) -> bool:
-        """No more tool calls: a timed run's time is up, or its final report is being written."""
+        """No more tool calls, in the chat or any of its subagents: a timed run's time is up, or its final report
+        is being written."""
         from opentrain.kernel import autonomy
+        from opentrain.kernel.plan import root_session
 
         try:
-            if (self.project.session(sid).get("metadata") or {}).get("auto_reporting"):
+            root = root_session(self.project, sid)
+            if (self.project.session(root).get("metadata") or {}).get("auto_reporting"):
                 return True
-            return self._timed_root(sid) and (autonomy.time_left(self.project, sid) or 0) <= 0
+            return self._timed_root(root) and (autonomy.time_left(self.project, root) or 0) <= 0
         except Exception:  # noqa: BLE001 - a check is a help, never a reason to fail a call
             return False
 
@@ -431,7 +438,7 @@ class Runner:
             if stopped else ""
         cost = float(self.project.session(sid).get("cost") or 0)
         self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat"), delivery="queue",
-                    synthetic=True)
+                    synthetic=True, hidden=True)
         return {"stopped_jobs": stopped}
 
     def _timed_continue(self, sid: str) -> None:
@@ -441,8 +448,8 @@ class Runner:
         if self._timed_root(sid) and (autonomy.time_left(self.project, sid) or 0) > 0 and not self._pending(sid):
             left = autonomy.time_left(self.project, sid) or 0
             self.store.create("inbox", {"session_id": sid, "text": autonomy.KEEP_GOING.format(left=autonomy.say_left(left)),
-                                        "delivery": "queue", "status": "pending", "synthetic": True, "files": [],
-                                        "time": {"created": _now()}})
+                                        "delivery": "queue", "status": "pending", "synthetic": True, "hidden": True,
+                                        "files": [], "time": {"created": _now()}})
 
     SHIP_TOOLS = frozenset({"dataset_promote", "version_propose"})
 
@@ -470,10 +477,11 @@ class Runner:
         except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
             return False
 
-    def _remind(self, turn: Turn, text: str) -> bool:
+    def _remind(self, turn: Turn, text: str, hidden: bool = False) -> bool:
         sid = turn.session_id
         turn.nudges += 1
-        msg = self.store.create("message", {"session_id": sid, "role": "synthetic", "time": {"created": _now()}})
+        msg = self.store.create("message", {"session_id": sid, "role": "synthetic", "time": {"created": _now()},
+                                            **({"hidden": True} if hidden else {})})
         part = self.store.create("part", {"session_id": sid, "message_id": msg["id"], "type": "text",
                                           "text": text, "time": {"created": _now()}})
         turn.nudge_part = part["id"]
@@ -666,7 +674,8 @@ class Runner:
             role = "synthetic" if it.get("synthetic") else "user"
             msg = self.store.create("message", {"session_id": it["session_id"], "role": role,
                                                 "time": {"created": _now()}, "inbox_id": it["id"],
-                                                **({"answered_in_turn": True} if answered else {})})
+                                                **({"answered_in_turn": True} if answered else {}),
+                                                **({"hidden": True} if it.get("hidden") else {})})
             self.store.create("part", {"session_id": it["session_id"], "message_id": msg["id"], "type": "text",
                                        "text": it["text"], "time": {"created": _now()}})
             self.store.update("inbox", it["id"], {"status": "delivered", "message_id": msg["id"]})
