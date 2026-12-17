@@ -230,3 +230,28 @@ def test_model_cards_are_searched_by_what_they_say(monkeypatch):
     assert "full-text" in seen[0] and "type=model" in seen[0]
     assert c["id"] == "lab/decider-4b" and c["base_model"] == ["Qwen/Qwen3.5-4B"] and c["datasets"] == ["lab/bank"]
     assert "decision-model" in c["tags"] and "transformers" not in c["tags"] and c["card"] == "A one-pass decision model."
+
+
+def test_an_openreview_forum_behind_a_browser_check_is_read_through_its_search(monkeypatch):
+    monkeypatch.setattr(R, "_OR_PAPERS", {})
+    forum = {"forum": "F1", "id": "F1", "content": {"title": {"value": "Autoregressive Direct Preference Optimization"},
+                                                     "abstract": {"value": "We propose ADPO, a variant of DPO."},
+                                                     "venue": {"value": "Submitted to ICLR 2026"}}}
+    review = {"forum": "F1", "id": "r1", "content": {"rating": {"value": "4: below"}, "weaknesses": {"value": "Weak."}}}
+    other = {"forum": "F2", "id": "r2", "content": {"rating": {"value": "8"}}}
+    asked = []
+
+    def get(url, **kw):
+        asked.append(url)
+        if "notes?forum=" in url:
+            raise RuntimeError("HTTP Error 403: ChallengeRequiredError")
+        if "source=forum" in url:
+            return {"notes": [forum]}
+        return {"notes": [review, other]} if "ADPO" in url else {"notes": []}
+
+    assert "Search for the paper" in R._read_openreview("F1", get)["note"]  # nothing known about it yet
+    R._openreview("autoregressive dpo", 3, get)
+    out = R._read_openreview("F1", get)
+    assert out["title"] == "Autoregressive Direct Preference Optimization" and out["ratings"] == ["4"]
+    assert out["weaknesses"] == ["Weak."] and "some may be missing" in out["note"]
+    assert any("term=ADPO" in u and "source=reply" in u for u in asked)

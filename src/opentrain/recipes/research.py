@@ -247,6 +247,12 @@ def _openalex(q: str, n: int, get: Callable = _json) -> list[dict]:
     return out
 
 
+_OR_PAPERS: dict[str, dict[str, str]] = {}
+"""Each OpenReview paper a search returned in this process, by forum id: its title and abstract. OpenReview puts
+direct reads of a forum behind a browser check (since late 2026); its search still answers, so the reader finds a
+paper's reviews by searching what they say about it."""
+
+
 def _openreview(q: str, n: int, get: Callable = _json) -> list[dict]:
     d = get(f"https://api2.openreview.net/notes/search?term={_q(q)}&limit={n * 3}&source=forum")
     out, seen = [], set()
@@ -262,6 +268,8 @@ def _openreview(q: str, n: int, get: Callable = _json) -> list[dict]:
             continue
         seen.add(note.get("forum"))
         venue = (c.get("venue") or {}).get("value") or ""
+        _OR_PAPERS[note.get("forum")] = {"title": title, "abstract": (c.get("abstract") or {}).get("value") or "",
+                                         "venue": venue}
         out.append({"id": f"openreview:{note.get('forum')}", "openreview": note.get("forum"),
                     "title": _clip(title, 200), "abstract": (c.get("abstract") or {}).get("value"),
                     "venue": venue, "year": int(m.group()) if (m := re.search(r"20\d\d", venue)) else None,
@@ -1177,15 +1185,8 @@ def read(paper: str, sections: list[str] | None = None, max_chars: int = 5000,
     return {"arxiv": aid, "title": title, "sections": picked, "code": code or None}
 
 
-def _read_openreview(forum: str, get_json: Callable = _json) -> dict[str, Any]:
-    try:
-        d = get_json(f"https://api2.openreview.net/notes?forum={_q(forum)}&limit=100")
-    except Exception:  # noqa: BLE001 - OpenReview puts direct reads behind a browser check at times
-        return {"openreview": forum, "note": "OpenReview asked for a browser check, so the forum could not be "
-                "read here. research_search rows carry its venue and reviewers' ratings; the PDF is at "
-                f"https://openreview.net/pdf?id={forum}, and an arXiv version, if any, reads section by section."}
-    notes = d.get("notes") or []
-    main = next((n for n in notes if n.get("id") == forum), notes[0] if notes else {})
+def _forum(forum: str, main: dict[str, Any], notes: list[dict]) -> dict[str, Any]:
+    """A forum read: the paper, its decision, the reviewers' ratings and their main weaknesses."""
     c = main.get("content") or {}
     v = lambda x, k: ((x.get("content") or {}).get(k) or {}).get("value")  # noqa: E731
     ratings, weak, decision = [], [], None
@@ -1197,10 +1198,54 @@ def _read_openreview(forum: str, get_json: Callable = _json) -> dict[str, Any]:
             ratings.append(str(r).split(":")[0].split(" ")[0])
             if v(n, "weaknesses"):
                 weak.append(_clip(v(n, "weaknesses"), 400))
-    return {"openreview": forum, "title": (c.get("title") or {}).get("value"),
-            "venue": (c.get("venue") or {}).get("value"), "decision": decision,
-            "abstract": _clip((c.get("abstract") or {}).get("value"), 2000), "ratings": ratings or None,
+    val = lambda k: (c.get(k) or {}).get("value") if isinstance(c.get(k), dict) else c.get(k)  # noqa: E731
+    return {"openreview": forum, "title": val("title"), "venue": val("venue"), "decision": decision,
+            "abstract": _clip(val("abstract"), 2000), "ratings": ratings or None,
             "weaknesses": weak[:4] or None, "pdf": f"https://openreview.net/pdf?id={forum}"}
+
+
+_ACRONYM = re.compile(r"\b[A-Z][A-Za-z0-9]*[A-Z][A-Za-z0-9-]*\b")
+
+
+def _forum_by_search(forum: str, paper: dict[str, str], get_json: Callable) -> list[dict]:
+    """The forum's reviews and comments through OpenReview's search, which still answers when reading the forum
+    asks for a browser check: replies matching the title, its key words and the paper's own acronyms, kept when
+    they are in this forum."""
+    title = paper.get("title") or ""
+    names = [w for w in dict.fromkeys(_ACRONYM.findall(f"{title} {paper.get('abstract') or ''}"))
+             if 3 <= len(w) <= 12][:3]  # ADPO, LoRA, GRPO: what reviewers call the method
+    terms = list(dict.fromkeys([title, _keywords(title, 3), *names]))
+    found: dict[str, dict] = {}
+    for term in [t for t in terms if t][:5]:
+        try:
+            d = get_json(f"https://api2.openreview.net/notes/search?term={_q(term)}&source=reply&limit=100")
+        except Exception:  # noqa: BLE001 - the other terms still search
+            continue
+        for note in d.get("notes") or []:
+            if note.get("forum") == forum and note.get("id"):
+                found[note["id"]] = note
+    return list(found.values())
+
+
+def _read_openreview(forum: str, get_json: Callable = _json) -> dict[str, Any]:
+    try:
+        d = get_json(f"https://api2.openreview.net/notes?forum={_q(forum)}&limit=100")
+    except Exception:  # noqa: BLE001 - OpenReview puts direct reads behind a browser check
+        paper = _OR_PAPERS.get(forum)
+        if not paper:
+            return {"openreview": forum, "note": "OpenReview asked for a browser check, so the forum could not be "
+                    "read directly. Search for the paper (research_search, sources openreview) and read it again: "
+                    "its reviews are then found through OpenReview's search. An arXiv version, if any, reads "
+                    "section by section."}
+        notes = _forum_by_search(forum, paper, get_json)
+        out = _forum(forum, {"content": paper}, notes)
+        out["note"] = (f"OpenReview asked for a browser check, so its search found these {len(notes)} reviews and "
+                       "comments instead: some may be missing. An arXiv version, if any, reads section by section."
+                       if notes else "OpenReview asked for a browser check and its search found no reviews of this "
+                       "paper: it may have none yet.")
+        return out
+    notes = d.get("notes") or []
+    return _forum(forum, next((n for n in notes if n.get("id") == forum), notes[0] if notes else {}), notes)
 
 
 # ------------------------------------------------------------------ what a design actually saw
