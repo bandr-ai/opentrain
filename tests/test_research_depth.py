@@ -123,9 +123,54 @@ def test_x_and_reddit_keep_only_their_own_sites(monkeypatch):
                    {"title": "b", "url": "https://stackoverflow.com/a/1", "snippet": ""},
                    {"title": "c", "url": "https://old.reddit.com/r/ml/comments/1/", "snippet": ""}], ["note"])
     monkeypatch.setattr(R, "_open_web", lambda q, n, get=None: rows)
+    monkeypatch.setattr(R, "_arctic_get", lambda url, get=None: (_ for _ in ()).throw(RuntimeError("busy")))
     assert [r["url"] for r in R._x("q", 5)] == ["https://x.com/lab/status/1"]
-    got = R._reddit("q", 5)
-    assert [r["url"] for r in got] == ["https://old.reddit.com/r/ml/comments/1/"] and got.notes == ["note"]
+    got = R._reddit("decision model", 5)  # the archive is busy: the web's reddit rows
+    assert [r["url"] for r in got] == ["https://old.reddit.com/r/ml/comments/1/"] and got.notes[-1] == "note"
+
+
+def test_reddit_is_searched_in_the_archive_by_title_across_ml_subreddits(monkeypatch):
+    asked = []
+
+    def arctic(url, get=None):
+        asked.append(url)
+        sub = url.split("subreddit=")[1].split("&")[0]
+        return {"data": [{"id": f"a{len(asked)}", "title": f"A decision model in {sub}", "subreddit": sub,
+                          "score": len(asked), "num_comments": 1, "created_utc": 1795897498, "selftext": "body"}]}
+
+    monkeypatch.setattr(R, "_arctic_get", arctic)
+    monkeypatch.setattr(R, "_open_web", lambda *a, **k: pytest.fail("asked the web"))
+    rows = R._reddit("decision model fine-tune", 5)
+    assert len(asked) == len(R.REDDIT_SUBS) and all("title=decision%20model" in u for u in asked)
+    assert rows[0]["url"] == f"https://www.reddit.com/r/{R.REDDIT_SUBS[-1]}/comments/a3/"  # most upvoted first
+    assert rows[0]["thread"] == "reddit:a3" and rows[0]["updated"].startswith("2026-")
+
+
+def test_blogs_come_from_substack_newest_first():
+    import json
+
+    page = {"results": [
+        {"title": "Old", "canonical_url": "https://a.substack.com/p/old", "post_date": "2026-01-02T00:00:00Z",
+         "subtitle": "s", "publishedBylines": [{"name": "Ann"}], "reaction_count": 5},
+        {"title": "New", "canonical_url": "https://b.substack.com/p/new", "post_date": "2026-12-15T00:00:00Z"},
+        {"title": "No link", "canonical_url": None}]}
+    rows = R._blogs("decision model", 5, get=lambda url, timeout=20: json.dumps(page).encode())
+    assert [r["title"] for r in rows] == ["New", "Old"] and rows[1]["snippet"] == "Ann · s"
+    assert "blogs" in R.PRACTICE
+
+
+def test_an_x_post_reads_with_its_thread_and_top_replies():
+    def get(url):
+        assert "/2/conversation/9" in url
+        return {"status": {"id": "9", "text": "Main post", "likes": 10, "created_at": "d",
+                           "author": {"screen_name": "lab"}},
+                "thread": [{"id": "9", "text": "Main post"}, {"id": "10", "text": "Part two"}],
+                "replies": [{"text": "meh", "likes": 1, "author": {"screen_name": "a"}},
+                            {"text": "great", "likes": 50, "author": {"screen_name": "b"}}]}
+
+    text = R._tweet("lab", "9", get)
+    assert text.startswith("@lab") and "Thread:\nPart two" in text
+    assert text.index("[50] @b: great") < text.index("[1] @a: meh")
 
 
 def test_a_search_waits_for_the_local_searxng_to_come_up(monkeypatch):

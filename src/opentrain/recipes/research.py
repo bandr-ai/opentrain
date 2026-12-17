@@ -41,7 +41,7 @@ from typing import Any
 
 UA = "opentrain-research/1.0 (+https://github.com/bandr-ai/opentrain)"
 PAPERS = ("arxiv", "hf", "openalex", "openreview", "s2")
-PRACTICE = ("github", "hn", "web", "x", "reddit")
+PRACTICE = ("github", "hn", "web", "x", "reddit", "blogs")
 SOURCES = PAPERS + PRACTICE
 DEFAULT = tuple(x for x in SOURCES if x != "arxiv")
 """What a search asks when no sources are named. arXiv's own search matches words, not meaning, and blocks a machine
@@ -652,14 +652,89 @@ def _x(q: str, n: int, get: Callable = _get) -> list[dict]:
     return _on(_open_web(f"site:x.com {q}", n * 2, get), n, "x.com", "twitter.com")
 
 
+_ARCTIC = "https://arctic-shift.photon-reddit.com/api"
+REDDIT_SUBS = ("MachineLearning", "LocalLLaMA", "learnmachinelearning")
+"""The subreddits searched for practice. Arctic Shift (a free public archive of Reddit, current to the day) searches
+titles within one subreddit at a time; Reddit itself refuses logged-out search since 2026."""
+_ARCTIC_GAP, _ARCTIC_COOL = 1.5, 60.0
+_arctic_lock = threading.Lock()
+_arctic_at = {"last": 0.0, "blocked_until": 0.0}
+
+
+def _arctic_get(url: str, get: Callable = _get) -> Any:
+    """One Arctic Shift call at a time, 1.5 s apart, retried once when it asks to slow down (422 or 429); after a
+    second refusal it is skipped for a minute."""
+    with _arctic_lock:
+        now = time.time()
+        if now < _arctic_at["blocked_until"]:
+            raise RuntimeError("Arctic Shift (the Reddit archive) asked to slow down; skipped for a minute")
+        try:
+            for attempt in (0, 1):
+                time.sleep(max(0.0, _arctic_at["last"] + _ARCTIC_GAP - time.time()))
+                try:
+                    return json.loads(get(url, timeout=30))
+                except Exception as exc:
+                    _arctic_at["last"] = time.time()
+                    if attempt or not re.search(r"\b(422|429)\b", str(exc)):
+                        raise
+                    time.sleep(3)
+        except Exception as exc:
+            if re.search(r"\b(422|429)\b", str(exc)):
+                _arctic_at["blocked_until"] = time.time() + _ARCTIC_COOL
+            raise
+        finally:
+            _arctic_at["last"] = time.time()
+    return None
+
+
 def _reddit(q: str, n: int, get: Callable = _get) -> list[dict]:
-    return _on(_open_web(f"site:reddit.com {q}", n * 2, get), n, "reddit.com")
+    """Reddit posts on the query, from Arctic Shift's title search over ``REDDIT_SUBS`` (the last two years, most
+    upvoted first); the web's ``site:reddit.com`` when the archive finds nothing or is busy."""
+    title = _keywords(q, 2)
+    after = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 730 * 86400))
+    rows, errors = [], []
+    for sub in REDDIT_SUBS if title else ():
+        url = (f"{_ARCTIC}/posts/search?subreddit={sub}&title={_q(title)}&after={after}&limit={n}"
+               "&fields=id,title,subreddit,score,num_comments,created_utc,selftext")
+        try:
+            d = _arctic_get(url, get) or {}
+        except Exception as exc:  # noqa: BLE001 - the other subreddits, then the web
+            errors.append(f"r/{sub}: {_clip(str(exc), 80)}")
+            continue
+        for p in d.get("data") or []:
+            rows.append({"title": _clip(p.get("title"), 160), "points": p.get("score"),
+                         "url": f"https://www.reddit.com/r/{p.get('subreddit') or sub}/comments/{p.get('id')}/",
+                         "snippet": _clip(_strip(p.get("selftext") or ""), 200), "comments": p.get("num_comments"),
+                         "updated": time.strftime("%Y-%m-%d", time.gmtime(p["created_utc"]))
+                         if isinstance(p.get("created_utc"), (int, float)) else None,
+                         "thread": f"reddit:{str(p.get('id')).lower()}"})
+    if rows:
+        rows.sort(key=lambda r: -((r.get("points") or 0) + 2 * (r.get("comments") or 0)))
+        return Rows(rows[:n], errors)
+    web = _on(_open_web(f"site:reddit.com {q}", n * 2, get), n, "reddit.com")
+    return Rows(web, errors + list(getattr(web, "notes", [])))
+
+
+def _blogs(q: str, n: int, get: Callable = _get) -> list[dict]:
+    """Blog posts and newsletters on Substack, where many ML practitioners write (its platform-wide search, keyless),
+    the newest first among the matches."""
+    d = json.loads(get(f"https://substack.com/api/v1/post/search?query={_q(_keywords(q, 4))}"
+                       "&includePlatformResults=true&page=0", timeout=20))
+    out = []
+    for p in (d.get("results") or [])[: n * 2]:
+        if not _real(p.get("canonical_url")):
+            continue
+        by = ", ".join(b.get("name") for b in p.get("publishedBylines") or [] if isinstance(b, dict) and b.get("name"))
+        out.append({"title": _clip(p.get("title"), 160), "url": p["canonical_url"],
+                    "snippet": _clip(" · ".join(x for x in (by, p.get("subtitle") or p.get("description")) if x), 220),
+                    "points": p.get("reaction_count"), "updated": (p.get("post_date") or "")[:10] or None})
+    return sorted(out, key=lambda r: r.get("updated") or "", reverse=True)[:n]
 
 
 
 FETCH: dict[str, Callable[[str, int], list[dict]]] = {
     "arxiv": _arxiv, "hf": _hf, "openalex": _openalex, "openreview": _openreview, "s2": _s2,
-    "github": _github, "hn": _hn, "web": _web, "x": _x, "reddit": _reddit}
+    "github": _github, "hn": _hn, "web": _web, "x": _x, "reddit": _reddit, "blogs": _blogs}
 
 
 # ---------------------------------------------------------------- read a page a search found
@@ -685,7 +760,21 @@ def _reddit_thread(post: str, get: Callable = _json) -> str:
 
 
 def _tweet(user: str, status: str, get: Callable = _json) -> str:
-    """X refuses logged-out readers; FxTwitter, a free public embed service, serves a post as JSON."""
+    """X refuses logged-out readers; FxTwitter, a free public embed service, serves a post as JSON: its whole thread
+    and top replies (``/2/conversation``), else the post alone."""
+    try:
+        c = get(f"https://api.fxtwitter.com/2/conversation/{status}") or {}
+    except Exception:  # noqa: BLE001 - the post alone still reads
+        c = {}
+    if (s := c.get("status")) and s.get("text"):
+        who = (s.get("author") or {}).get("screen_name") or user
+        thread = [x.get("text") or "" for x in c.get("thread") or [] if x.get("id") != s.get("id")]
+        replies = sorted(c.get("replies") or [], key=lambda r: -(r.get("likes") or 0))[:15]
+        return (f"@{who} · {s.get('created_at')} · {s.get('likes')} likes\n{s.get('text')}"
+                + ("\n\nThread:\n" + "\n\n".join(thread) if thread else "")
+                + ("\n\nTop replies:\n" + "\n".join(
+                    f"[{r.get('likes')}] @{(r.get('author') or {}).get('screen_name')}: {' '.join((r.get('text') or '').split())}"
+                    for r in replies) if replies else ""))
     t = (get(f"https://api.fxtwitter.com/{user}/status/{status}") or {}).get("tweet") or {}
     if not t:
         raise RuntimeError("the post is gone or private")

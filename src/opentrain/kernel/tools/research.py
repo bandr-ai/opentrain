@@ -244,8 +244,8 @@ def tools() -> list[Tool]:
     return [
         T("research_search", "Search papers and practice at once, free and keyless. Papers: Hugging Face Papers, "
           "OpenAlex, OpenReview, Semantic Scholar (papers, merged across sources and ranked by agreement, code, citations, "
-          "upvotes, venue, recency; arXiv's own word search only when named in `sources`), plus GitHub, Hacker News "
-          "and the web, X and Reddit (practice: leads, not evidence). `foundations`: the papers most of the results "
+          "upvotes, venue, recency; arXiv's own word search only when named in `sources`), plus GitHub, Hacker News, "
+          "the web, X, Reddit and blogs (Substack) (practice: leads, not evidence). `foundations`: the papers most of the results "
           "cite, which is where the original method paper turns up when the results are its follow-ups. Give up to "
           "four short queries, each for a question that could change the recipe, never the person's code, repo "
           "names or data. Rows are compact: title, year, venue, citations, code, a "
