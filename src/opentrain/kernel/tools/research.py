@@ -32,7 +32,9 @@ def _sealed_texts(ctx) -> list[str]:
 
 FRAMEWORK_AGENT = "framework"
 EXPLORE_AGENT = "explore"
-READERS = (RECIPE_AGENT, FRAMEWORK_AGENT, EXPLORE_AGENT)
+LEAD_AGENT = "lead"
+RESEARCHER_AGENT = "researcher"
+READERS = (RECIPE_AGENT, FRAMEWORK_AGENT, EXPLORE_AGENT, RESEARCHER_AGENT)
 """The subagents whose reads are counted (none twice), and whose filed sources must be things they read."""
 
 

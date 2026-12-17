@@ -228,10 +228,177 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
 
 
 def explore_on() -> bool:
-    """The explorer maps the approaches before the recipe agent picks (``OPENTRAIN_EXPLORE=off`` skips it)."""
+    """The explorer maps the approaches before the recipe agent picks (``OPENTRAIN_EXPLORE=on`` runs it)."""
     import os
 
-    return os.environ.get("OPENTRAIN_EXPLORE", "on").lower() not in ("off", "0", "false")
+    return os.environ.get("OPENTRAIN_EXPLORE", "off").lower() not in ("off", "0", "false")
+
+
+def research_on() -> bool:
+    """Researchers answer the lead's questions before the recipe agent designs (``OPENTRAIN_RESEARCH=off`` skips)."""
+    import os
+
+    return os.environ.get("OPENTRAIN_RESEARCH", "on").lower() not in ("off", "0", "false")
+
+
+FIRST_WAIT = 75.0   # the first search: some sources time out, the rest still come back
+FIRST_RESULTS = 24  # leads shown to the lead and the researchers
+
+
+def first_queries(asked: list[str], terms: dict[str, list[str]]) -> list[list[str]]:
+    """What the code searches before anyone plans, in batches of at most four: the person's own sentences, each
+    term in them as a model kind, and how the models carrying the term were trained."""
+    own = [q for q in asked if q.strip()][:3]
+    named = [f"{t} model" for t in terms][:2]
+    made = []
+    for urls in list(terms.values())[:2]:
+        if urls:
+            made.append("how was " + urls[0].rstrip("/").split("huggingface.co/")[-1] + " trained")
+    batches = [own, named + made]
+    return [b for b in batches if b]
+
+
+def _lead_rows(out: dict[str, Any]) -> list[dict[str, str]]:
+    rows = []
+    for p in out.get("papers") or []:
+        rows.append({"title": str(p.get("title") or ""), "url": str(p.get("url") or ""),
+                     "text": str(p.get("tldr") or p.get("abstract") or "")})
+    for p in out.get("practice") or []:
+        rows.append({"title": str(p.get("title") or ""), "url": str(p.get("url") or ""),
+                     "text": str(p.get("snippet") or "")})
+    return [r for r in rows if r["url"]]
+
+
+async def first_search(ctx, asked: list[str], terms: dict[str, list[str]], search=None) -> list[str]:
+    """The brief's lines with what the first search found, run by the code on every design so the research starts
+    from the person's words and today's web, not from what the model already believes."""
+    import asyncio
+
+    from opentrain.kernel.tools.research import leaves
+
+    def one(qs: list[str]) -> list[dict[str, str]]:
+        if leaves(ctx, qs):
+            return []
+        out = (search or (lambda q: R.search(q, None, 6, fetch=R.FETCH, chase=lambda *a, **k: [])))(qs)
+        return _lead_rows(out)
+
+    batches = first_queries(asked, terms)
+    if not batches:
+        return []
+    try:
+        got = await asyncio.wait_for(asyncio.gather(*[asyncio.to_thread(one, b) for b in batches],
+                                                    return_exceptions=True), FIRST_WAIT)
+    except Exception:  # noqa: BLE001 - too slow: the researchers search themselves
+        return []
+    seen: set[str] = set()
+    rows = []
+    for g in got:
+        for r in g if isinstance(g, list) else []:
+            if r["url"] not in seen:
+                seen.add(r["url"])
+                rows.append(r)
+    if not rows:
+        return []
+    qs = "; ".join(q for b in batches for q in b)
+    out = [f"What a first search found (queries: {qs}). Leads, not evidence; things newer than you know are "
+           "probably real:"]
+    out += [f"- {r['title'][:120]} ({r['url']})" + (f": {' '.join(r['text'].split())[:220]}" if r["text"] else "")
+            for r in rows[:FIRST_RESULTS]]
+    return out
+
+
+def research_plan(ctx, questions: Any = None) -> ToolResult:
+    """The lead's questions, one per researcher."""
+    from opentrain.kernel.tools.research import LEAD_AGENT
+    from opentrain.recipes.recipe import write_meta
+
+    if getattr(getattr(ctx, "agent", None), "name", "") != LEAD_AGENT:
+        raise ToolError("only the research lead files a plan")
+    rows = [q for q in questions or [] if isinstance(q, dict) and str(q.get("question") or "").strip()]
+    if not 2 <= len(rows) <= 3:
+        raise ToolError("file two or three questions, each {question, goal}")
+    plan = [{"question": " ".join(str(q["question"]).split()), "goal": " ".join(str(q.get("goal") or "").split())}
+            for q in rows]
+    write_meta(ctx.project, ctx.session_id, {"research_plan": plan}, keys=("research_plan",))
+    return ToolResult(f"Plan filed: {len(plan)} questions. Reply with them in one line each.",
+                      title=f"plan: {len(plan)} questions")
+
+
+def findings_file(ctx, findings: Any = None, unsettled: str = "") -> ToolResult:
+    """A researcher's answer: each finding from a link it opened, with a quote."""
+    from opentrain.kernel.tools.research import RESEARCHER_AGENT, seen_by
+    from opentrain.recipes.recipe import write_meta
+    from opentrain.recipes.research import link_key
+
+    if getattr(getattr(ctx, "agent", None), "name", "") != RESEARCHER_AGENT:
+        raise ToolError("only a researcher files findings")
+    rows = [f for f in findings or [] if isinstance(f, dict)]
+    opened = set(seen_by(ctx).get("opened") or [])
+    problems = []
+    if not rows:
+        problems.append("file at least one finding")
+    for i, f in enumerate(rows):
+        if not str(f.get("finding") or "").strip():
+            problems.append(f"findings[{i}] needs finding: what the source shows")
+        if link_key(str(f.get("url") or "")) not in opened:
+            problems.append(f"findings[{i}] url {f.get('url') or '?'} was not opened: open it (`research paper`, "
+                            "`research page`, `data peek`) first; a search result is a lead, not evidence")
+    if problems:
+        raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
+    kept = [{"finding": " ".join(str(f["finding"]).split()), "url": str(f["url"]),
+             "quote": " ".join(str(f.get("quote") or "").split())} for f in rows]
+    write_meta(ctx.project, ctx.session_id, {"research_found": {"findings": kept, "unsettled": unsettled.strip()}},
+               keys=("research_found",))
+    return ToolResult(f"Filed {len(kept)} findings. Reply in two lines: what you found, and what is unsettled.",
+                      title=f"findings: {len(kept)}")
+
+
+def _found_lines(plan: list[dict[str, str]], answers: list[dict[str, Any]]) -> list[str]:
+    out = ["What the researchers found, each from a page they opened. Design from these findings and cite their "
+           "links; say where none of them backs a choice:"]
+    for q, a in zip(plan, answers):
+        out.append(f"Question: {q['question']}" + (f" (goal: {q['goal']})" if q.get("goal") else ""))
+        for f in a.get("findings") or []:
+            out.append(f"- {f['finding']} ({f['url']})" + (f' "{f["quote"][:300]}"' if f.get("quote") else ""))
+        if not a.get("findings"):
+            out.append("- (nothing filed)")
+        if a.get("unsettled"):
+            out.append(f"  Unsettled: {a['unsettled']}")
+    return out
+
+
+async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list[str]], asked: list[str]) -> list[str]:
+    """The research before the design: the code searches the person's words, the lead splits the work into
+    questions, and the researchers answer them at the same time. Returns the brief's lines."""
+    import asyncio
+
+    from opentrain.kernel.tools.general import _subagent
+    from opentrain.kernel.tools.research import LEAD_AGENT, RESEARCHER_AGENT
+    from opentrain.recipes.recipe import write_meta
+
+    first = await first_search(ctx, asked, terms)
+    heard = _heard(person_words(ctx))
+    common = [*heard, *([""] + terms_lines if terms_lines else []), *([""] + first if first else []),
+              f"Task kind: {_kind(ctx)}."]
+    lead = await _subagent(ctx, LEAD_AGENT, "\n".join(["Research lead brief", *common]),
+                           description="recipe: research plan")
+    sid = (lead.metadata or {}).get("session_id")
+    plan = dict((ctx.project.session(sid) or {}).get("metadata") or {}).get("research_plan") or [] if sid else []
+    if not plan:
+        return first
+    runs = await asyncio.gather(*[
+        _subagent(ctx, RESEARCHER_AGENT, "\n".join([f"Your question: {q['question']}",
+                                                    *([f"Its goal: {q['goal']}"] if q.get("goal") else []),
+                                                    "", *common]),
+                  description=f"recipe: research {i + 1}") for i, q in enumerate(plan)], return_exceptions=True)
+    answers = []
+    for r in runs:
+        rsid = (getattr(r, "metadata", None) or {}).get("session_id") if not isinstance(r, BaseException) else None
+        answers.append(dict((ctx.project.session(rsid) or {}).get("metadata") or {}).get("research_found") or {}
+                       if rsid else {})
+    links = [f["url"] for a in answers for f in a.get("findings") or []]
+    write_meta(ctx.project, chat, {"recipe_found": {"links": links}}, keys=("recipe_found",))
+    return _found_lines(plan, answers)
 
 
 ASKED_WORDS = 40   # one sentence of theirs at most: it leaves this machine as a query
@@ -374,9 +541,11 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     lines, terms = await meaning(asked)
     from opentrain.recipes.recipe import write_meta
 
-    write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}, "recipe_map": {}},
-               keys=("recipe_terms", "recipe_map"))
-    if explore_on():
+    write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}, "recipe_map": {},
+                                   "recipe_found": {}}, keys=("recipe_terms", "recipe_map", "recipe_found"))
+    if research_on():
+        lines = [*lines, *([""] if lines else []), *await research(ctx, chat, lines, terms, asked)]
+    elif explore_on():
         from opentrain.kernel.tools.research import EXPLORE_AGENT
 
         heard = person_words(ctx)
@@ -476,6 +645,16 @@ def explore_file(ctx, approaches: Any = None, unsettled: str = "", only_one: str
                       title=f"map: {len(mapped)} approaches")
 
 
+def _opened_for(ctx, chat: str) -> set[str]:
+    """Links the explorer or the researchers opened for this design: the recipe agent may cite them."""
+    from opentrain.recipes.research import link_key
+
+    m = _meta(ctx, chat)
+    urls = [u for a in (m.get("recipe_map") or {}).get("approaches") or [] for u in a.get("evidence") or []]
+    urls += (m.get("recipe_found") or {}).get("links") or []
+    return {link_key(str(u)) for u in urls}
+
+
 def _map_lines(m: dict[str, Any]) -> list[str]:
     """The explorer's map, for the recipe agent's brief: pick from it, the rest are the alternatives."""
     if not m.get("approaches"):
@@ -513,8 +692,7 @@ def unmeant(ctx, r: D.Recipe, chat: str) -> list[str]:
     url = r.meant["url"].rstrip("/")
     if url not in {u.rstrip("/") for u in links}:
         return [f"meant.url is one of the models the brief lists for \"{r.meant['term']}\": {', '.join(links)}"]
-    explored = {link_key(u) for a in (_meta(ctx, chat).get("recipe_map") or {}).get("approaches") or []
-                for u in a.get("evidence") or []}
+    explored = _opened_for(ctx, chat)
     if link_key(url) not in seen | explored:
         return [f"meant.url {url} was not opened in this design: open it (`model search`, `research page`) first"]
     return []
@@ -859,8 +1037,7 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
     cites = [str(c) for c in seen_meta.get("cites") or []]
     heard, approved = person_messages(ctx, chat), person_approvals(ctx, chat)
     given = set().union(*map(_links, heard))
-    given |= {link_key(u) for a in (_meta(ctx, chat).get("recipe_map") or {}).get("approaches") or []
-              for u in a.get("evidence") or []}  # the explorer opened them for this design
+    given |= _opened_for(ctx, chat)  # the explorer or the researchers opened them for this design
     saved = {x.get("id") for x in L.saved()}
     here = project_data(ctx)
     out = []
@@ -1014,6 +1191,14 @@ def tools() -> list[Tool]:
           "its link), the terms in their words mapped; `unsettled`: what you could not settle.",
           S({"approaches": arr, "unsettled": {"type": "string"}, "only_one": {"type": "string"}}, ["approaches"]),
           explore_file, title=lambda a: f"map: {len(a.get('approaches') or [])} approaches"),
+        T("research_plan", "File the research questions (research lead only): `questions` [{question, goal}], two "
+          "or three, each a different angle, one per researcher.",
+          S({"questions": arr}, ["questions"]), research_plan,
+          title=lambda a: f"plan: {len(a.get('questions') or [])} questions"),
+        T("findings_file", "File your findings (researcher only): `findings` [{finding, url, quote}], each url a link "
+          "you opened, quote a short line from it; `unsettled`: what you could not settle.",
+          S({"findings": arr, "unsettled": {"type": "string"}}, ["findings"]), findings_file,
+          title=lambda a: f"findings: {len(a.get('findings') or [])}"),
         T("recipe_library", "The recipes that already exist for a goal: OpenTrain's measured runs, past runs on this "
           "machine with their gain, and the closest saved recipes with how they did. Candidates to compare with "
           "what you find, and sources (library:<id>, run:<name>) when one fits.",
