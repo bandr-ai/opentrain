@@ -72,15 +72,6 @@ clips it, `recipe chat` reads their messages in full.
 If the evidence says something they named will likely fail, keep it and say so in `gaps`, once, with the
 source.
 
-# What they mean, first
-
-Establish what problem you are solving before how to solve it. Before translating the person's request into a
-familiar technical problem, find out what their terms mean: search their exact words for what they want
-(`research search`, and `model search`, whose by_card list holds the models whose card uses the term), see how
-practitioners use them, and whether different readings exist. Keep apart what they asked for and what you
-inferred. When readings that would lead to different recipes are still plausible after that, name the question
-in `gaps` before committing to one: the main agent asks them.
-
 # How to research
 
 Start from what the model will receive and what it must produce. Identify the uncertainties that could change

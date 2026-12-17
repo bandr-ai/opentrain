@@ -919,8 +919,6 @@ def test_the_recipe_agent_researches_the_questions_that_could_change_the_experim
     text = (files("opentrain") / "agents" / "recipe.md").read_text()
     assert "2 to 4 short queries" not in text and "3 or 4 queries" not in text
     assert "Identify the uncertainties that could change" in text  # main's research text, as it was
-    assert text.index("# What they mean, first") < text.index("# How to research")  # what they mean comes first
-    assert "search their exact words for what they want" in text
     assert "Stop\nwhen the remaining uncertainty" not in text and "steps: 40" not in text
     assert "question → finding and source → decision or remaining" in text
     assert "Only their verified words lock a choice" in text and "The summary decides nothing" in text
