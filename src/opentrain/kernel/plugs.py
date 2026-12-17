@@ -95,6 +95,9 @@ class JobStatus:
     """RL-style methods: the mean reward (grader score) of the latest step's samples."""
     metrics: dict[str, float] = field(default_factory=dict)
     """Other numbers the method reports as it trains (val_loss, kl, signal, length, solved, kept), latest value."""
+    runtime: dict[str, Any] = field(default_factory=dict)
+    """What the run measured about itself (``recipes.backends.runtime.fold``): device, settings it runs with, step
+    clock in worker seconds and real tokens, peak memory, the libraries' notices. Fields it cannot know are absent."""
 
     @property
     def done(self) -> bool:

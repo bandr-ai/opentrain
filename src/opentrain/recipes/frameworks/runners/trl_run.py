@@ -25,8 +25,12 @@ def reporter(stopped: list[bool]):
         def on_log(self, args, state, control, logs=None, **kw):
             logs = logs or {}
             if "loss" in logs or "reward" in logs:  # Trainer logs "loss"; GRPO adds "reward", "kl", ...
+                if state.global_step >= 3 and NOTICES:  # what the libraries said at start has been said
+                    NOTICES[0].stop()
+                tokens = logs.get("num_input_tokens_seen")
                 common.step(state.global_step, state.max_steps, logs.get("loss"), reward=logs.get("reward"),
-                            kl=logs.get("kl"), token_acc=logs.get("mean_token_accuracy"))  # SFT logs token accuracy
+                            kl=logs.get("kl"), token_acc=logs.get("mean_token_accuracy"),  # SFT logs token accuracy
+                            tokens=tokens)
 
         def on_step_end(self, args, state, control, **kw):
             if common.stop_requested() and not stopped[0]:
@@ -66,15 +70,21 @@ def sft_examples(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=Non
 
 
 def sft(spec, rows, s):
+    import runtime
     from datasets import Dataset
     from trl import SFTConfig, SFTTrainer
 
     data = sft_examples(spec, rows)
-    device = int((spec.get("extra") or {}).get("device_batch", 4))
-    cfg = SFTConfig(num_train_epochs=spec["epochs"], per_device_train_batch_size=device,
-                    gradient_accumulation_steps=max(1, int(spec["batch_size"]) // device),
+    # the same resolution as OpenTrain's own SFT (``runtime.resolve_batch``): a pinned micro-batch, or "auto"
+    # (measured once the model is loaded, in ``run``); the effective batch is never changed
+    batch = runtime.resolve_batch(int(spec["batch_size"]), (spec.get("extra") or {}).get("device_batch", "auto"))
+    if batch["note"]:
+        common.emit("notice", text=batch["note"])
+    BATCH[:] = [batch]
+    cfg = SFTConfig(num_train_epochs=spec["epochs"], per_device_train_batch_size=batch["device_batch"],
+                    gradient_accumulation_steps=batch["accumulation"],
                     lr_scheduler_type="cosine", warmup_steps=0.05, max_length=spec["max_tokens"],
-                    **common_args(spec, s))
+                    include_num_input_tokens_seen="non_padding", **common_args(spec, s))
     return lambda cb: SFTTrainer(model=spec["base_model"], args=cfg, train_dataset=Dataset.from_list(data),
                                  peft_config=lora(spec), callbacks=[cb])
 
@@ -133,6 +143,9 @@ def gkd(spec, rows, s):
 
 
 BUILD = {"sft": sft, "rl": grpo, "opd": gkd}
+BATCH: list[dict[str, Any]] = []
+"""The SFT batch as resolved before the trainer was built (``runtime.resolve_batch``)."""
+NOTICES: list[Any] = []
 
 
 def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
@@ -140,10 +153,27 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
     if method not in BUILD:
         raise ValueError(f"TRL here runs {', '.join(BUILD)}, not {method}")
     s = common.settings(spec)
+    import runtime
+
     stopped = [False]
+    NOTICES[:] = [runtime.Notices(lambda text: common.emit("notice", text=text)).start()]
     trainer = BUILD[method](spec, rows, s)(reporter(stopped))
     common.log(f"TRL {method}: {type(trainer).__name__} on {spec['base_model']}")
-    trainer.train()
+    if method == "sft" and BATCH:
+        batch = BATCH[0]
+        steps = runtime.planned_steps(trainer, spec["epochs"], spec["batch_size"])
+        if batch["auto"]:  # the rule every SFT path shares (runtime.auto_batch)
+            hint = ((spec.get("extra") or {}).get("runtime_hint") or {}).get(runtime.device_name())
+            batch = runtime.auto_batch(trainer, int(spec["batch_size"]), steps, common.log, hint=hint) or batch
+
+        def said(b: dict[str, Any]) -> None:
+            common.emit("settings", settings=runtime.settings_of(trainer, b, max_length=spec["max_tokens"],
+                                                                 steps_planned=steps or None))
+
+        said(batch)
+        runtime.train_fitting(trainer, batch, trainer.train, common.log, said)
+    else:
+        trainer.train()
     trainer.save_model(out)
     common.finish(out, method=method, steps=trainer.state.global_step, stopped_early=stopped[0])
 

@@ -483,12 +483,21 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             # Modal's own H100 -> H200 upgrade bills as the H100 that was asked for
             st["gpu"] = "H100" if dev == "H200" and "H100" in gpus and "H200" not in gpus else dev
             st["per_s"] = rate(st["gpu"])
-            store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}"
-                           + (f"; linear attention: {ev['linear_attention']}" if ev.get("linear_attention") else ""))
+            store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}")
             store.update(jid, detail=f"loading {spec.base_model} on {ev['gpu']}", device=ev["gpu"],
                          usd_per_hour=round(st["per_s"] * 3600, 2))
         cost = round((now - st["started"]) * st["per_s"], 4) if st["started"] else 0.0
         gpu = st["gpu"]
+        if ev["event"] in ("started", "step", "settings", "notice"):  # what the run measured about itself
+            from opentrain.recipes.backends.runtime import fold
+
+            store.update_with(jid, lambda j: {"runtime": fold(j.get("runtime") or {}, ev, gpu=gpu,
+                                                              usd_per_hour=round(st["per_s"] * 3600, 4))})
+        if ev["event"] == "notice":
+            store.log(jid, f"notice: {ev.get('text')}")
+        elif ev["event"] == "settings":
+            store.log(jid, "runs with " + ", ".join(f"{k} {v}" for k, v in (ev.get("settings") or {}).items()
+                                                     if k != "trials" and v is not None))
         if ev["event"] == "step":
             total = ev["total"] or 1
             extra = {k: ev[k] for k in ("reward", "kl") if k in ev}

@@ -37,6 +37,7 @@ def shipped(runner: str) -> dict[str, Path]:
             "gpu_train.py": BACKENDS / "gpu_train.py", "algorithm.py": BACKENDS / "algorithm.py",
             "defaults.py": BACKENDS.parent / "defaults.py",  # algorithm reads its settings from it
             "checkpoints.py": BACKENDS / "checkpoints.py",  # gpu_train imports it and windows at the top
+            "runtime.py": BACKENDS / "runtime.py",  # measured settings, memory and the libraries' notices
             "windows.py": BACKENDS.parent / "data" / "windows.py",
             "graders.py": BACKENDS.parents[1] / "evals" / "graders.py", "skyrl_env.py": RUNNERS / "skyrl_env.py"}
 
