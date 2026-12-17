@@ -243,11 +243,19 @@ async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     for action, resource, *more in (tool.permission(args) if tool.permission else [(tool.name, "*")]):
         # a third item adds to what the ask card and the approval check know (a publish's repo and visibility)
         await ctx.ask(action, [resource], metadata={"tool": tool.name, "input": args, **(more[0] if more else {})})
-    if inspect.iscoroutinefunction(tool.execute):
-        result = await tool.execute(ctx, **args)
-    else:
-        ctx.loop = asyncio.get_running_loop()
-        result = await asyncio.to_thread(tool.execute, ctx, **args)
+    from opentrain.kernel import plan
+
+    call = plan.Call()  # a plan step this call takes is its own until it links a job or ends
+    token = plan.CALL.set(call)
+    try:
+        if inspect.iscoroutinefunction(tool.execute):
+            result = await tool.execute(ctx, **args)
+        else:
+            ctx.loop = asyncio.get_running_loop()
+            result = await asyncio.to_thread(tool.execute, ctx, **args)
+    finally:
+        call.ended = True
+        plan.CALL.reset(token)
     return _normalize(result, ctx)
 
 

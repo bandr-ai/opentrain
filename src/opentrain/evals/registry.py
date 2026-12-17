@@ -172,6 +172,11 @@ class Registry:
             fields["decision"] = decision
         return self.update(version, **fields)
 
+    def was_live(self, version: str) -> bool:
+        """``version`` was opentrain/current at some point (promoted, maybe reverted since): serving it again
+        is a rollback to what the gate once passed."""
+        return any(h.get("to") == version for h in self._load().get("history", []))
+
     def _clear_pin(self) -> None:
         # A promotion or a rollback is a decision about what is live; a manual serving pin from
         # before it must not keep serving something else.
