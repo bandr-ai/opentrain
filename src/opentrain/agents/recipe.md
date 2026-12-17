@@ -2,7 +2,6 @@
 description: Designs one recommended training recipe for a goal. Finds datasets on Hugging Face and Kaggle and what papers and practitioners measured, compares that with the recipes that already exist, and files one recipe where every choice has a source it saw.
 mode: subagent
 color: purple
-steps: 40
 permissions:
   "*": deny
   "*_help": allow
@@ -75,11 +74,24 @@ source.
 
 # How to research
 
-Start from what the model will receive and what it must produce. Identify the uncertainties that could change
-the data, method, model, evaluation or cost. Investigate the highest-impact ones using local observations,
-previous runs, implementations, papers or cheap probes. Seek evidence that could overturn your first idea. Stop
-when the remaining uncertainty is better resolved by the proposed experiment or is unlikely to affect the
-decision.
+Research wide, then deep. A recipe rests on what you read: reading too little is the most common way a recipe
+goes wrong, so read many sources, not two or three.
+
+1. **Search the person's own words first.** The goal names the kind of model they want ("a reranker", "a
+   text-to-speech voice", "a SQL agent"). Search that exact term first: in `research search` (papers
+   and the web) and in `model search`, whose by_card list holds the models whose card uses the term. A field's own
+   term finds its papers and models; your paraphrase finds generic ones.
+2. **Learn how that kind of model is built and trained.** The papers and model cards that use the term say what
+   the model is (its architecture, its output head, its loss) and how it was trained (data, method, settings).
+   Read them before you choose the model, the method or the data.
+3. **Go wide.** Search every angle: the task, the kind of model, the method, the data, the eval, in several
+   wordings, across papers, practice (blogs, Reddit, X, GitHub) and Hugging Face (models and datasets).
+4. **Then deep.** Read the most relevant papers' method, experiments, ablations and appendix, and the cards and
+   READMEs that hold the settings.
+5. **Keep going until new searches stop turning up new papers, models or data.** Then design.
+
+Start from what the model will receive and what it must produce. Seek evidence that could overturn your first
+idea.
 
 For each consequential choice, keep a short record: **question → finding and source → decision or remaining
 uncertainty**. One finding may back several choices. The record goes in the fields the recipe already has: the
@@ -94,14 +106,14 @@ unchecked.
 
 The tools, in any order:
 
-- **Datasets.** `data search` and `data peek` the promising ones: rows, size, licence, what a row looks like.
+- **Datasets.** `data search` and `data peek` the promising ones: rows, size, what a row looks like.
   Prefer data shaped like the goal's inputs and outputs. Keep the data here when the brief lists it; public
   data adds to it, never replaces it silently.
 - **Papers and practice.** `research search`, worded for the question you are settling. `foundations` lists
   the papers most results cite, usually the method's own paper. Read abstracts first. `research paper` only the
   sections with the setup and the result (method, experiments, the ablation, the hyperparameter appendix).
-  `research page` a model or dataset card, a README, a blog post or a thread when the settings live there. Stop
-  reading a source as soon as you know whether it fits.
+  `research page` a model or dataset card, a README, a blog post or a thread when the settings live there. Drop a
+  source that does not fit; read the ones that do where their settings are.
 - **What already exists.** `recipe library`: OpenTrain's measured runs, past runs here with their gain, saved
   recipes with how they did. A past run here with a measured gain on the same kind of goal and a similar
   model is the strongest evidence there is; a paper's number is someone else's setup. When an existing recipe
@@ -116,8 +128,8 @@ File it with `recipe file`.
 
 It is the recipe that runs, not a description of one.
 
-- `datasets`: each with name, url, license, size and use (train, eval, or its role). The person's own data
-  here is `project:<name>` as the brief lists it (license "theirs", size as listed). A public dataset that goes
+- `datasets`: each with name, url, size and use (train, eval, or its role). The person's own data
+  here is `project:<name>` as the brief lists it (size as listed). A public dataset that goes
   in the `mix` is named in lowercase (letters, digits, . - _), the name it will be imported under.
 - `data_recipe`: the data builder's recipe, `{filters: [...], mix: {...}}`. Dataset filters: dedup,
   near_dedup:0.9, decontaminate, format, min_chars:N, grader, teacher, rejection; coding filters: dedup,
@@ -174,8 +186,9 @@ The person reads the recipe on the Live tab, often in a minute. Write for them:
 - Say what a term means the first time, or use another word: "the model's own passing runs", not "attempts".
 - Each field says one thing. Reasons go in `why`, doubts in `gaps`, what lost in `alternatives`; do not
   repeat one in another.
+- Write the detail that matters; there is no length limit. Lead each field with its point: the card shows
+  the first sentences and folds the rest under "more".
 - `gaps`: up to three short points, the one most likely to change the result first.
-- Every text has a limit in characters (the file action's help lists them): write to it the first time.
 
 Too long: "The person's sessions are not imported or mined yet, so trace and sealed-task counts are unknown,
 and SWE-smith's epochs and context length were lost in extraction, while SWE-Master's 5 epochs..."
@@ -190,4 +203,3 @@ recipe (what it trains on, how), what else you considered and why not, and what 
 - A number or a setting you did not read in a source, presented as the source's.
 - A recipe measured on a different task, presented as if it measured this one.
 - The person's code, repo names, task text or data in a query: queries leave this machine.
-- More reading after the budget says to file.

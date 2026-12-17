@@ -1,5 +1,5 @@
 """Search tools: papers and what practitioners report, one paper's sections, one page (a model or dataset card,
-a README). The recipe agent reads with them inside a reading budget; the main agent uses ``research_search``
+a README). The recipe agent's reads are counted (none twice, no limit); the main agent uses ``research_search``
 for an error it has not seen.
 """
 
@@ -32,7 +32,7 @@ def _sealed_texts(ctx) -> list[str]:
 
 FRAMEWORK_AGENT = "framework"
 READERS = (RECIPE_AGENT, FRAMEWORK_AGENT)
-"""The subagents that read under a budget, and whose filed sources must be things they read."""
+"""The subagents whose reads are counted (none twice), and whose filed sources must be things they read."""
 
 
 def is_recipe_agent(ctx) -> bool:
@@ -106,9 +106,9 @@ def noting(fn, kind: str | None = None):
 
 
 def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
-    """Run a read under the recipe agent's budget. The main agent's own reads are not budgeted here. The read is
-    counted before it runs (so reads in parallel each count, and the same read twice in one step is refused) and
-    handed back if it fails."""
+    """Run and count one of the recipe agent's reads (``R.Budget``: no limit, the same read twice refused). The main
+    agent's own reads are not counted here. The read is counted before it runs (so reads in parallel each count,
+    and the same read twice in one step is refused) and handed back if it fails."""
     if not is_reader(ctx) or not getattr(ctx, "session_id", None):
         return read()
 

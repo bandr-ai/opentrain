@@ -1162,23 +1162,19 @@ def links_in(out: Any, args: dict[str, Any] | None = None) -> set[str]:
     return keys
 
 
-# ------------------------------------------------------------------ the session's reading budget
+# ------------------------------------------------------------------ the session's reads
 
 
 @dataclass
 class Budget:
-    """What one recipe-agent session may read. Kept on the session (``metadata.research_budget``), so it holds
-    whichever engine runs the subagent. Every read counts; past the warning share each result says how much
-    is left; at the limit reads are refused and only filing the recipe remains. The same read twice is
+    """What one recipe-agent session read, kept on the session (``metadata.research_budget``) so it holds whichever
+    engine runs the subagent. No limit: research goes on until new searches stop turning up new sources (a cap of
+    30 reads and 180,000 characters stopped designs mid-research until 2026-12-17). The same read twice is
     refused: the first result is already in the agent's context."""
 
     calls: int = 0
     chars: int = 0
     seen: list[str] = field(default_factory=list)
-
-    MAX_CALLS = 30
-    MAX_CHARS = 180_000
-    WARN = 0.75
 
     @classmethod
     def load(cls, meta: dict[str, Any] | None) -> Budget:
@@ -1186,7 +1182,7 @@ class Budget:
         return cls(calls=int(d.get("calls") or 0), chars=int(d.get("chars") or 0), seen=list(d.get("seen") or []))
 
     def dump(self) -> dict[str, Any]:
-        return {"calls": self.calls, "chars": self.chars, "seen": self.seen[-200:]}
+        return {"calls": self.calls, "chars": self.chars, "seen": self.seen[-500:]}
 
     @staticmethod
     def key(tool: str, args: dict[str, Any]) -> str:
@@ -1194,24 +1190,18 @@ class Budget:
                           default=str).lower()
         return hashlib.sha1(f"{tool}:{norm}".encode()).hexdigest()[:16]
 
-    def used(self) -> float:
-        return max(self.calls / self.MAX_CALLS, self.chars / self.MAX_CHARS)
-
     def refuse(self, tool: str, args: dict[str, Any]) -> str | None:
-        """Why this read may not run, or None."""
-        if self.used() >= 1:
-            return ("Reading budget spent. File the recipe now with what you have (recipe file); say in `gaps` "
-                    "what you could not confirm.")
+        """Why this read may not run (it ran already), or None."""
         if self.key(tool, args) in self.seen:
             return "You already read exactly this; its result is above. Use it, or read something else."
         return None
 
     def charge(self, tool: str, args: dict[str, Any], chars: int) -> str:
-        """Count a read; return the note to add to its result (empty while there is room)."""
+        """Count a read."""
         self.calls += 1
         self.chars += max(0, int(chars))
         self.seen.append(self.key(tool, args))
-        return self.note()
+        return ""
 
     def refund(self, tool: str, args: dict[str, Any]) -> Budget:
         """Hand back a read that failed: it may be tried again."""
@@ -1224,13 +1214,5 @@ class Budget:
         return self
 
     def note(self) -> str:
-        """What to add to a read's result about the budget left (empty while there is room)."""
-        u = self.used()
-        left = max(0, self.MAX_CALLS - self.calls)
-        if u >= 1:
-            return "Reading budget spent with this read. File the recipe now (recipe file)."
-        if u >= 0.9:
-            return f"About 10% of the reading budget left ({left} reads). Stop searching; file the recipe next."
-        if u >= self.WARN:
-            return f"A quarter of the reading budget left ({left} reads). Read only what decides the recipe."
+        """Nothing: reads are not limited."""
         return ""
