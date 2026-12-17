@@ -256,7 +256,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     elif limit:
         rows = rows[: int(limit)]  # held-out: the same first rows for every model, so they compare
     if not rows:
-        raise DatasetError(f"{dataset} has no {split} rows to evaluate")
+        raise DatasetError(no_rows_said(state, dataset, split))
     spec, held_sha, inference = conf["grader"], conf["heldout_sha"], conf["inference"]
     from opentrain.kernel.complete import thinking_mismatch
 
@@ -600,6 +600,36 @@ def latest(state: Path, dataset: str, target: str, path: str | None = None,
     n = lambda r: r["summary"].get("graded", r["summary"]["rows"])  # noqa: E731
     most = max(n(r) for r in held)
     return next(r for r in held if n(r) == most)
+
+
+def with_heldout(state: Path, exclude: str | None = None) -> list[tuple[str, int]]:
+    """The project's datasets that have held-out rows, with how many: where a model can be measured."""
+    ds = Datasets(state)
+    out = []
+    for n in ds.names():
+        if n == exclude:
+            continue
+        try:
+            k = len(ds.heldout_ids(n))
+        except Exception:  # noqa: BLE001 - a dataset that cannot be read is not one to suggest
+            continue
+        if k:
+            out.append((n, k))
+    return out
+
+
+def no_rows_said(state: Path, dataset: str, split: str) -> str:
+    """Why an eval found nothing to score, and the ways on from here: the datasets that do have held-out rows,
+    or giving this one some. A dead end names its exits."""
+    if split != "heldout":
+        return f"{dataset} has no {split} rows to evaluate"
+    elsewhere = with_heldout(state, dataset)
+    there = "; ".join(f"{n} ({k} held-out rows)" for n, k in elsewhere[:5])
+    return (f"{dataset} has no held-out rows: every row is for training. "
+            + (f"Evaluate on a dataset that has them: {there} (dataset_eval with that name; dataset_promote "
+               f"with on=<that name> gates on it). " if elsewhere else "")
+            + "Or import evaluation rows of your own as their own dataset with heldout=1, or evaluate on "
+              "training rows with split=train (a look, not the gate's evidence).")
 
 
 def _same_grader(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:

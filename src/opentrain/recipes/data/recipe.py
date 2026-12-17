@@ -13,6 +13,11 @@ Filters run in order; the mix then samples each source to its weight (never abov
 manifest records counts after every step (with a few of the dropped training ids) and a hash of the recipe,
 so two runs can be compared by what their data actually was, and one change at a time. Held-out rows only
 ever appear as counts.
+
+A filter never decides alone what the data is worth: it does what it was asked and the report says what that
+did. A step that takes most of the rows it got, or every row of an answer several rows shared (a label), is
+named in the report's ``warnings``, which the training tool repeats first. Nothing is refused for it: a recipe
+that keeps 7 rows on purpose may be right, and the person or agent who chose it decides.
 """
 
 from __future__ import annotations
@@ -28,8 +33,11 @@ from typing import Any
 
 DEFAULT_FILTERS = ["dedup", "decontaminate", "drop_tool_loops", "max_turns:80", "in_repo", "edits_only", "ended_well"]
 SOURCES = ("attempts", "traces", "public")
-DATASET_FILTERS = ["dedup", "near_dedup:0.9", "decontaminate", "format"]
-"""A dataset's default recipe: exact and near duplicates out, nothing close to a held-out row, well-formed rows."""
+DATASET_FILTERS = ["dedup", "decontaminate", "format"]
+"""A dataset's default recipe: only what is right for any data. Exact duplicates out, nothing close to a held-out
+row, well-formed rows. ``near_dedup`` is not in it: several answers to one prompt, paraphrases written on purpose
+and classes of short, similar requests are all real training data that a near-duplicate filter would thin, so
+it is a choice the recipe makes, not a default."""
 CODING_ONLY = {"drop_tool_loops", "edits_only"}
 DATASET_ONLY = {"format", "min_chars", "grader", "teacher", "rejection"}
 
@@ -166,7 +174,7 @@ PRESETS: dict[str, dict[str, Any]] = {
 DATASET_PRESETS: dict[str, dict[str, Any]] = {
     "clean": {
         "name": "Cleaned",
-        "what": "Exact and near duplicates out, any row close to a held-out row out, malformed rows out.",
+        "what": "Exact duplicates out, any row close to a held-out row out, malformed rows out.",
         "proven": "Deduplication and decontamination are standard practice (Lee et al., 2022).",
         "recipe": {"filters": list(DATASET_FILTERS)},
     },
@@ -244,18 +252,38 @@ def _shingles(text: str, n: int = 3) -> set[int]:
     return {zlib.crc32(g.encode()) for g in grams}
 
 
+def _template(prompts: list[set[int]]) -> set[int]:
+    """The 3-grams at least ``BOILERPLATE_SHARE`` of the distinct prompts (and at least five) share: an
+    instruction, a label list or a format line every row repeats, which says nothing about whether two rows ask
+    the same thing. The same rule the held-out overlap check uses (``kernel.integrity.boilerplate``)."""
+    from opentrain.kernel.integrity import BOILERPLATE_SHARE
+
+    distinct = {frozenset(p) for p in prompts}
+    counts: dict[int, int] = {}
+    for p in distinct:
+        for g in p:
+            counts[g] = counts.get(g, 0) + 1
+    floor = max(5, BOILERPLATE_SHARE * len(distinct))
+    return {g for g, c in counts.items() if c >= floor}
+
+
 def near_dedup(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
     """A row whose prompt shares at least ``arg`` (default 0.9) of its word 3-grams with an earlier kept row's
-    (Jaccard). Candidates are rows that share one of their four smallest hashes (a bottom-k MinHash sketch),
-    then the exact Jaccard decides: no pair is compared that has no chance."""
+    (Jaccard), judged on each prompt's own words: the template the rows share (``_template``) is left out first,
+    so rows that repeat one long instruction around short, different requests are not near duplicates. A prompt
+    that is all template has nothing of its own to compare and is left to ``dedup``. Candidates are rows that
+    share one of their four smallest hashes (a bottom-k MinHash sketch), then the exact Jaccard decides: no pair
+    is compared that has no chance."""
     threshold = float(arg or 0.9)
     if not 0 < threshold <= 1:
         raise ValueError("near_dedup takes a Jaccard threshold between 0 and 1, e.g. near_dedup:0.9")
+    whole = [_shingles(_prompt(ex)) for _, ex in rows]
+    shared = _template(whole)
     kept: list[Row] = []
     sets: list[set[int]] = []
     by_key: dict[int, list[int]] = {}
-    for src, ex in rows:
-        sh = _shingles(_prompt(ex))
+    for (src, ex), full in zip(rows, whole):
+        sh = full - shared
         keys = sorted(sh)[:4]
         cands = {i for k in keys for i in by_key.get(k, [])}
         if sh and any(len(sh & sets[i]) / len(sh | sets[i]) >= threshold for i in cands):
@@ -264,7 +292,8 @@ def near_dedup(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
             by_key.setdefault(k, []).append(len(kept))
         sets.append(sh)
         kept.append((src, ex))
-    return kept, f"prompt {threshold:g}+ similar to an earlier row's"
+    why = f"prompt {threshold:g}+ similar to an earlier row's"
+    return kept, why + (" (beyond the template the rows share)" if shared else "")
 
 
 def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list[Row]:
@@ -495,10 +524,42 @@ def fmt(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row
     return [(s, ex) for s, ex in rows if ok(ex)], "turns out of order, an empty turn, or the prompt as its answer"
 
 
+LABEL_SHARE = 0.25
+"""Answers are labels when the distinct ones are at most this share of the rows (a classifier, yes/no, a score):
+then a short answer several rows give is a class, not a sloppy reply."""
+
+
+def _norm_answer(a: str | None) -> str | None:
+    return " ".join(a.split()) if isinstance(a, str) and a.strip() else None
+
+
+def labels(rows: list[Row]) -> set[str]:
+    """The answers that are labels: when the rows' distinct answers are few (``LABEL_SHARE``), every answer at least
+    two rows give. Empty otherwise: free-form answers have no labels, and a repeated reply there is just repeated."""
+    counts: dict[str, int] = {}
+    for _, ex in rows:
+        a = _norm_answer(_answer(ex))
+        if a is not None:
+            counts[a] = counts.get(a, 0) + 1
+    answered = sum(counts.values())
+    if not answered or len(counts) > max(2, LABEL_SHARE * answered):
+        return set()
+    return {a for a, c in counts.items() if c >= 2}
+
+
 def min_chars(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """Answers shorter than ``arg`` characters out: a reply cut off or left nearly empty. A label is never one
+    (``labels``): ``no``, ``42`` or ``age_limit`` given by several rows of a classifier is the answer, however
+    short, so the rows that give it stay."""
     n = int(arg or 1)
-    return [(s, ex) for s, ex in rows if _answer(ex) is None or len(_answer(ex).strip()) >= n], \
-        f"an answer shorter than {n} characters"
+    keep = labels(rows)
+    out = [(s, ex) for s, ex in rows
+           if _answer(ex) is None or len(_answer(ex).strip()) >= n or _norm_answer(_answer(ex)) in keep]
+    why = f"an answer shorter than {n} characters"
+    short = sorted(a for a in keep if len(a) < n)
+    if short:
+        why += f" (labels kept whatever their length: {', '.join(short[:5])}{', ...' if len(short) > 5 else ''})"
+    return out, why
 
 
 def _grade_all(items: list[tuple[dict[str, Any], str, str | None]], ctx: dict[str, Any]) -> list[bool | None]:
@@ -589,6 +650,53 @@ SCAN = 200
 """Rows (from the front) each step compares before and after, to show a few it rewrote: bounded, so cheap."""
 NO_TEXT = {"decontaminate", "sealed"}
 """Steps whose dropped rows are shown as ids only: a row taken out for matching held-out work would show it."""
+MOST = 0.5
+"""A step that takes at least this share of the rows it got (and ``MOST_FLOOR`` or more) is named in the warnings."""
+MOST_FLOOR = 10
+LOST_SHOWN = 8
+"""Answers named per step when a step took every row of several: the rest are counted."""
+
+
+def _answers(rs: list[Row]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for _, ex in rs:
+        a = _norm_answer(_answer(ex))
+        if a is not None:
+            out[a] = out.get(a, 0) + 1
+    return out
+
+
+def _lost(before: list[Row], after: list[Row]) -> list[str]:
+    """Answers at least two rows gave before a step and none give after it: a label the step took out whole.
+    Only when the answers are labels at all (``labels``); a free-form answer repeated twice is a duplicate."""
+    keep = labels(before)
+    if not keep:
+        return []
+    now = _answers(after)
+    return sorted(a for a in keep if not now.get(a))
+
+
+def warnings_of(steps: list[dict[str, Any]], total_in: int) -> list[str]:
+    """What a person should look at before training on this set, in plain words: steps that took most of what
+    they got, and labels a step took out whole. Advice, never a refusal."""
+    out = []
+    for s in steps:
+        if s.get("step") in ("in", "mix") or not s.get("dropped"):
+            continue
+        got = s["dropped"] + sum((s.get("kept") or {}).values()) - int(s.get("added") or 0)
+        if got and s["dropped"] >= MOST_FLOOR and s["dropped"] / got >= MOST:
+            out.append(f"{s['step']} took {s['dropped']} of the {got} rows it got ({s['dropped'] / got:.0%}): "
+                       f"{s['why']}. If that is not what it was meant to do, change or drop the step")
+        lost = s.get("labels_lost")
+        if lost:
+            names = s.get("labels_lost_names") or []
+            said = f": {', '.join(names)}{', ...' if lost > len(names) else ''}" if names else ""
+            out.append(f"{s['step']} took every row of {lost} answer{'s' if lost != 1 else ''} several rows "
+                       f"gave{said}; a model trained on this never sees {'them' if lost != 1 else 'it'}")
+    kept_total = sum((steps[-1].get("kept") or {}).values()) if steps else 0
+    if total_in and out:
+        out.append(f"{kept_total} of {total_in} rows are left for training")
+    return out
 
 
 def _snip(text: str) -> str:
@@ -650,6 +758,11 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
         gone = [r for r in before if id(r[1]) not in left]
         new = len(after) - (len(before) - len(gone))
         out = {"step": name, "dropped": len(gone), "why": why, "kept": count(after)}
+        lost = _lost(before, after) if gone else []
+        if lost:  # held-out matches are counted only: naming an answer could say which row it was
+            out["labels_lost"] = len(lost)
+            if name.partition(":")[0] not in NO_TEXT:
+                out["labels_lost_names"] = [_snip(a) for a in lost[:LOST_SHOWN]]
         ids = [x for x in (rid(*r) for r in gone[:5]) if x]
         if ids:
             out["examples"] = ids
@@ -716,13 +829,15 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
     deco = next((s for s in steps if s["step"] == "decontaminate"), None)
     overlap = {"ran": deco is not None and bool(ctx.get("heldout") or ctx.get("sealed_texts")),
                "dropped": (deco or {}).get("dropped", 0), "method": (deco or {}).get("why")}
+    warned = warnings_of(steps, sum(steps[0]["kept"].values()))
     return rows, {"recipe": recipe.to_dict(), "recipe_hash": recipe.hash(), "steps": steps, "out": count(rows),
+                  **({"warnings": warned} if warned else {}),
                   "source_snapshots": snapshots, "overlap_check": overlap,
                   **({"split": ctx["split"]} if ctx.get("split") else {}),
                   **({"grader": ctx["grader"]} if ctx.get("grader") else {})}
 
 
-MANIFEST_KEYS = ("source_snapshots", "split", "grader", "overlap_check")
+MANIFEST_KEYS = ("source_snapshots", "split", "grader", "overlap_check", "warnings")
 """What a built training set's manifest keeps from the recipe's report beside its steps (``manifest_fields``)."""
 
 

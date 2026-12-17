@@ -895,9 +895,10 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
         notes += after_launch(ctx, jid, "the recipe credit", record_credit, ctx, jid, r["method"],
                               {**call, **(settings or {})})
     steps = _steps_said(manifest)
+    warned = manifest.get("warnings") or []
     data_said = {"dataset": name, "examples": manifest.get("examples"), "recipe": manifest["recipe"],
                  "recipe_hash": manifest["recipe_hash"], "recipe_from": manifest["recipe_from"],
-                 "sources": manifest.get("sources"), "steps": steps or None}
+                 "sources": manifest.get("sources"), "steps": steps or None, "warnings": warned or None}
     if jid and r.get("inference"):
         from opentrain.kernel.tools.train import _jobs
         from opentrain.recipes.models import describe_thinking
@@ -918,7 +919,9 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
     else:
         used(ctx.project, ctx.session_id, "data", data_said)
     unused = r.get("design_unused") or []
-    res.output = (f"{manifest['examples']} examples from {name} (data recipe {manifest['recipe_hash']}, "
+    res.output = ((f"Check the data first: {'; '.join(warned)}. The job runs as asked; stop it (job_stop) and "
+                   "change the data recipe (recipe set data=...) if this is not what you meant. " if warned else "")
+                  + f"{manifest['examples']} examples from {name} (data recipe {manifest['recipe_hash']}, "
                   f"{manifest['recipe_from']}{': ' + '; '.join(steps) if steps else ''}); recipe: {r['why']} (used: "
                   f"rank {lora_rank}, lr {learning_rate:g}, {epochs} epochs). "
                   + (f"Not used, this trainer has no place for them: {', '.join(unused)}; say so if the recipe "
@@ -1422,8 +1425,11 @@ def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any]) -> dict[str, Any
     with tempfile.TemporaryDirectory() as tmp:
         data = Path(tmp) / "train.jsonl"
         try:  # the run's data recipe, its grading steps taken as passing: an upper bound on the rows
-            _err(_ds(ctx).training_file)(name, data, data_recipe_for(ctx)[0], grade=lambda *a: True,
-                                         directory=ctx.project.directory)
+            built = _err(_ds(ctx).training_file)(name, data, data_recipe_for(ctx)[0], grade=lambda *a: True,
+                                                 directory=ctx.project.directory)
+            out["examples"] = built.get("examples")
+            if built.get("warnings"):  # seen before anything is paid for, so the recipe can change first
+                out["data_warnings"] = built["warnings"]
             from opentrain.recipes.frameworks import split_choice
 
             framework, settings = split_choice(r["extra"], getattr(tf, "framework", ""))
@@ -1568,20 +1574,23 @@ def prompt_version(ctx: ToolContext, model: str, system: str | None = None, path
             "next": f"{nxt}: it is scored, gated and served like any version"}
 
 
-def best_prompt_version(state: Path, dataset: str, exclude: str | None = None, scan: Any = None) -> str | None:
+def best_prompt_version(state: Path, dataset: str, exclude: str | None = None, scan: Any = None,
+                        on: str | None = None) -> str | None:
     """The best prompt version on ``dataset``: the bar for training runs. Picked on training rows when every
     candidate was scored on the same ones (``dataset_eval split=train``, a ladder's dev slice), so the sealed rows
     only confirm it; otherwise the best held-out score, which overstates the bar a little (best of N on the same
-    rows), never the candidate."""
+    rows), never the candidate. ``on``: the dataset they are scored on, when it is not ``dataset`` itself (a
+    separate evaluation dataset, ``dataset_promote on=``)."""
     from opentrain.evals.datasets import Scan, latest
     from opentrain.evals.registry import Registry
 
-    scan = scan or Scan(state, dataset)
+    judged = on or dataset
+    scan = scan or Scan(state, judged)
     held: dict[str, float] = {}
     for v in Registry(state).versions():
         if not v.is_prompt or v.dataset != dataset or v.version == exclude:
             continue
-        ev = latest(state, dataset, v.version, scan=scan)
+        ev = latest(state, judged, v.version, scan=scan)
         if ev:
             held[v.version] = ev["summary"]["mean_score"]
     if len(held) > 1:
@@ -1596,43 +1605,127 @@ def best_prompt_version(state: Path, dataset: str, exclude: str | None = None, s
     return max(held, key=held.get) if held else None
 
 
+def trained_on(state: Path, v: Any) -> list[Path] | None:
+    """The frozen training sets behind version ``v``: its own, and those of the trained version a prompt version
+    wraps (a prompt over a fine-tune learned from that fine-tune's data). [] for a model nothing here trained;
+    None when a version was trained here but what it learned from cannot be found."""
+    from opentrain.evals.registry import Registry, RegistryError
+    from opentrain.kernel.integrity import _snapshot
+
+    reg, out, seen = Registry(state), [], set()
+    while v is not None and v.version not in seen:
+        seen.add(v.version)
+        if v.is_prompt:
+            try:
+                v = reg.get(v.checkpoint)
+            except RegistryError:  # it wraps a base model or an endpoint: nothing trained
+                return out
+            continue
+        if v.origin and v.origin.get("kind") != "rl_update":  # weights from outside: their data is not known here
+            return None
+        snap = _snapshot(state, v.run_id, v.training_job_id, v.checkpoint or "")
+        data = Path(snap["data"]) if snap and snap.get("data") else None
+        if data is None or not data.exists():
+            return None
+        out.append(data)
+        v = None
+    return out
+
+
+def judged_elsewhere(state: Path, v: Any, on: str) -> str | None:
+    """Why ``on``'s held-out rows are not honest evidence for ``v``, or None when they are: they must exist, and
+    none may appear in what ``v`` was trained on (the same 13-gram check a dataset's own held-out rows get at
+    build time, ``evals.datasets.contamination``). Held-out rows are counted, never named."""
+    from opentrain.data.datasets import Datasets
+    from opentrain.evals.datasets import contamination
+
+    ds = Datasets(state)
+    if not ds.exists(on):
+        return f"there is no dataset {on!r}"
+    if not ds.heldout_ids(on):
+        return f"{on} has no held-out rows to judge by"
+    files = trained_on(state, v)
+    if files is None:
+        return (f"what {v.version} was trained on cannot be found, so {on}'s rows cannot be checked against it; "
+                f"judge it on the dataset it was trained on ({v.dataset})")
+    leaks = sum(len(contamination(state, on, f)) for f in files)
+    if leaks:
+        return (f"{leaks} of {on}'s held-out rows appear in what {v.version} was trained on, so a score there "
+                "says how well it remembers, not how well it does")
+    return None
+
+
 def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = "",
-                     rule: Any = None) -> dict[str, Any] | None:
+                     rule: Any = None, on: str | None = None) -> dict[str, Any] | None:
     """The dataset gate for version ``v``, the one rule the agent and the web app both promote by: it must beat
     the baseline (``baseline``, else what is live, else the best prompt-only version), what is live whatever
     baseline was named, and, when it was trained, the best prompt-only version too. Records the verdict and
-    promotes a pass. None when there is nothing to compare with."""
+    promotes a pass. None when there is nothing to compare with.
+
+    ``on``: judge on another dataset's held-out rows (a separate evaluation set the person brought) instead of
+    the training dataset's own, once ``judged_elsewhere`` finds them honest evidence: none of them in what ``v``
+    learned from. Where the rows are stored is not what makes them held out; that they were never trained on is."""
     from opentrain.evals.datasets import Scan, decide
     from opentrain.evals.registry import Registry
 
     reg = Registry(state)
     cur = reg.current()
-    scan = Scan(state, v.dataset)
+    judged = on or v.dataset
+    if judged != v.dataset:
+        why = judged_elsewhere(state, v, judged)
+        if why:
+            d = {"promote": False, "reasons": [why], "judged_on": judged}
+            reg.record_gate(v.version, "rejected: " + why, d)
+            return d
+    scan = Scan(state, judged)
     live = cur.version if cur and cur.version != v.version else None
-    bar = None if v.is_prompt else best_prompt_version(state, v.dataset, exclude=v.version, scan=scan)
+    bar = None if v.is_prompt else best_prompt_version(state, v.dataset, exclude=v.version, scan=scan, on=judged)
     base = baseline or live or bar
     if not base:
         return None
-    d = decide(state, v.dataset, v.version, base, rule=rule, scan=scan)
+    d = decide(state, judged, v.version, base, rule=rule, scan=scan)
+    if judged != v.dataset:
+        d["judged_on"] = judged
     if live and live != base:  # a weaker baseline named by hand never lets a version past what is live
-        b2 = decide(state, v.dataset, v.version, live, rule=rule, scan=scan)
+        b2 = decide(state, judged, v.version, live, rule=rule, scan=scan)
         d["live"] = {"version": live, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
         if not b2["promote"]:
             d["promote"] = False
             d["reasons"] = [*d["reasons"], f"does not beat the live {live}: " + "; ".join(b2["reasons"])]
     if bar and bar != base:  # training must beat the best prompt-only version too, not just the bare base
-        b2 = decide(state, v.dataset, v.version, bar, rule=rule, scan=scan)
+        b2 = decide(state, judged, v.version, bar, rule=rule, scan=scan)
         d["prompt_bar"] = {"version": bar, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
         if not b2["promote"]:
             d["promote"] = False
             d["reasons"] = [*d["reasons"], f"does not beat the prompt-only {bar}: " + "; ".join(b2["reasons"])]
     reg.record_gate(v.version, "promoted" if d["promote"] else "rejected: " + "; ".join(d["reasons"]), d)
     if d["promote"]:
-        reg.promote(v.version, f"beat {base} on {v.dataset}: {d['candidate_score']} vs {d['baseline_score']}{where}")
+        reg.promote(v.version, f"beat {base} on {judged}: {d['candidate_score']} vs {d['baseline_score']}{where}")
     return d
 
 
-def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None) -> Any:
+def judging_set(state: Path, v: Any, on: str | None) -> tuple[str | None, str]:
+    """Which dataset the gate judges ``v`` on, and a note when it was not said: the one asked for; else the
+    training dataset when it has held-out rows; else the one other dataset ``v`` was evaluated on held-out (the
+    person's own evaluation set), said so. Several such datasets, or none: the agent says which."""
+    from opentrain.data.datasets import Datasets
+    from opentrain.evals.datasets import latest, no_rows_said, with_heldout
+
+    if on:
+        return on, ""
+    if Datasets(state).heldout_ids(v.dataset):
+        return v.dataset, ""
+    scored = [n for n, _ in with_heldout(state, v.dataset) if latest(state, n, v.version)]
+    if len(scored) == 1:
+        return scored[0], (f"Judged on {scored[0]}: {v.dataset} has no held-out rows, and {scored[0]} is the one "
+                           f"dataset {v.version} was evaluated on held-out.")
+    if scored:
+        raise ToolError(f"{v.dataset} has no held-out rows and {v.version} was evaluated on several datasets that do "
+                        f"({', '.join(scored)}): say which to judge by with on=<dataset>")
+    raise ToolError(no_rows_said(state, v.dataset, "heldout"))
+
+
+def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None, on: str | None = None) -> Any:
     from opentrain.evals.registry import Registry, RegistryError
 
     reg = Registry(ctx.project.state)
@@ -1643,7 +1736,10 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None)
     if not v.dataset:
         raise ToolError(f"{version} was not trained on a dataset, so this gate does not apply; a coding "
                         "version ships with version_propose")
-    d = gate_and_promote(ctx.project.state, v, baseline, rule=_tf(ctx).gate)
+    on, note = judging_set(ctx.project.state, v, on)
+    d = gate_and_promote(ctx.project.state, v, baseline, rule=_tf(ctx).gate, on=on)
+    if d is not None and note:
+        d = {**d, "note": note}
     if d is None:
         raise ToolError("nothing is live to compare with: name a baseline model you evaluated on the same dataset "
                         "(for example the base model's endpoint or the engine model)")
@@ -1898,7 +1994,10 @@ def tools() -> list[Tool]:
           permission=lambda a: [("read", a["path"])] if a.get("path") else [], changes_state=True),
         T("dataset_promote", "The gate for a version trained on a dataset, which decides whether it ships. It must beat the baseline (what is live, or "
           "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them; a "
-          "trained version must also beat the best prompt version. Records the run in the recipe ledger.",
-          S({"version": {"type": "string"}, "baseline": {"type": "string"}}, ["version"]), dataset_promote,
+          "trained version must also beat the best prompt version. Records the run in the recipe ledger. on: judge "
+          "on another dataset's held-out rows (your own evaluation set) when they share nothing with what the "
+          "version was trained on; by default the training dataset's own, or the one other you evaluated it on.",
+          S({"version": {"type": "string"}, "baseline": {"type": "string"}, "on": {"type": "string"}}, ["version"]),
+          dataset_promote,
           permission=lambda a: [("promote", a["version"])], changes_state=True),
     ]
