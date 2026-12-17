@@ -766,16 +766,18 @@ def tools() -> list[Tool]:
         T("recipe_file", "File the designed recipe (recipe agent only). It becomes the recipe that runs: "
           "`data_recipe` is the data builder's own recipe {filters, mix} and `training` {method: "
           "prompt|sft|rejection|opd|rl|custom, settings, why} is what `run dataset` trains with. Also: goal, kind, "
-          "base_model (the chat's model when it has one), datasets [{name, url, license, size, use}], how and "
-          "data_steps [str] (custom only: what its own script does), sources [{claim, url}], eval, starts_from "
-          "(the existing recipe it reuses), alternatives [{option, why_not}] (shown as 'Also considered'), "
+          "base_model (the chat's model when it has one), datasets [{name, url, size, use}], how (custom: how it "
+          "runs) and data_steps [str] (what is done to the data in words: a custom recipe's script runs them, "
+          "otherwise they are notes), sources [{claim, url}], eval, starts_from (the existing recipe it reuses), "
+          "alternatives [{option, why_not}] (shown as 'Also considered'), "
           "suggest_model {model, why, url} (optional: another model the evidence favours, shown as a suggestion), "
           "model_why {why, url} (when the chat has no model yet: why the recipe chose base_model), "
-          "gaps. A url is a link this design opened or a search returned or the person gave, said:<the person's "
-          "words>, approved:<a plan step they approved>, project:<name> (their data here), library:<id>, a run: or "
-          "measured: as `recipe library` lists it, or default:<what> for an OpenTrain default. Refused, with the "
-          "reason, when a dataset has no link, licence or size, a mix names data that is not here or listed, or a "
-          "source was never seen; every problem is listed at once. Longest text per field, in characters: " + D.limits_text() + ".",
+          "gaps. A url is a link this design opened or a search returned or the person gave (arXiv:<id>, a "
+          "Hugging Face id or a bare address work too), said:<the person's words>, approved:<a plan step they "
+          "approved>, project:<name> (their data here), library:<id>, a run: or measured: as `recipe library` "
+          "lists it, or default:<what> for an OpenTrain default. Refused, with the reason, when a dataset has no "
+          "link, a mix names data that is not here or listed, or a source was never seen; every problem is listed "
+          "at once. No length limits: write each field as short as it can be and as long as it needs.",
           S({"goal": {"type": "string"}, "kind": {"type": "string"}, "base_model": {"type": "string"},
              "datasets": arr, "data_recipe": obj, "data_steps": strs, "training": obj, "how": {"type": "string"},
              "sources": arr,

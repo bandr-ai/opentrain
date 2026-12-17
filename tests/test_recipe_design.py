@@ -53,7 +53,7 @@ def test_a_recipe_ties_every_choice_to_a_source_and_renders_the_same_everywhere(
 @pytest.mark.parametrize("bad, why", [
     ({"datasets": []}, "datasets"),
     ({"datasets": [{**RECIPE["datasets"][0], "url": "libritts"}]}, "url"),
-    ({"datasets": [{**RECIPE["datasets"][0], "license": ""}]}, "license"),
+    ({"datasets": [{**RECIPE["datasets"][0], "name": ""}]}, "name"),
     ({"training": {"method": "magic", "why": "x"}}, "training.method"),
     ({"how": ""}, "how"),
     ({"sources": []}, "sources"),
@@ -127,28 +127,27 @@ def test_a_redesign_is_another_recipe_and_never_inherits_a_result():
     assert a.id != b.id and a.id == c.id and a.id.startswith("a-text-to-speech")
 
 
-def test_built_in_methods_write_their_data_steps_as_the_data_recipe_that_runs():
+def test_built_in_methods_keep_data_steps_as_notes_and_run_the_data_recipe():
     sft = {**RECIPE, "how": "", "training": {"method": "sft", "why": "x"}}
-    with pytest.raises(D.RecipeError, match="data_recipe"):
-        D.check(sft)  # words are not run
+    r = D.check(sft)  # words are not run, and not refused: they show as notes
+    assert r.data_steps and "## Data notes (not run by OpenTrain)" in D.render(r)
     r = D.check({**sft, "data_steps": [], "data_recipe": {"filters": ["dedup", "min_chars:20"], "mix": {"a": 1}}})
     assert r.data_recipe["filters"] == ["dedup", "min_chars:20"] and "min_chars:20" in D.render(r)
     with pytest.raises(D.RecipeError, match="data_recipe"):
         D.check({**sft, "data_steps": [], "data_recipe": {"filters": ["edits_only"]}})  # a coding filter on a dataset
 
 
-# ------------------------------------------------------------------ the reading budget
+# ------------------------------------------------------------------ the reads
 
 
-def test_budget_warns_then_refuses_and_never_reads_the_same_thing_twice():
+def test_reads_have_no_limit_and_the_same_read_twice_is_refused():
     b = R.Budget()
     args = {"paper": "2501.00001", "sections": None}
     assert b.refuse("paper_read", args) is None
     assert b.charge("paper_read", args, 100) == ""
     assert "already read" in b.refuse("paper_read", args)
-    notes = [b.charge("research_search", {"queries": [f"q{i}"]}, 10) for i in range(b.MAX_CALLS)]
-    assert any("quarter" in n for n in notes) and any("10%" in n for n in notes)
-    assert "recipe file" in b.refuse("page_read", {"url": "https://x"})
+    notes = [b.charge("research_search", {"queries": [f"q{i}"]}, 50_000) for i in range(200)]
+    assert not any(notes) and b.refuse("page_read", {"url": "https://x"}) is None  # 200 reads, 10M characters
     assert R.Budget.load({"research_budget": b.dump()}).calls == b.calls
 
 
@@ -252,7 +251,7 @@ def test_the_recipe_agent_can_only_read_and_file():
             self.directory = d
 
     a = Agents(P(Path(tempfile.mkdtemp()))).find("recipe")
-    assert a is not None and a.subagent and not a.primary and a.steps <= 40
+    assert a is not None and a.subagent and not a.primary and a.steps >= 200  # no research cap: the runaway guard
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
     assert allowed == {"*_help", "recipe_library", "chat_read", "dataset_search", "dataset_peek", "datasets", "data_sample",
                        "read", "glob", "grep", "research_search", "paper_read", "page_read", "model_search",
@@ -615,15 +614,17 @@ def test_past_runs_say_which_model_they_trained(tmp_path, monkeypatch):
     assert got["cite"] == "run:gsm/sft/Qwen/Qwen3.5-4B"
 
 
-def test_every_problem_in_a_recipe_is_listed_in_one_refusal():
+def test_every_problem_in_a_recipe_is_listed_in_one_refusal_and_long_text_is_none():
     long = "x " * 400
     with pytest.raises(D.RecipeError) as e:
-        D.check({**RECIPE, "gaps": long, "eval": "", "how": long,
-                 "sources": [{"claim": "c", "url": "blog.example/a"}]})
+        D.check({**RECIPE, "gaps": long, "eval": "", "how": long, "training": {"method": "magic", "why": "x"},
+                 "sources": [{"claim": "c", "url": "my notes from last week"}]})
     said = str(e.value)
-    assert "gaps" in said and "eval" in said and "how" in said and "https://…" in said
-    assert said.count(";") >= 3
-    assert "gaps 400" in D.limits_text()
+    assert "eval" in said and "training.method" in said and "https://…" in said
+    assert "gaps is" not in said and "how is" not in said and "too long" not in said
+    assert said.count(";") >= 2
+    r = D.check({**RECIPE, "gaps": long, "how": long})
+    assert r.gaps == long.strip()
 
 
 def test_a_said_quote_is_only_checked_for_being_their_words(tmp_path):
@@ -916,7 +917,9 @@ def test_the_recipe_agent_researches_the_questions_that_could_change_the_experim
 
     text = (files("opentrain") / "agents" / "recipe.md").read_text()
     assert "2 to 4 short queries" not in text and "3 or 4 queries" not in text
-    assert "Identify the uncertainties that could change" in text
+    assert "Search the person's own words first" in text and "Research wide, then deep" in text
+    assert "Keep going until new searches stop turning up new papers, models or data" in text
+    assert "Stop\nwhen the remaining uncertainty" not in text and "steps: 40" not in text
     assert "question → finding and source → decision or remaining" in text
     assert "Only their verified words lock a choice" in text and "The summary decides nothing" in text
 
