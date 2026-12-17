@@ -612,12 +612,17 @@ def _hf_card(dataset: bool, rid: str, get: Callable = _get, get_json: Callable =
     return f"{rid}: no README card could be read; what the Hub lists about it:\n" + "\n".join(lines), "hf-card-data"
 
 
+THIN = 300
+"""Fewer letters (some 60 words) than this in a page read directly, and its content did not come through (a bot
+check, a shell its script fills): Jina Reader reads it instead."""
+
+
 def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tuple[str, str]:
     """A page as plain text, and how it was read. Reddit threads through Arctic Shift, X posts through FxTwitter,
     Hugging Face model and dataset pages as their raw card, everything else directly (the page's main content,
-    parsed before any clipping), then through Jina Reader when the site refuses, shows a bot check, or the page is a
-    PDF; a page taken for a bot check that Jina Reader cannot read either comes back as read, said to be one.
-    ``unusable`` says whether the text is worth reading."""
+    parsed before any clipping), then through Jina Reader when the site refuses, the page is a PDF, or too little of
+    its text came through (``THIN``); a thin page Jina Reader cannot read either comes back as read, with a note
+    saying so (and naming the bot check, when it is one). ``unusable`` says whether the text is worth reading."""
     if m := _REDDIT.match(url):
         return _reddit_thread(m.group(1), get_json), "arctic-shift"
     if m := _TWEET.match(url):
@@ -627,7 +632,7 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tup
             return _hf_card(bool(m.group(1)), f"{m.group(2)}/{m.group(3)}", get, get_json)
         except Exception:  # noqa: BLE001 - the page itself next
             pass
-    checked = ""  # the page's text, when it looked like a bot check
+    thin = ""  # the page's text, when too little of it came through
     try:
         raw = get(url, timeout=20)
         if raw[:5] == b"%PDF-":
@@ -635,18 +640,18 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tup
         text = raw.decode("utf-8", errors="replace")
         if "<" in text[:500]:
             body = page_text(text)
-            if len(body.split()) < 300 and (said := challenge(text)):
-                checked = body
-                raise Challenge(f"the site showed {said}")
+            if (why := unusable(body)) or sum(map(str.isalpha, body)) < THIN:
+                thin, said = body, challenge(text)
+                raise RuntimeError(f"the page looked like a bot check (the site showed {said})" if said
+                                   else why or "too little of the page's text came through")
             text = body
         return text, "direct"
     except Exception as first:  # noqa: BLE001
         try:
             return _jina(url, get), "jina-reader"
         except Exception as exc:  # noqa: BLE001
-            if checked:
-                return (f"[Read directly: the page looked like a bot check ({first}) and Jina Reader failed "
-                        f"({_clip(str(exc), 80)}).]\n\n{checked}"), "direct"
+            if thin:
+                return f"[Read directly: {first} and Jina Reader failed ({_clip(str(exc), 80)}).]\n\n{thin}", "direct"
             raise RuntimeError(f"{_clip(str(first), 80)}; Jina Reader: {_clip(str(exc), 80)}") from None
 
 

@@ -249,6 +249,26 @@ def test_cloudflares_check_page_is_still_a_bot_check_and_said_so_when_the_reader
     assert "Verify you are human" in text
 
 
+def test_a_page_with_its_text_is_read_directly_whatever_bot_check_markup_it_carries():
+    """A 150-word article Cloudflare serves with ``cf-chl-`` markup, about captchas, was called a bot check by its
+    markers; only a page whose text did not come through goes to Jina Reader."""
+    article = ("<html><head><title>Why captchas fail</title></head><body><div class=\"cf-chl-widget\"></div><article>"
+               + "<p>A captcha asks a reader to prove they are human, and solvers now pass most captcha tests.</p>" * 9
+               + "</article></body></html>")
+    assert R.challenge(article) == "Cloudflare's browser check"
+    text, via = R.read_page("https://blog.example/captchas", get=_no_reader(article))
+    assert via == "direct" and text.startswith("A captcha asks")
+
+    cf = ("<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><h1>www.example.com</h1><p>"
+          "Verifying you are human. This may take a few seconds.</p><div id=\"challenge-stage\"></div><div>"
+          "www.example.com needs to review the security of your connection before proceeding.</div></body></html>")
+
+    def get(url, timeout=20):
+        return b"Title: the post\n\nThe real text." if url.startswith("https://r.jina.ai/") else cf.encode()
+
+    assert R.read_page("https://example.com/post", get=get) == ("Title: the post\n\nThe real text.", "jina-reader")
+
+
 def test_prose_in_any_script_and_a_short_post_get_no_warning(monkeypatch):
     zh = "机器学习是人工智能的一个分支。它研究计算机如何从数据中学习规律，并利用这些规律对未知数据进行预测。" * 3
     assert R.unusable(zh) is None
