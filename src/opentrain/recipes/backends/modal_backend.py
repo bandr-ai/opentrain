@@ -65,6 +65,10 @@ CPU_CORES, MEMORY_GIB = 2, 16
 CPU_RATE = 0.0000131 * CPU_CORES + 0.00000222 * MEMORY_GIB  # $/s for those cores and GiB, modal.com/pricing
 
 
+BUILD_CORES, BUILD_GIB = 16, 32  # ``kernels_ready``'s CPU container (opentrain_modal.BUILD_CPU, BUILD_MEMORY)
+BUILD_RATE = 0.0000131 * BUILD_CORES + 0.00000222 * BUILD_GIB
+
+
 class ModalError(RuntimeError):
     pass
 
@@ -485,7 +489,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         fn = mod.train_loop if own else mod.train
     store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}"
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
-    st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None}
+    st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None, "pre_usd": 0.0}
 
     def handle(ev: dict[str, Any]) -> bool:
         """Record one event; True when the job is over (done). An error event raises."""
@@ -505,7 +509,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}")
             store.update(jid, detail=f"loading {spec.base_model} on {ev['gpu']}", device=ev["gpu"],
                          usd_per_hour=round(st["per_s"] * 3600, 2))
-        cost = round((now - st["started"]) * st["per_s"], 4) if st["started"] else 0.0
+        cost = round((now - st["started"]) * st["per_s"] + st["pre_usd"], 4) if st["started"] else st["pre_usd"]
         gpu = st["gpu"]
         if ev["event"] in ("started", "step", "settings", "notice"):  # what the run measured about itself
             from opentrain.recipes.backends.runtime import fold
@@ -560,7 +564,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             return False
         store.log(jid, "cancelled; stopping the Modal app")
         release(st, store, jid)
-        cost = round((time.time() - st["started"]) * st["per_s"], 4) if st["started"] else 0.0
+        cost = round((time.time() - st["started"]) * st["per_s"] + st["pre_usd"], 4) if st["started"] else st["pre_usd"]
         store.update(jid, state="cancelled", cost_usd=cost, detail="cancelled; no adapter saved")
         return True
 
@@ -576,6 +580,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                          state_dir=str(store.root.parent), usd_per_hour=round(st["per_s"] * 3600, 2))
                 store.update(jid, modal_app=st["app"], release=release_record(
                     "pending", f"Modal app {st['app']} is held by this job until it ends"))
+                if not fw:
+                    st["pre_usd"] = _kernels_ready(store, jid, mod, spec)
                 for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
                     if handle(ev) or cancelled():
                         break
@@ -592,6 +598,40 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         _follow(store, jid, st, handle, cancelled)
     finally:
         release(st, store, jid)
+
+
+def _kernels_ready(store: JobStore, jid: str, mod: Any, spec: Any) -> float:
+    """Before the GPU starts: find the kernel packages the model's fast paths run on and build any this image
+    lacks, once (``fastpath``; on a CPU container). A model checked before on this image is not checked again.
+    extra.kernels "off" skips it, "refresh" rebuilds at the newest releases. A failure here never stops the run:
+    the model trains on transformers' own PyTorch fallback, and the run's notices and speed say so. Returns what
+    the check cost, which the job's cost includes."""
+    from opentrain.recipes.backends import fastpath
+
+    how = spec.extra.get("kernels")
+    if how == "off" or not hasattr(mod, "kernels_ready"):  # an app with no build function (another framework)
+        return 0.0
+    image = f"torch{mod.TORCH}-transformers{mod.TRANSFORMERS}"
+    state = str(store.root.parent)
+    seen = None if how == "refresh" else fastpath.known(state, spec.base_model, image)
+    if seen:
+        store.log(jid, fastpath.said(seen))
+        return 0.0
+    store.update(jid, detail=f"checking which kernel packages {spec.base_model} runs on (once per model and image)")
+    t0 = time.time()
+    try:
+        report = mod.kernels_ready.remote(spec.base_model, how == "refresh")
+    except Exception as exc:  # noqa: BLE001 - the run goes on without them
+        store.log(jid, f"could not check the model's kernel packages ({type(exc).__name__}: {exc}); "
+                       "it trains on whatever transformers finds")
+        return round((time.time() - t0) * BUILD_RATE, 4)
+    for line in report.get("lines") or []:
+        store.log(jid, line)
+    spent = round((time.time() - t0) * BUILD_RATE, 4)  # its CPU container while it ran, no GPU
+    store.update(jid, cost_usd=spent, kernels_usd=spent)
+    store.log(jid, f"{fastpath.said(report)} ({round(time.time() - t0)}s, ${spent:.3f} of CPU)")
+    fastpath.remember(state, spec.base_model, image, report)
+    return spent
 
 
 def release(st: dict[str, Any], store: JobStore, jid: str) -> None:

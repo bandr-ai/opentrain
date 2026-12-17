@@ -8,6 +8,7 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import json
+import re
 import sys
 import types
 from pathlib import Path
@@ -35,7 +36,7 @@ def _spec(method="rl", framework="trl", **extra):
 # ------------------------------------------------------------------ what runs where
 
 
-@pytest.mark.parametrize("name", ["trl", "art", "skyrl"])
+@pytest.mark.parametrize("name", ["trl", "unsloth", "art", "skyrl"])
 def test_outside_frameworks_run_on_modal_only(name):
     assert frameworks.capabilities(name, "modal") is not None
     for trainer in ("runpod", "tinker", "fireworks", "local"):
@@ -81,10 +82,11 @@ def test_the_dry_run_says_what_would_run_and_starts_nothing():
 
 
 def test_every_pin_is_a_version():
-    for name in ("trl", "art", "skyrl"):
+    for name in ("trl", "unsloth", "art", "skyrl"):
         fw = external(name)
         pinned = [p for p in fw.pins if p not in ("peft", "datasets", "accelerate")]
-        assert all("==" in p for p in pinned), (name, fw.pins)
+        # a version, or an exact commit (Unsloth's main until a release fits OpenTrain's versions)
+        assert all("==" in p or re.search(r"@ https://github\.com/\S+/archive/[0-9a-f]{40}\.tar\.gz$", p) for p in pinned), (name, fw.pins)
         from opentrain.recipes.frameworks.remote import shipped
 
         for f in shipped(fw.runner).values():
@@ -154,6 +156,11 @@ def test_a_framework_job_on_modal_uses_the_framework_image_and_records_its_steps
 def test_the_modal_app_defines_the_framework_mode():
     src = (ROOT / "backends/opentrain_modal.py").read_text()
     assert 'if MODE == "framework":' in src and "OT_STOP_FILE" in src and "adapter_config.json" in src
+    # the container imports the file again and must define the same app: its image carries the mode and the
+    # framework (without them it defined the training app, and Modal refused every framework container)
+    fw = src[src.index('if MODE == "framework":'):src.index('if MODE == "serve":')]
+    assert '"OT_MODAL_MODE": "framework", "OT_FW": os.environ["OT_FW"]' in fw
+    assert '"TRITON_CACHE_DIR": TRITON_CACHE' in fw  # a framework's compiled kernels kept across runs
     compile(src, "opentrain_modal.py", "exec")
 
 
@@ -164,7 +171,7 @@ def test_the_modal_app_defines_the_framework_mode():
 def runners(monkeypatch):
     for d in (ROOT / "frameworks/runners", ROOT / "backends"):
         monkeypatch.syspath_prepend(str(d))
-    names = ("common", "trl_run", "art_run", "skyrl_run", "skyrl_env", "algorithm", "gpu_train", "graders",
+    names = ("common", "trl_run", "unsloth_run", "art_run", "skyrl_run", "skyrl_env", "algorithm", "gpu_train", "graders",
              "checkpoints")
     for n in names:
         monkeypatch.delitem(sys.modules, n, raising=False)
@@ -527,3 +534,138 @@ def test_trl_sft_passes_on_the_token_accuracy_it_logs(runners, monkeypatch, tmp_
     from opentrain.recipes.backends.algorithm import metrics_of
 
     assert step["loss"] == 0.9 and metrics_of(step) == {"token_acc": 0.71}  # charted as its own series
+
+
+
+
+# ------------------------------------------------------------------ Unsloth: TRL's methods on Unsloth's model
+
+
+def _unsloth(monkeypatch, made, trainers):
+    """A faked Unsloth loader and TRL, recording what the runner asks of them and in which order."""
+    order = made.setdefault("order", [])
+
+    class Fast:
+        @staticmethod
+        def from_pretrained(**kw):
+            made["load"] = kw
+            return "model", TraceTok()
+
+        @staticmethod
+        def get_peft_model(model, **kw):
+            made["lora"] = kw
+            return "peft-model"
+
+    unsloth = types.ModuleType("unsloth")
+    unsloth.FastLanguageModel, unsloth.__version__ = Fast, "2026.12.10"
+    trl = types.ModuleType("trl")
+    trl.SFTConfig = trl.GRPOConfig = Cfg
+    for name, cls in trainers.items():
+        setattr(trl, name, cls)
+    gkd = types.ModuleType("trl.experimental.gkd")
+    gkd.GKDConfig, gkd.GKDTrainer = Cfg, trainers.get("GKDTrainer")
+    for n, m in {"trl": trl, "trl.experimental": types.ModuleType("trl.experimental"), "trl.experimental.gkd": gkd,
+                 "unsloth": unsloth}.items():
+        monkeypatch.setitem(sys.modules, n, m)
+    real = __builtins__["__import__"] if isinstance(__builtins__, dict) else __builtins__.__import__
+
+    def imp(name, *a, **k):
+        if name.split(".")[0] in ("unsloth", "trl", "transformers"):
+            order.append(name.split(".")[0])
+        return real(name, *a, **k)
+
+    monkeypatch.setattr("builtins.__import__", imp)
+
+
+def _trainer(made):
+    class Trainer:
+        def __init__(self, model, args, train_dataset, callbacks, processing_class=None, **kw):
+            made.update(model=model, args=args, data=list(train_dataset), kw=kw)
+            self.args, self.state = args, types.SimpleNamespace(global_step=2, max_steps=2)
+
+        def train(self):
+            pass
+
+        def save_model(self, out):
+            Path(out).mkdir(parents=True, exist_ok=True)
+            Path(out, "adapter_config.json").write_text("{}")
+
+    return Trainer
+
+
+def test_unsloth_sft_is_16bit_lora_unpacked_on_adamw_with_unsloth_imported_first(runners, monkeypatch, tmp_path,
+                                                                                  capsys):
+    made = {}
+    _unsloth(monkeypatch, made, {"SFTTrainer": _trainer(made)})
+    import unsloth_run
+
+    spec = {"method": "sft", "base_model": "org/any-model", "lora_rank": 8, "learning_rate": 1e-4, "epochs": 1,
+            "batch_size": 4, "max_tokens": 1024, "extra": {"kernels": "off"}}
+    unsloth_run.run(spec, ROWS, str(tmp_path / "out"))
+    order = made["order"]
+    assert order.index("unsloth") < min(order.index(n) for n in ("trl", "transformers") if n in order)
+    load = made["load"]
+    assert load["load_in_16bit"] is True and load["load_in_4bit"] is False and load["full_finetuning"] is False
+    assert "fast_inference" not in load and load["max_seq_length"] == 1024
+    assert made["lora"]["r"] == 8 and made["lora"]["lora_alpha"] == 16 and made["lora"]["target_modules"] == "all-linear"
+    assert "finetune_vision_layers" not in made["lora"]  # SFT trains the adapter where OpenTrain's own does
+    assert made["model"] == "peft-model" and made["args"].packing is False  # Unsloth would pack by default
+    assert made["args"].optim == "adamw_torch_fused"  # not the 8-bit AdamW Unsloth's config switches to
+    assert made["data"][0]["completion"] == [{"role": "assistant", "content": "2"}]
+    events = _events(capsys)
+    assert any(e["event"] == "settings" and e["settings"]["framework"] == "unsloth 2026.12.10" for e in events)
+
+
+def test_unsloth_rl_is_trls_grpo_sampling_on_unsloths_vllm_engine(runners, monkeypatch, tmp_path, capsys):
+    made = {}
+    _unsloth(monkeypatch, made, {"GRPOTrainer": _trainer(made)})
+    import unsloth_run
+
+    spec = {"method": "rl", "base_model": "org/any-model", "lora_rank": 16, "learning_rate": 1e-5, "max_tokens": 1024,
+            "extra": {"grader": GRADER, "steps": 3, "samples": 4, "prompts_per_step": 2, "kernels": "off"}}
+    unsloth_run.run(spec, ROWS, str(tmp_path / "out"))
+    load, a = made["load"], made["args"]
+    assert load["fast_inference"] is True and load["max_lora_rank"] == 16  # one copy of the weights
+    assert made["lora"]["target_modules"] == "all-linear"  # a text model: every linear layer, as elsewhere
+    assert (a.num_generations, a.per_device_train_batch_size, a.gradient_accumulation_steps) == (4, 4, 2)
+    assert a.scale_rewards == "none" and a.loss_type == "dapo" and a.beta == 0.0  # the same GRPO as TRL's runner
+    assert a.optim == "adamw_torch_fused" and made["model"] == "peft-model"
+    assert made["kw"]["reward_funcs"].__name__ == "opentrain_grader"
+    # a vision-language base: vLLM's LoRA covers the language layers, so the adapter is named by family
+    monkeypatch.setattr(unsloth_run, "_has_vision", lambda m: True)
+    unsloth_run.run(spec, ROWS, str(tmp_path / "out_vl"))
+    lora = made["lora"]
+    assert lora["target_modules"] is None and lora["finetune_vision_layers"] is False
+    assert lora["finetune_language_layers"] and lora["finetune_attention_modules"] and lora["finetune_mlp_modules"]
+    monkeypatch.setattr(unsloth_run, "_has_vision", lambda m: False)
+    # 4-bit QLoRA when asked; TRL's own vLLM when Unsloth's engine is turned off
+    spec["extra"] |= {"load_in_4bit": True, "fast_inference": False}
+    unsloth_run.run(spec, ROWS, str(tmp_path / "out2"))
+    assert made["load"]["load_in_4bit"] is True and "fast_inference" not in made["load"]
+
+
+def test_unsloth_opd_is_gkd_with_the_teacher_and_rejection_stays_with_opentrains_loop(runners, monkeypatch, tmp_path):
+    made = {}
+    _unsloth(monkeypatch, made, {"GKDTrainer": _trainer(made)})
+    import unsloth_run
+
+    spec = {"method": "opd", "base_model": "org/student", "lora_rank": 8, "learning_rate": 1e-5, "max_tokens": 512,
+            "extra": {"teacher": "org/teacher", "steps": 2, "kernels": "off"}}
+    unsloth_run.run(spec, ROWS, str(tmp_path / "out"))
+    assert made["kw"]["teacher_model"] == "org/teacher" and made["args"].lmbda == 1.0 and made["args"].beta == 1.0
+    assert made["model"] == "peft-model"
+    with pytest.raises(ValueError, match="Unsloth here runs sft, rl, opd"):
+        unsloth_run.run({**spec, "method": "rejection"}, ROWS, str(tmp_path / "o2"))
+
+
+def test_unsloth_runs_on_opentrains_exact_versions_from_pinned_commits():
+    from opentrain.recipes.frameworks import unsloth
+
+    fw = external("unsloth")
+    assert frameworks.capabilities("unsloth", "modal").methods == ("sft", "rl", "opd")
+    img = fw.image()
+    for pin in ("torch==2.14.0", "transformers==5.22.2", "trl[vllm,peft]==1.19.0", f"vllm=={SERVE_VLLM}"):
+        assert pin in img["pip"]  # the same versions as OpenTrain's own images, so fastpath's wheels fit
+    assert any(unsloth.UNSLOTH_COMMIT in p for p in img["pip"]) and any(unsloth.ZOO_COMMIT in p for p in img["pip"])
+    assert img["env"]["UNSLOTH_DISABLE_STATISTICS"] == "1"
+    assert {"fastpath.py", "trl_run.py"} <= set(img["files"])

@@ -109,7 +109,8 @@ grader, trained twice, and refused to ship either model.
 | Local (TRL + PEFT) | SFT on this machine's GPU, MPS or CPU | Written, not yet run here |
 
 Add the extra for yours: `opentrain-cli[modal]`, `[tinker]`, `[local]`. Besides its own loops, OpenTrain
-can train with TRL, ART or SkyRL on Modal; `opentrain frameworks` lists every loop and where it runs. The full, honest status of every part is in
+can train with TRL, Unsloth, ART or SkyRL on Modal; `opentrain frameworks` lists every loop and where it runs.
+Unsloth (much of it AGPL-3.0, unsloth_zoo LGPL-3.0) is opt-in and installed from its own repositories. The full, honest status of every part is in
 [What is real today](https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md#what-is-real-today).
 
 ## Use it from Claude Code
@@ -141,7 +142,7 @@ the gate holds. Its calls show live in the web app.
 
 TRL, Axolotl and Unsloth are training libraries: you bring the data, the method and the config. OpenTrain
 is the harness above them. It decides what to train on and how, runs it on your account, and checks the
-result. It can drive TRL, ART or SkyRL as its training loop, or yours
+result. It can drive TRL, Unsloth, ART or SkyRL as its training loop, or yours
 (`run command`).
 
 ## Docs

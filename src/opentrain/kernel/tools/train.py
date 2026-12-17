@@ -556,7 +556,7 @@ def backends(ctx: ToolContext) -> Any:
     return out
 
 
-UNTESTED = ("trl", "art", "skyrl", "river")
+UNTESTED = ("trl", "unsloth", "art", "skyrl", "river")
 """Frameworks whose loops have only run in tests with fakes, never on a real GPU: the agent is told so."""
 
 
@@ -2047,7 +2047,7 @@ def tools() -> list[Tool]:
           model_search, title=lambda a: "models: " + (a.get("query") or a.get("author") or "most downloaded")),
         T("backends", "Trainer backends: whether each can run here, which methods its loop runs, and whether it "
                       "trains the base model. Also which recipe settings each applies per method, and other "
-                      "frameworks that run there (TRL, ART, SkyRL on modal: pick one with settings "
+                      "frameworks that run there (TRL, Unsloth, ART, SkyRL on modal: pick one with settings "
                       "{\"framework\": name}; these and River are untested on a real GPU).", S(),
           backends),
         T("record_query", "Past runs: triggers, data, recipes, spend, scores, gate decisions.",
