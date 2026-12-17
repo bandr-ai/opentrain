@@ -26,6 +26,16 @@ def test_limiting_source_named_with_rows_needed_and_no_repeats():
     assert any("0.091" in f and "0.909" in f for f in m["fixes"])  # the shares the data supports
 
 
+def test_three_sources_top_up_every_tight_source_not_only_the_limit():
+    rows = _rows("attempts", 10) + _rows("traces", 20) + _rows("public", 100)
+    _, report = _run({"attempts": 1, "traces": 1, "public": 1}, rows)
+    m = report["mix"]
+    assert m["limited_by"] == "attempts" and m["unused"] == {"traces": 10, "public": 90}
+    adds = [f for f in m["fixes"] if f.startswith("add ")]
+    assert adds == ["add about 90 attempts rows and about 80 traces rows to use every row of the other sources "
+                    "at these shares"]
+
+
 def test_empty_source_is_short_and_says_why():
     _, report = _run({"attempts": 0.5, "traces": 0.5}, _rows("traces", 8))
     m = report["mix"]

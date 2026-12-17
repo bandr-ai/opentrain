@@ -736,7 +736,8 @@ def mix_shortfall(mix: dict[str, float], have: dict[str, int], took: dict[str, i
     ``sources``: per source, ``requested`` and ``achieved`` shares, rows ``available`` after the filters and
     ``taken``. ``short``: sources that got less than they asked (none at all, or a share 0.02+ below), each
     with why. ``fixes``: ways to close the gap or use more of the data without repeating a row: add rows to
-    the limiting source (how many to use every row of the others), or set its shares to what the data has.
+    the sources that run out first (how many to use every row of the others), or set the shares to what the
+    data has.
     These are the mix step's own counts: a cap applied after it (``traces.max_share``) is in ``diagnostics``."""
     asked = {s: w for s, w in mix.items() if w > 0}
     asked_total = sum(asked.values())
@@ -766,10 +767,14 @@ def mix_shortfall(mix: dict[str, float], have: dict[str, int], took: dict[str, i
         fixes.append(f"give {', '.join(sorted(unlisted))} a share in the mix (or 0 to leave it out): a source the "
                      "mix does not name comes in whole")
     if limit and unused:
-        need = max(have[s] / present[s] for s in present) * present[limit]
-        more = max(0, round(need) - have[limit])
+        # every source short of the roomiest one's size needs rows, not only the limiting one: with three or more
+        # sources, topping up just ``limit`` makes the next tightest source the limit instead
+        size = max(have[s] / present[s] for s in present)
+        more = {s: round(size * w) - have[s] for s, w in present.items()}
+        more = {s: n for s, n in sorted(more.items(), key=lambda kv: -kv[1]) if n > 0}
         if more:
-            fixes.append(f"add about {more} {limit} rows to use every row of the other sources at these shares")
+            adds = " and ".join(f"about {n} {s} rows" for s, n in more.items())
+            fixes.append(f"add {adds} to use every row of the other sources at these shares")
         fit = {s: _share(have[s], sum(have[s] for s in present)) for s in present}
         fixes.append(f"set the mix to {fit} to use every row you have, at shares the data supports")
     out: dict[str, Any] = {"sources": sources, "rows": took_total, "short": short, "fixes": fixes,
