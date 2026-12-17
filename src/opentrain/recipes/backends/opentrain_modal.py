@@ -38,6 +38,7 @@ import base64
 import json
 import os
 import re
+import time
 
 import modal
 
@@ -116,11 +117,15 @@ BUILD_CPU, BUILD_MEMORY = 16.0, 32768
 
 def _cap(env: str, default_h: float) -> int:
     """A function's hard time limit in seconds (Modal allows up to 24 h); ``caps`` reads the same knobs."""
-    return int(min(24 * 3600, float(os.environ.get(env) or default_h * 3600)))
+    return int(min(24 * 3600, float(os.environ.get(env) or default_h * 3600),
+                   float(os.environ.get("OT_BUDGET_SECONDS") or 24 * 3600)))
 
 
 TRAIN_TIMEOUT_S = _cap("OT_TRAIN_TIMEOUT_S", 6)
 LOOP_TIMEOUT_S = _cap("OT_LOOP_TIMEOUT_S", 12)
+# The limits as this machine read them, set in the training images: the container imports this file again and
+# would otherwise read the defaults, so its own deadline (save and stop before the limit) would not be Modal's
+CAP_ENV = {"OT_TRAIN_TIMEOUT_S": str(TRAIN_TIMEOUT_S), "OT_LOOP_TIMEOUT_S": str(LOOP_TIMEOUT_S)}
 
 
 def _saves_of(job_id: str) -> str:
@@ -159,15 +164,22 @@ class EventLog:
 
     def __init__(self, job_id: str):
         self.job_id, self.n = job_id, 0
+        self.started = time.time()
         self.d = modal.Dict.from_name(EVENTS, create_if_missing=True)
 
     def __call__(self, ev: dict) -> dict:
-        try:
-            self.d[f"{self.job_id}/{self.n}"] = ev
-            self.d[f"{self.job_id}/n"] = self.n + 1
-        except Exception:  # noqa: BLE001 - the stream to a connected client still carries it
-            pass
-        self.n += 1
+        # Never publish an index beyond an unwritten entry. The call also returns its terminal event.
+        ev = {**ev, "remote_start": self.started, "remote_at": time.time()}
+        for delay in (0, 0.2, 1):
+            if delay:
+                time.sleep(delay)
+            try:
+                self.d[f"{self.job_id}/{self.n}"] = ev
+                self.d[f"{self.job_id}/n"] = self.n + 1
+            except Exception:  # noqa: BLE001 - retry the same index, even after an uncertain acknowledgement
+                continue
+            self.n += 1
+            break
         return ev
 
     def stop_requested(self) -> bool:
@@ -219,7 +231,7 @@ if MODE == "train":
         modal.Image.debian_slim(python_version="3.12")
         # torchvision and pillow: vision-language bases (Qwen3.5, Gemma 3) load an image processor
         .uv_pip_install(*TRAIN_PACKAGES)
-        .env(SAFE_ENV)
+        .env({**SAFE_ENV, **CAP_ENV})
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu_train.py"),
                         "/root/gpu_train.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "algorithm.py"),
@@ -402,7 +414,7 @@ if MODE == "train":
         modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
         .entrypoint([])
         .uv_pip_install(*LOOP_PACKAGES)
-        .env({**SAFE_ENV, "VLLM_ENABLE_V1_MULTIPROCESSING": "0"})
+        .env({**SAFE_ENV, **CAP_ENV, "VLLM_ENABLE_V1_MULTIPROCESSING": "0"})
         .add_local_file(os.path.join(HERE, "gpu_train.py"), "/root/gpu_train.py")
         .add_local_file(os.path.join(HERE, "algorithm.py"), "/root/algorithm.py")
         .add_local_file(os.path.join(os.path.dirname(HERE), "defaults.py"), "/root/defaults.py")
@@ -509,7 +521,7 @@ if MODE == "framework":
                 else modal.Image.from_registry(FW["base"]))
     # the container imports this file again: it must define the same framework app, as serve and eval do
     fw_image = fw_image.entrypoint([]).uv_pip_install(*FW["pip"]).env(
-        {**SAFE_ENV, **FW["env"], "OT_MODAL_MODE": "framework", "OT_FW": os.environ["OT_FW"]})
+        {**SAFE_ENV, **CAP_ENV, **FW["env"], "OT_MODAL_MODE": "framework", "OT_FW": os.environ["OT_FW"]})
     for _name, _path in FW["files"].items():
         fw_image = fw_image.add_local_file(_path, f"/root/{_name}")
 
@@ -566,6 +578,8 @@ if MODE == "framework":
             elif ev.get("event") == "error":
                 error = ev
             else:
+                if ev.get("event") == "checkpoint":  # the runner saved on the volume: keep it past a crash
+                    vol.commit()
                 yield keep(ev)
         code = proc.wait()
         if error or code:

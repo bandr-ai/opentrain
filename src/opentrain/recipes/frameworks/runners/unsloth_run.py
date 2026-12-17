@@ -148,11 +148,18 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
     common.log(f"Unsloth {method}: {type(trainer).__name__} on {spec['base_model']}"
                + (" (4-bit QLoRA)" if how["load_in_4bit"] else " (16-bit LoRA)")
                + (", sampling on Unsloth's vLLM engine" if how["fast_inference"] else ""))
+    found, capped = common.durable(trainer, spec, out)  # saves on the volume; goes on from extra.resume_from
+    resume = found[1] if found else None
+
+    def train() -> None:
+        trainer.train(resume_from_checkpoint=resume)
+
     if method == "sft":
         steps = runtime.planned_steps(trainer, spec["epochs"], spec["batch_size"])
         if batch["auto"]:  # the rule every SFT path shares (runtime.auto_batch)
             hint = (extra.get("runtime_hint") or {}).get(runtime.device_name())
-            batch = runtime.auto_batch(trainer, int(spec["batch_size"]), steps, common.log, hint=hint) or batch
+            batch = runtime.auto_batch(trainer, int(spec["batch_size"]), steps, common.log, hint=hint,
+                                       resume=resume) or batch
 
         def said(b: dict[str, Any]) -> None:
             common.emit("settings", settings={**runtime.settings_of(trainer, b, max_length=spec["max_tokens"],
@@ -160,13 +167,15 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
                                               "framework": f"unsloth {version}", **how})
 
         said(batch)
-        runtime.train_fitting(trainer, batch, trainer.train, common.log, said)
+        runtime.train_fitting(trainer, batch, train, common.log, said)
     else:
         common.emit("settings", settings={"framework": f"unsloth {version}", "method": method,
                                           "optim": trainer.args.optim, **how})
-        trainer.train()
+        train()
     trainer.save_model(out)
-    common.finish(out, method=method, steps=trainer.state.global_step, stopped_early=stopped[0])
+    common.finish(out, method=method, steps=trainer.state.global_step, stopped_early=stopped[0],
+                  **({"stopped_at_cap": True, "step": trainer.state.global_step} if capped else {}),
+                  **({"resumed_from": found[0]} if found else {}))
 
 
 if __name__ == "__main__":

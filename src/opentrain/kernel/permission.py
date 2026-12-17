@@ -261,7 +261,7 @@ class Permissions:
         if req is None or req.get("status") != "pending" or pid not in self.waiting:
             raise KeyError(f"no pending permission request {pid}")
         if reply == "always":
-            for r in req.get("always") or req["resources"]:
+            for r in req["always"] if req.get("always") is not None else req["resources"]:  # [] means none
                 self.store.create("approval", {"action": req["action"], "resource": r, "effect": "allow",
                                                "time": {"created": time.time()}, "from": pid})
         self.store.update("permission", pid, {"status": reply, "message": message, "time": {"replied": time.time()}})

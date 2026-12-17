@@ -38,7 +38,7 @@ def test_stop_waits_until_the_old_server_is_gone(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENTRAIN_SERVICE_FILE", str(tmp_path / "service.json"))
     # a stand-in server that takes a moment to shut down after SIGTERM, as the real one does
     code = "import signal,sys,time\nsignal.signal(signal.SIGTERM, lambda *a: (time.sleep(1.0), sys.exit(0)))\ntime.sleep(60)"
-    proc = subprocess.Popen([sys.executable, "-c", code])
+    proc = subprocess.Popen([sys.executable, "-c", code, "opentrain.server"])  # busy: its command line says what it is
     time.sleep(0.5)
     reg = service.Registration(url="http://127.0.0.1:1", pid=proc.pid, version="x", password="p")
     t0 = time.time()

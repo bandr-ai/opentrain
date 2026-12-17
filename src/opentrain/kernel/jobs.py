@@ -327,8 +327,8 @@ class Jobs:
                 theirs = JobStore(self.project.state).logs(j["backend_job"], tail)
             except (KeyError, OSError):  # the trainer's record is gone: what OpenTrain wrote still shows
                 theirs = []
-            return clean([*theirs, *ours])[-tail:]
-        return _tail(p, tail) if p.exists() else []
+            return hidden(clean([*theirs, *ours])[-tail:])
+        return hidden(_tail(p, tail)) if p.exists() else []
 
     # ------------------------------------------------------------------ local jobs
 
@@ -733,6 +733,16 @@ def with_release(project: Any, j: dict[str, Any]) -> dict[str, Any]:
 def _under() -> dict[str, Any]:
     u = UNDER.get()
     return {"under": u} if u else {}
+
+
+def hidden(lines: list[str]) -> list[str]:
+    """Log lines without credentials: a command's output may echo a key from its environment, and the log goes to
+    the agent's model, the app and anyone who can call the API."""
+    if not lines:
+        return lines
+    from opentrain.kernel.tools.general import hide_secrets
+
+    return hide_secrets("\n".join(lines)).split("\n")
 
 
 def _tail(path: Any, n: int) -> list[str]:

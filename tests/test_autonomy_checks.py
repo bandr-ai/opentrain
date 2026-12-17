@@ -209,3 +209,14 @@ def test_the_guard_stops_the_app_on_cancel_and_at_the_limit_between_events(monke
     st = {"started": time.time() - 30, "per_s": 1.0, "pre_usd": 0.0}
     modal_backend._guard(Store(False), "j2", st, 5.0, threading.Event())
     assert stops == ["j2"] and released == ["j2"] and "spend limit" in st["limit_failure"]
+
+
+def test_running_jobs_cannot_share_the_same_budget(tmp_path):
+    from opentrain.kernel.spend import Ledger, set_limit
+
+    ledger = Ledger(tmp_path)
+    set_limit(tmp_path, "r", 10)
+    first, a = ledger.reserve_budget(4, "first", "r")
+    second, b = ledger.reserve_budget(4, "second", "r")
+    assert first != second and a == b == 4
+    assert ledger.committed("r") == a + b

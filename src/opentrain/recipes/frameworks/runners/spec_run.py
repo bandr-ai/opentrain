@@ -44,10 +44,13 @@ def data_rows(rows: list[dict[str, Any]], fmt: str) -> list[dict[str, Any]]:
         tools = r.get("tools")
         if isinstance(tools, str):
             tools = json.loads(tools)
+        # the run's thinking switch, as the host stamped it (``modal_backend.template_rows``): TRL-style trainers
+        # render each example with it, so without it the template's own default (often thinking on) is trained
+        kw = {"chat_template_kwargs": dict(r["chat_template_kwargs"])} if r.get("chat_template_kwargs") else {}
         if fmt == "prompt_completion":
-            out.append({"prompt": msgs[:-1], "completion": msgs[-1:]})
+            out.append({"prompt": msgs[:-1], "completion": msgs[-1:], **kw})
         else:
-            out.append({"messages": msgs, **({"tools": tools} if tools else {})})
+            out.append({"messages": msgs, **({"tools": tools} if tools else {}), **kw})
     if not out:
         raise ValueError("no training examples ending with the assistant's answer")
     return out

@@ -647,3 +647,34 @@ def test_the_local_teacher_runs_with_the_tasks_own_venv_like_its_container(tmp_p
     out = subprocess.run(["python", "-c", "print('ok')"], env=env, capture_output=True, text=True)
     assert out.stdout.strip() == "ok"
     assert _task_env({"PATH": "/usr/bin"}, tmp_path / "none", tmp_path / "s2") == {"PATH": "/usr/bin"}
+
+
+def test_a_local_teacher_past_its_cap_is_graded_on_what_it_left(tmp_path, monkeypatch):
+    """Claude Code stopped at the task's agent cap: its tests run on the tree it left, as Harbor grades a timed-out
+    agent, instead of a 0 that says nothing about the work."""
+    from contextlib import contextmanager
+
+    from opentrain.data import workspace
+    from opentrain.kernel import sandbox
+
+    slow = tmp_path / "claude"
+    slow.write_text("#!/bin/sh\nsleep 30\n")
+    slow.chmod(0o755)
+    box = tmp_path / "box"
+    box.mkdir()
+
+    @contextmanager
+    def checkout(task, root=None):
+        yield box
+
+    ran = []
+    monkeypatch.setattr(teach_mod, "claude_cli", lambda: str(slow))
+    monkeypatch.setattr(teach_mod, "teacher_root", lambda: tmp_path / "root")
+    monkeypatch.setattr(teach_mod, "forget_session", lambda ws, sid: [])
+    monkeypatch.setattr(harbor, "phase_seconds", lambda folder, phase: 0.1)
+    monkeypatch.setattr(sandbox, "wrap", lambda argv, *, server: argv)
+    monkeypatch.setattr(workspace, "checkout", checkout)
+    monkeypatch.setattr(workspace, "run_tests", lambda task, ws, t: ran.append(ws) or workspace.Verdict(True, 0, 0.1, "ok"))
+    task = SimpleNamespace(task_id="t1", instruction="fix it", timeout=60)
+    tr = teach_mod.local_attempt(task, tmp_path, SimpleNamespace(model="claude:sonnet"), tmp_path / "trial")
+    assert ran and tr.error_type == "AgentTimeoutError" and tr.graded and tr.passed

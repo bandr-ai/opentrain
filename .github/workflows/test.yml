@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --extra dev --extra langs --python ${{ matrix.python }}
+      - run: uv sync --extra dev --extra langs --extra modal --python ${{ matrix.python }}
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: uv run ruff check .
       - run: uv run pytest -q
@@ -66,8 +66,10 @@ jobs:
         run: |
           uv sync --extra dev
           mkdir -p /tmp/ot-e2e/a /tmp/ot-e2e/b
+          export OPENTRAIN_TRACE_CAPTURE=0 OPENTRAIN_COOKIE_KEY_FILE=/tmp/ot-e2e/cookie.key
           OPENTRAIN_SERVICE_FILE=/tmp/ot-e2e/svc.json uv run opentrain serve --port 7499 --dir /tmp/ot-e2e/a &
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:7499/api/health && break; sleep 1; done
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:7499/ && break; sleep 1; done
+          export OT_E2E_SIGNIN=$(uv run python -c 'from opentrain.server.app import person_link_code; from opentrain.server.service import cookie_key_path; print(person_link_code(cookie_key_path().read_bytes()[:32]))')
           cd web
           OT_E2E_URL=http://127.0.0.1:7499 OT_E2E_A=/tmp/ot-e2e/a OT_E2E_B=/tmp/ot-e2e/b \
             CHROME=/usr/bin/google-chrome pnpm run e2e

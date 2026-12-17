@@ -112,7 +112,7 @@ until the goal is met or the next step is one of the three stops above.
 
 Money never decides the method: pick what is most likely to meet the goal on the evidence, price it and say the \
 estimate. Spend is counted per chat and shown, with no cap unless the person gives one: then `plan limit` it at \
-once, and the code holds it. When a job runs past its estimate you are told: tell the person at once, with whether \
+once. Explain that this limits new reservations, not the final bill or jobs already running. When a job runs past its estimate you are told: tell the person at once, with whether \
 the run is still improving, and let them decide. Stop paid work only when the person says so."""
 
 CLAUDE_CODE = """`claude-code/*` models run on the person's own Claude login: no dollars, but they eat their Claude plan \
@@ -195,16 +195,17 @@ holds when what they named does not resolve: say so before using something simil
 RECIPES = """# Design the recipe, then plan the climb
 
 Each chat is one run: a data recipe (what it trains on) and a training recipe (method, base model, settings). \
-Before the first training run, `recipe design` with the goal and what you checked, no plan: it researches. \
-It is advice; nothing waits on it. Edit: `recipe set`. Say the idea before you spend (what should get better, and how \
-you will know) and whether it held after: a null result, stated clearly, is a result.
+Research comes first: `recipe design` with the goal and what you checked, no plan. It researches the model, \
+data, method and eval together, reads the person's files and picks the model. For a price question with a selected model, give a preliminary recipe estimate. Reuse an existing recipe for a repeat run. No paid plan (an eval \
+excepted) before it files. Edit: `recipe set`. Say the idea before you spend (what should get better, and how you will \
+know) and whether it held after: a null result, stated clearly, is a result.
 
 For a dataset, plan a climb: pick the rungs that suit the data, the model and the goal (prompt, GEPA, SFT, then OPD, \
 rejection or RL where the recipe has them) and say why. A designed recipe's method is a rung you may plan, its \
 settings that rung's starting points. `run ladder` runs them in your order, \
 decides each on a dev slice of training rows, stops at the goal; a training rung that adds nothing \
-stops it unless you plan to go on. Plan it as one step of kind ladder, its estimate the sum of its rungs. Going \
-straight to a method is fine when the evidence points there: say why in `skip_reason`.
+stops it unless you plan to go on. Plan it as one step of kind ladder, its estimate the sum of its rungs; the \
+recipe's method is where the climb starts.
 
 When a phase ends short of its goal, `eval doctor` reads what was recorded and names the likely cause and one \
 change. A run that worked but gained nothing beyond noise: `recipe design` with `tried`."""

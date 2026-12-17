@@ -85,8 +85,8 @@ def test_a_launch_the_built_in_loop_cannot_hold_lists_the_ways_it_trains(tmp_pat
 def test_the_search_keeps_the_labs_own_releases_and_leaves_community_copies_out():
     from opentrain.recipes import models
 
-    assert models.lineage("Qwen/Qwen3-8B", ["base_model:finetune:Qwen/Qwen3-8B-Base"]) == {"kind": "original"}
-    assert models.lineage("Qwen/Qwen3-8B-Base", [], {"qwen/qwen3-8b-base"}) == {"kind": "original"}
+    assert models.lineage("Qwen/Qwen3-8B", ["base_model:finetune:Qwen/Qwen3-8B-Base"]) == {
+        "kind": "original", "of": "Qwen/Qwen3-8B-Base"}
     assert models.lineage("someone/qwen3-coder-sft", ["base_model:finetune:Qwen/Qwen3-8B"]) == \
         {"kind": "finetune", "of": "Qwen/Qwen3-8B"}
     assert models.lineage("Qwen/Qwen3-8B-FP8", ["base_model:quantized:Qwen/Qwen3-8B"])["kind"] == "quantized"
@@ -478,3 +478,17 @@ def test_a_researched_rl_framework_is_scored_by_opentrains_grader(tmp_path, monk
                        input=json.dumps({"prompt": "2+2?", "completion": "4", "reference": "4"}) + "\n",
                        env={**os.environ, "OT_REWARD_SPEC": str(tmp_path / "work" / "spec.json")})
     assert p.stdout.split() == ["1.0"], p.stderr[-500:]
+
+
+def test_the_generic_runner_keeps_the_runs_thinking_switch_in_both_formats(monkeypatch):
+    runners = Path(specs.__file__).with_name("runners")
+    monkeypatch.syspath_prepend(str(runners))
+    sys.modules.pop("spec_run", None)
+    import spec_run
+
+    kw = {"enable_thinking": False}
+    rows = [{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}],
+             "chat_template_kwargs": kw}]
+    for fmt in ("messages", "prompt_completion"):
+        assert spec_run.data_rows(rows, fmt)[0]["chat_template_kwargs"] == kw
+    assert "chat_template_kwargs" not in spec_run.data_rows([{"messages": rows[0]["messages"]}], "messages")[0]

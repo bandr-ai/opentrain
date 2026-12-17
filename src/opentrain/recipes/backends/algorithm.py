@@ -161,18 +161,23 @@ def cut_note(cut: int, sampled: int, max_new: int) -> str:
 
 
 def run(method: str, pol, items: list[dict[str, Any]], emit: Callable[[dict], None],
-        grade: Callable[[str, str, str], float] | None, rng, t0: float) -> dict[str, Any]:
-    """Run one sampling method. ``items`` are ``{"p": prompt ids, "text", "reference"}``."""
+        grade: Callable[[str, str, str], float] | None, rng, t0: float, start: int = 0) -> dict[str, Any]:
+    """Run one sampling method. ``items`` are ``{"p": prompt ids, "text", "reference"}``. ``start``: the
+    optimizer steps a resumed run already took, so it goes on at that step of the same schedule (the learning
+    rate where it was, not back at its peak) and does not take them again."""
     fn = {"rejection": rejection, "opd": opd, "rl": rl}[method]
-    return fn(pol, items, pol.s, emit, grade, rng, t0)
+    return fn(pol, items, pol.s, emit, grade, rng, t0, start=start)
 
 
-def rejection(pol, items, s, emit, grade, rng, t0):
+def rejection(pol, items, s, emit, grade, rng, t0, start: int = 0):
     rounds, k, keep, max_new = int(s["rounds"]), int(s["samples"]), int(s["keep"]), int(s["max_new_tokens"])
     bs, lr = int(pol.spec["batch_size"]), float(pol.spec["learning_rate"])
-    step, history = 0, []
+    step, history = start, []
     est_total = rounds * math.ceil(len(items) * min(k, keep) / bs)
-    for rnd in range(rounds):
+    # a resumed run skips the rounds its save says were finished (``rounds_done``, kept with the step); a round
+    # cut off mid-way is sampled again
+    first = int(getattr(pol, "rounds_done", 0) or 0) if start else 0
+    for rnd in range(first, rounds):
         if pol.stop():
             break
         kept, solved, rewards, lengths, cut = [], 0, [], [], 0
@@ -201,6 +206,7 @@ def rejection(pol, items, s, emit, grade, rng, t0):
                                       + (f"; {cut_note(cut, len(rewards), max_new)}" if cut else ""),
               "seconds": round(time.time() - t0, 1)})
         if not kept:
+            pol.rounds_done = rnd + 1
             continue
         rng.shuffle(kept)
         chunks = [kept[i:i + bs] for i in range(0, len(kept), bs)]
@@ -210,18 +216,19 @@ def rejection(pol, items, s, emit, grade, rng, t0):
             step += 1
             emit_step(emit, t0, step, max(est_total, step), loss, reward=round(rate, 4),
                       solved=round(solved / max(1, len(items)), 4), kept=len(kept), round=rnd + 1)
+        pol.rounds_done = rnd + 1
     if not step:
         raise RuntimeError("no sampled answer was correct in any round: the base model cannot solve these prompts "
                            "yet; train with sft (or opd) first")
     return {"method": "rejection", "steps": step, "rounds": history}
 
 
-def rl(pol, items, s, emit, grade, rng, t0):
+def rl(pol, items, s, emit, grade, rng, t0, start: int = 0):
     steps, n, k, max_new = int(s["steps"]), int(s["prompts_per_step"]), int(s["samples"]), int(s["max_new_tokens"])
     lr = float(pol.spec["learning_rate"])
     pool: list = []
     rewards_seen, cuts = [], []
-    for step in range(steps):
+    for step in range(start, steps):
         if pol.stop():
             break
         if len(pool) < n:
@@ -253,12 +260,12 @@ def rl(pol, items, s, emit, grade, rng, t0):
                   signal=round(live / max(1, len(batch)), 4),
                   **({"length": round(sum(lens) / len(lens), 1)} if lens else {}),
                   note=f"{len(seqs)} samples with signal" + (f"; {cut_note(cut, len(rs), max_new)}" if cut else ""))
-    return {"method": "rl", "steps": len(rewards_seen),
+    return {"method": "rl", "steps": start + len(rewards_seen),
             **({"reward_first": rewards_seen[0], "reward_last": rewards_seen[-1],
                 "cut_off": round(sum(cuts) / len(cuts), 4)} if rewards_seen else {})}
 
 
-def opd(pol, items, s, emit, grade, rng, t0):
+def opd(pol, items, s, emit, grade, rng, t0, start: int = 0):
     teacher_id = s.get("teacher")
     if not teacher_id:
         raise ValueError("opd needs a teacher model (extra.teacher), of the same tokenizer as the student")
@@ -268,7 +275,7 @@ def opd(pol, items, s, emit, grade, rng, t0):
     lr = float(pol.spec["learning_rate"])
     pool: list = []
     try:
-        for step in range(steps):
+        for step in range(start, steps):
             if pol.stop():
                 break
             if len(pool) < n:

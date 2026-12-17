@@ -178,7 +178,7 @@ def test_the_stop_button_keeps_the_adapter_first_and_cancels_on_a_second_press(t
     assert cancelled == ["bj1"]
 
 
-def test_the_agents_stop_cancels_outright_and_leaves_no_version(tmp_path, monkeypatch):
+def test_the_agents_stop_with_keep_false_cancels_outright_and_leaves_no_version(tmp_path, monkeypatch):
     from opentrain.kernel.jobs import Jobs
     from opentrain.kernel.project import Project
     from opentrain.recipes.service import RunService
@@ -193,7 +193,7 @@ def test_the_agents_stop_cancels_outright_and_leaves_no_version(tmp_path, monkey
     monkeypatch.setattr(RunService, "t_train_stop", lambda self, jid, by: asked.append(jid) or True)
     monkeypatch.setattr("opentrain.recipes.backends.get_backend",
                         lambda name, state: types.SimpleNamespace(cancel=lambda jid: cancelled.append(jid)))
-    jobs.cancel(j["id"], by="the agent (job_stop)")  # relaunching a broken run: no junk version
+    jobs.cancel(j["id"], by="the agent (job_stop)", keep=False)  # relaunching a broken run: no junk version
     assert asked == [] and cancelled == ["bj1"]
 
 
@@ -269,3 +269,51 @@ def test_a_dropped_network_while_checking_the_call_is_not_a_failure(monkeypatch)
     assert modal_backend._call_state(type("C", (), {"get": lambda self, timeout=None: (_ for _ in ()).throw(
         me.TimeoutError())})()) == ("running", None)
     assert modal_backend._call_state(type("C", (), {"get": lambda self, timeout=None: 7})()) == ("done", 7)
+
+
+def test_weighted_sft_rows_go_to_opentrains_own_loop_which_reads_the_advantage(monkeypatch, tmp_path):
+    # TRL's SFT trainer drops an "advantage" field: weighted transcripts (agent RL) train on the loop that uses it
+    store, job, _ = _fake(monkeypatch, tmp_path, drop_after=None)
+    called = []
+    loaded = modal_backend.load_app
+
+    def app(**env):
+        mod = loaded(**env)
+        gen = mod.train.remote_gen
+        mod.train = types.SimpleNamespace(remote_gen=lambda *a: (called.append("train"), gen(*a))[1])
+        mod.train_loop = types.SimpleNamespace(remote_gen=lambda *a: (called.append("train_loop"), gen(*a))[1])
+        return mod
+
+    monkeypatch.setattr(modal_backend, "load_app", app)
+    data = tmp_path / "w.jsonl"
+    data.write_text('{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}], '
+                    '"advantage": 0.5}\n')
+    store.save({**job, "spec": {**job["spec"], "data": str(data)}})
+    modal_backend.run(store, store.load("j"))
+    assert called == ["train_loop"]
+
+
+def test_spawned_result_recovers_a_missing_terminal_event(monkeypatch):
+    _, call = _spawned(monkeypatch, [], EVENTS[-1])
+    seen = []
+    modal_backend._follow(None, "j", {"seen": 0}, lambda ev: not seen.append(ev), lambda: False, call)
+    assert seen == [EVENTS[-1]]
+
+
+def test_gap_in_event_log_does_not_hide_saved_adapter(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr("modal.Dict.from_name", lambda *a, **k: {"j/n": 2, "j/1": EVENTS[-1]})
+    call = Mock()
+    call.get.return_value = EVENTS[-1]
+    seen = []
+    modal_backend._follow(Mock(), "j", {"seen": 0}, lambda ev: not seen.append(ev), lambda: False, call)
+    assert seen == [EVENTS[-1]]
+
+
+def test_remote_deadline_uses_the_highest_total_gpu_rate():
+    gpus = ["L40S", "H100:2"]
+    assert modal_backend._budget_seconds(None, gpus) == ""
+    assert int(modal_backend._budget_seconds(1.0, gpus)) == int(1 / modal_backend.rate("H100:2"))
+    with pytest.raises(modal_backend.ModalError):
+        modal_backend._budget_seconds(0, gpus)

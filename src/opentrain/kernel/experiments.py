@@ -11,9 +11,9 @@ TERMINAL = {"finished", "cancelled", "unreported"}
 
 
 def reward_value(value: Any) -> float | None:
-    # These tasks have binary verifiers. Booleans, NaN, infinity and out-of-range
-    # numbers are not valid grading evidence.
-    if type(value) not in (int, float) or not math.isfinite(value) or value not in (0, 1):
+    # A verifier's reward is in [0, 1]; partial credit (0.5) is a verdict too, and passing means 1. Booleans,
+    # NaN, infinity and out-of-range numbers are not valid grading evidence.
+    if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
         return None
     return float(value)
 
@@ -83,6 +83,10 @@ def apply(experiment: dict[str, Any], event: dict[str, Any], task_names: list[st
         if row is None:
             return False
         row["id"] = ident
+    if row["stage"] == "finished" and stage == "finished" and event.get("reconcile"):
+        # the finalized files can know more than the live hook did (pi's refused turn, read from its session):
+        # the outcome is corrected, so an endpoint failure never stays counted as the model's
+        return _settle(experiment, row, event)
     if row["stage"] in TERMINAL or at < row["since"] - 1:
         return False
     order = {"queued": 0, "preparing": 1, "solving": 2, "verifying": 3, "finished": 4, "cancelled": 4}
@@ -96,14 +100,25 @@ def apply(experiment: dict[str, Any], event: dict[str, Any], task_names: list[st
     if stage == "cancelled":
         row["outcome"] = "cancelled"
     elif stage == "finished":
-        from opentrain.evals.harbor import Trial
-
-        reward = reward_value(event.get("reward"))
-        trial = Trial(event["task"], reward, error="reported" if event.get("error_type") else None,
-                      error_type=event.get("error_type"))
-        row["outcome"] = "passed" if trial.passed and trial.graded else "failed" if trial.graded else "ungraded"
-        row["reason"] = trial.end_reason() if trial.error else "verifier" if reward is not None else "missing_verdict"
+        return _settle(experiment, row, event)
     experiment["last_activity"] = max(experiment["last_activity"], at)
+    experiment["revision"] += 1
+    return True
+
+
+def _settle(experiment: dict[str, Any], row: dict[str, Any], event: dict[str, Any]) -> bool:
+    """A finished row's outcome and reason, from the event's reward and Harbor error class."""
+    from opentrain.evals.harbor import Trial
+
+    reward = reward_value(event.get("reward"))
+    trial = Trial(event["task"], reward, error="reported" if event.get("error_type") else None,
+                  error_type=event.get("error_type"))
+    before = (row.get("outcome"), row.get("reason"))
+    row["outcome"] = "passed" if trial.passed and trial.graded else "failed" if trial.graded else "ungraded"
+    row["reason"] = trial.end_reason() if trial.error else "verifier" if reward is not None else "missing_verdict"
+    if before == (row["outcome"], row["reason"]):
+        return False
+    experiment["last_activity"] = max(experiment["last_activity"], event["at"])
     experiment["revision"] += 1
     return True
 

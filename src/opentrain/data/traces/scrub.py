@@ -41,8 +41,12 @@ _NAME = (
 )
 # "name": "value"  /  'name': 'value'
 _JSON_PAIR = re.compile(rf"""(["']{_NAME}["']\s*:\s*)(["'])((?:\\.|(?!\2).)+?)\2""", re.I)
-# NAME=value, NAME: value, --name value (value up to whitespace / quote / end)
-_ASSIGN = re.compile(rf"""(\b{_NAME}\s*(?:=|:(?!//))\s*)(["']?)([^\s"'`,;&|)}}\]]{{6,}})""", re.I)
+# NAME = "value" / NAME: 'value': a quoted literal is a value someone wrote down
+_ASSIGN_QUOTED = re.compile(rf"""(\b{_NAME}\s*(?:=|:(?!//))\s*)(["'])((?:\\.|(?!\2).){{6,}}?)\2""", re.I)
+# NAME=value unquoted: only a token-like value (key characters, with a digit, ending where the value ends), so
+# code (``if token: return token_cache[key]``, ``self.token = tokenizer.encode(text)``) is left as it is
+_ASSIGN = re.compile(rf"""(\b{_NAME}\s*(?:=|:(?!//))\s*)()((?=[A-Za-z0-9_\-+/=]*\d)[A-Za-z0-9_\-+/=]{{8,}})"""
+                     r"""(?![^\s"'`,;&|)}\]])""", re.I)
 _FLAG = re.compile(rf"""(--{_NAME}[ =])(["']?)([^\s"']{{6,}})""", re.I)
 _URL_CRED = re.compile(r"(\b[a-z][a-z0-9+.\-]*://[^/\s:@]+:)([^@\s/]{3,})(@)", re.I)
 _BEARER = re.compile(r"(\b(?:Bearer|Basic|token)\s+)([A-Za-z0-9_\-.=+/]{16,})")
@@ -57,7 +61,7 @@ def _keep_name(m: re.Match) -> str:
     value = m.group(3)
     if _NOT_SECRET.match(value) or REDACTED in value:
         return m.group(0)
-    return f"{m.group(1)}{m.group(2)}{REDACTED}" + (m.group(2) if m.re is _JSON_PAIR else "")
+    return f"{m.group(1)}{m.group(2)}{REDACTED}" + (m.group(2) if m.re in (_JSON_PAIR, _ASSIGN_QUOTED) else "")
 
 
 def scrub(text: str) -> str:
@@ -68,6 +72,7 @@ def scrub(text: str) -> str:
     text = _URL_CRED.sub(lambda m: f"{m.group(1)}{REDACTED}{m.group(3)}", text)
     text = _BEARER.sub(lambda m: m.group(0) if REDACTED in m.group(2) else f"{m.group(1)}{REDACTED}", text)
     text = _JSON_PAIR.sub(_keep_name, text)
+    text = _ASSIGN_QUOTED.sub(_keep_name, text)
     text = _ASSIGN.sub(_keep_name, text)
     text = _FLAG.sub(_keep_name, text)
     return text
