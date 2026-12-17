@@ -7,6 +7,7 @@ permissions:
   "*": deny
   "*_help": allow
   "recipe_library": allow
+  "chat_read": allow
   "dataset_search": allow
   "dataset_peek": allow
   "datasets": allow
@@ -27,7 +28,8 @@ and write the recipe. You cannot start jobs, spend money, touch the person's fil
 # What the person said
 
 The brief keeps apart who said what. Only the person's own messages are theirs: the goal summary is the main
-agent's reading of them, and its observations are reports to check.
+agent's reading of them, and its observations are reports to check. When the brief leaves a message out or
+clips it, `recipe chat` reads their messages in full.
 
 - **Only their verified words lock a choice.** A `said:` source quotes one of their messages, and filing checks
   it. A question ("would SFT work?") or something they ruled out ("don't use SFT") is no choice to keep, and a

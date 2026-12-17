@@ -254,8 +254,8 @@ def test_the_recipe_agent_can_only_read_and_file():
     a = Agents(P(Path(tempfile.mkdtemp()))).find("recipe")
     assert a is not None and a.subagent and not a.primary and a.steps <= 40
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
-    assert allowed == {"*_help", "recipe_library", "dataset_search", "dataset_peek", "datasets", "data_sample",
-                       "research_search", "paper_read", "page_read", "model_search",
+    assert allowed == {"*_help", "recipe_library", "chat_read", "dataset_search", "dataset_peek", "datasets",
+                       "data_sample", "research_search", "paper_read", "page_read", "model_search",
                        "recipe_file", "todo"}
     assert {"action": "*", "resource": "*", "effect": "deny"} in a.permissions
 
@@ -852,6 +852,19 @@ def test_the_brief_shows_every_message_and_says_which_it_leaves_out(tmp_path):
     assert [line[:16] for line in lines] == ["1. message 0 xxx", "(messages 2–3 no", "4. message 3 xxx",
                                              "5. message 4 xxx", "(message 6 not s", "7. message 6 xxx",
                                              "8. message 7 xxx"]
+
+
+def test_the_recipe_agent_reads_every_message_the_brief_left_out_in_full(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _chat(tmp_path)
+    for i in range(8):
+        _said(ctx, "ok" if i in (2, 5) else f"message {i} " + "x" * RD.HEARD_CHARS)
+    assert "(messages 2–3 not shown; read with `recipe chat offset=2`)" in RD.brief(ctx, "a goal")[0]
+    page = RD.chat_read(ctx, offset=2, limit=2)
+    assert page["messages"] == [{"n": 2, "text": "message 1 " + "x" * RD.HEARD_CHARS}, {"n": 3, "text": "ok"}]
+    assert page["of"] == 8 and page["next_offset"] == 4 and page["approved"] == []
+    assert "next_offset" not in RD.chat_read(ctx, offset=7)
 
 
 def test_a_message_that_repeats_a_sealed_task_never_reaches_the_recipe_agent(tmp_path, monkeypatch):

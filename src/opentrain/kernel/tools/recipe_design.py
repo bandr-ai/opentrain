@@ -137,9 +137,7 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
     base, trainer = _model(ctx)
     kind = _kind(ctx)
     facts: dict[str, Any] = {"goal": goal, "base_model": base, "trainer": trainer, "kind": kind}
-    sealed = _sealed_texts(ctx)  # a message that repeats a sealed task's text is withheld, like the arguments are
-    heard = [WITHHELD if R.leaks([m], sealed) else m for m in person_messages(ctx, _chat(ctx))]
-    lines = ["Recipe brief", *_heard(heard)]
+    lines = ["Recipe brief", *_heard(person_words(ctx))]
     if steps := person_approvals(ctx, _chat(ctx)):
         lines.append("Plan steps the person approved (each backs an approved:<step words> source; a step they "
                      "dropped backs nothing): " + "; ".join(steps))
@@ -460,6 +458,25 @@ def person_messages(ctx, chat: str) -> list[str]:
     return out
 
 
+def person_words(ctx) -> list[str]:
+    """The person's messages in the chat this session works for, as the recipe agent reads them (the brief,
+    ``chat_read``): one that repeats a sealed task's text is withheld, like the arguments are."""
+    sealed = _sealed_texts(ctx)
+    return [WITHHELD if R.leaks([m], sealed) else m for m in person_messages(ctx, _chat(ctx))]
+
+
+def chat_read(ctx, offset: int = 1, limit: int = 20) -> Any:
+    """The person's own messages in full, numbered as the brief numbers them, from ``offset``, ``limit`` at a time;
+    and the plan steps they approved."""
+    heard, first = person_words(ctx), max(1, int(offset))
+    page = heard[first - 1:first - 1 + max(1, int(limit))]
+    out = {"messages": [{"n": n, "text": t} for n, t in enumerate(page, first)], "of": len(heard),
+           "approved": person_approvals(ctx, _chat(ctx))}
+    if first - 1 + len(page) < len(heard):
+        out["next_offset"] = first + len(page)
+    return out
+
+
 def person_approvals(ctx, chat: str) -> list[str]:
     """The plan steps the person approved in this chat, oldest first, as labelled: the only words `approved:` may
     quote. A step they dropped is in none (``Runner.prompt``)."""
@@ -493,8 +510,8 @@ def _heard(messages: list[str]) -> list[str]:
             gap.append(n)
             continue
         if gap:
-            out.append(f"(message {gap[0]} not shown)" if len(gap) == 1 else
-                       f"(messages {gap[0]}–{gap[-1]} not shown)")
+            span = f"message {gap[0]}" if len(gap) == 1 else f"messages {gap[0]}–{gap[-1]}"
+            out.append(f"({span} not shown; read with `recipe chat offset={gap[0]}`)")
             gap = []
         out.append(f"{n}. " + " ".join(shown[n].split()))
     return out
@@ -733,6 +750,10 @@ def tools() -> list[Tool]:
              "gaps": {"type": "string"}, "suggest_model": obj, "model_why": obj},
             ["goal", "datasets", "training", "sources", "eval"]),
           recipe_file),
+        T("chat_read", "The person's own messages in this chat in full, numbered as the recipe brief numbers them, "
+          "and the plan steps they approved: what the brief left out or clipped. `offset`: the first message's "
+          "number; `limit`: how many.",
+          S({"offset": {"type": "integer"}, "limit": {"type": "integer"}}, []), chat_read),
         T("recipe_show", "The recipe designed for this chat and what the run has used of it.", S({}, []), recipe_show),
         T("recipe_fit", "How this chat's recipe runs here: the settings that reach the trainer and those that do not, "
           "whether the model trains on this trainer, and the next step. It also says where else it trains. Pass "
