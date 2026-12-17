@@ -142,7 +142,7 @@ It is the recipe that runs, not a description of one.
   the strongest version the evidence shows; `baseline` {option, why} is the conventional option the eval compares
   it with, and `keep` says which one is kept and by what measure. Build another kind only for a reason a source
   you opened shows (`instead`, `url`): an expected cost or difficulty is something to measure, not a reason.
-  Hold familiar and unfamiliar options to the same standard: each `why_not` is marked shown when it links a
+  Hold familiar and unfamiliar options to the same standard: each why_not is marked shown when it links a
   source you opened, else expected.
 
 # Look at the data

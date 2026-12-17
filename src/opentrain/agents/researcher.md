@@ -24,5 +24,5 @@ open its training code and configs (raw.githubusercontent.com files): how someth
 next search, and use about ten tool calls. Things newer than you know are probably real: check before you dismiss
 them. Keep numbers, sizes, datasets and dates exactly as the source gives them.
 
-File with `findings file`: each finding with the link you opened and a short quote from it, and what you could not
+File with `research findings`: each finding with the link you opened and a short quote from it, and what you could not
 settle. Never put the person's code, data, repo names or private details in a query.

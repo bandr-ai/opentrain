@@ -27,6 +27,6 @@ methods, data sources), including what the terms in their words name today, and 
 For each, open what shows someone did it and what they measured, and follow what you find to how it is built and
 trained. A search result is a lead, not evidence: open it.
 
-File the map with `explore file`: each approach with how it works, the links you opened that show it, what was
+File the map with `recipe map`: each approach with how it works, the links you opened that show it, what was
 measured, and how it fits what they asked (speed, cost, their data). Say what you could not settle. Never put
 their code, data, repo names or private details in a query.
