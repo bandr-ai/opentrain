@@ -968,6 +968,8 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_i
     phrases = RD.candidates(asked)
     assert "decision model" in phrases and "research agent" in phrases and "for my" not in " | ".join(phrases)
     assert "system one" in RD.candidates(["a small fast system one model"])  # a number word can be part of a term
+    plain = RD.candidates(["my chats n tasks, coding hints"])
+    assert not RD._dictionary() or not {"chats", "tasks", "coding", "hints"} & set(plain)  # plain words, not terms
     tagged = {"decision-model": ["org/d1", "org/agent-x"], "research-agent": ["org/only-one"]}
     monkeypatch.setattr(RD, "_tagged", lambda p: [{"id": i, "url": f"https://huggingface.co/{i}"}
                                                    for i in tagged.get(p.replace(" ", "-"), [])])
@@ -996,6 +998,8 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_i
         RD.recipe_file(ctx, **{**RECIPE, "meant": meant})
     with pytest.raises(ToolError, match="one of the models"):
         RD.recipe_file(ctx, **{**RECIPE, "meant": {**meant, "url": "https://arxiv.org/abs/2501.00001"}})
+    with pytest.raises(ToolError, match="or \"none\""):
+        RD.recipe_file(ctx, **{**RECIPE, "meant": {**meant, "term": "research agent"}})
     note_links(ctx, {"url": "https://huggingface.co/org/d1"})  # the agent opened the model
     out = RD.recipe_file(ctx, **{**RECIPE, "meant": meant, "base_model": "Qwen/Qwen3.5-9B", "model_why": {
         "why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}).output

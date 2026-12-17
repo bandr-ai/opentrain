@@ -321,7 +321,7 @@ def check(payload: dict[str, Any]) -> Recipe:
     if mt and not isinstance(mt, dict):
         raise RecipeError("meant is {term, means, url}: what their term means today, and the model or page that says so")
     meant = ({"term": text(mt.get("term"), "meant.term", "meant.term"), "means": text(mt.get("means"), "meant.means",
-              "meant.means"), "url": link(mt.get("url"), "meant.url")} if mt else {})
+              "meant.means"), "url": link(mt.get("url"), "meant.url") if mt.get("url") else ""} if mt else {})
     suggest = {}
     if sm:
         suggest = {"model": text(sm.get("model"), "suggest_model.model", "base_model"),
@@ -465,11 +465,19 @@ def _ds_link(d: Dataset) -> str:
     return f"{d.name} ({_source(d.url)})"
 
 
+def _read_as(m: dict[str, str]) -> str:
+    """How the recipe read the person's words, first on the card: a misreading is corrected in a line."""
+    src = f" ({_source(m['url'])})" if m.get("url") else ""
+    if m["term"].lower().strip() == "none":
+        return f"**Read their words as plain words:** {m['means']}{src}"
+    return f"**Read \u201c{m['term']}\u201d as:** {m['means']}{src}"
+
+
 def render(r: Recipe) -> str:
     """The recipe as Markdown: the chat's text, the export, and the page all say the same thing."""
     lines = [f"# {r.goal}", ""]
     if r.meant:
-        lines += [f"**Read \u201c{r.meant['term']}\u201d as:** {r.meant['means']} ({_source(r.meant['url'])})", ""]
+        lines += [_read_as(r.meant), ""]
     lines += [f"**Trains:** {r.base_model or 'the chat model'} · **Kind:** {r.kind}"]
     if r.model_why:
         lines.append(f"**Why this model:** {r.model_why['why']} ({_source(r.model_why['url'])})")
@@ -587,8 +595,8 @@ def page(r: Recipe) -> dict[str, Any]:
     model = r.base_model or "the chat model"
     blocks: list[dict[str, Any]] = []
     if r.meant:
-        blocks.append({"type": "callout", "tone": "info", "title": f"Read \u201c{r.meant['term']}\u201d as",
-                       "text": f"{r.meant['means']} ({_source(r.meant['url'])})"})
+        title, _, text = _read_as(r.meant).partition(":** ")
+        blocks.append({"type": "callout", "tone": "info", "title": title.strip("*"), "text": text})
     if len(r.goal) > 80:
         blocks.append({"type": "text", "text": f"**Goal.** {r.goal}"})
 

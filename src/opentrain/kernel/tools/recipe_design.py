@@ -259,6 +259,14 @@ def _dictionary() -> frozenset[str]:
     return words()
 
 
+def _plain(w: str, known: frozenset[str]) -> bool:
+    """``w`` is an ordinary word: the dictionary has it, or its stem ("chats", "coding", "tasks")."""
+    stems = {w, w[:-1] if w.endswith("s") else w, w[:-2] if w.endswith("es") else w,
+             w[:-3] if w.endswith("ing") else w, w[:-3] + "e" if w.endswith("ing") else w,
+             w[:-2] if w.endswith("ed") else w, w[:-1] if w.endswith("ed") else w}
+    return any(s in known for s in stems)
+
+
 def candidates(asked: list[str]) -> list[str]:
     """The phrases in the person's words that could be a term: every run of 2 or 3 words between stopwords ("decision
     model"), and a single word no dictionary has ("jev"). No model chooses them: the code takes every one."""
@@ -269,7 +277,7 @@ def candidates(asked: list[str]) -> list[str]:
         for w in [*re.findall(r"[a-z][a-z0-9.\-]*[a-z0-9]|[a-z]", text.lower()), ""]:
             if w and w not in _STOP:
                 run.append(w)
-                if known and len(w) >= 3 and w.isalpha() and w not in known:
+                if known and len(w) >= 3 and w.isalpha() and not _plain(w, known):
                     out.append(w)
                 continue
             out += [" ".join(run[i:i + n]) for n in (3, 2) for i in range(len(run) - n + 1)]
@@ -340,7 +348,7 @@ async def meaning(asked: list[str], find=None) -> tuple[list[str], dict[str, lis
     lines = ["Terms in their own words that models on Hugging Face carry as a tag: names people use today, which "
              "may mean something newer than you know. Before you design, open these models, find out what each "
              "term means now and which one names what they want, and file that in `meant` {term, means, url}, its "
-             "url one of that term's models below:"]
+             "url one of that term's models below (term \"none\", with why, when none of them names it):"]
     for term, rows in found.items():
         lines.append(f'- "{term}": ' + ", ".join(f"{r['id']} ({r['url']})" for r in rows))
     return lines, {term: [r["url"] for r in rows] for term, rows in found.items()}
@@ -416,10 +424,13 @@ def unmeant(ctx, r: D.Recipe, chat: str) -> list[str]:
     names = ", ".join(f'"{t}"' for t in terms)
     if not r.meant:
         return [f"their words hold terms models are tagged with ({names}): file `meant` {{term, means, url}}, what "
-                "the one naming what they want means today, from one of its models you opened"]
+                "the one naming what they want means today, from one of its models you opened; or term \"none\" "
+                "with why, when none of them names what they want"]
+    if r.meant["term"].lower().strip() == "none":  # none of them names what they want: their words are plain
+        return []
     links = terms.get(r.meant["term"].lower().strip()) or []
     if not links:
-        return [f"meant.term is one of {names}, as the brief lists it"]
+        return [f"meant.term is one of {names}, as the brief lists it, or \"none\" when none names what they want"]
     from opentrain.kernel.tools.research import seen_by
     from opentrain.recipes.research import link_key
 
