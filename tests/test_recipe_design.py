@@ -254,8 +254,8 @@ def test_the_recipe_agent_can_only_read_and_file():
     a = Agents(P(Path(tempfile.mkdtemp()))).find("recipe")
     assert a is not None and a.subagent and not a.primary and a.steps <= 40
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
-    assert allowed == {"*_help", "recipe_library", "dataset_search", "dataset_peek", "datasets", "data_sample",
-                       "research_search", "paper_read", "page_read", "model_search",
+    assert allowed == {"*_help", "recipe_library", "chat_read", "dataset_search", "dataset_peek", "datasets",
+                       "data_sample", "research_search", "paper_read", "page_read", "model_search",
                        "recipe_file", "todo"}
     assert {"action": "*", "resource": "*", "effect": "deny"} in a.permissions
 
@@ -770,6 +770,56 @@ def test_only_what_the_person_typed_backs_said_never_the_agent_a_report_or_an_ol
     assert not RD.quoted(RD.person_messages(ctx, ctx.session_id), "use SFT")
 
 
+def test_the_apps_own_words_around_a_click_never_back_said(live):
+    """#173 review: a plan approval is stored as a user message, so "Dropped: Distil from a 70B teacher" backed
+    `said:Distil from a 70B teacher`. A click keeps only the option the person picked and what they typed with it; a command keeps their line."""
+    import types
+
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ScriptedProvider.register("clicks", [["ok"]] * 4)
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "scripted/clicks"})["id"]
+    (live.proj / ".opentrain" / "commands").mkdir(parents=True)
+    (live.proj / ".opentrain" / "commands" / "review.md").write_text("Review $ARGUMENTS against the plan.\n")
+    sent = [("prompt", {"text": "make a support reply model, only our data"}),
+            ("prompt", {"text": "Plan approved. Dropped: Distil from a 70B teacher. Run the approved steps.",
+                        "decided": True, "said": ""}),
+            ("prompt", {"text": "Use RL with a 70B judge? No. keep it small (decided on Plan, #/a/x)",
+                        "decided": True, "said": "No. keep it small"}),
+            ("command", {"name": "review", "arguments": "the data"})]
+    for route, body in sent:
+        c.post(f"/api/session/{sid}/{route}", body)
+        c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    heard = RD.person_messages(types.SimpleNamespace(project=live.hub.project(live.proj)), sid)
+    assert heard == ["make a support reply model, only our data", "No. keep it small", "/review the data"]
+    assert not RD.quoted(heard, "Distil from a 70B teacher") and not RD.quoted(heard, "RL with a 70B judge")
+
+
+def test_a_plan_step_the_person_approved_backs_approved_and_a_dropped_one_backs_nothing(live):
+    """A plan approval backed nothing: its message is the app's words (``said: ""``). The steps it kept are sent
+    apart and back `approved:`; a step the person dropped backs neither `approved:` nor `said:`."""
+    import types
+
+    ScriptedProvider.register("approve", [["ok"]])
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "scripted/approve"})["id"]
+    c.post(f"/api/session/{sid}/prompt", {"text": "Plan approved. Dropped: Distil from a 70B teacher. Run the "
+                                          "approved steps.", "decided": True, "said": "",
+                                          "approved": ["Build the support set", "Train SFT on Qwen3.5-4B"]})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = types.SimpleNamespace(project=live.hub.project(live.proj), session_id=sid,
+                                agent=types.SimpleNamespace(name="recipe"))
+    r = D.check({**RECIPE, "sources": [{"claim": "SFT", "url": "approved:train SFT"},
+                                       {"claim": "a teacher", "url": "approved:Distil from a 70B teacher"},
+                                       {"claim": "a teacher", "url": "said:Distil from a 70B teacher"}]})
+    assert [m.split(" ", 1)[0] for m in RD.unsourced(ctx, r, sid) if m.startswith("sources")] == \
+        ["sources[1]", "sources[2]"]
+    assert D._source("approved:train SFT") == "you approved: \u201ctrain SFT\u201d (plan)"
+
+
 def test_an_older_client_with_only_a_goal_plans_from_it_and_nothing_in_it_is_the_persons(tmp_path):
     from opentrain.kernel.tools import recipe_design as RD
 
@@ -782,17 +832,39 @@ def test_an_older_client_with_only_a_goal_plans_from_it_and_nothing_in_it_is_the
         "sources[0] said:SFT on Qwen3.5-4B is not in any message the person wrote"]
 
 
-def test_the_brief_shows_the_first_and_latest_messages_each_clipped(tmp_path):
+def test_the_brief_shows_every_message_and_says_which_it_leaves_out(tmp_path):
+    """#173 review: the brief kept the first and the last nine, so "only our data" in message 2 was gone after 11
+    short messages, unsaid. Every message fits now; past the budget, the middle's short and older ones go first."""
     from opentrain.kernel.tools import recipe_design as RD
 
     ctx = _chat(tmp_path)
-    for i in range(RD.HEARD_MESSAGES + 3):
-        _said(ctx, f"message {i} " + "x" * RD.HEARD_CHARS)
+    _said(ctx, "a support reply model")
+    _said(ctx, "only our data, no public datasets")
+    for i in range(9):
+        _said(ctx, f"ok continue {i}")
     text, _ = RD.brief(ctx, "a goal")
-    shown = [line for line in text.splitlines() if line[:1].isdigit() and ". message" in line]
-    assert len(shown) == RD.HEARD_MESSAGES and shown[0].startswith("1. message 0 ")
-    assert shown[-1].startswith(f"{RD.HEARD_MESSAGES + 3}. message {RD.HEARD_MESSAGES + 2} ")
-    assert all(line.endswith("…") for line in shown)
+    assert "2. only our data, no public datasets" in text and "11. ok continue 8" in text and "not shown" not in text
+
+    ctx = _chat(tmp_path / "long")
+    for i in range(8):  # six clipped to HEARD_CHARS: just past the budget
+        _said(ctx, "ok" if i in (2, 5) else f"message {i} " + "x" * RD.HEARD_CHARS)
+    lines = [line for line in RD.brief(ctx, "a goal")[0].splitlines() if "message" in line[:12]]
+    assert [line[:16] for line in lines] == ["1. message 0 xxx", "(messages 2–3 no", "4. message 3 xxx",
+                                             "5. message 4 xxx", "(message 6 not s", "7. message 6 xxx",
+                                             "8. message 7 xxx"]
+
+
+def test_the_recipe_agent_reads_every_message_the_brief_left_out_in_full(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _chat(tmp_path)
+    for i in range(8):
+        _said(ctx, "ok" if i in (2, 5) else f"message {i} " + "x" * RD.HEARD_CHARS)
+    assert "(messages 2–3 not shown; read with `recipe chat offset=2`)" in RD.brief(ctx, "a goal")[0]
+    page = RD.chat_read(ctx, offset=2, limit=2)
+    assert page["messages"] == [{"n": 2, "text": "message 1 " + "x" * RD.HEARD_CHARS}, {"n": 3, "text": "ok"}]
+    assert page["of"] == 8 and page["next_offset"] == 4 and page["approved"] == []
+    assert "next_offset" not in RD.chat_read(ctx, offset=7)
 
 
 def test_a_message_that_repeats_a_sealed_task_never_reaches_the_recipe_agent(tmp_path, monkeypatch):

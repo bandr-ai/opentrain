@@ -580,7 +580,7 @@ class RunService:
                 rank = int((launched.get("spec") or {}).get("lora_rank") or 32)
                 thinking = launched.get("thinking")  # None: the model does not think (or a job from before)
                 v = Registry(self.state).add(run_id=self.run.run_id, base_model=self.tf.base_model,
-                                             backend=launched["backend"], checkpoint=st.checkpoint,
+                                             backend=launched["backend"], checkpoint=st.checkpoint, training_job_id=job_id,
                                              serving={"lora_rank": rank,
                                                       **({"thinking": thinking} if thinking is not None else {})})
                 self.run.add("checkpoint", version=v.version, checkpoint=st.checkpoint)

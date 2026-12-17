@@ -40,6 +40,7 @@ class Version:
     scores: dict[str, Any]
     decision: str
     created_at: str
+    training_job_id: str | None = None
     dataset: str | None = None
     """The dataset it was trained on, when it was trained on one (else it came from mined tasks)."""
     system_prompt: str | None = None
@@ -92,7 +93,7 @@ class Registry:
     def add(self, *, run_id: str | None, base_model: str, backend: str, checkpoint: str,
             serving: dict[str, Any] | None = None, scores: dict[str, Any] | None = None,
             decision: str = "proposed", dataset: str | None = None, system_prompt: str | None = None,
-            origin: dict[str, Any] | None = None) -> Version:
+            origin: dict[str, Any] | None = None, training_job_id: str | None = None) -> Version:
         data = self._load()
         v = Version(
             version=f"v{len(data['versions']) + 1}",
@@ -106,7 +107,7 @@ class Registry:
             created_at=datetime.now(UTC).isoformat(),
             dataset=dataset,
             system_prompt=system_prompt,
-            origin=origin,
+            origin=origin, training_job_id=training_job_id,
         )
         data["versions"].append(v.__dict__)
         self._save(data)

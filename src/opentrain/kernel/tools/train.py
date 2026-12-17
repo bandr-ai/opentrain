@@ -446,9 +446,12 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
     """Any base model on the Hugging Face Hub, each with its size and how it trains on this chat's trainer (as it
     is, a smoke run first, or the route: another trainer, a framework). Originals only unless ``finetunes``."""
     from opentrain.kernel import trainfile
+    from opentrain.kernel.tools.research import leaves
     from opentrain.recipes import models
     from opentrain.recipes.support import support
 
+    if why := leaves(ctx, [x for x in (query, author) if x]):
+        raise ToolError(why)
     trainer = trainer or trainfile.for_chat(ctx.project, ctx.session_id).trainer
     failed: list[str] = []
     try:
@@ -465,13 +468,17 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
         out.append({**{k: v for k, v in m.items() if v not in (None, "")}, "url": f"{models.HF}/{m['id']}",
                     "trains": sup.status, **({"how": sup.said()} if sup.status != "ready" else {})})
     res = {"trainer": trainer, "models": out,
-           "note": ("Originals only: models released by the lab that made them. finetunes=true adds community "
-                    "fine-tunes, quantized copies and merges, for when the evidence favours one. " if not finetunes
+           "note": ("Originals only: models built by their org on its own repo or built on by it, then those whose "
+                    "lineage nothing records. finetunes=true adds community fine-tunes, mirrors, quantized copies and "
+                    "merges, for when the evidence favours one. " if not finetunes
                     else "") + "Any of these, or any other Hugging Face id: `recipe trainer base_model=<id>` picks "
                                "it for this chat."}
     if any(m.get("kind") == "unknown" for m in out):
-        res["note"] += (" kind: unknown is a repo whose lineage the Hub does not record (a new release, or anyone's "
-                        "upload): check its card before relying on one.")
+        res["note"] += (" kind: unknown is a repo whose lineage neither the Hub's tags nor its weights settle: a "
+                        "re-saved copy and a release its org builds nothing on look alike there. Judge by author, "
+                        "downloads, likes, gated and created, and check its card before relying on one.")
+    if any(m.get("kind") == "mirror" for m in out):
+        res["note"] += " kind: mirror holds the very weights of `of`, uploaded earlier: prefer `of`."
     if failed:
         res["note"] += (" Not searched: " + "; ".join(failed) + ", so models listed only there are missing: search "
                         "again before concluding a model is not on the Hub.")
@@ -1758,7 +1765,7 @@ def _job_command(ctx: ToolContext, **kw: Any) -> ToolResult:
     return job_command(ctx, **kw)
 
 
-def job_stop(ctx: ToolContext, job_id: str, keep: bool = False) -> Any:
+def job_stop(ctx: ToolContext, job_id: str, keep: bool = True) -> Any:
     j = _jobs(ctx).cancel(job_id, by="the agent (job_stop)", keep=bool(keep))
     return {"id": j["id"], "state": j["state"], "detail": j.get("detail")}
 
@@ -2049,7 +2056,8 @@ def tools() -> list[Tool]:
           title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model"), a.get("serve_gpu"),
                                                a.get("train_gpu")) if x), changes_state=True),
         T("model_search", "Search every base model on the Hugging Face Hub, each with its size and how it trains on "
-          "this chat's trainer. Originals from the labs by default; finetunes=true adds community fine-tunes. "
+          "this chat's trainer. Originals (built by their org on its own repo) and repos of unknown lineage by "
+          "default; finetunes=true adds community fine-tunes. "
           "query: words in the id (empty: the most downloaded); author: one org; sort: downloads, likes, trending "
           "or updated; max_b: largest size in billions; trainer: ask about another.",
           S({"query": {"type": "string"}, "author": {"type": "string"}, "sort": {"type": "string"},
@@ -2351,8 +2359,8 @@ def tools() -> list[Tool]:
                               "so far, read from whoever bills it (a gateway's usage API, the provider's CLI). "
                               "Checked every minute and at the end; its number replaces the estimate"}},
             ["title"]), _job_command),
-        T("job_stop", "Cancel a job outright: a training job leaves no version. keep: true ends a training job at its "
-          "next step and keeps what it trained as a version; only when the person asked to keep it.",
+        T("job_stop", "Stop a job. A training job ends at its next step and keeps what it trained as a version, where "
+          "its trainer can (else it is cancelled); keep: false cancels it outright and leaves no version.",
           S({"job_id": {"type": "string"}, "keep": {"type": "boolean"}}, ["job_id"]), job_stop,
           permission=lambda a: [("job.stop", a["job_id"])], changes_state=True),
         T("eval_request", "Job: the evaluator scores a version on held-out tasks (pass/fail and time per task id, "

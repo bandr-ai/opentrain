@@ -304,7 +304,7 @@ function DoingNow({ sid, steps, working, cut }: { sid: string; steps: Step[]; wo
   if (cut) {
     const carryOn = async () => {
       setSending(true);
-      try { await api.post(`/api/session/${sid}/prompt`, { text: "Carry on from where you stopped." }); } catch (e) { toastError(e); }
+      try { await api.post(`/api/session/${sid}/prompt`, { text: "Carry on from where you stopped.", said: "" }); } catch (e) { toastError(e); }
       finally { setSending(false); }
     };
     return (
