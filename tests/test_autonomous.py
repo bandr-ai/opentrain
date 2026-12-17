@@ -287,6 +287,9 @@ def test_the_time_limit_is_set_and_cleared_from_the_switch(live):
     on = c.post(f"/api/session/{s['id']}/autonomous", {"on": True, "minutes": 240})
     meta = on["session"]["metadata"]
     assert meta["autonomous"] and meta["auto_minutes"] == 240
+    assert "auto_until" not in meta  # nothing has run yet: the clock starts with the first message
+    _run(c, s["id"], "go")
+    meta = c.get(f"/api/session/{s['id']}")["metadata"]
     assert abs(meta["auto_until"] - (time.time() + 240 * 60)) < 60
     done = c.post(f"/api/session/{s['id']}/autonomous", {"on": True, "minutes": None})["session"]["metadata"]
     assert "auto_minutes" not in done and "auto_until" not in done

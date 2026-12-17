@@ -88,24 +88,23 @@ export function useLeft(until?: number | null): number | null {
   return until ? Math.max(0, (until - now) / 60) : null;
 }
 
-// The Autoresearch mark: a pixel flask, drawn 2px a pixel like the app's other glyphs. O: the glass (the text colour),
+// The Autoresearch mark: a pixel flask, drawn 2px a pixel like the app's other glyphs. #: the glass (the text colour),
 // L: the brew (the accent), B: bubbles, which rise while a run is going.
 const FLASK = [
-  ".OOOOOOO.",
-  "..O...O..",
-  "..O..BO..",
-  "..O...O..",
-  ".O..B..O.",
-  "OLLLLLLLO",
-  "OLLLBLLLO",
-  "OLBLLLLLO",
-  ".OOOOOOO.",
+  ".######.",
+  "..#..#..",
+  "..#.B#..",
+  ".#....#.",
+  "#..B...#",
+  "#LLLLLL#",
+  "#LLLBLL#",
+  ".######.",
 ];
-const INK: Record<string, string> = { O: "currentColor", L: "var(--accent)", B: "var(--info)" };
-const RISE: Record<string, string> = { "2,5": "ar-up ar-d2", "4,4": "ar-up", "6,4": "ar-up ar-d2", "7,2": "ar-up" };
+const INK: Record<string, string> = { "#": "currentColor", L: "var(--accent)", B: "var(--info)" };
+const RISE: Record<string, string> = { "2,4": "ar-up ar-d2", "4,3": "ar-up", "6,4": "ar-up ar-d2" };
 
 /** The Autoresearch mark. `off`: one colour, the pill's own. `live`: a run is going, so its bubbles rise. */
-export function AutoMark({ size = 18, off = false, live = false }: { size?: number; off?: boolean; live?: boolean }) {
+export function AutoMark({ size = 16, off = false, live = false }: { size?: number; off?: boolean; live?: boolean }) {
   const cells: ReactNode[] = [];
   FLASK.forEach((row, y) => [...row].forEach((ch, x) => {
     if (ch === ".") return;
@@ -113,7 +112,7 @@ export function AutoMark({ size = 18, off = false, live = false }: { size?: numb
       className={live ? RISE[`${y},${x}`] : undefined} />);
   }));
   return (
-    <svg className={`ar-mark${live ? " live" : ""}`} width={size} height={size} viewBox="0 0 9 9"
+    <svg className={`ar-mark${live ? " live" : ""}`} width={size} height={size} viewBox="0 0 8 8"
       shapeRendering="crispEdges" aria-hidden="true">{cells}</svg>
   );
 }
@@ -183,7 +182,7 @@ function AutoPill({ state, setOn, setMinutes }: {
   }
   const title = reporting ? "Time is up: the work is stopped and the report is being written"
     : cut && !on ? "Autoresearch finished: the report is in the chat. Click to start another run."
-    : on ? (ends ? `Autoresearch until ${clock(ends)}. Click to change the time or turn it off.` : "Autoresearch until the work is done. Click to change.")
+    : on ? (ends ? (running ? `Autoresearch until ${clock(ends)}.` : `Autoresearch for ${short(minutes!)} from the next message.`) + ` Click to change the time or turn it off.` : "Autoresearch until the work is done. Click to change.")
     : "Autoresearch: it works on its own for as long as you say";
   return (
     <div className="ar" ref={box}>
@@ -217,8 +216,9 @@ function AutoPill({ state, setOn, setMinutes }: {
             </label>
           </div>
           <p className="ar-foot">
-            {ends ? <>At <b>{clock(ends)}</b> it stops the GPUs and writes you a report.</>
-              : <>When the work is done, it writes you a report.</>}
+            {!minutes ? <>When the work is done, it writes you a report.</>
+              : running ? <>At <b>{clock(ends!)}</b> it stops the GPUs and writes you a report.</>
+              : <>Starts with your next message. After <b>{short(minutes)}</b> it stops the GPUs and writes you a report.</>}
           </p>
         </div>
       )}
