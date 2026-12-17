@@ -125,6 +125,15 @@ def test_the_limits_match_the_modal_app_and_the_pod_agent():
     assert 'os.environ.get("OT_MAX_HOURS", "12")' in agent and caps.cap_seconds("runpod", "sft") == 12 * 3600
 
 
+def test_the_limits_this_machine_set_reach_the_training_containers():
+    # the container imports the app file again, so a limit read only here would leave its deadline at the default
+    app = (Path(caps.__file__).parent / "opentrain_modal.py").read_text()
+    assert 'CAP_ENV = {"OT_TRAIN_TIMEOUT_S": str(TRAIN_TIMEOUT_S), "OT_LOOP_TIMEOUT_S": str(LOOP_TIMEOUT_S)}' in app
+    for image in ("train_image", "loop_image", "fw_image"):
+        built = re.search(rf"{image} = (.*?)\n\n", app, re.S).group(1)
+        assert "**CAP_ENV" in built, image
+
+
 def _modal_packages() -> dict[str, list[str]]:
     """The Modal app's package tuples as the container sees them: the f-strings filled in from its constants and
     OT_VLLM, which modal_backend sets from ``models.SERVE_VLLM``."""
