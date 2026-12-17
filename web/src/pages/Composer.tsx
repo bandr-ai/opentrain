@@ -242,7 +242,7 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
     if (!models.length) return;
     const named = concreteModel(model || defaultModel, models, favs);
     if (named && named !== model) setModel(named);
-  }, [model, defaultModel, models, favs]);
+  }, [model, defaultModel, models, favs, setModel]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [pick, setPick] = useState(0);
