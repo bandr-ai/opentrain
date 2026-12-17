@@ -46,6 +46,94 @@ export function useAutonomousDefault(): [boolean, (on: boolean) => void] {
   return [on, (v: boolean) => { setOn(v); store(AUTO_KEY, v ? "1" : null); }];
 }
 
+const MINUTES_KEY = "opentrain.autonomous.minutes";
+
+/** How long a new autonomous run works (minutes; null: until the work is done): the last choice, remembered. */
+export function useAutoMinutesDefault(): [number | null, (m: number | null) => void] {
+  const [m, setM] = useState<number | null>(() => {
+    const v = Number(stored(MINUTES_KEY));
+    return v > 0 ? v : null;
+  });
+  return [m, (v: number | null) => { setM(v); store(MINUTES_KEY, v ? String(v) : null); }];
+}
+
+const PRESETS: { label: string; minutes: number | null }[] = [
+  { label: "1h", minutes: 60 }, { label: "4h", minutes: 240 }, { label: "24h", minutes: 1440 },
+  { label: "Until done", minutes: null },
+];
+
+function short(minutes: number): string {
+  if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60}h`;
+  if (minutes > 60) return `${Math.floor(minutes / 60)}h ${Math.round(minutes % 60)}m`;
+  return `${Math.max(1, Math.round(minutes))}m`;
+}
+
+/** Time left on a running timed run, refreshed each half minute. */
+function useLeft(until?: number | null): number | null {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    if (!until) return;
+    const t = window.setInterval(() => setNow(Date.now() / 1000), 30_000);
+    return () => window.clearInterval(t);
+  }, [until]);
+  return until ? Math.max(0, (until - now) / 60) : null;
+}
+
+/** How long autonomous mode works: 1h, 4h, 24h, any number of minutes, or until the work is done. */
+function AutoDuration({ minutes, until, set }: {
+  minutes: number | null; until?: number | null; set: (m: number | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState(minutes ? String(minutes) : "");
+  const box = useRef<HTMLDivElement>(null);
+  const left = useLeft(minutes ? until : null);
+  useEffect(() => { setTyped(minutes ? String(minutes) : ""); }, [minutes, open]);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  const pick = (m: number | null) => { set(m); setOpen(false); };
+  const commit = () => {
+    const m = Math.round(Number(typed));
+    if (m > 0 && m !== minutes) pick(m);
+  };
+  const label = !minutes ? "until done" : left === null ? short(minutes) : left > 0 ? `${short(left)} left` : "time up";
+  return (
+    <div className="auto-dur" ref={box}>
+      <button type="button" className="auto-dur-btn" aria-haspopup="dialog" aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        title={minutes ? `Works on its own for ${short(minutes)}, then wraps up. Click to change.`
+          : "Works until the work is done. Click to give it a time limit instead."}>
+        {label}
+      </button>
+      {open && (
+        <div className="auto-dur-pop" role="dialog" aria-label="How long autonomous mode works">
+          <div className="auto-dur-head">
+            <span className="auto-dur-t">Works on its own toward the goal</span>
+            <span className="auto-dur-s">Until the time is up it keeps checking and improving the result, then wraps up.</span>
+          </div>
+          <div className="auto-dur-row">
+            {PRESETS.map((p) => (
+              <button key={p.label} type="button" className={`auto-chip${minutes === p.minutes ? " on" : ""}`}
+                onMouseDown={(e) => e.preventDefault()} onClick={() => pick(p.minutes)}>{p.label}</button>
+            ))}
+            <span className="auto-dur-min">
+              <input type="number" min={1} step={1} inputMode="numeric" value={typed} placeholder="min"
+                aria-label="Minutes" onChange={(e) => setTyped(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commit(); } }} onBlur={commit} />
+              min
+            </span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const AUTO_ON = "Autonomous: OpenTrain approves its own plan and steps, takes its recommended answers, and runs the "
   + "work to the end without stopping for you. Spend is shown on the chat; tell it a limit and it keeps to it. Click to have it ask you again.";
 const AUTO_OFF = "Turn on autonomous mode: OpenTrain approves its own plan and steps, makes the calls itself, and "
@@ -64,10 +152,12 @@ function AutonomousSwitch({ on, set }: { on: boolean; set: (on: boolean) => void
 // ------------------------------------------------------------------ composer
 
 export function Composer({ onSend, model, setModel, redirect, waiting, onStop, placeholder, commands, autonomous,
-  setAutonomous }: {
+  setAutonomous, autoMinutes, autoUntil, setAutoMinutes }: {
   onSend: (t: string) => Promise<void> | void; model: string; setModel: (m: string) => void;
   /** Autonomous mode for this chat (or the next one): shown as a switch when `setAutonomous` is given. */
   autonomous?: boolean; setAutonomous?: (on: boolean) => void;
+  /** How long autonomous mode works (minutes; null: until done), and when a running one ends (epoch seconds). */
+  autoMinutes?: number | null; autoUntil?: number | null; setAutoMinutes?: (m: number | null) => void;
   /** The turn is running and a send will interrupt it. An open question is `waiting` instead: the text answers it. */
   redirect?: boolean; waiting?: boolean; onStop?: () => void;
   placeholder?: string; commands: Command[];
@@ -185,6 +275,7 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
         <div className="composer-bar">
           <ModelPicker variant="quiet" value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on" />
           {setAutonomous && <AutonomousSwitch on={!!autonomous} set={setAutonomous} />}
+          {autonomous && setAutoMinutes && <AutoDuration minutes={autoMinutes ?? null} until={autoUntil} set={setAutoMinutes} />}
           <span className="grow" />
           <div className="send-actions">
           {onStop && <button type="button" className="btn sm ghost" onClick={onStop} title="Stop the current turn">Stop</button>}

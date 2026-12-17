@@ -13,6 +13,12 @@ In it:
   decision and ends the turn. Finished work is left alone: once a version shipped through the gate, or the
   approved plan has no steps left, the run ends there, and a closing offer ("Anything else?") is not a question.
 
+A time limit (``metadata.auto_minutes``, chosen beside the switch: 1h, 4h, 24h, any number of minutes, or none
+for "until done") changes when the run ends. Until ``metadata.auto_until`` (stamped when the mode is turned on, or
+at the chat's first step), the agent is pushed on even once the work is finished: to check it and keep improving
+toward the goal. Only three replies in a row with no work in them end it early. Once the time is up it is told
+once to wrap up (no new paid runs, report what it got) and is pushed no further.
+
 What it never changes: every paid step is still counted in the chat's spend, and every decision taken this way
 is recorded with ``by: autonomous`` so the person can see what was decided for them.
 """
@@ -20,6 +26,7 @@ is recorded with ``by: autonomous`` so the person can see what was decided for t
 from __future__ import annotations
 
 import fnmatch
+import time
 from typing import Any
 
 APPROVED = "approved automatically (autonomous mode)"
@@ -36,6 +43,67 @@ SYSTEM = ("# Autonomous mode\n"
           "to the end (shipped, with the result checked) without stopping to ask. Say what you decided as you go.")
 TURNED_ON = ("Autonomous mode is now on for this chat: the person will not approve or answer anything. Carry on "
              "with the work, make each call yourself, and finish it.")
+
+KEEP_GOING = ("Autonomous mode has a time limit and {left} of it is left: nobody will answer, so do not stop or wait. "
+              "If the work is not finished, carry on with it. If it is, check the result and take the next step most "
+              "likely to improve it toward the goal (a better recipe, more or cleaner data, a stronger eval), keeping "
+              "to any limit the person gave. Say in one line what you do next and do it.")
+TIME_UP = ("Autonomous mode's time limit is up. Do not start any new paid run or job. Wrap up: say in a few lines what "
+           "was done, the best result and where it is, and what you would do next with more time.")
+TIMED_IDLE = 3  # replies in a row with no tool call before a timed run ends early: it has nothing left to try
+
+
+def _root(project: Any, sid: str) -> dict[str, Any]:
+    from opentrain.kernel.plan import root_session
+
+    return project.session(root_session(project, sid)) or {}
+
+
+def deadline(project: Any, sid: str | None) -> float | None:
+    """When a timed autonomous run ends (epoch seconds), or None: no time limit ("until done"), or the mode is
+    off. A limit chosen before the chat had a turn starts counting now."""
+    if not sid or not is_on(project, sid):
+        return None
+    try:
+        root = _root(project, sid)
+    except KeyError:
+        return None
+    meta = root.get("metadata") or {}
+    minutes = meta.get("auto_minutes")
+    if not minutes:
+        return None
+    until = meta.get("auto_until")
+    if not until:
+        until = time.time() + float(minutes) * 60
+        project.store.update("session", root["id"], {"metadata": {"auto_until": until}})
+    return float(until)
+
+
+def time_left(project: Any, sid: str | None) -> float | None:
+    """Seconds left of a timed autonomous run (0 once it is up), or None when there is no time limit."""
+    until = deadline(project, sid)
+    return None if until is None else max(0.0, until - time.time())
+
+
+def say_left(seconds: float) -> str:
+    m = int(seconds // 60)
+    if m >= 120:
+        return f"about {round(m / 60)} hours"
+    if m >= 60:
+        return f"1 hour {m - 60} minutes" if m > 60 else "1 hour"
+    return f"{max(1, m)} minute{'s' if m != 1 else ''}"
+
+
+def system(project: Any, sid: str | None) -> str:
+    """The prompt's autonomous-mode section, with the time limit when there is one (a fixed clock time, so the
+    prompt stays the same from step to step)."""
+    until = deadline(project, sid)
+    if until is None:
+        return SYSTEM
+    end = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
+    return (SYSTEM + f"\n\nThe person gave this run a time limit: work until {end}, not just until the first "
+            "result. While time is left, when the work is done, check it and keep improving it toward the goal; "
+            "when the time is up, start nothing new that costs money, wrap up and report.")
 
 
 def is_on(project: Any, sid: str | None) -> bool:
@@ -72,12 +140,23 @@ def approver(project: Any, sid: str | None) -> str | None:
     return None
 
 
-def set_mode(project: Any, sid: str, on: bool) -> dict[str, Any]:
-    """Turn the mode on or off for a chat; turning it on settles everything already waiting on the person."""
+_KEEP = object()
+
+
+def set_mode(project: Any, sid: str, on: bool, minutes: Any = _KEEP) -> dict[str, Any]:
+    """Turn the mode on or off for a chat; turning it on settles everything already waiting on the person.
+    ``minutes``: the run's time limit, counted from now (None or 0: until done); left out, the limit stays."""
     from opentrain.kernel.plan import reopen_if_autonomous, root_session
 
     root = root_session(project, sid)
-    session = project.store.update("session", root, {"metadata": {"autonomous": bool(on)}})
+    meta: dict[str, Any] = {"autonomous": bool(on)}
+    if minutes is not _KEEP:
+        m = float(minutes or 0)
+        if m < 0:
+            raise ValueError("minutes must be 0 or more")
+        meta.update({"auto_minutes": m or None, "auto_until": time.time() + m * 60 if m else None,
+                     "auto_time_up": None, "auto_nudges": None})
+    session = project.store.update("session", root, {"metadata": meta})
     settled = settle_waiting(project, sid) if on else {}
     reopened = False if on else reopen_if_autonomous(project, root)
     return {"session": session, "settled": settled, "plan_reopened": reopened}

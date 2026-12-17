@@ -370,6 +370,24 @@ pre.err { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; min-w
 .auto-switch.on { color: var(--accent); }
 .auto-switch.on .auto-track { background: var(--accent); border-color: var(--accent); }
 .plan-auto { color: var(--accent); }
+.auto-dur { position: relative; flex: none; }
+.auto-dur-btn { height: 28px; padding: 0 6px; border: 0; background: none; color: var(--accent); font: inherit;
+  font-size: var(--fs-xs); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.auto-dur-btn:hover { color: var(--text); }
+.auto-dur-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.auto-dur-pop { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 6; width: max-content; max-width: min(420px, calc(100vw - 32px));
+  background: var(--raised); border: 1px solid var(--line-strong); box-shadow: var(--shadow); padding: 10px; }
+.auto-dur-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+.auto-dur-t { color: var(--text); font-size: var(--fs-sm); }
+.auto-dur-s { color: var(--faint); font-size: var(--fs-xs); white-space: normal; }
+.auto-dur-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.auto-chip { height: 28px; padding: 0 10px; border: 1px solid transparent; background: none; color: var(--muted, var(--faint));
+  font: inherit; font-size: var(--fs-xs); cursor: pointer; }
+.auto-chip:hover { color: var(--text); background: var(--hover); }
+.auto-chip.on { color: var(--text); background: var(--hover); border-color: var(--line-strong); }
+.auto-dur-min { display: inline-flex; align-items: center; gap: 6px; margin-left: 6px; color: var(--faint); font-size: var(--fs-xs); }
+.auto-dur-min input { width: 64px; height: 28px; padding: 0 8px; border: 1px solid var(--line-strong); background: var(--bg, transparent);
+  color: var(--text); font: inherit; font-size: var(--fs-xs); }
 .auto-switch.on .auto-knob { left: 11px; background: var(--accent-ink); }
 .slash { position: absolute; bottom: 100%; left: 0; right: 0; margin: 0 0 6px; background: var(--raised); border: 1px solid var(--line-strong); padding: 4px; box-shadow: var(--shadow); z-index: 5; }
 .slash div { padding: 5px 10px; cursor: pointer; }

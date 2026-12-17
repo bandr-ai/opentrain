@@ -78,6 +78,7 @@ class Turn:
     guard: LoopGuard = field(default_factory=LoopGuard)  # keeps the turn from going round in circles
     nudges: int = 0  # reminders given this turn to carry on with an approved plan
     nudge_part: str | None = None  # the newest reminder's part: a reply to it with no tool call ends the nudging
+    idle: int = 0  # a timed autonomous run: reminders in a row answered with no tool call
     too_long: bool = False  # compaction could not bring the history under the limit this turn
     process: Any = None  # an agent provider's subprocess
     calls: set = field(default_factory=set)  # tool calls from an agent provider, still running
@@ -307,6 +308,8 @@ class Runner:
         from opentrain.kernel import autonomy
 
         sid = turn.session_id
+        if self._timed_root(sid):
+            return self._timed_nudge(turn)
         given = int((self.project.session(sid).get("metadata") or {}).get("auto_nudges") or 0)
         if given >= self.AUTO_NUDGES or self._stopped_this_turn(turn):
             return False  # it stopped something on purpose: that is a decision, not a pause
@@ -320,6 +323,64 @@ class Runner:
             return False
         self.store.update("session", sid, {"metadata": {"auto_nudges": given + 1}})
         return self._remind(turn, autonomy.NUDGE)
+
+    def _timed_root(self, sid: str) -> bool:
+        """A chat (not a subagent: it reports back to its parent) in autonomous mode with a time limit."""
+        from opentrain.kernel import autonomy
+        from opentrain.kernel.plan import root_session
+
+        try:
+            return root_session(self.project, sid) == sid and autonomy.deadline(self.project, sid) is not None
+        except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
+            return False
+
+    def _timed_nudge(self, turn: Turn) -> bool:
+        """Autonomous mode with a time limit: until it is up, push the agent on even past finished work (check it,
+        improve it toward the goal); once it is up, tell it once to wrap up and push no more. A run that answers
+        ``autonomy.TIMED_IDLE`` reminders in a row with words only has nothing left to try, and ends early."""
+        from opentrain.kernel import autonomy
+
+        sid = turn.session_id
+        if self._stopped_this_turn(turn):
+            return False  # it stopped something on purpose: that is a decision, not a pause
+        autonomy.settle_waiting(self.project, sid)
+        left = autonomy.time_left(self.project, sid) or 0.0
+        if left <= 0:
+            if (self.project.session(sid).get("metadata") or {}).get("auto_time_up"):
+                return False
+            self.store.update("session", sid, {"metadata": {"auto_time_up": True}})
+            return self._remind(turn, autonomy.TIME_UP)
+        jobs = self.project.services.get("jobs")
+        if (jobs is not None and jobs.list(sid, active=True)) or self._waiting_on_person(sid):
+            return False  # a job's result (or the person's own yes) wakes the chat again
+        turn.idle = turn.idle + 1 if self._declined(turn) else 0
+        if turn.idle >= autonomy.TIMED_IDLE:
+            return False
+        return self._remind(turn, autonomy.KEEP_GOING.format(left=autonomy.say_left(left)))
+
+    def _time_up_now(self, sid: str) -> bool:
+        """A timed autonomous run just ran out of time and the agent has not been told: marks it told."""
+        from opentrain.kernel import autonomy
+
+        try:
+            if not self._timed_root(sid) or (autonomy.time_left(self.project, sid) or 0) > 0:
+                return False
+            if (self.project.session(sid).get("metadata") or {}).get("auto_time_up"):
+                return False
+            self.store.update("session", sid, {"metadata": {"auto_time_up": True}})
+            return True
+        except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a call
+            return False
+
+    def _timed_continue(self, sid: str) -> None:
+        """A timed autonomous run whose turn ended at the step limit with time left goes on in a new turn."""
+        from opentrain.kernel import autonomy
+
+        if self._timed_root(sid) and (autonomy.time_left(self.project, sid) or 0) > 0 and not self._pending(sid):
+            left = autonomy.time_left(self.project, sid) or 0
+            self.store.create("inbox", {"session_id": sid, "text": autonomy.KEEP_GOING.format(left=autonomy.say_left(left)),
+                                        "delivery": "queue", "status": "pending", "synthetic": True, "files": [],
+                                        "time": {"created": _now()}})
 
     SHIP_TOOLS = frozenset({"dataset_promote", "version_propose"})
 
@@ -725,6 +786,8 @@ class Runner:
                 await self._run_calls(turn, agent, calls)
             if not calls and finish == "stop" and not last and self._nudge(turn):
                 continue  # replied in text with an approved plan unfinished and nothing running: carry on
+            if last:
+                self._timed_continue(sid)
             if not calls or finish in ("error", "length") or last:
                 break
             if turn.guard.stop:
@@ -897,6 +960,11 @@ class Runner:
             note = turn.guard.record(name, args, result.output, failed=bool(result.metadata.get("error")))
             if note:  # the call closed a cycle: the reminder rides on its result, in the chat too
                 result = ToolResult(f"{result.output}\n\n{note}", title=result.title, metadata=result.metadata)
+            if self._time_up_now(turn.session_id):  # a long turn still running when the time limit ran out
+                from opentrain.kernel import autonomy
+
+                result = ToolResult(f"{result.output}\n\n{autonomy.TIME_UP}", title=result.title,
+                                    metadata=result.metadata)
             self.store.update("part", part["id"], {"tool": {"state": "completed", "output": result.output,
                                                             "title": result.title or title,
                                                             "metadata": result.metadata, "time": {"end": _now()}}})

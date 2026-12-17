@@ -7,7 +7,7 @@ import { useResource } from "../useResource";
 import { artifactIdOf, PendingDecision } from "./Artifacts";
 import { PermissionAsk, ProposalCard, QuestionAsk } from "./Asks";
 import { AgentHello } from "./AgentHello";
-import { Composer, send, useAutonomousDefault, useCommands } from "./Composer";
+import { Composer, send, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
 import { JobCard, MessageView } from "./Transcript";
 import { Working } from "./Working";
 
@@ -141,18 +141,34 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
   // autonomous mode: the chat's own setting once it exists, the remembered default before
   const [autoDefault, setAutoDefault] = useAutonomousDefault();
   const autonomous = sid ? !!session?.metadata?.autonomous : autoDefault;
+  // and how long it works: the chat's own limit once it exists, the remembered choice before
+  const [minutesDefault, setMinutesDefault] = useAutoMinutesDefault();
+  const chatMinutes = (session?.metadata?.auto_minutes as number | undefined) ?? null;
+  const autoMinutes = sid ? chatMinutes : minutesDefault;
+  const autoUntil = sid ? (session?.metadata?.auto_until as number | undefined) ?? null : null;
+  const postAuto = (body: { on: boolean; minutes?: number | null }) => {
+    if (!sid) return;
+    patchSession((s) => ({ ...s, metadata: { ...(s.metadata || {}), autonomous: body.on,
+      ...("minutes" in body ? { auto_minutes: body.minutes, auto_until: body.minutes ? Date.now() / 1000 + body.minutes * 60 : null } : {}) } }));
+    api.post(`/api/session/${sid}/autonomous`, body).then(() => { reloadAsks(); sessionRes.reload(); })
+      .catch((e) => { toastError(e); sessionRes.reload(); });
+  };
   const setAutonomous = (on: boolean) => {
     if (!sid) { setAutoDefault(on); return; }
-    patchSession((s) => ({ ...s, metadata: { ...(s.metadata || {}), autonomous: on } }));
-    api.post(`/api/session/${sid}/autonomous`, { on }).then(() => { reloadAsks(); sessionRes.reload(); })
-      .catch((e) => { toastError(e); sessionRes.reload(); });
+    // turned on: the clock starts now, with the chat's limit (or the remembered choice)
+    postAuto(on ? { on, minutes: chatMinutes ?? minutesDefault } : { on });
+  };
+  const setAutoMinutes = (m: number | null) => {
+    setMinutesDefault(m);
+    postAuto({ on: true, minutes: m });
   };
 
   const onSend = async (text: string) => {
     let id = sid;
     if (!id) {
       const s = await api.post<Session>("/api/session", {
-        ...(model ? { model } : {}), ...(autoDefault ? { metadata: { autonomous: true } } : {}),
+        ...(model ? { model } : {}),
+        ...(autoDefault ? { metadata: { autonomous: true, ...(minutesDefault ? { auto_minutes: minutesDefault } : {}) } } : {}),
       });
       id = s.id;
       setSid(id);
@@ -203,6 +219,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
         {stopped?.sid === sid && !isBusy && <StopNote subagents={stopped.subagents} running={sessionJobs.filter((j) => j.kind !== "subagent")} />}
         <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} commands={commands}
           autonomous={autonomous} setAutonomous={setAutonomous}
+          autoMinutes={autoMinutes} autoUntil={autoUntil} setAutoMinutes={setAutoMinutes}
           redirect={isBusy && state !== "waiting"} waiting={state === "waiting"}
           onStop={sid && isBusy ? () => { void stop(sid); } : undefined}
           placeholder={state === "waiting" ? "Type your answer…" : isBusy ? "Redirect the current turn…" : sid ? "Reply…" : "what should the model get better at?"} />
