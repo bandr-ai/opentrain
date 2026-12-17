@@ -139,7 +139,11 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
     facts: dict[str, Any] = {"goal": goal, "base_model": base, "trainer": trainer, "kind": kind}
     sealed = _sealed_texts(ctx)  # a message that repeats a sealed task's text is withheld, like the arguments are
     heard = [WITHHELD if R.leaks([m], sealed) else m for m in person_messages(ctx, _chat(ctx))]
-    lines = ["Recipe brief", *_heard(heard), "",
+    lines = ["Recipe brief", *_heard(heard)]
+    if steps := person_approvals(ctx, _chat(ctx)):
+        lines.append("Plan steps the person approved (each backs an approved:<step words> source; a step they "
+                     "dropped backs nothing): " + "; ".join(steps))
+    lines += ["",
              f"Goal summary (the main agent's reading of the request; anything it adds to their words is its "
              f"interpretation, not their choice): {goal}"]
     if observations:
@@ -189,10 +193,10 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
               f"- Method and settings: {known['method']}",
               "", "Search with these facts and the task in your own words, never the person's messages, code, repo "
               "names or data: " + known["context"],
-              "", "Every choice in the recipe needs a source: what the person said, a measured run, or a page or "
-              "paper you opened or a search returned in this design; an OpenTrain default is marked as one. File "
-              "with `recipe file`, then reply: the recommended recipe, what else you considered and why not, and "
-              "what is least certain."]
+              "", "Every choice in the recipe needs a source: what the person said or approved in the plan, a "
+              "measured run, or a page or paper you opened or a search returned in this design; an OpenTrain default "
+              "is marked as one. File with `recipe file`, then reply: the recommended recipe, what else you "
+              "considered and why not, and what is least certain."]
     return "\n".join(lines), facts
 
 
@@ -304,9 +308,9 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     problems += unmixable(ctx, r)
     if missing := unsourced(ctx, r, chat):
         problems.append("; ".join(missing) + ". Cite what you opened or a search returned in this design or the "
-                        "person gave, what they said (said:<their words>), their data (project:<name>), a saved "
-                        "recipe or a run `recipe library` listed (library:, run:, measured:), or mark it an "
-                        "OpenTrain default (default:<what>)")
+                        "person gave, what they said (said:<their words>) or approved in the plan (approved:<step "
+                        "words>), their data (project:<name>), a saved recipe or a run `recipe library` listed "
+                        "(library:, run:, measured:), or mark it an OpenTrain default (default:<what>)")
     if problems:
         raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
     if not base or switch:  # the recipe chose the model, or the person named it: it becomes this chat's
@@ -456,6 +460,12 @@ def person_messages(ctx, chat: str) -> list[str]:
     return out
 
 
+def person_approvals(ctx, chat: str) -> list[str]:
+    """The plan steps the person approved in this chat, oldest first, as labelled: the only words `approved:` may
+    quote. A step they dropped is in none (``Runner.prompt``)."""
+    return [s for m in ctx.project.messages(chat) if m["role"] == "user" for s in m.get("approved") or []]
+
+
 HEARD_CHARS, HEARD_BUDGET, HEARD_SHORT = 2000, 12_000, 40
 """The brief shows every message the person wrote, each clipped to ``HEARD_CHARS``, up to ``HEARD_BUDGET``
 characters in all; past it, messages between the first and the latest are left out, short ones (``HEARD_SHORT``:
@@ -561,7 +571,7 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
     seen_meta = seen_by(ctx)
     seen = set(seen_meta.get("links") or [])
     cites = [str(c) for c in seen_meta.get("cites") or []]
-    heard = person_messages(ctx, chat)
+    heard, approved = person_messages(ctx, chat), person_approvals(ctx, chat)
     given = set().union(*map(_links, heard))
     saved = {x.get("id") for x in L.saved()}
     here = project_data(ctx)
@@ -573,6 +583,8 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
             return None if ok else "was not returned by a search, opened in this design, or given by the person"
         if url.startswith("said:"):
             return None if quoted(heard, url[5:]) else "is not in any message the person wrote"
+        if url.startswith("approved:"):
+            return None if quoted(approved, url[9:]) else "is not a plan step the person approved"
         if url.startswith("project:"):
             name = url[8:].strip()
             return None if name in here else (f"is not data in this project (here: {', '.join(here) or 'none'})")
@@ -710,10 +722,10 @@ def tools() -> list[Tool]:
           "suggest_model {model, why, url} (optional: another model the evidence favours, shown as a suggestion), "
           "model_why {why, url} (when the chat has no model yet: why the recipe chose base_model), "
           "gaps. A url is a link this design opened or a search returned or the person gave, said:<the person's "
-          "words>, project:<name> (their data here), library:<id>, a run: or measured: as `recipe library` lists "
-          "it, or default:<what> for an OpenTrain default. Refused, with the reason, when a dataset has no link, "
-          "licence or size, a mix names data that is not here or listed, or a source was never seen; every problem is "
-          "listed at once. Longest text per field, in characters: " + D.limits_text() + ".",
+          "words>, approved:<a plan step they approved>, project:<name> (their data here), library:<id>, a run: or "
+          "measured: as `recipe library` lists it, or default:<what> for an OpenTrain default. Refused, with the "
+          "reason, when a dataset has no link, licence or size, a mix names data that is not here or listed, or a "
+          "source was never seen; every problem is listed at once. Longest text per field, in characters: " + D.limits_text() + ".",
           S({"goal": {"type": "string"}, "kind": {"type": "string"}, "base_model": {"type": "string"},
              "datasets": arr, "data_recipe": obj, "data_steps": strs, "training": obj, "how": {"type": "string"},
              "sources": arr,

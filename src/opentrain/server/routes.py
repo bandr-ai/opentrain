@@ -25,6 +25,8 @@ async def prompt(request: web.Request):
         raise ApiError(400, "text is required")
     sid = request.match_info["sid"]
     said = b.get("said")  # what of text the person typed, when not all of it ("" for a button's own words)
+    approved = b.get("approved")  # the plan steps an approval kept, as labelled
+    approved = [s for s in approved if isinstance(s, str)] if isinstance(approved, list) else None
     if not b.get("decided"):  # typed in the chat: it answers any decision this chat's pages are waiting on
         from opentrain.app import artifacts
 
@@ -37,7 +39,7 @@ async def prompt(request: web.Request):
     if b.get("interrupt") and not runner._waiting_on_person(sid):
         await runner.interrupt(sid)
     item = runner.prompt(sid, text, delivery=b.get("delivery", "steer"),
-                                   agent=b.get("agent"), model=b.get("model"), said=said)
+                                   agent=b.get("agent"), model=b.get("model"), said=said, approved=approved)
     return ok(item, 202)
 
 

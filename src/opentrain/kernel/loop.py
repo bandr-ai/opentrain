@@ -267,9 +267,10 @@ class Runner:
 
     def prompt(self, sid: str, text: str, *, delivery: str = "steer", agent: str | None = None,
                model: str | None = None, synthetic: bool = False, files: list[str] | None = None,
-               said: str | None = None) -> dict[str, Any]:
+               said: str | None = None, approved: list[str] | None = None) -> dict[str, Any]:
         """``said``: what of ``text`` the person typed, when not all of it (a decision's pick and note, a command line; ""
-        for a button's own words), kept on the message: only what they typed is ever quoted as theirs."""
+        for a button's own words), kept on the message: only what they typed is ever quoted as theirs. ``approved``:
+        the plan steps the person approved with this message, kept on it the same way."""
         self.project.session(sid)
         if delivery not in ("steer", "queue"):
             raise ValueError("delivery must be steer or queue")
@@ -278,7 +279,8 @@ class Runner:
             self.store.update("session", sid, patch)
         item = self.store.create("inbox", {"session_id": sid, "text": text, "delivery": delivery, "status": "pending",
                                            "synthetic": synthetic, "files": files or [], "time": {"created": _now()},
-                                           **({"said": said} if said is not None else {})})
+                                           **({"said": said} if said is not None else {}),
+                                           **({"approved": approved} if approved else {})})
         if not synthetic and delivery == "steer" and self._waiting_on_person(sid):
             # The turn is blocked on a proposal, question or permission, so a steering message would
             # sit in the inbox until someone clicks. The message is the answer: show it now and hand
@@ -578,6 +580,7 @@ class Runner:
             msg = self.store.create("message", {"session_id": it["session_id"], "role": role,
                                                 "time": {"created": _now()}, "inbox_id": it["id"],
                                                 **({"said": it["said"]} if "said" in it else {}),
+                                                **({"approved": it["approved"]} if it.get("approved") else {}),
                                                 **({"answered_in_turn": True} if answered else {})})
             self.store.create("part", {"session_id": it["session_id"], "message_id": msg["id"], "type": "text",
                                        "text": it["text"], "time": {"created": _now()}})

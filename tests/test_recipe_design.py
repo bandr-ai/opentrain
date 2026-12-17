@@ -796,6 +796,30 @@ def test_the_apps_own_words_around_a_click_never_back_said(live):
     assert not RD.quoted(heard, "Distil from a 70B teacher") and not RD.quoted(heard, "RL with a 70B judge")
 
 
+def test_a_plan_step_the_person_approved_backs_approved_and_a_dropped_one_backs_nothing(live):
+    """A plan approval backed nothing: its message is the app's words (``said: ""``). The steps it kept are sent
+    apart and back `approved:`; a step the person dropped backs neither `approved:` nor `said:`."""
+    import types
+
+    ScriptedProvider.register("approve", [["ok"]])
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "scripted/approve"})["id"]
+    c.post(f"/api/session/{sid}/prompt", {"text": "Plan approved. Dropped: Distil from a 70B teacher. Run the "
+                                          "approved steps.", "decided": True, "said": "",
+                                          "approved": ["Build the support set", "Train SFT on Qwen3.5-4B"]})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = types.SimpleNamespace(project=live.hub.project(live.proj), session_id=sid,
+                                agent=types.SimpleNamespace(name="recipe"))
+    r = D.check({**RECIPE, "sources": [{"claim": "SFT", "url": "approved:train SFT"},
+                                       {"claim": "a teacher", "url": "approved:Distil from a 70B teacher"},
+                                       {"claim": "a teacher", "url": "said:Distil from a 70B teacher"}]})
+    assert [m.split(" ", 1)[0] for m in RD.unsourced(ctx, r, sid) if m.startswith("sources")] == \
+        ["sources[1]", "sources[2]"]
+    assert D._source("approved:train SFT") == "you approved: \u201ctrain SFT\u201d (plan)"
+
+
 def test_an_older_client_with_only_a_goal_plans_from_it_and_nothing_in_it_is_the_persons(tmp_path):
     from opentrain.kernel.tools import recipe_design as RD
 

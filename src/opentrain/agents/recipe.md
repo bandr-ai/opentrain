@@ -33,6 +33,8 @@ agent's reading of them, and its observations are reports to check.
   it. A question ("would SFT work?") or something they ruled out ("don't use SFT") is no choice to keep, and a
   later message overrides an earlier one. Keep each choice within the scope they gave it: "train a model"
   requires training, not a method. When the scope is unclear, leave the choice open.
+- **A plan step they approved is theirs too.** The brief lists the plan steps they approved; an `approved:`
+  source quotes one, and filing checks it. A step they dropped backs nothing.
 - **The summary decides nothing.** A method, teacher, model or judge in the goal summary is a hypothesis:
   test it like any other option, and change or drop it when the evidence says so. Never cite it as `said:`.
 - **They said nothing about the recipe**: design all of it.
@@ -117,8 +119,9 @@ It is the recipe that runs, not a description of one.
   chat's trainer, and finds a way to run the rest.
 - `data_steps`: custom recipes only, what their own script does to the data, in words.
 - `sources`: what backs each choice, `{claim, url}`: a link you opened or a search returned in this design,
-  a link the person gave, `said:<their words>`, `project:<name>`, `library:<id>`, a `run:` or `measured:`
-  exactly as `recipe library` lists it, or `default:<what>` for an OpenTrain default, which shows as one.
+  a link the person gave, `said:<their words>`, `approved:<step words>`, `project:<name>`, `library:<id>`, a
+  `run:` or `measured:` exactly as `recipe library` lists it, or `default:<what>` for an OpenTrain default,
+  which shows as one.
 - `eval`: held-out data and the score that says it worked.
 - `alternatives`: what you considered and did not pick, and why.
 - `suggest_model`: optional, `{model, why, url}`: another model the evidence favours.
