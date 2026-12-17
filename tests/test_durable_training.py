@@ -41,6 +41,7 @@ def test_the_plan_reads_the_specs_knobs():
 def test_only_the_newest_saves_are_kept_and_latest_picks_by_step_number(tmp_path):
     for n in (9, 10, 2, 100):
         (tmp_path / f"step-{n}").mkdir()
+        checkpoints.write_meta(str(tmp_path / f"step-{n}"), n)
     (tmp_path / "notes").mkdir()  # not a save
     assert checkpoints.latest(str(tmp_path)) == (100, str(tmp_path / "step-100"))
     gone = checkpoints.prune(str(tmp_path), keep=2)
@@ -50,7 +51,20 @@ def test_only_the_newest_saves_are_kept_and_latest_picks_by_step_number(tmp_path
     assert checkpoints.latest(str(tmp_path / "missing")) is None
     (tmp_path / "hf").mkdir()
     (tmp_path / "hf" / "checkpoint-7").mkdir()  # the HF trainer's names count too
+    (tmp_path / "hf" / "checkpoint-7" / checkpoints.HF_DONE).write_text("{}")
     assert checkpoints.latest(str(tmp_path / "hf"))[0] == 7
+
+
+def test_a_save_cut_off_before_it_finished_writing_is_never_resumed_from(tmp_path):
+    # step-20 has its weights but no meta: the run died while saving. Resuming from it would load half a state
+    for n in (10, 20):
+        (tmp_path / f"step-{n}").mkdir()
+        (tmp_path / f"step-{n}" / "adapter_model.safetensors").write_text("w")
+    checkpoints.write_meta(str(tmp_path / "step-10"), 10)
+    assert checkpoints.latest(str(tmp_path)) == (10, str(tmp_path / "step-10"))
+    assert checkpoints.latest(str(tmp_path / "step-20")) is None  # named itself, still not whole
+    (tmp_path / "checkpoint-30").mkdir()  # the HF trainer's save without its trainer_state.json yet
+    assert checkpoints.latest(str(tmp_path))[0] == 10
 
 
 def test_the_deadline_keeps_a_margin_before_the_hard_limit():
@@ -210,6 +224,20 @@ def test_tinker_saves_on_cadence_keeps_two_and_records_where_to_resume(tmp_path)
     assert resume_point(store, {"resume_from": job["job_id"]}) == (6, f"tinker://run/{job['job_id']}-step6")
     assert resume_point(store, {}) is None and resume_point(store, {"resume_from": "nope"}) is None
     assert any("saved step 6 · resumable" in line for line in store.logs(job["job_id"]))
+
+
+def test_a_tinker_rejection_save_records_the_rounds_finished_for_a_resume(tmp_path):
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends import JobStore
+    from opentrain.recipes.backends.tinker_worker import StateSaves, resume_rounds
+
+    store = JobStore(tmp_path)
+    job = store.new("tinker", TrainSpec(base_model="m", data=tmp_path / "d.jsonl"))
+    saves = StateSaves(store, job["job_id"], FakeTraining(), {"checkpoint_every_steps": 1}, FakeService())
+    saves.maybe(3, rounds=2)
+    assert store.load(job["job_id"])["resume"]["rounds"] == 2
+    assert resume_rounds(store, {"resume_from": job["job_id"]}) == 2
+    assert resume_rounds(store, {"resume_from": "nope"}) == 0
 
 
 # ---------------------------------------------------------------- relaunching in the same run goes on from the save
