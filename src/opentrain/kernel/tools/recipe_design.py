@@ -770,7 +770,8 @@ def tag_alternatives(ctx, r: D.Recipe, chat: str) -> None:
     expectation no source showed. The card says which, so a guess never reads like a finding."""
     shown = _shown(ctx, chat)
     for a in r.alternatives:
-        links = _links(f"{a.get('option', '')} {a.get('why_not', '')}")
+        text = f"{a.get('option', '')} {a.get('why_not', '')}"
+        links = _links(text) | {f"arxiv:{x}" for x in re.findall(r"\b(\d{4}\.\d{4,5})(?:v\d+)?\b", text)}
         a["evidence"] = "shown" if links & shown else "expected"
 
 

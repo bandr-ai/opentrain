@@ -1001,6 +1001,7 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_i
     with pytest.raises(ToolError, match="or \"none\""):
         RD.recipe_file(ctx, **{**RECIPE, "meant": {**meant, "term": "research agent"}})
     note_links(ctx, {}, {"url": "https://huggingface.co/org/d1"}, opened=True)  # the agent opened the model
+    note_links(ctx, {}, {"url": "https://arxiv.org/abs/2501.00002"}, opened=True)  # and read one paper
     named = {**RECIPE, "meant": [{"term": "none", "means": "not this"}, meant], "base_model": "Qwen/Qwen3.5-9B",
              "model_why": {"why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}
     with pytest.raises(ToolError, match="file `asked_for`"):  # their words name a kind: say if this builds it
@@ -1016,13 +1017,17 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_i
                                  "baseline": {"option": "a cross-encoder reranker", "why": "the usual choice"},
                                  "keep": "the decision model unless the reranker is more accurate at the same latency",
                                  "alternatives": [{"option": "a 4B decision model", "why_not": "slower, I expect"},
-                                                  {"option": "d1", "why_not": "gated: https://huggingface.co/org/d1"}]}).output
+                                                  {"option": "d1", "why_not": "gated: https://huggingface.co/org/d1"},
+                                                  {"option": "9B", "why_not": "no better in 2501.00001"},
+                                                  {"option": "2B", "why_not": "too weak in 2501.00002"}]}).output
     assert out.index("**Read \u201cdecision model\u201d as:** a model that scores options in one pass") < out.index("**Trains:**")
     assert out.index("**You asked for:** a decision model. This recipe builds it as the main experiment.") \
         < out.index("**Trains:**")
     assert "**Compared with:** a cross-encoder reranker (the usual choice)." in out
     assert "slower, I expect (expected, not shown by a source)" in out
     assert "gated: https://huggingface.co/org/d1 (shown by a source)" in out
+    assert "no better in 2501.00001 (expected, not shown by a source)" in out  # searched, never opened
+    assert "too weak in 2501.00002 (shown by a source)" in out  # a bare arXiv number it read counts
 
 
 def test_the_explorer_maps_the_approaches_before_the_recipe_agent_picks(tmp_path, monkeypatch):
