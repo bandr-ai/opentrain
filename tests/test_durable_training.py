@@ -41,6 +41,7 @@ def test_the_plan_reads_the_specs_knobs():
 def test_only_the_newest_saves_are_kept_and_latest_picks_by_step_number(tmp_path):
     for n in (9, 10, 2, 100):
         (tmp_path / f"step-{n}").mkdir()
+        checkpoints.write_meta(str(tmp_path / f"step-{n}"), n)
     (tmp_path / "notes").mkdir()  # not a save
     assert checkpoints.latest(str(tmp_path)) == (100, str(tmp_path / "step-100"))
     gone = checkpoints.prune(str(tmp_path), keep=2)
@@ -50,7 +51,20 @@ def test_only_the_newest_saves_are_kept_and_latest_picks_by_step_number(tmp_path
     assert checkpoints.latest(str(tmp_path / "missing")) is None
     (tmp_path / "hf").mkdir()
     (tmp_path / "hf" / "checkpoint-7").mkdir()  # the HF trainer's names count too
+    (tmp_path / "hf" / "checkpoint-7" / checkpoints.HF_DONE).write_text("{}")
     assert checkpoints.latest(str(tmp_path / "hf"))[0] == 7
+
+
+def test_a_save_cut_off_before_it_finished_writing_is_never_resumed_from(tmp_path):
+    # step-20 has its weights but no meta: the run died while saving. Resuming from it would load half a state
+    for n in (10, 20):
+        (tmp_path / f"step-{n}").mkdir()
+        (tmp_path / f"step-{n}" / "adapter_model.safetensors").write_text("w")
+    checkpoints.write_meta(str(tmp_path / "step-10"), 10)
+    assert checkpoints.latest(str(tmp_path)) == (10, str(tmp_path / "step-10"))
+    assert checkpoints.latest(str(tmp_path / "step-20")) is None  # named itself, still not whole
+    (tmp_path / "checkpoint-30").mkdir()  # the HF trainer's save without its trainer_state.json yet
+    assert checkpoints.latest(str(tmp_path))[0] == 10
 
 
 def test_the_deadline_keeps_a_margin_before_the_hard_limit():
@@ -88,17 +102,25 @@ def test_the_trainer_callback_saves_when_due_and_saves_then_stops_at_the_deadlin
     assert capped == [4]  # once
 
 
-def test_a_launch_planned_past_80_percent_of_the_limit_is_refused(monkeypatch):
+def test_a_launch_planned_past_80_percent_of_the_limit_is_warned_not_refused(monkeypatch):
+    # the estimate is rough and a run at the limit saves and can resume: only a run that cannot finish is refused
     spec = types.SimpleNamespace(method="sft", data="x")
     monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 5.5 * 3600)
-    msg = caps.fits("modal", spec)
-    assert msg and "5.5 h" in msg and "6 h limit" in msg and "OT_TRAIN_TIMEOUT_S" in msg
+    refused, msg = caps.fits("modal", spec)
+    assert refused is None and msg and "5.5 h" in msg and "6 h" in msg and "OT_TRAIN_TIMEOUT_S" in msg
+    assert "resume_from" in msg
     monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 4 * 3600)
-    assert caps.fits("modal", spec) is None
-    assert caps.fits("tinker", spec) is None and caps.fits("local", spec) is None  # no limit there
+    assert caps.fits("modal", spec) == (None, None)
+    assert caps.fits("tinker", spec) == (None, None) and caps.fits("local", spec) == (None, None)  # no limit
     monkeypatch.setenv("OT_TRAIN_TIMEOUT_S", str(10 * 3600))
     monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 5.5 * 3600)
-    assert caps.fits("modal", spec) is None  # a raised limit fits it
+    assert caps.fits("modal", spec) == (None, None)  # a raised limit fits it
+    monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 48 * 3600)
+    assert caps.fits("modal", spec)[0] is None  # twice Modal's ceiling: within the estimate's error, so a warning
+    monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 300 * 3600)
+    refused, _ = caps.fits("modal", spec)
+    assert refused and "cannot finish" in refused
+    assert caps.fits("runpod", spec)[0] is None  # a pod has no ceiling but its own knob
 
 
 def test_the_limits_match_the_modal_app_and_the_pod_agent():
@@ -109,6 +131,15 @@ def test_the_limits_match_the_modal_app_and_the_pod_agent():
     assert caps.cap_seconds("modal", "sft") == 6 * 3600 and caps.cap_seconds("modal", "rl") == 12 * 3600
     agent = (here / "runpod_agent.py").read_text()
     assert 'os.environ.get("OT_MAX_HOURS", "12")' in agent and caps.cap_seconds("runpod", "sft") == 12 * 3600
+
+
+def test_the_limits_this_machine_set_reach_the_training_containers():
+    # the container imports the app file again, so a limit read only here would leave its deadline at the default
+    app = (Path(caps.__file__).parent / "opentrain_modal.py").read_text()
+    assert 'CAP_ENV = {"OT_TRAIN_TIMEOUT_S": str(TRAIN_TIMEOUT_S), "OT_LOOP_TIMEOUT_S": str(LOOP_TIMEOUT_S)}' in app
+    for image in ("train_image", "loop_image", "fw_image"):
+        built = re.search(rf"{image} = (.*?)\n\n", app, re.S).group(1)
+        assert "**CAP_ENV" in built, image
 
 
 def _modal_packages() -> dict[str, list[str]]:
@@ -212,13 +243,27 @@ def test_tinker_saves_on_cadence_keeps_two_and_records_where_to_resume(tmp_path)
     assert any("saved step 6 · resumable" in line for line in store.logs(job["job_id"]))
 
 
+def test_a_tinker_rejection_save_records_the_rounds_finished_for_a_resume(tmp_path):
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends import JobStore
+    from opentrain.recipes.backends.tinker_worker import StateSaves, resume_rounds
+
+    store = JobStore(tmp_path)
+    job = store.new("tinker", TrainSpec(base_model="m", data=tmp_path / "d.jsonl"))
+    saves = StateSaves(store, job["job_id"], FakeTraining(), {"checkpoint_every_steps": 1}, FakeService())
+    saves.maybe(3, rounds=2)
+    assert store.load(job["job_id"])["resume"]["rounds"] == 2
+    assert resume_rounds(store, {"resume_from": job["job_id"]}) == 2
+    assert resume_rounds(store, {"resume_from": "nope"}) == 0
+
+
 # ---------------------------------------------------------------- relaunching in the same run goes on from the save
 
 
 def test_a_relaunch_resumes_the_last_unfinished_job_with_the_same_recipe(tmp_path):
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.recipes.backends import JobStore
-    from opentrain.recipes.service import RunService
+    from opentrain.recipes.service import RunService, _recipe
 
     store = JobStore(tmp_path)
     spec = TrainSpec(base_model="m", data=tmp_path / "d.jsonl", method="sft", lora_rank=16)
@@ -226,7 +271,7 @@ def test_a_relaunch_resumes_the_last_unfinished_job_with_the_same_recipe(tmp_pat
     snap = {"data_sha256": "abc"}
     events = [{"kind": "job", "data": {"job_id": job["job_id"], "backend": "modal", "state": "launched",
                                        "spec": {"base_model": "m", "method": "sft", "lora_rank": "16"},
-                                       "data_snapshot": snap}}]
+                                       "data_snapshot": snap, "recipe": _recipe(spec)}}]
     t = RunService.__new__(RunService)
     t.state, t.tf = tmp_path, types.SimpleNamespace(trainer="modal")
     t.run = types.SimpleNamespace(events=lambda: events)
@@ -238,6 +283,39 @@ def test_a_relaunch_resumes_the_last_unfinished_job_with_the_same_recipe(tmp_pat
     from dataclasses import replace
 
     assert t._resume_from(replace(spec, extra={"resume_from": "j9"}), snap) == "j9"  # named explicitly
+
+
+def test_a_relaunch_with_other_settings_starts_fresh_and_says_the_save_is_there(tmp_path):
+    from dataclasses import replace
+
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends import JobStore
+    from opentrain.recipes.service import RunService, _recipe
+
+    store = JobStore(tmp_path)
+    spec = TrainSpec(base_model="m", data=tmp_path / "d.jsonl", method="rl", extra={"steps": 100, "seed": 1})
+    job = store.new("modal", spec)
+    snap = {"data_sha256": "abc"}
+    events = [{"kind": "job", "data": {"job_id": job["job_id"], "backend": "modal", "state": "launched",
+                                       "data_snapshot": snap, "recipe": _recipe(spec)}}]
+    t = RunService.__new__(RunService)
+    t.state, t.tf = tmp_path, types.SimpleNamespace(trainer="modal")
+    t.run = types.SimpleNamespace(events=lambda: events)
+    store.update(job["job_id"], state="cancelled", resume={"step": 40, "path": "/vol/x"})
+    jid = job["job_id"]
+    for changed, field in ((replace(spec, learning_rate=5e-5), "learning_rate"),
+                           (replace(spec, batch_size=4), "batch_size"), (replace(spec, max_tokens=4096), "max_tokens"),
+                           (replace(spec, framework="trl"), "framework"),
+                           (replace(spec, extra={**spec.extra, "steps": 200}), "steps"),
+                           (replace(spec, extra={**spec.extra, "teacher": "big"}), "teacher")):
+        resumed, note = t._resume_candidate(changed, snap)
+        assert resumed is None and f"changes {field}" in note and f"resume_from={jid}" in note and "step 40" in note
+    # how often it saves, or a measured micro-batch hint, are not the recipe: it goes on from the save
+    same = replace(spec, extra={**spec.extra, "checkpoint_every_steps": 5, "runtime_hint": {"L40S": 4}})
+    assert t._resume_candidate(same, snap) == (jid, None)
+    events[0]["data"].pop("recipe")  # a job from before recipes were recorded: not known to match
+    resumed, note = t._resume_candidate(spec, snap)
+    assert resumed is None and f"resume_from={jid}" in note
 
 
 def test_a_save_records_when_it_landed_so_quiet_saves_are_noticed():
@@ -253,3 +331,26 @@ def test_a_save_records_when_it_landed_so_quiet_saves_are_noticed():
     assert rec["save_every_s"] == 600 and abs(rec["last_save_at"] - time.time()) < 5
     late = {**rec, "last_save_at": time.time() - 1300}
     assert any(w["kind"] == "saves_stopped" for w in warnings({"state": "running"}, late, time.time()))
+
+
+def test_a_launch_estimated_past_its_limit_starts_and_says_so(tmp_path, monkeypatch):
+    import json
+
+    from opentrain.kernel import trainfile
+    from opentrain.kernel.runspace import training_set
+    from opentrain.kernel.state import ensure
+    from opentrain.recipes.service import RunService, ToolError
+
+    monkeypatch.setenv("OPENTRAIN_FAKE_BACKEND", "1")
+    state = ensure(tmp_path)
+    srv = RunService(state, "trainer", None, trainfile.parse("trainer  fake"))
+    data, manifest = training_set(state, srv.run.run_id)
+    data.parent.mkdir(parents=True, exist_ok=True)
+    data.write_text('{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}\n')
+    manifest.write_text(json.dumps({"tasks": []}))
+    monkeypatch.setattr(caps, "fits", lambda trainer, spec: (None, "estimated about 7 h, over 80% of its 6 h limit"))
+    out = srv.t_train_launch()
+    assert out["job_id"] and "6 h limit" in out["time_limit"]
+    monkeypatch.setattr(caps, "fits", lambda trainer, spec: ("cannot finish there", None))
+    with pytest.raises(ToolError, match="cannot finish"):
+        srv.t_train_launch()

@@ -212,3 +212,13 @@ def test_a_project_path_in_the_mix_is_told_to_be_named(monkeypatch):
     monkeypatch.setattr(rd, "project_data", lambda ctx: set())
     out = rd.unmixable(None, r)
     assert out and "not its name" in out[0] and "'chats'" in out[0]
+
+
+def test_estimate_is_provisional_before_a_recipe_and_does_not_unlock_training(tmp_path):
+    from opentrain.kernel.tools.train import need_model, train_estimate
+
+    ctx = _filing(tmp_path)
+    _pick(ctx)
+    assert train_estimate(ctx)["provisional"]
+    with pytest.raises(ToolError, match="no recipe"):
+        need_model(ctx)

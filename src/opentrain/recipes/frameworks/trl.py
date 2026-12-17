@@ -18,10 +18,13 @@ FRAMEWORK = External(
     # trl 1.19.0 supports vllm >=0.23,<0.35 (its PyPI metadata); vllm pins torch and the transformers range
     pins=("trl[vllm,peft]==1.19.0", f"vllm=={SERVE_VLLM}", "datasets==5.2.0"),
     methods=("sft", "rl", "opd"),
-    options={"sft": ("lora_target",), "rl": ("length_penalty", "lora_target"), "opd": ("lora_target",)},
+    # thinking: the host stamps it on every row (``modal_backend.template_rows``) and the runner renders with it
+    options={"sft": ("thinking", "lora_target"), "rl": ("thinking", "length_penalty", "lora_target"),
+             "opd": ("thinking", "lora_target")},
     docs="trl 1.19.0: SFTTrainer, GRPOTrainer(reward_funcs, peft_config), trl.experimental.gkd.GKDTrainer",
     env={"VLLM_ENABLE_V1_MULTIPROCESSING": "0"},
     traces=True,
+    resumes=True,
     note="OPD is GKD: the teacher loads next to the student on the same GPU and must share its tokenizer",
 )
 capabilities = FRAMEWORK.capabilities

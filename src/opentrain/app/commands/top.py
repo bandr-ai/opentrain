@@ -40,6 +40,7 @@ def cmd_run(a: argparse.Namespace) -> int:
 
     directory = Path(a.dir).resolve()
     c = _client(directory, a.server, a.password)
+    c.person = True  # the person's terminal: its answers, --yes and --autonomous are theirs
     text = " ".join(a.message).strip() or (sys.stdin.read().strip() if not sys.stdin.isatty() else "")
     if not text:
         print("opentrain run: nothing to do (give a message or pipe one in)", file=sys.stderr)
@@ -443,17 +444,14 @@ def cmd_web(a: argparse.Namespace) -> int:
     # nothing is written here: no Trainfile is needed, and what to train is decided in the chat
     print_checks(directory)
     c = _client(directory, a.server, a.password)
-    page = f"/?directory={urllib.parse.quote(str(directory))}"
     if link := _person_link(c, f"/?directory={directory}"):  # this machine's server: the person's own link
-        print(f"OpenTrain: {link}\n(a one-time link: signs this browser in for 30 days, sealed items included; "
-              f"after that run `opentrain web` again)")
-    elif c.get("/api/health").get("sign_in", True):  # shared or asked for: a one-time sign-in link
+        print(f"OpenTrain: {link}\n(a one-time link: signs this browser in for 30 days, sealed items and approvals "
+              f"included; after that run `opentrain web` again)")
+    else:  # another machine's server: a one-time sign-in link (approvals need the person's link, `opentrain pair`)
         link = c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}")
         base = link.split("/auth/", 1)[0]
-        print(f"OpenTrain: {link}\n(signs this browser in for 30 days; after that just open {base})")
-    else:  # on this machine alone: no sign-in, the address just works in any browser
-        link = c.url + page
-        print(f"OpenTrain: {link}")
+        print(f"OpenTrain: {link}\n(signs this browser in for 30 days; after that just open {base}. To approve "
+              "steps from it, run `opentrain pair --address <this address>` on the server's machine)")
     if not a.no_open:
         webbrowser.open(link)
     return 0
@@ -464,8 +462,16 @@ def cmd_pair(a: argparse.Namespace) -> int:
 
     directory = Path(a.dir).resolve()
     c = _client(directory, a.server, a.password)
-    print(_person_link(c, f"/?directory={directory}")
-          or c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}"))
+    nxt = f"/?directory={directory}"
+    if a.address:  # on the server's machine, for a browser elsewhere: the person's own link at that address
+        link = _person_link(c, nxt)
+        if link is None:
+            print("opentrain pair --address: run it on the machine the server runs on (it signs the link with "
+                  "that machine's cookie key)", file=sys.stderr)
+            return 1
+        print(a.address.rstrip("/") + link[len(c.url):])
+        return 0
+    print(_person_link(c, nxt) or c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(nxt))
     return 0
 
 
@@ -660,6 +666,9 @@ def parser() -> argparse.ArgumentParser:
 
 
     pa = sub.add_parser("pair", help="print a one-time link that signs a browser in")
+    pa.add_argument("--address", default=None, help="the address a browser on another machine reaches this server "
+                    "at (e.g. http://box:7477): prints the person's own link for it, approvals included. Run on "
+                    "the server's machine")
     server_opts(pa)
     pa.set_defaults(fn=cmd_pair)
 

@@ -138,9 +138,11 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
     base, trainer = _model(ctx)
     kind = _kind(ctx)
     facts: dict[str, Any] = {"goal": goal, "base_model": base, "trainer": trainer, "kind": kind}
-    sealed = _sealed_texts(ctx)  # a message that repeats a sealed task's text is withheld, like the arguments are
-    heard = [WITHHELD if R.leaks([m], sealed) else m for m in person_messages(ctx, _chat(ctx))]
-    lines = ["Recipe brief", *_heard(heard), "",
+    lines = ["Recipe brief", *_heard(person_words(ctx))]
+    if steps := person_approvals(ctx, _chat(ctx)):
+        lines.append("Plan steps the person approved (each backs an approved:<step words> source; a step they "
+                     "dropped backs nothing): " + "; ".join(steps))
+    lines += ["",
              f"Goal summary (the main agent's reading of the request; anything it adds to their words is its "
              f"interpretation, not their choice): {goal}"]
     if observations:
@@ -193,10 +195,10 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
               f"- Method and settings: {known['method']}",
               "", "Search with these facts and the task in your own words, never the person's messages, code, repo "
               "names or data: " + known["context"],
-              "", "Every choice in the recipe needs a source: what the person said, a measured run, or a page or "
-              "paper you opened or a search returned in this design; an OpenTrain default is marked as one. File "
-              "with `recipe file`, then reply: the recommended recipe, what else you considered and why not, and "
-              "what is least certain."]
+              "", "Every choice in the recipe needs a source: what the person said or approved in the plan, a "
+              "measured run, or a page or paper you opened or a search returned in this design; an OpenTrain default "
+              "is marked as one. File with `recipe file`, then reply: the recommended recipe, what else you "
+              "considered and why not, and what is least certain."]
     return "\n".join(lines), facts
 
 
@@ -314,9 +316,9 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     problems += unmixable(ctx, r)
     if missing := unsourced(ctx, r, chat):
         problems.append("; ".join(missing) + ". Cite what you opened or a search returned in this design or the "
-                        "person gave, what they said (said:<their words>), their data (project:<name>), a saved "
-                        "recipe or a run `recipe library` listed (library:, run:, measured:), or mark it an "
-                        "OpenTrain default (default:<what>)")
+                        "person gave, what they said (said:<their words>) or approved in the plan (approved:<step "
+                        "words>), their data (project:<name>), a saved recipe or a run `recipe library` listed "
+                        "(library:, run:, measured:), or mark it an OpenTrain default (default:<what>)")
     if problems:
         raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
     theirs = str((r.model_why or {}).get("url") or "").startswith("said:")  # unsourced checked the quote
@@ -455,14 +457,48 @@ def _change_words(r, changes: dict[str, Any]) -> list[str]:
 def person_messages(ctx, chat: str) -> list[str]:
     """What the person typed in this chat, oldest first: the only words `said:` may quote. Never the agent's
     replies, a job's or subagent's report delivered into the chat (role ``synthetic``), a compaction summary or a
-    tool's output."""
-    return [text for m in ctx.project.messages(chat) if m["role"] == "user"
-            and (text := "\n".join(p.get("text") or "" for p in m["parts"] if p["type"] == "text").strip())]
+    tool's output; of a message the app wrote around their words (a decision clicked, a plan approved, a command,
+    autonomy turned on), only what they typed (``said``, ``Runner.prompt``)."""
+    out = []
+    for m in ctx.project.messages(chat):
+        if m["role"] != "user":
+            continue
+        text = m["said"] if "said" in m else "\n".join(p.get("text") or "" for p in m["parts"] if p["type"] == "text")
+        if text := text.strip():
+            out.append(text)
+    return out
 
 
-HEARD_MESSAGES, HEARD_CHARS = 10, 800
-"""The brief shows the person's first message and their latest ones, up to this many, each clipped to this many
-characters. A `said:` quote is checked against every message in full."""
+def person_words(ctx) -> list[str]:
+    """The person's messages in the chat this session works for, as the recipe agent reads them (the brief,
+    ``chat_read``): one that repeats a sealed task's text is withheld, like the arguments are."""
+    sealed = _sealed_texts(ctx)
+    return [WITHHELD if R.leaks([m], sealed) else m for m in person_messages(ctx, _chat(ctx))]
+
+
+def chat_read(ctx, offset: int = 1, limit: int = 20) -> Any:
+    """The person's own messages in full, numbered as the brief numbers them, from ``offset``, ``limit`` at a time;
+    and the plan steps they approved."""
+    heard, first = person_words(ctx), max(1, int(offset))
+    page = heard[first - 1:first - 1 + max(1, int(limit))]
+    out = {"messages": [{"n": n, "text": t} for n, t in enumerate(page, first)], "of": len(heard),
+           "approved": person_approvals(ctx, _chat(ctx))}
+    if first - 1 + len(page) < len(heard):
+        out["next_offset"] = first + len(page)
+    return out
+
+
+def person_approvals(ctx, chat: str) -> list[str]:
+    """The plan steps the person approved in this chat, oldest first, as labelled: the only words `approved:` may
+    quote. A step they dropped is in none (``Runner.prompt``)."""
+    return [s for m in ctx.project.messages(chat) if m["role"] == "user" for s in m.get("approved") or []]
+
+
+HEARD_CHARS, HEARD_BUDGET, HEARD_SHORT = 2000, 12_000, 40
+"""The brief shows every message the person wrote, each clipped to ``HEARD_CHARS``, up to ``HEARD_BUDGET``
+characters in all; past it, messages between the first and the latest are left out, short ones (``HEARD_SHORT``:
+"ok", "go on") and older ones first, and the brief says which. A `said:` quote is checked against every message in
+full."""
 
 
 def _heard(messages: list[str]) -> list[str]:
@@ -470,15 +506,25 @@ def _heard(messages: list[str]) -> list[str]:
     if not messages:
         return ["The person's own words: none in this chat. Nothing in this brief is their choice, so nothing can "
                 "be cited as said:."]
-    shown = list(enumerate(messages, 1))
-    if len(shown) > HEARD_MESSAGES:
-        shown = [shown[0], *shown[-(HEARD_MESSAGES - 1):]]
+    shown = {n: t if len(t) <= HEARD_CHARS else t[:HEARD_CHARS] + "…" for n, t in enumerate(messages, 1)}
+    size = sum(map(len, shown.values()))
+    for n in sorted(list(shown)[1:-1], key=lambda n: (len(shown[n]) > HEARD_SHORT, n)):
+        if size <= HEARD_BUDGET:
+            break
+        size -= len(shown.pop(n))
     out = ["The person's own words, oldest first. Only these back a said: source, and only for a choice they "
            "made: a question asks, a \"don't\" rules out, a later message overrides an earlier one, and a choice "
            "keeps the scope they gave it."]
-    for n, text in shown:
-        clipped = text if len(text) <= HEARD_CHARS else text[:HEARD_CHARS] + "…"
-        out.append(f"{n}. " + " ".join(clipped.split()))
+    gap: list[int] = []
+    for n in range(1, len(messages) + 1):
+        if n not in shown:
+            gap.append(n)
+            continue
+        if gap:
+            span = f"message {gap[0]}" if len(gap) == 1 else f"messages {gap[0]}–{gap[-1]}"
+            out.append(f"({span} not shown; read with `recipe chat offset={gap[0]}`)")
+            gap = []
+        out.append(f"{n}. " + " ".join(shown[n].split()))
     return out
 
 
@@ -569,7 +615,7 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
     seen_meta = seen_by(ctx)
     seen = set(seen_meta.get("links") or [])
     cites = [str(c) for c in seen_meta.get("cites") or []]
-    heard = person_messages(ctx, chat)
+    heard, approved = person_messages(ctx, chat), person_approvals(ctx, chat)
     given = set().union(*map(_links, heard))
     saved = {x.get("id") for x in L.saved()}
     here = project_data(ctx)
@@ -581,6 +627,8 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
             return None if ok else "was not returned by a search, opened in this design, or given by the person"
         if url.startswith("said:"):
             return None if quoted(heard, url[5:]) else "is not in any message the person wrote"
+        if url.startswith("approved:"):
+            return None if quoted(approved, url[9:]) else "is not a plan step the person approved"
         if url.startswith("project:"):
             name = url[8:].strip()
             if name in here or local_path(ctx, name):
@@ -724,10 +772,10 @@ def tools() -> list[Tool]:
           "suggest_model {model, why, url} (optional: another model the evidence favours, shown as a suggestion), "
           "model_why {why, url} (when the chat has no model yet: why the recipe chose base_model), "
           "gaps. A url is a link this design opened or a search returned or the person gave, said:<the person's "
-          "words>, project:<name> (their data here), library:<id>, a run: or measured: as `recipe library` lists "
-          "it, or default:<what> for an OpenTrain default. Refused, with the reason, when a dataset has no link, "
-          "licence or size, a mix names data that is not here or listed, or a source was never seen; every problem is "
-          "listed at once. Longest text per field, in characters: " + D.limits_text() + ".",
+          "words>, approved:<a plan step they approved>, project:<name> (their data here), library:<id>, a run: or "
+          "measured: as `recipe library` lists it, or default:<what> for an OpenTrain default. Refused, with the "
+          "reason, when a dataset has no link, licence or size, a mix names data that is not here or listed, or a "
+          "source was never seen; every problem is listed at once. Longest text per field, in characters: " + D.limits_text() + ".",
           S({"goal": {"type": "string"}, "kind": {"type": "string"}, "base_model": {"type": "string"},
              "datasets": arr, "data_recipe": obj, "data_steps": strs, "training": obj, "how": {"type": "string"},
              "sources": arr,
@@ -735,6 +783,10 @@ def tools() -> list[Tool]:
              "gaps": {"type": "string"}, "suggest_model": obj, "model_why": obj},
             ["goal", "datasets", "training", "sources", "eval"]),
           recipe_file),
+        T("chat_read", "The person's own messages in this chat in full, numbered as the recipe brief numbers them, "
+          "and the plan steps they approved: what the brief left out or clipped. `offset`: the first message's "
+          "number; `limit`: how many.",
+          S({"offset": {"type": "integer"}, "limit": {"type": "integer"}}, []), chat_read),
         T("recipe_show", "The recipe designed for this chat and what the run has used of it.", S({}, []), recipe_show),
         T("recipe_fit", "How this chat's recipe runs here: the settings that reach the trainer and those that do not, "
           "whether the model trains on this trainer, and the next step. It also says where else it trains. Pass "

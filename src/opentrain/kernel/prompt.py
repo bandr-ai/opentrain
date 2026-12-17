@@ -194,7 +194,7 @@ RECIPES = """# Design the recipe, then plan the climb
 
 Each chat is one run: a data recipe (what it trains on) and a training recipe (method, base model, settings). \
 Research comes first: `recipe design` with the goal and what you checked, no plan. It researches the model, \
-data, method and eval together, reads the person's files and picks the model. No price or paid plan (an eval \
+data, method and eval together, reads the person's files and picks the model. For a price question with a selected model, give a preliminary recipe estimate. Reuse an existing recipe for a repeat run. No paid plan (an eval \
 excepted) before it files. Edit: `recipe set`. Say the idea before you spend (what should get better, and how you will \
 know) and whether it held after: a null result, stated clearly, is a result.
 

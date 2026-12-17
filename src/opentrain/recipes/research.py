@@ -27,6 +27,7 @@ import itertools
 import json
 import os
 import re
+import string
 import threading
 import time
 import urllib.parse
@@ -52,6 +53,7 @@ MAX_BYTES = 8 << 20  # a paper's HTML is a few MB; nothing read here needs more
 
 
 def _get(url: str, timeout: float = 15, headers: dict[str, str] | None = None) -> bytes:
+    url = urllib.parse.quote(url, safe=string.punctuation)  # a non-ASCII path (zh.wikipedia.org/wiki/机器学习) encoded
     req = urllib.request.Request(url, headers={"User-Agent": UA, **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https hosts
         if not r.geturl().startswith("https://"):
@@ -274,19 +276,29 @@ class Rows(list):
         self.notes = list(notes or [])
 
 
-_CHALLENGE = (
+_CHALLENGE_TITLE = (("just a moment", "Cloudflare's browser check"),
+                    ("attention required! | cloudflare", "Cloudflare's browser check"),
+                    ("are you a robot", "a robot check"))
+_CHALLENGE_MARKUP = (
     ("anomaly-modal", "DuckDuckGo's anomaly page"), ("bots use duckduckgo", "DuckDuckGo's anomaly page"),
-    ("challenge-form", "a challenge form"), ("cf-chl-", "Cloudflare's browser check"),
-    ("challenge-platform", "Cloudflare's browser check"), ("just a moment...", "Cloudflare's browser check"),
-    ("attention required! | cloudflare", "Cloudflare's browser check"), ("g-recaptcha", "a reCAPTCHA"),
-    ("h-captcha", "an hCaptcha"), ("are you a robot", "a robot check"), ("unusual traffic", "an unusual-traffic check"),
-    ("verify you are human", "a human check"), ("captcha", "a CAPTCHA"))
+    ("cf_chl_opt", "Cloudflare's browser check"), ("cf-chl-", "Cloudflare's browser check"),
+    ('id="challenge-', "Cloudflare's browser check"), ("challenge-form", "a challenge form"),
+    ('class="g-recaptcha"', "a reCAPTCHA"), ('class="h-captcha"', "an hCaptcha"))
+_CHALLENGE_TEXT = (("verify you are human", "a human check"), ("unusual traffic", "an unusual-traffic check"),
+                   ("are you a robot", "a robot check"))
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
 
 def challenge(page: str) -> str | None:
-    """What bot check a page is, when it is one (recognised by its own markup, never by an empty result list)."""
-    low = (page or "")[:60000].lower()
-    return next((said for mark, said in _CHALLENGE if mark in low), None)
+    """What bot check a page is, when it is one: recognised by its title, the markup only a check page has, or what
+    it asks the reader, never by a word a normal page's scripts or config mention (``hcaptcha`` in Wikipedia's
+    settings, Cloudflare's ``challenge-platform`` script on any page it serves) or by an empty result list."""
+    page = (page or "")[:60000]
+    low = page.lower()
+    title = (m.group(1) if (m := _TITLE.search(page)) else "").strip().lower()
+    text = page_text(page).lower()
+    return next((said for marks, where in ((_CHALLENGE_TITLE, title), (_CHALLENGE_MARKUP, low), (_CHALLENGE_TEXT, text))
+                 for mark, said in marks if mark in where), None)
 
 
 class _Text(HTMLParser):
@@ -379,16 +391,25 @@ def page_text(page: str) -> str:
     return content if len(content.split()) >= 40 else _lines(p.all)
 
 
-_PROSE = re.compile(r"[(\"'“]?[A-Za-z][a-z'’-]*[)\"'”]?[.,;:!?]?")
+_AROUND = "()\"'“”‘’「」『』（）《》.,;:!?…"
+_WORDS = re.compile(r"[\s，。、；：！？]+")  # Chinese and Japanese write no spaces between words: their clauses count
+
+
+def _prose(word: str) -> bool:
+    """A word of a sentence, in any script: letters (a capital only first), maybe an apostrophe or hyphen, and
+    punctuation around it."""
+    core = word.strip(_AROUND)
+    return bool(core) and core[0].isalpha() and all(c in "'’-" or c.isalpha() and not c.isupper() for c in core[1:])
 
 
 def unusable(text: str) -> str | None:
     """Why an extract is not worth reading, or None: almost no text, or mostly JSON and template code (``{%``,
-    ``"key":``) rather than sentences."""
-    words = (text or "").split()
-    if len(words) < 25:
-        return f"only {len(words)} words of text: the page's content did not come through (it may load it by script)"
-    prose = sum(1 for w in words if _PROSE.fullmatch(w)) / len(words)
+    ``"key":``) rather than sentences. Letters of any script count, so Chinese prose is prose."""
+    letters = sum(c.isalpha() for c in text or "")
+    if letters < 100:
+        return f"only {letters} letters of text: the page's content did not come through (it may load it by script)"
+    words = [w for w in _WORDS.split(text) if w]
+    prose = sum(map(_prose, words)) / len(words)
     code = sum(text.count(c) for c in '{}[]"<>|\\=%') / max(1, len(text))
     if prose < 0.35 or (code > 0.06 and prose < 0.6):
         return (f"mostly code or data, not prose ({round(prose * 100)}% words, {round(code * 100)}% JSON/template "
@@ -623,11 +644,17 @@ def _hf_card(dataset: bool, rid: str, get: Callable = _get, get_json: Callable =
     return f"{rid}: no README card could be read; what the Hub lists about it:\n" + "\n".join(lines), "hf-card-data"
 
 
+THIN = 300
+"""Fewer letters (some 60 words) than this in a page read directly, and its content did not come through (a bot
+check, a shell its script fills): Jina Reader reads it instead."""
+
+
 def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tuple[str, str]:
     """A page as plain text, and how it was read. Reddit threads through Arctic Shift, X posts through FxTwitter,
     Hugging Face model and dataset pages as their raw card, everything else directly (the page's main content,
-    parsed before any clipping), then through Jina Reader when the site refuses, shows a bot check, or the page is a
-    PDF. ``unusable`` says whether the text is worth reading."""
+    parsed before any clipping), then through Jina Reader when the site refuses, the page is a PDF, or too little of
+    its text came through (``THIN``); a thin page Jina Reader cannot read either comes back as read, with a note
+    saying so (and naming the bot check, when it is one). ``unusable`` says whether the text is worth reading."""
     if m := _REDDIT.match(url):
         return _reddit_thread(m.group(1), get_json), "arctic-shift"
     if m := _TWEET.match(url):
@@ -637,6 +664,7 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tup
             return _hf_card(bool(m.group(1)), f"{m.group(2)}/{m.group(3)}", get, get_json)
         except Exception:  # noqa: BLE001 - the page itself next
             pass
+    thin = ""  # the page's text, when too little of it came through
     try:
         if (gh := _github_page(url, get, get_json)) and gh[0].strip():
             return gh
@@ -649,8 +677,10 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tup
         text = raw.decode("utf-8", errors="replace")
         if "<" in text[:500]:
             body = page_text(text)
-            if len(body.split()) < 300 and (said := challenge(text)):
-                raise Challenge(f"the site showed {said}")
+            if (why := unusable(body)) or sum(map(str.isalpha, body)) < THIN:
+                thin, said = body, challenge(text)
+                raise RuntimeError(f"the page looked like a bot check (the site showed {said})" if said
+                                   else why or "too little of the page's text came through")
             text = body
         if unusable(text):  # a page that loads its content by script: a reader that runs it may get the text
             try:
@@ -664,6 +694,8 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tup
         try:
             return _jina(url, get), "jina-reader"
         except Exception as exc:  # noqa: BLE001
+            if thin:
+                return f"[Read directly: {first} and Jina Reader failed ({_clip(str(exc), 80)}).]\n\n{thin}", "direct"
             raise RuntimeError(f"{_clip(str(first), 80)}; Jina Reader: {_clip(str(exc), 80)}") from None
 
 

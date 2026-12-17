@@ -585,9 +585,16 @@ def _heldout_slot_free(ctx: ToolContext, name: str, model: str) -> None:
 
 
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
-                 split: str = "heldout", ids: list[str] | None = None, batched: bool | None = None) -> ToolResult:
+                 split: str | None = None, ids: list[str] | None = None, batched: bool | None = None) -> ToolResult:
     from opentrain.evals.datasets import admit, run
 
+    sub = bool((ctx.project.session(ctx.session_id) or {}).get("parent_id"))
+    if sub and split == "heldout":
+        # a held-out eval pins the judge and takes one of the few slots the gate reads: the chat's own agent
+        # decides when to spend them, not a subagent checking the data it built
+        raise ToolError("a subagent evaluates on training rows only (split=train); the held-out evals, which the "
+                        "gate reads, are the chat's own agent's to run")
+    split = split or ("train" if sub else "heldout")
     if split not in ("heldout", "train"):
         raise ToolError("split is heldout or train")
     if ids and split != "train":
@@ -618,10 +625,9 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                       f"rows of {name}, graded", about="version" if is_version(model) else "base",
                       planned=split == "heldout")
 
-    from opentrain.kernel.runspace import training_set
-    from opentrain.kernel.tools.train import tf_run_id
+    from opentrain.evals.overlap import trained_on
 
-    trained_on = training_set(state, tf_run_id(ctx))[0]
+    trained = trained_on(state, model)  # a base model or a prompt version saw none: no overlap is claimed
 
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
@@ -633,7 +639,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
         from opentrain.evals.overlap import for_eval
 
         try:
-            if ov := for_eval(state, rec, trained_on):
+            if trained and (ov := for_eval(state, rec, trained)):
                 out["overlap"] = ov
         except Exception as e:  # noqa: BLE001 - a fact about the result, never a reason to lose it
             logging.getLogger("opentrain").warning("%s: overlap not counted: %s", rec["id"], e)
@@ -1119,9 +1125,12 @@ async def dataset_peek(ctx: ToolContext, hf: str | None = None, config: str | No
                        query: str | None = None, where: str | None = None, stats: bool = True,
                        kaggle: str | None = None) -> Any:
     from opentrain.data.datasets import peek_hf, peek_kaggle
+    from opentrain.kernel.tools.research import leaves
 
     if bool(hf) == bool(kaggle):
         raise ToolError("give one dataset: hf=<owner/name> or kaggle=<owner/name>")
+    if why := leaves(ctx, [x for x in (query, where) if x]):
+        raise ToolError(why)
     if kaggle:
         return await asyncio.to_thread(_err(peek_kaggle), kaggle)
 

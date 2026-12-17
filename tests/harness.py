@@ -40,8 +40,10 @@ class LiveServer:
     def hub(self):
         return self.app[HUB]
 
-    def client(self, directory: Path) -> Client:
-        return Client(self.url, self.password, directory)
+    def client(self, directory: Path, person: bool = True) -> Client:
+        """The person's terminal by default (its answers to cards count); ``person=False``: the agent's tools,
+        which hold only the password."""
+        return Client(self.url, self.password, directory, person=person)
 
     def stop(self):
         fut = asyncio.run_coroutine_threadsafe(self.runner.cleanup(), self.loop)

@@ -135,6 +135,7 @@ def test_finished_work_is_left_alone(live):
 
 
 def test_turning_the_mode_on_settles_a_waiting_plan_and_carries_on(live):
+    from opentrain.kernel import autonomy
     from opentrain.kernel.plan import set_plan
 
     c, s = _session(live, "a8", [["Here is the plan; approve it to start."], ["Starting step 1."], ["x"]] * 3)
@@ -147,6 +148,11 @@ def test_turning_the_mode_on_settles_a_waiting_plan_and_carries_on(live):
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
     assert c.get(f"/api/session/{s['id']}/plan")["approved"]
     assert c.get(f"/api/session/{s['id']}")["metadata"]["autonomous"] is True
+    # the agent is told, the chat shows no message for it: the switch is the person's word
+    told = [m for m in c.get(f"/api/session/{s['id']}/message")
+            if any(autonomy.TURNED_ON in (x.get("text") or "") for x in m["parts"])]
+    assert len(told) == 1 and told[0]["role"] == "synthetic" and told[0]["hidden"]
+    assert autonomy.TURNED_ON in str(ScriptedProvider.named("a8").requests[-1].messages)
     off = c.post(f"/api/session/{s['id']}/autonomous", {"on": False})
     assert off["session"]["metadata"]["autonomous"] is False
     # what autonomous mode approved and did not run goes back to the person
@@ -287,6 +293,9 @@ def test_the_time_limit_is_set_and_cleared_from_the_switch(live):
     on = c.post(f"/api/session/{s['id']}/autonomous", {"on": True, "minutes": 240})
     meta = on["session"]["metadata"]
     assert meta["autonomous"] and meta["auto_minutes"] == 240
+    assert "auto_until" not in meta  # nothing has run yet: the clock starts with the first message
+    _run(c, s["id"], "go")
+    meta = c.get(f"/api/session/{s['id']}")["metadata"]
     assert abs(meta["auto_until"] - (time.time() + 240 * 60)) < 60
     done = c.post(f"/api/session/{s['id']}/autonomous", {"on": True, "minutes": None})["session"]["metadata"]
     assert "auto_minutes" not in done and "auto_until" not in done
@@ -299,3 +308,24 @@ def test_without_a_time_limit_finished_work_is_still_left_alone(live):
     c, s = _session(live, "t4", [["All done: shipped."], ["unused"]], metadata={"autonomous": True})
     _run(c, s["id"], "go")
     assert _synthetic(c, s["id"]) == []
+
+
+def test_subagents_get_the_chats_clock_and_stop_with_it(live):
+    """The recipe, framework, data and check subagents plan to the same end time as their chat, and none of
+    them runs a tool once it is up."""
+    import time
+
+    from opentrain.kernel import autonomy
+    from opentrain.kernel.context import system_prompt
+
+    until = time.time() + 3600
+    c, s = _session(live, "t6", [["x"]], metadata={"autonomous": True, "auto_minutes": 60, "auto_until": until})
+    p = live.hub.project(live.proj)
+    child = p.create_session(title="sub", agent="recipe", parent_id=s["id"])
+    agent = p.services["agents"].get("recipe")
+    end = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
+    assert f"You have until {end}" in system_prompt(p, agent, None, child["id"])
+    runner = p.services["runner"]
+    assert not runner._out_of_time(child["id"])
+    p.store.update("session", s["id"], {"metadata": {"auto_until": time.time() - 1}})
+    assert autonomy.time_left(p, child["id"]) == 0 and runner._out_of_time(child["id"])

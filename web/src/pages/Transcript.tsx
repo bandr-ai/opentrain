@@ -10,6 +10,7 @@ import { AutoMark, short } from "./Composer";
 
 export function MessageView({ m, jobById, live = false }: { m: Message; jobById: Record<string, Job>; live?: boolean }) {
   const text = (ps: Part[]) => ps.filter((p) => p.type === "text").map((p) => p.text || "").join("\n");
+  if (m.hidden) return null;
   if (m.role === "user") return <div className="msg-user" aria-label="You wrote"><div>{text(m.parts)}</div></div>;
   if (m.role === "synthetic") {
     return <SynthLine text={text(m.parts)} />;
@@ -19,7 +20,7 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
   const words = text(m.parts).trim();
   return (
     <div className={`msg-ai${m.auto_report ? " ar-report" : ""}`}>
-      {m.auto_report && <div className="ar-report-h"><AutoMark size={14} /> Autoresearch report
+      {m.auto_report && <div className="ar-report-h"><AutoMark /> Autoresearch report
         {m.auto_report.minutes ? <span> · {short(m.auto_report.minutes)}</span> : null}</div>}
       <span className="msg-avatar" aria-hidden="true"><Monkey size={20} mood={live ? "working" : "idle"} /></span>
       {groupSteps(m.parts).map((g) => {

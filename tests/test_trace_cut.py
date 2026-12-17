@@ -347,28 +347,50 @@ def test_build_trains_requests_not_sessions_and_reports_the_check(tmp_path, monk
     assert manifest["unit"] == "request"
 
 
-def test_only_the_person_can_waive_the_data_check(tmp_path):
-    """2026-12-11: in autonomous mode the agent passed override_data_check itself and trained on 25% verified
-    edits. The override now counts only after the person has written in the chat since the first refusal."""
-    import time as _time
+def _gate_ctx(tmp_path, autonomous):
     from types import SimpleNamespace
 
     from opentrain.kernel.store import Store
+
+    store = Store(tmp_path / ".opentrain")
+    store.create("session", {"id": "ses_a", "title": "a", "metadata": {"autonomous": autonomous}})
+    return store, SimpleNamespace(session_id="ses_a", project=SimpleNamespace(
+        store=store, session=lambda sid: store.get("session", sid)))
+
+
+@pytest.mark.asyncio
+async def test_interactive_override_requires_a_card_even_after_a_message(tmp_path):
+    from unittest.mock import AsyncMock
+
     from opentrain.kernel.tool import ToolError
     from opentrain.kernel.tools.train import _data_check_gate
 
-    store = Store(tmp_path / ".opentrain")
-    store.create("session", {"id": "ses_a", "title": "a", "metadata": {"autonomous": True}})
-    ctx = SimpleNamespace(session_id="ses_a", project=SimpleNamespace(
-        store=store, session=lambda sid: store.get("session", sid)))
-    check = "Not trained: 25% of examples end in a verified edit (needs 60%)."
+    store, ctx = _gate_ctx(tmp_path, autonomous=False)
+    card = AsyncMock()
+    ctx.project.services = {"permissions": card}
     with pytest.raises(ToolError, match="25%"):
-        _data_check_gate(ctx, check, None)
-    with pytest.raises(ToolError, match="the person's call"):
-        _data_check_gate(ctx, check, "I think it is fine")  # the agent alone cannot waive it
-    store.create("inbox", {"session_id": "ses_a", "text": "train anyway", "synthetic": False,
-                           "time": {"created": _time.time() + 1}})
-    _data_check_gate(ctx, check, "the person said: train anyway")  # their word: it goes on
+        await _data_check_gate(ctx, "25%", "preemptive", "A")
+    store.create("inbox", {"session_id": "ses_a", "text": "No, collect more data first"})
+    card.person.side_effect = ToolError("declined")
+    with pytest.raises(ToolError, match="declined"):
+        await _data_check_gate(ctx, "25%", "format check", "A")
+    card.person.side_effect = None
+    assert await _data_check_gate(ctx, "25%", "format check", "A") == "format check"
+    assert card.person.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_autonomous_override_requires_warning_for_this_snapshot(tmp_path):
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.train import _data_check_gate
+
+    _, ctx = _gate_ctx(tmp_path, autonomous=True)
+    for digest in ("A", "B"):
+        for reason in ("preemptive", "   "):
+            with pytest.raises(ToolError, match="override_data_check"):
+                await _data_check_gate(ctx, "25%", reason, digest)
+        out = await _data_check_gate(ctx, "25%", "format check", digest)
+        assert out == "format check (decided by the agent; autonomous)"
 
 
 def test_the_quick_check_logs_each_attempt_as_it_ends(tmp_path, monkeypatch):

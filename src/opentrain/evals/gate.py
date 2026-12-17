@@ -87,9 +87,13 @@ def decide(
     broken_verifiers: list[str] | None = None,
     flagged: list[str] | None = None,
     rule: Any = None,
+    tries: int = 1,
+    min_shared: int = 0,
 ) -> Decision:
     """``current`` None means there is no live version yet; the base model's scores stand in. ``rule``: the
-    Trainfile's bar (``opentrain.evals.rule.Rule``)."""
+    Trainfile's bar (``opentrain.evals.rule.Rule``). ``tries``: the versions scored on these sealed tasks in this
+    chat, each one more look at them, so the chance bar is split over them (as the dataset gate does).
+    ``min_shared``: fewest sealed tasks graded for both sides a comparison may be decided on."""
     from opentrain.evals.rule import Rule, luck
 
     rule = rule or Rule()
@@ -150,8 +154,14 @@ def decide(
 
     if goal == "custom":  # a goal in the person's own words: judged on the held-out pass rate
         goal = "quality"
+    tries = max(1, tries)
     test = paired_test([float(cand[t].passed) for t in shared], [float(cur[t].passed) for t in shared],
-                       chance=rule.bar(1)) if shared else None
+                       chance=rule.bar(tries)) if shared else None
+    if cur and len(shared) < min_shared:  # a handful of tasks says nothing, whichever way they went
+        ok = False
+        reasons.append(f"only {len(shared)} sealed tasks graded for both (need {min_shared}); "
+                       + noise_hint(len(shared), cur_rate or 0.0, cand_rate_shared - (cur_rate or 0.0), "sealed tasks",
+                                    "grow the sealed set (mine or generate more tasks)", floor=min_shared))
     weighed = goal == "quality" and rule.regressions != "none"
     if regressions and rule.regressions == "none":
         ok = False
@@ -201,16 +211,16 @@ def decide(
                        f"{len(fixed)} fixed, {len(regressions)} regressed)")
         low, high = test["interval"]
         summary.update(gain_interval=[low, high], interval_level=test["level"], p=test["p"],
-                       chance_bar=rule.bar(1), bar=rule.describe(1),
+                       chance_bar=rule.bar(tries), bar=rule.describe(tries), tries=tries,
                        verdict=rule.verdict(f"better on {len(fixed)} tasks, worse on {len(regressions)} of "
-                                            f"{len(shared)}", test))
+                                            f"{len(shared)}", test, tries))
         if not rule.gained(gain):
             ok = False
             reasons.append(f"gain under {min_gain * 100:.0f} points" if min_gain > 0 else "no gain")
         elif not test["better"]:
             ok = False
             reasons.append(f"{len(fixed)} fixed against {len(regressions)} regressed: {luck(test['p'])}, more often "
-                           f"than the bar of {rule.needs(1)}, so it may be noise (the gain's {test['level']:.0%} "
+                           f"than the bar of {rule.needs(tries)}, so it may be noise (the gain's {test['level']:.0%} "
                            f"interval is {low * 100:+.0f} to {high * 100:+.0f} points); "
                            + noise_hint(len(shared), cur_rate or 0.0, gain, "sealed tasks",
                                         "grow the sealed set (mine or generate more tasks)"))

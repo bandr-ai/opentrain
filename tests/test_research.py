@@ -262,5 +262,7 @@ def test_read_page_falls_back_to_jina_reader_when_refused_or_a_pdf():
     for url in ("https://blocked.example/post", "https://aclanthology.org/2024.x.pdf"):
         text, via = R.read_page(url, get=get)
         assert via == "jina-reader" and "3 epochs" in text
-    text, via = R.read_page("https://ok.example/", get=lambda url, timeout=20: b"<html><p>plain page</p></html>")
-    assert (text, via) == ("plain page", "direct")
+    plain = "We fine-tuned a 7B model with LoRA for three epochs and the held-out score went up. " * 5
+    page = f"<html><p>{plain.strip()}</p></html>".encode()
+    text, via = R.read_page("https://ok.example/", get=lambda url, timeout=20: page)
+    assert (text, via) == (plain.strip(), "direct")  # a page whose text came through is read directly
