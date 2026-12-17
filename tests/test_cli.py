@@ -114,3 +114,10 @@ def test_web_checks_say_how_to_install_modal_when_the_trainfile_trains_there(tmp
     assert modal_row().ready is True
     (tmp_path / "Trainfile").write_text("trainer  runpod\n")
     assert modal_row() is None
+
+
+def test_ctrl_c_says_how_to_stop_a_job_and_keep_what_it_trained():
+    from opentrain.app.commands import top
+
+    line = top._stopped_line({"running": [{"kind": "train", "id": "j1", "title": "sft"}]})
+    assert "ot jobs stop job_id=j1 keep=true" in line

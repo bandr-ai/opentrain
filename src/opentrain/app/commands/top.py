@@ -189,7 +189,7 @@ def _stopped_line(stopped: dict[str, Any]) -> str:
     line = "interrupted" + (f" the agent and {n} subagent{'s' * (n != 1)}" if n else "")
     for j in stopped.get("running") or []:
         line += (f"\n  still running: {j['kind']} job {j['id']} ({j['title']}"
-                 f"{', ' + j['detail'] if j.get('detail') else ''}); stop it: ot jobs stop job_id={j['id']}")
+                 f"{', ' + j['detail'] if j.get('detail') else ''}); stop it: ot jobs stop job_id={j['id']} keep=true")
     return line
 
 
