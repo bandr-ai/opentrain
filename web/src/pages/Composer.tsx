@@ -62,7 +62,7 @@ export function useAutoMinutesDefault(): [number | null, (m: number | null) => v
 
 const PRESETS: { label: string; minutes: number | null }[] = [
   { label: "1h", minutes: 60 }, { label: "4h", minutes: 240 }, { label: "24h", minutes: 1440 },
-  { label: "Until done", minutes: null },
+  { label: "∞", minutes: null },
 ];
 const WARN_MINUTES = 10;
 
@@ -88,14 +88,32 @@ export function useLeft(until?: number | null): number | null {
   return until ? Math.max(0, (until - now) / 60) : null;
 }
 
-/** The Autoresearch mark: a loop around a dot. */
-export function AutoMark({ size = 15, off = false }: { size?: number; off?: boolean }) {
+// The Autoresearch mark: a pixel flask, drawn 2px a pixel like the app's other glyphs. #: the glass (the text colour),
+// L: the brew (the accent), B: bubbles, which rise while a run is going.
+const FLASK = [
+  ".######.",
+  "..#..#..",
+  "..#.B#..",
+  ".#....#.",
+  "#..B...#",
+  "#LLLLLL#",
+  "#LLLBLL#",
+  ".######.",
+];
+const INK: Record<string, string> = { "#": "currentColor", L: "var(--accent)", B: "var(--info)" };
+const RISE: Record<string, string> = { "2,4": "ar-up ar-d2", "4,3": "ar-up", "6,4": "ar-up ar-d2" };
+
+/** The Autoresearch mark. `off`: one colour, the pill's own. `live`: a run is going, so its bubbles rise. */
+export function AutoMark({ size = 16, off = false, live = false }: { size?: number; off?: boolean; live?: boolean }) {
+  const cells: ReactNode[] = [];
+  FLASK.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (ch === ".") return;
+    cells.push(<rect key={`${x}.${y}`} x={x} y={y} width={1.04} height={1.04} fill={off ? "currentColor" : INK[ch]}
+      className={live ? RISE[`${y},${x}`] : undefined} />);
+  }));
   return (
-    <svg className={`ar-mark${off ? " off" : ""}`} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M12 4a8 8 0 1 1-7.4 5" fill="none" strokeWidth="2.2" strokeLinecap="round" className="ar-loop" />
-      <path d="M2.8 4.6 4.6 9.4 9.3 7.7" fill="none" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="ar-loop" />
-      <circle cx="12" cy="12" r="2.6" className="ar-dot" />
-    </svg>
+    <svg className={`ar-mark${live ? " live" : ""}`} width={size} height={size} viewBox="0 0 8 8"
+      shapeRendering="crispEdges" aria-hidden="true">{cells}</svg>
   );
 }
 
@@ -105,8 +123,8 @@ export type AutoState = {
   cut?: boolean; reporting?: boolean;
 };
 
-/** Autoresearch in the chat bar: off, a click turns it on and opens the clock; on, a click opens the clock.
- *  Picking a time or clicking away keeps it on; "Turn off" is in the clock. */
+/** Autoresearch in the chat bar: off, a click turns it on and opens its clock; on, a click opens the clock.
+ *  Picking a time or clicking away keeps it on; the switch in the clock turns it off. */
 function AutoPill({ state, setOn, setMinutes }: {
   state: AutoState; setOn: (on: boolean) => void; setMinutes: (m: number | null) => void;
 }) {
@@ -121,14 +139,15 @@ function AutoPill({ state, setOn, setMinutes }: {
     if (!open || !btn.current) return;
     const place = () => {
       const r = btn.current!.getBoundingClientRect();
-      setAt({ left: Math.max(16, Math.min(r.left, window.innerWidth - 376)), bottom: window.innerHeight - r.top + 8 });
+      setAt({ left: Math.max(16, Math.min(r.left, window.innerWidth - 336)), bottom: window.innerHeight - r.top + 8 });
     };
     place();
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
   }, [open]);
   const left = useLeft(on && minutes ? until : null);
-  useEffect(() => { setTyped(minutes ? String(minutes) : ""); }, [minutes, open]);
+  const running = on && !!minutes && left !== null;
+  useEffect(() => { setTyped(minutes && !PRESETS.some((p) => p.minutes === minutes) ? String(minutes) : ""); }, [minutes, open]);
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
@@ -146,76 +165,57 @@ function AutoPill({ state, setOn, setMinutes }: {
     const m = Math.round(Number(typed));
     if (m > 0 && m !== minutes) setMinutes(m);
   };
-  const ends = minutes ? (until && left !== null ? until : Date.now() / 1000 + minutes * 60) : null;
+  const ends = minutes ? (running ? until! : Date.now() / 1000 + minutes * 60) : null;
+  const done = running ? Math.min(100, Math.max(0, 100 * (1 - left! / minutes!))) : null; // the pill's progress line
 
-  let cls = "ar-pill", tail: ReactNode = null, fill: number | null = null, lead: ReactNode = <AutoMark off={!on && !cut} />;
+  let cls = "ar-pill", time: string | null = null;
+  let lead: ReactNode = <AutoMark off={!on && !cut} live={running && left! > 0} />;
   let label = "Autoresearch";
   if (reporting) {
     cls += " warn"; lead = <span className="ar-spin" aria-hidden="true" />; label = "Wrapping up";
   } else if (cut && !on) {
-    cls += " done"; label = "Done"; tail = minutes ? short(minutes) : null;
+    cls += " done"; label = "Done";
   } else if (on) {
     cls += " on";
-    if (!minutes) tail = "∞";
-    else if (left === null) tail = short(minutes);
-    else {
-      tail = left > 0 ? short(left) : "0m";
-      fill = Math.min(100, Math.max(0, 100 * (1 - left / minutes)));
-      if (left <= WARN_MINUTES) cls += " warn";
-    }
+    time = !minutes ? "∞" : running ? short(left!) : short(minutes);
+    if (running && left! <= WARN_MINUTES) cls += " warn";
   }
   const title = reporting ? "Time is up: the work is stopped and the report is being written"
     : cut && !on ? "Autoresearch finished: the report is in the chat. Click to start another run."
-    : on ? (minutes ? `Autoresearch until ${clock(ends!)}. Click to change the time or turn it off.` : "Autoresearch until the work is done. Click to change.")
+    : on ? (ends ? (running ? `Autoresearch until ${clock(ends)}.` : `Autoresearch for ${short(minutes!)} from the next message.`) + ` Click to change the time or turn it off.` : "Autoresearch until the work is done. Click to change.")
     : "Autoresearch: it works on its own for as long as you say";
   return (
     <div className="ar" ref={box}>
       <button type="button" ref={btn} className={cls} aria-haspopup="dialog" aria-expanded={open} aria-pressed={on}
         onClick={click} title={title}>
         {lead}<span>{label}</span>
-        {tail && <><span className="ar-sep">·</span><span className="ar-t">{tail}</span></>}
-        {fill !== null && <span className="ar-fill" style={{ width: `${fill}%` }} />}
+        {time && <span className="ar-t">{time}</span>}
+        {done !== null && <span className="ar-fill" style={{ width: `${done}%` }} />}
       </button>
       {open && on && (
-        <div className="ar-pop" role="dialog" aria-label="Autoresearch time"
+        <div className="ar-pop" role="dialog" aria-label="Autoresearch"
           style={at ? { left: at.left, bottom: at.bottom } : { visibility: "hidden" }}>
           <div className="ar-head">
-            <AutoMark size={22} />
-            <div><b>Autoresearch</b><span>Set the clock. It cooks.</span></div>
+            <AutoMark live={running && left! > 0} />
+            <b>Autoresearch</b>
+            <button type="button" role="switch" aria-checked="true" className="ar-switch" title="Turn Autoresearch off"
+              onClick={() => { setOn(false); setOpen(false); }}><span /></button>
           </div>
-          <div className="ar-seg">
+          <div className="ar-seg" role="radiogroup" aria-label="How long">
             {PRESETS.map((p) => (
-              <button key={p.label} type="button" className={`ar-chip${minutes === p.minutes ? " on" : ""}`}
+              <button key={p.label} type="button" role="radio" aria-checked={minutes === p.minutes}
+                className={`ar-chip${minutes === p.minutes ? " on" : ""}`} title={p.minutes ? undefined : "Until the work is done"}
                 onMouseDown={(e) => e.preventDefault()} onClick={() => pick(p.minutes)}>{p.label}</button>
             ))}
-            <label className="ar-min">
-              <input type="number" min={1} step={1} inputMode="numeric" value={typed} placeholder="–"
+            <label className={`ar-min${typed ? " on" : ""}`}>
+              <input type="number" min={1} step={1} inputMode="numeric" value={typed} placeholder="Custom"
                 aria-label="Minutes" onChange={(e) => setTyped(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commit(); setOpen(false); } }} onBlur={commit} />
-              min
+              {typed && <span>min</span>}
             </label>
-          </div>
-          <div className="ar-foot">
-            <span>{ends ? `ends ${clock(ends)} · then lights out + a report` : "runs till it's done · then a report"}</span>
-            <button type="button" className="ar-off" onClick={() => { setOn(false); setOpen(false); }}>Turn off</button>
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-/** The running clock above the chat bar: how much of the run is left, and when it ends. */
-export function AutoStrip({ minutes, until, reporting }: { minutes: number; until: number; reporting?: boolean }) {
-  const left = useLeft(until) ?? 0;
-  const done = Math.min(100, Math.max(0, 100 * (1 - left / minutes)));
-  return (
-    <div className={`ar-strip${reporting || left <= 0 ? " up" : left <= WARN_MINUTES ? " warn" : ""}`} role="status">
-      <AutoMark size={16} />
-      <span className="ar-strip-name">Autoresearch</span>
-      <span className="ar-track"><span style={{ width: `${done}%` }} /></span>
-      <b>{reporting || left <= 0 ? "time's up · wrapping up" : `${short(left)} left`}</b>
-      <span className="ar-strip-end">ends {clock(until)}</span>
     </div>
   );
 }

@@ -392,3 +392,24 @@ def test_an_unknown_dataset_is_tried_with_the_generic_converter_and_its_solved_c
     assert r["examples"] == 1 and r["converted"] == 1 and r["filter"] == '"success"=true'
     assert r["license"] == "none declared" and "license_note" in r
     assert r["not_converted"] == {"trajectory is not a list of messages or SWE-rebench events": 1}
+
+
+def test_a_later_human_message_is_a_new_request_not_a_tool_result():
+    """A message from the person after the work began was dropped, or written over the output of calls already
+    answered. It is a user step now, and calls still open stay unanswered."""
+    from opentrain.data.traces.public import trace_from_messages
+
+    call = {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}
+    msgs = [{"role": "user", "content": "fix the importer in /testbed"},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": "a.py"},
+            {"role": "user", "content": "great, now add a test"},
+            {"role": "assistant", "content": "<function=bash><parameter=command>cat a.py</parameter></function>"},
+            {"role": "user", "content": "OBSERVATION:\nprint(1)"},
+            {"role": "assistant", "content": "<function=bash><parameter=command>pytest</parameter></function>"},
+            {"role": "user", "content": "stop, use unittest"}]
+    t = trace_from_messages(msgs, "t1", "hf:x")
+    assert [s.text for s in t.steps if s.source == "user"] == [
+        "fix the importer in /testbed", "great, now add a test", "stop, use unittest"]
+    calls = [u for s in t.steps for u in s.tools]
+    assert [u.output for u in calls] == ["a.py", "print(1)", None]

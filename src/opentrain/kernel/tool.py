@@ -263,11 +263,19 @@ async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any],
         await ctx.ask(action, [resource], metadata={"tool": tool.name, "input": args, **(more[0] if more else {})})
     if begin is not None:
         begin()
-    if inspect.iscoroutinefunction(tool.execute):
-        result = await tool.execute(ctx, **args)
-    else:
-        ctx.loop = asyncio.get_running_loop()
-        result = await asyncio.to_thread(tool.execute, ctx, **args)
+    from opentrain.kernel import plan
+
+    call = plan.Call()  # a plan step this call takes is its own until it links a job or ends
+    token = plan.CALL.set(call)
+    try:
+        if inspect.iscoroutinefunction(tool.execute):
+            result = await tool.execute(ctx, **args)
+        else:
+            ctx.loop = asyncio.get_running_loop()
+            result = await asyncio.to_thread(tool.execute, ctx, **args)
+    finally:
+        call.ended = True
+        plan.CALL.reset(token)
     return _normalize(result, ctx)
 
 

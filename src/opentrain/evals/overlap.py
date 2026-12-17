@@ -30,7 +30,7 @@ def trained_on(state: Path, model: str) -> Path | None:
         v = Registry(state).get(m.group(1))
     except RegistryError:
         return None
-    snap = None if v.is_prompt else _snapshot(state, v.run_id)
+    snap = None if v.is_prompt else _snapshot(state, v.run_id, v.training_job_id, v.checkpoint)
     return Path(snap["data"]) if snap else None
 
 

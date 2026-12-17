@@ -122,6 +122,25 @@ def test_a_held_out_answer_copied_into_many_training_rows_is_still_a_leak(tmp_pa
     assert evals.contamination(tmp_path, "r", tmp_path / "train.jsonl") == []
 
 
+def test_a_held_out_prompt_copied_into_many_training_rows_is_not_learned_as_the_template(tmp_path):
+    """Ten training copies of one held-out prompt once made it common enough to read as boilerplate, so the
+    check subtracted it and passed. Each distinct text now counts once."""
+    from opentrain.kernel.integrity import boilerplate
+
+    ds = dsm.Datasets(tmp_path)
+    ds.add("p", [{"prompt": words(i), "completion": "x"} for i in range(20)], heldout=0.5)
+    held = ds.heldout_rows("p")[0]
+    prompt = dsm.prompt_text(held)
+    f = tmp_path / "train.jsonl"
+    rows = [{"messages": [{"role": "user", "content": prompt}, {"role": "assistant", "content": f"a{i}"}]}
+            for i in range(10)]
+    rows += [{"messages": [{"role": "user", "content": words(500 + i)}, {"role": "assistant", "content": "b"}]}
+             for i in range(10)]
+    f.write_text("\n".join(json.dumps(r) for r in rows))
+    assert [x["what"] for x in evals.contamination(tmp_path, "p", f)] == ["prompt"]
+    assert not boilerplate([prompt] * 11 + [words(500 + i) for i in range(19)])
+
+
 def test_a_short_held_out_prompt_takes_out_its_training_twin(tmp_path):
     ds = dsm.Datasets(tmp_path)
     ds.add("s", [{"prompt": f"capital of country {i}?", "completion": "x"} for i in range(20)], heldout=0.5)

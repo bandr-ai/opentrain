@@ -78,20 +78,30 @@ def step_of(name: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def saves(root: str) -> list[tuple[int, str]]:
-    """The saves under ``root``, oldest first, as (step, path)."""
+HF_DONE = "trainer_state.json"
+"""What the HF trainer writes last in a ``checkpoint-<n>``: its save is whole once this is there."""
+
+
+def complete(path: str) -> bool:
+    """A save that finished writing: ours write ``META`` last, the HF trainer ``trainer_state.json``. A save
+    cut off by a crash or the time limit has neither, and resuming from it would load half a state."""
+    return os.path.isfile(os.path.join(path, META)) or os.path.isfile(os.path.join(path, HF_DONE))
+
+
+def saves(root: str, *, whole: bool = False) -> list[tuple[int, str]]:
+    """The saves under ``root``, oldest first, as (step, path); ``whole``: only the ones that finished writing."""
     if not root or not os.path.isdir(root):
         return []
     out = [(n, os.path.join(root, d)) for d in os.listdir(root) if (n := step_of(d)) is not None
-           and os.path.isdir(os.path.join(root, d))]
+           and os.path.isdir(os.path.join(root, d)) and (not whole or complete(os.path.join(root, d)))]
     return sorted(out)
 
 
 def latest(root: str) -> tuple[int, str] | None:
-    """The newest save under ``root`` (a folder of saves, or one save itself), or None."""
+    """The newest whole save under ``root`` (a folder of saves, or one save itself), or None."""
     if root and step_of(os.path.basename(os.path.normpath(root))) is not None and os.path.isdir(root):
-        return step_of(os.path.basename(os.path.normpath(root))), root
-    found = saves(root)
+        return (step_of(os.path.basename(os.path.normpath(root))), root) if complete(root) else None
+    found = saves(root, whole=True)
     return found[-1] if found else None
 
 
@@ -120,12 +130,14 @@ def read_meta(path: str) -> dict[str, Any]:
         return {}
 
 
-def save_record(step: int, path: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    """What a job record holds after a save: where to resume from, and when the last save landed against how
-    often one is due, so a job whose saves stop landing is noticed while it still runs."""
+def save_record(step: int, path: str, extra: dict[str, Any] | None = None, rounds: int = 0) -> dict[str, Any]:
+    """What a job record holds after a save: where to resume from (and, for rejection sampling, the rounds
+    finished), and when the last save landed against how often one is due, so a job whose saves stop landing
+    is noticed while it still runs."""
     import time as _time
 
-    return {"resume": {"step": step, "path": path}, "last_save_at": _time.time(),
+    return {"resume": {"step": step, "path": path, **({"rounds": rounds} if rounds else {})},
+            "last_save_at": _time.time(),
             "save_every_s": plan(extra)["every_minutes"] * 60}
 
 

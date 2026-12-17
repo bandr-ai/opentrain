@@ -270,8 +270,8 @@ def score(ex: dict[str, Any], *, moments: list[dict[str, Any]] | None = None,
         add(-0.35, "your next message corrected it (judge)")
     elif verdict == "unclear":
         add(0, "your next message neither accepted nor corrected it (judge)")
-    elif o.get("pushback"):
-        add(-0.3, "your next message reads like a correction")
+    elif o.get("pushback"):  # a keyword match, often a follow-up request: a weak signal, never a veto alone
+        add(-0.1, "your next message reads like a correction (a keyword match)")
 
     ms = moments or []
     kinds = {m.get("kind") for m in ms}

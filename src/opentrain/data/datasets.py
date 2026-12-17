@@ -111,9 +111,16 @@ def normalize(raw: dict[str, Any], *, input_key: str | None = None, output_key: 
             if not isinstance(m, dict):
                 raise DatasetError("messages must be objects with role and content")
             role = m.get("role") or {"human": "user", "gpt": "assistant", "system": "system"}.get(m.get("from", ""))
-            if role not in ("system", "user", "assistant"):
-                continue  # tool turns are not part of a plain chat example
-            msgs.append({"role": role, "content": _text(m.get("content", m.get("value")))})
+            if role not in ("system", "user", "assistant", "tool"):
+                continue
+            msg: dict[str, Any] = {"role": role, "content": _text(m.get("content", m.get("value")))}
+            # a function-calling row's calls and their results are what it teaches: dropping them leaves an
+            # empty assistant turn
+            if role == "assistant" and (calls := _json_list(m.get("tool_calls"))):
+                msg["tool_calls"] = calls
+            if role == "tool":
+                msg.update({k: str(m[k]) for k in ("tool_call_id", "name") if m.get(k)})
+            msgs.append(msg)
     else:
         if not output_key and _pick(raw, ("rejected",)) and (
                 not (input_key or _pick(raw, PROMPT_KEYS)) or _transcript(raw.get(_pick(raw, ("chosen",)) or ""))):
@@ -143,10 +150,22 @@ def normalize(raw: dict[str, Any], *, input_key: str | None = None, output_key: 
         msgs.insert(0, {"role": "system", "content": system})
     if not any(m["role"] == "user" for m in msgs):
         raise DatasetError("a row needs at least one user turn")
-    used = {"messages", "conversations", "conversation", "id", ik, ok, *PROMPT_KEYS, *ANSWER_KEYS, *SYSTEM_KEYS}
+    tools = _json_list(raw.get("tools"))  # the functions the row's model could call (a JSON string in many)
+    used = {"messages", "conversations", "conversation", "id", ik, ok, *PROMPT_KEYS, *ANSWER_KEYS, *SYSTEM_KEYS,
+            *(("tools",) if tools else ())}
     meta = {k: v for k, v in raw.items() if k not in used and isinstance(v, (str, int, float, bool))}
     rid = str(raw.get("id") or "")[:80] or _sha(msgs)[:16]
-    return {"id": rid, "messages": msgs, **({"meta": meta} if meta else {})}
+    return {"id": rid, "messages": msgs, **({"tools": tools} if tools else {}), **({"meta": meta} if meta else {})}
+
+
+def _json_list(v: Any) -> list[dict[str, Any]]:
+    """A list of objects, also when a dataset stores it as a JSON string; [] for anything else."""
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return []
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
 
 
 def with_system(row: dict[str, Any], system: str | None) -> dict[str, Any]:

@@ -238,11 +238,13 @@ def trace_from_messages(messages: list[dict[str, Any]], trace_id: str, agent: st
             elif last_calls:  # a result with no id answers the calls just made, in order
                 last_calls.pop(0).output = out
         elif role == "user":
-            out = _RESULT.sub("", text)
-            if text != out or last_calls:  # the answer to text-format calls
-                for u in last_calls:
-                    u.output = out
-                last_calls = []
+            out = _RESULT.sub("", re.sub(r"^\s*<tool_response>\s*|\s*</tool_response>\s*$", "", text))
+            if text == out:  # no result marker: the person speaking again, and calls still open got no answer
+                t.steps.append(Step("user", text))
+                pending.clear()
+            for u in last_calls if text != out else ():  # the answer to text-format calls, marked as a result
+                u.output = out
+            last_calls = []
     return t
 
 

@@ -106,6 +106,10 @@ def test_only_a_version_trained_on_a_frozen_set_is_compared_and_with_that_set(tm
     trained = reg.add(run_id=run.run_id, base_model="Qwen/Qwen3-4B", backend="modal", checkpoint="modal://j1")
     prompt = reg.add(run_id=run.run_id, base_model="Qwen/Qwen3-4B", backend="prompt", checkpoint="base")
     untracked = reg.add(run_id=None, base_model="Qwen/Qwen3-4B", backend="modal", checkpoint="modal://j0")
+    second = state / "other.jsonl"
+    run.add("job", job_id="j2", data_snapshot={"data": str(second)})
+    newer = reg.add(run_id=run.run_id, base_model="other", backend="local", checkpoint="path", training_job_id="j2")
+    assert trained_on(state, newer.version) == second
     assert trained_on(state, trained.version) == frozen
     assert trained_on(state, f"version:{trained.version}") == frozen
     for model in ("modal/Qwen/Qwen3-4B", prompt.version, untracked.version, "v99"):

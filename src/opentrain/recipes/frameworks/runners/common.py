@@ -178,6 +178,42 @@ def lora_targets(spec: dict[str, Any]):
     return gpu_train.lora_targets(spec.get("extra") or {})
 
 
+def durable(trainer: Any, spec: dict[str, Any], out: str) -> tuple[tuple[int, str] | None, list[int]]:
+    """Make an HF trainer's run resumable, as OpenTrain's own loop is (``checkpoints``): it saves next to the
+    adapter on the volume (``<out>/checkpoints``) every few steps or minutes, keeps the newest few, and saves and
+    stops a margin before the function's time limit (``OT_LOOP_TIMEOUT_S``). Each save is a ``checkpoint``
+    event, which the job record keeps for ``resume_from``. Returns (the (step, path) of ``extra.resume_from``'s
+    newest save, for ``trainer.train(resume_from_checkpoint=path)``, or None; the step it stopped at the limit)."""
+    import checkpoints
+
+    extra = spec.get("extra") or {}
+    every, root = checkpoints.plan(extra), os.path.join(out, "checkpoints")
+    trainer.args.output_dir, trainer.args.save_total_limit = root, every["keep"]
+    capped: list[int] = []
+    limit = float(os.environ.get("OT_LOOP_TIMEOUT_S") or 0) or None
+
+    def saved(n: int) -> None:
+        emit("checkpoint", step=n, path=os.path.join(root, f"checkpoint-{n}"), seconds=round(time.time() - T0, 1))
+
+    def at_cap(n: int) -> None:
+        capped.append(n)
+        log("near the time cap: saving and stopping")
+
+    trainer.add_callback(checkpoints.trainer_callback(
+        checkpoints.Cadence(every["every_steps"], every["every_minutes"]),
+        checkpoints.Deadline(limit, started=T0), on_saved=saved, on_cap=at_cap))
+    job = extra.get("resume_from")
+    if not job:
+        return None, capped
+    # the job's own saves, next to its adapter: /vol/adapters/<job>/checkpoints
+    found = checkpoints.latest(os.path.join(os.path.dirname(os.path.normpath(out)), str(job), "checkpoints"))
+    if not found:
+        log(f"nothing saved by {job} to go on from: starting from the base model")
+        return None, capped
+    log(f"resuming from the save at step {found[0]}")
+    return found, capped
+
+
 def finish(out: str, **summary: Any) -> None:
     if not Path(out, "adapter_config.json").is_file():
         raise RuntimeError(f"the framework finished without a PEFT adapter in {out}")

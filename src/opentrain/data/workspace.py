@@ -694,7 +694,7 @@ def run_tests(task: Task, workspace: Path, timeout: float = 900) -> Verdict:
     env["PYTHONPATH"] = os.pathsep.join(own + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
     from opentrain.kernel.sandbox import wrap
 
-    proc = subprocess.Popen(wrap(["bash", "-c", task.test_command]), cwd=workspace, env=env, text=True,
+    proc = subprocess.Popen(wrap(["bash", "-c", task.test_command], server=False), cwd=workspace, env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     out, timed_out, over_memory = _watch(proc, timeout)
     secs = time.monotonic() - start

@@ -8,7 +8,7 @@ from typing import Any
 
 from aiohttp import web
 
-from opentrain.server.app import ApiError, body_of, ok, project_of
+from opentrain.server.app import ApiError, approver_only, body_of, ok, project_of
 
 routes = web.RouteTableDef()
 
@@ -173,6 +173,8 @@ async def questions(request: web.Request):
 @routes.post("/api/session/{sid}/proposal/{pid}/reply")
 async def proposal_reply(request: web.Request):
     b = await body_of(request)
+    if str(b.get("reply") or "") != "skip":  # an approval (or a change to approve) is the person's own
+        approver_only(request)
     ps = project_of(request).services["proposals"]
     try:
         return ok(ps.reply(request.match_info["pid"], str(b.get("reply") or ""), b.get("message")))
@@ -253,6 +255,8 @@ async def permissions(request: web.Request):
 @routes.post("/api/session/{sid}/permission/{pid}/reply")
 async def permission_reply(request: web.Request):
     b = await body_of(request)
+    if b.get("reply") != "reject":  # saying no is safe from anyone; a yes is the person's own
+        approver_only(request)
     perms = project_of(request).services["permissions"]
     try:
         return ok(perms.reply(request.match_info["pid"], b.get("reply", ""), b.get("message")))
@@ -475,6 +479,7 @@ async def plan_approve(request: web.Request):
     """The person's one go-ahead for the chat's plan, minus any steps they dropped."""
     from opentrain.kernel.plan import PlanError, approve
 
+    approver_only(request)
     b = await body_of(request)
     p = project_of(request)
     p.session(request.match_info["sid"])
@@ -496,6 +501,8 @@ async def session_autonomous(request: web.Request):
     sid = request.match_info["sid"]
     p.session(sid)
     on = bool(b.get("on", True))
+    if on:  # it approves for the person from then on: only they turn it on (off is safe from anyone)
+        approver_only(request)
     kw = {}
     if "minutes" in b:
         try:
@@ -509,7 +516,8 @@ async def session_autonomous(request: web.Request):
     timed = on and bool(kw.get("minutes")) and bool(p.store.find("message", session_id=sid, limit=1))
     if on and not runner.busy(sid) and (any(out["settled"].values()) or timed
                                         or runner._plan_unfinished(sid, after_failure=True)):
-        runner.prompt(sid, autonomy.TURNED_ON, delivery="steer", said="")
+        p.store.update("session", sid, {"metadata": {"idle_turns": 0}})  # the person's click, not a stalled run
+        runner.prompt(sid, autonomy.TURNED_ON, delivery="steer", synthetic=True, hidden=True, said="")
         out["resumed"] = True
     return ok(out)
 

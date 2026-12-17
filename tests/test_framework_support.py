@@ -424,3 +424,17 @@ def test_training_asks_the_framework_agent_which_reads_and_files_a_framework(liv
     brief = c.get(f"/api/session/{child['id']}/message")[0]["parts"][0]["text"]
     assert brief.startswith("Framework brief") and "180B parameters" in brief and "freeze_router" in brief
     assert read == ["https://github.com/modelscope/ms-swift"] and specs.load("swift-flash-lora")
+
+
+def test_the_generic_runner_keeps_the_runs_thinking_switch_in_both_formats(monkeypatch):
+    runners = Path(specs.__file__).with_name("runners")
+    monkeypatch.syspath_prepend(str(runners))
+    sys.modules.pop("spec_run", None)
+    import spec_run
+
+    kw = {"enable_thinking": False}
+    rows = [{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}],
+             "chat_template_kwargs": kw}]
+    for fmt in ("messages", "prompt_completion"):
+        assert spec_run.data_rows(rows, fmt)[0]["chat_template_kwargs"] == kw
+    assert "chat_template_kwargs" not in spec_run.data_rows([{"messages": rows[0]["messages"]}], "messages")[0]
