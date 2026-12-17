@@ -1,13 +1,13 @@
 import { displayTitle } from "./names";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, events, Message, Session } from "../api";
+import { api, ApiError, events, Job, Message, Session } from "../api";
 import { go, useApp } from "../App";
 import { toastError } from "../ui";
 import { useResource } from "../useResource";
 import { artifactIdOf, PendingDecision } from "./Artifacts";
 import { PermissionAsk, ProposalCard, QuestionAsk } from "./Asks";
 import { AgentHello } from "./AgentHello";
-import { Composer, send, useAutonomousDefault, useCommands } from "./Composer";
+import { Composer, send, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
 import { JobCard, MessageView } from "./Transcript";
 import { Working } from "./Working";
 
@@ -132,22 +132,45 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
   const shownJobs = new Set<string>(messages.flatMap((m) => m.parts.map((p) => p.tool?.metadata?.job_id)
     .filter((j): j is string => typeof j === "string" && !!jobById[j])));
   const sessionJobs = jobs.filter((j) => j.session_id === sid && j.state === "running");
+  // after Stop, until the chat works again: how many subagents it stopped, and which jobs go on
+  const [stopped, setStopped] = useState<{ sid: string; subagents: number } | null>(null);
+  useEffect(() => { if (isBusy) setStopped(null); }, [isBusy]);
+  const stop = (id: string) => api.post<{ subagents: number }>(`/api/session/${id}/interrupt`, { stop_subagents: true })
+    .then((r) => setStopped({ sid: id, subagents: r.subagents })).catch(toastError);
 
   // autonomous mode: the chat's own setting once it exists, the remembered default before
   const [autoDefault, setAutoDefault] = useAutonomousDefault();
   const autonomous = sid ? !!session?.metadata?.autonomous : autoDefault;
+  // and how long it works: the chat's own limit once it exists, the remembered choice before
+  const [minutesDefault, setMinutesDefault] = useAutoMinutesDefault();
+  const chatMinutes = (session?.metadata?.auto_minutes as number | undefined) ?? null;
+  const autoMinutes = sid ? chatMinutes : minutesDefault;
+  const autoUntil = sid ? (session?.metadata?.auto_until as number | undefined) ?? null : null;
+  const auto = sid ? { on: autonomous, minutes: autoMinutes, until: autoUntil, cut: !!session?.metadata?.auto_cut,
+    reporting: !!session?.metadata?.auto_reporting } : undefined;
+  const postAuto = (body: { on: boolean; minutes?: number | null }) => {
+    if (!sid) return;
+    patchSession((s) => ({ ...s, metadata: { ...(s.metadata || {}), autonomous: body.on,
+      ...("minutes" in body ? { auto_minutes: body.minutes, auto_until: body.minutes ? Date.now() / 1000 + body.minutes * 60 : null } : {}) } }));
+    api.post(`/api/session/${sid}/autonomous`, body).then(() => { reloadAsks(); sessionRes.reload(); })
+      .catch((e) => { toastError(e); sessionRes.reload(); });
+  };
   const setAutonomous = (on: boolean) => {
     if (!sid) { setAutoDefault(on); return; }
-    patchSession((s) => ({ ...s, metadata: { ...(s.metadata || {}), autonomous: on } }));
-    api.post(`/api/session/${sid}/autonomous`, { on }).then(() => { reloadAsks(); sessionRes.reload(); })
-      .catch((e) => { toastError(e); sessionRes.reload(); });
+    // turned on: the clock starts now, with the chat's limit (or the remembered choice)
+    postAuto(on ? { on, minutes: chatMinutes ?? minutesDefault } : { on });
+  };
+  const setAutoMinutes = (m: number | null) => {
+    setMinutesDefault(m);
+    postAuto({ on: true, minutes: m });
   };
 
   const onSend = async (text: string) => {
     let id = sid;
     if (!id) {
       const s = await api.post<Session>("/api/session", {
-        ...(model ? { model } : {}), ...(autoDefault ? { metadata: { autonomous: true } } : {}),
+        ...(model ? { model } : {}),
+        ...(autoDefault ? { metadata: { autonomous: true, ...(minutesDefault ? { auto_minutes: minutesDefault } : {}) } } : {}),
       });
       id = s.id;
       setSid(id);
@@ -195,12 +218,27 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
         {perms.map((p) => <PermissionAsk key={p.id} p={p} onDone={reloadAsks} />)}
         {questions.map((q) => <QuestionAsk key={q.id} q={q} onDone={reloadAsks} />)}
         {isBusy && state !== "waiting" && <Working messages={messages} />}
+        {stopped?.sid === sid && !isBusy && <StopNote subagents={stopped.subagents} running={sessionJobs.filter((j) => j.kind !== "subagent")} />}
         <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} commands={commands}
           autonomous={autonomous} setAutonomous={setAutonomous}
+          autoMinutes={autoMinutes} autoUntil={autoUntil} setAutoMinutes={setAutoMinutes} auto={auto}
           redirect={isBusy && state !== "waiting"} waiting={state === "waiting"}
-          onStop={sid && isBusy ? () => { api.post(`/api/session/${sid}/interrupt`).catch(toastError); } : undefined}
+          onStop={sid && isBusy ? () => { void stop(sid); } : undefined}
           placeholder={state === "waiting" ? "Type your answer…" : isBusy ? "Redirect the current turn…" : sid ? "Reply…" : "what should the model get better at?"} />
       </div>
     </aside>
+  );
+}
+
+/** What the person's Stop left running: it stops the agent and its subagents, never a training run or a GPU. */
+function StopNote({ subagents, running }: { subagents: number; running: Job[] }) {
+  return (
+    <div className="msg-synth" role="status">
+      <span>Stopped the agent{subagents ? ` and ${subagents} subagent${subagents === 1 ? "" : "s"}` : ""}.
+        {running.length > 0 && " Still running: "}
+        {running.map((j, i) => <span key={j.id}>{i > 0 && "; "}{j.kind} job {j.title}{j.detail ? ` (${j.detail})` : ""} · <button type="button" className="btn sm ghost"
+          onClick={() => api.post(`/api/job/${j.id}/cancel?keep=1`).catch(toastError)}>stop it</button></span>)}
+      </span>
+    </div>
   );
 }

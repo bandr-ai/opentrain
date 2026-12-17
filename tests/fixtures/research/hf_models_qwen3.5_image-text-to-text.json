@@ -1,0 +1,160 @@
+[
+ {
+  "id": "Qwen/Qwen3.5-9B",
+  "pipeline_tag": "image-text-to-text",
+  "downloads": 4289804,
+  "likes": 2515,
+  "gated": false,
+  "lastModified": "2026-03-02T00:51:43.000Z",
+  "tags": [
+   "transformers",
+   "safetensors",
+   "conversational",
+   "base_model:Qwen/Qwen3.5-9B-Base",
+   "base_model:finetune:Qwen/Qwen3.5-9B-Base"
+  ],
+  "safetensors": {
+   "total": 9653104368
+  },
+  "config": {
+   "architectures": [
+    "Qwen3_5ForConditionalGeneration"
+   ],
+   "model_type": "qwen3_5"
+  }
+ },
+ {
+  "id": "Qwen/Qwen3.5-4B",
+  "pipeline_tag": "image-text-to-text",
+  "downloads": 3452885,
+  "likes": 1361,
+  "gated": false,
+  "lastModified": "2026-03-02T00:52:52.000Z",
+  "tags": [
+   "transformers",
+   "safetensors",
+   "conversational",
+   "base_model:Qwen/Qwen3.5-4B-Base",
+   "base_model:finetune:Qwen/Qwen3.5-4B-Base"
+  ],
+  "safetensors": {
+   "total": 4659865088
+  },
+  "config": {
+   "architectures": [
+    "Qwen3_5ForConditionalGeneration"
+   ],
+   "model_type": "qwen3_5"
+  }
+ },
+ {
+  "id": "unsloth/Qwen3.5-9B-GGUF",
+  "pipeline_tag": "image-text-to-text",
+  "downloads": 3287493,
+  "likes": 1194,
+  "gated": false,
+  "lastModified": "2026-03-02T14:08:36.000Z",
+  "tags": [
+   "transformers",
+   "gguf",
+   "base_model:Qwen/Qwen3.5-9B",
+   "base_model:quantized:Qwen/Qwen3.5-9B",
+   "conversational"
+  ],
+  "config": {}
+ },
+ {
+  "id": "Qwen/Qwen3.5-2B",
+  "pipeline_tag": "image-text-to-text",
+  "downloads": 2361322,
+  "likes": 527,
+  "gated": false,
+  "lastModified": "2026-03-02T11:26:29.000Z",
+  "tags": [
+   "transformers",
+   "safetensors",
+   "conversational",
+   "base_model:Qwen/Qwen3.5-2B-Base",
+   "base_model:finetune:Qwen/Qwen3.5-2B-Base"
+  ],
+  "safetensors": {
+   "total": 2274069824
+  },
+  "config": {
+   "architectures": [
+    "Qwen3_5ForConditionalGeneration"
+   ],
+   "model_type": "qwen3_5"
+  }
+ },
+ {
+  "id": "DavidAU/Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP-GGUF",
+  "pipeline_tag": "image-text-to-text",
+  "downloads": 1950221,
+  "likes": 1972,
+  "gated": false,
+  "lastModified": "2026-12-08T23:43:39.000Z",
+  "tags": [
+   "gguf",
+   "base_model:DavidAU/Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP",
+   "base_model:quantized:DavidAU/Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP",
+   "conversational"
+  ],
+  "config": {}
+ },
+ {
+  "id": "unsloth/Qwen3.5-4B-GGUF",
+  "pipeline_tag": "image-text-to-text",
+  "downloads": 1856036,
+  "likes": 656,
+  "gated": false,
+  "lastModified": "2026-03-02T14:08:17.000Z",
+  "tags": [
+   "transformers",
+   "gguf",
+   "base_model:Qwen/Qwen3.5-4B",
+   "base_model:quantized:Qwen/Qwen3.5-4B",
+   "conversational"
+  ],
+  "config": {}
+ },
+ {
+  "id": "turintech/Qwen3.5-4B-Artemis-GGUF",
+  "pipeline_tag": "image-text-to-text",
+  "downloads": 1798031,
+  "likes": 16,
+  "gated": false,
+  "lastModified": "2026-11-16T12:09:09.000Z",
+  "tags": [
+   "gguf",
+   "base_model:Qwen/Qwen3.5-4B",
+   "base_model:quantized:Qwen/Qwen3.5-4B",
+   "conversational"
+  ],
+  "config": {}
+ },
+ {
+  "id": "Qwen/Qwen3.5-0.8B",
+  "pipeline_tag": "image-text-to-text",
+  "downloads": 1786894,
+  "likes": 891,
+  "gated": false,
+  "lastModified": "2026-03-02T11:26:58.000Z",
+  "tags": [
+   "transformers",
+   "safetensors",
+   "conversational",
+   "base_model:Qwen/Qwen3.5-0.8B-Base",
+   "base_model:finetune:Qwen/Qwen3.5-0.8B-Base"
+  ],
+  "safetensors": {
+   "total": 873438784
+  },
+  "config": {
+   "architectures": [
+    "Qwen3_5ForConditionalGeneration"
+   ],
+   "model_type": "qwen3_5"
+  }
+ }
+]

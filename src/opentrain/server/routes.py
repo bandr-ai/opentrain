@@ -8,7 +8,7 @@ from typing import Any
 
 from aiohttp import web
 
-from opentrain.server.app import ApiError, body_of, ok, project_of
+from opentrain.server.app import ApiError, approver_only, body_of, ok, project_of
 
 routes = web.RouteTableDef()
 
@@ -24,24 +24,35 @@ async def prompt(request: web.Request):
     if not text:
         raise ApiError(400, "text is required")
     sid = request.match_info["sid"]
+    said = b.get("said")  # what of text the person typed, when not all of it ("" for a button's own words)
+    approved = b.get("approved")  # the plan steps an approval kept, as labelled
+    approved = [s for s in approved if isinstance(s, str)] if isinstance(approved, list) else None
     if not b.get("decided"):  # typed in the chat: it answers any decision this chat's pages are waiting on
         from opentrain.app import artifacts
 
         closed = artifacts.answer_in_words(project_of(request).state, sid, text)
         if closed:
+            said = text if said is None else said
             text += f"\n\n(This answers the open decision on {', '.join(closed)}: they wrote it instead of picking an option.)"
     runner = _runner(request)
     # Chat submissions replace the active reply, except when answering an open ask.
     if b.get("interrupt") and not runner._waiting_on_person(sid):
         await runner.interrupt(sid)
     item = runner.prompt(sid, text, delivery=b.get("delivery", "steer"),
-                                   agent=b.get("agent"), model=b.get("model"))
+                                   agent=b.get("agent"), model=b.get("model"), said=said, approved=approved)
     return ok(item, 202)
 
 
 @routes.post("/api/session/{sid}/interrupt")
 async def interrupt(request: web.Request):
-    return ok({"interrupted": await _runner(request).interrupt(request.match_info["sid"])})
+    """Interrupt the turn. ``stop_subagents`` (the person's Stop): the chat's working subagents are stopped too,
+    and the jobs still running are listed (``Runner.stop``); a message sent while it works interrupts only the
+    turn (``prompt`` above)."""
+    b = await body_of(request)
+    runner, sid = _runner(request), request.match_info["sid"]
+    if b.get("stop_subagents"):
+        return ok(await runner.stop(sid))
+    return ok({"interrupted": await runner.interrupt(sid)})
 
 
 @routes.post("/api/session/{sid}/wait")
@@ -64,6 +75,12 @@ async def session_tools(request: web.Request):
     return ok([t.spec() for t in p.services["runner"].tools_for(agent, sid)])
 
 
+def _repeat_id(b: dict) -> str | None:
+    """What identifies a call that may be a replay (``Runner.repeats``): the CLI's id for it, "" for a call through
+    the MCP bridge without one, None for any other caller."""
+    return b.get("repeat_id") or ("" if b.get("via_mcp") else None)
+
+
 @routes.post("/api/session/{sid}/tool-call")
 async def tool_call(request: web.Request):
     """An agent provider's tool call, arriving through the MCP bridge."""
@@ -71,7 +88,7 @@ async def tool_call(request: web.Request):
     r = _runner(request)
     try:
         res = await r.external_tool_call(request.match_info["sid"], b.get("name", ""), b.get("input") or {},
-                                         b.get("call_id") or "")
+                                         b.get("call_id") or "", _repeat_id(b))
     except Exception as exc:  # noqa: BLE001 - a slash command's failure is shown to the person, not raised
         return ok({"output": str(exc), "is_error": True})
     return ok({"output": res.output, "is_error": bool(res.metadata.get("error"))})
@@ -88,7 +105,7 @@ async def outside_tools(request: web.Request):
 async def outside_call(request: web.Request):
     b = await body_of(request)
     try:
-        res = await _runner(request).outside_call(b.get("name", ""), b.get("input") or {})
+        res = await _runner(request).outside_call(b.get("name", ""), b.get("input") or {}, _repeat_id(b))
     except Exception as exc:  # noqa: BLE001 - a slash command's failure is shown to the person, not raised
         return ok({"output": str(exc), "is_error": True})
     return ok({"output": res.output, "is_error": bool(res.metadata.get("error"))})
@@ -156,6 +173,8 @@ async def questions(request: web.Request):
 @routes.post("/api/session/{sid}/proposal/{pid}/reply")
 async def proposal_reply(request: web.Request):
     b = await body_of(request)
+    if str(b.get("reply") or "") != "skip":  # an approval (or a change to approve) is the person's own
+        approver_only(request)
     ps = project_of(request).services["proposals"]
     try:
         return ok(ps.reply(request.match_info["pid"], str(b.get("reply") or ""), b.get("message")))
@@ -236,6 +255,8 @@ async def permissions(request: web.Request):
 @routes.post("/api/session/{sid}/permission/{pid}/reply")
 async def permission_reply(request: web.Request):
     b = await body_of(request)
+    if b.get("reply") != "reject":  # saying no is safe from anyone; a yes is the person's own
+        approver_only(request)
     perms = project_of(request).services["permissions"]
     try:
         return ok(perms.reply(request.match_info["pid"], b.get("reply", ""), b.get("message")))
@@ -399,9 +420,9 @@ async def run_command(request: web.Request):
     if name not in cmds:
         raise ApiError(404, f"no command /{name}; known: {', '.join('/' + n for n in sorted(cmds))}", "not_found")
     cmd = cmds[name]
-    text = cmd.expand(b.get("arguments") or "")
-    item = p.services["runner"].prompt(request.match_info["sid"], text, delivery=b.get("delivery", "steer"),
-                                       agent=cmd.agent, model=cmd.model)
+    args = b.get("arguments") or ""
+    item = p.services["runner"].prompt(request.match_info["sid"], cmd.expand(args), delivery=b.get("delivery", "steer"),
+                                       agent=cmd.agent, model=cmd.model, said=f"/{name} {args}".strip())
     return ok({**item, "command": name}, 202)
 
 
@@ -458,6 +479,7 @@ async def plan_approve(request: web.Request):
     """The person's one go-ahead for the chat's plan, minus any steps they dropped."""
     from opentrain.kernel.plan import PlanError, approve
 
+    approver_only(request)
     b = await body_of(request)
     p = project_of(request)
     p.session(request.match_info["sid"])
@@ -469,8 +491,9 @@ async def plan_approve(request: web.Request):
 
 @routes.post("/api/session/{sid}/autonomous")
 async def session_autonomous(request: web.Request):
-    """Turn autonomous mode on or off for a chat ({on: bool}). On settles what already waits on the person and,
-    when the chat is idle with work left, tells the agent to carry on."""
+    """Turn autonomous mode on or off for a chat ({on: bool, minutes?: number | null}). ``minutes``: how long the
+    run works, from now (null or 0: until done); left out, the chat's limit stays. On settles what already waits
+    on the person and, when the chat is idle with work left (or time to use), tells the agent to carry on."""
     from opentrain.kernel import autonomy
 
     b = await body_of(request)
@@ -478,10 +501,23 @@ async def session_autonomous(request: web.Request):
     sid = request.match_info["sid"]
     p.session(sid)
     on = bool(b.get("on", True))
-    out = autonomy.set_mode(p, sid, on)
+    if on:  # it approves for the person from then on: only they turn it on (off is safe from anyone)
+        approver_only(request)
+    kw = {}
+    if "minutes" in b:
+        try:
+            kw["minutes"] = float(b["minutes"] or 0)
+        except (TypeError, ValueError):
+            raise ApiError(400, "minutes must be a number") from None
+        if kw["minutes"] < 0:
+            raise ApiError(400, "minutes must be 0 or more")
+    out = autonomy.set_mode(p, sid, on, **kw)
     runner = _runner(request)
-    if on and not runner.busy(sid) and (any(out["settled"].values()) or runner._plan_unfinished(sid, after_failure=True)):
-        runner.prompt(sid, autonomy.TURNED_ON, delivery="steer")
+    timed = on and bool(kw.get("minutes")) and bool(p.store.find("message", session_id=sid, limit=1))
+    if on and not runner.busy(sid) and (any(out["settled"].values()) or timed
+                                        or runner._plan_unfinished(sid, after_failure=True)):
+        p.store.update("session", sid, {"metadata": {"idle_turns": 0}})  # the person's click, not a stalled run
+        runner.prompt(sid, autonomy.TURNED_ON, delivery="steer", synthetic=True, hidden=True, said="")
         out["resumed"] = True
     return ok(out)
 

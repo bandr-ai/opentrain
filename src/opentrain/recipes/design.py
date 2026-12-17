@@ -48,8 +48,9 @@ class Source:
     url: str
     """A link the agent read or found (https://...), ``project:<name>`` for the person's own data here,
     ``library:<id>`` for a saved recipe, ``run:<name>`` or
-    ``measured:<note>`` for a measured run, ``said:<their words>`` for what the person said, or
-    ``default:<what>`` for an OpenTrain default (shown as a default, not as evidence)."""
+    ``measured:<note>`` for a measured run, ``said:<their words>`` for what the person said,
+    ``approved:<step words>`` for a plan step the person approved, or ``default:<what>`` for an OpenTrain default
+    (shown as a default, not as evidence)."""
 
 
 @dataclass
@@ -124,7 +125,8 @@ def _text(v: Any, name: str, cap: int = 400, required: bool = True, problems: li
     return s
 
 
-SOURCE_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:", "said:", "default:")
+SOURCE_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:", "said:", "approved:",
+                "default:")
 DATA_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:")
 """``project:<name>`` is the person's own data here: a dataset in this project by name, or ``project:traces``,
 ``project:attempts``, ``project:tasks`` for a coding project's sessions, agent attempts and mined tasks."""
@@ -132,7 +134,7 @@ DATA_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:"
 
 LINK_FORMS = {"https://": "https://…", "http://": "http://…", "project:": "project:<name>",
               "library:": "library:<id>", "run:": "run:<name>", "measured:": "measured:<note>",
-              "said:": "said:<their words>", "default:": "default:<what>"}
+              "said:": "said:<their words>", "approved:": "approved:<step words>", "default:": "default:<what>"}
 """Each source kind as it is written, prefix included: the refusal shows these, so the fix is copied, not guessed."""
 
 
@@ -295,6 +297,8 @@ def _source(url: str) -> str:
         return f"OpenTrain default ({url[8:]})"
     if url.startswith("said:"):
         return f"you said: \u201c{url[5:].strip()}\u201d"
+    if url.startswith("approved:"):
+        return f"you approved: \u201c{url[9:].strip()}\u201d (plan)"
     if url.startswith("project:"):
         return f"your own data: {url[8:].strip()} (only its name and size are in the recipe)"
     return url

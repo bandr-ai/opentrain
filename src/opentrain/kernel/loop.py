@@ -28,11 +28,13 @@ difference.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -77,6 +79,7 @@ class Turn:
     guard: LoopGuard = field(default_factory=LoopGuard)  # keeps the turn from going round in circles
     nudges: int = 0  # reminders given this turn to carry on with an approved plan
     nudge_part: str | None = None  # the newest reminder's part: a reply to it with no tool call ends the nudging
+    idle: int = 0  # a timed autonomous run: reminders in a row answered with no tool call
     too_long: bool = False  # compaction could not bring the history under the limit this turn
     process: Any = None  # an agent provider's subprocess
     calls: set = field(default_factory=set)  # tool calls from an agent provider, still running
@@ -85,6 +88,120 @@ class Turn:
 
 
 # outside agents get no system reminders: tell them to check instead of waiting for one
+REPEAT_WINDOW = 120.0
+"""Seconds a finished call to a costly operation is remembered, so the same call again returns its result."""
+INTERRUPTED_KEPT = 24 * 3600.0
+"""How long a call a restart or shutdown cut off is remembered, until the call is made again and told so: a resumed
+chat may re-issue it long after the restart, and the notice is given once, so keeping it costs nothing."""
+
+RESTARTED_CALL = ("This same call was in progress when the server restarted, so it may have started work. Check `jobs` "
+                  "(and `gpus`) before calling it again; nothing ran now.")
+RESTARTED_SAME = ("A call with this operation and these arguments was in progress when the server restarted ({ago} s "
+                  "ago, made {made} s ago), so it may have started work; nothing ran now. Check `jobs` (and `gpus`) "
+                  "and its results before running it again: sent again, it runs.")
+
+
+class Repeats:
+    """Calls from an agent provider (through the MCP bridge) to operations that start work, spend or delete
+    (``opentrain.ot.COSTLY``) run once. Claude Code repeats a call marked read-only that was in flight when its MCP
+    connection dropped, and every OpenTrain tool is marked read-only for its own CLI sessions (kernel/bridge.py), so
+    a training launch or a subagent could otherwise start twice. A call is the CLI's own call id when it sends one
+    (Claude Code ``claudecode/toolUseId``, Codex ``itemId``); otherwise the chat, the operation and its arguments.
+    The same call while the first runs waits for it; after it, within ``REPEAT_WINDOW``, gets its result. A call
+    that failed is forgotten when it ends, so it can be tried again. Only calls through the bridge are checked: a
+    call from the ``ot`` CLI, the app or a test is never replayed, and the same arguments again there are a new call
+    (a second eval after the dataset changed).
+
+    Calls are kept in the project store (``repeat`` rows: when made and ended, and the result), so a call replayed
+    on reconnect after a server restart does not run twice either. One still in flight when the server stopped is
+    marked interrupted on startup, and the same call again is told so instead of run; so is one the server's
+    shutdown cut off once its tool had begun (``stopping``, ``begin``), rather than being forgotten as failed. A
+    resumed CLI session re-issues such a call under a new id: the first call with its operation and arguments
+    (``same``) is told it was interrupted, and a call after that runs."""
+
+    def __init__(self, store: Any, window: float = REPEAT_WINDOW,
+                 stopping: Callable[[], bool] = lambda: False) -> None:
+        self.store, self.window, self.stopping = store, window, stopping
+        self.running: dict[str, tuple[float, asyncio.Future]] = {}  # made, result
+        self.begun: set[str] = set()  # calls whose tool has started running
+        for row in store.find("repeat"):
+            if row.get("ended") is None:  # the server stopped while it ran: the window starts now
+                store.update("repeat", row["id"], {"ended": _now(), "interrupted": True})
+
+    @staticmethod
+    def key(sid: str, name: str, args: dict[str, Any], call_id: str | None) -> str | None:
+        """``call_id``: the CLI's id for the call, "" for a bridge call without one, None for a call not made
+        through the bridge (never held back)."""
+        from opentrain.ot import COSTLY
+
+        if call_id is None or name not in COSTLY:
+            return None
+        parts = [sid, "id", call_id] if call_id else [sid, name, json.dumps(args, sort_keys=True, default=str)]
+        return "repeat_" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
+
+    async def once(self, key: str | None, call: Any, same: str | None = None) -> ToolResult:
+        """``same``: the key of the call's chat, operation and arguments without its id."""
+        if key is None:
+            return await call()
+        now = _now()
+        for row in self.store.find("repeat"):
+            keep = INTERRUPTED_KEPT if row.get("interrupted") and not row.get("told") else self.window
+            if row.get("ended") is not None and now - row["ended"] > keep:
+                self.store.delete("repeat", row["id"])
+        if key in self.running:
+            made, fut = self.running[key]
+            first = await asyncio.shield(fut)
+            return self._again(now - made, first.output, first.title, first.metadata)
+        if row := self.store.get("repeat", key):
+            if not row.get("interrupted"):
+                return self._again(now - row["made"], row["output"], row.get("title"), row.get("metadata") or {})
+            if not row.get("told"):  # said once; the same call after that runs
+                self.store.update("repeat", key, {"told": True})
+                return ToolResult(RESTARTED_CALL, title="not run again", metadata={"error": True})
+            self.store.delete("repeat", key)
+        if same and (cut := next((r for r in self.store.find("repeat")
+                                  if r.get("same") == same and r.get("interrupted") and not r.get("told")), None)):
+            self.store.update("repeat", cut["id"], {"told": True})
+            return ToolResult(RESTARTED_SAME.format(ago=round(now - cut["ended"]), made=round(now - cut["made"])),
+                              title="not run again", metadata={"error": True})
+        fut = asyncio.get_running_loop().create_future()
+        self.running[key] = (now, fut)
+        self.store.create("repeat", {"id": key, "made": now, "same": same})
+        try:
+            res = await call()
+        except BaseException as exc:
+            self._forget(key)
+            fut.set_result(ToolResult(f"The same call made a moment ago ended without a result ({type(exc).__name__}"
+                                      f"{': ' + str(exc) if str(exc) else ''}); check what it started before "
+                                      "calling again.", metadata={"error": True}))
+            raise
+        fut.set_result(res)  # first: a call waiting on this one never hangs on the store below
+        if res.metadata.get("error"):
+            self._forget(key)
+        else:
+            self.running.pop(key, None)
+            self.begun.discard(key)
+            self.store.update("repeat", key, {"ended": _now(), "output": res.output, "title": res.title,
+                                              "metadata": res.metadata})
+        return res
+
+    def begin(self, key: str | None) -> None:
+        """The call's tool starts running: from here a shutdown may have cut off work it started."""
+        if key is not None:
+            self.begun.add(key)
+
+    def _forget(self, key: str) -> None:
+        self.running.pop(key, None)
+        if not (key in self.begun and self.stopping()):  # else left unfinished: startup marks it interrupted
+            self.store.delete("repeat", key)
+        self.begun.discard(key)
+
+    @staticmethod
+    def _again(ago: float, output: str, title: str | None, metadata: dict[str, Any]) -> ToolResult:
+        return ToolResult(f"Same call as one made {round(ago)} s ago; returning its result, nothing ran twice.\n\n"
+                          f"{output}", title=title, metadata=metadata)
+
+
 OUTSIDE_WAIT = re.compile(r"(?i)you will get a system reminder[^.]*\.(\s*Do not poll\.)?")
 
 
@@ -100,11 +217,13 @@ class Runner:
         self.tasks: dict[str, asyncio.Task] = {}
         self.turns: dict[str, Turn] = {}
         self.heard: dict[str, list[tuple[str, str | None]]] = {}  # written during a turn, not yet handed over
+        self.repeats = Repeats(self.store, stopping=self._server_stopping)
         cut = self._settle_crashed()
         self.resumed: Any = None  # the restart's leftovers being taken up (a concurrent future)
         if self.loop is not None:  # once the server runs (its jobs service too), take up what the restart left,
             # off the event loop: it reads every plan, page and inbox item
             self.resumed = asyncio.run_coroutine_threadsafe(asyncio.to_thread(self._resume, cut), self.loop)
+            self.watching = asyncio.run_coroutine_threadsafe(self._watch_deadlines(), self.loop)
 
     # ------------------------------------------------------------------ admission
 
@@ -156,7 +275,11 @@ class Runner:
             self.wake(sid)
 
     def prompt(self, sid: str, text: str, *, delivery: str = "steer", agent: str | None = None,
-               model: str | None = None, synthetic: bool = False, files: list[str] | None = None) -> dict[str, Any]:
+               model: str | None = None, synthetic: bool = False, files: list[str] | None = None,
+               hidden: bool = False, said: str | None = None, approved: list[str] | None = None) -> dict[str, Any]:
+        """``said``: what of ``text`` the person typed, when not all of it (a decision's pick and note, a command line; ""
+        for a button's own words), kept on the message: only what they typed is ever quoted as theirs. ``approved``:
+        the plan steps the person approved with this message, kept on it the same way."""
         self.project.session(sid)
         if delivery not in ("steer", "queue"):
             raise ValueError("delivery must be steer or queue")
@@ -164,7 +287,10 @@ class Runner:
         if patch:
             self.store.update("session", sid, patch)
         item = self.store.create("inbox", {"session_id": sid, "text": text, "delivery": delivery, "status": "pending",
-                                           "synthetic": synthetic, "files": files or [], "time": {"created": _now()}})
+                                           "synthetic": synthetic, "files": files or [], "time": {"created": _now()},
+                                           **({"said": said} if said is not None else {}),
+                                           **({"approved": approved} if approved else {}),
+                                           **({"hidden": True} if hidden and synthetic else {})})
         if not synthetic and delivery == "steer" and self._waiting_on_person(sid):
             # The turn is blocked on a proposal, question or permission, so a steering message would
             # sit in the inbox until someone clicks. The message is the answer: show it now and hand
@@ -220,6 +346,8 @@ class Runner:
         from opentrain.kernel import autonomy
 
         sid = turn.session_id
+        if self._timed_root(sid):
+            return self._timed_nudge(turn)
         given = int((self.project.session(sid).get("metadata") or {}).get("auto_nudges") or 0)
         if given >= self.AUTO_NUDGES or self._stopped_this_turn(turn):
             return False  # it stopped something on purpose: that is a decision, not a pause
@@ -232,7 +360,129 @@ class Runner:
         if self._declined(turn) and not asked:  # still asking nobody is not a decision; anything else is
             return False
         self.store.update("session", sid, {"metadata": {"auto_nudges": given + 1}})
-        return self._remind(turn, autonomy.NUDGE)
+        return self._remind(turn, autonomy.NUDGE, hidden=True)
+
+    def _timed_root(self, sid: str) -> bool:
+        """A chat (not a subagent: it reports back to its parent) in autonomous mode with a time limit."""
+        from opentrain.kernel import autonomy
+        from opentrain.kernel.plan import root_session
+
+        try:
+            return root_session(self.project, sid) == sid and autonomy.deadline(self.project, sid) is not None
+        except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
+            return False
+
+    def _timed_nudge(self, turn: Turn) -> bool:
+        """Autonomous mode with a time limit: until it is up, push the agent on even past finished work (check it,
+        improve it toward the goal); once it is up, tell it once to wrap up and push no more. A run that answers
+        ``autonomy.TIMED_IDLE`` reminders in a row with words only has nothing left to try, and ends early."""
+        from opentrain.kernel import autonomy
+
+        sid = turn.session_id
+        if self._stopped_this_turn(turn):
+            return False  # it stopped something on purpose: that is a decision, not a pause
+        autonomy.settle_waiting(self.project, sid)
+        left = autonomy.time_left(self.project, sid) or 0.0
+        if left <= 0:
+            return False  # the cutoff (``_watch_deadlines``) stops the work and asks for the final report
+        jobs = self.project.services.get("jobs")
+        if (jobs is not None and jobs.list(sid, active=True)) or self._waiting_on_person(sid):
+            return False  # a job's result (or the person's own yes) wakes the chat again
+        turn.idle = turn.idle + 1 if self._declined(turn) else 0
+        if turn.idle >= autonomy.TIMED_IDLE:
+            return False
+        return self._remind(turn, autonomy.KEEP_GOING.format(left=autonomy.say_left(left)), hidden=True)
+
+    def _out_of_time(self, sid: str) -> bool:
+        """No more tool calls, in the chat or any of its subagents: a timed run's time is up, or its final report
+        is being written."""
+        from opentrain.kernel import autonomy
+        from opentrain.kernel.plan import root_session
+
+        try:
+            root = root_session(self.project, sid)
+            if (self.project.session(root).get("metadata") or {}).get("auto_reporting"):
+                return True
+            return self._timed_root(root) and (autonomy.time_left(self.project, root) or 0) <= 0
+        except Exception:  # noqa: BLE001 - a check is a help, never a reason to fail a call
+            return False
+
+    DEADLINE_EVERY = 15.0  # seconds between checks for timed autonomous runs whose time is up
+
+    async def _watch_deadlines(self) -> None:
+        """Cut off every timed autonomous run whose time is up, also one whose deadline passed while the server
+        was down."""
+        while True:
+            try:
+                await self.sweep_deadlines()
+            except Exception:  # noqa: BLE001 - the watch never dies; the next round tries again
+                log.exception("deadline watch failed")
+            await asyncio.sleep(self.DEADLINE_EVERY)
+
+    async def sweep_deadlines(self) -> list[str]:
+        """One round of the watch: cut off the timed runs whose time is up. Returns their chats."""
+        now, cut = _now(), []
+        for s in self.store.find("session"):
+            meta = s.get("metadata") or {}
+            if s.get("parent_id") or not meta.get("autonomous") or meta.get("auto_cut"):
+                continue
+            if meta.get("auto_minutes") and meta.get("auto_until") and float(meta["auto_until"]) <= now:
+                await self.cutoff(s["id"])
+                cut.append(s["id"])
+        return cut
+
+    async def cutoff(self, sid: str) -> dict[str, Any]:
+        """The hard end of a timed autonomous run: stop the turn and the chat's subagents, cancel every job of the
+        chat (a training run ends at its next step and keeps its adapter; anything else outright), drop what waits
+        on an answer, turn autonomous mode off, and give the agent one turn with no tools for the final report."""
+        from opentrain.kernel import autonomy
+
+        if (self.project.session(sid).get("metadata") or {}).get("auto_cut"):
+            return {}
+        self.store.update("session", sid, {"metadata": {"auto_cut": True}})
+        children = [c["id"] for c in self.store.find("session", parent_id=sid)]
+        jobs = self.project.services.get("jobs")
+        stopped: list[str] = []
+        for s in [sid, *children]:
+            for j in jobs.list(s, active=True) if jobs is not None else []:
+                try:
+                    jobs.cancel(j["id"], by="the time limit", keep=j.get("kind") == "train", quiet=True)
+                    if j.get("kind") != "subagent":
+                        stopped.append(str(j.get("title") or j.get("kind") or j["id"]))
+                except Exception:  # noqa: BLE001 - one job that cannot be stopped does not keep the rest running
+                    log.exception("could not cancel job %s", j.get("id"))
+        for child in children:
+            await self.interrupt(child)
+        await self.interrupt(sid)
+        svc = self.project.services
+        for s in [sid, *children]:  # nobody will answer these now
+            for name in ("proposals", "questions", "permissions"):
+                for w in svc[name].pending(s) if svc.get(name) else []:
+                    try:
+                        if name == "questions":
+                            svc[name].reply(w["id"], None, rejected=True)
+                        else:
+                            svc[name].reply(w["id"], "skip" if name == "proposals" else "reject", autonomy.OUT_OF_TIME)
+                    except Exception:  # noqa: BLE001 - a turn that is gone already closed it
+                        pass
+        autonomy.set_mode(self.project, sid, False)  # from here the person decides
+        self.store.update("session", sid, {"metadata": {"auto_reporting": True, "idle_turns": 0}})
+        said = f" and cancelled {len(stopped)} running job{'s' if len(stopped) != 1 else ''} ({', '.join(stopped)})" \
+            if stopped else ""
+        cost = float(self.project.session(sid).get("cost") or 0)
+        self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat"), delivery="queue",
+                    synthetic=True, hidden=True)
+        return {"stopped_jobs": stopped}
+
+    def _timed_continue(self, sid: str) -> None:
+        """A timed autonomous run whose turn ended at the step limit with time left goes on in a new turn."""
+        from opentrain.kernel import autonomy
+
+        if self._timed_root(sid) and (autonomy.time_left(self.project, sid) or 0) > 0 and not self._pending(sid):
+            left = autonomy.time_left(self.project, sid) or 0
+            self.store.create("inbox", {"session_id": sid, "text": autonomy.KEEP_GOING.format(left=autonomy.say_left(left)),
+                                        "delivery": "queue", "status": "pending", "synthetic": True, "hidden": True,
+                                        "files": [], "time": {"created": _now()}})
 
     SHIP_TOOLS = frozenset({"dataset_promote", "version_propose"})
 
@@ -260,10 +510,11 @@ class Runner:
         except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
             return False
 
-    def _remind(self, turn: Turn, text: str) -> bool:
+    def _remind(self, turn: Turn, text: str, hidden: bool = False) -> bool:
         sid = turn.session_id
         turn.nudges += 1
-        msg = self.store.create("message", {"session_id": sid, "role": "synthetic", "time": {"created": _now()}})
+        msg = self.store.create("message", {"session_id": sid, "role": "synthetic", "time": {"created": _now()},
+                                            **({"hidden": True} if hidden else {})})
         part = self.store.create("part", {"session_id": sid, "message_id": msg["id"], "type": "text",
                                           "text": text, "time": {"created": _now()}})
         turn.nudge_part = part["id"]
@@ -415,6 +666,32 @@ class Runner:
             pass
         return True
 
+    async def stop(self, sid: str) -> dict[str, Any]:
+        """The person's Stop: the turn is interrupted, and so is every subagent of the chat that is working: those
+        running as jobs (their jobs are cancelled without waking this chat) and one the turn waited on inline
+        (``subagent wait=true``, recipe design). The agent was told a background subagent's report reaches it:
+        it is told at its next turn that none will. Other jobs (training, GPUs, evals) go on: they are returned,
+        so the person is shown what is still running."""
+        jobs = self.project.services["jobs"]
+        active = jobs.list(sid, active=True)
+        followed = [j for j in active if j.get("kind") == "subagent"]
+        for j in followed:
+            jobs.cancel(j["id"], quiet=True)
+        # the inline ones first: then the turn's cancelled call finds its subagent idle and starts no job for it
+        inline = [c["id"] for c in self.store.find("session", parent_id=sid) if self.busy(c["id"])
+                  and c["id"] not in {j.get("subagent_session") for j in followed}]
+        for child in inline:
+            await self.interrupt(child)
+        interrupted = await self.interrupt(sid)
+        if followed:  # delivered, not queued: it waits for the next turn and wakes no one
+            names = ", ".join(f"{j.get('title') or j['id']} ({j['id']})" for j in followed)
+            self._deliver([self.store.create("inbox", {
+                "session_id": sid, "text": f"Stopped by the person: subagent {names}. No report will come from it.",
+                "delivery": "queue", "status": "pending", "synthetic": True, "files": [], "time": {"created": _now()}})])
+        return {"interrupted": interrupted, "subagents": len(followed) + len(inline),
+                "running": [{k: j.get(k) for k in ("id", "kind", "title", "detail", "progress")}
+                            for j in active if j.get("kind") != "subagent"]}
+
     async def wait_idle(self, sid: str, timeout: float | None = None) -> None:
         t = self.tasks.get(sid)
         if t and not t.done():
@@ -437,10 +714,17 @@ class Runner:
             role = "synthetic" if it.get("synthetic") else "user"
             msg = self.store.create("message", {"session_id": it["session_id"], "role": role,
                                                 "time": {"created": _now()}, "inbox_id": it["id"],
-                                                **({"answered_in_turn": True} if answered else {})})
+                                                **({"said": it["said"]} if "said" in it else {}),
+                                                **({"approved": it["approved"]} if it.get("approved") else {}),
+                                                **({"answered_in_turn": True} if answered else {}),
+                                                **({"hidden": True} if it.get("hidden") else {})})
             self.store.create("part", {"session_id": it["session_id"], "message_id": msg["id"], "type": "text",
                                        "text": it["text"], "time": {"created": _now()}})
             self.store.update("inbox", it["id"], {"status": "delivered", "message_id": msg["id"]})
+
+    def _server_stopping(self) -> bool:
+        stop = getattr(self.project.services.get("hub"), "stop_event", None)
+        return bool(stop and stop.is_set())
 
     async def _drain(self, sid: str) -> None:
         self._status(sid, "busy")
@@ -453,13 +737,19 @@ class Runner:
                 if items:
                     self._deliver(items)
                 await self._turn(sid, person=bool(left) or any(not i.get("synthetic") for i in items))
+                meta = self.project.session(sid).get("metadata") or {}
+                if meta.get("auto_reporting"):
+                    self.store.update("session", sid, {"metadata": {"auto_reporting": None}})  # the report is written
+                    last = self.store.find("message", session_id=sid, newest_first=True, limit=1)
+                    if last and last[0].get("role") == "assistant":  # shown as the run's report card
+                        self.store.update("message", last[0]["id"], {"auto_report": {"minutes": meta.get("auto_minutes")}})
         except asyncio.CancelledError:
             hub = self.project.services.get("hub")
-            stopping = getattr(hub, "stop_event", None)
-            if stopping and stopping.is_set():  # the next start takes this chat up again (``_resume``)
+            stopping = self._server_stopping()
+            if stopping:  # the next start takes this chat up again (``_resume``)
                 self.store.update("session", sid, {"metadata": {"cut_by_restart": True}})
             self._close_turn(sid, "interrupted", ("interrupted: the server restarted" if getattr(hub, "restart_requested", "")
-                                                  else "interrupted: the server stopped") if (stopping and stopping.is_set())
+                                                  else "interrupted: the server stopped") if stopping
                              else "interrupted by the user")
         except Exception as exc:  # the loop never dies silently
             log.exception("turn failed")
@@ -598,8 +888,9 @@ class Runner:
                 steer = self._pending(sid, "steer")
                 if steer:
                     self._deliver(steer)
-            last = steps >= agent.steps
-            extra = [MAX_STEPS_NOTE] if last else []
+            reporting = bool((self.project.session(sid).get("metadata") or {}).get("auto_reporting"))
+            last = steps >= agent.steps or reporting  # the final report of a timed run: no tools
+            extra = [MAX_STEPS_NOTE] if last and not reporting else []
             system = system_prompt(self.project, agent, extra, sid)
             specs = [llm.ToolSpec(t.name, t.description, t.schema) for t in tools]
             history = self.history(sid)
@@ -619,6 +910,8 @@ class Runner:
                 await self._run_calls(turn, agent, calls)
             if not calls and finish == "stop" and not last and self._nudge(turn):
                 continue  # replied in text with an approved plan unfinished and nothing running: carry on
+            if last and not reporting:
+                self._timed_continue(sid)
             if not calls or finish in ("error", "length") or last:
                 break
             if turn.guard.stop:
@@ -687,10 +980,14 @@ class Runner:
     def _account(self, sid: str, mid: str, usage: llm.Usage, cost: float) -> None:
         s = self.project.session(sid)
         tok = s.get("tokens") or {}
+        # every billing type is kept: cache writes cost more than plain input (1.25x, or 2x on the 1-hour TTL)
+        # and are often the largest part of a long chat's bill
         self.store.update("session", sid, {"cost": round((s.get("cost") or 0.0) + cost, 6),
                                            "tokens": {"input": tok.get("input", 0) + usage.input,
                                                       "output": tok.get("output", 0) + usage.output,
-                                                      "cache_read": tok.get("cache_read", 0) + (usage.cache_read or 0)}})
+                                                      "cache_read": tok.get("cache_read", 0) + (usage.cache_read or 0),
+                                                      "cache_write": tok.get("cache_write", 0) + (usage.cache_write or 0),
+                                                      "requests": tok.get("requests", 0) + (usage.requests or 0)}})
 
     # ------------------------------------------------------------------ parts
 
@@ -762,10 +1059,15 @@ class Runner:
                                           "type": "tool", "tool": tool})
 
     async def _execute(self, turn: Turn, agent: Any, name: str, args: dict[str, Any], call_id: str,
-                       part: dict[str, Any], error: str | None = None) -> ToolResult:
+                       part: dict[str, Any], error: str | None = None,
+                       begin: Callable[[], None] | None = None) -> ToolResult:
         ctx = ToolContext(self.project, turn.session_id, turn.message_id or "", call_id, agent, part_id=part["id"],
                           loop=asyncio.get_running_loop())
         refused = turn.guard.refusal(name, args)
+        if not refused and self._out_of_time(turn.session_id):
+            from opentrain.kernel import autonomy
+
+            refused = autonomy.OUT_OF_TIME
         if error and not refused:  # a call the verb layer could not resolve failed all the same: the guard
             refused = error  # counts it, or a model that repeats it is never stopped (707 times on 2026-12-08)
             if note := turn.guard.record(name, args, error, failed=True):
@@ -781,7 +1083,7 @@ class Runner:
             title = tool.title(args) if tool.title else None
             if title:
                 self.store.update("part", part["id"], {"tool": {"title": title}})
-            result = await run(tool, ctx, args)
+            result = await run(tool, ctx, args, begin)
             if not tool.verbatim:  # its own words name operations: say them as verbs
                 result = ToolResult(speak(result.output), title=result.title, metadata=result.metadata)
             note = turn.guard.record(name, args, result.output, failed=bool(result.metadata.get("error")))
@@ -812,8 +1114,17 @@ class Runner:
                 self.store.update("message", mid, {"answered_in_turn": True})
         return " ".join(f'"{t}"' for t, _ in items)
 
-    async def external_tool_call(self, sid: str, name: str, args: dict[str, Any], call_id: str) -> ToolResult:
-        """A tool call from an agent provider (through the MCP bridge), recorded in the current turn."""
+    async def external_tool_call(self, sid: str, name: str, args: dict[str, Any], call_id: str,
+                                 repeat_id: str | None = None) -> ToolResult:
+        """A tool call from an agent provider (through the MCP bridge), recorded in the current turn. A costly call
+        made again through the bridge runs once (``Repeats``, ``repeat_id``)."""
+        op, op_args = self._resolve(name, args)[:2]
+        key = Repeats.key(sid, op, op_args, repeat_id)
+        return await self.repeats.once(key, lambda: self._external_tool_call(sid, name, args, call_id, key),
+                                       Repeats.key(sid, op, op_args, ""))
+
+    async def _external_tool_call(self, sid: str, name: str, args: dict[str, Any], call_id: str,
+                                  key: str | None) -> ToolResult:
         turn = self.turns.get(sid)
         if turn is None or turn.message_id is None:
             raise ToolError("no turn is running in this session")
@@ -828,7 +1139,7 @@ class Runner:
                                                             "time": {"end": _now()}}})
             return ToolResult(msg, metadata={"error": True})
         task = asyncio.get_running_loop().create_task(self._execute(turn, agent, name, args, call_id, part,
-                                                                    error=error))
+                                                                    error=error, begin=lambda: self.repeats.begin(key)))
         turn.calls.add(task)
         task.add_done_callback(turn.calls.discard)
         if turn.interjected is None:
@@ -859,9 +1170,16 @@ class Runner:
         finally:
             heard.cancel()
 
-    async def outside_call(self, name: str, args: dict[str, Any]) -> ToolResult:
+    async def outside_call(self, name: str, args: dict[str, Any], repeat_id: str | None = None) -> ToolResult:
         """A tool call from an agent outside OpenTrain (``opentrain mcp``), recorded as one message in
-        the project's "outside" session so the web app shows it like any other step."""
+        the project's "outside" session so the web app shows it like any other step. A costly call made again
+        runs once (``Repeats``)."""
+        op, op_args = self._resolve(name, args)[:2]
+        key = Repeats.key("outside", op, op_args, repeat_id)
+        return await self.repeats.once(key, lambda: self._outside_call(name, args, key),
+                                       Repeats.key("outside", op, op_args, ""))
+
+    async def _outside_call(self, name: str, args: dict[str, Any], key: str | None) -> ToolResult:
         sid = self.outside_session()
         agent = self.project.services["agents"].get("outside")
         call_id = f"out_{uuid.uuid4().hex[:16]}"
@@ -872,7 +1190,8 @@ class Runner:
         name, args, called, error = self._resolve(name, args)
         part = self._tool_part(turn, name, args, call_id, called)
         try:
-            res = await self._execute(turn, agent, name, args, call_id, part, error=error)
+            res = await self._execute(turn, agent, name, args, call_id, part, error=error,
+                                      begin=lambda: self.repeats.begin(key))
             res.output = OUTSIDE_WAIT.sub("It runs on the OpenTrain server: wait for it with `jobs wait` (training and "
                                           "cold starts take minutes).", res.output)
             return res

@@ -122,11 +122,11 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
     return out
 
 
-def plan_approve(ctx: ToolContext, quote: str) -> Any:
+def plan_approve(ctx: ToolContext, quote: str, skip: list[str] | None = None) -> Any:
     from opentrain.kernel.plan import PlanError, approve_from_reply
 
     try:
-        out = approve_from_reply(ctx.project, ctx.session_id, quote)
+        out = approve_from_reply(ctx.project, ctx.session_id, quote, skip)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
     return {**out, "note": "Approved in the person's words. Run its first step now and carry on to the end."}
@@ -446,13 +446,17 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
     """Any base model on the Hugging Face Hub, each with its size and how it trains on this chat's trainer (as it
     is, a smoke run first, or the route: another trainer, a framework). Originals only unless ``finetunes``."""
     from opentrain.kernel import trainfile
+    from opentrain.kernel.tools.research import leaves
     from opentrain.recipes import models
     from opentrain.recipes.support import support
 
+    if why := leaves(ctx, [x for x in (query, author) if x]):
+        raise ToolError(why)
     trainer = trainer or trainfile.for_chat(ctx.project, ctx.session_id).trainer
+    failed: list[str] = []
     try:
         found = models.search(query, limit=limit if max_b is None else min(50, limit * 3), sort=sort, author=author,
-                              originals=not finetunes)
+                              originals=not finetunes, failed=failed)
     except OSError as exc:
         raise ToolError(f"The Hugging Face Hub did not answer ({exc}); any model id still works with "
                         "`recipe trainer base_model=<id>`, which reads it from the Hub when it answers.") from None
@@ -464,10 +468,20 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
         out.append({**{k: v for k, v in m.items() if v not in (None, "")}, "url": f"{models.HF}/{m['id']}",
                     "trains": sup.status, **({"how": sup.said()} if sup.status != "ready" else {})})
     res = {"trainer": trainer, "models": out,
-           "note": ("Originals only: models released by the lab that made them. finetunes=true adds community "
-                    "fine-tunes, quantized copies and merges, for when the evidence favours one. " if not finetunes
+           "note": ("Originals only: models built by their org on its own repo or built on by it, then those whose "
+                    "lineage nothing records. finetunes=true adds community fine-tunes, mirrors, quantized copies and "
+                    "merges, for when the evidence favours one. " if not finetunes
                     else "") + "Any of these, or any other Hugging Face id: `recipe trainer base_model=<id>` picks "
                                "it for this chat."}
+    if any(m.get("kind") == "unknown" for m in out):
+        res["note"] += (" kind: unknown is a repo whose lineage neither the Hub's tags nor its weights settle: a "
+                        "re-saved copy and a release its org builds nothing on look alike there. Judge by author, "
+                        "downloads, likes, gated and created, and check its card before relying on one.")
+    if any(m.get("kind") == "mirror" for m in out):
+        res["note"] += " kind: mirror holds the very weights of `of`, uploaded earlier: prefer `of`."
+    if failed:
+        res["note"] += (" Not searched: " + "; ".join(failed) + ", so models listed only there are missing: search "
+                        "again before concluding a model is not on the Hub.")
     from opentrain.kernel.tools.research import note_links
 
     note_links(ctx, res)  # a model found here is one a recipe may cite
@@ -549,7 +563,7 @@ def backends(ctx: ToolContext) -> Any:
     return out
 
 
-UNTESTED = ("trl", "art", "skyrl", "river")
+UNTESTED = ("trl", "unsloth", "art", "skyrl", "river")
 """Frameworks whose loops have only run in tests with fakes, never on a real GPU: the agent is told so."""
 
 
@@ -1450,7 +1464,10 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     if examples and (method or "sft") == "sft" and tf.trainer != "fake":
         why = data_check(data)
         if why:
+            from opentrain.kernel.integrity import _sha
+
             out["data_check"] = why
+            out["check_sha"] = _sha(data)
     framework, settings = split_choice(extra, getattr(tf, "framework", ""))
     if examples and ok:
         kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "method": method,
@@ -1561,7 +1578,9 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     if not est.get("examples"):
         raise ToolError("no training set; run data_build from imported traces (no tasks required), or sample_run then data_build")
     if est.get("data_check"):  # before anyone is asked to approve a spend
-        override_data_check = _data_check_gate(ctx, est["data_check"], override_data_check)
+        override_data_check = await _data_check_gate(ctx, est["data_check"], override_data_check, est["check_sha"])
+    else:
+        override_data_check = None
     step = _plan_step(ctx, "train", smoke=smoke)
     remote = est["trainer"] not in ("local", "fake")
     if remote:
@@ -1574,13 +1593,17 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     srv = await asyncio.to_thread(_server, ctx)
     r = await asyncio.to_thread(_refuse(srv.t_train_launch), epochs, lora_rank, learning_rate, method, extra,
                                 batch_size, smoke, max_tokens, None if smoke else est.get("measured"),
-                                override_data_check)
+                                override_data_check, **({"check_sha": est["check_sha"]} if override_data_check else {}))
     title = f"{'smoke run: ' if smoke else ''}{est['base_model']} on {est['trainer']}"
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
     fw_name = (est.get("trainer_runs") or {}).get("framework")
     ctx.project.store.update("job", job["id"], {"method": method or "sft", "epochs": epochs,  # smoke: method only
+                                                "base_model": est["base_model"],
+                                                **({"estimate_minutes": r["estimate_minutes"]}
+                                                   if r.get("estimate_minutes") else {}),
                                                 **({"framework": fw_name} if fw_name else {}),
+                                                **({"shape": r["shape"]} if r.get("shape") else {}),
                                                 **({"skip_reason": skip_reason.strip()[:300]}
                                                    if (skip_reason or "").strip() else {})})
     _jobs(ctx).append_log(job["id"], rendering_note(est["base_model"], method or "sft", extra))
@@ -1599,14 +1622,53 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         "max_tokens": est["max_tokens"], "data_check_override": override_data_check or None,
         "settings": extra or None, "examples": est.get("examples"), "estimate_usd": r.get("estimate_usd"),
         "job_id": job["id"]})
+    differs = [] if smoke else design_diff(ctx, job["id"], method or "sft", est["base_model"], {
+        "epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate, "batch_size": batch_size,
+        "max_tokens": max_tokens, **(extra or {})})
     why = f" Estimate: {r['estimate']}" if r.get("estimate") else ""
+    if differs:
+        why += " Differs from the filed design: " + "; ".join(differs) + "."
+    if (graded := None if smoke else eval_of_design(ctx)):
+        why += f" Eval: {graded}; check they are the same check."
     if designed:
         why += f" Trained with the recipe {designed}: {method}" + (
             f"; not used, this trainer has no place for them: {', '.join(unused)}" if unused else "") + "."
     return ToolResult(f"Training job {job['id']} launched on {est['trainer']} (backend id {r['job_id']}, estimated "
                       f"${r['estimate_usd']:.2f}, counted in this chat's spend).{why} You will get a system reminder "
                       "when it ends; end your turn now unless there is other work." + notes, title="training launched",
-                      metadata={"job_id": job["id"], "estimate_usd": r["estimate_usd"]})
+                      metadata={"job_id": job["id"], "estimate_usd": r["estimate_usd"],
+                                **({"differs_from_design": differs} if differs else {})})
+
+
+def eval_of_design(ctx: ToolContext) -> str | None:
+    """The design's eval next to the grader that will score this run (``eval_against_design``), never a failure."""
+    from opentrain.kernel.runspace import training_set
+    from opentrain.kernel.tools.data import eval_against_design
+
+    try:
+        mpath = training_set(ctx.project.state, tf_run_id(ctx))[1]
+        return eval_against_design(ctx, json.loads(mpath.read_text()) if mpath.is_file() else None)
+    except Exception as e:  # noqa: BLE001 - a fact for the agent, never a reason to fail a paid launch
+        logging.getLogger("opentrain").warning("eval comparison failed: %s", e)
+        return None
+
+
+def design_diff(ctx: ToolContext, job_id: str, method: str, base_model: str, ran: dict[str, Any]) -> list[str]:
+    """How the run just launched differs from the chat's filed recipe design (``differs_from_design``), kept on
+    the job. A fact for the agent: it never stops or fails the launch."""
+    from opentrain.kernel.runspace import training_set
+    from opentrain.kernel.tools.data import differs_from_design
+
+    try:
+        mpath = training_set(ctx.project.state, tf_run_id(ctx))[1]
+        manifest = json.loads(mpath.read_text()) if mpath.is_file() else None
+        out = differs_from_design(ctx, method, base_model, ran, manifest)
+        if out:
+            ctx.project.store.update("job", job_id, {"differs_from_design": out})
+        return out
+    except Exception as e:  # noqa: BLE001 - the job is running and paid for whatever went wrong here
+        logging.getLogger("opentrain").warning("%s: design comparison failed: %s", job_id, e)
+        return []
 
 
 def rendering_note(base: str, method: str, extra: dict[str, Any] | None) -> str:
@@ -1637,7 +1699,11 @@ def job_status(ctx: ToolContext, job_id: str) -> Any:
     from opentrain.kernel.charts import for_agent
 
     out = {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
-                                 "version", "error", "result", "time")}
+                                 "estimate_minutes", "version", "error", "result", "time")}
+    rt = j.get("runtime") or {}
+    if j.get("observed") or rt:  # what the run measured about itself: pace, time left, GPU use, memory
+        out["observed"] = {**(j.get("observed") or {}), **{k: rt[k] for k in ("settings", "notices", "versions")
+                                                          if rt.get(k)}}
     charts = for_agent(j)
     if charts:
         out["charts"] = charts  # every series it reported, what is recommended, warnings, and what is shown
@@ -1704,7 +1770,7 @@ def _job_command(ctx: ToolContext, **kw: Any) -> ToolResult:
     return job_command(ctx, **kw)
 
 
-def job_stop(ctx: ToolContext, job_id: str, keep: bool = False) -> Any:
+def job_stop(ctx: ToolContext, job_id: str, keep: bool = True) -> Any:
     j = _jobs(ctx).cancel(job_id, by="the agent (job_stop)", keep=bool(keep))
     return {"id": j["id"], "state": j["state"], "detail": j.get("detail")}
 
@@ -1818,35 +1884,24 @@ def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
     return doctor.report(doctor.diagnose(signals), seen)
 
 
-def _data_check_gate(ctx: ToolContext, check: str, override: str | None) -> str | None:
-    """A training set that fails the data check stops once, with its numbers, so whoever decides sees them (a
-    set like this taught a 4B model to stop early on 2026-12-10). With the person in the chat, an override
-    counts only once they have written after that first refusal. In autonomous mode (or ``opentrain run
-    --yes``) nobody is there to ask: the agent decides, and its reason is recorded with the job as its own.
-    Returns the override as it is recorded, or None when the set passed."""
+async def _data_check_gate(ctx: ToolContext, check: str, override: str | None, digest: str) -> str:
+    """Show each dataset warning before an override. Interactive overrides require an explicit decision."""
     from opentrain.kernel import autonomy
 
-    if not (override or "").strip():
-        meta = (ctx.project.session(ctx.session_id) or {}).get("metadata") or {}
-        if not meta.get("data_check_refused_at"):
-            ctx.project.store.update("session", ctx.session_id,
-                                     {"metadata": {**meta, "data_check_refused_at": time.time()}})
-        raise ToolError(check + " To train on it anyway, pass override_data_check with why this set is still "
-                        "worth training on.")
+    meta = ctx.project.session(ctx.session_id).get("metadata") or {}
+    warning = [digest, check]
+    if meta.get("data_check_warning") != warning or not (override or "").strip():
+        ctx.project.store.update("session", ctx.session_id, {"metadata": {"data_check_warning": warning}})
+        raise ToolError(f"{check} To request an exception, pass override_data_check with a specific reason.")
+    reason = str(override).strip()
     if by := autonomy.approver(ctx.project, ctx.session_id):
-        return f"{override.strip()} (decided by the agent; {by})"
-    meta = (ctx.project.session(ctx.session_id) or {}).get("metadata") or {}
-    since = meta.get("data_check_refused_at")
-    if not since:
-        since = time.time()
-        ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "data_check_refused_at": since}})
-    spoke = any(not i.get("synthetic") and ((i.get("time") or {}).get("created") or 0) > since
-                for i in ctx.project.store.find("inbox", session_id=ctx.session_id))
-    if not spoke:
-        raise ToolError(f"{check} The person is here, so ask them: tell them in one line the numbers and the choice "
-                        "(teach more tasks first, or train on this set as it is), end your turn, and pass "
-                        "override_data_check once they answer.")
-    return override.strip()
+        return f"{reason} (decided by the agent; {by})"
+    perms = ctx.project.services.get("permissions")
+    if perms is None:
+        raise ToolError(f"{check} Approval required to train anyway.")
+    await perms.person(ctx, "data_check", [f"Train on this dataset anyway? {check} Reason: {reason}"],
+                       {"why": reason, "data_sha256": digest})
+    return reason
 
 
 def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolResult:
@@ -1925,12 +1980,23 @@ def versions(ctx: ToolContext) -> Any:
 
 
 def version_use(ctx: ToolContext, version: str) -> Any:
-    from opentrain.evals.registry import Registry
+    from opentrain.evals.registry import Registry, RegistryError
     from opentrain.serve.serving import use_version
 
     if version == "previous":
         v = Registry(ctx.project.state).revert("reverted by the train agent")
         return {"current": v.version if v else None}
+    if version != "current":
+        reg = Registry(ctx.project.state)
+        try:
+            v = reg.get(version)
+        except RegistryError as exc:
+            raise ToolError(str(exc)) from None
+        # serving is what the gate decides: only a promoted version, or one that was live before (a rollback)
+        if v.decision != "promoted" and not reg.was_live(version):
+            raise ToolError(f"{version} is not promoted (the gate said: {v.decision or 'nothing yet'}), so it "
+                            "cannot be served as opentrain/current. Run it through the gate (version_propose), "
+                            "or ask the person to switch it themselves (`opentrain model use`)")
     use_version(ctx.project.state, None if version == "current" else version, why="set by the train agent")
     return {"serving": version}
 
@@ -1996,7 +2062,8 @@ def tools() -> list[Tool]:
           title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model"), a.get("serve_gpu"),
                                                a.get("train_gpu")) if x), changes_state=True),
         T("model_search", "Search every base model on the Hugging Face Hub, each with its size and how it trains on "
-          "this chat's trainer. Originals from the labs by default; finetunes=true adds community fine-tunes. "
+          "this chat's trainer. Originals (built by their org on its own repo) and repos of unknown lineage by "
+          "default; finetunes=true adds community fine-tunes. "
           "query: words in the id (empty: the most downloaded); author: one org; sort: downloads, likes, trending "
           "or updated; max_b: largest size in billions; trainer: ask about another.",
           S({"query": {"type": "string"}, "author": {"type": "string"}, "sort": {"type": "string"},
@@ -2005,7 +2072,7 @@ def tools() -> list[Tool]:
           model_search, title=lambda a: "models: " + (a.get("query") or a.get("author") or "most downloaded")),
         T("backends", "Trainer backends: whether each can run here, which methods its loop runs, and whether it "
                       "trains the base model. Also which recipe settings each applies per method, and other "
-                      "frameworks that run there (TRL, ART, SkyRL on modal: pick one with settings "
+                      "frameworks that run there (TRL, Unsloth, ART, SkyRL on modal: pick one with settings "
                       "{\"framework\": name}; these and River are untested on a real GPU).", S(),
           backends),
         T("record_query", "Past runs: triggers, data, recipes, spend, scores, gate decisions.",
@@ -2141,11 +2208,14 @@ def tools() -> list[Tool]:
              "assumes": {"type": "array", "items": {"type": "string"}},
              "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set,
              changes_state=True),
-        T("plan_approve", "Approve the plan for the person when their reply to it means go ahead as it stands, in "
-          "any words ('sounds good', 'yes', 'perfect, run it'). Not when they ask for a change, ask a question, or "
-          "answer something else: change the plan (plan set) or answer. "
-          "`quote`: their words that say go, copied exactly from that reply; the server checks it is theirs.",
-          S({"quote": {"type": "string"}}, ["quote"]), plan_approve, changes_state=True),
+        T("plan_approve", "Approve the plan for the person when their reply to it means go ahead, in any words "
+          "('sounds good', 'yes', 'perfect, run it'). Not when they ask for a change, ask a question, or answer "
+          "something else: change the plan (plan set) or answer. "
+          "`quote`: their words that say go, copied exactly from that reply (at least two words, or their whole "
+          "reply); the server checks it is theirs. `skip`: steps (ids or labels) the reply said to drop, as "
+          "the Plan tab's checkboxes would.",
+          S({"quote": {"type": "string"}, "skip": {"type": "array", "items": {"type": "string"}}}, ["quote"]),
+          plan_approve, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
           "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "
           "cancelled.", S(), plan_show),
@@ -2296,8 +2366,8 @@ def tools() -> list[Tool]:
                               "so far, read from whoever bills it (a gateway's usage API, the provider's CLI). "
                               "Checked every minute and at the end; its number replaces the estimate"}},
             ["title"]), _job_command),
-        T("job_stop", "Cancel a job outright: a training job leaves no version. keep: true ends a training job at its "
-          "next step and keeps what it trained as a version; only when the person asked to keep it.",
+        T("job_stop", "Stop a job. A training job ends at its next step and keeps what it trained as a version, where "
+          "its trainer can (else it is cancelled); keep: false cancels it outright and leaves no version.",
           S({"job_id": {"type": "string"}, "keep": {"type": "boolean"}}, ["job_id"]), job_stop,
           permission=lambda a: [("job.stop", a["job_id"])], changes_state=True),
         T("eval_request", "Job: the evaluator scores a version on held-out tasks (pass/fail and time per task id, "

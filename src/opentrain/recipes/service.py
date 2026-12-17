@@ -11,7 +11,7 @@ import json
 import os
 import time
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -117,6 +117,28 @@ def _smoke_cut(data: Path, kw: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
     return out, {**kw, "epochs": 1}
 
 
+RESUME_FREE = ("resume_from", "runtime_hint", "checkpoint_every_steps", "checkpoint_every_minutes", "checkpoint_keep")
+"""Settings a resumed job may change: where it goes on from, how often it saves, the measured micro-batch hint."""
+
+
+def _recipe(spec: TrainSpec) -> str:
+    """Everything a launch trains with except its data (compared by hash) and the settings a resume may change:
+    an automatic resume goes on only when this is the same, so a new learning rate, batch, length, framework,
+    seed or teacher is a new run and never continues the old adapter, optimizer and schedule."""
+    d = {k: v for k, v in asdict(spec).items() if k not in ("data", "name", "extra")}
+    d["extra"] = {k: v for k, v in (spec.extra or {}).items() if k not in RESUME_FREE}
+    return json.dumps(d, sort_keys=True, default=str)
+
+
+def _recipe_changes(old: str, new: str) -> list[str]:
+    """The settings two ``_recipe`` keys differ in, by name."""
+    a, b = json.loads(old), json.loads(new)
+    flat = [(k, a.get(k), b.get(k)) for k in sorted(set(a) | set(b)) if k != "extra"]
+    ea, eb = a.get("extra") or {}, b.get("extra") or {}
+    flat += [(k, ea.get(k), eb.get(k)) for k in sorted(set(ea) | set(eb))]
+    return [k for k, x, y in flat if x != y]
+
+
 def _same_data(a: Any, b: Any) -> bool:
     """Two launches trained on the same examples (their frozen training sets hash the same)."""
     return bool(a and b and a.get("data_sha256") and a.get("data_sha256") == b.get("data_sha256"))
@@ -138,6 +160,22 @@ STOP_GRACE_S = 300  # an SFT step is seconds, plus saving the adapter
 STOP_GRACE_SLOW_S = 900  # RL, rejection and distillation steps sample rollouts first: minutes each
 SLOW_METHODS = ("rl", "rejection", "opd")
 """How long a training job asked to stop at its next step may take before it is cancelled outright."""
+
+
+def _with_hints(spec: TrainSpec, breakdown: dict[str, Any]) -> TrainSpec:
+    """An SFT spec whose micro-batch is left to the runtime ("auto") carries what earlier runs of this model
+    measured to fit, per GPU (``measured.hints``), so the worker checks it first instead of probing every size. A micro-batch the
+    agent or the person set is theirs and stays. Only runs of the same shape (``measured.shape``) share one, and the
+    worker checks it on this run's longest examples before training with it."""
+    if spec.method != "sft" or spec.extra.get("device_batch") not in (None, "auto"):
+        return spec
+    from opentrain.recipes import measured
+
+    per_row = None
+    if breakdown.get("trained_tokens") and breakdown.get("examples"):
+        per_row = breakdown["trained_tokens"] / max(1, spec.epochs) / breakdown["examples"]
+    found = measured.hints(spec.base_model, "sft", spec.batch_size, per_row, measured.shape(spec))
+    return replace(spec, extra={**spec.extra, "runtime_hint": found}) if found else spec
 
 
 class RunService:
@@ -364,7 +402,7 @@ class RunService:
                        learning_rate: float | None = None, method: str | None = None,
                        extra: dict[str, Any] | None = None, batch_size: int | None = None,
                        smoke: bool = False, max_tokens: int | None = None,
-                       measured: dict[str, Any] | None = None, override_data_check: str | None = None) -> Any:
+                       measured: dict[str, Any] | None = None, override_data_check: str | None = None, check_sha: str | None = None) -> Any:
         """``measured``: what a passed smoke run of these settings measured (its ``seconds_per_step`` and ``gpu``);
         a trainer that can (``quote``) prices the run from it instead of its throughput estimate.
         ``override_data_check``: the reason to train on a set that fails the data check (``data_check``)."""
@@ -372,12 +410,12 @@ class RunService:
 
         with store_lock(self.state):
             return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke, max_tokens,
-                                      measured, override_data_check)
+                                      measured, override_data_check, check_sha)
 
     def _train_launch(self, epochs: int | None, lora_rank: int | None, learning_rate: float | None,
                       method: str | None, extra: dict[str, Any] | None, batch_size: int | None,
                       smoke: bool, max_tokens: int | None, measured: dict[str, Any] | None = None,
-                      override_data_check: str | None = None) -> Any:
+                      override_data_check: str | None = None, check_sha: str | None = None) -> Any:
         from opentrain.kernel.runspace import training_set
         from opentrain.recipes.backends import get_backend
 
@@ -422,21 +460,26 @@ class RunService:
         spec = TrainSpec(base_model=self.tf.base_model, data=data, name=name, framework=framework,
                          max_tokens=training_token_cap(self.tf.base_model, self.tf.trainer, max_tokens, data=manifest_data),
                          **kw)
-        resumed = None if smoke else self._resume_from(spec, snapshot)  # a smoke run always starts fresh
+        recipe = _recipe(spec)
+        if check_sha and snapshot["data_sha256"] != check_sha:
+            raise ToolError("Training data changed after the warning. Check the new set before training.")
+        resumed, fresh_note = (None, None) if smoke else self._resume_candidate(spec, snapshot)  # smoke: fresh
         if resumed:
             from dataclasses import replace
 
             spec = replace(spec, extra={**spec.extra, "resume_from": resumed})
         from opentrain.recipes.backends.caps import fits
 
-        too_long = fits(self.tf.trainer, spec)
+        too_long, long_note = fits(self.tf.trainer, spec)  # refused only when it cannot finish at all
         if too_long:
             raise ToolError(too_long)
         note = None
+        minutes = None
         try:
             if hasattr(backend, "quote"):
                 q = backend.quote(spec, measured)
-                est, note = q["usd"], q["note"]
+                est, note, minutes = q["usd"], q["note"], q.get("minutes")
+                spec = _with_hints(spec, q.get("breakdown") or {})
             else:
                 est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
@@ -454,34 +497,52 @@ class RunService:
                      state="launched", estimate_usd=est,
                      # the one thinking setting it is trained with: its version is scored and served with it
                      thinking=thinking_for(spec.base_model, spec.extra.get("thinking")),
-                     reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot)
+                     reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot,
+                     recipe=recipe)
+        from opentrain.recipes.measured import shape
+
         return {"job_id": job_id, "estimate_usd": est, **({"estimate": note} if note else {}),
+                "shape": shape(spec),
+                **({"estimate_minutes": round(float(minutes), 1)} if minutes else {}),
                 **({"smoke": True} if smoke else {}),
-                **({"resumes": resumed} if resumed else {})}
+                **({"time_limit": long_note} if long_note else {}),
+                **({"resumes": resumed} if resumed else {}),
+                **({"fresh": fresh_note} if fresh_note else {})}
 
     def _resume_from(self, spec: TrainSpec, snapshot: Any) -> str | None:
-        """The job this launch goes on from: one named in ``extra.resume_from``, else this run's latest
-        training job on the same trainer, base model, method and data when it ended without finishing
-        (failed, cancelled) and left a save. A finished run is never resumed: training again is a new run."""
+        return self._resume_candidate(spec, snapshot)[0]
+
+    def _resume_candidate(self, spec: TrainSpec, snapshot: Any) -> tuple[str | None, str | None]:
+        """``(job, note)``: the job this launch goes on from: one named in ``extra.resume_from``, else this run's
+        latest training job on the same trainer when it ended without finishing (failed, cancelled), left a
+        save, and trained the same data with the same recipe (``_recipe``). A finished run is never resumed:
+        training again is a new run. ``note``: why a save that is there was not gone on from, and how to."""
         if spec.extra.get("resume_from"):
-            return str(spec.extra["resume_from"])
+            return str(spec.extra["resume_from"]), None
         from opentrain.recipes.backends import JobStore
 
         jobs = [e["data"] for e in self.run.events() if e["kind"] == "job" and e["data"].get("state") == "launched"]
         for prev in reversed(jobs):
             if prev.get("backend") != self.tf.trainer:
                 continue
-            p = prev.get("spec") or {}
-            same = (p.get("base_model") == spec.base_model and p.get("method") == spec.method
-                    and str(p.get("lora_rank")) == str(spec.lora_rank) and _same_data(prev.get("data_snapshot"), snapshot))
             try:
                 rec = JobStore(self.state).load(prev["job_id"])
             except (OSError, ValueError, KeyError):
-                return None
-            if same and rec.get("state") in ("failed", "cancelled") and rec.get("resume"):
-                return prev["job_id"]
-            return None  # only the latest job of this trainer is a candidate
-        return None
+                return None, None
+            if rec.get("state") not in ("failed", "cancelled") or not rec.get("resume"):
+                return None, None  # only the latest job of this trainer is a candidate
+            if not _same_data(prev.get("data_snapshot"), snapshot):
+                return None, None  # other examples: a new run, nothing to say
+            old, new = prev.get("recipe"), _recipe(spec)
+            if old == new:
+                return prev["job_id"], None
+            changed = _recipe_changes(old, new) if old else []
+            step = (rec.get("resume") or {}).get("step")
+            return None, (f"job {prev['job_id']} left a save{f' at step {step}' if step else ''}, but this launch "
+                          + (f"changes {', '.join(changed)}" if changed else "may train with other settings")
+                          + f", so it starts fresh. To go on from that save anyway, launch with "
+                          f"resume_from={prev['job_id']}")
+        return None, None
 
     def _job_event(self, job_id: str) -> dict[str, Any]:
         for e in self.run.events():
@@ -496,7 +557,8 @@ class RunService:
         st = get_backend(launched["backend"], self.state).status(job_id)
         out: dict[str, Any] = {"state": st.state, "progress": st.progress, "cost_usd": st.cost_usd,
                                "detail": st.detail, "logs": st.logs[-10:], "loss": st.loss,
-                               "reward": st.reward, "metrics": dict(st.metrics or {})}
+                               "reward": st.reward, "metrics": dict(st.metrics or {}),
+                               "runtime": dict(getattr(st, "runtime", None) or {})}
         why = self._note(job_id, "cancel")
         if why and st.done:
             # who ended it and how, for the agent and the user: said only once the job has ended, so it is true
@@ -520,7 +582,7 @@ class RunService:
                 rank = int((launched.get("spec") or {}).get("lora_rank") or 32)
                 thinking = launched.get("thinking")  # None: the model does not think (or a job from before)
                 v = Registry(self.state).add(run_id=self.run.run_id, base_model=self.tf.base_model,
-                                             backend=launched["backend"], checkpoint=st.checkpoint,
+                                             backend=launched["backend"], checkpoint=st.checkpoint, training_job_id=job_id,
                                              serving={"lora_rank": rank,
                                                       **({"thinking": thinking} if thinking is not None else {})})
                 self.run.add("checkpoint", version=v.version, checkpoint=st.checkpoint)
@@ -784,7 +846,10 @@ class RunService:
             except EvalBroken as exc:
                 raise ToolError(f"could not score the baseline {name}: {exc}") from None
         broken = [r["task_id"] for r in lint(self.state, only_heldout=True)["broken"]]
-        d = gate_mod.decide(cur_scores, cand, self.tf.goal, rule=self.tf.gate, broken_verifiers=broken)
+        from opentrain.kernel.integrity import min_heldout
+
+        d = gate_mod.decide(cur_scores, cand, self.tf.goal, rule=self.tf.gate, broken_verifiers=broken,
+                            tries=ev.tries(cand, name), min_shared=min_heldout())
         reg.record_gate(version, d.explain(), {**summarise(cand), "per_task": [asdict(s) for s in cand]})
         self.run.add("gate", promote=d.promote, version=version, reasons=d.reasons,
                      regressions=d.regressions, fixed=d.fixed, summary=d.summary)

@@ -126,8 +126,14 @@ class Evaluator:
         import hashlib
         from dataclasses import replace
 
+        from opentrain.kernel import settings
+
         protocol = {"where": self.where, "timeout": self.timeout, "test_timeout": self.test_timeout,
                     "scaffold": "pi" if self.where != "local" else "direct", "thinking": "off"}
+        if self.where != "local" and (secs := settings.get("eval_agent_seconds")):
+            # each container attempt's time (``harbor._set_agent_seconds``): 900 s and 3600 s are different
+            # protocols. Only when set, so scores from before it keep their digest
+            protocol["agent_seconds"] = float(secs)
         digest = hashlib.sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest()[:16]
         tasks_by_id = {t.task_id: t for t in tasks}
         return [replace(s, task_digest=tasks_by_id[s.task_id].digest(), protocol_digest=digest) for s in scores]
@@ -381,6 +387,29 @@ class Evaluator:
             # must not change what this chat's Metrics tab shows
             write_json(self.heldout.root / "scores" / "by-chat" / file_stem(sid) / f"{file_stem(name)}.json", body)
         return write_json(self._scores_path(name), body)
+
+    def tries(self, candidate: list[Score], baseline: str) -> int:
+        """The versions this chat scored on the candidate's sealed tasks (same tasks, same content), the
+        candidate among them and ``baseline`` aside: each is one more look at the sealed set in the same climb,
+        so the gate splits its chance bar over them. Another chat starts its own count."""
+        from opentrain.evals.scores import file_stem
+        from opentrain.kernel.complete import is_version
+        from opentrain.kernel.progress import current_session
+
+        sid = current_session()
+        folder = self.heldout.root / "scores" / "by-chat" / file_stem(sid) if sid else None
+        tasks = {(s.task_id, s.task_digest) for s in candidate}
+        seen = set()
+        for f in sorted(folder.glob("*.json")) if folder and folder.is_dir() else []:
+            try:
+                body = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            name = str(body.get("name") or "")
+            if is_version(name) and name != baseline and {
+                    (s.get("task_id"), s.get("task_digest", "")) for s in body.get("scores") or []} == tasks:
+                seen.add(name)
+        return max(1, len(seen))
 
     def scores_for(self, name: str) -> list[Score] | None:
         path = self._scores_path(name)

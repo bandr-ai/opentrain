@@ -32,9 +32,12 @@ def held_task(state, tid="h1", instruction=INSTR):
 def test_contamination_is_found(tmp_path):
     state = state_dir(tmp_path)
     held_task(state)
-    clean = integrity.contaminated(state, "an unrelated training example about pagination limits " * 20)
-    assert clean == []
-    hits = integrity.contaminated(state, json.dumps({"messages": [{"role": "user", "content": INSTR}]}))
+    train = tmp_path / "train.jsonl"
+    train.write_text("an unrelated training example about pagination limits " * 20)
+    assert integrity.contaminated(state, train) == []
+    train.write_text(json.dumps({"messages": [{"role": "user", "content": "hi"}]}) + "\n"
+                     + json.dumps({"messages": [{"role": "user", "content": INSTR}]}) + "\n")
+    hits = integrity.contaminated(state, train)
     assert hits and hits[0]["task_id"] == "h1" and hits[0]["what"] == "instruction"
 
 

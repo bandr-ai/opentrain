@@ -53,6 +53,8 @@ def _runtime_adapter_env(adapters_dir: str) -> dict[str, str]:
     ``lora_filesystem_resolver``; it checks the adapter's base model against the one served)."""
     return {"VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True", "VLLM_LORA_RESOLVER_CACHE_DIR": adapters_dir}
 TRITON_CACHE = "/vol/triton-cache"
+# the optional kernel packages built for each image (``fastpath``): one folder per torch, CUDA and Python
+FASTPATH = "/vol/fastpath"
 
 VLLM_CACHE = "opentrain-vllm-cache"
 
@@ -68,22 +70,25 @@ vllm_mounts = {**mounts, "/root/.cache/vllm": modal.Volume.from_name(VLLM_CACHE,
 # defines the same images. The rest are exact versions resolved together for Linux and Python 3.12 against that
 # vLLM (vllm 0.34.0 pins torch 2.14.0, torchvision 0.29.0, transformers >=5.16.1,<5.23). Unpinned packages drift
 # between a smoke run and the real one; bump these on purpose, all at once. "started" reports what loaded.
-# fla-core: the Triton kernels for Qwen3.5's gated-DeltaNet layers (most of its layers). Without it transformers
-# runs them on a plain-PyTorch fallback ("The fast path is not available ...") and training is far slower.
-# causal-conv1d is left out: it ships only as source that needs nvcc; only the small short convolution stays on torch.
+# The optional kernel packages a model's fast paths run on (flash-linear-attention, causal-conv1d, mamba-ssm, ...)
+# are not in these lists: which ones a model wants is read from its modeling code, and each is built once per
+# image and installed before the model loads (``fastpath``, ``kernels_ready``).
 VLLM = os.environ.get("OT_VLLM", "")
 if MODE in ("train", "serve", "eval") and not VLLM:
     raise RuntimeError("OT_VLLM is not set: deploy and run this app through OpenTrain (modal_backend sets it)")
 TORCH, TRANSFORMERS = "2.14.0", "5.22.2"
+# the CUDA torch 2.14.0 is built for on PyPI (its nvidia-*-cu13 wheels): what kernel packages compile against
+TORCH_CUDA = "13.0"
 SERVE_TRANSFORMERS = os.environ.get("OT_TRANSFORMERS") or TRANSFORMERS  # the setting serve_transformers, else the pin
 TRAIN_PACKAGES = (f"torch=={TORCH}", "torchvision==0.29.0", "pillow==13.0.0", f"transformers=={TRANSFORMERS}",
-                  "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0",
-                  "fla-core==0.6.1")
+                  "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0")
 LOOP_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}", "peft==0.22.0")
 SERVE_PACKAGES = (f"vllm=={VLLM}", f"transformers=={SERVE_TRANSFORMERS}")
 
 # The CPU cores and memory (MiB) each function asks for next to its GPU: what ``modal_backend.CPU_RATE`` prices.
 CPU, MEMORY = 2.0, 16384
+# what ``kernels_ready`` asks for to compile kernel packages (no GPU): ``modal_backend.BUILD_RATE`` prices it
+BUILD_CPU, BUILD_MEMORY = 16.0, 32768
 
 
 def _cap(env: str, default_h: float) -> int:
@@ -93,6 +98,9 @@ def _cap(env: str, default_h: float) -> int:
 
 TRAIN_TIMEOUT_S = _cap("OT_TRAIN_TIMEOUT_S", 6)
 LOOP_TIMEOUT_S = _cap("OT_LOOP_TIMEOUT_S", 12)
+# The limits as this machine read them, set in the training images: the container imports this file again and
+# would otherwise read the defaults, so its own deadline (save and stop before the limit) would not be Modal's
+CAP_ENV = {"OT_TRAIN_TIMEOUT_S": str(TRAIN_TIMEOUT_S), "OT_LOOP_TIMEOUT_S": str(LOOP_TIMEOUT_S)}
 
 
 def _saves_of(job_id: str) -> str:
@@ -164,13 +172,33 @@ SAFE_ENV = {"HF_XET_HIGH_PERFORMANCE": "1", "VLLM_USE_FLASHINFER_SAMPLER": "0", 
             "HF_HUB_DISABLE_KERNELS": "1", "OT_VLLM": VLLM}
 
 
+def _fast_kernels(spec: dict, say) -> dict[str, str]:
+    """Install the kernel packages the model's fast paths run on (``fastpath``), from the wheels built for
+    this image; ``{package: version, or "fallback"}`` for the run's record. Skipped with extra.kernels "off"."""
+    if (spec.get("extra") or {}).get("kernels") == "off":
+        return {}
+    import fastpath
+
+    try:
+        vol.reload()  # wheels a build just kept
+    except Exception:  # noqa: BLE001 - an open file on the volume blocks a reload; the folder is read anyway
+        pass
+    try:
+        _, sources = fastpath.modeling_sources(spec["base_model"])
+        got = fastpath.install(FASTPATH, fastpath.wanted_in(sources), say)
+    except Exception as e:  # noqa: BLE001 - the run goes on: the libraries' own fallback still trains
+        say(f"could not check the model's kernel packages ({type(e).__name__}: {e}); it runs as transformers loads it")
+        return {}
+    return {p: v or "fallback" for p, v in got.items()}
+
+
 if MODE == "train":
     app = modal.App("opentrain-train")
     train_image = (
         modal.Image.debian_slim(python_version="3.12")
         # torchvision and pillow: vision-language bases (Qwen3.5, Gemma 3) load an image processor
         .uv_pip_install(*TRAIN_PACKAGES)
-        .env(SAFE_ENV)
+        .env({**SAFE_ENV, **CAP_ENV})
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu_train.py"),
                         "/root/gpu_train.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "algorithm.py"),
@@ -179,6 +207,9 @@ if MODE == "train":
                         "/root/defaults.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.py"),
                         "/root/checkpoints.py")
+        .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtime.py"), "/root/runtime.py")
+        .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fastpath.py"),
+                        "/root/fastpath.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
                                      "windows.py"), "/root/windows.py")
     )
@@ -202,13 +233,16 @@ if MODE == "train":
         # volume, so only the first run on a GPU type pays the ~3.5 min compile; vol.commit() at saves persists it
         os.environ.setdefault("TRITON_CACHE_DIR", TRITON_CACHE)
         os.makedirs(TRITON_CACHE, exist_ok=True)
+        import runtime
         import torch
-        from transformers.utils.import_utils import is_flash_linear_attention_available
 
+        # the kernel packages this model's fast paths run on, from the wheels built for this image, before the
+        # model loads; what still falls back, the libraries say themselves (``runtime.Notices``) and the run's
+        # measured speed shows what it cost
+        fast = _fast_kernels(spec, lambda text: events.put({"event": "notice", "text": text}))
         yield keep({"event": "started", "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
-                    "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "trl")},
-                    # whether linear-attention layers (Qwen3.5's gated DeltaNet) run on fla's kernels or the slow fallback
-                    "linear_attention": "fla kernels" if is_flash_linear_attention_available() else "torch fallback (slow)"})
+                    "versions": {**{p: pkg_version(p) for p in ("torch", "transformers", "peft", "trl")}, **fast},
+                    **runtime.memory()})
 
         def work() -> None:
             try:
@@ -220,14 +254,20 @@ if MODE == "train":
                 data = Dataset.from_list(rows, on_mixed_types="use_json")
                 extra = spec.get("extra") or {}
                 every = checkpoints.plan(extra)
+                # the micro-batch is how the run executes, the effective batch what it trains with: resolved once,
+                # the same way on every path (``runtime.resolve_batch``); "auto" is measured below, after loading
+                batch = runtime.resolve_batch(spec["batch_size"], extra.get("device_batch", "auto"))
+                if batch["note"]:
+                    events.put({"event": "notice", "text": batch["note"]})
                 # saves on the volume, next to where the adapter lands; the trainer keeps the newest few
                 # warmup_steps under 1 is a ratio of the steps: transformers 5 dropped warmup_ratio
                 config = SFTConfig(
                     output_dir=_saves_of(job_id), num_train_epochs=spec["epochs"],
-                    # one piece per pass by default: with a ~248k vocabulary the output scores of a single 16k-token
-                    # piece take ~16 GB, so 4 at once ran out of memory on 80 GB; accumulation keeps the batch the same
-                    per_device_train_batch_size=int(extra.get("device_batch", 1)),
-                    gradient_accumulation_steps=max(1, spec["batch_size"] // int(extra.get("device_batch", 1))),
+                    # 1 until measured: what fits differs by model, vocabulary and length, so "auto" probes the
+                    # longest examples once the model is loaded
+                    per_device_train_batch_size=batch["device_batch"],
+                    gradient_accumulation_steps=batch["accumulation"],
+                    include_num_input_tokens_seen="non_padding",  # real tokens, for speed and GPU use
                     learning_rate=spec["learning_rate"], lr_scheduler_type="cosine", warmup_steps=0.05,
                     max_length=spec["max_tokens"], bf16=True, logging_steps=1, save_strategy="no",
                     save_total_limit=every["keep"], report_to="none", seed=int(extra.get("seed", 0)),
@@ -264,8 +304,12 @@ if MODE == "train":
                     def on_log(self, args, state, control, logs=None, **kw):
                         logs = logs or {}
                         if "loss" in logs:
+                            if state.global_step >= 3:  # the libraries have said what they had to say at start
+                                notices.stop()
+                            tokens = logs.get("num_input_tokens_seen", getattr(state, "num_input_tokens_seen", None))
                             events.put({"event": "step", "step": state.global_step, "total": state.max_steps,
-                                        "loss": logs["loss"], "seconds": round(time.time() - t0, 1)})
+                                        "loss": logs["loss"], "seconds": round(time.time() - t0, 1),
+                                        **({"tokens": int(tokens)} if tokens else {}), **runtime.memory()})
 
                 if any("messages" in r for r in rows):
                     # Agent traces: one example per trace, loss on every assistant turn (not only the last).
@@ -279,12 +323,30 @@ if MODE == "train":
                     tok = AutoTokenizer.from_pretrained(spec["base_model"])
                     data = Dataset.from_list(windowed(tok, rows, spec["max_tokens"],
                                                       lambda note: events.put({"event": "log", "note": note})))
+                notices = runtime.Notices(lambda text: events.put({"event": "notice", "text": text})).start()
                 trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
                                      callbacks=[Report(), saves])
+                steps = runtime.planned_steps(trainer, spec["epochs"], spec["batch_size"])
                 resume = checkpoints.latest(_saves_of(extra["resume_from"])) if extra.get("resume_from") else None
                 if resume:
                     events.put({"event": "log", "note": f"resuming from the save at step {resume[0]}"})
-                trainer.train(resume_from_checkpoint=resume[1] if resume else None)
+
+                def note(n: str) -> None:
+                    events.put({"event": "log", "note": n})
+
+                def said(b: dict) -> None:
+                    events.put({"event": "settings", "settings": runtime.settings_of(
+                        trainer, b, max_length=spec["max_tokens"], steps_planned=steps or None)})
+
+                if batch["auto"]:
+                    # measured, not assumed, by the rule every SFT path shares (runtime.auto_batch): the fastest
+                    # micro-batch whose longest examples fit, on this GPU and model, the effective batch unchanged
+                    hint = (extra.get("runtime_hint") or {}).get(torch.cuda.get_device_name(0))
+                    batch = runtime.auto_batch(trainer, spec["batch_size"], steps, note, hint=hint,
+                                               resume=resume[1] if resume else None) or batch
+                said(batch)
+                runtime.train_fitting(trainer, batch, lambda: trainer.train(
+                    resume_from_checkpoint=resume[1] if resume else None), note, said)
                 out = f"{ADAPTERS}/{job_id}"
                 trainer.save_model(out)
                 vol.commit()
@@ -311,11 +373,13 @@ if MODE == "train":
         modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
         .entrypoint([])
         .uv_pip_install(*LOOP_PACKAGES)
-        .env({**SAFE_ENV, "VLLM_ENABLE_V1_MULTIPROCESSING": "0"})
+        .env({**SAFE_ENV, **CAP_ENV, "VLLM_ENABLE_V1_MULTIPROCESSING": "0"})
         .add_local_file(os.path.join(HERE, "gpu_train.py"), "/root/gpu_train.py")
         .add_local_file(os.path.join(HERE, "algorithm.py"), "/root/algorithm.py")
         .add_local_file(os.path.join(os.path.dirname(HERE), "defaults.py"), "/root/defaults.py")
         .add_local_file(os.path.join(HERE, "checkpoints.py"), "/root/checkpoints.py")
+        .add_local_file(os.path.join(HERE, "runtime.py"), "/root/runtime.py")
+        .add_local_file(os.path.join(HERE, "fastpath.py"), "/root/fastpath.py")
         .add_local_file(os.path.join(os.path.dirname(HERE), "data", "windows.py"), "/root/windows.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(HERE)), "evals", "graders.py"), "/root/graders.py")
     )
@@ -336,8 +400,11 @@ if MODE == "train":
         events: queue.Queue = queue.Queue()
         t0 = time.time()
         keep = EventLog(job_id)
+        fast = _fast_kernels(spec, lambda text: events.put({"event": "notice", "text": text}))
         yield keep({"event": "started", "gpu": torch.cuda.get_device_name(0),
-                    "versions": {p: pkg_version(p) for p in ("torch", "transformers", "peft", "vllm")}})
+                    "versions": {**{p: pkg_version(p) for p in ("torch", "transformers", "peft", "vllm")}, **fast}})
+
+        import runtime
 
         def work() -> None:
             try:
@@ -348,7 +415,8 @@ if MODE == "train":
                 if extra.get("init_from"):  # start from that job's finished adapter (agent RL's last step)
                     vol.reload()
                     extra["init_dir"] = f"{ADAPTERS}/{extra['init_from']}"
-                summary = gpu_train.run({**spec, "extra": extra}, rows, out, events.put,
+                summary = gpu_train.run({**spec, "extra": extra}, rows, out,
+                                        lambda ev: events.put(runtime.enrich(ev)),
                                         gpu_train.grader_fn(extra.get("grader")), should_stop=keep.stop_requested,
                                         time_cap_s=LOOP_TIMEOUT_S - (time.time() - t0),
                                         on_saved=lambda step, path: vol.commit())
@@ -367,6 +435,33 @@ if MODE == "train":
             if ev["event"] in ("done", "error"):
                 return
 
+    # The kernel packages a model's fast paths run on, built once per image on a CPU container that has the CUDA
+    # compiler and the training image's exact packages, and kept on the volume (``fastpath``); every GPU run
+    # after it installs them in seconds. Runs before the GPU container starts, so no GPU waits on a compile.
+    build_image = (
+        modal.Image.from_registry(f"nvidia/cuda:{TORCH_CUDA}.0-devel-ubuntu22.04", add_python="3.12")
+        .entrypoint([])
+        .uv_pip_install(*TRAIN_PACKAGES, "setuptools", "wheel", "ninja", "packaging", "pip")  # fastpath.BUILD_TOOLS
+        .env(SAFE_ENV)
+        .add_local_file(os.path.join(HERE, "fastpath.py"), "/root/fastpath.py")
+    )
+
+    @app.function(image=build_image, cpu=BUILD_CPU, memory=BUILD_MEMORY, timeout=4 * 3600, volumes=mounts, secrets=_secrets())
+    def kernels_ready(model: str, refresh: bool = False) -> dict:
+        import sys
+
+        sys.path.insert(0, "/root")
+        import fastpath
+
+        lines: list[str] = []
+        vol.reload()
+        kind, sources = fastpath.modeling_sources(model)
+        packages = fastpath.wanted_in(sources)
+        built = fastpath.build(FASTPATH, packages, lines.append, refresh=refresh) if packages else {}
+        vol.commit()
+        return {"model_type": kind, "image": fastpath.image_key(), "packages": packages, "built": built,
+                "lines": lines}
+
 if MODE == "framework":
     # Another framework's loop (TRL, ART, SkyRL: ``opentrain.recipes.frameworks``): its pinned image, its runner script
     # with OpenTrain's shared files next to it, run as a child process. The runner prints ``OT_EVENT {...}``
@@ -375,7 +470,9 @@ if MODE == "framework":
     app = modal.App(f"opentrain-{FW['name']}")
     fw_image = (modal.Image.from_registry(FW["base"], add_python=FW["python"]) if FW.get("python")
                 else modal.Image.from_registry(FW["base"]))
-    fw_image = fw_image.entrypoint([]).uv_pip_install(*FW["pip"]).env({**SAFE_ENV, **FW["env"]})
+    # the container imports this file again: it must define the same framework app, as serve and eval do
+    fw_image = fw_image.entrypoint([]).uv_pip_install(*FW["pip"]).env(
+        {**SAFE_ENV, **CAP_ENV, **FW["env"], "OT_MODAL_MODE": "framework", "OT_FW": os.environ["OT_FW"]})
     for _name, _path in FW["files"].items():
         fw_image = fw_image.add_local_file(_path, f"/root/{_name}")
 
@@ -397,7 +494,10 @@ if MODE == "framework":
         (work / "rows.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
         out = f"{ADAPTERS}/{job_id}"
         stop_file = work / "stop"
-        env = {**os.environ, "OT_STOP_FILE": str(stop_file), "PYTHONUNBUFFERED": "1"}
+        # Triton's compiled kernels (a framework's own and the fast-path packages') on the volume, as OpenTrain's
+        # own runs keep them: only the first run on a GPU type and versions pays the compile; committed at the end
+        os.makedirs(TRITON_CACHE, exist_ok=True)
+        env = {"TRITON_CACHE_DIR": TRITON_CACHE, **os.environ, "OT_STOP_FILE": str(stop_file), "PYTHONUNBUFFERED": "1"}
         proc = subprocess.Popen(["python", f"/root/{FW['runner']}", str(work / "spec.json"), str(work / "rows.jsonl"),
                                  out], cwd="/root", env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, bufsize=1)
@@ -430,6 +530,8 @@ if MODE == "framework":
             elif ev.get("event") == "error":
                 error = ev
             else:
+                if ev.get("event") == "checkpoint":  # the runner saved on the volume: keep it past a crash
+                    vol.commit()
                 yield keep(ev)
         code = proc.wait()
         if error or code:

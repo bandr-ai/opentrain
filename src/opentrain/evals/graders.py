@@ -122,8 +122,15 @@ def _strip_fence(s: str) -> str:
     return m.group(1) if m else (s or "")
 
 
+_NUMBER = r"-?\d+(?:,\d{3})*(?:\.\d+)?"
+_MARKED = re.compile(rf"####\s*\$?\s*({_NUMBER})|\\boxed\{{\s*\$?\s*({_NUMBER})|answer\s*(?:is|:)\s*\$?\s*({_NUMBER})", re.I)
+
+
 def _last_number(s: str) -> float | None:
-    found = re.findall(r"-?\d+(?:,\d{3})*(?:\.\d+)?", s or "")
+    """The answer's number: the last one marked as the answer (after ``####``, in ``\\boxed{}``, after
+    "answer:" or "answer is"), else the last number. "The answer is 42 (from 3 steps)" is 42."""
+    marked = [next(g for g in m.groups() if g) for m in _MARKED.finditer(s or "")]
+    found = marked or re.findall(_NUMBER, s or "")
     if not found:
         return None
     try:
@@ -132,9 +139,19 @@ def _last_number(s: str) -> float | None:
         return None
 
 
-def _other_letters(ref: str, answer: str) -> set[str]:
-    """Option letters in the answer besides ``ref``: single letters standing alone ("a" and "i" are words)."""
-    return set(re.findall(r"(?<![^\W_])[a-z](?![^\W_])", _norm(answer))) - {ref, "a", "i"}
+_ALONE = r"(?<![^\W_])[A-Za-z](?![^\W_])"
+
+
+def _other_letters(ref: str, answer: str, prompt: str = "") -> set[str]:
+    """Option letters in the answer besides ``ref``: single letters standing alone. Lowercase "a" and "i" are
+    words; so is a capital followed by a lowercase word ("I think", "A good one"), in any language written
+    this way. When the prompt lists its options ("A. ...", "(B) ...") only those letters count."""
+    answer = answer or ""
+    out = {m.group().lower() for m in re.finditer(_ALONE, answer)
+           if (m.group().isupper() and not re.match(r" [a-z]", answer[m.end():m.end() + 2]))
+           or (m.group().islower() and m.group() not in "ai")}
+    marked = {m.group(1).lower() for m in re.finditer(r"(?m)(?:^|\s)\(?([A-Z])[.):]\s", prompt or "")}
+    return (out & marked if len(marked) >= 2 else out) - {ref}
 
 
 def grade(spec: dict[str, Any], prompt: str, answer: str, reference: str | None, *,
@@ -155,14 +172,17 @@ def grade(spec: dict[str, Any], prompt: str, answer: str, reference: str | None,
         if len(ref) <= 3:  # a short reference ("B", "42") must stand on its own, not sit inside a word or number
             alone = rf"(?<![^\W_])(?<!\d[.,]){re.escape(ref)}(?![^\W_])(?![.,]\d)"  # "4" is not in "4.5"
             s = float(re.search(alone, _norm(answer)) is not None)
-            if s and re.fullmatch(r"[a-z]", ref) and _other_letters(ref, answer):
+            if s and re.fullmatch(r"[a-z]", ref) and _other_letters(ref, answer, prompt):
                 return Grade(0.0, False, "names more than one option letter")
         else:
             s = float(ref in _norm(answer))
         return Grade(s, s >= thr, "" if s else "reference not found in the answer")
     if kind == "regex":
         flags = re.S | (re.I if spec.get("ignore_case", True) else 0)
-        pat = spec.get("pattern") or re.escape((reference or "").strip())
+        ref = (reference or "").strip()
+        # no pattern: the reference must stand on its own, as for contains ("4" is not in "14" or "4.5")
+        pat = spec.get("pattern") or ((r"(?<![^\W_])(?<!\d[.,])" if ref[:1].isalnum() else "") + re.escape(ref)
+                                      + (r"(?![^\W_])(?![.,]\d)" if ref[-1:].isalnum() else ""))
         m = re.search(pat, answer or "", flags)
         if "answer" in re.compile(pat).groupindex and reference is not None:
             # a group named answer extracts it (a letter, a number): it must equal the reference's
@@ -198,6 +218,13 @@ def grade(spec: dict[str, Any], prompt: str, answer: str, reference: str | None,
     raise GraderError(f"unknown grader {kind!r}")
 
 
+def _head_and_tail(text: str, n: int) -> str:
+    """``text`` within ``n`` characters: its start and its end (where a final answer is), the middle cut."""
+    if len(text) <= n:
+        return text
+    return text[:n // 2] + f"\n[... {len(text) - n} characters cut ...]\n" + text[-(n // 2):]
+
+
 def _judge(spec, prompt, answer, reference, thr, default_model) -> Grade:
     from opentrain.kernel.complete import CompletionError, complete
 
@@ -205,7 +232,7 @@ def _judge(spec, prompt, answer, reference, thr, default_model) -> Grade:
     ref_block = f"A reference answer (a good answer; others may also be right):\n<reference>\n{reference}\n</reference>\n\n" \
         if reference else ""
     text = JUDGE_PROMPT.format(rubric=spec.get("rubric") or DEFAULT_RUBRIC, prompt=prompt[:20000],
-                               reference_block=ref_block, answer=(answer or "")[:20000])
+                               reference_block=ref_block, answer=_head_and_tail(answer or "", 20000))
     try:
         c = complete(model, [{"role": "user", "content": text}], max_tokens=200)
     except CompletionError as exc:
@@ -224,7 +251,7 @@ def _walled(argv: list[str], heldout_state: Path | None):
     from opentrain.kernel.sandbox import confine, wrap
 
     if heldout_state is None:
-        yield wrap(argv), None
+        yield wrap(argv, server=False), None
         return
     scratch = Path(heldout_state) / "evaluator" / f"grader-{uuid.uuid4().hex[:8]}"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -232,7 +259,7 @@ def _walled(argv: list[str], heldout_state: Path | None):
         walled = confine(argv, scratch)
         # macOS: the scratch folder; Linux: bwrap's own empty /tmp
         env = {**os.environ, "TMPDIR": str(scratch) if walled[0] == "sandbox-exec" else "/tmp"} if walled else None
-        yield (walled or wrap(argv)), env
+        yield (walled or wrap(argv, server=False)), env
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -365,6 +392,34 @@ def controls(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *, 
             if not ok:
                 found.setdefault(what, []).append(label)
     return [f"it {what} on {len(labels)} of {len(cases)} rows ({', '.join(dict.fromkeys(labels[:3]))})" for what, labels in found.items()]
+
+
+def variants(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *,
+             directory: Path | None = None) -> dict[str, Any] | None:
+    """How a grader treats the reference answer as given, with its letter case changed, and with its spacing
+    changed, on a few rows (``cases`` as for ``controls``): counts that pass, plus ``controls``' findings. Local
+    and free; None for a judge (every call would be paid). It reports, it does not rule: whether case or spacing
+    should matter is the task's rule, which the agent knows and this does not."""
+    if spec.get("type") == "judge":
+        return None
+    tally: dict[str, list[int]] = {"reference": [0, 0], "case changed": [0, 0], "spacing changed": [0, 0]}
+    for _label, prompt, ref in cases:
+        if not ref:
+            continue
+        spaced = "  " + re.sub(r"(\S)\s+(\S)", r"\1  \2", ref.strip()) + " \n"
+        for what, answer in (("reference", ref), ("case changed", ref.swapcase()), ("spacing changed", spaced)):
+            if what != "reference" and answer == ref:
+                continue
+            try:
+                ok = grade(spec, prompt, answer, ref, directory=directory).passed
+            except GraderError:
+                ok = False
+            tally[what][0] += int(bool(ok))
+            tally[what][1] += 1
+    out: dict[str, Any] = {k: f"{p}/{n} pass" for k, (p, n) in tally.items() if n}
+    problems = controls(spec, cases, directory=directory)
+    out["controls"] = "; ".join(problems) if problems else "empty and wrong answers fail, the reference passes"
+    return out
 
 
 def fingerprint(spec: dict[str, Any], directory: Path | None = None) -> str:

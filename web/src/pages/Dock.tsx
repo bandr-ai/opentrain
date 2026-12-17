@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type ModelCard, type Session } from "../api";
 import { go, useApp } from "../App";
-import { Composer, fillComposer, send, useAutonomousDefault, useCommands } from "./Composer";
+import { Composer, fillComposer, send, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
 
 // The chat bar, pinned to the bottom of the Models, Tasks and Recipes pages. A chat started here can be about
 // one model: the chat remembers it (in its metadata), so the model's page lists it.
@@ -13,9 +13,10 @@ export function Dock({ models, about, setAbout, placeholder }: {
   const commands = useCommands();
   const [model, setModel] = useState("");
   const [autonomous, setAutonomous] = useAutonomousDefault();
+  const [autoMinutes, setAutoMinutes] = useAutoMinutesDefault();
 
   const start = async (text: string) => {
-    const metadata = { ...(about ? { about } : {}), ...(autonomous ? { autonomous: true } : {}) };
+    const metadata = { ...(about ? { about } : {}), ...(autonomous ? { autonomous: true, ...(autoMinutes ? { auto_minutes: autoMinutes } : {}) } : {}) };
     const s = await api.post<Session>("/api/session", {
       ...(model ? { model } : {}), ...(Object.keys(metadata).length ? { metadata } : {}),
     });
@@ -37,7 +38,7 @@ export function Dock({ models, about, setAbout, placeholder }: {
           </div>
         ) : null}
         <Composer onSend={start} model={model} setModel={setModel} commands={commands}
-          autonomous={autonomous} setAutonomous={setAutonomous}
+          autonomous={autonomous} setAutonomous={setAutonomous} autoMinutes={autoMinutes} setAutoMinutes={setAutoMinutes}
           placeholder={placeholder || "Tell the agent what to train, compare or explain"} />
       </div>
     </div>

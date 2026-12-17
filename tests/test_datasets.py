@@ -15,6 +15,23 @@ from opentrain.evals.rule import Rule
 from opentrain.kernel.engines.scripted import ScriptedProvider
 
 
+def test_a_function_calling_row_keeps_its_calls_results_and_tools():
+    """The calls are what such a row teaches: once stripped, the assistant turn was left empty."""
+    call = {"id": "c1", "type": "function", "function": {"name": "weather", "arguments": '{"city": "Oslo"}'}}
+    tools = [{"type": "function", "function": {"name": "weather", "parameters": {"type": "object"}}}]
+    r = dsm.normalize({"messages": [
+        {"role": "user", "content": "Weather in Oslo?"},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "name": "weather", "content": "4 C, rain"},
+        {"role": "assistant", "content": "4 C and raining."}], "tools": json.dumps(tools)})
+    assert [m["role"] for m in r["messages"]] == ["user", "assistant", "tool", "assistant"]
+    assert r["messages"][1]["tool_calls"] == [call] and r["messages"][2]["tool_call_id"] == "c1"
+    assert r["tools"] == tools and "tools" not in r.get("meta", {})
+    assert dsm.answered(r) and dsm.reference_of(r) == "4 C and raining."
+    plain = dsm.normalize({"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}]})
+    assert "tools" not in plain and all(set(m) == {"role", "content"} for m in plain["messages"])
+
+
 def test_normalize_shapes():
     a = dsm.normalize({"question": "2+2?", "answer": "4"})
     assert [m["role"] for m in a["messages"]] == ["user", "assistant"] and a["messages"][1]["content"] == "4"
@@ -355,3 +372,40 @@ def test_a_command_grader_that_fails_gives_no_credit_whatever_it_printed(tmp_pat
     g = graders.grade({"type": "command", "command": "echo 1.0; exit 3"}, "p", "a", "a", directory=tmp_path)
     assert not g.passed and g.score == 0.0
     assert graders.grade({"type": "command", "command": "echo 0.9"}, "p", "a", "a", directory=tmp_path).passed
+
+
+def test_subagents_adding_to_one_dataset_at_once_lose_nothing(tmp_path, monkeypatch):
+    """Subagents run side by side and add to the same dataset. Each add reads what is there and writes meta.json
+    (and, when a row moves or is labelled, train.jsonl) back whole: without a lock one writer's rows or sources go."""
+    import threading
+
+    slow_write = dsm._write
+
+    def write(p, rows):  # widen the window between reading the files and writing them back
+        time.sleep(0.01)
+        slow_write(p, rows)
+
+    monkeypatch.setattr(dsm, "_write", write)
+    ds = dsm.Datasets(tmp_path)
+    ds.add("d", [{"prompt": "seed", "completion": "x"}], heldout=0)
+    seed_id = ds.rows("d")[0]["id"]
+
+    def adder(k):
+        for b in range(5):
+            ds.add("d", [{"prompt": f"w{k} b{b} r{i}", "completion": "y"} for i in range(10)], heldout=0,
+                   source={"agent": f"w{k}"})
+
+    def labeller():
+        for i in range(20):
+            ds.label("d", seed_id, f"answer {i}")
+
+    threads = [threading.Thread(target=adder, args=(k,)) for k in range(6)] + [threading.Thread(target=labeller)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    rows = ds.rows("d")
+    assert len(rows) == 1 + 6 * 5 * 10
+    assert len({r["id"] for r in rows}) == len(rows)
+    assert len(ds.meta("d")["sources"]) == 6 * 5
+    assert ds.meta("d")["counts"]["train"] == len(rows)

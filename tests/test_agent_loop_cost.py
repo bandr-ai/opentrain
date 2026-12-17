@@ -223,3 +223,69 @@ print(json.dumps({{"type": "result", "subtype": "error_max_turns", "usage": {{}}
     assert "--max-budget-usd" not in first and "--max-budget-usd" not in second  # the agent's model is never capped
     err = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "assistant"][0]["error"]
     assert "limit of 200 model calls" in err
+
+
+def test_a_claude_code_turn_records_every_billing_type_and_its_requests(live, tmp_path, monkeypatch):
+    """Cache writes (Claude Code writes the 1-hour TTL, 2x input) were the largest part of real chats' bills and
+    were dropped from the session's totals; one turn is many model calls, and each model's share is kept."""
+    script = tmp_path / "bin" / "claude"
+    script.parent.mkdir()
+    script.write_text("""#!/usr/bin/env python3
+import json, sys
+sid = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else sys.argv[sys.argv.index("--session-id") + 1]
+print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "apiKeySource": "none"}))
+print(json.dumps({"type": "result", "subtype": "success", "num_turns": 7, "total_cost_usd": 0.3,
+                  "usage": {"input_tokens": 3, "output_tokens": 40, "cache_read_input_tokens": 9000,
+                            "cache_creation_input_tokens": 1200},
+                  "modelUsage": {"claude-opus-5-5": {"inputTokens": 3, "outputTokens": 40,
+                                                     "cacheReadInputTokens": 9000, "cacheCreationInputTokens": 1200,
+                                                     "cacheCreationEphemeral1hInputTokens": 1200}}}))
+""")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{script.parent}{os.pathsep}{os.environ['PATH']}")
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "claude-code/opus", "agent": "train"})
+    _run(c, s["id"], "one")
+    msg = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "assistant"][0]
+    assert msg["tokens"]["cache_write"] == 1200 and msg["tokens"]["requests"] == 7
+    assert msg["model_usage"]["claude-opus-5-5"]["cacheCreationEphemeral1hInputTokens"] == 1200
+    tokens = live.hub.project(live.proj).session(s["id"])["tokens"]
+    assert tokens["cache_write"] == 1200 and tokens["cache_read"] == 9000 and tokens["requests"] == 7
+
+
+def test_a_stopped_claude_code_turn_does_not_make_the_next_turn_record_the_whole_chat(live, tmp_path, monkeypatch):
+    """Claude Code reports the resumed session's running total. A turn stopped before its result event used to reset
+    the kept total to 0, so the next turn recorded everything the chat had spent so far."""
+    calls = tmp_path / "calls"
+    script = tmp_path / "bin" / "claude"
+    script.parent.mkdir()
+    script.write_text(f"""#!/usr/bin/env python3
+import json, sys, pathlib
+p = pathlib.Path({str(calls)!r}); n = int(p.read_text()) + 1 if p.exists() else 1; p.write_text(str(n))
+sid = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else sys.argv[sys.argv.index("--session-id") + 1]
+print(json.dumps({{"type": "system", "subtype": "init", "session_id": sid, "apiKeySource": "ANTHROPIC_API_KEY"}}))
+if n == 2:
+    sys.exit(1)  # stopped: no result event
+print(json.dumps({{"type": "result", "subtype": "success", "usage": {{}}, "total_cost_usd": 0.3 * n}}))
+""")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{script.parent}{os.pathsep}{os.environ['PATH']}")
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "claude-code/opus", "agent": "train"})
+    for text in ("one", "two", "three"):
+        _run(c, s["id"], text)
+    costs = [m["cost"] for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "assistant"]
+    assert costs == pytest.approx([0.3, 0.0, 0.6])  # not 0.9 on the third turn
+
+
+def test_the_per_chat_part_of_the_system_prompt_comes_after_the_cached_part():
+    from opentrain.kernel.context import VOLATILE
+    from opentrain.kernel.engines.anthropic import _params
+
+    system = "You are the agent.\n\n# Skills\n- a\n\n" + VOLATILE + "Today: 2026-12-15\n\nstep-limit note"
+    params = _params(llm.Request(model="claude-opus-5-5", system=system,
+                                 messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}]))
+    shared, per_chat = params["system"]
+    assert shared["cache_control"] == {"type": "ephemeral"} and "Today" not in shared["text"]
+    assert per_chat["text"].startswith(VOLATILE) and "cache_control" not in per_chat
+    assert shared["text"] + "\n\n" + per_chat["text"] == system  # nothing added or lost

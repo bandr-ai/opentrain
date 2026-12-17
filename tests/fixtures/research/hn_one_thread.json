@@ -1,0 +1,104 @@
+{
+ "hits": [
+  {
+   "author": "user0",
+   "comment_text": "&gt; packing hurts short chats<p>We saw the same with <i>SFTTrainer</i>: turn packing off and the loss on short examples drops.",
+   "created_at": "2026-11-01T10:00:00Z",
+   "objectID": "46100100",
+   "parent_id": "46100000",
+   "story_id": 46100000,
+   "story_title": "Ask HN: What actually matters when fine-tuning with TRL?",
+   "story_url": null,
+   "points": null,
+   "_tags": [
+    "comment",
+    "author_user0",
+    "story_46100000"
+   ]
+  },
+  {
+   "author": "user1",
+   "comment_text": "Masking the prompt matters more than the learning rate in my runs.<p>Use <code>assistant_only_loss</code>.",
+   "created_at": "2026-11-02T10:00:00Z",
+   "objectID": "46100101",
+   "parent_id": "46100000",
+   "story_id": 46100000,
+   "story_title": "Ask HN: What actually matters when fine-tuning with TRL?",
+   "story_url": null,
+   "points": null,
+   "_tags": [
+    "comment",
+    "author_user1",
+    "story_46100000"
+   ]
+  },
+  {
+   "author": "user2",
+   "comment_text": "Same here &amp; with LoRA rank 16.",
+   "created_at": "2026-11-03T10:00:00Z",
+   "objectID": "46100102",
+   "parent_id": "46100000",
+   "story_id": 46100000,
+   "story_title": "Ask HN: What actually matters when fine-tuning with TRL?",
+   "story_url": null,
+   "points": null,
+   "_tags": [
+    "comment",
+    "author_user2",
+    "story_46100000"
+   ]
+  },
+  {
+   "author": "user3",
+   "comment_text": "The chat template has to match at inference time, or the model answers in the wrong format.",
+   "created_at": "2026-11-04T10:00:00Z",
+   "objectID": "46100103",
+   "parent_id": "46100000",
+   "story_id": 46100000,
+   "story_title": "Ask HN: What actually matters when fine-tuning with TRL?",
+   "story_url": null,
+   "points": null,
+   "_tags": [
+    "comment",
+    "author_user3",
+    "story_46100000"
+   ]
+  },
+  {
+   "author": "user4",
+   "comment_text": "We moved to <a href=\"https:&#x2F;&#x2F;huggingface.co&#x2F;docs&#x2F;trl\" rel=\"nofollow\">TRL&#x27;s docs</a> recipe and it worked.",
+   "created_at": "2026-11-05T10:00:00Z",
+   "objectID": "46100104",
+   "parent_id": "46100000",
+   "story_id": 46100000,
+   "story_title": "Ask HN: What actually matters when fine-tuning with TRL?",
+   "story_url": null,
+   "points": null,
+   "_tags": [
+    "comment",
+    "author_user4",
+    "story_46100000"
+   ]
+  },
+  {
+   "author": "user5",
+   "comment_text": "Two epochs was enough; a third overfit.",
+   "created_at": "2026-11-06T10:00:00Z",
+   "objectID": "46100105",
+   "parent_id": "46100000",
+   "story_id": 46100000,
+   "story_title": "Ask HN: What actually matters when fine-tuning with TRL?",
+   "story_url": null,
+   "points": null,
+   "_tags": [
+    "comment",
+    "author_user5",
+    "story_46100000"
+   ]
+  }
+ ],
+ "nbHits": 6,
+ "page": 0,
+ "hitsPerPage": 6,
+ "query": "TRL SFT packing"
+}

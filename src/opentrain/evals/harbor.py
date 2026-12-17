@@ -60,7 +60,7 @@ class Trial:
 
     @property
     def passed(self) -> bool:
-        return self.graded and self.reward == 1.0
+        return self.graded and self.reward is not None and self.reward >= 1.0
 
     def end_reason(self) -> str:
         """How an errored trial ended, in the Attempt vocabulary: the model's own failure (``timed_out``,
@@ -85,7 +85,9 @@ class Trial:
             return False
         if not self.error:
             return True
-        return self.end_reason() in MODEL_OWN.values() and self.reward == 0.0
+        # the model's own failure (out of time, out of context) is graded on what its tests say it left, whatever
+        # they say: grading only the zeros would bias the rate down
+        return self.end_reason() in MODEL_OWN.values()
 
     def example(self, scaffold: str = "pi") -> dict[str, Any] | None:
         """This attempt as a training example in the agent's own format, from Harbor's ATIF trajectory: what
@@ -98,7 +100,7 @@ class Trial:
 
 MODEL_OWN = {"AgentTimeoutError": "timed_out", "ContextLengthExceededError": "out_of_tokens",
              "ContextWindowExceededError": "out_of_tokens", "AgentSafetyRefusalError": "refused"}
-"""Harbor errors that are the model's own failure: the attempt is graded (and fails)."""
+"""Harbor errors that are the model's own failure: the attempt is graded on what its tests say it left."""
 ENDPOINT_FAILED = {"AgentAuthenticationError", "ApiKeyRejectedError", "AuthenticationError", "ModelNotFoundError",
                    "NetworkConnectionError", "MissingModelCredentialError"}
 BOX_FAILED = {"EnvironmentStartTimeoutError", "AgentSetupTimeoutError", "SandboxBuildFailedError", "HealthcheckError",
@@ -603,17 +605,18 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
         # arrived. Finalized verifier files preserve those completed outcomes.
         for trial in read_job(work / job / "trials", names):
             event({"event": "end", "id": trial.trial_id or trial.task_id, "task": trial.task_id,
-                   "at": time.time(), "reward": trial.reward, "error_type": trial.error_type})
+                   "at": time.time(), "reward": trial.reward, "error_type": trial.error_type, "reconcile": True})
         event({"event": "settled", "cancelled": cancelled()})
         raise
     finally:
         if env == "docker":
             cleanup_job_networks(work / job / "trials")
     trials = read_job(work / job / "trials", names)
-    # Reconcile from finalized files as well: missed hooks never hide completed evidence.
+    # Reconcile from finalized files as well: missed hooks never hide completed evidence, and what only the
+    # files show (an endpoint's refusal in pi's session) corrects what the live hook reported
     for trial in trials:
         event({"event": "end", "id": trial.trial_id or trial.task_id, "task": trial.task_id,
-               "at": time.time(), "reward": trial.reward, "error_type": trial.error_type})
+               "at": time.time(), "reward": trial.reward, "error_type": trial.error_type, "reconcile": True})
     event({"event": "settled"})
     if code != 0 and not trials:
         raise HarborError(f"harbor exited {code}: {log[-800:] if not sealed else 'sealed execution failed'}")

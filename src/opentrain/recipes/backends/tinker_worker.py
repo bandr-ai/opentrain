@@ -287,11 +287,11 @@ class StateSaves:
         self.extra, self.keep, self.paths = extra, every["keep"], []
         self.cadence = Cadence(every["every_steps"], every["every_minutes"])
 
-    def maybe(self, step: int) -> None:
+    def maybe(self, step: int, rounds: int = 0) -> None:
         if self.cadence.due(step):
-            self.save(step)
+            self.save(step, rounds)
 
-    def save(self, step: int) -> str:
+    def save(self, step: int, rounds: int = 0) -> str:
         from opentrain.recipes.backends.checkpoints import save_record, saved_note
 
         path = self.training.save_state(name=f"{self.jid}-step{step}").result().path
@@ -301,7 +301,7 @@ class StateSaves:
         self.paths = self.paths[-self.keep:]
         self.cadence.mark(step)
         self.store.log(self.jid, f"{saved_note(step)} ({path})")
-        self.store.update(self.jid, **save_record(step, path, self.extra))
+        self.store.update(self.jid, **save_record(step, path, self.extra, rounds))
         return path
 
     def _delete(self, path: str) -> None:
@@ -323,6 +323,14 @@ def resume_point(store: JobStore, extra: dict[str, Any]) -> tuple[int, str] | No
     except (OSError, ValueError, KeyError):
         return None
     return (int(r["step"]), r["path"]) if r.get("path") else None
+
+
+def resume_rounds(store: JobStore, extra: dict[str, Any]) -> int:
+    """The rejection rounds the save of ``extra.resume_from`` had finished (0 when none were recorded)."""
+    try:
+        return int((store.load(extra["resume_from"]).get("resume") or {}).get("rounds") or 0)
+    except (OSError, ValueError, KeyError):
+        return 0
 
 
 def _clients(spec, log, resume: str | None = None):
@@ -559,6 +567,7 @@ class TinkerPolicy:
         self._lp: dict[tuple, list[float]] = {}
         self.saves: StateSaves | None = None  # set by run_loop: resumable saves every few steps
         self.done = 0  # optimizer steps taken (a resumed run starts at its save's step)
+        self.rounds_done = 0  # rejection rounds finished, kept with each save (``StateSaves``)
         self.sampler = training.save_weights_and_get_sampling_client().result()
 
     # -- sampling
@@ -648,7 +657,7 @@ class TinkerPolicy:
         self._lp.clear()
         self.done += 1
         if self.saves:
-            self.saves.maybe(self.done)
+            self.saves.maybe(self.done, self.rounds_done)
         return float(loss or 0.0)
 
 
@@ -682,7 +691,7 @@ def loop_grader(spec: Any) -> Any:
 
 
 def run_policy(store: JobStore, jid: str, spec: Any, pol: Any, items: list[dict[str, Any]], grade: Any,
-               cost: Any, provider: str, finish: Any) -> None:
+               cost: Any, provider: str, finish: Any, start: int = 0) -> None:
     """Run ``algorithm`` on a remote policy (Tinker, River): each step logged and stored with its cost, the
     usage kept if sampling fails, then cancelled or ``finish(cost, detail, usage=, summary=)``."""
     from opentrain.recipes.backends import algorithm
@@ -709,7 +718,7 @@ def run_policy(store: JobStore, jid: str, spec: Any, pol: Any, items: list[dict[
 
     rng = random.Random(int(pol.s.get("seed", 0)))
     try:
-        summary = algorithm.run(spec.method, pol, items, emit, grade, rng, time.time())
+        summary = algorithm.run(spec.method, pol, items, emit, grade, rng, time.time(), start=start)
     except RuntimeError:
         store.update(jid, cost_usd=cost(), usage=dict(pol.usage))  # the sampling was paid for
         raise
@@ -743,9 +752,8 @@ def run_loop(store: JobStore, job: dict[str, Any]) -> None:
     pol.saves = StateSaves(store, jid, training, spec.extra, service)
     if point:
         pol.done = point[0]
+        pol.rounds_done = resume_rounds(store, spec.extra)  # rejection: the rounds finished are not run again
         pol.saves.cadence.mark(point[0])
-        if spec.method in ("rl", "opd"):  # the steps already taken are not taken again
-            pol.s["steps"] = max(0, int(pol.s["steps"]) - point[0])
         log(f"resuming from the save at step {point[0]}")
 
     def cost() -> float:
@@ -755,7 +763,8 @@ def run_loop(store: JobStore, job: dict[str, Any]) -> None:
                       + u["teacher_prefill"] * prices.get("teacher_prefill", 0)) / 1e6, 4)
 
     run_policy(store, jid, spec, pol, items, grade, cost, "Tinker",
-               lambda c, detail, **fields: _finish(store, jid, training, c, detail, **fields))
+               lambda c, detail, **fields: _finish(store, jid, training, c, detail, **fields),
+               start=point[0] if point else 0)
 
 
 if __name__ == "__main__":

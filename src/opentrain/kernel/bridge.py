@@ -3,8 +3,8 @@
 Started by the provider as ``python -m opentrain.kernel.bridge`` with the server url, password,
 session and directory in its environment. ``tools/list`` asks the server which tools the
 session's agent may see; ``tools/call`` posts the call to the server, which checks permission,
-runs it, records it in the session and returns the output. The bridge holds no state and makes
-no decisions.
+runs it (a repeated costly call once), records it in the session and returns the output. The bridge
+holds no state and makes no decisions.
 
 Protocol: JSON-RPC 2.0, one message per line (MCP stdio).
 """
@@ -23,6 +23,49 @@ from opentrain.app.client import Client, ClientError
 
 PROTOCOL = "2025-06-18"
 
+PARALLEL = {"readOnlyHint": True}
+"""OpenTrain's own CLI sessions list every tool with this hint, so the agent's own choice of what to run at once is
+kept. Claude Code and Codex run the calls of one reply side by side only for tools marked read-only, and one at a
+time otherwise (measured 2026-12-16: two 8-second calls took 16 s unmarked, 8 s marked, in both CLIs), so three
+subagents the model started in one reply ran one after another.
+
+The label is not true of every tool, and it is safe here for these reasons only. The CLIs run with every OpenTrain
+tool allowed and their own approvals off, so the hint skips no prompt: the server checks each call's permission.
+OpenTrain's own engine already runs a step's calls concurrently, and the server locks what calls share (each
+dataset's files, ``data/datasets.py``). Claude Code repeats a read-only call that was in flight when its MCP
+connection dropped; the server runs such a repeat of anything that starts work, spends or deletes only once
+(``kernel/loop.py`` ``Repeats``). An agent outside OpenTrain (``opentrain mcp``) runs under its user's own
+permission modes, so it gets honest labels instead (``labels``)."""
+
+
+def labels(spec: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(annotations, _meta) for a tool listed to an agent outside OpenTrain. Read-only only when every action the
+    tool shows only reads (one name cannot be read-only for ``data show`` and not for ``data label``); destructive
+    when any action starts work, spends or deletes (``opentrain.ot.COSTLY``); and asking the user every time when
+    all of them do (``run``), since a CLI's read-only or auto-approve mode would otherwise skip the prompt."""
+    from opentrain.ot import COSTLY, HELP, READS, VERBS
+
+    name = spec["name"]
+    if name in VERBS:
+        acts = VERBS[name][1]
+        shown = ((spec.get("schema") or {}).get("properties") or {}).get("action", {}).get("enum") or list(acts)
+        ops = [acts.get(a, f"{name}_{a}") for a in shown if a != HELP]
+    else:
+        ops = [name]
+    if ops and all(o in READS for o in ops):
+        return {"readOnlyHint": True}, {}
+    costly = [o for o in ops if o in COSTLY]
+    meta = {"anthropic/requiresUserInteraction": True} if ops and len(costly) == len(ops) else {}
+    return {"readOnlyHint": False, "destructiveHint": bool(costly)}, meta
+
+
+def call_id(params: dict[str, Any]) -> str:
+    """The CLI's own id for a tool call, when it sends one (seen 2026-12-16: Claude Code 2.1 sends
+    ``_meta.claudecode/toolUseId``, the model's tool_use id; Codex 0.177 sends ``_meta.itemId``, the model's
+    function-call item, beside ``callId``, an id of its own per execution)."""
+    meta = params.get("_meta") or {}
+    return str(meta.get("claudecode/toolUseId") or meta.get("itemId") or "")
+
 
 INSTRUCTIONS = """OpenTrain post-trains models: it measures models on a dataset's sealed held-out rows,
 trains a small open model when that is worth it, and ships a version only if it beats the baseline.
@@ -39,8 +82,9 @@ What the tools are for:
 - measuring: dataset_eval (held-out: the score that counts; split=train: a quick look you may read,
   with evals eval_id= for the answers); model_try for one prompt. modal/<hf id> and runpod/<hf id>
   run open models on the user's own GPU account.
-- the recipe, before the first training run: recipe_design with the goal and what the user said
-  about data, method, model or settings, in their words. OpenTrain's recipe agent researches it
+- the recipe, before the first training run: recipe_design with the goal and what you checked
+  (observations), never a plan of your own: it researches first. OpenTrain cannot see the user's
+  messages to you, so the recipe agent treats all of it as your reading, not the user's choice. It researches the recipe
   (Hugging Face and Kaggle datasets, papers, blogs, past runs here; a few minutes) and files one
   recipe (datasets, data recipe, method, settings, model when none is picked, eval, each with its
   source) that dataset_train and job_start then train with. recipe_show shows it; recipe_set
@@ -87,13 +131,19 @@ class Bridge:
 
     def tools(self) -> list[dict[str, Any]]:
         specs = self.client.get("/api/outside/tools" if self.outside else f"/api/session/{self.session}/tools")
-        return [{"name": t["name"], "description": t["description"], "inputSchema": t["schema"]} for t in specs]
+        out = []
+        for t in specs:
+            annotations, meta = labels(t) if self.outside else (PARALLEL, {})
+            out.append({"name": t["name"], "description": t["description"], "inputSchema": t["schema"],
+                        "annotations": annotations, **({"_meta": meta} if meta else {})})
+        return out
 
-    def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    def call(self, name: str, args: dict[str, Any], cli_id: str = "") -> dict[str, Any]:
         try:
             path = "/api/outside/call" if self.outside else f"/api/session/{self.session}/tool-call"
             r = self.client.request("POST", path,
-                                    {"name": name, "input": args or {}, "call_id": f"mcp_{uuid.uuid4().hex[:16]}"},
+                                    {"name": name, "input": args or {}, "call_id": cli_id or f"mcp_{uuid.uuid4().hex[:16]}",
+                                     "repeat_id": cli_id, "via_mcp": True},
                                     timeout=7 * 24 * 3600)
         except ClientError as exc:
             return {"content": [{"type": "text", "text": f"error: {exc.message}"}], "isError": True}
@@ -112,7 +162,7 @@ class Bridge:
                 result = {"tools": self.tools()}
             elif method == "tools/call":
                 p = msg.get("params", {})
-                result = self.call(p.get("name", ""), p.get("arguments") or {})
+                result = self.call(p.get("name", ""), p.get("arguments") or {}, call_id(p))
             elif method == "ping":
                 result = {}
             else:

@@ -248,7 +248,7 @@ class DirectRunner:
             env.pop(self.endpoint.api_key_env, None)  # the agent's shell never sees the model key
         from opentrain.kernel.sandbox import wrap
 
-        proc = subprocess.Popen(wrap(["bash", "-c", command]), cwd=workspace, env=env, text=True, errors="replace",
+        proc = subprocess.Popen(wrap(["bash", "-c", command], server=False), cwd=workspace, env=env, text=True, errors="replace",
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 start_new_session=True)
         try:

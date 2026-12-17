@@ -877,6 +877,16 @@ def test_scrub_assignments_and_keys():
     assert "API_KEY=$OPENAI_API_KEY" in out
 
 
+def test_scrub_leaves_ordinary_code_about_tokens_alone():
+    """Code that names a token is not a secret: redacting it corrupted the traces trained on."""
+    code = ("if token: return token_cache[key]\nself.token = tokenizer.encode(text)\n"
+            "password = self.password\napi_key: os.environ['API_KEY']\nsecret_key=get_secret()")
+    assert scrub(code) == code
+    out = scrub('token = "s3cr3t value"\nauth_token: 9f8e7d6c5b4a3210ffee\napi_key=abcd1234efgh;')
+    assert "s3cr3t" not in out and "9f8e7d6c5b4a3210ffee" not in out and "abcd1234efgh" not in out
+    assert out.count(REDACTED) == 3 and 'token = "[REDACTED]"' in out
+
+
 def test_scrub_trace_covers_text_args_outputs(home):
     from opentrain.data.traces import Step, ToolUse
 

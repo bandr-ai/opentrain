@@ -6,6 +6,21 @@ says so here.
 
 ## [Unreleased]
 
+### Sign-in on this machine too, and approvals only from the person
+- Every API request needs a sign-in now, on localhost too: the browser signs in once with the link
+  `opentrain web` prints (30 days); the CLI, `ot` and the agent's engines send the server password as before.
+  Before, any process on the machine (a candidate model's shell included) could start a command job and read
+  the keys back from its log. `OPENTRAIN_SIGN_IN` is no longer needed.
+- Approving a card, a proposed step, the plan or a page's go-ahead, and turning on autonomous mode (or making a
+  chat that approves for you), need your own sign-in: the browser from `opentrain web`, or `opentrain run` in
+  your terminal. The server password alone is refused, so the agent cannot approve its own requests. For a
+  browser on another machine, `opentrain pair --address http://<host>:<port>` on the server's machine prints
+  your own link.
+- Shells of candidate models, the teacher and grader scripts cannot connect to the server's port or read its
+  password file (macOS; on Linux the password file is hidden).
+- Job logs hide keys, as tool output already did.
+- `opentrain model serve --host <not loopback>` needs `--password`; clients send it as their API key.
+
 ### No hand-drawn look left
 The Excalidraw-style look was taken out of the app on Dec 15, but some of it stayed. Now it is all gone.
 - Flow boxes on agent pages (`flow` block) are plain bordered rounded boxes, not a wobbly SVG outline.
@@ -45,8 +60,8 @@ stops work over money.
   - While it is ending, the button reads "Stopping at next step…" and a second Stop changes nothing.
   - Cancel cancels outright. A stop that has not happened in time (5 minutes; 15 for RL, rejection and
     distillation, whose steps sample rollouts first) becomes a cancel.
-  - The agent's own stops, and the ladder's, cancel outright and leave no version unless the person asked to
-    keep it.
+  - The agent's `jobs stop` keeps what a training job trained, like Stop; `keep=false` cancels outright and
+    leaves no version. The ladder's stops cancel outright.
   - The stop note is written when the job ends, and says the adapter was kept only if it was.
   - The mid-run "over budget" kill is gone.
 - Removed:

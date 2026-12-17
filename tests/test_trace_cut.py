@@ -358,38 +358,39 @@ def _gate_ctx(tmp_path, autonomous):
         store=store, session=lambda sid: store.get("session", sid)))
 
 
-def test_with_the_person_in_the_chat_only_their_word_waives_the_data_check(tmp_path):
-    """The set's numbers stop the run once; while the person is there, training anyway waits for their answer."""
-    import time as _time
+@pytest.mark.asyncio
+async def test_interactive_override_requires_a_card_even_after_a_message(tmp_path):
+    from unittest.mock import AsyncMock
 
     from opentrain.kernel.tool import ToolError
     from opentrain.kernel.tools.train import _data_check_gate
 
     store, ctx = _gate_ctx(tmp_path, autonomous=False)
-    check = "Not trained: 25% of examples end in a verified edit (needs 60%)."
+    card = AsyncMock()
+    ctx.project.services = {"permissions": card}
     with pytest.raises(ToolError, match="25%"):
-        _data_check_gate(ctx, check, None)
-    with pytest.raises(ToolError, match="ask them"):
-        _data_check_gate(ctx, check, "I think it is fine")  # the agent alone cannot waive it here
-    store.create("inbox", {"session_id": "ses_a", "text": "train anyway", "synthetic": False,
-                           "time": {"created": _time.time() + 1}})
-    assert _data_check_gate(ctx, check, "the person said: train anyway") == "the person said: train anyway"
+        await _data_check_gate(ctx, "25%", "preemptive", "A")
+    store.create("inbox", {"session_id": "ses_a", "text": "No, collect more data first"})
+    card.person.side_effect = ToolError("declined")
+    with pytest.raises(ToolError, match="declined"):
+        await _data_check_gate(ctx, "25%", "format check", "A")
+    card.person.side_effect = None
+    assert await _data_check_gate(ctx, "25%", "format check", "A") == "format check"
+    assert card.person.await_count == 2
 
 
-def test_in_autonomous_mode_the_agent_decides_the_data_check_and_its_reason_is_recorded(tmp_path):
-    """Nobody is there to ask: the numbers still stop it once, then the agent's own reason goes on, marked as
-    the agent's decision."""
+@pytest.mark.asyncio
+async def test_autonomous_override_requires_warning_for_this_snapshot(tmp_path):
     from opentrain.kernel.tool import ToolError
     from opentrain.kernel.tools.train import _data_check_gate
 
     _, ctx = _gate_ctx(tmp_path, autonomous=True)
-    check = "Not trained: 25% of examples end in a verified edit (needs 60%)."
-    with pytest.raises(ToolError, match="override_data_check"):
-        _data_check_gate(ctx, check, None)
-    with pytest.raises(ToolError):
-        _data_check_gate(ctx, check, "   ")
-    out = _data_check_gate(ctx, check, "a format check: 40 rows are enough to see the output shape")
-    assert out.startswith("a format check") and "decided by the agent" in out and "autonomous" in out
+    for digest in ("A", "B"):
+        for reason in ("preemptive", "   "):
+            with pytest.raises(ToolError, match="override_data_check"):
+                await _data_check_gate(ctx, "25%", reason, digest)
+        out = await _data_check_gate(ctx, "25%", "format check", digest)
+        assert out == "format check (decided by the agent; autonomous)"
 
 
 def test_the_quick_check_logs_each_attempt_as_it_ends(tmp_path, monkeypatch):

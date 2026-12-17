@@ -37,8 +37,11 @@ def shipped(runner: str) -> dict[str, Path]:
             "gpu_train.py": BACKENDS / "gpu_train.py", "algorithm.py": BACKENDS / "algorithm.py",
             "defaults.py": BACKENDS.parent / "defaults.py",  # algorithm reads its settings from it
             "checkpoints.py": BACKENDS / "checkpoints.py",  # gpu_train imports it and windows at the top
+            "runtime.py": BACKENDS / "runtime.py",  # measured settings, memory and the libraries' notices
+            "fastpath.py": BACKENDS / "fastpath.py",  # the kernel packages built for this torch
             "windows.py": BACKENDS.parent / "data" / "windows.py",
-            "graders.py": BACKENDS.parents[1] / "evals" / "graders.py", "skyrl_env.py": RUNNERS / "skyrl_env.py"}
+            "graders.py": BACKENDS.parents[1] / "evals" / "graders.py", "skyrl_env.py": RUNNERS / "skyrl_env.py",
+            "trl_run.py": RUNNERS / "trl_run.py"}  # its GRPO and GKD settings, for runners that load models their own way
 
 
 @dataclass(frozen=True)
@@ -58,6 +61,9 @@ class External:
     gpus_per_job: int = 1
     traces: bool = False
     """Its SFT keeps agent traces whole (tool calls, tool results, every assistant turn)."""
+    resumes: bool = False
+    """Its runner saves on OpenTrain's cadence and before the time limit, and goes on from ``extra.resume_from``
+    (``common.durable``). A framework without it refuses ``resume_from`` instead of starting over silently."""
     note: str = ""
 
     def capabilities(self, trainer: str) -> Capabilities | None:

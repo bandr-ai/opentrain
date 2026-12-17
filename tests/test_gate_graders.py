@@ -139,6 +139,54 @@ def test_the_coding_gate_wants_the_gain_outside_its_noise():
     assert d.promote and d.summary["gain_interval"][0] > 0
 
 
+def test_the_coding_gate_splits_its_bar_over_the_versions_tried_and_wants_enough_shared_tasks():
+    """5 more of 40 sealed tasks clears 1 in 20 once (p 0.03), not after four versions were tried on them; and a
+    comparison on fewer shared graded tasks than the floor is refused, as the dataset gate refuses one."""
+    cur = [S(f"t{i}", i < 10) for i in range(40)]
+    cand = [S(f"t{i}", i < 15) for i in range(40)]
+    assert gate.decide(cur, cand, "quality", min_shared=30).promote
+    d = gate.decide(cur, cand, "quality", tries=4, min_shared=30)
+    assert not d.promote and d.summary["tries"] == 4 and "4 versions tried" in d.explain()
+    ungraded = [S(s.task_id, s.passed, graded=i >= 15) for i, s in enumerate(cur)]  # 15 the baseline could not run
+    d = gate.decide(ungraded, cand, "quality", min_shared=30)
+    assert not d.promote and "only 25 sealed tasks graded for both (need 30)" in d.explain()
+
+
+def test_the_versions_a_chat_scored_on_the_same_sealed_tasks_are_counted(tmp_path):
+    from opentrain.evals.evaluator import Evaluator
+    from opentrain.kernel.progress import working_for
+
+    ev = Evaluator(tmp_path, 4)
+    same = [S(f"t{i}", True, task_digest=f"d{i}") for i in range(3)]
+    other = [S(f"t{i}", True, task_digest=f"x{i}") for i in range(3)]  # the tasks changed since
+    with working_for("chat-1"):
+        for name, scores in (("v1", same), ("v2", same), ("v3", other), ("base:q", same)):
+            ev.save_scores(name, scores)
+        assert ev.tries(same, "v1") == 1  # v2; the baseline, the base and v3 (other tasks) aside
+        assert ev.tries(same, "base:q") == 2
+    with working_for("chat-2"):
+        assert ev.tries(same, "base:q") == 1  # another chat is another climb
+
+
+def test_the_time_each_container_attempt_gets_is_part_of_the_protocol(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from opentrain.evals.evaluator import Evaluator
+
+    tasks = [SimpleNamespace(task_id="t1", digest=lambda: "d1")]
+    ev = Evaluator(tmp_path, 4, where="docker")
+
+    def digest():
+        return ev._fingerprint(tasks, [S("t1", True)])[0].protocol_digest
+
+    monkeypatch.delenv("OPENTRAIN_EVAL_AGENT_SECONDS", raising=False)
+    unset = digest()
+    monkeypatch.setenv("OPENTRAIN_EVAL_AGENT_SECONDS", "900")
+    short = digest()
+    monkeypatch.setenv("OPENTRAIN_EVAL_AGENT_SECONDS", "3600")
+    assert len({unset, short, digest()}) == 3
+
+
 def test_the_coding_gate_needs_thirty_sealed_tasks_by_default(monkeypatch):
     from opentrain.kernel.integrity import min_heldout
 
@@ -163,6 +211,48 @@ def test_contains_does_not_pass_an_answer_naming_every_option():
     assert not graders.grade(spec, "p", "B or C", "B").passed
     assert graders.grade(spec, "p", "The answer is B.", "B").passed
     assert graders.grade(spec, "p", "I think it is (B), a guess", "B").passed
+
+
+def test_contains_fails_an_answer_that_also_names_a_wrong_capital_option():
+    """"A" and "I" were left out as English words, so "The answer is A, but B" passed for B. A capital letter
+    counts unless a lowercase word follows it; options the prompt lists narrow what counts."""
+    spec = {"type": "contains"}
+    assert not graders.grade(spec, "p", "The answer is A, but on reflection B", "B").passed
+    assert not graders.grade(spec, "p", "I pick B, not I", "B").passed
+    assert graders.grade(spec, "p", "A good answer is B", "B").passed
+    options = "Which?\nA. one\nB. two\nC. three"
+    assert graders.grade(spec, options, "B, since x > y", "B").passed  # x and y are not options here
+    assert not graders.grade(spec, options, "B, or maybe C", "B").passed
+
+
+def test_regex_with_no_pattern_wants_the_reference_on_its_own():
+    spec = {"type": "regex"}
+    assert not graders.grade(spec, "p", "The answer is 14", "4").passed
+    assert not graders.grade(spec, "p", "about 4.5", "4").passed
+    assert graders.grade(spec, "p", "The answer is 4.", "4").passed
+    assert graders.grade(spec, "p", "costs $4", "$4").passed
+
+
+def test_number_reads_the_marked_answer_before_the_last_number():
+    spec = {"type": "number"}
+    assert graders.grade(spec, "p", "The answer is 42 (from 3 steps)", "42").passed
+    assert graders.grade(spec, "p", "so 3 + 4 = 7\n#### 7\nchecked in 2 ways", "#### 7").passed
+    assert graders.grade(spec, "p", "\\boxed{1,250} after 3 tries", "1250").passed
+    assert graders.grade(spec, "p", "3 apples and 5 pears: 8", "8").passed  # nothing marked: the last number
+
+
+def test_the_judge_sees_the_end_of_a_long_answer(monkeypatch):
+    from opentrain.kernel import complete as complete_mod
+
+    seen = {}
+
+    def judge(model, messages, **kw):
+        seen["text"] = messages[-1]["content"]
+        return Completion("SCORE: 9 | fine", 0.0)
+
+    monkeypatch.setattr(complete_mod, "complete", judge)
+    graders.grade({"type": "judge", "model": "m"}, "p", "START " + "x" * 50000 + " FINAL ANSWER 17", "17")
+    assert "START" in seen["text"] and "FINAL ANSWER 17" in seen["text"] and "characters cut" in seen["text"]
 
 
 def test_a_judge_reply_with_no_score_is_ungraded():
