@@ -468,13 +468,15 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
         out.append({**{k: v for k, v in m.items() if v not in (None, "")}, "url": f"{models.HF}/{m['id']}",
                     "trains": sup.status, **({"how": sup.said()} if sup.status != "ready" else {})})
     res = {"trainer": trainer, "models": out,
-           "note": ("Originals only: models released by the lab that made them. finetunes=true adds community "
-                    "fine-tunes, quantized copies and merges, for when the evidence favours one. " if not finetunes
+           "note": ("Originals only: models the Hub records as built by their org on its own repo, then those it "
+                    "records no lineage for. finetunes=true adds community fine-tunes, quantized copies and merges, "
+                    "for when the evidence favours one. " if not finetunes
                     else "") + "Any of these, or any other Hugging Face id: `recipe trainer base_model=<id>` picks "
                                "it for this chat."}
     if any(m.get("kind") == "unknown" for m in out):
-        res["note"] += (" kind: unknown is a repo whose lineage the Hub does not record (a new release, or anyone's "
-                        "upload): check its card before relying on one.")
+        res["note"] += (" kind: unknown is a repo whose lineage the Hub does not record: a lab's base release and "
+                        "anyone's re-upload look alike there. Judge by author, downloads, likes, gated and created, "
+                        "and check its card before relying on one.")
     if failed:
         res["note"] += (" Not searched: " + "; ".join(failed) + ", so models listed only there are missing: search "
                         "again before concluding a model is not on the Hub.")
@@ -2033,7 +2035,8 @@ def tools() -> list[Tool]:
           title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model"), a.get("serve_gpu"),
                                                a.get("train_gpu")) if x), changes_state=True),
         T("model_search", "Search every base model on the Hugging Face Hub, each with its size and how it trains on "
-          "this chat's trainer. Originals from the labs by default; finetunes=true adds community fine-tunes. "
+          "this chat's trainer. Originals (built by their org on its own repo) and repos of unknown lineage by "
+          "default; finetunes=true adds community fine-tunes. "
           "query: words in the id (empty: the most downloaded); author: one org; sort: downloads, likes, trending "
           "or updated; max_b: largest size in billions; trainer: ask about another.",
           S({"query": {"type": "string"}, "author": {"type": "string"}, "sort": {"type": "string"},

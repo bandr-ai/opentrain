@@ -362,32 +362,13 @@ def _parents(tags: list[str]) -> list[tuple[str, str]]:
     return [(t.split(":", 2)[1], t.split(":", 2)[2]) for t in tags if t.startswith("base_model:") and t.count(":") >= 2]
 
 
-def _own_release(model_id: str, rel: str, parent: str) -> bool:
-    """A lab's release built on its own base: a fine-tune of a repo of the same org whose name is this one's with a
-    suffix added or taken off (Qwen/Qwen3.5-9B of Qwen/Qwen3.5-9B-Base, ...-Instruct of ...). A same-org parent
-    with another name is the org's fine-tune of a copy (NousResearch/Hermes-2-Pro-Llama-3-8B of
-    NousResearch/Meta-Llama-3-8B)."""
-    org, _, name = model_id.lower().partition("/")
-    porg, _, pname = parent.lower().partition("/")
-    return rel == "finetune" and org == porg and (name.startswith(pname) or pname.startswith(name))
-
-
-def labs(rows: list[dict]) -> set[str]:
-    """The orgs the Hub itself shows releasing their own models, read from a search's rows so no list of labs is kept
-    here: one of whose repos is a release built on another of its repos (``_own_release``: Qwen, from Qwen/Qwen3.5-9B
-    of Qwen/Qwen3.5-9B-Base). A quantized copy, an adapter or a merge of its own repo, or other orgs building on its
-    repos, does not make an org a lab: a quantizer re-uploads models and quantizes its own copies."""
-    return {m["id"].split("/")[0].lower() for m in rows
-            if any(_own_release(m["id"], rel, parent) for rel, parent in _parents(m.get("tags") or []))}
-
-
-def lineage(model_id: str, tags: list[str], released: set[str] | frozenset[str] = frozenset()) -> dict[str, str]:
-    """Where a model comes from, read from the Hub's ``base_model:<relation>:<id>`` tags and the repo itself.
-    ``quantized``: tagged so, or a quantized format by name or library (GGUF, AWQ, GPTQ, NVFP4, EXL2, MLX...), tags or
-    not; ``adapter`` or ``merge``: tagged so; ``finetune``: a parent that is not the lab's own base
-    (``_own_release``); ``original``: released by the lab that made it (built on its own base, as Qwen/Qwen3-8B is
-    on Qwen/Qwen3-8B-Base; or no parent, from an org in ``released``, see ``labs``); ``unknown``: no lineage tags,
-    which says nothing about where it came from: a mirror or anyone's upload (``of``: the parent)."""
+def lineage(model_id: str, tags: list[str]) -> dict[str, str]:
+    """Where a model comes from, as far as the Hub's ``base_model:<relation>:<id>`` tags and the repo itself show it
+    (``of``: the parent). ``quantized``: tagged so, or a quantized format by name or library (GGUF, AWQ, GPTQ, NVFP4,
+    EXL2, MLX...), tags or not; ``adapter`` or ``merge``: tagged so; ``finetune``: built on another org's repo;
+    ``original``: built by its org on one of its own repos (Qwen/Qwen3-8B on Qwen/Qwen3-8B-Base); ``unknown``: no
+    lineage tags, which says nothing about where it came from: a lab's base release and anyone's re-upload look
+    alike (the Hub flags neither), so the search's author, downloads, likes and gated are what tell them apart."""
     org = model_id.split("/")[0].lower()
     parents = _parents(tags)
     for rel, parent in parents:
@@ -395,12 +376,10 @@ def lineage(model_id: str, tags: list[str], released: set[str] | frozenset[str] 
             return {"kind": rel, "of": parent}
     if _QUANT_NAME.search(model_id.split("/")[-1]) or _QUANT_TAGS & {t.lower() for t in tags}:
         return {"kind": "quantized", **({"of": parents[0][1]} if parents else {})}
-    for rel, parent in parents:
-        if not _own_release(model_id, rel, parent):
+    for _rel, parent in parents:
+        if parent.split("/")[0].lower() != org:
             return {"kind": "finetune", "of": parent}
-    if parents or org in released:
-        return {"kind": "original"}
-    return {"kind": "unknown"}
+    return {"kind": "original", "of": parents[0][1]} if parents else {"kind": "unknown"}
 
 
 def _hub_models(params: list[tuple[str, str]], task: str) -> list[dict]:
@@ -416,12 +395,12 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
     for the most downloaded), with their size, architecture, downloads, whether they are gated and where they come
     from (``lineage``). Language models are listed under two Hub tasks (Qwen3.5's own releases are image-text-to-text,
     its GGUF copies text-generation), so both are asked unless ``task`` names one, and the lists are merged and
-    ranked together. ``originals``: only models released by the lab that made them, the base models a post-training
-    run starts from (their Base and Instruct releases); then repos of unknown lineage,
-    labelled so. Off: community fine-tunes, quantized copies, adapters and merges too. ``sort``: downloads, likes,
-    trending or updated. ``author``: one org (Qwen, meta-llama). Discovery only: whether a model trains here is
-    ``support``'s answer. ``OSError`` when the Hub cannot be reached; when one of the Hub tasks fails and another
-    answers, the rows of the one that answered, and ``failed`` (a list the caller passes) gets what failed."""
+    ranked together. ``originals``: only models built by their org on its own repo (a lab's Instruct release on its
+    Base), then repos of unknown lineage (a lab's Base release, or anyone's re-upload), labelled so. Off: community
+    fine-tunes, quantized copies, adapters and merges too. ``sort``: downloads, likes, trending or updated.
+    ``author``: one org (Qwen, meta-llama). Discovery only: whether a model trains here is ``support``'s answer.
+    ``OSError`` when the Hub cannot be reached; when one of the Hub tasks fails and another answers, the rows of the
+    one that answered, and ``failed`` (a list the caller passes) gets what failed."""
     sorts = {"downloads": "downloads", "likes": "likes", "trending": "trendingScore", "updated": "lastModified"}
     want = max(1, min(int(limit), 50))
     key = sorts.get(sort, "downloads")
@@ -430,8 +409,8 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
         params.append(("search", " ".join(query.split())))
     if author.strip():
         params.append(("author", author.strip()))
-    params += [("expand[]", k) for k in ("safetensors", "config", "downloads", "likes", "gated", "lastModified",
-                                          "pipeline_tag", "tags")]
+    params += [("expand[]", k) for k in ("author", "safetensors", "config", "downloads", "likes", "gated", "createdAt",
+                                          "lastModified", "pipeline_tag", "tags")]
     tasks = [task] if task in SEARCH_TASKS else list(SEARCH_TASKS)
     lists, errors = [], []
     for t in tasks:
@@ -458,20 +437,20 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
         if mid and mid not in seen:
             seen.add(mid)
             found.append({**m, "id": mid})
-    released = labs(found)
     for m in found:
         mid = m["id"]
         total = (m.get("safetensors") or {}).get("total")
         cfg = m.get("config") or {}
         archs = cfg.get("architectures") or []
-        rows.append({"id": mid, "params_b": round(total / 1e9, 2) if total else None,
+        rows.append({"id": mid, "author": m.get("author"), "params_b": round(total / 1e9, 2) if total else None,
                      "architecture": archs[0] if archs else None, "model_type": cfg.get("model_type"),
                      "downloads": m.get("downloads"), "likes": m.get("likes"), "gated": bool(m.get("gated")),
+                     "created": (m.get("createdAt") or "")[:10] or None,
                      "updated": (m.get("lastModified") or "")[:10] or None, "pipeline": m.get("pipeline_tag"),
-                     **lineage(mid, m.get("tags") or [], released)})
+                     **lineage(mid, m.get("tags") or [])})
     if originals:
-        # after the releases the Hub records, the repos it records nothing about (a lab's model too new for anyone
-        # to have built on it, or anyone's upload), labelled unknown
+        # after the releases the Hub records, the repos it records nothing about (a lab's base release, or anyone's
+        # upload), labelled unknown
         rows = [r for r in rows if r["kind"] == "original"] + [r for r in rows if r["kind"] == "unknown"]
     return rows[:want]
 

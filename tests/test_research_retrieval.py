@@ -359,39 +359,32 @@ def test_model_search_finds_the_official_checkpoints_under_either_pipeline_tag(m
 
 
 def test_missing_lineage_is_unknown_and_listed_after_the_originals(tmp_path, monkeypatch):
-    assert models.lineage("someone/coder-7b", []) == {"kind": "unknown"}
-    assert models.lineage("Qwen/Qwen3.5-9B", ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]) == {"kind": "original"}
-    # an untagged repo is a lab's own release only when the Hub shows that org releasing its own models
-    assert models.lineage("Qwen/Qwen3.5-9B-Base", []) == {"kind": "unknown"}
-    assert models.lineage("Qwen/Qwen3.5-9B-Base", [], {"qwen"}) == {"kind": "original"}
-    assert models.labs([{"id": "Qwen/Qwen3.5-9B", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]},
-                        {"id": "x/Qwen3.5-9B-tuned", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B"]},
-                        {"id": "Qwen/Qwen3.5-9B-Base", "tags": []}]) == {"qwen"}
-    # #171 review: a quantizer's re-upload, a repo others quantize and an org's fine-tune of its own mirror are no
-    # lab's releases; being named as a base alone makes nothing original
-    rows = [{"id": "unsloth/gemma-2b-it", "tags": []},
+    # the Hub flags no repo as a lab's own and none as a mirror: only its base_model tags say anything. A lab's
+    # untagged base release and anyone's untagged re-upload are both unknown; a repo built on its own org's repo is
+    # original, whatever its name (google/gemma-3-4b-it on google/gemma-3-4b-pt), one on another org's is a finetune
+    rows = [{"id": "Qwen/Qwen3.5-9B", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]},
+            {"id": "google/gemma-3-4b-it", "tags": ["base_model:finetune:google/gemma-3-4b-pt"]},
+            {"id": "Qwen/Qwen3.5-9B-Base", "tags": []},
+            {"id": "meta-llama/Llama-3.1-8B", "tags": []},
+            {"id": "NousResearch/Meta-Llama-3.1-8B", "tags": []},
+            {"id": "unsloth/Qwen3.5-9B", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B"]},
             {"id": "unsloth/gemma-2b-it-bnb-4bit", "tags": ["base_model:quantized:unsloth/gemma-2b-it"]},
-            {"id": "Orenguteng/Lexi-8B", "tags": []},
-            {"id": "bartowski/Lexi-8B-GGUF", "tags": ["base_model:quantized:Orenguteng/Lexi-8B"]},
-            {"id": "NousResearch/Meta-Llama-3-8B", "tags": []},
-            {"id": "NousResearch/Hermes-2-Pro-Llama-3-8B", "tags": ["base_model:finetune:NousResearch/Meta-Llama-3-8B"]},
-            {"id": "y/Qwen3.5-9B-Base-CPT", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]}]
-    released = models.labs(rows)
-    assert released == set()
-    kinds = {r["id"]: models.lineage(r["id"], r["tags"], released)["kind"] for r in rows}
-    assert kinds == {"unsloth/gemma-2b-it": "unknown", "unsloth/gemma-2b-it-bnb-4bit": "quantized",
-                     "Orenguteng/Lexi-8B": "unknown", "bartowski/Lexi-8B-GGUF": "quantized",
-                     "NousResearch/Meta-Llama-3-8B": "unknown", "NousResearch/Hermes-2-Pro-Llama-3-8B": "finetune",
-                     "y/Qwen3.5-9B-Base-CPT": "finetune"}
-    assert models.lineage("Qwen/Qwen3.5-9B-Base", [], released) == {"kind": "unknown"}
-    assert models.lineage("meta-llama/Llama-3.1-8B-Instruct", ["base_model:finetune:meta-llama/Llama-3.1-8B"]) == {
-        "kind": "original"}
+            {"id": "bartowski/Lexi-8B-GGUF", "tags": ["base_model:quantized:Orenguteng/Lexi-8B"]}]
+    assert {r["id"]: models.lineage(r["id"], r["tags"]) for r in rows} == {
+        "Qwen/Qwen3.5-9B": {"kind": "original", "of": "Qwen/Qwen3.5-9B-Base"},
+        "google/gemma-3-4b-it": {"kind": "original", "of": "google/gemma-3-4b-pt"},
+        "Qwen/Qwen3.5-9B-Base": {"kind": "unknown"}, "meta-llama/Llama-3.1-8B": {"kind": "unknown"},
+        "NousResearch/Meta-Llama-3.1-8B": {"kind": "unknown"},
+        "unsloth/Qwen3.5-9B": {"kind": "finetune", "of": "Qwen/Qwen3.5-9B"},
+        "unsloth/gemma-2b-it-bnb-4bit": {"kind": "quantized", "of": "unsloth/gemma-2b-it"},
+        "bartowski/Lexi-8B-GGUF": {"kind": "quantized", "of": "Orenguteng/Lexi-8B"}}
     for name in ("x/Qwen3.5-9B-GGUF", "x/Qwen3.5-9B-AWQ", "x/m-GPTQ-Int4", "x/m-NVFP4", "x/m-exl2-4.0bpw", "x/m-Q4_K_M"):
         assert models.lineage(name, [])["kind"] == "quantized", name
     assert models.lineage("x/plain-model", ["gguf"])["kind"] == "quantized"  # the library tag alone
     assert models.lineage("x/model-gguf-free", [])["kind"] == "quantized"
 
-    only_unknown = [{"id": "someone/coder-7b", "tags": [], "downloads": 5},
+    only_unknown = [{"id": "someone/coder-7b", "author": "someone", "createdAt": "2025-01-02T00:00:00.000Z",
+                     "tags": [], "downloads": 5, "likes": 1},
                     {"id": "someone/coder-7b-GGUF", "tags": [], "downloads": 9}]
     monkeypatch.setattr(models, "_fetch", lambda url, timeout=15: only_unknown if "text-generation" in url else [])
     found = models.search("coder")
@@ -411,6 +404,8 @@ def test_missing_lineage_is_unknown_and_listed_after_the_originals(tmp_path, mon
                                 agent=types.SimpleNamespace(name="recipe"))
     out = model_search(ctx, query="coder", trainer="modal")
     assert [m["kind"] for m in out["models"]] == ["unknown"] and "kind: unknown" in out["note"]
+    assert {k: out["models"][0][k] for k in ("author", "created", "downloads", "likes")} == {
+        "author": "someone", "created": "2025-01-02", "downloads": 5, "likes": 1}  # what tells a mirror apart
 
 
 def test_a_card_of_benchmark_tables_is_read_as_the_card(monkeypatch):
