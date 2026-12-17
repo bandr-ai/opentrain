@@ -88,44 +88,32 @@ export function useLeft(until?: number | null): number | null {
   return until ? Math.max(0, (until - now) / 60) : null;
 }
 
-// The Autoresearch mark: an 8x8 pixel glyph like the app's others, drawn 2px a pixel. O: the outline (the text
-// colour), L: the accent, B: a cool highlight, Y: a spark. Cells in `live` move while a run is going.
-type Mark = { rows: string[]; live: Record<string, string> };
-const MARKS: Record<string, Mark> = {
-  flask: { rows: [".######.", "..#..#..", "..#.B#..", ".#....#.", "#......#", "#LLBLLL#", "#LLLLLL#", ".######."],
-    live: { "2,4": "ar-up ar-d2", "5,3": "ar-up" } },
-  hourglass: { rows: ["########", ".#LLLL#.", "..#LL#..", "...##...", "..#.L#..", ".#..L.#.", ".#LLLL#.", "########"],
-    live: { "4,4": "ar-blink", "5,4": "ar-blink ar-d2" } },
-  spark: { rows: ["..###...", ".#...#..", "#.....Y.", "#....YLY", "#.....Y.", "#.......", ".#...#..", "..###..."],
-    live: { "2,6": "ar-blink", "3,5": "ar-blink", "3,6": "ar-blink", "3,7": "ar-blink", "4,6": "ar-blink" } },
-  lens: { rows: [".####...", "#....#..", "#.L..#..", "#.LL.#..", "#....#..", ".#####..", ".....##.", "......##"],
-    live: { "3,3": "ar-blink" } },
-};
-const INK: Record<string, string> = { O: "currentColor", "#": "currentColor", L: "var(--accent)", B: "var(--info)", Y: "var(--warn)" };
+// The Autoresearch mark: a pixel flask, drawn 2px a pixel like the app's other glyphs. O: the glass (the text colour),
+// L: the brew (the accent), B: bubbles, which rise while a run is going.
+const FLASK = [
+  ".OOOOOOO.",
+  "..O...O..",
+  "..O..BO..",
+  "..O...O..",
+  ".O..B..O.",
+  "OLLLLLLLO",
+  "OLLLBLLLO",
+  "OLBLLLLLO",
+  ".OOOOOOO.",
+];
+const INK: Record<string, string> = { O: "currentColor", L: "var(--accent)", B: "var(--info)" };
+const RISE: Record<string, string> = { "2,5": "ar-up ar-d2", "4,4": "ar-up", "6,4": "ar-up ar-d2", "7,2": "ar-up" };
 
-/** Which mark to draw: ``?icon=flask|hourglass|spark|lens`` picks one (and remembers it), to compare them. */
-function markName(): string {
-  try {
-    const q = new URLSearchParams(window.location.search).get("icon");
-    if (q && MARKS[q]) { store("opentrain.ar.icon", q); return q; }
-    const kept = stored("opentrain.ar.icon");
-    if (kept && MARKS[kept]) return kept;
-  } catch { /* storage blocked: the default */ }
-  return "flask";
-}
-const MARK = markName();
-
-/** The Autoresearch mark. `off`: one colour, the pill's own. `live`: a run is going, so it moves. */
-export function AutoMark({ size = 16, off = false, live = false }: { size?: number; off?: boolean; live?: boolean }) {
-  const { rows, live: moving } = MARKS[MARK];
+/** The Autoresearch mark. `off`: one colour, the pill's own. `live`: a run is going, so its bubbles rise. */
+export function AutoMark({ size = 18, off = false, live = false }: { size?: number; off?: boolean; live?: boolean }) {
   const cells: ReactNode[] = [];
-  rows.forEach((row, y) => [...row].forEach((ch, x) => {
+  FLASK.forEach((row, y) => [...row].forEach((ch, x) => {
     if (ch === ".") return;
     cells.push(<rect key={`${x}.${y}`} x={x} y={y} width={1.04} height={1.04} fill={off ? "currentColor" : INK[ch]}
-      className={live ? moving[`${y},${x}`] : undefined} />);
+      className={live ? RISE[`${y},${x}`] : undefined} />);
   }));
   return (
-    <svg className={`ar-mark${live ? " live" : ""}`} width={size} height={size} viewBox="0 0 8 8"
+    <svg className={`ar-mark${live ? " live" : ""}`} width={size} height={size} viewBox="0 0 9 9"
       shapeRendering="crispEdges" aria-hidden="true">{cells}</svg>
   );
 }
@@ -135,8 +123,6 @@ export type AutoState = {
   /** the run hit its time limit: the work was stopped and the report written (or being written) */
   cut?: boolean; reporting?: boolean;
 };
-
-const inWords = (minutes: number) => (minutes >= 60 ? `in ${short(minutes)}` : `in ${Math.max(1, Math.round(minutes))} min`);
 
 /** Autoresearch in the chat bar: off, a click turns it on and opens its clock; on, a click opens the clock.
  *  Picking a time or clicking away keeps it on; the switch in the clock turns it off. */
@@ -181,7 +167,7 @@ function AutoPill({ state, setOn, setMinutes }: {
     if (m > 0 && m !== minutes) setMinutes(m);
   };
   const ends = minutes ? (running ? until! : Date.now() / 1000 + minutes * 60) : null;
-  const done = running ? Math.min(100, Math.max(0, 100 * (1 - left! / minutes!))) : null;
+  const done = running ? Math.min(100, Math.max(0, 100 * (1 - left! / minutes!))) : null; // the pill's progress line
 
   let cls = "ar-pill", time: string | null = null;
   let lead: ReactNode = <AutoMark off={!on && !cut} live={running && left! > 0} />;
@@ -211,7 +197,7 @@ function AutoPill({ state, setOn, setMinutes }: {
         <div className="ar-pop" role="dialog" aria-label="Autoresearch"
           style={at ? { left: at.left, bottom: at.bottom } : { visibility: "hidden" }}>
           <div className="ar-head">
-            <AutoMark size={16} live={running && left! > 0} />
+            <AutoMark live={running && left! > 0} />
             <b>Autoresearch</b>
             <span className="ar-tag">Set the clock. It cooks.</span>
             <button type="button" role="switch" aria-checked="true" className="ar-switch" title="Turn Autoresearch off"
@@ -230,17 +216,10 @@ function AutoPill({ state, setOn, setMinutes }: {
               {typed && <span>min</span>}
             </label>
           </div>
-          <div className="ar-foot">
-            {running ? (
-              <>
-                <div className="ar-row"><span><b>{left! > 0 ? short(left!) : "0m"}</b> left</span><span>ends {clock(ends!)}</span></div>
-                <span className="ar-track"><span style={{ width: `${done}%` }} /></span>
-              </>
-            ) : (
-              <div className="ar-row"><span>{ends ? <>Ends <b>{clock(ends)}</b>, {inWords(minutes!)}</> : <>Runs until the work is <b>done</b></>}</span></div>
-            )}
-            <p>Then it stops the GPUs and writes you a report.</p>
-          </div>
+          <p className="ar-foot">
+            {ends ? <>At <b>{clock(ends)}</b> it stops the GPUs and writes you a report.</>
+              : <>When the work is done, it writes you a report.</>}
+          </p>
         </div>
       )}
     </div>

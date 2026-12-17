@@ -19,7 +19,7 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
   const words = text(m.parts).trim();
   return (
     <div className={`msg-ai${m.auto_report ? " ar-report" : ""}`}>
-      {m.auto_report && <div className="ar-report-h"><AutoMark size={16} /> Autoresearch report
+      {m.auto_report && <div className="ar-report-h"><AutoMark /> Autoresearch report
         {m.auto_report.minutes ? <span> · {short(m.auto_report.minutes)}</span> : null}</div>}
       <span className="msg-avatar" aria-hidden="true"><Monkey size={20} mood={live ? "working" : "idle"} /></span>
       {groupSteps(m.parts).map((g) => {
