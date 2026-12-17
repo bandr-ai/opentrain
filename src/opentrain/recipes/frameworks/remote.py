@@ -40,7 +40,8 @@ def shipped(runner: str) -> dict[str, Path]:
             "runtime.py": BACKENDS / "runtime.py",  # measured settings, memory and the libraries' notices
             "fastpath.py": BACKENDS / "fastpath.py",  # the kernel packages built for this torch
             "windows.py": BACKENDS.parent / "data" / "windows.py",
-            "graders.py": BACKENDS.parents[1] / "evals" / "graders.py", "skyrl_env.py": RUNNERS / "skyrl_env.py"}
+            "graders.py": BACKENDS.parents[1] / "evals" / "graders.py", "skyrl_env.py": RUNNERS / "skyrl_env.py",
+            "trl_run.py": RUNNERS / "trl_run.py"}  # its GRPO and GKD settings, for runners that load models their own way
 
 
 @dataclass(frozen=True)

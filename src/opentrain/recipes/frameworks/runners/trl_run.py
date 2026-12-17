@@ -86,9 +86,9 @@ def grpo_reward(score):
     return reward
 
 
-def grpo(spec, rows, s):
-    from datasets import Dataset
-    from trl import GRPOConfig, GRPOTrainer
+def grpo_parts(spec, rows, s):
+    """GRPO's config, prompts and reward, whichever loader made the model (TRL's from the name, Unsloth's)."""
+    from trl import GRPOConfig
 
     items = common.prompts(rows)
     k, per_step = int(s["samples"]), int(s["prompts_per_step"])
@@ -100,13 +100,22 @@ def grpo(spec, rows, s):
         scale_rewards="none", loss_type="dapo", beta=0.0,  # Dr. GRPO advantages, token-mean loss, no KL term
         chat_template_kwargs=common.template_kwargs(rows) or None,  # the run's thinking switch
         **common_args(spec, s))
-    return lambda cb: GRPOTrainer(model=spec["base_model"], reward_funcs=grpo_reward(common.reward(spec)), args=cfg,
+    return cfg, items, grpo_reward(common.reward(spec))
+
+
+def grpo(spec, rows, s):
+    from datasets import Dataset
+    from trl import GRPOTrainer
+
+    cfg, items, reward = grpo_parts(spec, rows, s)
+    return lambda cb: GRPOTrainer(model=spec["base_model"], reward_funcs=reward, args=cfg,
                                   train_dataset=Dataset.from_list(items), peft_config=lora(spec), callbacks=[cb])
 
 
-def gkd(spec, rows, s):
-    from datasets import Dataset
-    from trl.experimental.gkd import GKDConfig, GKDTrainer
+def gkd_parts(spec, rows, s):
+    """GKD's config and examples (the student's own samples, reverse KL to the teacher), whichever loader made
+    the student."""
+    from trl.experimental.gkd import GKDConfig
 
     if not s.get("teacher"):
         raise ValueError("OPD needs a teacher model (extra.teacher) that shares the student's tokenizer")
@@ -120,6 +129,14 @@ def gkd(spec, rows, s):
     kw = common.template_kwargs(rows)
     data = [{"messages": x["prompt"] + [{"role": "assistant", "content": x["reference"]}],
              **({"chat_template_kwargs": kw} if kw else {})} for x in items]
+    return cfg, data
+
+
+def gkd(spec, rows, s):
+    from datasets import Dataset
+    from trl.experimental.gkd import GKDTrainer
+
+    cfg, data = gkd_parts(spec, rows, s)
     return lambda cb: GKDTrainer(model=spec["base_model"], teacher_model=s["teacher"], args=cfg,
                                  train_dataset=Dataset.from_list(data), peft_config=lora(spec), callbacks=[cb])
 
