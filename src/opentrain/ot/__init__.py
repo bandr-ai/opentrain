@@ -111,7 +111,8 @@ READS: frozenset[str] = frozenset({
     "dataset_search", "dataset_peek", "datasets", "dataset_show", "data_sample", "traces", "trace_show", "moments", "themes",
     "tasks_list", "task_show", "attempt_show", "recipe_show", "dataset_recipe", "train_estimate", "model_search",
     "backends", "students", "recipe_library", "chat_read", "frameworks_list", "jobs", "job_status", "job_logs",
-    "job_wait", "evals", "eval_mistakes", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
+    "job_wait", "evals", "eval_mistakes", "versions", "record_query", "gpus", "skill", "read", "glob", "grep",
+    "webfetch",
 } | {f"{v}_help" for v in VERBS})
 """Operations that only read. For an agent outside OpenTrain a tool is listed read-only only if every action it
 shows is one of these: a verb that also writes (``data`` shows and labels) is listed as writing."""

@@ -58,6 +58,16 @@ def test_truncated_and_empty_answers_are_named(tmp_path):
     assert by["hit_limit"]["failed"] == 4 and by["empty"]["failed"] == 4 and by["too_long"]["failed"] == 8
 
 
+def test_short_answers_and_wrong_numbers_against_message_rows(tmp_path):
+    parts = lambda i: [{"type": "text", "text": "a long " * 20 + str(i)}]  # noqa: E731
+    rows = [{"id": f"r{i}", "messages": [{"role": "user", "content": f"question {i}"},
+                                          {"role": "assistant", "content": parts(i)}]} for i in range(4)]
+    results = [{"id": f"r{i}", "score": 0.0, "passed": False, "tokens": 5, "answer": "7"} for i in range(4)]
+    by = {p["kind"]: p for p in analyse(tmp_path, _setup(tmp_path, rows, results))["patterns"]}
+    assert by["too_short"]["pattern"] == "answer a third or less of the reference's length"
+    assert by["wrong_number"]["failed"] == 4
+
+
 def test_ungraded_and_relabelled_rows_are_not_failures(tmp_path):
     results = [{"id": "r0", "error": "timed out"}, {"id": "r1", "score": 0.0, "passed": False, "ref": "old"},
                *({"id": f"r{i}", "score": 1.0, "passed": True, "answer": f"the answer is {i}"} for i in range(2, 6))]

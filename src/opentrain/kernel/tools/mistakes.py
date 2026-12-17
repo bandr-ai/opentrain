@@ -20,9 +20,9 @@ def eval_mistakes(ctx: ToolContext, eval_id: str) -> Any:
 
 
 def tools() -> list[Tool]:
-    return [Tool("eval_mistakes", "Error analysis of one visible eval (split=train): its failed rows grouped by "
-                 "observable patterns (empty answers, answers at the token limit, far too long or short, a wrong "
-                 "final number, prompt length, each category field the rows carry), each with failed/of counts, "
-                 "its rate against the eval's, example row ids and what training data to add. Held-out evals are "
+    return [Tool("eval_mistakes", "Show where a model fails on a visible eval (split=train), grouped by pattern, "
+                 "with counts and what training data to add. Patterns: empty answers, answers at the token limit, "
+                 "far too long or short, a wrong final number, prompt length, each category field the rows carry; "
+                 "each has failed/of counts, its rate against the eval's and example row ids. Held-out evals are "
                  "refused (sealed). Use it to decide which data to add or fix before the next training run.",
                  schema({"eval_id": {"type": "string"}}, ["eval_id"]), eval_mistakes, group="data")]

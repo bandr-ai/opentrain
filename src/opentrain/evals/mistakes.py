@@ -19,7 +19,7 @@ import re
 from collections import defaultdict
 from typing import Any
 
-from opentrain.data.datasets import DatasetError, Datasets, prompt_text, reference_hash, reference_of
+from opentrain.data.datasets import DatasetError, Datasets, _text, prompt_text, reference_hash, reference_of
 
 MIN_GROUP = 3  # a group smaller than this says nothing about a pattern
 MAX_META_VALUES = 12  # a field with more distinct values than this is an id or free text, not a category
@@ -97,7 +97,7 @@ def analyse(state: Any, eval_id: str, *, examples: int = 5) -> dict[str, Any]:
             meta_vals[k].add(v)
     cats = {k for k, vs in meta_vals.items() if 1 < len(vs) <= MAX_META_VALUES}
     for i, r in graded.items():
-        ans, ref = said.get(i) or "", reference_of(rows[i])
+        ans, ref = _text(said.get(i)), _text(reference_of(rows[i]))  # an agent turn may be a list of parts
         if not ans.strip():
             groups[("empty", "answer is empty")].add(i)
         if r.get("tokens") and r["tokens"] >= LIMIT_SHARE * max_tokens:
@@ -107,7 +107,7 @@ def analyse(state: Any, eval_id: str, *, examples: int = 5) -> dict[str, Any]:
             if ratio >= LONG:
                 groups[("too_long", f"answer {LONG:g}x or more the reference's length")].add(i)
             elif ratio <= SHORT:
-                groups[("too_short", f"answer a {round(1 / SHORT)}th or less of the reference's length")].add(i)
+                groups[("too_short", "answer a third or less of the reference's length")].add(i)
             rn, an = _num(ref), _num(ans)
             if rn is not None and an is not None and rn != an:
                 groups[("wrong_number", "final number differs from the reference's")].add(i)

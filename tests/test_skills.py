@@ -33,13 +33,14 @@ def _tools():
         framework_design,
         general,
         ladder,
+        mistakes,
         ops,
         recipe_design,
         research,
         train,
     )
 
-    return [t for m in (general, ops, data, ladder, train, coding, artifacts, research, recipe_design,
+    return [t for m in (general, ops, data, mistakes, ladder, train, coding, artifacts, research, recipe_design,
                         framework_design) for t in m.tools()]
 
 
