@@ -52,9 +52,37 @@ search. arXiv stays available by name, and is where papers are read."""
 MAX_BYTES = 8 << 20  # a paper's HTML is a few MB; nothing read here needs more
 
 
+_GH_TOKEN: list[str | None] = []
+
+
+def github_token() -> str | None:
+    """A GitHub token for the API: ``GITHUB_TOKEN`` / ``GH_TOKEN``, else the gh CLI's login (``gh auth token``) when
+    gh is installed and logged in. Unsigned, GitHub allows 10 searches and 60 calls an hour; signed, 30 searches a
+    minute and 5,000 calls an hour. Asked once per process."""
+    if env := os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"):
+        return env
+    if not _GH_TOKEN:
+        import shutil
+        import subprocess
+
+        token = None
+        if gh := shutil.which("gh"):
+            try:
+                r = subprocess.run([gh, "auth", "token"], capture_output=True, text=True, timeout=5, check=False)
+                token = r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+            except (OSError, subprocess.TimeoutExpired):
+                token = None
+        _GH_TOKEN.append(token)
+    return _GH_TOKEN[0]
+
+
 def _get(url: str, timeout: float = 15, headers: dict[str, str] | None = None) -> bytes:
     url = urllib.parse.quote(url, safe=string.punctuation)  # a non-ASCII path (zh.wikipedia.org/wiki/机器学习) encoded
-    req = urllib.request.Request(url, headers={"User-Agent": UA, **(headers or {})})
+    headers = dict(headers or {})
+    if urllib.parse.urlparse(url).hostname == "api.github.com" and "Authorization" not in headers and \
+            (token := github_token()):
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers={"User-Agent": UA, **headers})
     with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https hosts
         if not r.geturl().startswith("https://"):
             raise RuntimeError(f"redirected off https: {r.geturl()[:80]}")
@@ -454,18 +482,42 @@ def _real(url: str | None) -> bool:
     return p.scheme in ("http", "https") and bool(p.netloc)
 
 
-def _local_json(url: str, timeout: float = 20) -> Any:
+def _local_json(url: str, timeout: float = 30) -> Any:
     """GET from the local SearXNG: plain http to this machine, which ``_get`` refuses for every other host."""
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - the person's own SearXNG
         return json.loads(r.read(MAX_BYTES))
 
 
-def _searxng(base: str, q: str, n: int, get: Callable = _local_json) -> list[dict]:
-    d = get(f"{base.rstrip('/')}/search?q={_q(q)}&format=json")
+_BRAVE_TO = re.compile(r'class="destination[^"]*"\s+href="(https?://[^"]+)"')
+
+
+def _unbrave(rows: list[dict], n: int, get: Callable = _get) -> list[dict]:
+    """Brave's results arrive through SearXNG as its redirect pages (``http:///go/v1/...``, no host): read the real
+    link from each page (its ``destination`` anchor), side by side. Stubs whose page says nothing are dropped."""
+    def real(path: str) -> str | None:
+        try:
+            m = _BRAVE_TO.search(get(f"https://search.brave.com{path}", timeout=8).decode(errors="replace"))
+        except Exception:  # noqa: BLE001 - one stub unread: the others still count
+            return None
+        return html.unescape(m.group(1)) if m else None
+
+    stubs = [r for r in rows if not _real(r["url"]) and urllib.parse.urlparse(r["url"] or "").path.startswith("/go/")]
+    if stubs:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for r, u in zip(stubs, pool.map(lambda r: real(urllib.parse.urlparse(r["url"]).path), stubs)):
+                r["url"] = u
+    return [r for r in rows if _real(r["url"])][:n]
+
+
+def _searxng(base: str, q: str, n: int, get: Callable = _local_json, page: Callable = _get) -> list[dict]:
+    from . import searxng
+
+    engines = f"&engines={_q(searxng.ENGINES)}" if base.rstrip("/") == searxng.LOCAL else ""
+    d = get(f"{base.rstrip('/')}/search?q={_q(q)}{engines}&format=json")
     rows = [{"title": _clip(_strip(r.get("title")), 160), "url": r.get("url"),
-             "snippet": _clip(_strip(r.get("content")), 220)}
-            for r in (d.get("results") or []) if _real(r.get("url"))][:n]
+             "snippet": _clip(_strip(r.get("content")), 220)} for r in (d.get("results") or [])][: n * 2]
+    rows = _unbrave(rows, n, page)
     checks = [str(e[0]) for e in d.get("unresponsive_engines") or []
               if isinstance(e, (list, tuple)) and len(e) > 1 and re.search(r"captcha|denied|blocked", str(e[1]), re.I)]
     if not rows and checks:
@@ -493,36 +545,90 @@ def _ddg(q: str, n: int, get: Callable = _get) -> list[dict]:
     return out
 
 
+def _claude_web(q: str, n: int) -> list[dict]:
+    """The last web search: Claude Code's own WebSearch, run as ``claude -p`` with that one tool, under the person's
+    Claude Code login. Used only when SearXNG and DuckDuckGo found nothing. The query is the same as every other
+    engine's (never the person's data). Off when ``OPENTRAIN_CLAUDE_WEB=off`` or Claude Code is not installed."""
+    import shutil
+    import subprocess
+
+    claude = shutil.which("claude")
+    if not claude or (os.environ.get("OPENTRAIN_CLAUDE_WEB") or "").lower() in ("off", "0", "false", "no"):
+        raise RuntimeError("Claude Code is not installed" if not claude else "off (OPENTRAIN_CLAUDE_WEB=off)")
+    prompt = f"Use WebSearch exactly once with this query, then reply OK.\nQuery: {q}"
+    try:
+        r = subprocess.run([claude, "-p", prompt, "--tools", "WebSearch", "--allowedTools", "WebSearch",
+                            "--setting-sources", "", "--strict-mcp-config", "--model", "haiku", "--max-turns", "3",
+                            "--output-format", "stream-json", "--verbose"],
+                           capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Claude Code's web search timed out") from exc
+    out: list[dict] = []
+    for line in r.stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        found = ev.get("tool_use_result") if isinstance(ev, dict) else None
+        blocks = found.get("results") if isinstance(found, dict) else None
+        for block in blocks if isinstance(blocks, list) else []:
+            for hit in (block.get("content") or []) if isinstance(block, dict) else []:
+                if isinstance(hit, dict) and _real(hit.get("url")):
+                    out.append({"title": _clip(_strip(hit.get("title")), 160), "url": hit["url"], "snippet": ""})
+    if not out:
+        raise RuntimeError(f"Claude Code's web search found nothing ({_clip(r.stderr, 80) or 'no results'})")
+    return out[:n]
+
+
 def _open_web(q: str, n: int, get: Callable = _get, searx: Callable | None = None,
-              base: str | None = None) -> list[dict]:
-    """The open web from every keyless engine at once: the local SearXNG (Google, Bing, Brave, Startpage and more,
-    started by ``searxng.address()`` when Docker is here) and DuckDuckGo, interleaved and deduplicated. One of them
-    refusing is fine (said in the rows' ``notes``); both refusing is the error (a ``Challenge`` when a bot check
-    was one of the reasons)."""
+              base: str | None = None, last: Callable[[str, int], list[dict]] | None = None) -> list[dict]:
+    """The open web from every keyless engine at once: the local SearXNG (``searxng.ENGINES``; the search waits
+    for it to be up) and DuckDuckGo, interleaved and deduplicated. When neither finds anything, Claude Code's own
+    web search (``_claude_web``, or ``last``). One of them refusing is fine (said in the rows' ``notes``); all
+    refusing is the error (a ``Challenge`` when a bot check was one of the reasons)."""
     from . import searxng
 
-    base = base if base is not None else searxng.address()
+    base = base if base is not None else searxng.address(wait=searxng.WAIT)
+    errors: list[str] = []
+    notes: list[str] = []
+    checked = False
+
+    def ask(name: str, f: Callable[[], list[dict]]) -> list[dict]:
+        nonlocal checked
+        try:
+            got = f()
+        except Exception as exc:  # noqa: BLE001
+            checked = checked or isinstance(exc, Challenge)
+            errors.append(f"{name}: {_clip(str(exc), 80)}")
+            return []
+        notes.extend(f"{name}: {x}" for x in getattr(got, "notes", []))
+        return list(got)
+
+    def searx_ask() -> list[dict]:
+        try:
+            return _searxng(base, q, n, searx or _local_json, get)
+        except (OSError, ValueError):  # the local one went away (its process ended, Docker quit): start it, ask again
+            if base != searxng.LOCAL or searx is not None:
+                raise
+            searxng.lost()
+            again = searxng.address(wait=searxng.WAIT)
+            if not again:
+                raise
+            return _searxng(again, q, n, _local_json, get)
+
     asks: list[tuple[str, Callable[[], list[dict]]]] = [("duckduckgo", lambda: _ddg(q, n, get))]
     if base:
-        asks.insert(0, ("searxng", lambda: _searxng(base, q, n, searx or _local_json)))
-    lists, errors, notes, checked = [], [], [], False
+        asks.insert(0, ("searxng", searx_ask))
     with ThreadPoolExecutor(max_workers=len(asks)) as pool:
-        for name, fut in [(name, pool.submit(f)) for name, f in asks]:
-            try:
-                got = fut.result()
-                lists.append(list(got))
-                notes += [f"{name}: {x}" for x in getattr(got, "notes", [])]
-            except Exception as exc:  # noqa: BLE001
-                checked = checked or isinstance(exc, Challenge)
-                errors.append(f"{name}: {_clip(str(exc), 80)}")
-                if name == "searxng" and base == searxng.LOCAL:  # ours went away: start it again next search
-                    searxng.lost()
+        lists = list(pool.map(lambda a: ask(*a), asks))
     out, seen = [], set()
     for row in (r for group in zip(*[x + [None] * (n - len(x)) for x in lists]) for r in group if r):
         key = row["url"].split("#")[0].rstrip("/")
         if key not in seen:
             seen.add(key)
             out.append(row)
+    if not out:  # every keyless engine refused or found nothing: Claude Code's web search, if all else fails
+        out = ask("claude code web search", lambda: (last or _claude_web)(q, n))
     if not out and errors:
         why = "; ".join(errors + ([] if base else [searxng.status()]))
         raise (Challenge if checked else RuntimeError)(why)
@@ -533,12 +639,22 @@ def _web(q: str, n: int, get: Callable = _get) -> list[dict]:
     return _open_web(q, n, get)
 
 
+def _on(rows: list[dict], n: int, *hosts: str) -> list[dict]:
+    """The first ``n`` rows on these sites: some engines ignore ``site:`` and return the rest of the web."""
+    def ok(u: str) -> bool:
+        h = (urllib.parse.urlparse(u).hostname or "").lower()
+        return any(h == x or h.endswith("." + x) for x in hosts)
+
+    return Rows([r for r in rows if ok(r["url"])][:n], getattr(rows, "notes", None))
+
+
 def _x(q: str, n: int, get: Callable = _get) -> list[dict]:
-    return _open_web(f"site:x.com {q}", n, get)
+    return _on(_open_web(f"site:x.com {q}", n * 2, get), n, "x.com", "twitter.com")
 
 
 def _reddit(q: str, n: int, get: Callable = _get) -> list[dict]:
-    return _open_web(f"site:reddit.com {q}", n, get)
+    return _on(_open_web(f"site:reddit.com {q}", n * 2, get), n, "reddit.com")
+
 
 
 FETCH: dict[str, Callable[[str, int], list[dict]]] = {

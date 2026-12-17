@@ -287,8 +287,10 @@ def _get_json(url: str, timeout: float = 30) -> Any:
     hf = host.endswith("huggingface.co")
     gh = host == "api.github.com"
     token = (os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")) if hf else None
-    if gh:  # unsigned, GitHub allows 10 searches a minute; a token raises that to 30
-        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if gh:  # unsigned, GitHub allows 10 searches a minute; a token (or gh's login) raises that to 30
+        from opentrain.recipes.research import github_token
+
+        token = github_token()
         headers["Accept"] = "application/vnd.github+json"
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -578,7 +580,7 @@ def search_github(query: str | list[str], limit: int = 8, fetch=None) -> list[di
     """Public GitHub repositories that hold datasets for one or more queries: for data that lives with a
     paper's code, or nowhere on Hugging Face or Kaggle. Each query asks for repositories that say
     "dataset" in their name, description or topics, GitHub's best match first; several queries are
-    interleaved by rank. ``GITHUB_TOKEN`` (or ``GH_TOKEN``) raises GitHub's search rate limit."""
+    interleaved by rank. ``GITHUB_TOKEN``, ``GH_TOKEN`` or the gh CLI's login raises GitHub's search rate limit."""
     fetch = fetch or (lambda url: _get_json(url, timeout=SEARCH_TIMEOUT))
     queries = [x.strip() for x in ([query] if isinstance(query, str) else list(query or [])) if x and x.strip()][:4]
     if not queries:

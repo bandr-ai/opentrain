@@ -1,22 +1,24 @@
 """A local SearXNG for web search, started by OpenTrain when Docker is here.
 
-SearXNG is an open-source metasearch engine: it asks Google, Bing, Brave, DuckDuckGo, Startpage and others at once
-and returns one merged list as JSON. Those engines block plain scripts; SearXNG is maintained to get through. It runs
-on this machine only (127.0.0.1), needs no key and costs nothing.
+SearXNG is an open-source metasearch engine: it asks many engines at once and returns one merged list as JSON.
+Those engines block plain scripts; SearXNG is maintained to get through. It runs on this machine only (127.0.0.1),
+needs no key and costs nothing.
 
-``address()`` never waits: the first call starts the container in the background (the first pull is ~380 MB) and
-returns None, so that search uses the other sources; later calls return the address once it answers.
+It is always on. The server starts it when it starts (``warm``), and a search waits for it (``address(wait=...)``)
+instead of going on without it: before 2026-12-17 the first searches of a process skipped it, and most searches
+found nothing. ``ENGINES`` are the engines asked: measured from this machine on 2026-12-17, Google and Bing
+refused or rate-limited SearXNG while Brave, Yandex, mwmbl, GMX, Naver and 360search answered. Brave's links come
+back as its own redirect pages (``http:///go/v1/...``); ``research._unbrave`` reads the real link from them.
+
+When Docker is installed but not running, OpenTrain opens Docker Desktop (or OrbStack) on a Mac and waits for it.
 
 The container lives only as long as the OpenTrain process that started it: it is started attached (``docker run
 -i --rm``) and stops when its input closes, which the operating system does however that process ends (an exit, a
-crash, ``kill -9``). Nothing restarts it and nothing is left in Docker. Another OpenTrain process that was using it
-starts its own at its next search.
+crash, ``kill -9``). Another OpenTrain process that was using it starts its own at its next search.
 
 - ``OPENTRAIN_SEARXNG=http://host:port`` uses that instance and starts nothing;
-- on is the default: it is only off when Docker is missing or the start failed (DuckDuckGo alone, retried), or
-  when the person asked (``OPENTRAIN_SEARXNG=off``, or ``set_enabled(False)``, remembered in
-  ``~/.opentrain/searxng/off``);
-- no Docker, or Docker not running: None, and search goes on without it.
+- ``OPENTRAIN_SEARXNG=off`` (or ``set_enabled(False)``, remembered in ``~/.opentrain/searxng/off``) turns it off;
+- no Docker at all: None, and search goes on with DuckDuckGo and then Claude Code's web search.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -40,7 +43,13 @@ IMAGE = "docker.io/searxng/searxng:2026.10.24-ef0ec03da"
 NAME = "opentrain-searxng"
 PORT = int(os.environ.get("OPENTRAIN_SEARXNG_PORT") or 8899)
 LOCAL = f"http://127.0.0.1:{PORT}"
-RETRY = 600.0  # after a failed start, wait this long before trying Docker again
+RETRY = 60.0  # after a failed start, wait this long before trying Docker again
+WAIT = 240.0
+"""How long a search waits for the local SearXNG to answer: its first start downloads ~380 MB."""
+ENGINES = os.environ.get("OPENTRAIN_SEARXNG_ENGINES") or "brave,google cse,yandex,mwmbl,gmx,naver,360search,fynd"
+"""The engines a search asks (the rest of SearXNG's defaults timed out or were refused from here: see above)."""
+APPS = ("Docker", "OrbStack")
+"""The Mac apps that run Docker, opened when Docker is installed but not running."""
 
 log = logging.getLogger("opentrain.searxng")
 _lock = threading.Lock()
@@ -125,21 +134,55 @@ def _let_go() -> None:
 
 
 def lost() -> None:
-    """A search to the local SearXNG failed: it is gone (the process that started it ended, Docker quit). The next
-    search starts it again; this one goes on with DuckDuckGo."""
+    """A search to the local SearXNG failed: it is gone (the process that started it ended, Docker quit). The search
+    starts it again and asks once more (``research._open_web``)."""
     if _state.get("proc") is None or _state["proc"].poll() is not None:
         _state.update(ready=False, proc=None)
+
+
+def _docker_up() -> bool:
+    """Docker answers, after opening Docker Desktop or OrbStack on a Mac when it was installed but not running."""
+    def up() -> bool:
+        try:
+            return _docker("info", "--format", "{{json .ServerVersion}}", timeout=15).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+
+    if up():
+        return True
+    if sys.platform != "darwin":
+        return False
+    for app in APPS:
+        if subprocess.run(["open", "-g", "-a", app], capture_output=True, check=False).returncode == 0:
+            log.info("web search: opened %s for the local SearXNG", app)
+            for _ in range(45):
+                time.sleep(2)
+                if up():
+                    return True
+            return False
+    return False
+
+
+def _comes_up(seconds: float) -> bool:
+    """The local SearXNG answers within ``seconds`` (another process's container may still be starting)."""
+    end = time.monotonic() + seconds
+    while True:
+        if _answers(LOCAL, timeout=2):
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(1)
 
 
 def _start() -> None:
     try:
         if not shutil.which("docker"):
             raise RuntimeError("Docker is not installed")
-        if _docker("info", "--format", "{{json .ServerVersion}}", timeout=15).returncode != 0:
-            raise RuntimeError("Docker is installed but not running")
+        if not _docker_up():
+            raise RuntimeError("Docker is installed but not running, and could not be started")
         found = _docker("ps", "-a", "--filter", f"name=^{NAME}$", "--format", "{{json .State}} {{json .Labels}}")
         state, _, labels = (found.stdout.strip() or '"" ""').partition(" ")
-        if json.loads(state or '""') == "running" and SWITCH in labels and _answers(LOCAL, timeout=2):
+        if json.loads(state or '""') == "running" and SWITCH in labels and _comes_up(60):
             _state.update(ready=True, why=None)  # another OpenTrain's, alive: use it (it restarts ours if it goes)
             return
         if json.loads(state or '""'):  # stopping, broken, or an older one that restarted forever: replace it
@@ -182,8 +225,9 @@ def _start() -> None:
 atexit.register(_let_go)
 
 
-def address(spawn: bool = True) -> str | None:
-    """The SearXNG to ask, or None for now. Never blocks on Docker."""
+def address(spawn: bool = True, wait: float = 0.0) -> str | None:
+    """The SearXNG to ask, or None. Starts the local one when it is not up; ``wait``: seconds to wait for it to
+    answer (a search passes ``WAIT``; the server's start passes 0 and goes on)."""
     env = (os.environ.get("OPENTRAIN_SEARXNG") or "").strip()
     if not enabled():
         return None
@@ -193,13 +237,25 @@ def address(spawn: bool = True) -> str | None:
         return LOCAL
     with _lock:
         failed = float(_state["failed_at"] or 0)
-        if _state["starting"] or (failed and time.monotonic() - failed < RETRY):
+        if failed and time.monotonic() - failed < RETRY:
             return None
         if not spawn:
             return None
-        _state["starting"] = True
-    threading.Thread(target=_start, name="opentrain-searxng", daemon=True).start()
-    return None
+        if not _state["starting"]:
+            _state["starting"] = True
+            threading.Thread(target=_start, name="opentrain-searxng", daemon=True).start()
+    end = time.monotonic() + wait
+    while _state["starting"] and time.monotonic() < end:
+        time.sleep(0.25)
+    return LOCAL if _state["ready"] else None
+
+
+def warm() -> None:
+    """Start the local SearXNG in the background when the server starts, so the first search finds it up."""
+    try:
+        address()
+    except Exception as exc:  # noqa: BLE001 - search starts it again
+        log.info("web search: could not start SearXNG yet (%s)", exc)
 
 
 def status() -> str:
@@ -209,7 +265,7 @@ def status() -> str:
     if not enabled():
         return "SearXNG is off (the person turned it off)"
     if _state["starting"]:
-        return "local SearXNG is starting (the first start downloads ~380 MB); the next search uses it"
+        return "local SearXNG is still starting (the first start downloads ~380 MB)"
     if _state["why"]:
         return f"no local SearXNG: {_state['why']}"
     return "no local SearXNG"
