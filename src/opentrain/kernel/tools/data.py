@@ -1626,6 +1626,16 @@ def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = 
         if not b2["promote"]:
             d["promote"] = False
             d["reasons"] = [*d["reasons"], f"does not beat the prompt-only {bar}: " + "; ".join(b2["reasons"])]
+    elif not v.is_prompt and not bar:  # nothing says training beat a prompt: said, never silently skipped
+        d["prompt_bar"] = {"version": None, "beaten": None,
+                           "note": f"no prompt-only version is scored on {v.dataset}, so this was not compared with "
+                                   "a fixed prompt: make one (prompt_version with the best system prompt you have), "
+                                   f"dataset_eval it on {v.dataset}, and gate again to know training was worth it"}
+    if d.get("versions_tried", 0) > 1:  # a pick among several looks at the same sealed rows is not a confirmation
+        d["confirmation"] = (f"{v.version} is one of {d['versions_tried']} versions scored on these held-out rows in "
+                             "this chat; the chance bar is split that many ways, but the rows also steered the "
+                             "choice. For an independent confirmation, evaluate it and the baseline once on rows "
+                             "nothing was tuned on (a new dataset with heldout=1)")
     reg.record_gate(v.version, "promoted" if d["promote"] else "rejected: " + "; ".join(d["reasons"]), d)
     if d["promote"]:
         reg.promote(v.version, f"beat {base} on {v.dataset}: {d['candidate_score']} vs {d['baseline_score']}{where}")

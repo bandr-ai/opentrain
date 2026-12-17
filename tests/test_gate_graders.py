@@ -663,6 +663,36 @@ def test_the_prompt_bar_keeps_a_strict_trainfile_strict(tmp_path, monkeypatch):
     assert any("no row may regress" in r for r in d["reasons"])
 
 
+def test_the_gate_says_when_training_met_no_prompt_bar_and_when_it_was_a_pick(tmp_path, monkeypatch):
+    """With no prompt-only version scored, the gate says training was never compared with a fixed prompt; with
+    several versions scored on the same sealed rows, it says the pass is a pick, not an independent confirmation."""
+    from opentrain.evals.registry import Registry
+    from opentrain.kernel.tools.data import gate_and_promote
+
+    _rows(tmp_path, "d", 40)
+    reg = Registry(tmp_path)
+    one = reg.update(reg.add(run_id=None, base_model="m", backend="fake", checkpoint="fake://a").version, dataset="d")
+    _model(monkeypatch, lambda n: n < 10)
+    evals.run(tmp_path, tmp_path, "d", "base")
+    _model(monkeypatch, lambda n: n < 30)
+    evals.run(tmp_path, tmp_path, "d", one.version)
+    d = gate_and_promote(tmp_path, one, "base")
+    assert d["promote"]  # a note, not a refusal
+    assert d["prompt_bar"]["version"] is None and "prompt_version" in d["prompt_bar"]["note"]
+    assert "confirmation" not in d  # one look: nothing was picked
+    two = reg.update(reg.add(run_id=None, base_model="m", backend="fake", checkpoint="fake://b").version, dataset="d")
+    _model(monkeypatch, lambda n: n < 36)
+    evals.run(tmp_path, tmp_path, "d", two.version)
+    d = gate_and_promote(tmp_path, two, "base")
+    assert d["versions_tried"] == 2 and "independent confirmation" in d["confirmation"]
+    assert "heldout=1" in d["confirmation"]
+    prompt = reg.add_prompt("scripted/m", "A", base_model="m", dataset="d", how="hand").version
+    _model(monkeypatch, lambda n: n < 20)
+    evals.run(tmp_path, tmp_path, "d", prompt)
+    d = gate_and_promote(tmp_path, reg.get(two.version), "base")
+    assert d["prompt_bar"]["version"] == prompt and "note" not in d["prompt_bar"]
+
+
 def test_the_exact_interval_has_both_ends_right():
     from opentrain.evals.harness.decisions.stats import clopper_pearson
 
