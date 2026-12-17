@@ -691,6 +691,9 @@ def unmixable(ctx, r: D.Recipe) -> list[str]:
         elif n not in listed:
             out.append(f"mix {n!r} is neither the person's data here ({', '.join(sorted(here)) or 'none'}) nor "
                        "a dataset this recipe lists")
+        elif n.startswith("project:"):
+            out.append(f"mix {n!r}: project:<path> is where a dataset comes from (its url), not its name; name it "
+                       f"(e.g. {re.sub(r'[^a-z0-9._-]+', '-', n[8:].lower()).strip('-.') or 'data'!r}) in datasets and the mix")
         elif not NAME.match(n):
             out.append(f"mix {n!r}: a dataset is imported under a lowercase name (letters, digits, . - _): name "
                        "it so in datasets and the mix")

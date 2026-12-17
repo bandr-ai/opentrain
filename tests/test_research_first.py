@@ -180,3 +180,16 @@ def test_a_paper_read_with_no_matching_section_gives_the_abstract_and_outline():
             'listwise reranking fast.</p><h2 class="ltx_title ltx_title_section">4 Experiments</h2><p>Results.</p>')
     out = R.read("2406.15657", ["latency"], get=lambda url, timeout=30: page.encode())
     assert out["sections"] is None and "outline" in out and "ask again" in out["next"]
+
+
+def test_a_project_path_in_the_mix_is_told_to_be_named(monkeypatch):
+    """2026-12-17 replay: explainer and zero-hints filed mix 'project:chats/' and were refused as a bad name."""
+    from types import SimpleNamespace
+
+    from opentrain.kernel.tools import recipe_design as rd
+
+    r = SimpleNamespace(data_recipe={"mix": {"project:chats/": 1.0}}, kind="answer",
+                        datasets=[SimpleNamespace(name="project:chats/")])
+    monkeypatch.setattr(rd, "project_data", lambda ctx: set())
+    out = rd.unmixable(None, r)
+    assert out and "not its name" in out[0] and "'chats'" in out[0]
