@@ -257,7 +257,7 @@ class Runner:
     def prompt(self, sid: str, text: str, *, delivery: str = "steer", agent: str | None = None,
                model: str | None = None, synthetic: bool = False, files: list[str] | None = None,
                said: str | None = None) -> dict[str, Any]:
-        """``said``: what of ``text`` the person typed, when not all of it (a decision's note, a command line; ""
+        """``said``: what of ``text`` the person typed, when not all of it (a decision's pick and note, a command line; ""
         for a button's own words), kept on the message: only what they typed is ever quoted as theirs."""
         self.project.session(sid)
         if delivery not in ("steer", "queue"):

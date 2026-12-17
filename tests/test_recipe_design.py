@@ -772,7 +772,7 @@ def test_only_what_the_person_typed_backs_said_never_the_agent_a_report_or_an_ol
 
 def test_the_apps_own_words_around_a_click_never_back_said(live):
     """#173 review: a plan approval is stored as a user message, so "Dropped: Distil from a 70B teacher" backed
-    `said:Distil from a 70B teacher`. A click keeps only what the person typed with it; a command keeps their line."""
+    `said:Distil from a 70B teacher`. A click keeps only the option the person picked and what they typed with it; a command keeps their line."""
     import types
 
     from opentrain.kernel.tools import recipe_design as RD
@@ -786,13 +786,13 @@ def test_the_apps_own_words_around_a_click_never_back_said(live):
             ("prompt", {"text": "Plan approved. Dropped: Distil from a 70B teacher. Run the approved steps.",
                         "decided": True, "said": ""}),
             ("prompt", {"text": "Use RL with a 70B judge? No. keep it small (decided on Plan, #/a/x)",
-                        "decided": True, "said": "keep it small"}),
+                        "decided": True, "said": "No. keep it small"}),
             ("command", {"name": "review", "arguments": "the data"})]
     for route, body in sent:
         c.post(f"/api/session/{sid}/{route}", body)
         c.post(f"/api/session/{sid}/wait", {"timeout": 20})
     heard = RD.person_messages(types.SimpleNamespace(project=live.hub.project(live.proj)), sid)
-    assert heard == ["make a support reply model, only our data", "keep it small", "/review the data"]
+    assert heard == ["make a support reply model, only our data", "No. keep it small", "/review the data"]
     assert not RD.quoted(heard, "Distil from a 70B teacher") and not RD.quoted(heard, "RL with a 70B judge")
 
 
