@@ -89,6 +89,9 @@ class Turn:
 # outside agents get no system reminders: tell them to check instead of waiting for one
 REPEAT_WINDOW = 120.0
 """Seconds a finished call to a costly operation is remembered, so the same call again returns its result."""
+INTERRUPTED_KEPT = 24 * 3600.0
+"""How long a call a restart or shutdown cut off is remembered, until the call is made again and told so: a resumed
+chat may re-issue it long after the restart, and the notice is given once, so keeping it costs nothing."""
 
 RESTARTED_CALL = ("This same call was in progress when the server restarted, so it may have started work. Check `jobs` "
                   "(and `gpus`) before calling it again; nothing ran now.")
@@ -141,16 +144,20 @@ class Repeats:
             return await call()
         now = _now()
         for row in self.store.find("repeat"):
-            if row.get("ended") is not None and now - row["ended"] > self.window:
+            keep = INTERRUPTED_KEPT if row.get("interrupted") and not row.get("told") else self.window
+            if row.get("ended") is not None and now - row["ended"] > keep:
                 self.store.delete("repeat", row["id"])
         if key in self.running:
             made, fut = self.running[key]
             first = await asyncio.shield(fut)
             return self._again(now - made, first.output, first.title, first.metadata)
         if row := self.store.get("repeat", key):
-            if row.get("interrupted"):
+            if not row.get("interrupted"):
+                return self._again(now - row["made"], row["output"], row.get("title"), row.get("metadata") or {})
+            if not row.get("told"):  # said once; the same call after that runs
+                self.store.update("repeat", key, {"told": True})
                 return ToolResult(RESTARTED_CALL, title="not run again", metadata={"error": True})
-            return self._again(now - row["made"], row["output"], row.get("title"), row.get("metadata") or {})
+            self.store.delete("repeat", key)
         if same and (cut := next((r for r in self.store.find("repeat")
                                   if r.get("same") == same and r.get("interrupted") and not r.get("told")), None)):
             self.store.update("repeat", cut["id"], {"told": True})
