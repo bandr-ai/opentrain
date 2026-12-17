@@ -2,11 +2,11 @@ import { displayTitle } from "./names";
 import { useState } from "react";
 import { useApp } from "../App";
 import { ago, money } from "../ui";
-import { Climb, current, shortName, useModels } from "./Climb";
+import { current, shortName, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
 import type { ModelCard } from "../api";
-import { ClimbDither, HomeArt, TableArt, TileArt } from "./HomeArt";
+import { BaseCamp, ClimbDither, HomeArt, ModelHill, TableArt, TileArt } from "./HomeArt";
 import { planPending } from "./Plan";
 
 const TEMPLATES = [
@@ -37,12 +37,19 @@ function StartCard({ title, hint, art, tall, onPick }: {
 }
 
 /** A model on home: its climb from the base through every version, and what speaks for it now. */
-function ModelTile({ m, version, href }: { m: ModelCard; version: { name: string; passed: number; tasks: number } | null; href: string }) {
+function ModelTile({ m, version, href, shader }: {
+  m: ModelCard; version: { name: string; passed: number; tasks: number } | null; href: string; shader: boolean;
+}) {
   const base = m.base;
   const gain = version && base && version.name !== base.name ? version.passed - base.passed : null;
+  const steps = [...(base ? [{ ...base, name: "base" }] : []), ...m.attempts];
+  const said = steps.map(s => `${s.name === "base" ? "base" : s.name} ${s.passed} of ${s.tasks}`).join(", ");
   return (
     <a className="model-tile" href={href}>
-      <span className="model-tile-pic"><Climb m={m} /></span>
+      <span className="model-tile-pic">
+        <ModelHill steps={steps} flag={version?.name === base?.name ? "base" : version?.name} shader={shader}
+          label={`${m.name}: ${said}`} />
+      </span>
       <span className="model-tile-words">
         <span className="model-tile-head">
           <strong title={m.name}>{m.name}</strong>
@@ -59,6 +66,9 @@ function ModelTile({ m, version, href }: { m: ModelCard; version: { name: string
   );
 }
 
+// cards whose hill is drawn by the shader (a WebGL canvas each, and a browser keeps only so many); the rest draw it in SVG
+const SHADED = 8;
+
 export default function ModelsHome() {
   const { sessions, needsYou, plans, jobs, open, asks } = useApp();
   const running = jobs.filter((j) => j.state === "running");
@@ -70,7 +80,6 @@ export default function ModelsHome() {
   const [query, setQuery] = useState("");
   // nothing trained yet: the start cards are the page, under the hill
   const empty = !!res.data && !models.length;
-  const hasVersions = models.some(m => m.attempts.length > 0);
   const term = query.trim().toLowerCase();
   const shown = models.flatMap(m => {
     const active = current(m);
@@ -100,11 +109,9 @@ export default function ModelsHome() {
           <h1>What should your model<br />get better at?</h1>
           <ClimbDither />
         </div>
-        {!res.data ? null : bare ? <section className="home-bento" aria-label="Start a model">
+        {bare && <section className="home-bento" aria-label="Start a model">
           {TEMPLATES.map(({ key, ...t }, i) => <StartCard key={key} {...t} tall={i === 0}
             onPick={() => { setAbout(""); fillComposer(t.text); }} />)}
-        </section> : <section className="home-bento is-wide" aria-label="Start a model">
-          <StartCard {...describe} tall={false} onPick={() => { setAbout(""); fillComposer(describe.text); }} />
         </section>}
         {res.error && <div role="alert">Couldn’t load models. <button className="rv-btn" onClick={res.reload}>Retry</button></div>}
         {!res.data && !res.error && <p role="status">Loading models…</p>}
@@ -142,27 +149,36 @@ export default function ModelsHome() {
         {!!models.length && <section className="home-models" aria-label="Your models">
           <div className="home-models-head">
             <h2>Your models</h2>
-            {(models.length > 1 || hasVersions) && <input type="search" className="ws-search" value={query}
+            {models.length >= 5 && <input type="search" className="ws-search" value={query}
               aria-label="Search models" placeholder="Search models or versions" onChange={e => setQuery(e.target.value)} />}
           </div>
           {!shown.length && <p role="status">No matching models</p>}
           <div className="model-tiles">
-            {shown.map(({m, version}) => {
+            {shown.map(({m, version}, i) => {
               const suffix = version && term ? "/" + encodeURIComponent(version.name) : "";
               const href = "#/m/" + encodeURIComponent(m.id) + suffix;
-              return <ModelTile key={href} m={m} version={version} href={href} />;
+              return <ModelTile key={href} m={m} version={version} href={href} shader={i < SHADED} />;
             })}
           </div>
         </section>}
 
-        {!!ready.length && <section>
+        {!!ready.length && <section aria-label="Ready for evaluation">
           <h2>Ready for evaluation</h2>
-          {ready.map(m => <div key={m.id} className="home-item">
-            <span>{m.name} <small className="rv-muted"> · {m.tasks} sealed tasks</small></span>
-            <button className="rv-btn" onClick={() => { setAbout(m.id); fillComposer(start(m.kind, m.id, m.tasks)); }}>
-              Draft evaluation
-            </button>
-          </div>)}
+          <div className="model-tiles">
+            {ready.map(m => <button key={m.id} type="button" className="model-tile is-camp"
+              onClick={() => { setAbout(m.id); fillComposer(start(m.kind, m.id, m.tasks)); }}>
+              <span className="model-tile-pic"><BaseCamp /></span>
+              <span className="model-tile-words">
+                <span className="model-tile-head"><strong title={m.name}>{m.name}</strong></span>
+                <span className="model-tile-score"><b>{m.tasks}</b> sealed tasks, nothing scored yet</span>
+                <small>Draft its first evaluation →</small>
+              </span>
+            </button>)}
+          </div>
+        </section>}
+
+        {!!res.data && !bare && <section className="home-bento is-wide" aria-label="Start a model">
+          <StartCard {...describe} tall={false} onPick={() => { setAbout(""); fillComposer(describe.text); }} />
         </section>}
 
         {running.length > 0 && (

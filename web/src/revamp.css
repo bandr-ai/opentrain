@@ -13,11 +13,23 @@
 .needs-t, .side-state.waiting, .side-state.busy { color: var(--muted); background: none; border: 0; font-weight: 500; animation: none; }
 .needs-t:hover { color: var(--text); text-decoration: underline; }
 
-/* sidebar: the three pages under New chat */
+/* Workspace navigation */
+.side-new, .side-nav a {
+  display:flex; align-items:center; gap:11px; padding:8px 12px;
+  border-radius:9px; font-size:14px; text-decoration:none; color:var(--text);
+}
+.side-new {
+  min-height:40px; margin-bottom:10px; font-weight:550;
+  background:color-mix(in srgb, var(--accent) 11%, var(--raised));
+  border:1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+}
+.side-new span { width:17px; text-align:center; font:400 21px/1 var(--sans); color:var(--accent); }
+.side-new:hover { text-decoration:none; background:color-mix(in srgb, var(--accent) 19%, var(--raised)); }
+.side-nav svg { color:var(--muted); }
+.side-nav a[aria-current] svg { color:var(--accent); }
 .side-nav { display: flex; flex-direction: column; gap: 1px; margin: 4px 0 14px; }
-.side-nav a { padding: 7px 10px; border-radius: 8px; color: var(--text); font-size: 14px; text-decoration: none; }
 .side-nav a:hover { background: var(--hover); }
-.side-nav a.on { background: var(--hover); font-weight: 600; }
+.side-nav a[aria-current] { background:var(--hover); font-weight:550; }
 
 /* page frame: content scrolls, the chat bar stays at the bottom */
 .rv-page { min-height: 100%; display: flex; flex-direction: column; }
@@ -144,9 +156,7 @@
 }
 
 /* buttons in sentence case, the reading face, soft corners (the uppercase mono labels read as a template) */
-.side-new { font-size: 14px; font-weight: 600; }
-.btn, .side-new, .composer { border-radius: 10px; }
-.side-new { min-height: 40px; }
+.btn, .composer { border-radius: 10px; }
 .rv-main p { margin: 0; }
 
 /* how a version was made: its data, what each data step took out, how it trained */
@@ -166,14 +176,14 @@
 /* the empty home: the question on the left and the hill on the right, then the three starts: the first a tall card,
    the other two stacked beside it, each with its own dithered picture */
 .home-hero { flex:none; display:flex; align-items:center; justify-content:space-between; gap:24px; margin:0; }
-.home-hero h1 { margin:0; text-align:left; font:600 40px/1.12 var(--sans); letter-spacing:-.025em; }
-.home-bento { flex:1 1 auto; display:grid; grid-template-columns:1.1fr 1fr; grid-template-rows:1fr 1fr; gap:14px; min-height:280px; max-height:460px; }
+.home-hero h1 { margin:0; text-align:left; font:550 clamp(28px, 3vw, 42px)/1.1 var(--sans); letter-spacing:-.04em; }
+.home-bento { flex:1 1 auto; display:grid; grid-template-columns:1.1fr 1fr; grid-template-rows:1fr 1fr; gap:16px; min-height:320px; max-height:460px; }
 .home-bento button { position:relative; display:flex; align-items:stretch; gap:0; padding:0; text-align:left; overflow:hidden;
-  background:var(--raised); color:var(--text); border:1px solid var(--line); border-radius:18px; cursor:pointer; font:inherit;
+  background:var(--raised); color:var(--text); border:1px solid var(--frame-edge); border-radius:16px; box-shadow:var(--frame-shadow); cursor:pointer; font:inherit;
   transition:border-color .2s, transform .2s; }
 .home-bento button:hover, .home-bento button:focus-visible { border-color:color-mix(in srgb, var(--accent) 45%, var(--line-strong)); transform:translateY(-2px); }
 .home-bento button.tall { grid-row:span 2; flex-direction:column; }
-.home-pic { position:relative; flex:0 0 46%; background:var(--sunken); overflow:hidden; }
+.home-pic { position:relative; flex:0 0 42%; background:var(--sunken); overflow:hidden; }
 .home-bento .tall .home-pic { flex:1 1 auto; min-height:120px; }
 .home-pic::after { content:""; position:absolute; inset:0; pointer-events:none;
   background:linear-gradient(90deg, transparent 35%, var(--raised) 98%); }
@@ -190,13 +200,13 @@
 .home-stencil, .home-stencil-ink { position:absolute; inset:0; display:block; }
 .home-stencil-ink { background-size:cover; background-position:left center; background-repeat:no-repeat; pointer-events:none; }
 .home-bento .tall .home-stencil-ink { background-position:center top; }
-.home-words { display:flex; flex-direction:column; justify-content:flex-end; gap:7px; padding:22px 24px; }
+.home-words { display:flex; flex-direction:column; justify-content:center; gap:7px; padding:18px 22px 18px 14px; }
 .home-bento .tall .home-words { padding:4px 28px 28px; }
-.home-words strong { font:600 18px/1.25 var(--sans); }
+.home-words strong { font:550 19px/1.25 var(--sans); letter-spacing:-.022em; }
 .home-bento .tall .home-words strong { font-size:22px; }
-.home-words small { font-size:14px; line-height:1.5; color:var(--muted); max-width:34ch; }
+.home-words small { font-size:14px; line-height:1.5; color:var(--muted); max-width:40ch; }
 /* the one wide start, when the home has more below it */
-.home-bento.is-wide { flex:none; grid-template-columns:1fr; grid-template-rows:auto; min-height:0; height:96px; }
+.home-bento.is-wide { flex:none; grid-template-columns:1fr; grid-template-rows:auto; min-height:96px; height:auto; }
 .home-bento.is-wide .home-pic { flex-basis:22%; }
 .home-bento.is-wide .home-words { justify-content:center; padding:14px 22px; gap:4px; }
 /* the person's models: the same card as the starts, its picture the model's climb */
@@ -209,8 +219,23 @@
   background:var(--raised); border:1px solid var(--line); border-radius:18px; transition:border-color .2s, transform .2s; }
 .model-tile:hover, .model-tile:focus-visible { text-decoration:none; color:var(--text);
   border-color:color-mix(in srgb, var(--accent) 45%, var(--line-strong)); transform:translateY(-2px); }
-.model-tile-pic { display:block; padding:16px 18px 6px; background:var(--sunken); }
-.model-tile-pic .rv-climb { margin:0; }
+.model-tile-pic { position:relative; display:block; aspect-ratio:300/126; background:var(--sunken); overflow:hidden; }
+.model-tile-pic::after { content:""; position:absolute; inset:0; pointer-events:none; background:linear-gradient(180deg, transparent 84%, var(--raised)); }
+button.model-tile { padding:0; font:inherit; text-align:left; cursor:pointer; }
+/* a model's own hill: its versions as dithered peaks, the trail and flag crisp over them */
+.model-hill { position:absolute; inset:0; display:block; }
+.model-hill-px, .model-hill-trail { position:absolute; inset:0; width:100%; height:100%; display:block; }
+.model-hill-trail { overflow:visible; }
+.model-hill-dot { fill:var(--sunken); stroke:var(--muted); stroke-width:1.4; }
+.model-hill-dot.is-top { fill:var(--accent); stroke:var(--accent); }
+.model-hill-flag { animation:none; }
+.model-hill-reveal { fill:none; stroke:#fff; stroke-width:9; stroke-linecap:round; stroke-linejoin:round; stroke-dasharray:1 1; stroke-dashoffset:0; }
+.model-tile:hover .model-hill-reveal, .model-tile:focus-visible .model-hill-reveal { animation:climb-redraw 1.2s cubic-bezier(.45,.05,.3,1); }
+@keyframes climb-redraw { from { stroke-dashoffset:1; } to { stroke-dashoffset:0; } }
+.base-camp-ground { stroke:var(--line-strong); stroke-width:1.2; }
+.base-camp-peak { stroke:var(--faint); stroke-width:1.4; stroke-dasharray:3 5; }
+.model-tile.is-camp:hover .base-camp-peak { stroke:var(--accent); }
+@media (prefers-reduced-motion: reduce) { .model-tile:hover .model-hill-reveal { animation:none; } }
 .model-tile-words { display:flex; flex-direction:column; gap:8px; padding:16px 20px 20px; min-width:0; }
 .model-tile-head { display:flex; align-items:baseline; justify-content:space-between; gap:10px; min-width:0; }
 .model-tile-head strong { font:600 17px/1.25 var(--sans); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -222,7 +247,10 @@
 .attention-row span b { font-weight:550; }
 .attention-row span small { margin-left:8px; }
 @media (max-width: 860px) {
-  .home-bento { grid-template-columns:1fr; grid-template-rows:none; }
+  .home-bento { grid-template-columns:1fr; grid-template-rows:none; max-height:none; }
+  .home-words, .home-bento .tall .home-words { padding:16px; }
+  .home-bento .home-pic { flex-basis:34%; }
+  .home-bento .tall .home-pic { flex-basis:125px; }
   .home-bento button.tall { grid-row:auto; }
 }
 .model-entry, .home-item { display:grid; align-items:center; gap:18px; color:var(--text); text-decoration:none; border-bottom:1px solid var(--line); padding:15px 8px; font-size:14px; overflow-wrap:anywhere; }
@@ -264,7 +292,7 @@
 }
 
 /* no rule between the page and the chat bar on home */
-.rv-home .rv-dock { border-top: 0; background: var(--bg); }
+.rv-home .rv-dock { border-top: 0; background:linear-gradient(transparent, var(--bg) 12px); }
 
 /* Workspace accents inherit the current theme's foreground contrast. */
 :root {
@@ -272,7 +300,6 @@
   --amber: color-mix(in srgb, #d47b33 70%, var(--text));
   --wash: color-mix(in srgb, var(--teal) 9%, var(--raised));
 }
-.side-nav a.on { background: var(--wash); color: var(--teal); }
 .ws-panel {
   border-radius: var(--rv-r); padding: clamp(14px,2vw,22px); border: 1px solid var(--line);
   background: var(--raised);
@@ -401,8 +428,15 @@
   .climb-flag-in { animation:none; }
 }
 
-/* the empty home is one screen: the question and the hill on top, the starts in the height left above the chat bar,
-   so nothing scrolls under it */
-.rv-page.rv-home.is-empty { height:100%; min-height:0; }
-.rv-home.is-empty .rv-wrap { flex:1 1 auto; min-height:0; padding-top:20px; padding-bottom:8px; gap:20px; }
-@media (max-height: 640px), (max-width: 860px) { .rv-page.rv-home.is-empty { height:auto; min-height:100%; } }
+/* Allow the page to grow when recent chats need more room. */
+.rv-home.is-empty .rv-wrap { flex:1 0 auto; padding-block:clamp(20px, 4vh, 48px) 8px; gap:24px; }
+.rv-home .rv-dock-in { max-width:916px; }
+.rv-home .composer { padding:4px; }
+.rv-home .composer, .rv-home .composer textarea { border-radius:16px; }
+.rv-home .composer textarea::placeholder { color:var(--muted); }
+.rv-home .send-actions .btn { padding-inline:16px; }
+.rv-home .home-item { border-radius:8px; border:0; padding:12px; }
+@media (prefers-reduced-motion:reduce) {
+  .home-tile { animation:none; }
+  .home-bento button:is(:hover,:focus-visible) { transform:none; }
+}
