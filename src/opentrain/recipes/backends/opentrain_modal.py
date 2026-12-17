@@ -98,6 +98,9 @@ def _cap(env: str, default_h: float) -> int:
 
 TRAIN_TIMEOUT_S = _cap("OT_TRAIN_TIMEOUT_S", 6)
 LOOP_TIMEOUT_S = _cap("OT_LOOP_TIMEOUT_S", 12)
+# The limits as this machine read them, set in the training images: the container imports this file again and
+# would otherwise read the defaults, so its own deadline (save and stop before the limit) would not be Modal's
+CAP_ENV = {"OT_TRAIN_TIMEOUT_S": str(TRAIN_TIMEOUT_S), "OT_LOOP_TIMEOUT_S": str(LOOP_TIMEOUT_S)}
 
 
 def _saves_of(job_id: str) -> str:
@@ -195,7 +198,7 @@ if MODE == "train":
         modal.Image.debian_slim(python_version="3.12")
         # torchvision and pillow: vision-language bases (Qwen3.5, Gemma 3) load an image processor
         .uv_pip_install(*TRAIN_PACKAGES)
-        .env(SAFE_ENV)
+        .env({**SAFE_ENV, **CAP_ENV})
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu_train.py"),
                         "/root/gpu_train.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "algorithm.py"),
@@ -370,7 +373,7 @@ if MODE == "train":
         modal.Image.from_registry("nvidia/cuda:12.9.0-devel-ubuntu22.04", add_python="3.12")
         .entrypoint([])
         .uv_pip_install(*LOOP_PACKAGES)
-        .env({**SAFE_ENV, "VLLM_ENABLE_V1_MULTIPROCESSING": "0"})
+        .env({**SAFE_ENV, **CAP_ENV, "VLLM_ENABLE_V1_MULTIPROCESSING": "0"})
         .add_local_file(os.path.join(HERE, "gpu_train.py"), "/root/gpu_train.py")
         .add_local_file(os.path.join(HERE, "algorithm.py"), "/root/algorithm.py")
         .add_local_file(os.path.join(os.path.dirname(HERE), "defaults.py"), "/root/defaults.py")
@@ -469,7 +472,7 @@ if MODE == "framework":
                 else modal.Image.from_registry(FW["base"]))
     # the container imports this file again: it must define the same framework app, as serve and eval do
     fw_image = fw_image.entrypoint([]).uv_pip_install(*FW["pip"]).env(
-        {**SAFE_ENV, **FW["env"], "OT_MODAL_MODE": "framework", "OT_FW": os.environ["OT_FW"]})
+        {**SAFE_ENV, **CAP_ENV, **FW["env"], "OT_MODAL_MODE": "framework", "OT_FW": os.environ["OT_FW"]})
     for _name, _path in FW["files"].items():
         fw_image = fw_image.add_local_file(_path, f"/root/{_name}")
 
@@ -527,6 +530,8 @@ if MODE == "framework":
             elif ev.get("event") == "error":
                 error = ev
             else:
+                if ev.get("event") == "checkpoint":  # the runner saved on the volume: keep it past a crash
+                    vol.commit()
                 yield keep(ev)
         code = proc.wait()
         if error or code:
