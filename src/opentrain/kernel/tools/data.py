@@ -236,6 +236,22 @@ def data_sample(ctx: ToolContext, name: str | None = None, n: int = 6) -> Any:
     return {"from": where, "rows": len(rows), "positions": picked, "examples": examples}
 
 
+def dataset_coverage(ctx: ToolContext, name: str, target: str) -> Any:
+    """How well a dataset's training rows cover a target dataset's visible rows (a dev set the person can read):
+    length bins, labels missing or thin in training, counts, and what rows to add. Held-out rows are never read."""
+    from opentrain.data.coverage import coverage
+
+    ds = _ds(ctx)
+    for n in (name, target):
+        _err(ds.meta)(n)  # an unknown name is "no dataset", not "sealed"
+    train, dev = _err(ds.rows)(name), _err(ds.rows)(target)
+    if not dev:
+        raise ToolError(f"{target} has no visible rows: its rows are held out (sealed) and coverage reads none of "
+                        "them. Name a dataset with training rows as the target, e.g. a dev set added with heldout=0")
+    return {"dataset": name, "target": target, **coverage(train, dev),
+            "note": "visible rows only on both sides; held-out rows are sealed"}
+
+
 def _when(t: Any) -> Any:
     import time
 
@@ -1797,6 +1813,13 @@ def tools() -> list[Tool]:
           S({"name": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"},
              "row_id": {"type": "string"}}, ["name"]),
           dataset_show, verbatim=True),
+        T("dataset_coverage", "What a dataset's training rows miss of a target dev set's visible rows, and how many "
+          "rows of each kind to add. It compares row counts, prompt and answer length bins, and labels missing or "
+          "thin in training (short labels flagged); the target is a set the person can read, e.g. added with "
+          "heldout=0. Held-out rows are sealed and never read. Free; read it before adding data.",
+          S({"name": {"type": "string", "description": "the training dataset"},
+             "target": {"type": "string", "description": "the dataset whose visible rows are the target"}},
+            ["name", "target"]), dataset_coverage, verbatim=True),
         T("data_sample", "A few rows spread across a dataset's training rows, or across this chat's training set "
           "when no name is given: what an example looks like, turns clipped. Held-out rows are sealed.",
           S({"name": {"type": "string"}, "n": {"type": "integer", "description": "rows, up to 12 (default 6)"}}),

@@ -43,8 +43,8 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
              "are graded, label it with a teacher, and show the data card",
              {"search": "dataset_search", "peek": "dataset_peek", "import": "dataset_import",
               "public_traces": "coding_data_import", "list": "datasets", "show": "dataset_show", "sample": "data_sample",
-              "add": "dataset_add", "edit": "dataset_edit", "label": "dataset_label", "grade": "dataset_grade",
-              "card": "data_card"}),
+              "coverage": "dataset_coverage", "add": "dataset_add", "edit": "dataset_edit", "label": "dataset_label",
+              "grade": "dataset_grade", "card": "data_card"}),
     "traces": ("The person's own coding-agent logs on this machine (Claude Code, Codex, Cursor, ...): find and "
                "import them, score them as training examples, and name what goes wrong (moments, themes)",
                {"list": "traces", "scan": "traces_scan", "import": "traces_import", "score": "traces_score",
@@ -108,7 +108,8 @@ listed as destructive (``kernel/bridge.py``)."""
 
 READS: frozenset[str] = frozenset({
     "plan_show", "deps_check", "artifacts", "artifact_show", "status", "research_search", "paper_read", "page_read",
-    "dataset_search", "dataset_peek", "datasets", "dataset_show", "data_sample", "traces", "trace_show", "moments", "themes",
+    "dataset_search", "dataset_peek", "datasets", "dataset_show", "data_sample", "dataset_coverage", "traces",
+    "trace_show", "moments", "themes",
     "tasks_list", "task_show", "attempt_show", "recipe_show", "dataset_recipe", "train_estimate", "model_search",
     "backends", "students", "recipe_library", "chat_read", "frameworks_list", "jobs", "job_status", "job_logs",
     "job_wait", "evals", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
