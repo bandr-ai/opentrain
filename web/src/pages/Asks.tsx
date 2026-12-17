@@ -170,42 +170,60 @@ function ChoiceAsk({ q, onDone }: { q: Question; onDone: () => void }) {
     onDone();
   };
   const collect = () => answers.map((a, i) => (other[i].trim() ? [...a, other[i].trim()] : a));
-  const ready = answers.every((a, i) => a.length || other[i].trim());
+  const answered = answers.filter((a, i) => a.length || other[i].trim()).length;
+  const ready = answered === q.questions.length;
   const rec = q.questions.map((qq) => qq.recommended || qq.options[0]);
   return (
-    <div className="ask" role="group" aria-label="The agent needs an answer">
-      <div className="ask-k"><span className="dot waiting" /> needs you
-        {left !== null && <span className="ask-left">goes with the recommended {left > 0 ? `in ${mmss(left)}` : "now"}</span>}
+    <div className="ask questionnaire" role="group" aria-label="The agent needs an answer">
+      <div className="question-head">
+        <strong>{single ? "Choose an answer" : "Your answers"}</strong>
+        {!single && <span role="status">{answered} of {q.questions.length} answered</span>}
+        {left !== null && <span className="ask-left">Using recommendations {left > 0 ? `in ${mmss(left)}` : "now"}</span>}
       </div>
       {q.questions.map((qq, i) => (
-        <div key={i} className="ask-q">
-          <h3>{qq.question}</h3>
-          <div className="opts">
-            {qq.options.map((o) => {
-              const on = answers[i].includes(o);
-              return (
-                <button key={o} disabled={busy} className={`opt ${on ? "on" : ""} ${o === rec[i] ? "rec" : ""}`}
-                  onClick={() => {
-                    if (single) { submit([[o]]); return; }
-                    setAnswers((a) => a.map((x, j) => (j !== i ? x : qq.multiple ? (on ? x.filter((y) => y !== o) : [...x, o]) : [o])));
-                  }}>
-                  {o}{o === rec[i] && <span className="rec-tag">recommended</span>}
-                </button>
-              );
-            })}
-            {!typing[i] && <button className="opt ghost" onClick={() => setTyping((t) => t.map((x, j) => (j === i ? true : x)))}>something else…</button>}
-          </div>
-          {typing[i] && (
-            <input className="input" autoFocus placeholder="your answer, in your words" value={other[i]}
-              onChange={(e) => { setOther((a) => a.map((x, j) => (j === i ? e.target.value : x))); }}
-              onKeyDown={(e) => { if (e.key === "Enter" && ready && !busy) submit(collect()); }} />
+        <fieldset key={i} disabled={busy}>
+          <legend>
+            {q.questions.length > 1 && <span className="question-number">{i + 1}</span>}
+            {qq.question}
+          </legend>
+          {qq.multiple && <div className="question-hint">Select all that apply</div>}
+          {qq.options.map((o) => {
+            const on = answers[i].includes(o);
+            return (
+              <button key={o} className="answer-option" aria-pressed={single ? undefined : on}
+                onClick={() => {
+                  if (single) { submit([[o]]); return; }
+                  if (!qq.multiple && typing[i]) {
+                    setOther((a) => a.map((x, j) => j === i ? "" : x));
+                    setTyping((a) => a.map((x, j) => j === i ? false : x));
+                  }
+                  setAnswers((a) => a.map((x, j) => (j !== i ? x : qq.multiple ? (on ? x.filter((y) => y !== o) : [...x, o]) : [o])));
+                }}>
+                <span aria-hidden="true" className={qq.multiple ? "answer-box" : "answer-circle"} />
+                <span className="answer-label">{o}</span>
+                {o === rec[i] && <span className="rec-tag">Recommended</span>}
+              </button>
+            );
+          })}
+          {!typing[i] ? (
+            <button className="answer-other" onClick={() => setTyping((t) => t.map((x, j) => j === i || x))}>
+              <span aria-hidden="true">+</span> Something else
+            </button>
+          ) : (
+            <input className="input" autoFocus aria-label={`Custom answer for ${qq.question}`} placeholder="Write your own answer" value={other[i]}
+              onChange={(e) => {
+                const value = e.target.value;
+                if (!qq.multiple && value.trim()) setAnswers((a) => a.map((x, j) => j === i ? [] : x));
+                setOther((a) => a.map((x, j) => j === i ? value : x));
+              }}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && ready && !busy) submit(collect()); }} />
           )}
-        </div>
+        </fieldset>
       ))}
-      <div className="row">
-        {(!single || typing.some(Boolean)) && <button className="btn primary sm" disabled={!ready || busy} onClick={() => submit(collect())}>Answer</button>}
-        <button className="btn ghost sm" disabled={busy} onClick={() => submit(rec.map((r) => [r]))}>Use the recommended</button>
+      <div className="question-actions">
+        {rec.every(Boolean) && <button className="btn ghost sm" disabled={busy} onClick={() => submit(rec.map((r) => [r]))}>Use recommendations</button>}
         <button className="btn ghost sm" disabled={busy} onClick={() => submit(null)}>Let the agent decide</button>
+        {(!single || typing.some(Boolean)) && <button className="btn primary sm" disabled={!ready || busy} onClick={() => submit(collect())}>Submit {q.questions.length > 1 ? "answers" : "answer"}</button>}
       </div>
     </div>
   );

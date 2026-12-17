@@ -4,6 +4,14 @@ import { api, ApiError, directory, type Session } from "../api";
 import { go, useApp } from "../App";
 import { ago, toastError } from "../ui";
 
+const pages = [
+  { page: "home", label: "Models", icon: "M9 2 17 6 9 10 1 6Z M1 10l8 4 8-4 M1 14l8 4 8-4" },
+  { page: "traces", label: "Datasets", icon: "M3 5a6 2.5 0 1 0 12 0 6 2.5 0 1 0-12 0v9c0 3.4 12 3.4 12 0V5 M3 9.5c0 3.4 12 3.4 12 0" },
+  { page: "experiments", label: "Experiments", icon: "M6 2h6 M7 2v5l-5 8q-.6 1.5 1 1.5h12q1.6 0 1-1.5l-5-8V2 M5 11h8" },
+  { page: "tasks", label: "Tasks", icon: "M2 5l1.5 1.5L6 3 M9 5h7 M2 13l1.5 1.5L6 11 M9 13h7" },
+  { page: "recipes", label: "Recipes", icon: "M4 2h10v14H4z M2 5h4 M2 9h4 M2 13h4 M9 6h2" },
+];
+
 // The sidebar: chats grouped by project (a repository, or any folder). The project this tab is on is open on
 // top, with its chats live; every other project is folded under its name with a chat count and opens in place.
 // A chat started in a worktree carries that worktree's name. Opening another project's chat, or starting a chat
@@ -66,15 +74,20 @@ export default function Sidebar({ current, onPick }: { current: string; onPick?:
     <aside className="side" aria-label="Chats">
       <a className="side-new" href="#/" onClick={() => { onPick?.(); setTimeout(() => document.getElementById("composer")?.focus(), 50); }}
         title={here ? `A new chat in ${here.name}` : "A new chat"}>
-        New chat
+        <span aria-hidden="true">+</span> New chat
       </a>
 
       <nav className="side-nav" aria-label="Pages">
-        <a className={current === "home" ? "on" : ""} href="#/" onClick={onPick}>Models</a>
-        <a className={current === "traces" ? "on" : ""} href="#/traces" onClick={onPick}>Datasets</a>
-        <a className={current === "experiments" ? "on" : ""} href="#/experiments" onClick={onPick}>Experiments</a>
-        <a className={current === "tasks" ? "on" : ""} href="#/tasks" onClick={onPick}>Tasks</a>
-        <a className={current === "recipes" ? "on" : ""} href="#/recipes" onClick={onPick}>Recipes</a>
+        {pages.map(({ page, label, icon }) => (
+          <a key={page} aria-current={current === page ? "page" : undefined}
+            href={page === "home" ? "#/" : "#/" + page} onClick={onPick}>
+            <svg aria-hidden="true" viewBox="0 0 18 19" width="17" height="18" fill="none"
+              stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round" strokeLinecap="round">
+              <path d={icon} />
+            </svg>
+            {label}
+          </a>
+        ))}
       </nav>
 
       <div className="side-k">Projects</div>
@@ -145,7 +158,7 @@ function Group(props: {
             const href = here ? `#/c/${encodeURIComponent(s.id)}` : projectHref(root, `#/c/${encodeURIComponent(s.id)}`);
             return (
               <div key={s.id} className={`side-chat ${on ? "on" : ""}`}>
-                <a href={href} onClick={here ? props.onPick : undefined} title={displayTitle(s.title, "New chat")}>
+                <a href={href} aria-current={on ? "page" : undefined} onClick={here ? props.onPick : undefined} title={displayTitle(s.title, "New chat")}>
                   <span className="side-t">{displayTitle(s.title, "New chat")}</span>
                   {wt && <span className="side-tag" title={`started in ${s.directory}`}>{wt}</span>}
                   {st === "waiting" || props.needsYou?.has(s.id) ? <span className="side-state waiting">waiting on you</span>
