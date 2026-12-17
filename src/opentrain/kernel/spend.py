@@ -27,6 +27,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from opentrain.kernel.tool import ToolError
+
 GPU, API = "gpu", "api"
 """What a ledger entry paid for: GPU time, or API calls made by jobs."""
 
@@ -95,7 +97,8 @@ class Ledger:
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
     def reserve(self, usd: float, what: str, run_id: str | None = None, kind: str = GPU) -> str:
-        """Record the estimate of work starting now; settle it to the real cost when it ends. Never refused."""
+        """Record the estimate of work starting now; settle it to the real cost when it ends. Refused only past a
+        limit the person set for this chat (``set_limit``): there, it is a guarantee."""
         if usd < 0:
             raise ValueError("an estimate cannot be negative")
         from opentrain.kernel.progress import current_job
@@ -103,6 +106,10 @@ class Ledger:
         rid = uuid.uuid4().hex[:12]
         job = current_job()
         with self._locked():
+            if run_id and (cap := limit(self.path.parent.parent, run_id)) is not None:
+                spent = sum(st["amount"] for st in self._states(run_id).values())
+                if spent + usd > cap + 1e-9:
+                    raise LimitReached(cap, spent, usd, what)
             self._append({"op": "reserve", "id": rid, "usd": usd, "what": what, "run_id": run_id,
                           **({"kind": kind} if kind != GPU else {}),
                           **({"job": job} if job else {}), "at": datetime.now(UTC).isoformat()})
@@ -183,6 +190,55 @@ def chat_run_id(project: Any, session_id: str | None) -> str | None:
     except KeyError:
         return None
     return (s.get("metadata") or {}).get("run_id")
+
+
+class LimitReached(ToolError):
+    """Work that would take a chat past the spend limit the person set. Nothing started."""
+
+    def __init__(self, cap: float, spent: float, usd: float, what: str):
+        self.cap, self.spent, self.usd = cap, spent, usd
+        super().__init__(f"Not started: {what} (about ${usd:.2f}) would take this chat past the ${cap:.2f} limit "
+                         f"the person set (${spent:.2f} spent or running). Tell them what it would cost; only they "
+                         "raise the limit (`plan limit`, which asks them)")
+
+
+def _limits_path(state: Path) -> Path:
+    return state / "runs" / "limits.json"
+
+
+def limit(state: Path, run_id: str | None) -> float | None:
+    """The spend limit the person set for this chat, in dollars; None when they set none (no default cap)."""
+    if not run_id:
+        return None
+    try:
+        v = json.loads(_limits_path(state).read_text()).get(run_id)
+    except (OSError, ValueError):
+        return None
+    return float(v) if v is not None else None
+
+
+def set_limit(state: Path, run_id: str, usd: float | None) -> None:
+    p = _limits_path(state)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        cur = json.loads(p.read_text())
+    except (OSError, ValueError):
+        cur = {}
+    if usd is None:
+        cur.pop(run_id, None)
+    else:
+        cur[run_id] = round(float(usd), 4)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cur))
+    tmp.replace(p)
+
+
+def room(state: Path, run_id: str | None) -> float | None:
+    """Dollars left under the chat's limit (settled plus running at estimate), or None with no limit."""
+    cap = limit(state, run_id)
+    if cap is None:
+        return None
+    return max(0.0, round(cap - summary(state, run_id)["total_usd"], 4))
 
 
 def summary(state: Path, run_id: str | None) -> dict[str, float]:

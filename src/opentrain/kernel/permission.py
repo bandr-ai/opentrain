@@ -118,11 +118,16 @@ class Permissions:
     def rules(self, agent: Any, session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         from opentrain.kernel import config
 
-        cfg = config.load(self.project.directory)
         out = list(BASE) + list(getattr(agent, "permissions", []) or [])
-        if getattr(agent, "name", None) != "outside":  # a coding agent outside OpenTrain (`opentrain mcp`): its
-            out = floored(out)  # own permission prompt, in front of the person, is the approval (OUTSIDE_DENIED)
-        out += _rules(cfg.get("permissions"))
+        outside = getattr(agent, "name", None) == "outside"
+        if not outside:  # a coding agent outside OpenTrain (`opentrain mcp`): its own permission prompt, in
+            out = floored(out)  # front of the person, is the approval (OUTSIDE_DENIED)
+        # The person's global config may allow a gated action outright. A project's config is a file in the
+        # folder the agent writes to, so it is floored like the agent's own rules: it can deny or ask, and its
+        # allow of spend, upload, promote or serve still asks.
+        out += _rules(config.load_person().get("permissions"))
+        project_rules = _rules(config.load_project(self.project.directory).get("permissions"))
+        out += project_rules if outside else floored(project_rules)
         if session:
             out += list(session.get("permissions") or [])
         return out
@@ -216,6 +221,18 @@ class Permissions:
             return  # the user approved the step this belongs to
         if covered.get("why"):
             metadata = {**metadata, "why": covered["why"]}
+        await self._card(ctx, action, need, metadata, always)
+
+    async def person(self, ctx: Any, action: str, resources: list[str], metadata: dict[str, Any]) -> None:
+        """A card only the person answers: no rule, saved approval, plan or autonomous mode stands in for it.
+        Raises PermissionRejected when they say no, or when nobody is here to say yes."""
+        if _unattended(self.project, ctx.session_id):
+            raise PermissionRejected("Not run: this needs the person's own yes and nobody is here to give it. Stop "
+                                     "here and say what you would do; they can approve it in the app")
+        await self._card(ctx, action, list(resources), {**metadata, "person_only": True}, [])
+
+    async def _card(self, ctx: Any, action: str, need: list[str], metadata: dict[str, Any],
+                    always: list[str] | None) -> None:
         req = self.store.create("permission", {
             "session_id": ctx.session_id, "message_id": ctx.message_id, "call_id": ctx.call_id,
             "agent": ctx.agent.name, "action": action, "resources": need, "metadata": metadata,

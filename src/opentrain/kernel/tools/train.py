@@ -132,6 +132,34 @@ def plan_approve(ctx: ToolContext, quote: str) -> Any:
     return {**out, "note": "Approved in the person's words. Run its first step now and carry on to the end."}
 
 
+async def plan_limit(ctx: ToolContext, usd: float | None = None, quote: str = "") -> Any:
+    """The person's spend limit for this chat, held in code: no job starts past it, and a run stops itself (adapter
+    kept) when its real cost reaches it. Setting or lowering it is always allowed: it only restricts. Raising or
+    removing it asks the person, on a card only they answer (autonomous mode does not)."""
+    from opentrain.kernel.spend import chat_summary, limit, set_limit
+
+    if usd is not None and float(usd) < 0:
+        raise ToolError("usd: a limit in dollars, 0 or more; leave it out to remove the limit")
+    run_id = _server(ctx).run.run_id
+    state = ctx.project.state
+    cur = limit(state, run_id)
+    spent = chat_summary(ctx.project, ctx.session_id)["total_usd"]
+    if not (usd is not None and (cur is None or float(usd) <= cur)):
+        perms = ctx.project.services.get("permissions")
+        what = (f"raise this chat's spend limit from ${cur:.2f} to ${float(usd):.2f}" if usd is not None else
+                f"remove this chat's ${cur:.2f} spend limit")
+        if perms is None:
+            raise ToolError(f"Not changed: to {what}, the person says so in the app")
+        await perms.person(ctx, "spend", [what], {"usd": usd, "spent_usd": spent, "limit": True,
+                                                  "why": quote or what})
+    set_limit(state, run_id, None if usd is None else float(usd))
+    now = limit(state, run_id)
+    return {"limit_usd": now, "spent_usd": spent,
+            "note": (f"Held in code: nothing starts past ${now:.2f}, and a run stops itself, adapter kept, when "
+                     "its real cost reaches what is left" if now is not None else
+                     "No limit: spend is shown as it goes")}
+
+
 def plan_show(ctx: ToolContext) -> Any:
     from opentrain.kernel.plan import show
 
@@ -2188,6 +2216,11 @@ def tools() -> list[Tool]:
           "answer something else: change the plan (plan set) or answer. "
           "`quote`: their words that say go, copied exactly from that reply; the server checks it is theirs.",
           S({"quote": {"type": "string"}}, ["quote"]), plan_approve, changes_state=True),
+        T("plan_limit", "The person's spend limit for this chat, held in code (no job starts past it; a run stops "
+          "itself, adapter kept, at it). Set it as soon as they give one ('$20 max', 'keep it under 50'), with "
+          "`quote`: their words. Lowering is immediate; raising or removing it (`usd` left out) asks the person "
+          "on a card only they answer. No limit unless they give one.",
+          S({"usd": {"type": "number"}, "quote": {"type": "string"}}, []), plan_limit, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
           "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "
           "cancelled.", S(), plan_show),

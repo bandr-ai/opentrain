@@ -459,7 +459,14 @@ class RunService:
                 est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
             raise ToolError(str(exc)) from None
+        from opentrain.kernel.spend import room
+
+        left = room(self.ledger.path.parent.parent, self.run.run_id)  # before this job's own estimate
         rid = self.ledger.reserve(est, f"training on {self.tf.trainer}", self.run.run_id)
+        if left is not None:  # the person's limit: the run stops itself, adapter kept, when its real cost reaches it
+            from dataclasses import replace
+
+            spec = replace(spec, extra={**spec.extra, "spend_limit_usd": left})
         try:
             job_id = backend.launch(spec)
         except Exception as exc:  # noqa: BLE001 - nothing started: nothing was spent, then report

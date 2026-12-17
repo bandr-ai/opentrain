@@ -175,14 +175,17 @@ def test_a_command_still_running_after_a_server_restart_is_followed_again(tmp_pa
     assert not resume(jobs, j)  # once it has ended there is nothing to follow: it is marked failed as before
 
 
-def test_the_real_bill_replaces_the_estimate_when_it_can_be_read(live):
+def test_a_job_with_a_bill_is_priced_before_it_runs(live, tmp_path):
+    """2026-12-17 audit: a cost_command job ran as free, outside the plan and the ledger."""
+    from opentrain.kernel.tools.command import read_cost
+
     c = live.client(live.proj)
     bill = live.proj / "bill.txt"
     bill.write_text("spent: $0.42\n")
-    jid = _job_id(_call(c, "job_command", title="gateway run", command="echo working",
-                        cost_command=f"cat {bill}", cost_source="litellm"))
-    job = _wait(c, jid)
-    assert job["state"] == "succeeded" and job["cost_usd"] == 0.42  # the biller's figure, not an estimate
+    r = _call(c, "job_command", title="gateway run", command="echo working", cost_command=f"cat {bill}",
+              cost_source="litellm")
+    assert r["is_error"] and "needs cost_usd" in r["output"]
+    assert read_cost(f"cat {bill}", live.proj) == 0.42  # the biller's figure, read as the job runs
 
 
 def test_a_crash_piped_through_tee_fails_its_job(live):
@@ -253,7 +256,7 @@ def test_asking_python_where_opentrain_is_or_a_relative_path_into_it_is_refused_
     assert not reads_own_source(user, "ls ./data && cat ../notes.txt", tmp_path)
 
 
-def test_glob_and_grep_do_not_reach_opentrains_source(tmp_path):
+def test_a_search_of_the_project_leaves_out_opentrains_code_and_its_own_path_reads_it(tmp_path):
     import types
 
     import pytest
@@ -264,9 +267,13 @@ def test_glob_and_grep_do_not_reach_opentrains_source(tmp_path):
 
     ctx = types.SimpleNamespace(project=types.SimpleNamespace(directory=tmp_path, state=tmp_path / "state"))
     pkg = str(Path(opentrain.__file__).resolve().parent)
-    for search, args in ((_glob, {"pattern": "*.py"}), (_grep, {"pattern": "def "})):
-        with pytest.raises(ToolError, match="status report"):
-            search(ctx, path=pkg, **args)
+    # searching OpenTrain's code by its path is asked for: it is read-only, not hidden
+    assert "cli.py" in _glob(ctx, pattern="cli.py", path=pkg).output
+    assert "def " in _grep(ctx, pattern="def main", path=pkg).output
+    from opentrain.kernel.tools.paths import guard
+
+    with pytest.raises(ToolError, match="read-only"):
+        guard(ctx.project, Path(pkg) / "cli.py", write=True)
     (tmp_path / "train.py").write_text("def main(): pass\n")
     (tmp_path / "lib").symlink_to(pkg)  # a link into the package from the project: its files are left out
     assert _glob(ctx, "*.py").output == "train.py"

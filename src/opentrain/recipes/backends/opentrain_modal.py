@@ -77,12 +77,35 @@ VLLM = os.environ.get("OT_VLLM", "")
 if MODE in ("train", "serve", "eval") and not VLLM:
     raise RuntimeError("OT_VLLM is not set: deploy and run this app through OpenTrain (modal_backend sets it)")
 TORCH, TRANSFORMERS = "2.14.0", "5.22.2"
+# One run's own versions (extra.packages, checked by ``modal_backend`` with the resolver before it starts): each
+# replaces the image's pin of the same package, or adds one. A new model that needs a newer transformers trains
+# without a new OpenTrain release.
+PACKAGES: list[str] = json.loads(os.environ.get("OT_PACKAGES") or "[]")
+
+
+def _name(pin: str) -> str:
+    return re.split(r"[\[=<>!~ @;]", pin.strip(), maxsplit=1)[0].lower().replace("_", "-")
+
+
+def with_packages(pins, extra=None) -> tuple[str, ...]:
+    """``pins`` with ``extra`` (default: this run's PACKAGES) in place of the same packages, new ones after."""
+    extra = PACKAGES if extra is None else extra
+    mine = {_name(p): p for p in extra}
+    return tuple([mine.pop(_name(p), p) for p in pins] + list(mine.values()))
+
+
+for _p in PACKAGES:  # what "started" and the kernel cache key report
+    if _name(_p) == "transformers" and "==" in _p:
+        TRANSFORMERS = _p.split("==", 1)[1].strip()
+    elif _name(_p) == "torch" and "==" in _p:
+        TORCH = _p.split("==", 1)[1].strip()
 # the CUDA torch 2.14.0 is built for on PyPI (its nvidia-*-cu13 wheels): what kernel packages compile against
 TORCH_CUDA = "13.0"
 SERVE_TRANSFORMERS = os.environ.get("OT_TRANSFORMERS") or TRANSFORMERS  # the setting serve_transformers, else the pin
 TRAIN_PACKAGES = (f"torch=={TORCH}", "torchvision==0.29.0", "pillow==13.0.0", f"transformers=={TRANSFORMERS}",
                   "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0")
 LOOP_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}", "peft==0.22.0")
+TRAIN_PACKAGES, LOOP_PACKAGES = with_packages(TRAIN_PACKAGES), with_packages(LOOP_PACKAGES)  # this run's own pins
 SERVE_PACKAGES = (f"vllm=={VLLM}", f"transformers=={SERVE_TRANSFORMERS}")
 
 # The CPU cores and memory (MiB) each function asks for next to its GPU: what ``modal_backend.CPU_RATE`` prices.
