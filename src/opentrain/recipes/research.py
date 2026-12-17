@@ -584,6 +584,38 @@ def _jina(url: str, get: Callable = _get) -> str:
     return get(f"https://r.jina.ai/{url}", timeout=40).decode("utf-8", errors="replace")
 
 
+_GITHUB = re.compile(r"^https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?"
+                     r"(?:/(blob|tree|releases/tag)/([^/?#]+)(?:/([^?#]*))?)?/?(?:[?#].*)?$")
+
+
+def _github_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tuple[str, str] | None:
+    """A GitHub repo page through GitHub's own API and raw files, at the version the link names: a file
+    (``blob/<ref>/<path>``) as its raw text, a folder (``tree/<ref>/<path>``) as its listing, a release
+    (``releases/tag/<tag>``) as its notes, a repo as its README. The rendered page loads these by script, so a
+    plain read of it comes back nearly empty. None for any other GitHub link."""
+    m = _GITHUB.match(url)
+    if not m:
+        return None
+    owner, repo, what, ref, path = m.groups()
+    api = f"https://api.github.com/repos/{owner}/{repo}"
+    if what == "blob" and path:
+        return get(f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}", timeout=20).decode(
+            "utf-8", errors="replace"), "github-raw"
+    if what == "tree":
+        items = get_json(f"{api}/contents/{urllib.parse.quote(path or '')}?ref={urllib.parse.quote(ref)}")
+        rows = [f"{i.get('type', '')[:3]}  {i.get('path')}" for i in items if isinstance(i, dict)] \
+            if isinstance(items, list) else []
+        return f"{owner}/{repo} at {ref}: {path or '/'}\n" + "\n".join(rows[:400]), "github-api"
+    if what == "releases/tag":
+        rel = get_json(f"{api}/releases/tags/{urllib.parse.quote(ref)}")
+        return f"{rel.get('name') or ref} ({(rel.get('published_at') or '')[:10]})\n\n{rel.get('body') or ''}", \
+            "github-api"
+    if what is None:
+        readme = get(f"https://raw.githubusercontent.com/{owner}/{repo}/HEAD/README.md", timeout=20)
+        return readme.decode("utf-8", errors="replace"), "github-raw"
+    return None
+
+
 _HF_REPO = re.compile(r"^https?://(?:www\.)?huggingface\.co/(datasets/)?([\w.-]+)/([\w.-]+)/?(?:[?#].*)?$")
 _HF_NOT_ORG = {"papers", "spaces", "docs", "blog", "models", "datasets", "collections", "organizations", "api",
                "learn", "settings", "join", "login", "pricing", "tasks", "posts", "chat", "new", "enterprise"}
@@ -634,6 +666,11 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tup
             pass
     thin = ""  # the page's text, when too little of it came through
     try:
+        if (gh := _github_page(url, get, get_json)) and gh[0].strip():
+            return gh
+    except Exception:  # noqa: BLE001 - the page itself next
+        pass
+    try:
         raw = get(url, timeout=20)
         if raw[:5] == b"%PDF-":
             raise RuntimeError("a PDF")
@@ -645,6 +682,13 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tup
                 raise RuntimeError(f"the page looked like a bot check (the site showed {said})" if said
                                    else why or "too little of the page's text came through")
             text = body
+        if unusable(text):  # a page that loads its content by script: a reader that runs it may get the text
+            try:
+                better = _jina(url, get)
+                if not unusable(better):
+                    return better, "jina-reader"
+            except Exception:  # noqa: BLE001 - keep what came back
+                pass
         return text, "direct"
     except Exception as first:  # noqa: BLE001
         try:
@@ -920,8 +964,12 @@ def read(paper: str, sections: list[str] | None = None, max_chars: int = 5000,
         if any(w in h.lower() for w in want) and budget > 0:
             picked.append({"section": h, "text": _clip(t, min(max_chars, budget))})
             budget -= len(picked[-1]["text"])
-    return {"arxiv": aid, "title": title, "sections": picked or None, "code": code or None,
-            "missing": None if picked else [h for h, _ in secs][:40]}
+    if not picked:  # none of the names matched a heading: the abstract and the outline to ask again from
+        return {"arxiv": aid, "title": title, "sections": None, "abstract": _clip(abstract, 2000), "code": code or None,
+                "outline": [h for h, t in secs if t][:40],
+                "next": "none of those names is a heading here: ask again with headings from outline"
+                        + (", or page_read its code" if code else "")}
+    return {"arxiv": aid, "title": title, "sections": picked, "code": code or None}
 
 
 def _read_openreview(forum: str, get_json: Callable = _json) -> dict[str, Any]:

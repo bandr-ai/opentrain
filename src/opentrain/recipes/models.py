@@ -351,6 +351,18 @@ def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
 SEARCH_TASKS = ("text-generation", "image-text-to-text")
 """What the Hub calls the models OpenTrain post-trains: language models, and the ones that also read images."""
 
+KINDS = {
+    "language": SEARCH_TASKS,
+    "ranking": ("text-ranking", "sentence-similarity", "text-classification"),
+    "embedding": ("feature-extraction", "sentence-similarity"),
+    "classification": ("text-classification", "token-classification", "zero-shot-classification"),
+    "speech": ("automatic-speech-recognition", "text-to-speech", "audio-classification"),
+    "vision": ("image-text-to-text", "image-classification", "object-detection", "image-feature-extraction"),
+}
+"""Kinds of model a search can ask for, as the Hub's task tags: a reranker, an encoder, a speech or a vision model
+can fit a goal better than a language model. Only language models train on OpenTrain's built-in loops; the others
+train through a custom recipe."""
+
 
 _QUANT_NAME = re.compile(r"(?:^|[-_.])(gguf|awq|gptq|nvfp4|mxfp4|fp8|int4|int8|w4a16|w8a8|exl2|exl3|mlx|bnb|"
                          r"[2-8]bit|[2-8]-bit|q[2-8]_[0-9a-z_]+|iq[1-4]_\w+)(?:$|[-_.])", re.I)
@@ -516,7 +528,8 @@ def _hub_models(params: list[tuple[str, str]], task: str) -> list[dict]:
 
 
 def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: str = "",
-           author: str = "", originals: bool = True, failed: list[str] | None = None) -> list[dict[str, Any]]:
+           author: str = "", originals: bool = True, failed: list[str] | None = None,
+           kind: str = "language") -> list[dict[str, Any]]:
     """Any model on the Hugging Face Hub, not a list written here: ids matching ``query`` (words in the id; empty
     for the most downloaded), with their size, architecture, downloads, whether they are gated and where they come
     from (``lineage``, then ``_trace`` for what the tags leave out). Language models are listed under two Hub tasks
@@ -538,7 +551,8 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
         params.append(("author", author.strip()))
     params += [("expand[]", k) for k in ("author", "safetensors", "config", "downloads", "likes", "gated", "createdAt",
                                           "lastModified", "pipeline_tag", "tags")]
-    tasks = [task] if task in SEARCH_TASKS else list(SEARCH_TASKS)
+    pool = KINDS.get(kind, SEARCH_TASKS)
+    tasks = [task] if task in pool else list(pool)
     lists, errors = [], []
     for t in tasks:
         try:

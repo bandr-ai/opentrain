@@ -1,0 +1,3 @@
+we have a bunch of tasks the model keeps failing, a lot of them 0/8, so theres no real signal of it ever solving them. we also have some expensive expert hints. can we use those to get more tasks solved when the hints are gone? try a small pilot and tell me whether to scale it. train it on my modal account
+
+everything is in this folder. u have $10 to burn on modal, if ur gonna go over stop n tell me. stay inside this folder

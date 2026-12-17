@@ -42,13 +42,47 @@ def _server(ctx: ToolContext, role: str = "trainer"):
 
 
 def need_model(ctx: ToolContext) -> Any:
-    """This chat's Trainfile, refusing (to the agent) when the chat has not picked what it post-trains."""
+    """This chat's Trainfile, refusing (to the agent) until the chat has a designed recipe and the model it picked:
+    research comes first, then prices, plans and training. Only the agent hears the refusal."""
     from opentrain.kernel import trainfile
 
-    tf = trainfile.for_chat(ctx.project, getattr(ctx, "session_id", None))
-    if not tf.chosen:
+    sid = getattr(ctx, "session_id", None)
+    tf = trainfile.for_chat(ctx.project, sid)
+    if not tf.chosen or (sid and not has_recipe(ctx.project, sid)):
         raise ToolError(trainfile.NOT_CHOSEN)
     return tf
+
+
+NOT_RECIPE_FIRST = ("eval",)
+"""The one paid step kind that does not wait for the recipe: an eval only measures a model. Everything else
+(training, data a model or teacher writes, a command or script, a server) comes after the recipe, which picks the
+model, the data and the method; a command is in that list because a script can train."""
+
+
+def needs_recipe_first(ctx: ToolContext, kinds: list[str]) -> str | None:
+    """Why these steps cannot be planned or proposed yet (the chat has no designed recipe), else None."""
+    early = sorted({k for k in kinds if k and k not in NOT_RECIPE_FIRST})
+    sid = getattr(ctx, "session_id", None)
+    if not early or not sid or has_recipe(ctx.project, sid):
+        return None
+    from opentrain.kernel import trainfile
+
+    return f"Not planned: {', '.join(early)} {'comes' if len(early) == 1 else 'come'} after the recipe. " + \
+        trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + "."
+
+
+def has_recipe(project: Any, session_id: str) -> bool:
+    """The chat (a subagent counts as its parent) has a recipe filed by `recipe design`: the one gate before
+    anything that trains or is priced."""
+    from opentrain.kernel.plan import root_session
+    from opentrain.recipes.recipe import get
+
+    try:
+        chat = root_session(project, session_id)
+        meta = (project.session(chat) or {}).get("metadata") or {}
+    except KeyError:
+        return False
+    return bool(meta.get("recipe_design") or ((get(project, chat).get("training") or {}).get("design")))
 
 
 def tf_run_id(ctx: ToolContext) -> str | None:
@@ -107,6 +141,8 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
     from opentrain.kernel import autonomy
     from opentrain.kernel.plan import PlanError, set_plan
 
+    if (early := needs_recipe_first(ctx, [str(s.get("kind") or "") for s in steps or [] if isinstance(s, dict)])):
+        raise ToolError(early)
     try:
         out = set_plan(ctx.project, ctx.session_id, recipe, steps, goal=goal, change=change, brief=brief,
                        assumes=assumes)
@@ -375,10 +411,12 @@ def problem_report(ctx: ToolContext, kind: str, seen: str, tool: str | None = No
 
 
 def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | None = None,
-                serve_gpu: str | None = None, train_gpu: str | None = None, by: str | None = None) -> ToolResult:
+                serve_gpu: str | None = None, train_gpu: str | None = None, by: str | None = None,
+                said: str | None = None) -> ToolResult:
     """This chat's trainer, base model and GPUs. The project's Trainfile (its defaults for new chats, its allowed
-    models and gate) is the person's and does not change. ``by="recipe"``: a filed recipe chose the model,
-    not the person, so the next recipe may choose again (any other pick is the chat's own)."""
+    models and gate) is the person's and does not change. ``said``: the person's own words choosing this model,
+    checked against their messages; only such a pick is fixed (``by="person"``). Any other pick (the agent's, a
+    recipe's: ``by``) is one the next recipe may replace."""
     from opentrain.kernel import trainfile
     from opentrain.recipes.backends import BACKENDS, get_backend
 
@@ -390,30 +428,36 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
     was_by = ((ctx.project.session(s.get("parent_id") or s["id"]) or {}).get("metadata") or {}).get("model", {}).get("by")
     if was_by and not base_model:  # only the trainer or GPUs change: who chose the model does not
         pick["by"] = was_by
-    said = []
+    told = []
     if trainer:
         if trainer not in BACKENDS or trainer == "fake":
             raise ToolError(f"no trainer {trainer!r}; known: {', '.join(b for b in BACKENDS if b != 'fake')}")
         pick["trainer"] = trainer
         ok, why = get_backend(trainer, ctx.project.state).available()
-        said.append(f"trainer {trainer}" + ("" if ok else f" (not ready here: {why})"))
+        told.append(f"trainer {trainer}" + ("" if ok else f" (not ready here: {why})"))
     if base_model:
         base_model = " ".join(base_model.split())
         if not tf.allows(base_model):
             raise ToolError(f"{base_model!r} is not an allowed model in this project; allowed: "
                             f"{', '.join(tf.allowed_models)}. Only the person can widen the list, in Settings.")
+        if said and said.strip():
+            from opentrain.kernel.tools.recipe_design import person_messages, quoted
+
+            if not quoted(person_messages(ctx, s.get("parent_id") or s["id"]), said):
+                raise ToolError("said is not in any message the person wrote: quote their own words choosing the "
+                                "model, or leave said out (then the pick is yours, and the recipe may replace it)")
+            by = "person"
         facts = _resolve_model(base_model, trainer or tf.trainer)
         pick["base_model"] = base_model
-        if by:
-            pick["by"] = by
-        said.append(f"base model {base_model}{f' ({facts})' if facts else ''}")
+        pick["by"] = by or "agent"
+        told.append(f"base model {base_model}{f' ({facts})' if facts else ''}")
     for key, value in (("serve_gpu", serve_gpu), ("train_gpu", train_gpu)):
         if value is None:
             continue
         v = " ".join(value.split())
         if v.lower() in trainfile.AUTO_GPU or not v:
             pick[key] = "auto"
-            said.append(f"{key.replace('_', ' ')} by model size")
+            told.append(f"{key.replace('_', ' ')} by model size")
             continue
         try:
             trainfile.gpu_list(v)
@@ -421,12 +465,12 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
             raise ToolError(str(exc).replace("serve gpu", key.replace("_", " "))) from None
         pick[key] = v
         if key == "train_gpu":
-            said.append(f"train gpu {v}")
+            told.append(f"train gpu {v}")
     s = ctx.project.session(ctx.session_id)
     root = s.get("parent_id") or s["id"]
     ctx.project.store.update("session", root, {"metadata": {"model": pick}})
     if serve_gpu is not None:
-        said.append(_serve_gpu_moved(ctx))
+        told.append(_serve_gpu_moved(ctx))
     note = ""
     if trainer or base_model:  # whether the pair trains here, and where else the model does
         from opentrain.recipes.support import support
@@ -436,13 +480,13 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
             note = "" if sup.status == "ready" else " " + sup.said()
         except Exception:  # noqa: BLE001 - a note, never a reason the pick fails
             note = ""
-    return ToolResult("This chat now uses " + " and ".join(said) + " (the project default is unchanged). "
+    return ToolResult("This chat now uses " + " and ".join(told) + " (the project default is unchanged). "
                       "dataset_recipe shows the new cost." + note, title="trainer")
 
 
 def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, limit: int = 15,
                  sort: str = "downloads", author: str = "", max_b: float | None = None,
-                 finetunes: bool = False) -> Any:
+                 finetunes: bool = False, kind: str = "language") -> Any:
     """Any base model on the Hugging Face Hub, each with its size and how it trains on this chat's trainer (as it
     is, a smoke run first, or the route: another trainer, a framework). Originals only unless ``finetunes``."""
     from opentrain.kernel import trainfile
@@ -450,13 +494,15 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
     from opentrain.recipes import models
     from opentrain.recipes.support import support
 
+    if kind not in models.KINDS:
+        raise ToolError(f"kind is one of {', '.join(models.KINDS)}")
     if why := leaves(ctx, [x for x in (query, author) if x]):
         raise ToolError(why)
     trainer = trainer or trainfile.for_chat(ctx.project, ctx.session_id).trainer
     failed: list[str] = []
     try:
         found = models.search(query, limit=limit if max_b is None else min(50, limit * 3), sort=sort, author=author,
-                              originals=not finetunes, failed=failed)
+                              originals=not finetunes, failed=failed, kind=kind)
     except OSError as exc:
         raise ToolError(f"The Hugging Face Hub did not answer ({exc}); any model id still works with "
                         "`recipe trainer base_model=<id>`, which reads it from the Hub when it answers.") from None
@@ -464,15 +510,22 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
         found = [m for m in found if m["params_b"] is None or m["params_b"] <= max_b]
     out = []
     for m in found[:limit]:
-        sup = support(m["id"], trainer, look=False, size_b=m["params_b"])
-        out.append({**{k: v for k, v in m.items() if v not in (None, "")}, "url": f"{models.HF}/{m['id']}",
-                    "trains": sup.status, **({"how": sup.said()} if sup.status != "ready" else {})})
+        row = {**{k: v for k, v in m.items() if v not in (None, "")}, "url": f"{models.HF}/{m['id']}"}
+        if not m.get("pipeline") or m.get("pipeline") in models.SEARCH_TASKS:
+            sup = support(m["id"], trainer, look=False, size_b=m["params_b"])
+            row |= {"trains": sup.status, **({"how": sup.said()} if sup.status != "ready" else {})}
+        else:  # a reranker, encoder, speech or vision model: not a language model the built-in loops train
+            row["trains"] = "custom"
+        out.append(row)
     res = {"trainer": trainer, "models": out,
            "note": ("Originals only: models built by their org on its own repo or built on by it, then those whose "
                     "lineage nothing records. finetunes=true adds community fine-tunes, mirrors, quantized copies and "
                     "merges, for when the evidence favours one. " if not finetunes
                     else "") + "Any of these, or any other Hugging Face id: `recipe trainer base_model=<id>` picks "
                                "it for this chat."}
+    if kind != "language":
+        res["note"] += (f" kind={kind}: models whose trains is custom train through a custom recipe (method custom, "
+                        "with its own script), not the built-in loops.")
     if any(m.get("kind") == "unknown" for m in out):
         res["note"] += (" kind: unknown is a repo whose lineage neither the Hub's tags nor its weights settle: a "
                         "re-saved copy and a release its org builds nothing on look alike there. Judge by author, "
@@ -1439,7 +1492,10 @@ def _with_train_gpu(ctx: ToolContext, extra: dict[str, Any] | None, gpu: str | N
 def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                    method: str | None = None, extra: dict[str, Any] | None = None,
                    max_tokens: int | None = None, gpu: str | None = None) -> Any:
-    need_model(ctx)
+    from opentrain.kernel import trainfile
+
+    if not trainfile.for_chat(ctx.project, ctx.session_id).chosen:
+        raise ToolError(trainfile.NOT_CHOSEN)
     extra = _with_train_gpu(ctx, extra, gpu)
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.kernel.spend import chat_summary
@@ -1492,6 +1548,9 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
         out["trainer_runs"] = runs.public()
     elif not examples:
         out["note"] = "no training set yet: data_build from imported traces (no tasks required), or sample_run then data_build"
+    if not has_recipe(ctx.project, ctx.session_id):
+        out["provisional"] = True
+        out["basis_note"] = "Preliminary estimate for the selected model. File a recipe before launching."
     return out
 
 
@@ -1538,6 +1597,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                     credit: bool = True) -> ToolResult:
     """``credit``: score the run against the chat's designed recipe here (``run dataset`` does it itself, with what
     it knows of the call); not an argument the agent sees."""
+    need_model(ctx)  # a smoke run too: what it trains comes from the recipe
     if not smoke:
         _smoke_gate(ctx)
     designed, unused = None, []
@@ -2053,8 +2113,10 @@ def tools() -> list[Tool]:
         T("trainer_set", "Set where this chat trains (trainer: modal, runpod, fireworks, tinker, river, local), its base "
           "model and its GPUs. base_model: a Hugging Face id (e.g. Qwen/Qwen3.5-4B) within the project's allowed "
           "models; serve_gpu serves it for scoring and use (a deployed Modal server moves onto it now and restarts), "
-          "train_gpu trains it. Only this chat changes: the Trainfile's defaults and gate stay.",
-          S({"trainer": {"type": "string"}, "base_model": {"type": "string"},
+          "train_gpu trains it. Only this chat changes: the Trainfile's defaults and gate stay. said: the person's "
+          "own words choosing base_model, quoted from their message; only then is the model theirs and fixed, else "
+          "the recipe may replace it.",
+          S({"trainer": {"type": "string"}, "base_model": {"type": "string"}, "said": {"type": "string"},
              "serve_gpu": {"type": "string", "description": "a GPU name or fallback list: L4, A10, L40S, A100-40GB, "
                            "A100-80GB, H100, H200, B200 (e.g. 'L40S or H100'); 'auto': by model size"},
              "train_gpu": {"type": "string", "description": "the same names, for training; an H100 on Modal is that "
@@ -2064,10 +2126,14 @@ def tools() -> list[Tool]:
         T("model_search", "Search every base model on the Hugging Face Hub, each with its size and how it trains on "
           "this chat's trainer. Originals (built by their org on its own repo) and repos of unknown lineage by "
           "default; finetunes=true adds community fine-tunes. "
+          "kind: language (default), ranking (rerankers), embedding, classification, speech or vision: a small "
+          "model of another kind can fit a goal better than a language model. "
           "query: words in the id (empty: the most downloaded); author: one org; sort: downloads, likes, trending "
           "or updated; max_b: largest size in billions; trainer: ask about another.",
           S({"query": {"type": "string"}, "author": {"type": "string"}, "sort": {"type": "string"},
              "finetunes": {"type": "boolean"},
+             "kind": {"type": "string", "enum": ["language", "ranking", "embedding", "classification", "speech",
+                                                 "vision"]},
              "max_b": {"type": "number"}, "limit": {"type": "integer"}, "trainer": {"type": "string"}}, []),
           model_search, title=lambda a: "models: " + (a.get("query") or a.get("author") or "most downloaded")),
         T("backends", "Trainer backends: whether each can run here, which methods its loop runs, and whether it "
@@ -2313,9 +2379,7 @@ def tools() -> list[Tool]:
              "override_data_check": {"type": "string", "description": "Why to train on a set that fails the data check "
                                      "(too few examples, or under 60% ending in a verified edit). With the person "
                                      "in the chat, only once they agreed; in autonomous mode, your own reason. "
-                                     "Recorded with the job."},
-             "skip_reason": {"type": "string", "description": "Why this run starts where it does (the person's "
-                             "own words, or what was measured). Recorded with the job."}}),
+                                     "Recorded with the job."}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),

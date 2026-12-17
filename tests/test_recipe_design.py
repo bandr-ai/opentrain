@@ -254,9 +254,10 @@ def test_the_recipe_agent_can_only_read_and_file():
     a = Agents(P(Path(tempfile.mkdtemp()))).find("recipe")
     assert a is not None and a.subagent and not a.primary and a.steps <= 40
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
-    assert allowed == {"*_help", "recipe_library", "chat_read", "dataset_search", "dataset_peek", "datasets",
-                       "data_sample", "research_search", "paper_read", "page_read", "model_search",
-                       "recipe_file", "todo"}
+    assert allowed == {"*_help", "recipe_library", "chat_read", "dataset_search", "dataset_peek", "datasets", "data_sample",
+                       "read", "glob", "grep", "research_search", "paper_read", "page_read", "model_search",
+                       "recipe_file", "todo"}  # it reads the person's files; it writes nothing of theirs
+    assert not allowed & {"write", "edit", "shell", "dataset_import"}
     assert {"action": "*", "resource": "*", "effect": "deny"} in a.permissions
 
 
@@ -678,12 +679,31 @@ def test_a_model_an_earlier_recipe_chose_is_replaced_by_the_one_the_person_asks_
     assert "suggestion" not in out
 
 
+def test_a_model_the_agent_picked_is_a_guess_the_recipe_replaces(tmp_path):
+    """2026-12-17, decision-model run: a price check refused without a model, so the main agent set Qwen3-1.7B
+    seconds in, and the recipe could only suggest another. A model the person never named is the agent's guess:
+    the recipe chooses from the evidence and its choice trains."""
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.train import trainer_set
+
+    ctx = _filing(tmp_path)
+    _said(ctx, "i want a small fast model that picks the best 2 search results")
+    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B")  # the agent's guess: the person named no model
+    assert RD._picked_by_recipe(ctx)
+    text, _ = RD.brief(ctx, "pick the best 2 results")
+    assert "a guess, not a choice" in text
+    out = RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B", "model_why": {
+        "why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}).output
+    assert _trains(ctx) == "Qwen/Qwen3.5-9B" and "suggestion" not in out
+
+
 def test_a_model_the_person_picked_stays_and_another_is_a_suggestion(tmp_path):
     from opentrain.kernel.tools import recipe_design as RD
     from opentrain.kernel.tools.train import trainer_set
 
     ctx = _filing(tmp_path)
-    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B")  # the person's pick
+    _said(ctx, "train Qwen/Qwen3.5-4B on my support tickets")
+    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B", said="train Qwen/Qwen3.5-4B")  # the person's pick, quoted
     out = RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B", "model_why": {
         "why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}).output
     assert _trains(ctx) == "Qwen/Qwen3.5-4B" and "Suggested model:** Qwen/Qwen3.5-9B" in out
@@ -913,7 +933,8 @@ def test_a_suggested_model_tells_the_main_agent_how_to_switch_to_it(tmp_path, mo
     from opentrain.kernel.tools.train import trainer_set
 
     ctx = _filing(tmp_path)
-    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B")
+    _said(ctx, "use qwen3.5-4b for this")
+    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B", said="use qwen3.5-4b")
 
     async def subagent(c, agent, text, **kw):
         RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B", "model_why": {

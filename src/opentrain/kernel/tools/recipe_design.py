@@ -47,10 +47,11 @@ def _model(ctx) -> tuple[str, str]:
 
 
 def _picked_by_recipe(ctx) -> bool:
-    """The chat's model was set by an earlier recipe, not by the person (or the agent at their word): a new recipe
-    chooses again from the evidence and from what the person says now."""
-    m = (_meta(ctx, _chat(ctx)).get("model") or {})
-    return m.get("by") == "recipe"
+    """The chat's model is open to the recipe: the main agent or an earlier recipe set it. Only a pick backed by
+    the person's own words (``by="person"``: a `said` quote checked against their messages) is fixed; what they
+    meant by their words is the agents' to read, never a name match here."""
+    base, _ = _model(ctx)
+    return bool(base) and (_meta(ctx, _chat(ctx)).get("model") or {}).get("by") != "person"
 
 
 def _models_here(ctx, trainer: str) -> str:
@@ -149,8 +150,9 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
                      f"{observations}")
     lines.append(f"Task kind: {kind}.")
     if base and _picked_by_recipe(ctx):
-        lines.append(f"Base model: {base} on {trainer}, chosen by the last recipe here, not by the person. Choose "
-                     "again: the model the person names now (base_model, model_why with said:<their words>), else "
+        lines.append(f"Base model: {base} on {trainer}, set by the main agent or a past recipe: a guess, not a "
+                     "choice. Choose again: the model the person chose in their own words (base_model, model_why "
+                     "with said:<their words>), else "
                      "the one the evidence favours (keep this one if it still is). Filing makes it the chat's "
                      f"model. Models {_models_here(ctx, trainer)}. Built-in methods: prompt, sft, rejection, opd, "
                      "rl; anything else is custom.")
@@ -158,8 +160,8 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
         from opentrain.recipes.defaults import teacher_for
 
         teacher = teacher_for(base, trainer)
-        lines.append(f"Base model: {base} on {trainer}, LoRA (the chat's pick: the recipe trains it, unless the "
-                     "person wants another: then name it in suggest_model, and the main agent switches it). "
+        lines.append(f"Base model: {base} on {trainer}, LoRA (the person chose it: the recipe trains it; when the "
+                     "evidence says another fits clearly better, name it in suggest_model with why). "
                      "Built-in methods: prompt, sft, rejection, rl"
                      + (f", opd (teacher {teacher})" if teacher else "") + "; anything else is custom.")
     else:
@@ -181,6 +183,8 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
     if here:
         lines.append("The person's data here (cite as project:<name>): "
                      + "; ".join(f"{k} ({v})" for k, v in here.items()) + ".")
+    lines.append("The person's project folder is open to read, glob and grep; cite a file or folder in it as "
+                 "project:<path>, imported or not.")
     if tried:
         lines.append(f"Tried so far: {tried}")
     known = what_is_known(goal, kind, base)
@@ -212,7 +216,8 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
               + (f"; {len(nearby)} of OpenTrain's own measured runs fit" if nearby else "")
               + (f"; {len(saved)} saved recipe{'s' if len(saved) != 1 else ''} for similar goals" if saved else "")
               + " (`recipe library` shows them)") if (runs or nearby or saved) else "nothing measured for this kind of work yet"
-    data = "only what is listed above as the person's data here; public data is unsearched"
+    data = ("what is listed above as the person's data and files here, and what the observations say was looked "
+            "at; open the files yourself before deciding how to use them")
     context = (f"task kind {kind}" + (f", base model {base}" + (f" ({size:g}B)" if size else "") if base else "")
                + ". Add the field's own terms for the method and the data.")
     return {"data": data, "method": method, "context": context}
@@ -247,6 +252,11 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                       if isinstance(sm := filed["recipe"].get("suggest_model"), dict) and sm.get("model") else "")
                    + (", and runs_here.summary with what you will do about it, in a line" if fit and
                       not fit.get("ok") else "")
+                   + (f"; import {', '.join(local)} as datasets (data import) before training: the recipe uses "
+                      "them" if (local := [d["url"][8:] for d in filed["recipe"].get("datasets") or []
+                                           if str(d.get("url", "")).startswith("project:")
+                                           and local_path(ctx, d["url"][8:])
+                                           and d["url"][8:] not in project_data(ctx)]) else "")
                    + ". Then plan from it: the chat's data and training recipe are set from it, and `run dataset` "
                      "trains with its method and settings."}
     return ToolResult(json.dumps(out, indent=1, default=str), title="recipe: designed",
@@ -282,7 +292,7 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     if base and asked and asked.lower() != base.lower():
         mw = payload.get("model_why") if isinstance(payload.get("model_why"), dict) else {}
         if _picked_by_recipe(ctx):
-            switch = True  # an earlier recipe's pick is not the person's: this recipe chooses again
+            switch = True  # the agent's or an earlier recipe's pick is not the person's: this recipe chooses again
         else:  # the chat's pick stays: another model is a suggestion, and the main agent switches if they want it
             if not payload.get("suggest_model") and mw.get("why") and mw.get("url"):
                 payload = {**payload, "suggest_model": {"model": asked, "why": mw["why"], "url": mw["url"]}}
@@ -311,10 +321,11 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                         "(library:, run:, measured:), or mark it an OpenTrain default (default:<what>)")
     if problems:
         raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
-    if not base or switch:  # the recipe chose the model, or the person named it: it becomes this chat's
+    theirs = str((r.model_why or {}).get("url") or "").startswith("said:")  # unsourced checked the quote
+    if not base or switch or (theirs and _picked_by_recipe(ctx)):  # it becomes this chat's model, fixed if theirs
         from opentrain.kernel.tools.train import trainer_set
 
-        trainer_set(ctx, base_model=r.base_model, by="recipe")
+        trainer_set(ctx, base_model=r.base_model, by="person" if theirs else "recipe")
     if r.replaces == r.id or (L.find(r.replaces) or {}).get("replaces") == r.id:  # filing A again after B: no loop
         r.replaces = ""
     from opentrain.app import artifacts as art
@@ -565,6 +576,22 @@ def project_data(ctx) -> dict[str, str]:
     return out
 
 
+def local_path(ctx, name: str) -> bool:
+    """``project:<name>`` names a file or folder of the person's in the project folder (not imported yet)."""
+    from opentrain.kernel.tools.paths import reads_own_source, sealed
+
+    name = name.strip()
+    if not name or name.startswith(("/", "~")) or ".." in Path(name).parts:
+        return False
+    root = Path(ctx.project.directory).resolve()
+    p = (root / name).resolve()
+    try:
+        p.relative_to(root)
+    except ValueError:
+        return False
+    return p.exists() and not sealed(ctx.project, p) and not reads_own_source(ctx.project, str(p))
+
+
 def _links(text: str) -> set[str]:
     from opentrain.recipes.research import link_key
 
@@ -604,7 +631,10 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
             return None if quoted(approved, url[9:]) else "is not a plan step the person approved"
         if url.startswith("project:"):
             name = url[8:].strip()
-            return None if name in here else (f"is not data in this project (here: {', '.join(here) or 'none'})")
+            if name in here or local_path(ctx, name):
+                return None
+            return (f"is not data or a file in this project (datasets here: {', '.join(here) or 'none'}; a file or "
+                    "folder is its path inside the project folder)")
         if url.startswith("library:"):
             return None if url[8:].strip() in saved else "is not a saved recipe"
         if url.startswith("run:"):
@@ -655,6 +685,9 @@ def unmixable(ctx, r: D.Recipe) -> list[str]:
         elif n not in listed:
             out.append(f"mix {n!r} is neither the person's data here ({', '.join(sorted(here)) or 'none'}) nor "
                        "a dataset this recipe lists")
+        elif n.startswith("project:"):
+            out.append(f"mix {n!r}: project:<path> is where a dataset comes from (its url), not its name; name it "
+                       f"(e.g. {re.sub(r'[^a-z0-9._-]+', '-', n[8:].lower()).strip('-.') or 'data'!r}) in datasets and the mix")
         elif not NAME.match(n):
             out.append(f"mix {n!r}: a dataset is imported under a lowercase name (letters, digits, . - _): name "
                        "it so in datasets and the mix")

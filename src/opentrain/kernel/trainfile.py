@@ -390,9 +390,9 @@ AUTO_GPU = ("auto", "default", "by size", "by model size")
 """A chat's GPU choice that means: picked by model size (it overrides the Trainfile's default)."""
 
 
-NOT_CHOSEN = ("this chat has not picked the model it post-trains. Decide it from the goal (what calls the model, "
-              "its size and speed needs, the trainer that is set up: `recipe backends`), say it in the plan, then "
-              "`recipe trainer base_model=... trainer=...`")
+NOT_CHOSEN = ("no recipe yet: `recipe design` first. It researches the model, the data, the method and the eval "
+              "together and picks the model; prices, plans and training come after it. A model or a whole recipe "
+              "the person named themselves goes in the design's goal and observations, quoted")
 
 
 def load(path: Path | None = None) -> Trainfile:
