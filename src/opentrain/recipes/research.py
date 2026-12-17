@@ -564,10 +564,22 @@ def _searxng(base: str, q: str, n: int, get: Callable = _local_json, page: Calla
     return Rows(rows, [f"bot checks on {', '.join(checks[:4])}"] if checks else None)
 
 
+_DDG_COOL = 600.0
+_ddg_at = {"down_until": 0.0}
+
+
 def _ddg(q: str, n: int, get: Callable = _get) -> list[dict]:
     """DuckDuckGo's HTML page: keyless, and it refuses automated callers at times (its anomaly page: a bot check,
-    said as such). A page of no results is an empty answer, not a refusal."""
-    page = get(f"https://html.duckduckgo.com/html/?q={_q(q)}").decode(errors="replace")
+    said as such). A page of no results is an empty answer, not a refusal. Some networks cannot reach it at all:
+    after a timeout it is skipped for ten minutes instead of every search waiting on it."""
+    if time.time() < _ddg_at["down_until"]:
+        raise RuntimeError("unreachable from this network a moment ago; skipped for now")
+    try:
+        page = get(f"https://html.duckduckgo.com/html/?q={_q(q)}").decode(errors="replace")
+    except Exception as exc:
+        if "timed out" in str(exc).lower() or isinstance(exc, TimeoutError):
+            _ddg_at["down_until"] = time.time() + _DDG_COOL
+        raise
     links, snips = _DDG_A.findall(page), _DDG_S.findall(page)
     if not links:
         if said := challenge(page):
@@ -584,17 +596,19 @@ def _ddg(q: str, n: int, get: Callable = _get) -> list[dict]:
     return out
 
 
-def _claude_web(q: str, n: int) -> list[dict]:
+def _claude_web(q: str, n: int, domains: tuple[str, ...] = ()) -> list[dict]:
     """The last web search: Claude Code's own WebSearch, run as ``claude -p`` with that one tool, under the person's
     Claude Code login. Used when SearXNG and DuckDuckGo found fewer than ``THIN`` rows. The query is the same as every other
-    engine's (never the person's data). Off when ``OPENTRAIN_CLAUDE_WEB=off`` or Claude Code is not installed."""
+    engine's (never the person's data). ``domains``: only those sites (its ``allowed_domains``; it ignores
+    ``site:``). Off when ``OPENTRAIN_CLAUDE_WEB=off`` or Claude Code is not installed."""
     import shutil
     import subprocess
 
     claude = shutil.which("claude")
     if not claude or (os.environ.get("OPENTRAIN_CLAUDE_WEB") or "").lower() in ("off", "0", "false", "no"):
         raise RuntimeError("Claude Code is not installed" if not claude else "off (OPENTRAIN_CLAUDE_WEB=off)")
-    prompt = f"Use WebSearch exactly once with this query, then reply OK.\nQuery: {q}"
+    only = f" and allowed_domains {json.dumps(list(domains))}" if domains else ""
+    prompt = f"Use WebSearch exactly once with this query{only}, then reply OK.\nQuery: {q}"
     try:
         r = subprocess.run([claude, "-p", prompt, "--tools", "WebSearch", "--allowedTools", "WebSearch",
                             "--setting-sources", "", "--strict-mcp-config", "--model", "haiku", "--max-turns", "3",
@@ -667,6 +681,7 @@ def _open_web(q: str, n: int, get: Callable = _get, searx: Callable | None = Non
     with ThreadPoolExecutor(max_workers=len(asks)) as pool:
         lists = list(pool.map(lambda a: ask(*a), asks))
     out, seen = [], set()
+    lists = [_relevant(x, q) for x in lists]
     for row in (r for group in zip(*[x + [None] * (n - len(x)) for x in lists]) for r in group if r):
         key = row["url"].split("#")[0].rstrip("/")
         if key not in seen:
@@ -688,17 +703,52 @@ def _web(q: str, n: int, get: Callable = _get) -> list[dict]:
     return _open_web(q, n, get)
 
 
-def _on(rows: list[dict], n: int, *hosts: str) -> list[dict]:
-    """The first ``n`` rows on these sites: some engines ignore ``site:`` and return the rest of the web."""
+def _on(rows: list[dict], n: int, *hosts: str, path: str = "") -> list[dict]:
+    """The first ``n`` rows on these sites (and, with ``path``, pages whose path matches it: an X post, not a
+    profile): some engines ignore ``site:`` and return the rest of the web."""
     def ok(u: str) -> bool:
-        h = (urllib.parse.urlparse(u).hostname or "").lower()
-        return any(h == x or h.endswith("." + x) for x in hosts)
+        p = urllib.parse.urlparse(u)
+        h = (p.hostname or "").lower()
+        return any(h == x or h.endswith("." + x) for x in hosts) and (not path or bool(re.search(path, p.path)))
 
     return Rows([r for r in rows if ok(r["url"])][:n], getattr(rows, "notes", None))
 
 
+def _relevant(rows: list[dict], q: str) -> list[dict]:
+    """The rows that are about the query: a bare home page (github.com/, x.com/) or a page whose title, snippet and
+    address share no word with the query is dropped. Engines that cannot honour a query return such filler."""
+    words = {_stem(w) for w in re.findall(r"[a-z0-9]+", _keywords(re.sub(r"site:\S+", "", q), 8).lower())
+             if len(w) > 2}
+    out = []
+    for r in rows:
+        p = urllib.parse.urlparse(r.get("url") or "")
+        if p.path.strip("/") == "" and not p.query:
+            continue
+        text = f"{r.get('title') or ''} {r.get('snippet') or ''} {p.path}".lower()
+        if not words or words & {_stem(w) for w in re.findall(r"[a-z0-9]+", text)}:
+            out.append(r)
+    return out
+
+
+def _site(q: str, n: int, get: Callable, hosts: tuple[str, ...], path: str) -> list[dict]:
+    """One site's pages through the web search (``site:``), kept only when they are that site's posts; too few, and
+    Claude Code's web search is asked for that site too."""
+    rows = _on(_open_web(f"site:{hosts[0]} {q}", n * 2, get), n, *hosts, path=path)
+    notes = list(getattr(rows, "notes", []))
+    if len(rows) < min(THIN, n):
+        try:
+            seen = {r["url"] for r in rows}
+            rows = [*rows, *(r for r in _on(_claude_web(q, n * 2, hosts), n, *hosts, path=path)
+                             if r["url"] not in seen)]
+        except Exception as exc:  # noqa: BLE001 - what the free engines found still counts
+            notes.append(f"claude code web search: {_clip(str(exc), 80)}")
+    return Rows(rows[:n], notes)
+
+
 def _x(q: str, n: int, get: Callable = _get) -> list[dict]:
-    return _on(_open_web(f"site:x.com {q}", n * 2, get), n, "x.com", "twitter.com")
+    """X posts on the query. X has no keyless search, so: the web's ``site:x.com`` results that are posts (not
+    profiles), and Claude Code's web search when those are few."""
+    return _site(q, n, get, ("x.com", "twitter.com"), r"/status/\d+")
 
 
 _ARCTIC = "https://arctic-shift.photon-reddit.com/api"
@@ -760,7 +810,7 @@ def _reddit(q: str, n: int, get: Callable = _get) -> list[dict]:
     if rows:
         rows.sort(key=lambda r: -((r.get("points") or 0) + 2 * (r.get("comments") or 0)))
         return Rows(rows[:n], errors)
-    web = _on(_open_web(f"site:reddit.com {q}", n * 2, get), n, "reddit.com")
+    web = _site(q, n, get, ("reddit.com",), r"/comments/")
     return Rows(web, errors + list(getattr(web, "notes", [])))
 
 

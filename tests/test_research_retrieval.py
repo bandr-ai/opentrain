@@ -121,10 +121,10 @@ def test_duckduckgo_tells_a_bot_check_from_no_results_and_a_refusal():
 
 
 def test_open_web_keeps_one_engine_and_notes_the_other_engines_check():
-    searx = lambda url: {"results": [{"title": "T", "url": "https://t.example/", "content": ""}]}  # noqa: E731
+    searx = lambda url: {"results": [{"title": "GRPO", "url": "https://t.example/a", "content": ""}]}  # noqa: E731
     rows = R._open_web("grpo", 5, get=lambda url: _fix("ddg_anomaly.html").encode(), searx=searx,
                        base="http://127.0.0.1:8899")
-    assert [r["url"] for r in rows] == ["https://t.example/"] and "anomaly page" in rows.notes[0]
+    assert [r["url"] for r in rows] == ["https://t.example/a"] and "anomaly page" in rows.notes[0]
     with pytest.raises(R.Challenge):
         R._open_web("grpo", 5, get=lambda url: _fix("ddg_anomaly.html").encode(), base="")
     captcha = {"results": [], "unresponsive_engines": [["google", "CAPTCHA"], ["brave", "timeout"]]}

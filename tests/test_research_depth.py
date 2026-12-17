@@ -112,10 +112,12 @@ def test_claude_web_reads_the_links_its_web_search_returned(monkeypatch):
 
     def run(argv, **kw):
         assert argv[argv.index("--tools") + 1] == "WebSearch" and "q" in argv[2]
+        assert 'allowed_domains ["x.com"]' in argv[2] if "x.com" in argv[2] else True
         return subprocess.CompletedProcess(argv, 0, "\n".join(map(json.dumps, events)), "")
 
     monkeypatch.setattr(subprocess, "run", run)
     assert R._claude_web("q", 5) == [{"title": "Paper", "url": "https://arxiv.org/abs/2610.17205", "snippet": ""}]
+    R._claude_web("q", 5, ("x.com",))
 
 
 def test_x_and_reddit_keep_only_their_own_sites(monkeypatch):
@@ -126,7 +128,7 @@ def test_x_and_reddit_keep_only_their_own_sites(monkeypatch):
     monkeypatch.setattr(R, "_arctic_get", lambda url, get=None: (_ for _ in ()).throw(RuntimeError("busy")))
     assert [r["url"] for r in R._x("q", 5)] == ["https://x.com/lab/status/1"]
     got = R._reddit("decision model", 5)  # the archive is busy: the web's reddit rows
-    assert [r["url"] for r in got] == ["https://old.reddit.com/r/ml/comments/1/"] and got.notes[-1] == "note"
+    assert [r["url"] for r in got] == ["https://old.reddit.com/r/ml/comments/1/"] and "note" in got.notes
 
 
 def test_reddit_is_searched_in_the_archive_by_title_across_ml_subreddits(monkeypatch):
@@ -258,8 +260,24 @@ def test_an_openreview_forum_behind_a_browser_check_is_read_through_its_search(m
 
 
 def test_thin_web_results_are_topped_up_by_claude_codes_web_search():
-    one = lambda url: {"results": [{"title": "T", "url": "https://t.example/", "content": ""}]}  # noqa: E731
+    one = lambda url: {"results": [{"title": "GRPO", "url": "https://t.example/a", "content": ""}]}  # noqa: E731
     rows = R._open_web("grpo", 5, get=lambda url: b"<html>are you a robot</html>", base="http://10.0.0.5:8080",
-                       searx=one, last=lambda q, n: [{"title": "T", "url": "https://t.example", "snippet": ""},
+                       searx=one, last=lambda q, n: [{"title": "T", "url": "https://t.example/a/", "snippet": ""},
                                                      {"title": "A", "url": "https://a.example/", "snippet": ""}])
-    assert [r["url"] for r in rows] == ["https://t.example/", "https://a.example/"]  # the shared link once
+    assert [r["url"] for r in rows] == ["https://t.example/a", "https://a.example/"]  # the shared link once
+
+
+def test_x_keeps_posts_not_profiles_and_ddg_is_skipped_after_a_timeout(monkeypatch):
+    rows = R.Rows([{"title": "Qwen", "url": "https://x.com/Alibaba_Qwen", "snippet": ""},
+                   {"title": "post", "url": "https://x.com/lab/status/12", "snippet": ""}])
+    monkeypatch.setattr(R, "_open_web", lambda q, n, get=None: rows)
+    assert [r["url"] for r in R._x("qwen", 5)] == ["https://x.com/lab/status/12"]
+    monkeypatch.setattr(R, "_ddg_at", {"down_until": 0.0})
+
+    def slow(url):
+        raise TimeoutError("timed out")
+
+    with pytest.raises(TimeoutError):
+        R._ddg("q", 5, get=slow)
+    with pytest.raises(RuntimeError, match="skipped"):
+        R._ddg("q", 5, get=lambda url: pytest.fail("asked DuckDuckGo again"))
