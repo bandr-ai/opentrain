@@ -424,7 +424,7 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
           <div className="composer-images" aria-label="Attached images">
             {images.map((i) => (
               <figure key={i.key} className={i.error ? "bad" : i.path ? "" : "loading"} title={i.error || i.name}>
-                <img src={i.preview} alt={i.name} />
+                <a href={i.preview} target="_blank" rel="noreferrer" title={`Open ${i.name}`}><img src={i.preview} alt={i.name} /></a>
                 {!i.path && !i.error && <span className="spinner" aria-label="Uploading" />}
                 <button type="button" aria-label={`Remove ${i.name}`} onClick={() => removeImage(i.key)}>×</button>
               </figure>

@@ -63,6 +63,62 @@ def test_read_shows_an_image_and_the_engines_carry_it(live):
     assert blocks[1]["type"] == "image" and blocks[1]["source"]["media_type"] == "image/png"
     assert _result_content({"output": "plain"}) == "plain"
 
+    from opentrain.kernel.engines.openai_compat import OpenAICompatProvider, _messages
+    from opentrain.kernel.llm import Request
+
+    req = Request(model="m", system="sys", messages=[
+        {"role": "tool", "content": [{"id": "c1", "output": res.output, "image": str(path)}]}])
+    msgs = _messages(req)
+    assert msgs[1] == {"role": "tool", "tool_call_id": "c1", "content": res.output}
+    assert msgs[2]["role"] == "user" and msgs[2]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert len(_messages(req, pictures=False)) == 2
+    prov = OpenAICompatProvider("x", "http://127.0.0.1:1", None)
+    prov.blind.add("m")
+    assert len(prov.request(req)[0]["messages"]) == 2  # a model that refused an image is sent the text only
+
+
+def test_a_text_only_model_that_refuses_the_image_gets_the_text(live):
+    import asyncio
+
+    from aiohttp import web
+
+    from opentrain.kernel.engines.openai_compat import OpenAICompatProvider
+    from opentrain.kernel.llm import Delta, Request
+
+    p = live.hub.project(live.proj)
+    path = images.save(p, PNG)
+    bodies: list[dict] = []
+
+    async def completions(request):
+        body = await request.json()
+        bodies.append(body)
+        if any(isinstance(m.get("content"), list) for m in body["messages"]):
+            return web.json_response({"error": "image input is not supported"}, status=400)
+        resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await resp.prepare(request)
+        await resp.write(b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+        return resp
+
+    async def run():
+        app = web.Application()
+        app.router.add_post("/chat/completions", completions)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        prov = OpenAICompatProvider("x", f"http://127.0.0.1:{port}", None)
+        req = Request(model="m", system="s", messages=[
+            {"role": "tool", "content": [{"id": "c1", "output": "x.png: PNG image", "image": str(path)}]}])
+        try:
+            return prov, [e async for e in prov.stream(req)]
+        finally:
+            await runner.cleanup()
+
+    prov, events = asyncio.run(run())
+    assert [e.text for e in events if isinstance(e, Delta)] == ["ok"]
+    assert len(bodies) == 2 and "m" in prov.blind
+
 
 def test_the_bridge_hands_the_picture_to_the_agent(monkeypatch):
     from opentrain.kernel import bridge
