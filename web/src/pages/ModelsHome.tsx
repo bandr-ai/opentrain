@@ -63,9 +63,13 @@ export default function ModelsHome() {
   const otherAsks = new Set([...asks.questions, ...asks.permissions, ...asks.proposals].map(a => a.session_id));
   const waiting = sessions.filter(s => !s.parent_id && needsYou.has(s.id) &&
     (!decisionChats.has(s.id) || otherAsks.has(s.id) || planPending(plans[s.id]))).slice(0, 4);
+  // the three start cards are the whole page only when there is nothing else on it; once there are sealed tasks,
+  // chats or jobs to get back to, one wide "Describe a model" card stands in for them
+  const bare = empty && !ready.length && !recent.length && !waiting.length && !running.length && !open.length;
+  const describe = TEMPLATES.find(t => t.key === "describe")!;
 
   return (
-    <div className={"rv-page rv-home" + (empty ? " is-empty" : "")}>
+    <div className={"rv-page rv-home" + (bare ? " is-empty" : "")}>
       <div className="rv-wrap">
         {!empty && <header className="ws-line">
           <h1>Models</h1>
@@ -83,10 +87,12 @@ export default function ModelsHome() {
             <h1>What should your model<br />get better at?</h1>
             <ClimbDither />
           </div>
-          <section className="home-bento" aria-label="Start a model">
+          {bare ? <section className="home-bento" aria-label="Start a model">
             {TEMPLATES.map(({ key, ...t }, i) => <StartCard key={key} {...t} tall={i === 0}
               onPick={() => { setAbout(""); fillComposer(t.text); }} />)}
-          </section>
+          </section> : <section className="home-bento is-wide" aria-label="Start a model">
+            <StartCard {...describe} tall={false} onPick={() => { setAbout(""); fillComposer(describe.text); }} />
+          </section>}
         </> : <section className="model-actions" aria-label="Start a model">
             {TEMPLATES.map(({ key, title, Glyph, text }) => (
               <button key={key} onClick={() => { setAbout(""); fillComposer(text); }}>

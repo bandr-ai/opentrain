@@ -5,7 +5,7 @@ at the top; the training and serving libraries are imported inside the functions
 It is configured by environment variables that ``modal_backend`` sets before importing it (and,
 for serving, bakes into the image so the container defines the same function):
 
-* training (the default mode): ``OT_TRAIN_GPU`` picks the GPU. ``train`` is a generator: it yields
+* training (the default mode): ``OT_TRAIN_GPU`` picks the GPU. ``train`` publishes
   ``started``, then one ``step`` event per logged step (with the loss), a ``checkpoint`` event per
   resumable save (under ``/vol/adapters/<job>/checkpoints``, committed to the volume), then ``done`` with the
   adapter's path on the ``opentrain`` volume, or ``error`` (naming the last save, if any). Near the
@@ -14,8 +14,8 @@ for serving, bakes into the image so the container defines the same function):
   ``app.run(detach=True)`` and stops the app when it is done or cancelled; if the caller loses its
   connection, the job goes on and the caller follows it through ``EventLog``.
 * another framework (``OT_MODAL_MODE=framework``): ``OT_FW`` (JSON, from ``frameworks.remote``) names the
-  pinned image, the runner script and the files shipped next to it; ``OT_FW_GPU`` the GPUs. ``train`` yields
-  the same events as above, plus ``out`` lines (the framework's own output, not kept in ``EventLog``).
+  pinned image, the runner script and the files shipped next to it; ``OT_FW_GPU`` the GPUs. ``train`` records
+  the same events as above, including selected log lines from the framework.
 * serving (``OT_MODAL_MODE=serve``): one app per base model, ``opentrain-serve-<base>``, serving
   the base model as ``base`` and every adapter in ``OT_SERVE_ADAPTERS`` (``{name: rank}``) under its
   name, behind ``--api-key`` (the key comes in a secret). The command is ``models.serve_command``'s, built by
@@ -38,6 +38,7 @@ import base64
 import json
 import os
 import re
+import time
 
 import modal
 
@@ -77,12 +78,35 @@ VLLM = os.environ.get("OT_VLLM", "")
 if MODE in ("train", "serve", "eval") and not VLLM:
     raise RuntimeError("OT_VLLM is not set: deploy and run this app through OpenTrain (modal_backend sets it)")
 TORCH, TRANSFORMERS = "2.14.0", "5.22.2"
+# One run's own versions (extra.packages, checked by ``modal_backend`` with the resolver before it starts): each
+# replaces the image's pin of the same package, or adds one. A new model that needs a newer transformers trains
+# without a new OpenTrain release.
+PACKAGES: list[str] = json.loads(os.environ.get("OT_PACKAGES") or "[]")
+
+
+def _name(pin: str) -> str:
+    return re.split(r"[\[=<>!~ @;]", pin.strip(), maxsplit=1)[0].lower().replace("_", "-")
+
+
+def with_packages(pins, extra=None) -> tuple[str, ...]:
+    """``pins`` with ``extra`` (default: this run's PACKAGES) in place of the same packages, new ones after."""
+    extra = PACKAGES if extra is None else extra
+    mine = {_name(p): p for p in extra}
+    return tuple([mine.pop(_name(p), p) for p in pins] + list(mine.values()))
+
+
+for _p in PACKAGES:  # what "started" and the kernel cache key report
+    if _name(_p) == "transformers" and "==" in _p:
+        TRANSFORMERS = _p.split("==", 1)[1].strip()
+    elif _name(_p) == "torch" and "==" in _p:
+        TORCH = _p.split("==", 1)[1].strip()
 # the CUDA torch 2.14.0 is built for on PyPI (its nvidia-*-cu13 wheels): what kernel packages compile against
 TORCH_CUDA = "13.0"
 SERVE_TRANSFORMERS = os.environ.get("OT_TRANSFORMERS") or TRANSFORMERS  # the setting serve_transformers, else the pin
 TRAIN_PACKAGES = (f"torch=={TORCH}", "torchvision==0.29.0", "pillow==13.0.0", f"transformers=={TRANSFORMERS}",
                   "peft==0.22.0", "trl==1.19.0", "datasets==5.2.0", "accelerate==1.16.0")
 LOOP_PACKAGES = (f"vllm=={VLLM}", f"transformers=={TRANSFORMERS}", "peft==0.22.0")
+TRAIN_PACKAGES, LOOP_PACKAGES = with_packages(TRAIN_PACKAGES), with_packages(LOOP_PACKAGES)  # this run's own pins
 SERVE_PACKAGES = (f"vllm=={VLLM}", f"transformers=={SERVE_TRANSFORMERS}")
 
 # The CPU cores and memory (MiB) each function asks for next to its GPU: what ``modal_backend.CPU_RATE`` prices.
@@ -93,7 +117,8 @@ BUILD_CPU, BUILD_MEMORY = 16.0, 32768
 
 def _cap(env: str, default_h: float) -> int:
     """A function's hard time limit in seconds (Modal allows up to 24 h); ``caps`` reads the same knobs."""
-    return int(min(24 * 3600, float(os.environ.get(env) or default_h * 3600)))
+    return int(min(24 * 3600, float(os.environ.get(env) or default_h * 3600),
+                   float(os.environ.get("OT_BUDGET_SECONDS") or 24 * 3600)))
 
 
 TRAIN_TIMEOUT_S = _cap("OT_TRAIN_TIMEOUT_S", 6)
@@ -130,6 +155,7 @@ def gpus(env: str, default: str):
 
 
 EVENTS = "opentrain-events"
+_TROUBLE = re.compile(r"Traceback|Error|error:|CUDA out of memory|Killed", re.I)  # as frameworks.remote reads it
 
 
 class EventLog:
@@ -138,15 +164,22 @@ class EventLog:
 
     def __init__(self, job_id: str):
         self.job_id, self.n = job_id, 0
+        self.started = time.time()
         self.d = modal.Dict.from_name(EVENTS, create_if_missing=True)
 
     def __call__(self, ev: dict) -> dict:
-        try:
-            self.d[f"{self.job_id}/{self.n}"] = ev
-            self.d[f"{self.job_id}/n"] = self.n + 1
-        except Exception:  # noqa: BLE001 - the stream to a connected client still carries it
-            pass
-        self.n += 1
+        # Never publish an index beyond an unwritten entry. The call also returns its terminal event.
+        ev = {**ev, "remote_start": self.started, "remote_at": time.time()}
+        for delay in (0, 0.2, 1):
+            if delay:
+                time.sleep(delay)
+            try:
+                self.d[f"{self.job_id}/{self.n}"] = ev
+                self.d[f"{self.job_id}/n"] = self.n + 1
+            except Exception:  # noqa: BLE001 - retry the same index, even after an uncertain acknowledgement
+                continue
+            self.n += 1
+            break
         return ev
 
     def stop_requested(self) -> bool:
@@ -214,9 +247,7 @@ if MODE == "train":
                                      "windows.py"), "/root/windows.py")
     )
 
-    @app.function(image=train_image, gpu=gpus("OT_TRAIN_GPU", "L40S"), timeout=TRAIN_TIMEOUT_S, cpu=CPU,
-                  memory=MEMORY, volumes=mounts, secrets=_secrets())
-    def train(job_id: str, spec: dict, rows: list[dict]):
+    def _train_events(job_id: str, spec: dict, rows: list[dict]):
         import queue
         import sys
         import threading
@@ -366,6 +397,16 @@ if MODE == "train":
             if ev["event"] in ("done", "error"):
                 return
 
+    @app.function(image=train_image, gpu=gpus("OT_TRAIN_GPU", "L40S"), timeout=TRAIN_TIMEOUT_S, cpu=CPU,
+                  memory=MEMORY, volumes=mounts, secrets=_secrets())
+    def train(job_id: str, spec: dict, rows: list[dict]):
+        """Runs to the end on Modal whether or not anyone is connected: spawned, not streamed, so a laptop
+        that sleeps or loses its network does not cancel it. Every event is in the job's EventLog."""
+        last = None
+        for ev in _train_events(job_id, spec, rows):
+            last = ev
+        return last
+
     # Rejection sampling, on-policy distillation and RL: ``gpu_train`` (shipped with ``graders``),
     # sampling with vLLM in the same container, on the serving image's CUDA stack.
     HERE = os.path.dirname(os.path.abspath(__file__))
@@ -384,9 +425,7 @@ if MODE == "train":
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(HERE)), "evals", "graders.py"), "/root/graders.py")
     )
 
-    @app.function(image=loop_image, gpu=gpus("OT_LOOP_GPU", "L40S"), timeout=LOOP_TIMEOUT_S, cpu=CPU,
-                  memory=MEMORY, volumes=vllm_mounts, secrets=_secrets())
-    def train_loop(job_id: str, spec: dict, rows: list[dict]):
+    def _train_loop_events(job_id: str, spec: dict, rows: list[dict]):
         import queue
         import sys
         import threading
@@ -435,6 +474,16 @@ if MODE == "train":
             if ev["event"] in ("done", "error"):
                 return
 
+    @app.function(image=loop_image, gpu=gpus("OT_LOOP_GPU", "L40S"), timeout=LOOP_TIMEOUT_S, cpu=CPU,
+                  memory=MEMORY, volumes=vllm_mounts, secrets=_secrets())
+    def train_loop(job_id: str, spec: dict, rows: list[dict]):
+        """Runs to the end on Modal whether or not anyone is connected: spawned, not streamed, so a laptop
+        that sleeps or loses its network does not cancel it. Every event is in the job's EventLog."""
+        last = None
+        for ev in _train_loop_events(job_id, spec, rows):
+            last = ev
+        return last
+
     # The kernel packages a model's fast paths run on, built once per image on a CPU container that has the CUDA
     # compiler and the training image's exact packages, and kept on the volume (``fastpath``); every GPU run
     # after it installs them in seconds. Runs before the GPU container starts, so no GPU waits on a compile.
@@ -477,9 +526,7 @@ if MODE == "framework":
         fw_image = fw_image.add_local_file(_path, f"/root/{_name}")
 
     # the framework loops (RL, OPD, SFT) run as long as OpenTrain's own: the same limit and knob (``caps``)
-    @app.function(image=fw_image, gpu=gpus("OT_FW_GPU", "H100"), timeout=LOOP_TIMEOUT_S, cpu=CPU, memory=MEMORY,
-                  volumes=vllm_mounts, secrets=_secrets())
-    def train(job_id: str, spec: dict, rows: list[dict]):
+    def _train_events(job_id: str, spec: dict, rows: list[dict]):
         import subprocess
         import threading
         import time
@@ -519,7 +566,8 @@ if MODE == "framework":
             at = line.find("OT_EVENT ")
             if at < 0:
                 tail.append(line)
-                yield {"event": "out", "line": line[:1000]}  # the framework's own output: not kept
+                if _TROUBLE.search(line):  # what the client logs of a framework's own output: kept, so a client
+                    yield keep({"event": "log", "note": f"{FW['name']}: {line.strip()[:400]}"})  # that follows sees it
                 continue
             try:
                 ev = json.loads(line[at + len("OT_EVENT "):])
@@ -544,6 +592,16 @@ if MODE == "framework":
             return
         vol.commit()
         yield keep({"event": "done", "adapter": out, **summary, "seconds": round(time.time() - t0, 1)})
+
+    @app.function(image=fw_image, gpu=gpus("OT_FW_GPU", "H100"), timeout=LOOP_TIMEOUT_S, cpu=CPU, memory=MEMORY,
+                  volumes=vllm_mounts, secrets=_secrets())
+    def train(job_id: str, spec: dict, rows: list[dict]):
+        """Runs to the end on Modal whether or not anyone is connected: spawned, not streamed, so a laptop
+        that sleeps or loses its network does not cancel it. Every event is in the job's EventLog."""
+        last = None
+        for ev in _train_events(job_id, spec, rows):
+            last = ev
+        return last
 
 
 def _gpu_name() -> str:

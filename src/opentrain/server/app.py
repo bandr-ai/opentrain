@@ -2,9 +2,12 @@
 
 HTTP under ``/api``, one SSE stream at ``/api/event`` carrying every event of every project, HTTP
 Basic auth with the service password (``opentrain:<password>``), and one-time pairing links that
-give a browser a signed cookie instead. Sealed content (what a sealed task asks, a held-out row's text)
-is served only to the person's own browser: a second cookie, set only by a link ``opentrain web`` signs
-with the cookie key on disk, which the agent's sandbox cannot read (``person_only``). Requests name
+give a browser a signed cookie instead. Every request but the page itself needs one of them, on this machine
+too: any local process (a candidate model's shell among them) could otherwise drive the agent's tools.
+Sealed content (what a sealed task asks, a held-out row's text) is served only to the person's own browser:
+a second cookie, set only by a link ``opentrain web`` signs with the cookie key on disk, which the agent's
+sandbox cannot read (``person_only``). Approvals take the same cookie, or a header the person's terminal
+signs with that key (``approver_only``): the agent holds the password, so it must not answer its own cards. Requests name
 their project with ``?directory=`` (or the ``x-opentrain-directory`` header); the server keeps one
 :class:`Project` per repository, whichever worktree names it (docs/STORAGE.md). One server per OpenTrain home: it holds the home's lock from start.
 
@@ -22,6 +25,7 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -38,12 +42,21 @@ HEARTBEAT = 15.0
 GPU_RECONCILE_EVERY = 600.0  # seconds between passes that stop training GPUs whose job is over
 PAIR_TTL = 24 * 3600.0
 """A sign-in link works once, within a day (links are only needed when the server is shared)."""
+PART_OUTPUT_MAX = 2_000_000  # characters of a saved tool output the chat shows; the file has the rest
 COOKIE = "opentrain_session"
 COOKIE_TTL = 30 * 24 * 3600
 PERSON_COOKIE = "opentrain_person"
 PERSON_LINK_TTL = 600.0
 """The person's own sign-in link works once, within ten minutes."""
+PERSON_HEADER = "X-OpenTrain-Person"
+TERMINAL_TTL = 300.0
+"""The person's terminal (``opentrain run``) signs each request it answers a card with: good for five minutes."""
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
+MAX_UPLOAD = 30 * 1024 * 1024
+"""The largest file the web app uploads (Data.tsx says the same)."""
+MAX_BODY = 2 * MAX_UPLOAD + 1024 * 1024
+"""A request body's limit: an upload travels as a JSON string, and escaping (quotes, newlines, tabs) can nearly
+double its size, so a file under MAX_UPLOAD must never be refused for its JSON."""
 
 
 class ApiError(Exception):
@@ -73,6 +86,8 @@ class Hub:
         self.service_mode = False  # the registered background server (``--service``): only it can restart itself
         self.stop_event: asyncio.Event | None = None  # set: the server shuts down
         self.restart_requested = ""  # why, once a restart is asked for: a successor starts after shutdown
+        # handlers open projects from worker threads too: two at once must not make two Projects for one state
+        self._opening = threading.RLock()
 
     def fallback(self) -> Path:
         """The folder a tab that names none opens: the folder the server was started in, unless that is the
@@ -90,6 +105,12 @@ class Hub:
 
     def project(self, directory: str | Path | None = None) -> Project:
         key = str(Path(directory or self.fallback()).expanduser().resolve())
+        if key in self.projects:
+            return self.projects[key]
+        with self._opening:
+            return self._open(key)
+
+    def _open(self, key: str) -> Project:
         if key not in self.projects:
             if not Path(key).is_dir():
                 raise ApiError(404, f"no such directory: {key}", "not_found")
@@ -201,6 +222,13 @@ def _sign(key: bytes, message: str) -> str:
     return hmac.new(key, message.encode(), hashlib.sha256).hexdigest()
 
 
+def terminal_token(key: bytes) -> str:
+    """What the person's own terminal sends (``PERSON_HEADER``) when it answers a card: signed with the cookie key on
+    disk, which the agent's sandbox cannot read, so the agent cannot answer its own cards with the password alone."""
+    exp = str(int(time.time() + TERMINAL_TTL))
+    return f"{exp}.{_sign(key, 'terminal:' + exp)}"
+
+
 def person_link_code(key: bytes) -> str:
     """A one-time code that signs a browser in as the person, made by ``opentrain web`` from the cookie key on
     disk. No route hands one out: the agent, whose shell cannot read that key, cannot make one."""
@@ -248,6 +276,14 @@ class Auth:
     def person_ok(self, token: str | None) -> bool:
         return bool(self.person_key) and self.token_ok(token, "person:", self.person_key)
 
+    def terminal_ok(self, token: str | None) -> bool:
+        if not self.person_key or not token or "." not in token:
+            return False
+        exp = token.split(".", 1)[0]
+        # short-lived: a header seen once is no standing credential
+        return exp.isdigit() and int(exp) <= time.time() + TERMINAL_TTL + 60 and \
+            self.token_ok(token, "terminal:", self.person_key)
+
     def redeem_person(self, code: str) -> bool:
         """A link made by :func:`person_link_code`: signed with the cookie key on disk, unexpired, and used once."""
         parts = code.split(".")
@@ -294,24 +330,25 @@ def _directory(request: web.Request) -> str | None:
 
 
 def sign_in_required(app: web.Application) -> bool:
-    """Sign-in is needed when the server can be reached from other machines, or when asked for
-    (``OPENTRAIN_SIGN_IN=1``, for a shared computer). On this machine alone it is not: what keeps other
-    websites out is the host check, the cross-site check and JSON-only writes, not a cookie."""
-
-    return not app[LOCAL_ONLY] or os.environ.get("OPENTRAIN_SIGN_IN", "") not in ("", "0")
+    """Always: on this machine too. Other websites are kept out by the host and cross-site checks, but any
+    process here (a candidate model's shell, another user's program) could call the API, start a command job
+    and read the keys back from its log. The browser signs in once with the link ``opentrain web`` prints; the
+    CLI, the agent's engines and ``ot`` send the server password."""
+    return True
 
 
 def cross_site(request: web.Request) -> bool:
-    """A request a page on another site made from the person's browser."""
+    """A request a page on another origin made from the person's browser: any Origin but this server's own
+    address (another port on localhost is another site, a dev server or a page a candidate model started), and
+    any fetch the browser itself marks as not same-origin."""
     import urllib.parse
 
-    if request.headers.get("Sec-Fetch-Site") == "cross-site":
+    if request.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
         return True
     origin = request.headers.get("Origin")
-    if not origin or origin == "null":
-        return bool(origin)
-    host = urllib.parse.urlsplit(origin).hostname or ""
-    return host not in {h.strip("[]") for h in LOCAL_HOSTS}
+    if not origin:
+        return False  # not a browser's cross-origin request (the CLI, curl): sign-in decides
+    return urllib.parse.urlsplit(origin).netloc.lower() != (request.host or "").lower()
 
 
 def folder_of(request: web.Request) -> str:
@@ -331,6 +368,34 @@ SEALED_REFUSED = ("Sealed items open only in the person's own browser, signed in
 def is_person(request: web.Request) -> bool:
     """The person's own browser: their cookie, and no password alongside it (the agent's tools send one)."""
     return not request.headers.get("Authorization") and request.app[AUTH].person_ok(request.cookies.get(PERSON_COOKIE))
+
+
+APPROVER_REFUSED = ("Only the person answers this: approving a card, a step or a plan, a page's go-ahead, and turning on "
+                    "autonomous mode are theirs, from their own browser (signed in with the link `opentrain web` "
+                    "prints) or `opentrain run` in their terminal. The server password the agent's tools use is not "
+                    "enough, so an agent can never approve its own request. Ask the person and wait for their answer.")
+
+
+def is_approver(request: web.Request) -> bool:
+    """The person, in their browser (their own cookie) or their terminal (a header signed with the cookie key)."""
+    return is_person(request) or request.app[AUTH].terminal_ok(request.headers.get(PERSON_HEADER))
+
+
+def approver_only(request: web.Request) -> None:
+    """Refuse anything but the person: what only they may decide never comes from the agent's own tools."""
+    if not request.app[AUTH].person_key:
+        raise ApiError(403, no_key_on_disk(), "forbidden")
+    if not is_approver(request):
+        raise ApiError(403, APPROVER_REFUSED, "forbidden")
+
+
+APPROVAL_KEYS = ("autonomous", "auto_approve")
+"""Session metadata that makes OpenTrain approve for the person: set only by them (``unattended`` alone approves
+nothing: it denies what would wait)."""
+
+
+def approvals_in(metadata: Any) -> bool:
+    return isinstance(metadata, dict) and any(metadata.get(k) for k in APPROVAL_KEYS)
 
 
 def no_key_on_disk() -> str:
@@ -382,7 +447,7 @@ async def guard(request: web.Request, handler: Callable[[web.Request], Awaitable
     given = request.headers.get("Authorization")
     signed_in = (auth.basic_ok(given) or auth.token_ok(request.cookies.get(COOKIE))
                  or auth.person_ok(request.cookies.get(PERSON_COOKIE)))
-    if not open_paths and not signed_in and (given or sign_in_required(app)):
+    if not open_paths and not signed_in:
         return ok({"error": {"type": "unauthorized", "message": "not signed in: open a new sign-in link (`opentrain web` prints one) or send the server password"}}, 401)
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.can_read_body \
             and not request.content_type.startswith("application/json"):
@@ -537,6 +602,8 @@ async def create_session(request: web.Request):
     if perms is not None and not (isinstance(perms, list) and all(
             isinstance(r, dict) and r.get("effect") in ("allow", "ask", "deny") for r in perms)):
         raise ApiError(400, "permissions must be a list of {action, resource, effect} rules")
+    if approvals_in(b.get("metadata")):  # a chat that approves for the person: only they start one
+        approver_only(request)
     s = p.create_session(title=b.get("title"), agent=agent, model=b.get("model"), parent_id=b.get("parent_id"),
                          metadata=b.get("metadata"), folder=_directory(request))
     if perms:
@@ -555,6 +622,8 @@ async def patch_session(request: web.Request):
     p = project_of(request)
     p.session(request.match_info["sid"])
     allowed = {k: b[k] for k in ("title", "agent", "model", "metadata") if k in b}
+    if approvals_in(allowed.get("metadata")):  # autonomous mode and --yes are the person's to turn on
+        approver_only(request)
     return ok(p.store.update("session", request.match_info["sid"], allowed))
 
 
@@ -581,7 +650,8 @@ async def session_messages(request: web.Request):
 @routes.get("/api/session/{sid}/part/{pid}/output")
 async def part_output(request: web.Request):
     """The whole output of a tool call too long to show inline (``kernel/tool.py`` saved it), for the chat's
-    tool dropdown. Only a file under the project's ``tool-output`` folder is served."""
+    tool dropdown, up to ``PART_OUTPUT_MAX`` characters. Only a file under the project's ``tool-output`` folder
+    is served."""
     from opentrain.kernel.tool import SPILL_DIR
 
     p = project_of(request)
@@ -593,7 +663,12 @@ async def part_output(request: web.Request):
     f = Path(path).resolve() if isinstance(path, str) and path else None
     if f is None or root not in f.parents or not f.is_file():
         raise ApiError(404, "this call's whole output was not saved")
-    return ok({"output": f.read_text(errors="replace")})
+    with f.open(errors="replace") as fh:
+        text = fh.read(PART_OUTPUT_MAX + 1)
+    if len(text) > PART_OUTPUT_MAX:
+        text = (f"{text[:PART_OUTPUT_MAX]}\n\n... [shown up to {PART_OUTPUT_MAX} characters; the whole output "
+                f"({f.stat().st_size} bytes) is at {f}]")
+    return ok({"output": text})
 
 
 @routes.post("/api/pair")
@@ -612,7 +687,7 @@ async def connect(request: web.Request):
     if not person and not auth.redeem(code):
         # A link opened twice (the browser opened it, then the person clicked it in the terminal) is
         # fine when this browser is already signed in: go where the link was going.
-        if auth.token_ok(request.cookies.get(COOKIE)) or not sign_in_required(request.app):
+        if auth.token_ok(request.cookies.get(COOKIE)):
             raise web.HTTPFound(nxt)
         return web.Response(status=403, content_type="text/html", text=SIGNED_OUT)
     resp = web.HTTPFound(nxt)
@@ -654,7 +729,7 @@ code{background:#f2f2ef;padding:6px 10px;display:inline-block;font:14px ui-monos
 def make_app(*, password: str, hub: Hub | None = None, local_only: bool = True,
              extra_routes: list[web.RouteTableDef] | None = None) -> web.Application:
 
-    app = web.Application(middlewares=[guard], client_max_size=32 * 1024 * 1024)
+    app = web.Application(middlewares=[guard], client_max_size=MAX_BODY)
     app[HUB] = hub or Hub()
     app[HUB].password = password
     app[AUTH] = Auth(password)

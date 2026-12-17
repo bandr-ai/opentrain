@@ -41,10 +41,12 @@ def sealed(project: Any, p: Path) -> bool:
     return False
 
 
-OWN_SOURCE = ("Reading OpenTrain's source is blocked. To use a verb, `ot help <verb>` lists its actions and "
-              "arguments, and `jobs logs` starts with a crash and its known fix. If an error or refusal does not "
-              "say what to do, record it with `status report` (what you called, what you saw), then go on another "
-              "way, for example your own script with `run command`.")
+OWN_SOURCE = ("OpenTrain's own code is read-only from here: an edit would change the installed tool for every "
+              "project. Read it as you need; to change what a run does, write your own script and run it with `run "
+              "command`, or a recipe setting. If OpenTrain itself is wrong, `status report` what you saw.")
+# a shell command that changes files: what OWN_SOURCE refuses inside OpenTrain's code
+_WRITES = re.compile(r"(?:^|[\s;&|])(?:sed\s+-i|perl\s+-[a-z]*i|tee|rm|mv|cp|rsync|truncate|install|ln|patch|git\s+"
+                     r"(?:apply|checkout|restore|reset))\b|>")
 
 # Python that finds or prints a module's code (``inspect.getsource(opentrain...)``,
 # ``cat $(python -c "import opentrain; print(opentrain.__file__)")/...``): refused when it names opentrain
@@ -99,13 +101,21 @@ def _inside(p: Path | None, roots: list[str]) -> bool:
 
 
 def hidden(project: Any, p: Path) -> bool:
-    """A search result no tool shows: a sealed file, or OpenTrain's own code."""
+    """A search result no tool shows: a sealed file, or OpenTrain's own code (a project's .venv often holds it,
+    and a search of the project should find the project; read OpenTrain's code by its path)."""
     return sealed(project, p) or reads_own_source(project, str(Path(p).resolve()))
 
 
-def guard(project: Any, p: Path) -> None:
+def writes_own_source(project: Any, command: str, cwd: Path | None = None) -> bool:
+    """A shell command that names OpenTrain's code and changes files."""
+    return bool(_WRITES.search(command)) and reads_own_source(project, command, cwd)
+
+
+def guard(project: Any, p: Path, write: bool = False) -> None:
+    """Sealed files are reachable only through the server's tools; OpenTrain's own code is read, never written,
+    from a project that is not OpenTrain."""
     if sealed(project, p):
         raise ToolError(f"{rel(project, p)} is sealed: held-out tasks and the run record are only reachable "
                         "through the server's tools")
-    if reads_own_source(project, str(Path(p).resolve())):
+    if write and reads_own_source(project, str(Path(p).resolve())):
         raise ToolError(OWN_SOURCE)

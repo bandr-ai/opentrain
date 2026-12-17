@@ -104,6 +104,17 @@ def _roomy_machine(monkeypatch, tmp_path_factory):
     monkeypatch.delenv("OPENTRAIN_MAX_CONTAINERS", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _recipe_designed(request, monkeypatch):
+    """Every chat counts as having a designed recipe, so a test of training, pricing or planning need not run the
+    recipe agent first. Tests of the recipe gate itself mark themselves ``no_recipe`` and get the real check."""
+    if request.node.get_closest_marker("no_recipe"):
+        return
+    from opentrain.kernel.tools import train
+
+    monkeypatch.setattr(train, "has_recipe", lambda project, session_id: True)
+
+
 @pytest.fixture
 def writer():
     return SessionWriter

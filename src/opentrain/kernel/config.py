@@ -93,12 +93,24 @@ def load_global() -> dict[str, Any]:
     return out
 
 
+def load_project(directory: Path) -> dict[str, Any]:
+    """Only the project's own config files: files in the folder the agent writes to."""
+    out: dict[str, Any] = {}
+    for base in (directory, directory / ".opentrain"):
+        for name in NAMES:
+            out = merge(out, read(base / name))
+    return out
+
+
+def load_person() -> dict[str, Any]:
+    """What the person set outside the project: the global config and the server's environment."""
+    return load(None)
+
+
 def load(directory: Path | None = None) -> dict[str, Any]:
     out = load_global()
     if directory:
-        for base in (directory, directory / ".opentrain"):
-            for name in NAMES:
-                out = merge(out, read(base / name))
+        out = merge(out, load_project(directory))
     if os.environ.get("OPENTRAIN_CONFIG"):
         out = merge(out, read(Path(os.environ["OPENTRAIN_CONFIG"])))
     if os.environ.get("OPENTRAIN_CONFIG_CONTENT"):

@@ -6,7 +6,7 @@ command uses, and a source for each choice. A spec runs exactly as TRL, ART and 
 execution backend (Modal today) builds its pinned image, ships the generic runner (``runners/spec_run.py``, which
 knows no provider) next to the spec, and the runner writes the training set where the command reads it, runs the
 command, and hands back the PEFT adapter it left. So the cost, cancel, stop-early, serving and scoring are the ones
-every job on that backend has. SFT only for now.
+every job on that backend has. SFT, RL (scored by OpenTrain's reward) and OPD.
 
 What the code holds fixed, whatever the agent researched: every package pinned to an exact version or commit (the
 image is the same in the smoke run and the real one), the command reads OpenTrain's training set and writes to
@@ -29,7 +29,8 @@ from opentrain.recipes.frameworks.remote import CUDA, External
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{2,40}$")
 PLACEHOLDERS = ("model", "data", "out", "workdir", "epochs", "lr", "lora_rank", "batch_size", "max_tokens", "gpus",
-                "seed")
+                "seed", "reward", "reward_dir", "teacher", "steps", "samples", "prompts_per_step", "max_new_tokens",
+                "temperature")
 """What a command may say in braces, besides ``{setting.<name>}`` for a recipe setting it declares in ``applies``."""
 GPUS = ("L40S", "A100-80GB", "H100", "H200", "B200")
 DATA_FORMATS = {"messages": "one JSON object a line: {messages: [...], tools?: [...]}, OpenAI chat format with tool "
@@ -38,8 +39,14 @@ DATA_FORMATS = {"messages": "one JSON object a line: {messages: [...], tools?: [
 _PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\],]*==[A-Za-z0-9.+!\-]+$")
 _GIT = re.compile(r"^(?:[A-Za-z0-9._\-\[\]]+ @ )?git\+https://[^\s@]+@[0-9a-f]{40}(?:#[\w=&.\-]+)?$")
 MAX_FILE = 20_000
-RUNS = ("sft",)
-"""Methods a researched framework runs: it trains on the set OpenTrain built."""
+RUNS = ("sft", "rl", "opd")
+"""Methods a researched framework runs. SFT trains on the set OpenTrain built. RL and OPD get its prompts
+(``{data}``: one ``{prompt: [messages], reference}`` a line); RL scores samples with OpenTrain's reward
+(``{reward}``: the dataset's grader, as OpenTrain's own loop scores), OPD learns from ``{teacher}``."""
+NEEDS = {"rl": ("reward", "OpenTrain's reward ({reward}: a file to import as reward(prompts, completions, "
+                          "reference) or compute_score, or to run as a JSONL scorer), so the run is scored by the "
+                          "dataset's grader"),
+         "opd": ("teacher", "the teacher model ({teacher})")}
 
 
 class SpecError(ValueError):
@@ -81,7 +88,9 @@ class Spec:
         return asdict(self)
 
     def external(self) -> External:
-        options = {m: tuple(self.applies) for m in self.methods}
+        # RL's reward is OpenTrain's, so its length penalty applies whatever the framework is
+        options = {m: tuple(dict.fromkeys((*self.applies, *(("length_penalty",) if m == "rl" else ()))))
+                   for m in self.methods}
         return SpecExternal(name=self.name, runner="spec_run.py", pins=tuple(self.pip), methods=tuple(self.methods),
                             options=options, docs=f"researched: {', '.join(s['url'] for s in self.sources[:3])}",
                             base=self.base_image, python=self.python, gpus_per_job=self.gpus,
@@ -145,9 +154,8 @@ def check(d: dict[str, Any]) -> Spec:
         P.append("models: the Hugging Face ids (or id patterns, Qwen/Qwen3.8-*) this trains")
     methods = [str(m).strip().lower() for m in d.get("methods") or ["sft"]]
     if bad := [m for m in methods if m not in RUNS]:
-        P.append(f"methods: a researched framework runs {', '.join(RUNS)} for now, not {', '.join(bad)}. OpenTrain "
-                 "hands it a training set; a method that samples and scores inside the loop needs OpenTrain's "
-                 "reward there. Rejection sampling on coding tasks is SFT here: `run sample`, `run build`, then train")
+        P.append(f"methods: a researched framework runs {', '.join(RUNS)}, not {', '.join(bad)}. Rejection "
+                 "sampling is SFT here: `run sample`, `run build`, then train")
     pip = [str(p).strip() for p in d.get("pip") or [] if str(p).strip()]
     if not pip:
         P.append("pip: the packages the command needs, each pinned (trl==1.19.0, or git+https://...@<commit>)")
@@ -162,6 +170,11 @@ def check(d: dict[str, Any]) -> Spec:
             if need not in command and not any(need in str(v) for v in (d.get("files") or {}).values()):
                 P.append(f"command: it must use {need} (OpenTrain's training set and adapter folder), in the "
                          "command or a file it reads")
+    said = " ".join([command, *(str(v) for v in (d.get("files") or {}).values() if isinstance(d.get("files"), dict)),
+                     *(str(x) for x in d.get("setup") or [])])
+    for m in methods:
+        if m in NEEDS and "{" + NEEDS[m][0] + "}" not in said:
+            P.append(f"{m}: the command (or a file it reads) must use {NEEDS[m][1]}")
     applies = [str(a).strip() for a in d.get("applies") or [] if str(a).strip()]
     files = d.get("files") or {}
     if not isinstance(files, dict):

@@ -252,7 +252,9 @@ class JobStore:
         if not p.exists():
             return []
         lines = p.read_text().splitlines()
-        return lines[-tail:] if tail else lines
+        from opentrain.kernel.jobs import hidden  # a trainer's log can echo a key from its environment
+
+        return hidden(lines[-tail:] if tail else lines)
 
     def request_cancel(self, job_id: str) -> None:
         job = self.load(job_id)

@@ -132,7 +132,7 @@ def test_the_web_promote_also_requires_beating_the_best_prompt_only_version(live
 
 
 def test_web_app_is_served(live, monkeypatch):
-    monkeypatch.setenv("OPENTRAIN_SIGN_IN", "1")  # with sign-in required, data needs it; pages and assets do not
+    # sign-in is always required: data needs it; pages and assets do not
     with urllib.request.urlopen(live.url + "/") as r:
         html = r.read().decode()
     assert r.status == 200 and '<div id="root">' in html
@@ -188,7 +188,7 @@ def test_an_outside_agent_gets_the_tools_and_the_rules(live):
     content = "".join(json.dumps({"question": f"q{i}", "answer": "yes"}) + "\n" for i in range(30))
     c.post("/api/dataset/oa/upload", {"filename": "oa.jsonl", "content": content})
     r = c.post("/api/outside/call", {"name": "recipe", "input": {"action": "defaults", "name": "oa"}})
-    assert r["is_error"] and "has not picked the model" in r["output"]  # what to post-train is the chat's call
+    assert r["is_error"] and "no recipe yet" in r["output"]  # the recipe picks what to post-train
     c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-8B"}})  # each chat picks its model
     r = c.post("/api/outside/call", {"name": "recipe", "input": {"action": "defaults", "name": "oa"}})
     assert not r["is_error"] and "\"plan\"" in r["output"]

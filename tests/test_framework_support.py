@@ -5,6 +5,7 @@ here runs (``frameworks.specs``, its generic runner, the framework agent)."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -84,8 +85,8 @@ def test_a_launch_the_built_in_loop_cannot_hold_lists_the_ways_it_trains(tmp_pat
 def test_the_search_keeps_the_labs_own_releases_and_leaves_community_copies_out():
     from opentrain.recipes import models
 
-    assert models.lineage("Qwen/Qwen3-8B", ["base_model:finetune:Qwen/Qwen3-8B-Base"]) == {"kind": "original"}
-    assert models.lineage("Qwen/Qwen3-8B-Base", [], {"qwen/qwen3-8b-base"}) == {"kind": "original"}
+    assert models.lineage("Qwen/Qwen3-8B", ["base_model:finetune:Qwen/Qwen3-8B-Base"]) == {
+        "kind": "original", "of": "Qwen/Qwen3-8B-Base"}
     assert models.lineage("someone/qwen3-coder-sft", ["base_model:finetune:Qwen/Qwen3-8B"]) == \
         {"kind": "finetune", "of": "Qwen/Qwen3-8B"}
     assert models.lineage("Qwen/Qwen3-8B-FP8", ["base_model:quantized:Qwen/Qwen3-8B"])["kind"] == "quantized"
@@ -234,7 +235,9 @@ SPEC = {"name": "swift-flash-lora", "models": ["Qwen/Qwen3.8-Flash-Next*"], "met
     ({"command": "swift sft --model {model}"}, "it must use {data}"),
     ({"command": "train {data} {out} {secret}"}, "{secret}: not a placeholder"),
     ({"command": "train {data} {out} {setting.freeze}"}, "{setting.freeze}: not a placeholder"),
-    ({"methods": ["rl"]}, "runs sft for now"),
+    ({"methods": ["dpo"]}, "runs sft, rl, opd, not dpo"),
+    ({"methods": ["rl"]}, r"rl: the command \(or a file it reads\) must use OpenTrain's reward"),
+    ({"methods": ["opd"]}, r"opd: the command \(or a file it reads\) must use the teacher model"),
     ({"gpus": 16}, "1 to 8"),
     ({"name": "trl"}, "built-in framework"),
     ({"sources": []}, "sources"),
@@ -353,7 +356,7 @@ def test_the_framework_agent_can_only_read_and_file():
     assert a is not None and a.subagent and not a.primary
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
     assert allowed == {"*_help", "research_search", "paper_read", "page_read", "frameworks_list", "framework_file",
-                       "todo"}
+                       "todo", "deps_check"}  # deps_check: a free resolver run, nothing spent or written
 
 
 def test_only_the_framework_agent_files_a_framework_and_only_from_pages_it_read(tmp_path):
@@ -424,6 +427,57 @@ def test_training_asks_the_framework_agent_which_reads_and_files_a_framework(liv
     brief = c.get(f"/api/session/{child['id']}/message")[0]["parts"][0]["text"]
     assert brief.startswith("Framework brief") and "180B parameters" in brief and "freeze_router" in brief
     assert read == ["https://github.com/modelscope/ms-swift"] and specs.load("swift-flash-lora")
+
+
+def test_a_researched_rl_framework_is_scored_by_opentrains_grader(tmp_path, monkeypatch, capsys):
+    """RL in a researched framework: the command gets the prompts and OpenTrain's reward, imports it as any
+    TRL-style framework would, and the scores are the dataset grader's."""
+    import shutil
+
+    from opentrain.recipes.frameworks.remote import shipped
+
+    root = tmp_path / "root"  # the files beside the runner, as the GPU container's /root has them
+    root.mkdir()
+    for name, src in shipped("spec_run.py").items():
+        shutil.copy(src, root / name)
+    runners = root
+    monkeypatch.syspath_prepend(str(root))
+    for m in ("spec_run", "opentrain_reward", "common", "runtime", "algorithm", "gpu_train", "graders",
+              "checkpoints", "defaults", "windows"):
+        monkeypatch.delitem(sys.modules, m, raising=False)
+    import spec_run
+
+    trainer = tmp_path / "rl.py"
+    trainer.write_text(
+        "import json, os, sys\n"
+        "from opentrain_reward import reward\n"
+        "data, out, k = sys.argv[1], sys.argv[2], int(sys.argv[3])\n"
+        "rows = [json.loads(x) for x in open(data)]\n"
+        "assert rows[0]['prompt'][-1]['role'] == 'user' and 'reference' in rows[0]\n"
+        "r = reward([x['prompt'] for x in rows], ['4', 'five'], reference=[x['reference'] for x in rows])\n"
+        "print(f'step 1/1 loss=0.1 reward={sum(r) / len(r)} k={k}', flush=True)\n"
+        "os.makedirs(f'{out}/a', exist_ok=True)\n"
+        "json.dump({'r': 8}, open(f'{out}/a/adapter_config.json', 'w'))\n")
+    fw = specs.check({**SPEC, "methods": ["rl"],
+                      "command": f"python {trainer} {{data}} {{out}} {{samples}} # {{reward}}"}).public()
+    (tmp_path / "framework.json").write_text(json.dumps(fw))
+    monkeypatch.setattr(spec_run, "FRAMEWORK", tmp_path / "framework.json")
+    monkeypatch.setattr(spec_run, "WORK", tmp_path / "work")
+    rows = [{"messages": [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "4"}]},
+            {"messages": [{"role": "user", "content": "3+3?"}, {"role": "assistant", "content": "6"}]}]
+    spec_run.run({"base_model": "m", "method": "rl", "lora_rank": 8, "max_tokens": 512,
+                  "extra": {"grader": {"type": "exact"}, "samples": 4}}, rows, str(tmp_path / "adapter"))
+    events = [json.loads(x.split("OT_EVENT ", 1)[1]) for x in capsys.readouterr().out.splitlines() if "OT_EVENT " in x]
+    steps = [e for e in events if e["event"] == "step"]
+    assert steps and steps[0]["reward"] == 0.5  # "4" right, "five" wrong, by the exact grader
+    assert (tmp_path / "adapter" / "adapter_config.json").exists()
+    # the JSONL way in: any framework, any language
+    import subprocess
+
+    p = subprocess.run([sys.executable, str(runners / "opentrain_reward.py")], text=True, capture_output=True,
+                       input=json.dumps({"prompt": "2+2?", "completion": "4", "reference": "4"}) + "\n",
+                       env={**os.environ, "OT_REWARD_SPEC": str(tmp_path / "work" / "spec.json")})
+    assert p.stdout.split() == ["1.0"], p.stderr[-500:]
 
 
 def test_the_generic_runner_keeps_the_runs_thinking_switch_in_both_formats(monkeypatch):

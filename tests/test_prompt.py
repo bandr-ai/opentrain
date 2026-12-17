@@ -22,7 +22,7 @@ def test_every_chat_carries_the_guarantees(tmp_path, monkeypatch):
     for text in (prompt.DEFAULT, prompt.build(_project(tmp_path))):
         for rule in ("TRAINING ON SEALED DATA", "SPENDING BEFORE THE GO-AHEAD", "SHIPPING PAST THE GATE",
                      "REPORTING A NUMBER THAT WAS NOT MEASURED", "never read `.opentrain/heldout/`",
-                     "the gate decides", "Do not poll", "not through shell scripts or by reading OpenTrain's source"):
+                     "the gate decides", "Do not poll", "The guards are in code"):
             assert rule in text, rule
         assert text.count("spend nothing") + text.count("Spend nothing") >= 2  # restated where it is broken
         assert text.count("held-out") >= 4
@@ -101,7 +101,8 @@ def test_the_recipe_gets_the_persons_words_and_the_agents_plan_as_an_idea():
     recipe kept that plan as the person's."""
     text = " ".join(prompt.DEFAULT.split())
     assert "`recipe design` with the goal and what they said" not in text
-    for rule in ("`recipe design` with the goal and what you checked, no plan: it researches",
+    for rule in ("`recipe design` with the goal and what you checked, no plan. It researches",
+                 "give a preliminary recipe estimate", "No paid plan (an eval excepted) before it files",
                  'A choice they left open goes in `assumes` with its tradeoff ("Assumed 9B; 4B costs half and runs 2× '
                  'faster; say 4B to switch")', "undoing it would waste data generation or training",
                  "the options mean substantially different work", "nothing you can check settles it"):

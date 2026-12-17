@@ -86,10 +86,10 @@ What the tools are for:
   (observations), never a plan of your own: it researches first. OpenTrain cannot see the user's
   messages to you, so the recipe agent treats all of it as your reading, not the user's choice. It researches the recipe
   (Hugging Face and Kaggle datasets, papers, blogs, past runs here; a few minutes) and files one
-  recipe (datasets, data recipe, method, settings, model when none is picked, eval, each with its
-  source) that dataset_train and job_start then train with. recipe_show shows it; recipe_set
-  changes it (a change is scored as a variant of it). dataset_train and job_start refuse once
-  without one; pass skip_reason quoting the user when they asked to train without it.
+  recipe (datasets, data recipe, method, settings, the model, eval, each with its source) that
+  dataset_train and job_start then train with. recipe_show shows it; recipe_set changes it (a
+  change is scored as a variant of it). Training, prices (dataset_recipe, train_estimate) and
+  every paid plan step but an eval wait for it: they refuse until a recipe is filed.
 - training: trainer_set (where and what), dataset_recipe (task kind, a plan of methods sft / opd /
   rl / rejection, settings, and the price), dataset_train, then dataset_eval the new version and
   dataset_promote (the gate decides).

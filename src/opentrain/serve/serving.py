@@ -408,14 +408,25 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "opentrain-serve"
     proxy: Proxy  # set on the subclass by make_server
     token: str = ""  # set on the subclass by make_server; required to switch versions over HTTP
+    password: str = ""  # set on the subclass by make_server; required off this machine
 
     def _local_only(self) -> bool:
         """Refuse requests whose Host is not this machine: a web page using DNS rebinding would
-        otherwise reach the proxy (and the provider keys it adds) through the browser."""
+        otherwise reach the proxy (and the provider keys it adds) through the browser. Bound to another
+        interface on purpose, every request carries the password instead: the proxy adds the person's provider
+        keys, so an open one would spend on their accounts for anyone who can reach the port."""
         header = self.headers.get("Host") or ""
         host = header.split("]")[0] + "]" if header.startswith("[") else header.rsplit(":", 1)[0]
         if self.server.server_address[0] not in ("127.0.0.1", "::1", "localhost"):
-            return True  # bound to a public interface on purpose: the operator owns that choice
+            import hmac
+
+            auth = self.headers.get("Authorization") or ""
+            given = auth[7:] if auth.startswith("Bearer ") else self.headers.get("x-api-key") or ""
+            if self.password and hmac.compare_digest(given.encode(), self.password.encode()):
+                return True
+            self._error(401, "send the password given to `opentrain model serve --password` as the API key "
+                             "(Authorization: Bearer, or x-api-key)", "authentication_error")
+            return False
         if host in _LOCAL_HOSTS:
             return True
         self._error(403, "requests must address this machine (Host: 127.0.0.1 or localhost)")
@@ -602,17 +613,21 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def make_server(state: Path, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
-                handoff: Handoff | None = None) -> ThreadingHTTPServer:
-    """The ``opentrain serve`` server, not yet started (call ``serve_forever``). Port 0 picks a free one."""
+                handoff: Handoff | None = None, password: str | None = None) -> ThreadingHTTPServer:
+    """The ``opentrain serve`` server, not yet started (call ``serve_forever``). Port 0 picks a free one.
+    Off this machine (``host`` not loopback) it needs ``password``, which every request then carries."""
     import secrets
 
+    if host not in ("127.0.0.1", "::1", "localhost") and not password:
+        raise ValueError(f"serving on {host} reaches beyond this machine, and the proxy adds your provider keys: "
+                         "set --password (clients send it as their API key)")
     proxy = Proxy(Path(state), handoff)
     token = secrets.token_urlsafe(24)
     tok = Path(state) / "serving" / "token"
     tok.parent.mkdir(parents=True, exist_ok=True)
     tok.write_text(token)
     tok.chmod(0o600)
-    handler = type("OpenTrainHandler", (_Handler,), {"proxy": proxy, "token": token})
+    handler = type("OpenTrainHandler", (_Handler,), {"proxy": proxy, "token": token, "password": password or ""})
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     return server

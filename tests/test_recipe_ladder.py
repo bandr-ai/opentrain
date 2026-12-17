@@ -202,11 +202,9 @@ def test_the_ladder_climbs_to_a_rung_dearer_than_its_estimate(ladder, monkeypatc
 def test_any_method_starts_when_planned_with_no_cheaper_one_first(ladder, monkeypatch):
     monkeypatch.setattr(complete_mod, "_provider", _provider(KEY))
     ladder.plan("train", 1.0)
-    out = _call(ladder.c, "dataset_train", name="yn", method="rejection", skip_reason="the person said: just do RL")
+    out = _call(ladder.c, "dataset_train", name="yn", method="rejection")  # the recipe is the reason: no skip_reason
     jid = re.search(r"job (\w+)", out).group(1)
-    assert ladder.project.store.get("job", jid)["skip_reason"] == "the person said: just do RL"
-    step = next(s for s in _call(ladder.c, "plan_show")["steps"] if s.get("job_id") == jid)
-    assert step["skip_reason"] == "the person said: just do RL"
+    assert ladder.project.store.get("job", jid)["method"] == "rejection"
 
 
 def test_a_climb_is_planned_by_the_agent_with_its_reasons(ladder, monkeypatch):

@@ -402,7 +402,7 @@ class RunService:
                        learning_rate: float | None = None, method: str | None = None,
                        extra: dict[str, Any] | None = None, batch_size: int | None = None,
                        smoke: bool = False, max_tokens: int | None = None,
-                       measured: dict[str, Any] | None = None, override_data_check: str | None = None) -> Any:
+                       measured: dict[str, Any] | None = None, override_data_check: str | None = None, check_sha: str | None = None) -> Any:
         """``measured``: what a passed smoke run of these settings measured (its ``seconds_per_step`` and ``gpu``);
         a trainer that can (``quote``) prices the run from it instead of its throughput estimate.
         ``override_data_check``: the reason to train on a set that fails the data check (``data_check``)."""
@@ -410,12 +410,12 @@ class RunService:
 
         with store_lock(self.state):
             return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke, max_tokens,
-                                      measured, override_data_check)
+                                      measured, override_data_check, check_sha)
 
     def _train_launch(self, epochs: int | None, lora_rank: int | None, learning_rate: float | None,
                       method: str | None, extra: dict[str, Any] | None, batch_size: int | None,
                       smoke: bool, max_tokens: int | None, measured: dict[str, Any] | None = None,
-                      override_data_check: str | None = None) -> Any:
+                      override_data_check: str | None = None, check_sha: str | None = None) -> Any:
         from opentrain.kernel.runspace import training_set
         from opentrain.recipes.backends import get_backend
 
@@ -461,6 +461,8 @@ class RunService:
                          max_tokens=training_token_cap(self.tf.base_model, self.tf.trainer, max_tokens, data=manifest_data),
                          **kw)
         recipe = _recipe(spec)
+        if check_sha and snapshot["data_sha256"] != check_sha:
+            raise ToolError("Training data changed after the warning. Check the new set before training.")
         resumed, fresh_note = (None, None) if smoke else self._resume_candidate(spec, snapshot)  # smoke: fresh
         if resumed:
             from dataclasses import replace
@@ -482,7 +484,11 @@ class RunService:
                 est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
             raise ToolError(str(exc)) from None
-        rid = self.ledger.reserve(est, f"training on {self.tf.trainer}", self.run.run_id)
+        rid, allocation = self.ledger.reserve_budget(est, f"training on {self.tf.trainer}", self.run.run_id)
+        if allocation is not None and self.tf.trainer == "modal":
+            from dataclasses import replace
+
+            spec = replace(spec, extra={**spec.extra, "spend_limit_usd": allocation})
         try:
             job_id = backend.launch(spec)
         except Exception as exc:  # noqa: BLE001 - nothing started: nothing was spent, then report
@@ -580,7 +586,7 @@ class RunService:
                 rank = int((launched.get("spec") or {}).get("lora_rank") or 32)
                 thinking = launched.get("thinking")  # None: the model does not think (or a job from before)
                 v = Registry(self.state).add(run_id=self.run.run_id, base_model=self.tf.base_model,
-                                             backend=launched["backend"], checkpoint=st.checkpoint,
+                                             backend=launched["backend"], checkpoint=st.checkpoint, training_job_id=job_id,
                                              serving={"lora_rank": rank,
                                                       **({"thinking": thinking} if thinking is not None else {})})
                 self.run.add("checkpoint", version=v.version, checkpoint=st.checkpoint)

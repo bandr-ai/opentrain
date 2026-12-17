@@ -8,13 +8,14 @@ import { chromium } from "playwright-core";
 
 const URL = process.env.OT_E2E_URL || "http://127.0.0.1:7499";
 const A = process.env.OT_E2E_A, B = process.env.OT_E2E_B;
-let browser;
+let browser, storageState;
 
 async function api(dir, method, path, body) {
-  const r = await fetch(URL + path, {
+  const r = await client.fetch(URL + path, {
     method, headers: { "Content-Type": "application/json", "X-OpenTrain-Directory": encodeURIComponent(dir) },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    data: body,
   });
+  assert.ok(r.ok(), `${method} ${path} returned ${r.status()}`);
   return r.json();
 }
 const page = (dir, hash = "#/") => `${URL}/?directory=${encodeURIComponent(dir)}${hash}`;
@@ -28,15 +29,22 @@ async function until(fn, ms = 10000) {
 }
 const sidebarHas = (p, title) => p.locator(".side-chats").getByText(title, { exact: false }).count().then((n) => n > 0);
 
+let client;
 before(async () => {
+  const { request } = await import("playwright-core");
+  client = await request.newContext();
+  assert.ok(process.env.OT_E2E_SIGNIN, "Set OT_E2E_SIGNIN to a fresh sign-in code for the test server");
+  const signed = await client.get(URL + "/auth/connect/" + process.env.OT_E2E_SIGNIN + "?next=/api/health");
+  assert.ok(signed.ok(), "Test server sign-in failed");
+  storageState = await client.storageState();
   await api(A, "POST", "/api/terms", { agreed: true }); // answered once per machine, so the prompt stays out of the way
   browser = await chromium.launch({ executablePath: process.env.CHROME || undefined, channel: process.env.CHROME ? undefined : "chrome", headless: true });
 });
-after(async () => { await browser?.close(); });
+after(async () => { await browser?.close(); await client?.dispose(); });
 
 test("a reload keeps the open chat", async () => {
   const s = await api(A, "POST", "/api/session", { title: "reload check" });
-  const p = await browser.newPage();
+  const p = await browser.newPage({ storageState });
   await p.goto(page(A, `#/c/${s.id}`));
   await until(async () => (await p.locator(".agent-title-t").textContent())?.includes("reload check"));
   await p.reload();
@@ -47,7 +55,7 @@ test("a reload keeps the open chat", async () => {
 test("two tabs on two projects never mix their chats", async () => {
   await api(A, "POST", "/api/session", { title: "only in project A" });
   await api(B, "POST", "/api/session", { title: "only in project B" });
-  const pa = await browser.newPage(), pb = await browser.newPage();
+  const pa = await browser.newPage({ storageState }), pb = await browser.newPage({ storageState });
   await pa.goto(page(A)); await pb.goto(page(B));
   await until(() => sidebarHas(pa, "only in project A"));
   await until(() => sidebarHas(pb, "only in project B"));
@@ -57,7 +65,7 @@ test("two tabs on two projects never mix their chats", async () => {
 });
 
 test("after a reconnect the app catches up on what it missed", async () => {
-  const ctx = await browser.newContext();
+  const ctx = await browser.newContext({ storageState });
   const p = await ctx.newPage();
   await p.goto(page(A));
   await until(() => p.locator(".side-chats").isVisible());
@@ -72,7 +80,7 @@ test("after a reconnect the app catches up on what it missed", async () => {
 test("switching chats quickly shows the chat you switched to", async () => {
   const one = await api(A, "POST", "/api/session", { title: "first chat" });
   const two = await api(A, "POST", "/api/session", { title: "second chat" });
-  const p = await browser.newPage();
+  const p = await browser.newPage({ storageState });
   await p.goto(page(A, `#/c/${one.id}`));
   await p.evaluate((id) => { window.location.hash = `#/c/${id}`; }, two.id);
   await until(async () => (await p.locator(".agent-title-t").textContent())?.includes("second chat"));
@@ -83,7 +91,7 @@ test("switching chats quickly shows the chat you switched to", async () => {
 
 test("a chat's Data, Metrics and Runs tabs open, with no page errors", async () => {
   const s = await api(A, "POST", "/api/session", { title: "tabs check" });
-  const p = await browser.newPage();
+  const p = await browser.newPage({ storageState });
   const errors = [];
   p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(page(A, `#/c/${s.id}`));
@@ -97,7 +105,7 @@ test("a chat's Data, Metrics and Runs tabs open, with no page errors", async () 
 });
 
 test("Settings: the project's rules as a form (no model picker), saved to the Trainfile, connections by purpose", async () => {
-  const p = await browser.newPage();
+  const p = await browser.newPage({ storageState });
   const errors = [];
   p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(page(A, "#/settings"));
@@ -114,7 +122,7 @@ test("Settings: the project's rules as a form (no model picker), saved to the Tr
 });
 
 test("the brand monkey keeps its own look (no container's styles leak onto it)", async () => {
-  const p = await browser.newPage();
+  const p = await browser.newPage({ storageState });
   await p.goto(page(A, "#/"));
   await until(async () => (await p.locator(".brand svg").count()) > 0);
   const look = await p.evaluate(() => {
@@ -126,5 +134,62 @@ test("the brand monkey keeps its own look (no container's styles leak onto it)",
   assert.equal(look.border, "0px");
   assert.equal(look.padding, "0px");
   assert.ok(look.rects > 100);
+  await p.close();
+});
+
+test("the plan keeps success, constraints and editable assumptions readable", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Plan review" });
+  const p = await browser.newPage({ storageState, colorScheme: "dark" });
+  const plan = {
+    id: "example", session_id: s.id, approved: false, goal: "IT helpdesk reply model on Qwen3.5-9B. Write a support reply that beats both baselines on sealed tickets.",
+    brief: { done: "Higher mean judge score than the base model and prompt version on 1,188 sealed tickets, outside noise.",
+      for: "One support email in, one reply out.", data: "2,672 English IT tickets. Typical input length is 130 tokens.",
+      limits: "LoRA on Modal, serving on one L40S." },
+    assumes: ["English only. German tickets are also available.", "Use a teacher for better replies (about $12).",
+      "Data is licensed for non-commercial use only.", "The 4B model costs about half as much and runs twice as fast."],
+    recipe: "example-" + "long-id-".repeat(15),
+    steps: [{ id: "s1", state: "planned", label: "Train and evaluate", kind: "train", estimate_usd: 31, minutes: 115 }],
+  };
+  await p.route("**/api/session/*/plan*", r => r.fulfill({ json: plan }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  await p.getByRole("tab", { name: /^Plan/ }).click();
+  const card = p.locator("header.plan-card").first();
+  await card.getByText("What counts as success").waitFor({ timeout: 5000 });
+  await card.getByText("Full brief").click();
+  for (const width of [1440, 390]) {
+    await p.setViewportSize({ width, height: 950 });
+    if (width === 390) await p.locator("#pane-panel").click();
+    await card.waitFor({ state: "visible", timeout: 3000 });
+    assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    if (process.env.OT_PLAN_PREVIEW) await card.screenshot({ path: process.env.OT_PLAN_PREVIEW + width + ".png" });
+  }
+  await p.setViewportSize({ width: 1440, height: 950 });
+  await card.getByRole("button", { name: /German tickets/ }).click();
+  await until(async () => (await p.locator("#composer").inputValue()).includes("German tickets"));
+  await p.close();
+});
+
+test("a running job shows the latest update and expandable log before its recipe", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Running job" });
+  const p = await browser.newPage({ storageState, colorScheme: "dark", viewport: { width: 1440, height: 950 } });
+  const job = { id: "demo", session_id: s.id, title: "Evaluate Qwen3.5-9B on IT helpdesk tickets",
+    kind: "eval", state: "running", time: { started: Date.now()/1000 - 110 }, progress: 0 };
+  await p.route("**/api/job", r => r.fulfill({ json: [job] }));
+  await p.route("**/api/job/demo/logs*", r => r.fulfill({ json: { lines: [
+    "Answering 1,188 tickets in one batch on Modal.",
+    "container up on NVIDIA L40S: {'vllm': '0.34.0'}; loading Qwen/Qwen3.5-9B"] } }));
+  await p.route("**/api/artifacts", r => r.fulfill({ json: [{ id: "recipe", session_id: s.id, tab: "live",
+    title: "An IT helpdesk model trained with LoRA on Qwen3.5-9B", version: 1, kind: "recipe_design" }] }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  await p.getByRole("tab", { name: /^Live/ }).click();
+  const panel = p.locator(".live-panel");
+  await panel.getByText("Loading Qwen/Qwen3.5-9B on NVIDIA L40S").waitFor({ timeout: 5000 });
+  assert.deepEqual(await panel.locator(".live-disclosure .live-caption").allTextContents(), ["Activity and logs", "Recipe in use"]);
+  if (process.env.OT_PLAN_PREVIEW) await panel.screenshot({ path: process.env.OT_PLAN_PREVIEW + "live.png" });
+  await panel.getByText("View logs").click();
+  assert.ok(await panel.getByRole("log").isVisible());
+  await panel.getByText("Hide logs").click();
+  await panel.getByText("View recipe").click();
+  assert.ok(await panel.getByText("Hide recipe").isVisible());
   await p.close();
 });

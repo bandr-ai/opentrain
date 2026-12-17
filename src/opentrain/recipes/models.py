@@ -285,10 +285,10 @@ class ModelNotFound(ValueError):
     """The Hub says there is no such model (or it is private or gated and no token can see it)."""
 
 
-def _cache(model_id: str):
+def _cache(model_id: str, kind: str = "models"):
     from opentrain.kernel.home import home
 
-    return home() / "cache" / "models" / (model_id.replace("/", "__") + ".json")
+    return home() / "cache" / kind / (model_id.replace("/", "__") + ".json")
 
 
 def _fetch(url: str, timeout: float = 15) -> Any:
@@ -351,6 +351,18 @@ def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
 SEARCH_TASKS = ("text-generation", "image-text-to-text")
 """What the Hub calls the models OpenTrain post-trains: language models, and the ones that also read images."""
 
+KINDS = {
+    "language": SEARCH_TASKS,
+    "ranking": ("text-ranking", "sentence-similarity", "text-classification"),
+    "embedding": ("feature-extraction", "sentence-similarity"),
+    "classification": ("text-classification", "token-classification", "zero-shot-classification"),
+    "speech": ("automatic-speech-recognition", "text-to-speech", "audio-classification"),
+    "vision": ("image-text-to-text", "image-classification", "object-detection", "image-feature-extraction"),
+}
+"""Kinds of model a search can ask for, as the Hub's task tags: a reranker, an encoder, a speech or a vision model
+can fit a goal better than a language model. Only language models train on OpenTrain's built-in loops; the others
+train through a custom recipe."""
+
 
 _QUANT_NAME = re.compile(r"(?:^|[-_.])(gguf|awq|gptq|nvfp4|mxfp4|fp8|int4|int8|w4a16|w8a8|exl2|exl3|mlx|bnb|"
                          r"[2-8]bit|[2-8]-bit|q[2-8]_[0-9a-z_]+|iq[1-4]_\w+)(?:$|[-_.])", re.I)
@@ -362,27 +374,13 @@ def _parents(tags: list[str]) -> list[tuple[str, str]]:
     return [(t.split(":", 2)[1], t.split(":", 2)[2]) for t in tags if t.startswith("base_model:") and t.count(":") >= 2]
 
 
-def labs(rows: list[dict]) -> set[str]:
-    """What the Hub itself shows releasing its own models, read from a search's rows so no list of labs is kept here:
-    an org one of whose repos names another of its repos as its base (Qwen, from Qwen/Qwen3.5-9B of
-    Qwen/Qwen3.5-9B-Base), and a repo id other repos name as their base (Qwen/Qwen3.5-9B-Base, from its fine-tunes)."""
-    out: set[str] = set()
-    for m in rows:
-        org = m["id"].split("/")[0].lower()
-        for _, parent in _parents(m.get("tags") or []):
-            out.add(parent.lower())
-            if parent.split("/")[0].lower() == org:
-                out.add(org)
-    return out
-
-
-def lineage(model_id: str, tags: list[str], released: set[str] | frozenset[str] = frozenset()) -> dict[str, str]:
-    """Where a model comes from, read from the Hub's ``base_model:<relation>:<id>`` tags and the repo itself.
-    ``quantized``: tagged so, or a quantized format by name or library (GGUF, AWQ, GPTQ, NVFP4, EXL2, MLX...), tags or
-    not; ``adapter`` or ``merge``: tagged so; ``finetune``: a parent of another org; ``original``: released by the lab
-    that made it (a parent of its own org, as Qwen/Qwen3-8B is of Qwen/Qwen3-8B-Base; or no parent, from an org in
-    ``released`` or named as a base there, see ``labs``); ``unknown``: no lineage tags, which says nothing about where
-    it came from (``of``: the parent)."""
+def lineage(model_id: str, tags: list[str]) -> dict[str, str]:
+    """Where a model comes from, as far as the Hub's ``base_model:<relation>:<id>`` tags and the repo itself show it
+    (``of``: the parent). ``quantized``: tagged so, or a quantized format by name or library (GGUF, AWQ, GPTQ, NVFP4,
+    EXL2, MLX...), tags or not; ``adapter`` or ``merge``: tagged so; ``finetune``: built on another org's repo;
+    ``original``: built by its org on one of its own repos (Qwen/Qwen3-8B on Qwen/Qwen3-8B-Base); ``unknown``: no
+    lineage tags, which says nothing about where it came from: a lab's base release and anyone's re-upload look
+    alike in tags, so the search reads their weights too (``_trace``)."""
     org = model_id.split("/")[0].lower()
     parents = _parents(tags)
     for rel, parent in parents:
@@ -393,9 +391,133 @@ def lineage(model_id: str, tags: list[str], released: set[str] | frozenset[str] 
     for _rel, parent in parents:
         if parent.split("/")[0].lower() != org:
             return {"kind": "finetune", "of": parent}
-    if parents or org in released or model_id.lower() in released:
-        return {"kind": "original"}
-    return {"kind": "unknown"}
+    return {"kind": "original", "of": parents[0][1]} if parents else {"kind": "unknown"}
+
+
+def _each(fn, items, timeout: float) -> dict:
+    """``fn`` over ``items`` in parallel: {item: result}, leaving out those that failed or did not finish in time."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    items = list(items)
+    if not items:
+        return {}
+    pool = ThreadPoolExecutor(min(16, len(items)))
+    jobs = {pool.submit(fn, x): x for x in items}
+    done, _ = wait(jobs, timeout=timeout)
+    pool.shutdown(wait=False, cancel_futures=True)
+    return {jobs[f]: f.result() for f in done if f.exception() is None}
+
+
+def _repo(model_id: str, timeout: float) -> dict[str, Any]:
+    """When a repo was created, its ``base_model`` tags and the sha256 of its top-level safetensors files (cached
+    under the OpenTrain home): the Hub stores files by content, so two repos holding one hash hold the same bytes,
+    whoever uploaded them."""
+    path = _cache(model_id, "repos")
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        pass
+    info = _fetch(f"{HF}/api/models/{urllib.parse.quote(model_id, safe='/')}?blobs=true", timeout)
+    out = {"created": info.get("createdAt") or "",
+           "tags": [t for t in info.get("tags") or [] if t.startswith("base_model:")],
+           "sha256": sorted(s["lfs"]["sha256"] for s in info.get("siblings") or []
+                            if s["rfilename"].endswith(".safetensors") and "/" not in s["rfilename"] and s.get("lfs"))}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out))
+    return out
+
+
+def _trace(rows: list[dict[str, Any]], built: set[tuple[str, str]], timeout: float = 5) -> None:
+    """What a row's own tags leave out, read from the repos behind it (rows changed in place). A repo holding every
+    one of an earlier repo's safetensors files (one that changed some layers shares the rest), an earlier repo of its
+    name on the Hub or of its size among ``rows``, is a ``mirror`` ``of`` the earliest. An original is followed up
+    its org's own repos: one that ends on another org's repo, or on a mirror of one, is a ``finetune`` of it
+    (allenai/Llama-3.1-Tulu-3-8B, through its DPO and SFT, of meta-llama/Llama-3.1-8B;
+    NousResearch/Hermes-2-Pro-Llama-3-8B on NousResearch/Meta-Llama-3-8B, a copy of meta-llama/Meta-Llama-3-8B). An
+    untagged repo copied from nowhere earlier that its own org builds on (``base_model:finetune``; ``built``: (org,
+    parent) pairs the search already shows) is that org's ``original``.
+    Only unknown and original rows are looked at, a few Hub requests each, in parallel; what does not answer within
+    ``timeout`` stays as the tags said. A copy whose files differ (re-sharded, re-saved) is not found, nor one whose
+    original was renamed and is not among ``rows``."""
+    def org(i: str) -> str:
+        return i.split("/")[0].lower()
+
+    def name(i: str) -> str:
+        return i.split("/")[-1].lower()
+
+    def up(i: str) -> tuple[str, str | None]:  # (the first of its org's repos it builds on, another org's under it)
+        for _ in range(4):
+            parents = [p for _, p in _parents(_repo(i, timeout)["tags"])]
+            if other := next((p for p in parents if org(p) != org(i)), None):
+                return i, other
+            if not parents:
+                break
+            i = parents[0]
+        return i, None
+
+    traced = [r for r in rows if r["kind"] in ("unknown", "original")]
+    ups = _each(up, {r["of"] for r in traced if r["kind"] == "original"}, timeout)
+    look = {r["id"] for r in traced} | {i for u in ups.values() for i in u if i}
+
+    def namesakes(n: str) -> list[tuple[str, str]]:
+        q = urllib.parse.urlencode([("search", n), ("limit", "100"), ("expand[]", "createdAt")])
+        return [(m.get("createdAt") or "", m["id"]) for m in _fetch(f"{HF}/api/models?{q}", timeout)
+                if name(m["id"]) == n]
+
+    earlier = {}  # the repos that may hold a repo's bytes before it: of its name (cached: the past stays put)...
+    for i in look:
+        try:
+            earlier[i] = set(json.loads(_cache(i, "older").read_text()))
+        except (OSError, ValueError):
+            pass
+    held = _each(namesakes, {name(i) for i in look - earlier.keys()}, timeout)
+    for i in look - earlier.keys():
+        same = held.get(name(i)) or []
+        if mine := next((c for c, j in same if j.lower() == i.lower()), None):
+            earlier[i] = {j for c, j in same if c and c < mine}
+            _cache(i, "older").parent.mkdir(parents=True, exist_ok=True)
+            _cache(i, "older").write_text(json.dumps(sorted(earlier[i])))
+    size = {r["id"]: r["params_b"] for r in rows if r.get("params_b")}
+    created = {r["id"]: r["created"] for r in rows if r.get("created")}
+    for r in traced:  # ...and, for an untagged row, of its size among the rows (where a renamed original is found)
+        if r["kind"] == "unknown" and (i := r["id"]) in earlier and i in size:
+            earlier[i] |= {j for j, b in size.items()
+                           if j != i and b == size[i] and created.get(j, "~") <= created.get(i, "")}
+    repos = _each(lambda i: _repo(i, timeout), {j for i, js in earlier.items() if js for j in (i, *js)}, timeout)
+
+    def copy_of(i: str) -> str | None:
+        own = repos.get(i)
+        older = sorted((repos[j]["created"], j) for j in earlier.get(i, ()) if own and own["sha256"] and j in repos
+                       and repos[j]["created"] < own["created"] and repos[j]["sha256"] == own["sha256"])
+        return older[0][1] if older else None
+
+    def first(i: str) -> bool:  # the Hub answered, and no earlier repo holds its bytes
+        return i in earlier and (not earlier[i] or all(j in repos for j in earlier[i] | {i})) and not copy_of(i)
+
+    def builds_on(i: str) -> bool:  # cached once it does
+        path = _cache(i, "built-on")
+        if path.is_file():
+            return True
+        q = urllib.parse.urlencode([("filter", f"base_model:finetune:{i}"), ("author", i.split("/")[0]),
+                                    ("limit", "1")])
+        if found := bool(_fetch(f"{HF}/api/models?{q}", timeout)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("true")
+        return found
+
+    own = _each(builds_on, {r["id"] for r in traced if r["kind"] == "unknown" and first(r["id"])
+                            and (org(r["id"]), r["id"].lower()) not in built}, timeout)
+    for r in traced:
+        if src := copy_of(r["id"]):
+            r.update(kind="mirror", of=src)
+        elif r["kind"] == "original" and r["of"] in ups:
+            base, other = ups[r["of"]]
+            src = copy_of(other or base) or other or base
+            if org(src) != org(r["id"]):
+                r.update(kind="finetune", of=src)
+        elif r["kind"] == "unknown" and first(r["id"]) and ((org(r["id"]), r["id"].lower()) in built
+                                                              or own.get(r["id"])):
+            r["kind"] = "original"
 
 
 def _hub_models(params: list[tuple[str, str]], task: str) -> list[dict]:
@@ -406,17 +528,19 @@ def _hub_models(params: list[tuple[str, str]], task: str) -> list[dict]:
 
 
 def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: str = "",
-           author: str = "", originals: bool = True, failed: list[str] | None = None) -> list[dict[str, Any]]:
+           author: str = "", originals: bool = True, failed: list[str] | None = None,
+           kind: str = "language") -> list[dict[str, Any]]:
     """Any model on the Hugging Face Hub, not a list written here: ids matching ``query`` (words in the id; empty
     for the most downloaded), with their size, architecture, downloads, whether they are gated and where they come
-    from (``lineage``). Language models are listed under two Hub tasks (Qwen3.5's own releases are image-text-to-text,
-    its GGUF copies text-generation), so both are asked unless ``task`` names one, and the lists are merged and
-    ranked together. ``originals``: only models released by the lab that made them, the base models a post-training
-    run starts from (their Base and Instruct releases); then repos of unknown lineage,
-    labelled so. Off: community fine-tunes, quantized copies, adapters and merges too. ``sort``: downloads, likes,
-    trending or updated. ``author``: one org (Qwen, meta-llama). Discovery only: whether a model trains here is
-    ``support``'s answer. ``OSError`` when the Hub cannot be reached; when one of the Hub tasks fails and another
-    answers, the rows of the one that answered, and ``failed`` (a list the caller passes) gets what failed."""
+    from (``lineage``, then ``_trace`` for what the tags leave out). Language models are listed under two Hub tasks
+    (Qwen3.5's own releases are image-text-to-text, its GGUF copies text-generation), so both are asked unless
+    ``task`` names one, and the lists are merged and ranked together. ``originals``: only models built by their org
+    on its own repo (a lab's Instruct release on its Base, or a Base release its org builds on), then repos of unknown
+    lineage, labelled so. Off: community fine-tunes, mirrors, quantized copies, adapters and merges too. ``sort``:
+    downloads, likes, trending or updated. ``author``: one org (Qwen, meta-llama). Discovery only: whether a model
+    trains here is ``support``'s answer. ``OSError`` when the Hub cannot be reached; when one of the Hub tasks fails
+    and another answers, the rows of the one that answered, and ``failed`` (a list the caller passes) gets what
+    failed."""
     sorts = {"downloads": "downloads", "likes": "likes", "trending": "trendingScore", "updated": "lastModified"}
     want = max(1, min(int(limit), 50))
     key = sorts.get(sort, "downloads")
@@ -425,9 +549,10 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
         params.append(("search", " ".join(query.split())))
     if author.strip():
         params.append(("author", author.strip()))
-    params += [("expand[]", k) for k in ("safetensors", "config", "downloads", "likes", "gated", "lastModified",
-                                          "pipeline_tag", "tags")]
-    tasks = [task] if task in SEARCH_TASKS else list(SEARCH_TASKS)
+    params += [("expand[]", k) for k in ("author", "safetensors", "config", "downloads", "likes", "gated", "createdAt",
+                                          "lastModified", "pipeline_tag", "tags")]
+    pool = KINDS.get(kind, SEARCH_TASKS)
+    tasks = [task] if task in pool else list(pool)
     lists, errors = [], []
     for t in tasks:
         try:
@@ -453,22 +578,28 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
         if mid and mid not in seen:
             seen.add(mid)
             found.append({**m, "id": mid})
-    released = labs(found)
     for m in found:
         mid = m["id"]
         total = (m.get("safetensors") or {}).get("total")
         cfg = m.get("config") or {}
         archs = cfg.get("architectures") or []
-        rows.append({"id": mid, "params_b": round(total / 1e9, 2) if total else None,
+        rows.append({"id": mid, "author": m.get("author"), "params_b": round(total / 1e9, 2) if total else None,
                      "architecture": archs[0] if archs else None, "model_type": cfg.get("model_type"),
                      "downloads": m.get("downloads"), "likes": m.get("likes"), "gated": bool(m.get("gated")),
+                     "created": (m.get("createdAt") or "")[:10] or None,
                      "updated": (m.get("lastModified") or "")[:10] or None, "pipeline": m.get("pipeline_tag"),
-                     **lineage(mid, m.get("tags") or [], released)})
-    if originals:
-        # after the releases the Hub records, the repos it records nothing about (a lab's model too new for anyone
-        # to have built on it, or anyone's upload), labelled unknown
-        rows = [r for r in rows if r["kind"] == "original"] + [r for r in rows if r["kind"] == "unknown"]
-    return rows[:want]
+                     **lineage(mid, m.get("tags") or [])})
+    built = {(m["id"].split("/")[0].lower(), parent.lower()) for m in found
+             for rel, parent in _parents(m.get("tags") or []) if rel == "finetune"}
+    if not originals:
+        _trace(rows[:want], built)
+        return rows[:want]
+    # the releases first, then the repos nothing records (labelled unknown); twice the rows asked are traced, so the
+    # mirrors and finetunes found among them make room
+    page = ([r for r in rows if r["kind"] == "original"] + [r for r in rows if r["kind"] == "unknown"])[:want * 2]
+    _trace(page, built)
+    kept = [r for r in page if r["kind"] in ("original", "unknown")]
+    return sorted(kept, key=lambda r: r["kind"] != "original")[:want]
 
 
 def cached(model_id: str) -> dict[str, Any] | None:

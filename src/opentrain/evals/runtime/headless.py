@@ -216,7 +216,7 @@ def run_headless(argv: list[str], cwd: Path, timeout: float) -> HeadlessResult:
     try:
         from opentrain.kernel.sandbox import wrap
 
-        proc = subprocess.Popen(wrap(argv), cwd=cwd, text=True, errors="replace", stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(wrap(argv, server=False), cwd=cwd, text=True, errors="replace", stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     except FileNotFoundError:
         return HeadlessResult("", None, 0, None, error=f"{argv[0]} is not installed or not on PATH",
