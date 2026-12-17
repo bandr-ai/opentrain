@@ -22,6 +22,7 @@ def add_all(reg: Any) -> Any:
         framework_design,
         general,
         ladder,
+        mistakes,
         ops,
         recipe_design,
         research,
@@ -31,6 +32,7 @@ def add_all(reg: Any) -> Any:
     reg.add(*general.tools())
     reg.add(*ops.tools())
     reg.add(*data.tools())
+    reg.add(*mistakes.tools())
     reg.add(*ladder.tools())
     reg.add(*train.tools())
     reg.add(*coding.tools())

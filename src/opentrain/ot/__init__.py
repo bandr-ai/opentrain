@@ -74,10 +74,10 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
              {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop",
               "charts": "job_charts"}),
     "eval": ("Measure: score on sealed rows or tasks, past results, the before/after page, one prompt, the "
-             "person's own eval, and why the latest run went the way it did",
+             "person's own eval, why the latest run went the way it did, and where a model fails on training rows",
              {"dataset": "dataset_eval", "version": "eval_request", "results": "evals",
               "compare": "eval_comparison", "try": "model_try", "personal": "personal_eval",
-              "doctor": "run_doctor"}),
+              "doctor": "run_doctor", "mistakes": "eval_mistakes"}),
     "ship": ("Ship through the gate, which decides; versions, what serving answers with, export, and the record "
              "of past runs",
              {"propose": "version_propose", "promote": "dataset_promote", "versions": "versions",
@@ -111,7 +111,7 @@ READS: frozenset[str] = frozenset({
     "dataset_search", "dataset_peek", "datasets", "dataset_show", "data_sample", "traces", "trace_show", "moments", "themes",
     "tasks_list", "task_show", "attempt_show", "recipe_show", "dataset_recipe", "train_estimate", "model_search",
     "backends", "students", "recipe_library", "chat_read", "frameworks_list", "jobs", "job_status", "job_logs",
-    "job_wait", "evals", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
+    "job_wait", "evals", "eval_mistakes", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
 } | {f"{v}_help" for v in VERBS})
 """Operations that only read. For an agent outside OpenTrain a tool is listed read-only only if every action it
 shows is one of these: a verb that also writes (``data`` shows and labels) is listed as writing."""
