@@ -135,6 +135,7 @@ def test_finished_work_is_left_alone(live):
 
 
 def test_turning_the_mode_on_settles_a_waiting_plan_and_carries_on(live):
+    from opentrain.kernel import autonomy
     from opentrain.kernel.plan import set_plan
 
     c, s = _session(live, "a8", [["Here is the plan; approve it to start."], ["Starting step 1."], ["x"]] * 3)
@@ -147,6 +148,11 @@ def test_turning_the_mode_on_settles_a_waiting_plan_and_carries_on(live):
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
     assert c.get(f"/api/session/{s['id']}/plan")["approved"]
     assert c.get(f"/api/session/{s['id']}")["metadata"]["autonomous"] is True
+    # the agent is told, the chat shows no message for it: the switch is the person's word
+    told = [m for m in c.get(f"/api/session/{s['id']}/message")
+            if any(autonomy.TURNED_ON in (x.get("text") or "") for x in m["parts"])]
+    assert len(told) == 1 and told[0]["role"] == "synthetic" and told[0]["hidden"]
+    assert autonomy.TURNED_ON in str(ScriptedProvider.named("a8").requests[-1].messages)
     off = c.post(f"/api/session/{s['id']}/autonomous", {"on": False})
     assert off["session"]["metadata"]["autonomous"] is False
     # what autonomous mode approved and did not run goes back to the person

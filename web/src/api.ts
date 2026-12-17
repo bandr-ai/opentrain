@@ -90,6 +90,8 @@ export type Message = {
   id: string;
   session_id: string;
   role: "user" | "assistant" | "synthetic" | "compaction";
+  /** autonomous mode's own prompt to the agent (turned on, keep going, write the report): not shown */
+  hidden?: boolean;
   agent?: string;
   model?: string;
   finish?: string;

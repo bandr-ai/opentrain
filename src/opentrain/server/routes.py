@@ -505,7 +505,8 @@ async def session_autonomous(request: web.Request):
     timed = on and bool(kw.get("minutes")) and bool(p.store.find("message", session_id=sid, limit=1))
     if on and not runner.busy(sid) and (any(out["settled"].values()) or timed
                                         or runner._plan_unfinished(sid, after_failure=True)):
-        runner.prompt(sid, autonomy.TURNED_ON, delivery="steer")
+        p.store.update("session", sid, {"metadata": {"idle_turns": 0}})  # the person's click, not a stalled run
+        runner.prompt(sid, autonomy.TURNED_ON, delivery="steer", synthetic=True, hidden=True)
         out["resumed"] = True
     return ok(out)
 
