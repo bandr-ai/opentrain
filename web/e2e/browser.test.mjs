@@ -154,7 +154,11 @@ test("the plan keeps success, constraints and editable assumptions readable", as
   await p.goto(page(A, `#/c/${s.id}`));
   await p.getByRole("tab", { name: /^Plan/ }).click();
   const card = p.locator("header.plan-card").first();
-  await card.getByText("What counts as success").waitFor({ timeout: 5000 });
+  await card.getByText("Target", { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await card.locator(".plan-target dd").innerText(), plan.brief.done);
+  assert.equal(await card.locator(".plan-nums b").first().innerText(), "$31.00");
+  await card.getByText("Full brief").click();
+  assert.ok(await card.locator(".plan-recipe").isVisible());
   await card.getByText("Full brief").click();
   for (const width of [1440, 390]) {
     await p.setViewportSize({ width, height: 950 });

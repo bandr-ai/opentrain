@@ -109,7 +109,10 @@ export function PlanView({ sid }: { sid: string }) {
         <div className="plan-top">
           <h2 className="plan-title">{headline}</h2>
           <span className="plan-nums">{pending
-            ? <>Est. {money(totals.keepUsd)}{minutes > 0 && <> · {hours(minutes)}{parallel.length > 1 ? " total step time" : ""}</>}</>
+            ? <>
+                <span>Estimated cost <b>{money(totals.keepUsd)}</b></span>
+                {minutes > 0 && <span>{parallel.length > 1 ? "Total step time" : "Est. time"} <b>{hours(minutes)}</b></span>}
+              </>
             : <>{done}/{groups.length} · {money(spent || plan.spent_usd)} of {money(plan.estimate_usd)}
               {plan.approved_by === "autonomous" && <span className="plan-auto" title="Autonomous mode was on: OpenTrain approved this plan itself"> · approved automatically</span>}</>}</span>
         </div>
@@ -146,18 +149,30 @@ export function PlanView({ sid }: { sid: string }) {
   );
 }
 
-const BRIEF_ROWS = [["for", "Use case"], ["data", "Training data"], ["limits", "Constraints"]] as const;
+const BRIEF_ROWS = [
+  ["done", "Target", <><circle cx="10" cy="10" r="8"/><circle cx="10" cy="10" r="4.5"/><circle cx="10" cy="10" r="1" fill="currentColor"/></>],
+  ["for", "Use case", <path d="M3 6h14l-3-3m3 11H3l3 3"/>],
+  ["data", "Training data", <><ellipse cx="10" cy="5" rx="7" ry="3"/><path d="M3 5v10a7 3 0 0 0 14 0V5M3 10a7 3 0 0 0 14 0"/></>],
+  ["limits", "Constraints", <><path d="M2 6h3m4 0h9M2 14h9m4 0h3"/><circle cx="7" cy="6" r="2"/><circle cx="13" cy="14" r="2"/></>],
+] as const;
 
 function Brief({ plan, rest, pending }: { plan: Plan; rest: string; pending: boolean }) {
   const rows = BRIEF_ROWS.filter(([k]) => plan.brief?.[k]);
   const assumptions = plan.assumes || [];
-  const goal = plan.brief?.done;
-  if (!goal && !rows.length && !assumptions.length && !plan.change && !rest && !plan.recipe) return null;
+  if (!rows.length && !assumptions.length && !plan.change && !rest && !plan.recipe) return null;
   return (
     <div className="plan-body">
-      {goal && <div className="plan-goal"><h3>What counts as success</h3><p>{goal}</p></div>}
       {rows.length > 0 && <dl className="plan-facts">
-        {rows.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{plan.brief![key]}</dd></div>)}
+        {rows.map(([key, label, icon]) => (
+          <div key={key} className={key === "done" ? "plan-target" : undefined}>
+            <dt>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+                strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{icon}</svg>
+              {label}
+            </dt>
+            <dd>{plan.brief![key]}</dd>
+          </div>
+        ))}
       </dl>}
       {plan.change && <div><h3>What changed</h3><p>{plan.change}</p></div>}
       {assumptions.length > 0 && <section className="plan-review">
@@ -165,7 +180,7 @@ function Brief({ plan, rest, pending }: { plan: Plan; rest: string; pending: boo
         <ul>{assumptions.map((a, i) => <li key={i}>
           {pending ? <button type="button" className="plan-assume"
             onClick={() => fillComposer(`Not quite: "${a}". Actually, `)}>
-            <span>{a}</span><strong>Revise</strong></button> : <p>{a}</p>}
+            <span>{a}</span><strong>Edit</strong></button> : <p>{a}</p>}
         </li>)}</ul>
       </section>}
       {(rest || plan.recipe) && <details className="plan-more">
