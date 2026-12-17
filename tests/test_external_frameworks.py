@@ -227,16 +227,31 @@ class Cfg:
         self.__dict__.update(kw)
 
 
+class HF:
+    """What the runners use of an HF trainer besides train and save_model: its args and its callbacks."""
+
+    @property
+    def args(self):
+        return self.__dict__.setdefault("_args", types.SimpleNamespace())
+
+    @args.setter
+    def args(self, value):
+        self.__dict__["_args"] = value
+
+    def add_callback(self, cb):
+        self.__dict__.setdefault("added", []).append(cb)
+
+
 def test_trl_rl_is_grpo_with_dr_grpo_advantages_and_opentrains_reward(runners, monkeypatch, tmp_path, capsys):
     made = {}
 
-    class GRPOTrainer:
+    class GRPOTrainer(HF):
         def __init__(self, model, reward_funcs, args, train_dataset, peft_config, callbacks):
             made.update(model=model, args=args, data=train_dataset, lora=peft_config)
             self.reward, self.cb = reward_funcs, callbacks[0]
             self.state = types.SimpleNamespace(global_step=0, max_steps=args.max_steps)
 
-        def train(self):
+        def train(self, resume_from_checkpoint=None):
             rows = list(made["data"])
             scores = self.reward([r["prompt"] for r in rows], [[{"role": "assistant", "content": "2"}]] * len(rows),
                                  completion_ids=[[1, 2]] * len(rows), reference=[r["reference"] for r in rows],
@@ -268,12 +283,12 @@ def test_trl_rl_is_grpo_with_dr_grpo_advantages_and_opentrains_reward(runners, m
 def test_trl_opd_is_gkd_fully_on_policy_with_reverse_kl(runners, monkeypatch, tmp_path):
     made = {}
 
-    class GKDTrainer:
+    class GKDTrainer(HF):
         def __init__(self, model, teacher_model, args, train_dataset, peft_config, callbacks):
             made.update(teacher=teacher_model, args=args, data=list(train_dataset))
             self.state = types.SimpleNamespace(global_step=2)
 
-        def train(self):
+        def train(self, resume_from_checkpoint=None):
             pass
 
         def save_model(self, out):
@@ -295,11 +310,11 @@ def test_trl_opd_is_gkd_fully_on_policy_with_reverse_kl(runners, monkeypatch, tm
 
 
 def test_a_runner_that_leaves_no_adapter_fails(runners, monkeypatch, tmp_path, capsys):
-    class T:
+    class T(HF):
         def __init__(self, **kw):
             self.state = types.SimpleNamespace(global_step=0)
 
-        def train(self):
+        def train(self, resume_from_checkpoint=None):
             pass
 
         def save_model(self, out):
@@ -476,12 +491,12 @@ class TraceTok:
 def test_trl_sft_keeps_tool_calls_and_trains_on_every_assistant_turn(runners, monkeypatch, tmp_path):
     made = {}
 
-    class SFTTrainer:
+    class SFTTrainer(HF):
         def __init__(self, model, args, train_dataset, peft_config, callbacks):
             made.update(args=args, data=list(train_dataset))
             self.state = types.SimpleNamespace(global_step=1, max_steps=1)
 
-        def train(self):
+        def train(self, resume_from_checkpoint=None):
             pass
 
         def save_model(self, out):
@@ -511,6 +526,55 @@ def test_trl_sft_keeps_tool_calls_and_trains_on_every_assistant_turn(runners, mo
                                "completion": [{"role": "assistant", "content": "2"}]}
 
 
+@pytest.mark.parametrize("method", ["sft", "rl"])
+def test_a_trl_run_saves_on_the_volume_and_goes_on_from_resume_from(runners, monkeypatch, tmp_path, capsys, method):
+    made = {}
+
+    class Trainer(HF):
+        def __init__(self, model, args, train_dataset, peft_config, callbacks, reward_funcs=None):
+            self.state = types.SimpleNamespace(global_step=0, max_steps=2)
+
+        def train(self, resume_from_checkpoint=None):
+            made["resume"], made["args"], made["added"] = resume_from_checkpoint, self.args, self.added
+            self.state.global_step = 7
+            self.added[0].on_save(self.args, self.state, None)  # the trainer saved: OpenTrain hears of it
+
+        def save_model(self, out):
+            Path(out).mkdir(parents=True, exist_ok=True)
+            Path(out, "adapter_config.json").write_text("{}")
+
+    monkeypatch.setitem(sys.modules, "trl", types.SimpleNamespace(SFTConfig=Cfg, SFTTrainer=Trainer,
+                                                                  GRPOConfig=Cfg, GRPOTrainer=Trainer))
+    import checkpoints
+    import trl_run
+
+    before = tmp_path / "adapters" / "job-a" / "checkpoints"
+    for n, whole in ((4, True), (6, False)):  # step 6 was cut off while saving: never resumed from
+        (before / f"checkpoint-{n}").mkdir(parents=True)
+        if whole:
+            (before / f"checkpoint-{n}" / checkpoints.HF_DONE).write_text("{}")
+    out = tmp_path / "adapters" / "job-b"
+    spec = {"method": method, "base_model": "Qwen/Qwen3.5-4B", "lora_rank": 8, "learning_rate": 1e-4, "epochs": 1,
+            "batch_size": 2, "max_tokens": 512,
+            "extra": {"resume_from": "job-a", "checkpoint_keep": 3, "device_batch": 2, "grader": GRADER}}
+    trl_run.run(spec, ROWS, str(out))
+    assert made["resume"] == str(before / "checkpoint-4")
+    assert made["args"].output_dir == str(out / "checkpoints") and made["args"].save_total_limit == 3
+    evs = _events(capsys)
+    assert {"event": "checkpoint", "step": 7, "path": str(out / "checkpoints" / "checkpoint-7")}.items() <= \
+        next(e for e in evs if e["event"] == "checkpoint").items()
+    assert evs[-1]["event"] == "summary" and evs[-1]["resumed_from"] == 4
+
+
+def test_a_framework_that_keeps_no_saves_refuses_resume_from():
+    frameworks.check(_spec(framework="trl", resume_from="job-a"), "modal")
+    frameworks.check(_spec("sft", framework="unsloth", resume_from="job-a"), "modal")
+    with pytest.raises(ValueError, match="cannot resume job-a.*leave resume_from out.*trl@modal"):
+        frameworks.check(_spec(framework="art", resume_from="job-a"), "modal")
+    with pytest.raises(ValueError, match="cannot resume"):
+        frameworks.check(_spec(framework="skyrl", resume_from="job-a"), "modal")
+
+
 def test_trl_on_modal_offers_sft_on_agent_traces(tmp_path):
     from opentrain.recipes.backends import check
 
@@ -521,12 +585,12 @@ def test_trl_on_modal_offers_sft_on_agent_traces(tmp_path):
 
 
 def test_trl_sft_passes_on_the_token_accuracy_it_logs(runners, monkeypatch, tmp_path, capsys):
-    class SFTTrainer:
+    class SFTTrainer(HF):
         def __init__(self, model, args, train_dataset, peft_config, callbacks):
             self.cb = callbacks[0]
             self.state = types.SimpleNamespace(global_step=0, max_steps=4)
 
-        def train(self):
+        def train(self, resume_from_checkpoint=None):
             self.state.global_step = 1
             self.cb.on_log(None, self.state, types.SimpleNamespace(), logs={"loss": 0.9, "mean_token_accuracy": 0.71})
 
@@ -588,12 +652,12 @@ def _unsloth(monkeypatch, made, trainers):
 
 
 def _trainer(made):
-    class Trainer:
+    class Trainer(HF):
         def __init__(self, model, args, train_dataset, callbacks, processing_class=None, **kw):
             made.update(model=model, args=args, data=list(train_dataset), kw=kw)
             self.args, self.state = args, types.SimpleNamespace(global_step=2, max_steps=2)
 
-        def train(self):
+        def train(self, resume_from_checkpoint=None):
             pass
 
         def save_model(self, out):

@@ -61,6 +61,9 @@ class External:
     gpus_per_job: int = 1
     traces: bool = False
     """Its SFT keeps agent traces whole (tool calls, tool results, every assistant turn)."""
+    resumes: bool = False
+    """Its runner saves on OpenTrain's cadence and before the time limit, and goes on from ``extra.resume_from``
+    (``common.durable``). A framework without it refuses ``resume_from`` instead of starting over silently."""
     note: str = ""
 
     def capabilities(self, trainer: str) -> Capabilities | None:

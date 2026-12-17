@@ -24,6 +24,7 @@ FRAMEWORK = External(
     docs="trl 1.19.0: SFTTrainer, GRPOTrainer(reward_funcs, peft_config), trl.experimental.gkd.GKDTrainer",
     env={"VLLM_ENABLE_V1_MULTIPROCESSING": "0"},
     traces=True,
+    resumes=True,
     note="OPD is GKD: the teacher loads next to the student on the same GPU and must share its tokenizer",
 )
 capabilities = FRAMEWORK.capabilities

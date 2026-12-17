@@ -48,6 +48,7 @@ FRAMEWORK = External(
     env={"UNSLOTH_DISABLE_STATISTICS": "1", "UNSLOTH_COMPILE_LOCATION": "/tmp/unsloth_compiled_cache",
          "VLLM_ENABLE_V1_MULTIPROCESSING": "0"},
     traces=True,
+    resumes=True,
     note="16-bit LoRA unless extra.load_in_4bit; RL samples on Unsloth's vLLM engine (one copy of the weights); "
          "OPD's teacher must share the student's tokenizer; a one-off compile before the first step",
 )

@@ -530,6 +530,8 @@ if MODE == "framework":
             elif ev.get("event") == "error":
                 error = ev
             else:
+                if ev.get("event") == "checkpoint":  # the runner saved on the volume: keep it past a crash
+                    vol.commit()
                 yield keep(ev)
         code = proc.wait()
         if error or code:
