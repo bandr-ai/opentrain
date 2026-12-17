@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api, Board as BoardT, ScoreRow, StageKey, TrainRun } from "../api";
 import { go, useApp } from "../App";
 import { ago, dur, Empty, Icon, money, pct, toast, toastError } from "../ui";
-import { fillComposer } from "./Composer";
+import { attachToComposer, fillComposer, IMAGE_TYPES, isImage } from "./Composer";
 import { DatasetView, GraderModal, NewDataset } from "./Data";
 import { RunEvalModal } from "./Evals";
 import { Playground, PromoteModal } from "./Models";
@@ -443,24 +443,39 @@ function ShipStage({ board }: { board: BoardT }) {
 
 // ------------------------------------------------------------------ drop a file anywhere
 
+const DATA_FILE = /\.(jsonl|json|csv|tsv|ndjson)$/i;
+
 export function DropZone() {
   const { setDataset } = useApp();
-  const [over, setOver] = useState(false);
+  // what is being dragged over the page: images go to the chat, a data file becomes a dataset
+  const [over, setOver] = useState<"image" | "data" | null>(null);
   const [file, setFile] = useState<File | null>(null);
   useEffect(() => {
     let depth = 0;
     const hasFile = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes("Files");
-    const enter = (e: DragEvent) => { if (hasFile(e)) { depth++; setOver(true); } };
-    const leave = (e: DragEvent) => { if (hasFile(e)) { depth = Math.max(0, depth - 1); if (!depth) setOver(false); } };
+    const kind = (e: DragEvent) => {
+      const items = [...(e.dataTransfer?.items || [])].filter((i) => i.kind === "file");
+      return items.length && items.every((i) => IMAGE_TYPES.includes(i.type)) ? "image" : "data";
+    };
+    const enter = (e: DragEvent) => { if (hasFile(e)) { depth++; setOver(kind(e)); } };
+    const leave = (e: DragEvent) => { if (hasFile(e)) { depth = Math.max(0, depth - 1); if (!depth) setOver(null); } };
     const overF = (e: DragEvent) => { if (hasFile(e)) e.preventDefault(); };
     const drop = (e: DragEvent) => {
       if (!hasFile(e)) return;
       e.preventDefault();
       depth = 0;
-      setOver(false);
+      setOver(null);
       if (document.querySelector(".modal")) return; // a dialog handles its own drops
-      const f = e.dataTransfer?.files?.[0];
-      if (f) setFile(f);
+      const files = [...(e.dataTransfer?.files || [])];
+      const pics = files.filter(isImage);
+      if (pics.length) {
+        if (!attachToComposer(pics)) toast("Open a chat to attach an image", true);
+        return;
+      }
+      const f = files[0];
+      if (!f) return;
+      if (DATA_FILE.test(f.name)) setFile(f);
+      else toast(`${f.name} can't become a dataset: drop a .jsonl, .json, .csv or .tsv file, or an image to attach it to the chat`, true);
     };
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragleave", leave);
@@ -475,7 +490,8 @@ export function DropZone() {
   }, []);
   return (
     <>
-      {over && !document.querySelector(".modal") && <div className="dropping"><div>drop to make a dataset</div></div>}
+      {over && !document.querySelector(".modal") && <div className="dropping"><div>
+        {over === "image" ? "Drop to attach to the chat" : "Drop a data file to make a dataset"}</div></div>}
       {file && <NewDataset file={file} onClose={() => setFile(null)} onCreated={(n) => { setFile(null); setDataset(n); go("s", "data"); }} />}
     </>
   );

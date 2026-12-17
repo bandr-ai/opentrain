@@ -12,6 +12,18 @@ from typing import Any
 from opentrain.kernel.llm import Delta, Event, Finish, Native, ProviderError, Reasoning, Request, ToolCall, Usage
 
 
+def _result_content(c: dict[str, Any]) -> Any:
+    """A tool result's content: its text, and the picture when it is a ``read`` of an image (read from disk now)."""
+    from opentrain.kernel import images
+
+    text = c["output"] or "(no output)"
+    img = images.payload({"image": {"path": c["image"]}}) if c.get("image") else None
+    if not img:
+        return text
+    return [{"type": "text", "text": text},
+            {"type": "image", "source": {"type": "base64", "media_type": img[0], "data": img[1]}}]
+
+
 def _messages(req: Request) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for m in req.messages:
@@ -30,7 +42,7 @@ def _messages(req: Request) -> list[dict[str, Any]]:
                 out.append({"role": "assistant", "content": content})
         elif m["role"] == "tool":
             out.append({"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": c["id"], "content": c["output"] or "(no output)",
+                {"type": "tool_result", "tool_use_id": c["id"], "content": _result_content(c),
                  "is_error": bool(c.get("is_error"))} for c in m["content"]]})
         else:
             out.append({"role": "user", "content": [{"type": "text", "text": c["text"]} for c in m["content"]

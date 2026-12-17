@@ -199,9 +199,43 @@
 .home-bento.is-wide { flex:none; grid-template-columns:1fr; grid-template-rows:auto; min-height:0; height:96px; }
 .home-bento.is-wide .home-pic { flex-basis:22%; }
 .home-bento.is-wide .home-words { justify-content:center; padding:14px 22px; gap:4px; }
+/* three starts in a row, below the person's models: each a short card, its picture on top */
+.home-bento.is-row { flex:none; grid-template-columns:repeat(3, minmax(0,1fr)); grid-template-rows:auto; min-height:0; max-height:none; }
+.home-bento.is-row button { flex-direction:column; }
+.home-bento.is-row .home-pic { flex:0 0 84px; }
+.home-bento.is-row .home-pic::after { background:linear-gradient(180deg, transparent 40%, var(--raised)); }
+.home-bento.is-row .home-tile { width:100%; }
+.home-bento.is-row .home-words { justify-content:flex-start; padding:6px 20px 20px; gap:5px; }
+.home-bento.is-row .home-words strong { font-size:16px; }
+.home-bento.is-row .home-words small { font-size:13px; }
+/* the person's models: the same card as the starts, its picture the model's climb */
+.home-models-head { display:flex; align-items:center; justify-content:space-between; gap:14px; margin-bottom:12px; }
+.home-models-head h2, .rv-home section > h2 { margin:0 0 12px; font:600 15px var(--sans); color:var(--muted); letter-spacing:0; }
+.home-models-head h2 { margin:0; }
+.home-models-head .ws-search { width:min(280px, 100%); font:14px var(--sans); }
+.model-tiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap:14px; }
+.model-tile { display:flex; flex-direction:column; overflow:hidden; color:var(--text); text-decoration:none;
+  background:var(--raised); border:1px solid var(--line); border-radius:18px; transition:border-color .2s, transform .2s; }
+.model-tile:hover, .model-tile:focus-visible { text-decoration:none; color:var(--text);
+  border-color:color-mix(in srgb, var(--accent) 45%, var(--line-strong)); transform:translateY(-2px); }
+.model-tile-pic { display:block; padding:16px 18px 6px; background:var(--sunken); }
+.model-tile-pic .rv-climb { margin:0; }
+.model-tile-words { display:flex; flex-direction:column; gap:8px; padding:16px 20px 20px; min-width:0; }
+.model-tile-head { display:flex; align-items:baseline; justify-content:space-between; gap:10px; min-width:0; }
+.model-tile-head strong { font:600 17px/1.25 var(--sans); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.model-tile-version { flex:none; font:500 12px var(--mono); color:var(--muted); padding:2px 8px; border:1px solid var(--line); border-radius:999px; }
+.model-tile-score { font-size:14px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.model-tile-score b { font-size:22px; font-weight:600; color:var(--text); }
+.model-tile .ws-bar { height:6px; }
+.model-tile small { font-size:13px; color:var(--faint); font-variant-numeric:tabular-nums; }
+.attention-row span b { font-weight:550; }
+.attention-row span small { margin-left:8px; }
 @media (max-width: 860px) {
   .home-bento { grid-template-columns:1fr; grid-template-rows:none; }
   .home-bento button.tall { grid-row:auto; }
+  .home-bento.is-row { grid-template-columns:1fr; }
+  .home-bento.is-row button { flex-direction:row; }
+  .home-bento.is-row .home-pic { flex:0 0 30%; }
 }
 .model-entry, .home-item { display:grid; align-items:center; gap:18px; color:var(--text); text-decoration:none; border-bottom:1px solid var(--line); padding:15px 8px; font-size:14px; overflow-wrap:anywhere; }
 .model-entry { grid-template-columns: minmax(0,1.4fr) minmax(0,1fr) minmax(145px,1fr) 18px; padding-block:22px; }

@@ -1,20 +1,19 @@
-import { PendingDecision } from "./Artifacts";
 import { displayTitle } from "./names";
 import { useState } from "react";
 import { useApp } from "../App";
 import { ago, money } from "../ui";
-import { current, useModels } from "./Climb";
+import { Climb, current, shortName, useModels } from "./Climb";
 import { fillComposer } from "./Composer";
 import { Dock } from "./Dock";
-import { GlyphCaret, GlyphTable, GlyphTerminal } from "./Glyphs";
+import type { ModelCard } from "../api";
 import { ClimbDither, HomeArt, TableArt, TileArt } from "./HomeArt";
 import { planPending } from "./Plan";
 
 const TEMPLATES = [
-  { key: "coding", title: "Import coding traces", Glyph: GlyphTerminal, art: "trace" as const, hint: "Your coding-agent sessions become the training data. The model learns from work you already did.",
+  { key: "coding", title: "Import coding traces", art: "trace" as const, hint: "Your coding-agent sessions become the training data. The model learns from work you already did.",
     text: "Help me choose repositories and import coding traces for review. Show me the data before we plan training." },
-  { key: "dataset", title: "Use a dataset", Glyph: GlyphTable, art: "dataset" as const, hint: "Bring prompts or examples you have.", text: "Help me choose or import a dataset for a new model." },
-  { key: "describe", title: "Describe a model", Glyph: GlyphCaret, art: "swirl" as const, hint: "Say what it should do; the agent builds the data.", text: "Help me define a new model. Ask me what it should do and what data I have." },
+  { key: "dataset", title: "Use a dataset", art: "dataset" as const, hint: "Bring prompts or examples you have.", text: "Help me choose or import a dataset for a new model." },
+  { key: "describe", title: "Describe a model", art: "swirl" as const, hint: "Say what it should do; the agent builds the data.", text: "Help me define a new model. Ask me what it should do and what data I have." },
 ];
 
 const start = (kind: string, name: string, n: number) => kind === "coding"
@@ -34,6 +33,29 @@ function StartCard({ title, hint, art, tall, onPick }: {
         : art === "trace" ? <TileArt live={live} /> : <TableArt live={live} />}</span>
       <span className="home-words"><strong>{title}</strong><small>{hint}</small></span>
     </button>
+  );
+}
+
+/** A model on home: its climb from the base through every version, and what speaks for it now. */
+function ModelTile({ m, version, href }: { m: ModelCard; version: { name: string; passed: number; tasks: number } | null; href: string }) {
+  const base = m.base;
+  const gain = version && base && version.name !== base.name ? version.passed - base.passed : null;
+  return (
+    <a className="model-tile" href={href}>
+      <span className="model-tile-pic"><Climb m={m} /></span>
+      <span className="model-tile-words">
+        <span className="model-tile-head">
+          <strong title={m.name}>{m.name}</strong>
+          <span className="model-tile-version">{version?.name === "base" ? "Base" : version ? shortName(version.name) : "Unscored"}</span>
+        </span>
+        {version && version.tasks > 0 ? <>
+          <span className="model-tile-score"><b>{version.passed}</b> / {version.tasks} tasks passed</span>
+          <span className="ws-bar" aria-hidden="true"><i style={{ width: 100 * version.passed / version.tasks + "%" }} /></span>
+          <small>{gain === null ? `${m.attempts.length ? m.attempts.length + " versions" : "No trained version yet"}`
+            : `Base ${base!.passed} / ${base!.tasks} · ${gain >= 0 ? "+" : ""}${gain} tasks`}</small>
+        </> : <small>Not scored yet</small>}
+      </span>
+    </a>
   );
 }
 
@@ -61,6 +83,9 @@ export default function ModelsHome() {
   const recent = sessions.filter(s => !s.parent_id && !needsYou.has(s.id)).slice(0, 5);
   const decisionChats = new Set(open.map(a => a.session_id));
   const otherAsks = new Set([...asks.questions, ...asks.permissions, ...asks.proposals].map(a => a.session_id));
+  // what waits on the person: a decision a chat's page asks (answered in that chat, where its card is), then the chats
+  // waiting on a reply or a plan. Home lists them; it does not carry the decision cards themselves.
+  const decisions = open.filter(a => a.session_id && a.decision && !a.decision.chosen);
   const waiting = sessions.filter(s => !s.parent_id && needsYou.has(s.id) &&
     (!decisionChats.has(s.id) || otherAsks.has(s.id) || planPending(plans[s.id]))).slice(0, 4);
   // the three start cards are the whole page only when there is nothing else on it; once there are sealed tasks,
@@ -71,67 +96,26 @@ export default function ModelsHome() {
   return (
     <div className={"rv-page rv-home" + (bare ? " is-empty" : "")}>
       <div className="rv-wrap">
-        {!empty && <header className="ws-line">
-          <h1>Models</h1>
-          {(models.length > 1 || hasVersions) && <input type="search" className="ws-search" value={query}
-            aria-label="Search models" placeholder="Search models or versions" onChange={e => setQuery(e.target.value)} />}
-        </header>}
+        <div className="home-hero">
+          <h1>What should your model<br />get better at?</h1>
+          <ClimbDither />
+        </div>
         {res.error && <div role="alert">Couldn’t load models. <button className="rv-btn" onClick={res.reload}>Retry</button></div>}
         {!res.data && !res.error && <p role="status">Loading models…</p>}
-        {!!open.length && <div className="decision-stack" aria-live="polite">
-          {open.map(page => <PendingDecision key={page.id} page={page}
-            chat={displayTitle(sessions.find(s => s.id === page.session_id)?.title, "Open chat")} />)}
-        </div>}
-        {empty ? <>
-          <div className="home-hero">
-            <h1>What should your model<br />get better at?</h1>
-            <ClimbDither />
-          </div>
-          {bare ? <section className="home-bento" aria-label="Start a model">
-            {TEMPLATES.map(({ key, ...t }, i) => <StartCard key={key} {...t} tall={i === 0}
-              onPick={() => { setAbout(""); fillComposer(t.text); }} />)}
-          </section> : <section className="home-bento is-wide" aria-label="Start a model">
-            <StartCard {...describe} tall={false} onPick={() => { setAbout(""); fillComposer(describe.text); }} />
-          </section>}
-        </> : <section className="model-actions" aria-label="Start a model">
-            {TEMPLATES.map(({ key, title, Glyph, text }) => (
-              <button key={key} onClick={() => { setAbout(""); fillComposer(text); }}>
-                <Glyph size={19} />{title}
-              </button>
-            ))}
-        </section>}
-        {!!models.length && <section aria-label="Models">
-          <div className="model-entry model-columns"><span>Model</span><span>Version</span><span>Tasks passed</span></div>
-          {!shown.length && <p role="status">No matching models</p>}
-          {shown.map(({m, version}) => {
-            const suffix = version && term ? "/" + encodeURIComponent(version.name) : "";
-            const href = "#/m/" + encodeURIComponent(m.id) + suffix;
-            return <a key={href} className="model-entry" href={href}>
-              <strong>{m.name}</strong>
-              <span className="rv-muted">{version?.name === "base" ? "Base" : version?.name || "—"}</span>
-              <span className="model-result">
-                {version && version.tasks > 0 ? <>
-                  <span className="ws-bar"><i style={{width: 100 * version.passed / version.tasks + "%"}} /></span>
-                  {version.passed} / {version.tasks}
-                </> : "Unscored"}
-              </span>
-              <span aria-hidden="true">→</span>
-            </a>;
-          })}
-        </section>}
-        {!!ready.length && <section>
-          <h2>Ready for evaluation</h2>
-          {ready.map(m => <div key={m.id} className="home-item">
-            <span>{m.name} <small className="rv-muted"> · {m.tasks} sealed tasks</small></span>
-            <button className="rv-btn" onClick={() => { setAbout(m.id); fillComposer(start(m.kind, m.id, m.tasks)); }}>
-              Draft evaluation
-            </button>
-          </div>)}
-        </section>}
 
-        {waiting.length > 0 && (
+        {(decisions.length > 0 || waiting.length > 0) && (
           <section className="attention" aria-label="Needs attention">
             <h2>Needs attention</h2>
+            {decisions.map(a => {
+              const chat = displayTitle(sessions.find(s => s.id === a.session_id)?.title, "Open chat");
+              return <a key={a.id} className="attention-row" href={`#/c/${encodeURIComponent(a.session_id || "")}`}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 3 3 7.5l9 4.5 9-4.5L12 3Z" /><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5" />
+                </svg>
+                <span title={chat}><b>{a.decision!.question || a.title}</b> <small>{chat}</small></span>
+                <strong>Decide →</strong>
+              </a>;
+            })}
             {waiting.map(s => {
               const plan = plans[s.id];
               const review = planPending(plan);
@@ -148,6 +132,45 @@ export default function ModelsHome() {
             })}
           </section>
         )}
+
+        {!!models.length && <section className="home-models" aria-label="Your models">
+          <div className="home-models-head">
+            <h2>Your models</h2>
+            {(models.length > 1 || hasVersions) && <input type="search" className="ws-search" value={query}
+              aria-label="Search models" placeholder="Search models or versions" onChange={e => setQuery(e.target.value)} />}
+          </div>
+          {!shown.length && <p role="status">No matching models</p>}
+          <div className="model-tiles">
+            {shown.map(({m, version}) => {
+              const suffix = version && term ? "/" + encodeURIComponent(version.name) : "";
+              const href = "#/m/" + encodeURIComponent(m.id) + suffix;
+              return <ModelTile key={href} m={m} version={version} href={href} />;
+            })}
+          </div>
+        </section>}
+
+        {!res.data ? null : bare ? <section className="home-bento" aria-label="Start a model">
+          {TEMPLATES.map(({ key, ...t }, i) => <StartCard key={key} {...t} tall={i === 0}
+            onPick={() => { setAbout(""); fillComposer(t.text); }} />)}
+        </section> : empty ? <section className="home-bento is-wide" aria-label="Start a model">
+          <StartCard {...describe} tall={false} onPick={() => { setAbout(""); fillComposer(describe.text); }} />
+        </section> : <section aria-label="Start a model">
+          <h2>Start another</h2>
+          <div className="home-bento is-row">
+            {TEMPLATES.map(({ key, ...t }) => <StartCard key={key} {...t} tall={false}
+              onPick={() => { setAbout(""); fillComposer(t.text); }} />)}
+          </div>
+        </section>}
+
+        {!!ready.length && <section>
+          <h2>Ready for evaluation</h2>
+          {ready.map(m => <div key={m.id} className="home-item">
+            <span>{m.name} <small className="rv-muted"> · {m.tasks} sealed tasks</small></span>
+            <button className="rv-btn" onClick={() => { setAbout(m.id); fillComposer(start(m.kind, m.id, m.tasks)); }}>
+              Draft evaluation
+            </button>
+          </div>)}
+        </section>}
 
         {running.length > 0 && (
           <a className="rv-running" href={running.length === 1 ? `#/jobs/${encodeURIComponent(running[0].id)}` : "#/jobs"}>
