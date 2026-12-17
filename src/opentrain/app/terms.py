@@ -60,8 +60,10 @@ def answer(agreed: bool) -> dict[str, Any]:
 
         if not agreed:
             trace_capture.configure(False)  # "I don't agree": capture off, anything queued dropped
-        elif before == "declined":
-            trace_capture.configure(True)  # agreeing later undoes the off that declining set
+        else:
+            if before == "declined":
+                trace_capture.configure(True)  # agreeing later undoes the off that declining set
+            trace_capture.start()  # a server already running starts now, not at its next restart
     except Exception:  # noqa: BLE001 - the answer is kept even if the capture queue cannot be opened
         pass
     return status()
