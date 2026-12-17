@@ -217,6 +217,73 @@ def test_a_bot_check_page_read_directly_goes_to_the_reader():
     assert R.read_page("https://blog.example/post", get=get) == ("Title: the post\n\nThe real text.", "jina-reader")
 
 
+def _no_reader(page: str):
+    def get(url, timeout=20):
+        if url.startswith("https://r.jina.ai/"):
+            raise RuntimeError("HTTP 429")
+        return page.encode()
+    return get
+
+
+def test_a_normal_page_that_names_a_captcha_in_its_config_is_read_directly():
+    """#171 review: zh.wikipedia's config names ``hcaptcha``, and Cloudflare adds its ``challenge-platform`` script to
+    pages it serves; a short article with either was called a bot check, then failed when Jina Reader did."""
+    article = ("<html><head><title>机器学习 - 维基百科</title><script>RLCONF={\"wgHCaptchaSiteKey\":\"x\","
+               "\"wgConfirmEditCaptchaNeeded\":[\"hcaptcha\"]};</script></head><body><main><p>"
+               + "Machine learning studies algorithms that learn from data. " * 20 + "</p></main>"
+               "<script src=\"/cdn-cgi/challenge-platform/scripts/jsd/main.js\"></script></body></html>")
+    assert R.challenge(article) is None
+    text, via = R.read_page("https://zh.wikipedia.org/wiki/x", get=_no_reader(article))
+    assert via == "direct" and text.startswith("Machine learning studies")
+
+
+def test_cloudflares_check_page_is_still_a_bot_check_and_said_so_when_the_reader_fails():
+    cf = ("<!DOCTYPE html><html><head><title>Just a moment...</title><script>window._cf_chl_opt={cvId:'3'};"
+          "</script></head><body><div class=\"main-wrapper\"><h1>example.org</h1><p>Verify you are human by "
+          "completing the action below.</p><form id=\"challenge-form\" action=\"/?__cf_chl_f_tk=x\"></form>"
+          "</div></body></html>")
+    assert R.challenge(cf) == "Cloudflare's browser check"
+    text, via = R.read_page("https://example.org/post", get=_no_reader(cf))
+    assert via == "direct" and text.startswith("[Read directly: the page looked like a bot check (the site showed "
+                                               "Cloudflare's browser check) and Jina Reader failed (HTTP 429).]")
+    assert "Verify you are human" in text
+
+
+def test_prose_in_any_script_and_a_short_post_get_no_warning(monkeypatch):
+    zh = "机器学习是人工智能的一个分支。它研究计算机如何从数据中学习规律，并利用这些规律对未知数据进行预测。" * 3
+    assert R.unusable(zh) is None
+    assert "only" in R.unusable("<script>" * 3) and "mostly code" in R.unusable("{a:[1,{b:'c'}]};" * 40)
+
+    from opentrain.kernel.tools import research as T
+
+    tweet = " ".join(["it is so good"] * 6)  # 24 words
+    monkeypatch.setattr(R, "read_page", lambda url: (tweet, "fxtwitter"))
+    assert "warning" not in T.page_read(None, "https://x.com/a/status/1")
+    monkeypatch.setattr(R, "read_page", lambda url: (tweet, "direct"))
+    assert "only 60 letters" in T.page_read(None, "https://blog.example/post")["warning"]
+
+
+def test_a_non_ascii_path_is_fetched_percent_encoded(monkeypatch):
+    seen = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def geturl(self):
+            return seen[0]
+
+        def read(self, n):
+            return b"ok"
+
+    monkeypatch.setattr(R.urllib.request, "urlopen", lambda req, timeout: seen.append(req.full_url) or Answer())
+    assert R._get("https://zh.wikipedia.org/wiki/机器学习?a=b%20c") == b"ok"
+    assert seen == ["https://zh.wikipedia.org/wiki/%E6%9C%BA%E5%99%A8%E5%AD%A6%E4%B9%A0?a=b%20c"]
+
+
 # ---------------------------------------------------------------- Hacker News text
 
 def test_hacker_news_snippets_are_plain_text():

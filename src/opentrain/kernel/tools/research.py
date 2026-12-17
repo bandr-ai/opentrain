@@ -206,8 +206,9 @@ def page_read(ctx, url: str) -> Any:
         except Exception as exc:  # noqa: BLE001 - a page that does not answer is said plainly, not a crash
             raise ToolError(f"{url} did not answer: {str(exc)[:160]}") from None
         # the text always comes back: whether it is worth reading is the agent's call; a page that looks like
-        # navigation or embedded JSON carries a warning saying so (a card as its author wrote it never does)
-        why = None if via in ("hf-raw-card", "hf-card-data") else R.unusable(text)
+        # navigation or embedded JSON carries a warning saying so (a card as its author wrote it, a post or a
+        # thread read through its API never does)
+        why = None if via in ("hf-raw-card", "hf-card-data", "fxtwitter", "arctic-shift") else R.unusable(text)
         return {"url": url, "via": via, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS,
                 **({"warning": why} if why else {})}
 
