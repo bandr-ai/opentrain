@@ -4,10 +4,10 @@ GitHub signed by gh's login, links in any common form, alternatives under any ke
 from __future__ import annotations
 
 import pytest
+from test_recipe_design import RECIPE
 
 from opentrain.recipes import design as D
 from opentrain.recipes import research as R
-from test_recipe_design import RECIPE
 
 # ------------------------------------------------------------------ filing takes what was written
 
@@ -457,9 +457,10 @@ def test_mix_keys_find_the_dataset_they_mean_and_both_get_one_importable_name():
 
 
 def test_a_repo_counts_as_seen_when_a_page_inside_it_was_read_and_made_data_needs_no_link(tmp_path):
+    from test_recipe_design import _chat
+
     from opentrain.kernel.tools import recipe_design as RD
     from opentrain.kernel.tools.research import note_links
-    from tests.test_recipe_design import _chat
 
     ctx = _chat(tmp_path)
     note_links(ctx, {"url": "https://github.com/huggingface/trl/releases"}, {"url": "https://github.com/huggingface/trl/releases"})
