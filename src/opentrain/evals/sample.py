@@ -45,7 +45,11 @@ def attempt_task(task: Task, runner: AgentRunner, *, timeout: float = 900, test_
             return Attempt(task_id=task.task_id, model=getattr(runner, "name", "?"), passed=None, seconds=0.0,
                            error=f"runner crashed: {type(exc).__name__}: {exc}", end_reason="crashed")
         if not att.end_reason:
-            att.end_reason = "error" if att.error else "finished"
+            from opentrain.evals.evaluator import infra_error
+
+            # a CLI that never reached the model (plan limit, not logged in, network) left the tree untouched:
+            # grading it would score the endpoint as the model's fail
+            att.end_reason = ("model_error" if infra_error(att.error) else "error") if att.error else "finished"
         if not att.graded:  # the endpoint failed it, not the model: no verdict, never a 0
             att.passed = None
             return att

@@ -4,11 +4,13 @@ import { useEffect, useState } from "react";
 import { api, Job, Message, Part } from "../api";
 import { dur, Icon, Markdown, money, Monkey } from "../ui";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
+import { AutoMark, short } from "./Composer";
 
 // The conversation as it reads: messages, the steps the agent took (folded once done), its jobs.
 
 export function MessageView({ m, jobById, live = false }: { m: Message; jobById: Record<string, Job>; live?: boolean }) {
   const text = (ps: Part[]) => ps.filter((p) => p.type === "text").map((p) => p.text || "").join("\n");
+  if (m.hidden) return null;
   if (m.role === "user") return <div className="msg-user" aria-label="You wrote"><div>{text(m.parts)}</div></div>;
   if (m.role === "synthetic") {
     return <SynthLine text={text(m.parts)} />;
@@ -17,7 +19,9 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
   const took = m.time?.completed && m.time?.created ? m.time.completed - m.time.created : null;
   const words = text(m.parts).trim();
   return (
-    <div className="msg-ai">
+    <div className={`msg-ai${m.auto_report ? " ar-report" : ""}`}>
+      {m.auto_report && <div className="ar-report-h"><AutoMark /> Autoresearch report
+        {m.auto_report.minutes ? <span> · {short(m.auto_report.minutes)}</span> : null}</div>}
       <span className="msg-avatar" aria-hidden="true"><Monkey size={20} mood={live ? "working" : "idle"} /></span>
       {groupSteps(m.parts).map((g) => {
         if (Array.isArray(g)) return <Steps key={g[0].id} parts={g} />;

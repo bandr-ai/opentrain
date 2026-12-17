@@ -485,7 +485,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         mod = load_app(OT_MODAL_MODE="train", OT_TRAIN_GPU=json.dumps(ask), OT_LOOP_GPU=json.dumps(ask))
         # OpenTrain's own loop for the sampling methods, and for SFT that needs it: weighted transcripts (agent
         # RL) or a start from an earlier adapter; TRL's trainer for plain SFT
-        own = spec.method != "sft" or spec.extra.get("own_loop") or spec.extra.get("init_from")
+        own = spec.method != "sft" or spec.extra.get("own_loop") or spec.extra.get("init_from") or any("advantage" in r for r in rows)
         fn = mod.train_loop if own else mod.train
     store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}"
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")

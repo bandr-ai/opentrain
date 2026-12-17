@@ -579,9 +579,12 @@ def local_attempt(task: Any, folder: Path, teacher: Teacher, trial_dir: Path, ca
                                    [first, *(e for e in events if e.get("type") in ("user", "assistant"))]))
             result = next((e for e in reversed(events) if e.get("type") == "result"), None)
             usage = _usage(result) if result else (0, 0, 0.0)
-            if timed_out:
-                return trial(0.0, f"Claude Code ran past the task's agent cap ({cap:.0f} s)", "AgentTimeoutError",
-                             usage)
+            if timed_out:  # graded on what it left, as Harbor grades a timed-out agent: its tests run next
+                verdict = workspace.run_tests(task, ws, task.timeout)
+                (trial_dir / "verifier").mkdir(exist_ok=True)
+                (trial_dir / "verifier" / "output.txt").write_text(verdict.output)
+                return trial(1.0 if verdict.passed else 0.0, f"Claude Code ran past the task's agent cap ({cap:.0f} s)",
+                             "AgentTimeoutError", usage)
             if limit_in((out or "").splitlines()[-50:]) or (result is None and PLAN_LIMIT.search((err or "")[-2000:])):
                 return trial(None, f"plan limit: {str((result or {}).get('result') or err)[:300]}",
                              "ApiUsageLimitError", usage)
