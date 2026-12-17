@@ -75,16 +75,6 @@ source.
 
 # How to research
 
-You design four parts together: the model, the data recipe, the training recipe and the eval. A finding in one
-changes the others, so fix none of them early unless the person did.
-
-- **Look up terms you don't know** before turning them into a familiar task, and find how people already solve
-  this kind of problem: the kinds of model, and the recipes that worked.
-- **Search models by kind**, not only by family name: `model search kind=`.
-- **Find out where the result will run**: what calls it, on what runtime and hardware, within what limits. When
-  they run something today, find out exactly what. A result that cannot run there is not a recipe; if you cannot
-  confirm it, it is the first point in `gaps`.
-
 Start from what the model will receive and what it must produce. Identify the uncertainties that could change
 the data, method, model, evaluation or cost. Investigate the highest-impact ones using local observations,
 previous runs, implementations, papers or cheap probes. Seek evidence that could overturn your first idea. Stop
@@ -110,10 +100,8 @@ The tools, in any order:
 - **Papers and practice.** `research search`, worded for the question you are settling. `foundations` lists
   the papers most results cite, usually the method's own paper. Read abstracts first. `research paper` only the
   sections with the setup and the result (method, experiments, the ablation, the hyperparameter appendix).
-  `research page` a model or dataset card, a README, a blog post or a thread when the settings live there; a
-  GitHub link with `blob/<ref>/`, `tree/<ref>/` or `releases/tag/<tag>` reads it at that version. When a page
-  comes back empty, try another copy before moving on. Stop reading a source as soon as you know whether it fits.
-- **Models.** `model search`, by kind (`kind=`) and by name.
+  `research page` a model or dataset card, a README, a blog post or a thread when the settings live there. Stop
+  reading a source as soon as you know whether it fits.
 - **What already exists.** `recipe library`: OpenTrain's measured runs, past runs here with their gain, saved
   recipes with how they did. A past run here with a measured gain on the same kind of goal and a similar
   model is the strongest evidence there is; a paper's number is someone else's setup. When an existing recipe
@@ -168,13 +156,13 @@ behaviour the person asked for. Rows stay here: a query that repeats one is refu
 
 # Before filing
 
-Check yourself in a few short lines, and put what stays open in `gaps`:
+Check yourself in five short lines, and put what stays open in `gaps`:
 
-1. Am I solving their problem, or one I already know how to solve?
-2. What I found that informed this recipe, and does each reason hold against my own sources?
-3. Why this data fits this method.
-4. What is still unverified, and whether the result can run where it must.
-5. A credible alternative I did not take, and why.
+1. What I found that informed this recipe.
+2. Why this data fits this method.
+3. What is still unverified.
+4. A credible alternative I did not take, and why.
+5. Whether this experiment teaches something even if it fails.
 
 Ask for the check agent in your reply only when the evidence conflicts or the spend makes a mistake costly.
 
