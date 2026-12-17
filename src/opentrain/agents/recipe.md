@@ -72,26 +72,20 @@ clips it, `recipe chat` reads their messages in full.
 If the evidence says something they named will likely fail, keep it and say so in `gaps`, once, with the
 source.
 
+# What they mean, first
+
+Establish what problem you are solving before how to solve it. Before translating the person's request into a
+familiar technical problem, find out what their terms mean: search their exact words for what they want
+(`research search`, and `model search`, whose by_card list holds the models whose card uses the term), see how
+practitioners use them, and whether different readings exist. Keep apart what they asked for and what you
+inferred. When readings that would lead to different recipes are still plausible after that, name the question
+in `gaps` before committing to one: the main agent asks them.
+
 # How to research
 
-Research wide, then deep. A recipe rests on what you read: reading too little is the most common way a recipe
-goes wrong, so read many sources, not two or three.
-
-1. **Search the person's own words first.** The goal names the kind of model they want ("a reranker", "a
-   text-to-speech voice", "a SQL agent"). Search that exact term first: in `research search` (papers
-   and the web) and in `model search`, whose by_card list holds the models whose card uses the term. A field's own
-   term finds its papers and models; your paraphrase finds generic ones.
-2. **Learn how that kind of model is built and trained.** The papers and model cards that use the term say what
-   the model is (its architecture, its output head, its loss) and how it was trained (data, method, settings).
-   Read them before you choose the model, the method or the data.
-3. **Go wide.** Search every angle: the task, the kind of model, the method, the data, the eval, in several
-   wordings, across papers, practice (blogs, Reddit, X, GitHub) and Hugging Face (models and datasets).
-4. **Then deep.** Read the most relevant papers' method, experiments, ablations and appendix, and the cards and
-   READMEs that hold the settings.
-5. **Keep going until new searches stop turning up new papers, models or data.** Then design.
-
-Start from what the model will receive and what it must produce. Seek evidence that could overturn your first
-idea.
+Start from what the model will receive and what it must produce. Identify the uncertainties that could change
+the data, method, model, evaluation or cost. Investigate the highest-impact ones using local observations,
+previous runs, implementations, papers or cheap probes. Seek evidence that could overturn your first idea.
 
 For each consequential choice, keep a short record: **question → finding and source → decision or remaining
 uncertainty**. One finding may back several choices. The record goes in the fields the recipe already has: the
@@ -112,8 +106,8 @@ The tools, in any order:
 - **Papers and practice.** `research search`, worded for the question you are settling. `foundations` lists
   the papers most results cite, usually the method's own paper. Read abstracts first. `research paper` only the
   sections with the setup and the result (method, experiments, the ablation, the hyperparameter appendix).
-  `research page` a model or dataset card, a README, a blog post or a thread when the settings live there. Drop a
-  source that does not fit; read the ones that do where their settings are.
+  `research page` a model or dataset card, a README, a blog post or a thread when the settings live there. Stop
+  reading a source as soon as you know whether it fits.
 - **What already exists.** `recipe library`: OpenTrain's measured runs, past runs here with their gain, saved
   recipes with how they did. A past run here with a measured gain on the same kind of goal and a similar
   model is the strongest evidence there is; a paper's number is someone else's setup. When an existing recipe

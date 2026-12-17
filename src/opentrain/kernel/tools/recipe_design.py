@@ -193,8 +193,9 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
               "that has no source):",
               f"- Data: {known['data']}",
               f"- Method and settings: {known['method']}",
-              "", "Search with these facts and the task in your own words, never the person's messages, code, repo "
-              "names or data: " + known["context"],
+              "", "Search first for what their words mean: the terms they used for what they want, as they wrote "
+              "them. Then search with these facts and the task. Never put their code, repo names, data or private "
+              "details in a query: " + known["context"],
               "", "Every choice in the recipe needs a source: what the person said or approved in the plan, a "
               "measured run, or a page or paper you opened or a search returned in this design; an OpenTrain default "
               "is marked as one. File with `recipe file`, then reply: the recommended recipe, what else you "
