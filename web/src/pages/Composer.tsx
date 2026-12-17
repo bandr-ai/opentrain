@@ -117,6 +117,18 @@ export function AutoMark({ size = 16, off = false, live = false }: { size?: numb
   );
 }
 
+/** The time left as a ring that empties clockwise: full until the clock starts. */
+function Ring({ rest }: { rest: number }) {
+  const r = 4.5, around = 2 * Math.PI * r;
+  return (
+    <svg className="ar-ring" width={12} height={12} viewBox="0 0 12 12" aria-hidden="true">
+      <circle cx={6} cy={6} r={r} className="ar-ring-bg" />
+      <circle cx={6} cy={6} r={r} className="ar-ring-fg" strokeDasharray={around}
+        strokeDashoffset={around * (1 - rest)} transform="rotate(-90 6 6)" />
+    </svg>
+  );
+}
+
 export type AutoState = {
   on: boolean; minutes: number | null; until?: number | null;
   /** the run hit its time limit: the work was stopped and the report written (or being written) */
@@ -166,7 +178,7 @@ function AutoPill({ state, setOn, setMinutes }: {
     if (m > 0 && m !== minutes) setMinutes(m);
   };
   const ends = minutes ? (running ? until! : Date.now() / 1000 + minutes * 60) : null;
-  const done = running ? Math.min(100, Math.max(0, 100 * (1 - left! / minutes!))) : null; // the pill's progress line
+  const rest = running ? Math.min(1, Math.max(0, left! / minutes!)) : 1; // the share of the time still left
 
   let cls = "ar-pill", time: string | null = null;
   let lead: ReactNode = <AutoMark off={!on && !cut} live={running && left! > 0} />;
@@ -189,8 +201,7 @@ function AutoPill({ state, setOn, setMinutes }: {
       <button type="button" ref={btn} className={cls} aria-haspopup="dialog" aria-expanded={open} aria-pressed={on}
         onClick={click} title={title}>
         {lead}<span>{label}</span>
-        {time && <span className="ar-t">{time}</span>}
-        {done !== null && <span className="ar-fill" style={{ width: `${done}%` }} />}
+        {time && <span className="ar-t">{minutes && <Ring rest={rest} />}{time}</span>}
       </button>
       {open && on && (
         <div className="ar-pop" role="dialog" aria-label="Autoresearch"
