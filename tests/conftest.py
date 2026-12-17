@@ -59,6 +59,18 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
     """Every test gets its own OpenTrain home: nothing a test does reaches ~/.opentrain."""
     monkeypatch.setenv("OPENTRAIN_HOME", str(tmp_path_factory.mktemp("opentrain-home")))
     monkeypatch.setenv("OPENTRAIN_SEARXNG", "off")  # no test starts a Docker container
+    monkeypatch.setenv("OPENTRAIN_CLAUDE_WEB", "off")  # nor runs Claude Code's web search
+    monkeypatch.setenv("OPENTRAIN_EXPLORE", "off")
+    monkeypatch.setenv("OPENTRAIN_RESEARCH", "off")  # `recipe design` goes straight to the recipe agent unless a test maps
+
+
+@pytest.fixture(autouse=True)
+def _no_meaning_search(monkeypatch):
+    """`recipe design` looks up the terms in the person's own words on the Hub before the agent starts: offline in
+    tests, finding none, unless a test fakes it."""
+    from opentrain.kernel.tools import recipe_design
+
+    monkeypatch.setattr(recipe_design, "_tagged", lambda phrase: [])
 
 
 @pytest.fixture(autouse=True)

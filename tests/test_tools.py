@@ -308,7 +308,8 @@ def test_a_fourth_running_subagent_starts_with_a_question(live):
     t = _until(lambda: next((p["tool"] for p in _parts(c, s["id"]) if p["type"] == "tool"
                              and p["tool"]["state"] == "completed"), None))
     assert "Started subagent" in t["output"]
-    assert ("4 subagents are now running in this chat (each can make up to 120 model calls). Is each one "
+    calls = max(a.steps for a in p.services["agents"].subagents())  # the most any subagent may make
+    assert (f"4 subagents are now running in this chat (each can make up to {calls} model calls). Is each one "
             "needed?") in t["output"]
     started = [j for j in p.services["jobs"].list(s["id"]) if j["kind"] == "subagent" and j.get("subagent_session")]
     assert len(started) == 1

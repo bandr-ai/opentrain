@@ -92,7 +92,7 @@ references/students.md). Pick one `ready_on` a connected trainer, say why in a l
 Ask only what to connect when none is.
 
 `recipe set` both recipes, with the idea under test:
-- **data**: what you found for their work and why each source fits, with its share and license; what is left
+- **data**: what you found for their work and why each source fits, with its share; what is left
   out (sealed tasks' sessions, sessions that did not end well, loops) and why. An ablation on the sealed
   personal eval (with vs without a source) settles a share you are unsure of.
 - **training**: rung 1 then rung 2 (SFT, then a keep-what-passes round); RL rounds (`run rl`, post-train

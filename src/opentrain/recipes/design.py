@@ -1,13 +1,15 @@
 """One training recipe, designed for a goal: what to train on, how, and how to tell it worked.
 
 The recipe agent writes it after searching datasets, papers and practice, and comparing what it found with
-the recipes that already exist (``library.existing``). ``check`` refuses a recipe that cannot be acted on or traced: a dataset with
-no link, licence or size, a training method with no source, no way to evaluate it. Every choice points to
-where it came from, so the recipe can be checked, trained from and published.
+the recipes that already exist (``library.existing``). ``check`` refuses only a recipe that cannot be acted on or
+traced: a dataset with no link, a training method with no source, no way to evaluate it, a mix that is no shares.
+Everything else is taken as written: no length limits, alternatives under any key names, links in any common form
+(``arXiv:2610.17205``, ``huggingface.co/...``), a mix value in words kept as a note. Every choice points to where
+it came from, so the recipe can be checked, trained from and published.
 
 It is the recipe that runs, not a description of one: ``data_recipe`` is the data builder's own recipe (filters
-and mix, ``recipes.data.recipe``) and ``training`` the method and settings ``run dataset`` trains with. Only a
-``custom`` recipe, which runs its own script, has steps in words (``data_steps``).
+and mix, ``recipes.data.recipe``) and ``training`` the method and settings ``run dataset`` trains with. Steps in
+words (``data_steps``) are run by a ``custom`` recipe's own script; with a built-in method they are notes.
 """
 
 from __future__ import annotations
@@ -23,9 +25,6 @@ from opentrain.recipes.defaults import METHODS
 CUSTOM = "custom"
 """A method OpenTrain has no built-in for (a speech model, another framework): run with ``run command``."""
 
-MAX_WORDS = 900
-
-
 class RecipeError(ValueError):
     pass
 
@@ -34,10 +33,11 @@ class RecipeError(ValueError):
 class Dataset:
     name: str
     url: str
-    license: str
-    size: str
-    """Rows, hours, tokens: as the card states it."""
-    use: str
+    license: str = ""
+    """Kept for recipes filed before 2026-12-17; no longer asked for or shown."""
+    size: str = ""
+    """Rows, hours, tokens: as the card states it, when it does."""
+    use: str = "train"
     """What it is for in this recipe: 'train', 'eval', or a short role ('accent coverage', 'hard cases')."""
 
 
@@ -61,7 +61,8 @@ class Recipe:
     base_model: str
     datasets: list[Dataset]
     data_steps: list[str]
-    """Custom recipes only: what its own script does to the data, in words."""
+    """What is done to the data, in words: a custom recipe's own script runs them; with a built-in method they are
+    notes beside ``data_recipe`` (shown as such)."""
     method: str
     settings: dict[str, Any]
     why: str
@@ -81,6 +82,17 @@ class Recipe:
     suggest_model: dict[str, str] = field(default_factory=dict)
     """Optional: another model the evidence favours, ``{model, why, url}``. Shown as a suggestion; nothing switches
     to it. The recipe trains the chat's model (``base_model``) either way."""
+    meant: dict[str, str] = field(default_factory=dict)
+    """What the recipe took the person's term to mean, ``{term, means, url}``: shown first, so a misreading is seen
+    and corrected in a line. Required when their words hold a term models are tagged with."""
+    asked_for: dict[str, Any] = field(default_factory=dict)
+    """What kind of model the person's words name and whether this recipe builds it, ``{what, main, instead, url}``:
+    ``main`` true when the training builds that kind; when false, ``instead`` is the reason and ``url`` the opened
+    source that shows it. Shown first, so a substitution is never quiet."""
+    baseline: dict[str, str] = field(default_factory=dict)
+    """The conventional option the eval compares the main experiment against, ``{option, why}``."""
+    keep: str = ""
+    """Which of the two is kept, and by what measure (accuracy, latency, calibration, cost on their task)."""
     data_recipe: dict[str, Any] = field(default_factory=dict)
     """The data builder's recipe the training set is built with: ``{filters, mix, traces}``; empty for the default."""
     replaces: str = ""
@@ -92,18 +104,6 @@ class Recipe:
         return d
 
 
-LIMITS = {"goal": 300, "base_model": 120, "model_why.why": 300, "suggest_model.why": 300, "datasets[].name": 120,
-          "datasets[].license": 80, "datasets[].size": 80, "datasets[].use": 120, "data_steps[]": 200, "how": 400,
-          "training.why": 400, "sources[].claim": 200, "alternatives[].option": 160, "alternatives[].why_not": 240,
-          "eval": 400, "gaps": 400}
-"""The longest each text may be, in characters: shown to the recipe agent before it writes (`recipe_help file`), so
-a recipe is written short once, not cut down one refusal at a time."""
-
-
-def limits_text() -> str:
-    return ", ".join(f"{k} {v}" for k, v in LIMITS.items())
-
-
 class _Problems(list):
     """What is wrong with a recipe, collected while it is read: one refusal lists every one, so one more filing
     fixes them all."""
@@ -113,11 +113,9 @@ class _Problems(list):
             raise RecipeError("; ".join(dict.fromkeys(self)))
 
 
-def _text(v: Any, name: str, cap: int = 400, required: bool = True, problems: list[str] | None = None) -> str:
+def _text(v: Any, name: str, required: bool = True, problems: list[str] | None = None) -> str:
     s = " ".join(str(v or "").split())
-    why = (f"{name} is missing" if required and not s else
-           # refused, not cut: a sentence cut short says something it did not mean
-           f"{name} is too long ({len(s)} characters): say it in under {cap}" if len(s) > cap else None)
+    why = f"{name} is missing" if required and not s else None
     if why and problems is None:
         raise RecipeError(why)
     if why:
@@ -127,19 +125,66 @@ def _text(v: Any, name: str, cap: int = 400, required: bool = True, problems: li
 
 SOURCE_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:", "said:", "approved:",
                 "default:")
-DATA_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:")
+DATA_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:", "generated:")
 """``project:<name>`` is the person's own data here: a dataset in this project by name, or ``project:traces``,
 ``project:attempts``, ``project:tasks`` for a coding project's sessions, agent attempts and mined tasks."""
 
 
 LINK_FORMS = {"https://": "https://…", "http://": "http://…", "project:": "project:<name>",
               "library:": "library:<id>", "run:": "run:<name>", "measured:": "measured:<note>",
-              "said:": "said:<their words>", "approved:": "approved:<step words>", "default:": "default:<what>"}
+              "said:": "said:<their words>", "approved:": "approved:<step words>", "default:": "default:<what>",
+              "generated:": "generated:<how it is made>"}
 """Each source kind as it is written, prefix included: the refusal shows these, so the fix is copied, not guessed."""
 
 
-def _link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS, problems: list[str] | None = None) -> str:
-    s = _text(v, name, 300, problems=problems)
+_ARXIV_REF = re.compile(r"^(?:arxiv\s*:?\s*|(?:https?://)?(?:www\.)?arxiv\.org/(?:abs|pdf|html)/)"
+                        r"(\d{4}\.\d{4,5}(?:v\d+)?)", re.I)
+_DOI_REF = re.compile(r"^(?:doi\s*:\s*)?(10\.\d{4,9}/\S+)$", re.I)
+_BARE_HOST = re.compile(r"^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/\S*)?$", re.I)
+_REPO_ID = re.compile(r"^(?:hf:)?([A-Za-z0-9][\w.-]*/[\w.-]+)$")
+_PREFIXES = {k[:-1]: k for k in ("said:", "approved:", "project:", "library:", "run:", "measured:", "default:",
+                                  "generated:")}
+_URL_HEAD = re.compile(r"^(https?://\S+?)[,;.]?\s+(.+)$")
+
+
+def normalize_link(v: Any, dataset: bool = False) -> str:
+    """A source as the agent wrote it, in the form filing reads: an arXiv id (``arXiv:2610.17205``, ``2610.17205``)
+    is its arxiv.org page, a DOI its doi.org page, a bare address (``huggingface.co/x``) gets ``https://``, a
+    Hugging Face id (``org/name``) its Hub page (a dataset's page under ``datasets``), ``Said: ...`` is ``said:``."""
+    s = " ".join(str(v or "").split())
+    if not s or s.startswith(SOURCE_KINDS):
+        return s
+    head, colon, rest = s.partition(":")
+    if colon and head.strip().lower() in _PREFIXES:
+        return _PREFIXES[head.strip().lower()] + rest.strip()
+    if m := _ARXIV_REF.match(s) or re.fullmatch(r"(\d{4}\.\d{4,5}(?:v\d+)?)", s):
+        return f"https://arxiv.org/abs/{m.group(1)}"
+    if m := _DOI_REF.match(s):
+        return f"https://doi.org/{m.group(1)}"
+    if _BARE_HOST.match(s):
+        return f"https://{s}"
+    if m := _REPO_ID.match(s):
+        return f"https://huggingface.co/{'datasets/' if dataset else ''}{m.group(1)}"
+    return s
+
+
+def split_note(v: Any) -> tuple[Any, str]:
+    """A link followed by words ("https://github.com/x/y (the 1.18 tag)") as the link and the words."""
+    s = " ".join(str(v or "").split())
+    m = _URL_HEAD.match(s)
+    return (m.group(1), m.group(2).strip("()[] ")) if m else (v, "")
+
+
+_MADE = re.compile(r"\b(generat\w*|synthe\w*|built|build\w*|made|mak\w*|creat\w*|writ\w*|llm|tts|script\w*|"
+                   r"augment\w*|distill\w*|collect\w*|record\w*|label\w*|scrap\w*|extract\w*|convert\w*)\b", re.I)
+"""Words that say a dataset is made by the recipe ("generated: LLM sentences + open TTS", "built from the tag")."""
+
+
+def _link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS, problems: list[str] | None = None,
+          made: bool = False) -> str:
+    s = normalize_link(_text(v, name, problems=problems), dataset=kinds == DATA_KINDS)
+    if made and s and not s.startswith((*SOURCE_KINDS, "generated:")) and _MADE.search(s):
+        s = f"generated:{s}"  # data the recipe makes (a script, an LLM, a TTS): its words say how
     if s and not s.startswith(kinds):
         why = f"{name} is one of: {', '.join(LINK_FORMS[k] for k in kinds)}"
         if problems is None:
@@ -170,17 +215,108 @@ def _data_recipe(v: Any, kind: str) -> dict[str, Any]:
     return v
 
 
+_OPTION_KEYS = ("option", "name", "title", "alternative", "choice", "approach", "method", "model", "what", "idea")
+_WHY_KEYS = ("why_not", "whynot", "why", "reason", "because", "rejected_because", "why_rejected", "tradeoff",
+             "cons", "note", "notes", "verdict")
+_LABEL_KEYS = ("shown", "evidence", "expected", "evidence_kind")
+
+
+def _as_list(v: Any) -> list[Any]:
+    if v in (None, "", {}):
+        return []
+    return list(v) if isinstance(v, (list, tuple)) else [v]
+
+
+def _flat(x: Any) -> str:
+    return " ".join((json.dumps(x, default=str) if isinstance(x, (dict, list)) else str(x)).split())
+
+
+def _alternative(a: Any) -> dict[str, str]:
+    """One option considered, ``{option, why_not}``, from however it was written: ``{name, why}``, a sentence, or
+    any object (its other fields kept as text). Shown on the card only, so nothing is refused here."""
+    if not isinstance(a, dict):
+        return {"option": _flat(a), "why_not": ""}
+    vals = {str(k).lower().replace("-", "_").replace(" ", "_"): v for k, v in a.items() if v not in (None, "")}
+    for k in _LABEL_KEYS:  # shown or expected is decided at filing from what was opened: the agent's own label goes
+        vals.pop(k, None)
+    opt = next((k for k in _OPTION_KEYS if k in vals), None)
+    why = next((k for k in _WHY_KEYS if k in vals and k != opt), None)
+    rest = [f"{k}: {_flat(v)}" for k, v in vals.items() if k not in (opt, why)]
+    if opt:
+        return {"option": _flat(vals[opt]), "why_not": "; ".join([_flat(vals[why])] * bool(why) + rest)}
+    if rest:
+        return {"option": "; ".join(rest), "why_not": _flat(vals[why]) if why else ""}
+    return {"option": _flat(vals[why]) if why else "", "why_not": ""}
+
+
+def _mix_notes(dr: Any) -> tuple[Any, list[str]]:
+    """The data recipe with each mix value that is words, not a share ("20000 queries from v1.1"), taken as share 1,
+    and those words kept as notes (``data_steps``): what to take of a dataset is set when it is imported."""
+    if not isinstance(dr, dict) or not isinstance(dr.get("mix"), dict):
+        return dr, []
+    mix, notes = {}, []
+    for k, v in dr["mix"].items():
+        try:
+            if isinstance(v, bool):
+                raise TypeError
+            float(v)
+            mix[k] = v
+        except (TypeError, ValueError):
+            mix[k] = 1
+            notes.append(f"{k}: {_flat(v)}")
+    return {**dr, "mix": mix}, notes
+
+
+_IMPORT_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+"""The name a dataset is imported under (``data.datasets.NAME``)."""
+
+
+def _slug(v: str) -> str:
+    v = re.sub(r"^(project|generated):", "", v.strip().lower())
+    return re.sub(r"[^a-z0-9._-]+", "-", v).strip("-.")[:64] or "data"
+
+
+def _mix_names(datasets: list[Dataset], dr: Any) -> tuple[list[Dataset], Any]:
+    """The mix and the datasets naming the same data the same way. A mix key is matched to the dataset it means:
+    its name, its url (``project:chats/x``), or the same words in another case or form (``tech-sentences`` for
+    ``danielrosehill/Tech-Sentences``); that dataset then gets the importable name (lowercase letters, digits,
+    . - _) both use. A key that names no dataset is left for the check that says so."""
+    if not isinstance(dr, dict) or not isinstance(dr.get("mix"), dict):
+        return datasets, dr
+    ds = list(datasets)
+
+    def find(k: str) -> int | None:
+        for test in (lambda d: d.name == k, lambda d: d.url == k,
+                     lambda d: _slug(k) in (_slug(d.name), _slug(d.name.rsplit("/", 1)[-1]), _slug(d.url))):
+            hit = [i for i, d in enumerate(ds) if test(d)]
+            if len(hit) == 1:
+                return hit[0]
+        return None
+
+    mix = {}
+    for k, v in dr["mix"].items():
+        i = find(str(k))
+        if i is None:
+            mix[k] = v
+            continue
+        own = ds[i].name
+        name = str(k) if _IMPORT_NAME.match(str(k)) else (
+            own if _IMPORT_NAME.match(own) else _slug(own if own.startswith("project:") else own.rsplit("/", 1)[-1]))
+        ds[i] = Dataset(name=name, url=ds[i].url, size=ds[i].size, use=ds[i].use)
+        mix[name] = v
+    return ds, {**dr, "mix": mix}
+
+
 def check(payload: dict[str, Any]) -> Recipe:
     """A recipe as the agent filed it, checked. Raises ``RecipeError`` listing everything to fix at once: a part
     whose shape is wrong (not a list, not an object) stops the reading there, everything else is collected."""
     P = _Problems()
-    L = LIMITS
 
-    def text(v: Any, name: str, key: str, required: bool = True) -> str:
-        return _text(v, name, L[key], required, P)
+    def text(v: Any, name: str, _key: str = "", required: bool = True) -> str:
+        return _text(v, name, required, P)
 
-    def link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS) -> str:
-        return _link(v, name, kinds, P)
+    def link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS, made: bool = False) -> str:
+        return _link(v, name, kinds, P, made)
 
     goal = text(payload.get("goal"), "goal", "goal")
     base = text(payload.get("base_model"), "base_model", "base_model", required=False)
@@ -192,6 +328,32 @@ def check(payload: dict[str, Any]) -> Recipe:
         raise RecipeError("model_why is {why, url}: why this model, and the source that says so")
     model_why = ({"why": text(mw.get("why"), "model_why.why", "model_why.why"), "url": link(mw.get("url"), "model_why.url")}
                  if mw else {})
+    mt = payload.get("meant") or {}
+    if isinstance(mt, list):  # one per term: the one that names what they want is the reading, "none" ones say no
+        mt = next((m for m in mt if isinstance(m, dict) and str(m.get("term", "")).lower().strip() != "none"),
+                  next(iter(mt), {}))
+    if mt and not isinstance(mt, dict):
+        raise RecipeError("meant is {term, means, url}: what their term means today, and the model or page that says so")
+    meant = ({"term": text(mt.get("term"), "meant.term", "meant.term"), "means": text(mt.get("means"), "meant.means",
+              "meant.means"), "url": link(mt.get("url"), "meant.url") if mt.get("url") else ""} if mt else {})
+    af = payload.get("asked_for") or {}
+    if af and not isinstance(af, dict):
+        raise RecipeError("asked_for is {what, main, instead, url}: the kind of model their words name, whether "
+                          "this recipe builds it, and if not the reason and the source that shows it")
+    asked_for: dict[str, Any] = {}
+    if af:
+        main = af.get("main")
+        main = main if isinstance(main, bool) else str(main).strip().lower() in ("true", "yes", "1")
+        asked_for = {"what": text(af.get("what"), "asked_for.what", "asked_for.what"), "main": main,
+                     "instead": text(af.get("instead"), "asked_for.instead", "asked_for.instead", required=not main),
+                     "url": link(af.get("url"), "asked_for.url") if af.get("url") else ""}
+    bl = payload.get("baseline") or {}
+    if bl and not isinstance(bl, dict):
+        bl = {"option": _flat(bl)}
+    baseline = ({"option": text(bl.get("option") or bl.get("name") or bl.get("model"), "baseline.option",
+                                "baseline.option"), "why": text(bl.get("why"), "baseline.why", required=False)}
+                if bl else {})
+    keep = text(payload.get("keep"), "keep", "keep", required=False)
     suggest = {}
     if sm:
         suggest = {"model": text(sm.get("model"), "suggest_model.model", "base_model"),
@@ -199,25 +361,30 @@ def check(payload: dict[str, Any]) -> Recipe:
                    "url": link(sm.get("url"), "suggest_model.url")}
     ds_in = payload.get("datasets")
     if not isinstance(ds_in, list) or not ds_in:
-        raise RecipeError("datasets is a list of the data to use, each with name, url, license, size and use")
+        raise RecipeError("datasets is a list of the data to use, each with name, url, size and use")
     datasets = []
     for i, d in enumerate(ds_in):
         if not isinstance(d, dict):
             raise RecipeError(f"datasets[{i}] is an object")
         where = f"datasets[{i}]"
+        url, note = split_note(d.get("url"))
+        use = text(d.get("use") or "train", f"{where}.use")
         datasets.append(Dataset(name=text(d.get("name"), f"{where}.name", "datasets[].name"),
-                                url=link(d.get("url"), f"{where}.url", DATA_KINDS),
-                                license=text(d.get("license"), f"{where}.license (write 'unknown' if the card has none)",
-                                             "datasets[].license"),
-                                size=text(d.get("size"), f"{where}.size", "datasets[].size"),
-                                use=text(d.get("use") or "train", f"{where}.use", "datasets[].use")))
+                                url=link(url, f"{where}.url", DATA_KINDS, made=True),
+                                size=text(d.get("size"), f"{where}.size", required=False),
+                                use=f"{use} ({note})" if note else use))
     steps = payload.get("data_steps") or []
+    if isinstance(steps, str):
+        steps = [steps]
     if not isinstance(steps, list):
         raise RecipeError("data_steps is a list of short steps, in order ('drop clips under 1s', 'mix 70/30')")
-    steps = [text(s, f"data_steps[{i}]", "data_steps[]") for i, s in enumerate(steps)]
-    kind = _text(payload.get("kind") or "other", "kind", 40)
+    steps = [s for s in (text(x, f"data_steps[{i}]", required=False) for i, x in enumerate(steps)) if s]
+    kind = _text(payload.get("kind") or "other", "kind")
+    dr, notes = _mix_notes(payload.get("data_recipe"))
+    steps += notes
+    datasets, dr = _mix_names(datasets, dr)
     try:
-        data_recipe = _data_recipe(payload.get("data_recipe"), kind)
+        data_recipe = _data_recipe(dr, kind)
     except RecipeError as exc:
         P.append(str(exc))
         data_recipe = {}
@@ -229,28 +396,18 @@ def check(payload: dict[str, Any]) -> Recipe:
         P.append(f"training.method is one of {', '.join(METHODS)}, or {CUSTOM} (with `how`) when OpenTrain has no "
                  "built-in for it")
     how = text(payload.get("how") or t.get("how"), "how", "how", required=method == CUSTOM)
-    if steps and method != CUSTOM:  # words are not run: a built-in method's data goes through the data builder
-        P.append("data_steps in words are for a custom recipe, whose own script runs them. For a built-in "
-                 "method write them as data_recipe {filters: [...], mix: {...}}: filters dedup, "
-                 "near_dedup:0.9, decontaminate, format, min_chars:N, grader, teacher, rejection (datasets), "
-                 "or dedup, drop_tool_loops, max_turns:N, in_repo, edits_only, ended_well (coding); mix "
-                 "weighs sources by share. A step neither can do makes the method custom")
     settings = t.get("settings") or {}
     if not isinstance(settings, dict):
         raise RecipeError("training.settings is an object: {\"lr\": 1e-4, \"epochs\": 2, ...}")
     src_in = payload.get("sources")
     if not isinstance(src_in, list) or not src_in:
         raise RecipeError("sources lists where each choice came from: {claim, url}; at least one for the training")
-    sources = [Source(claim=text(s.get("claim") if isinstance(s, dict) else None, f"sources[{i}].claim",
-                                 "sources[].claim"),
-                      url=link(s.get("url") if isinstance(s, dict) else None, f"sources[{i}].url"))
-               for i, s in enumerate(src_in)]
-    alts = []
-    for i, a in enumerate(payload.get("alternatives") or []):
-        if not isinstance(a, dict):
-            raise RecipeError(f"alternatives[{i}] is {{option, why_not}}")
-        alts.append({"option": text(a.get("option"), f"alternatives[{i}].option", "alternatives[].option"),
-                     "why_not": text(a.get("why_not"), f"alternatives[{i}].why_not", "alternatives[].why_not")})
+    sources = []
+    for i, x in enumerate(src_in):
+        url, note = split_note(x.get("url") if isinstance(x, dict) else None)
+        claim = text(x.get("claim") if isinstance(x, dict) else None, f"sources[{i}].claim", "sources[].claim")
+        sources.append(Source(claim=f"{claim} ({note})" if note else claim, url=link(url, f"sources[{i}].url")))
+    alts = [a for a in map(_alternative, _as_list(payload.get("alternatives"))) if a["option"]]
     starts = str(payload.get("starts_from") or "").strip()
     if starts:
         starts = link(starts, "starts_from", DATA_KINDS)
@@ -265,11 +422,38 @@ def check(payload: dict[str, Any]) -> Recipe:
                base_model=base, datasets=datasets, data_steps=steps, method=method, settings=settings,
                why=why, sources=sources, eval=ev, starts_from=starts, alternatives=alts, gaps=gaps, how=how,
                data_recipe=data_recipe, replaces=str(payload.get("replaces") or "")[:80], suggest_model=suggest,
-               model_why=model_why)
-    n = len(render(r).split())
-    if n > MAX_WORDS:
-        raise RecipeError(f"{n} words: keep the recipe under {MAX_WORDS}")
+               model_why=model_why, meant=meant, asked_for=asked_for, baseline=baseline, keep=keep)
     return r
+
+
+LEAD = 300
+"""How much of a long field the card shows before "more": the recipe keeps every word (it is what runs), and the
+card stays readable in a minute. Nothing is rewritten, so no number changes on the way."""
+
+
+def _lead(text: str) -> tuple[str, str]:
+    """A long text split into what the card shows (whole sentences, about ``LEAD`` characters) and the rest."""
+    text = " ".join(str(text or "").split())
+    if len(text) <= LEAD + 100:
+        return text, ""
+    cut = 0
+    for m in re.finditer(r"[.!?](?=\s+[A-Z0-9(\"“])", text):
+        if m.end() > LEAD + 100:
+            break
+        cut = m.end()
+    if cut < 80:  # one long sentence: cut at a word
+        cut = text.rfind(" ", 0, LEAD) if text.rfind(" ", 0, LEAD) > 0 else LEAD
+    return text[:cut].rstrip(), text[cut:].strip()
+
+
+def _folded(text: str, prefix: str = "", after: str = "", cls: str = "rc-note") -> str:
+    """A field on the card: its first sentences, then the rest under "more"."""
+    from opentrain.app.artifact_page import inline
+
+    head, rest = _lead(text)
+    attr = f' class="{cls}"' if cls else ""
+    more = f'<details class="rc-more"><summary>more</summary><p>{inline(rest)}</p></details>' if rest else ""
+    return f"<p{attr}>{prefix}{inline(head)}{after}</p>{more}"
 
 
 def _settings(s: dict[str, Any]) -> str:
@@ -301,6 +485,8 @@ def _source(url: str) -> str:
         return f"you approved: \u201c{url[9:].strip()}\u201d (plan)"
     if url.startswith("project:"):
         return f"your own data: {url[8:].strip()} (only its name and size are in the recipe)"
+    if url.startswith("generated:"):
+        return f"made by the recipe: {url[10:].strip()}"
     return url
 
 
@@ -311,9 +497,44 @@ def _ds_link(d: Dataset) -> str:
     return f"{d.name} ({_source(d.url)})"
 
 
+def _read_as(m: dict[str, str]) -> str:
+    """How the recipe read the person's words, first on the card: a misreading is corrected in a line."""
+    src = f" ({_source(m['url'])})" if m.get("url") else ""
+    if m["term"].lower().strip() == "none":
+        return f"**Read their words as plain words:** {m['means']}{src}"
+    return f"**Read \u201c{m['term']}\u201d as:** {m['means']}{src}"
+
+
+def _asked_line(r: Recipe) -> str:
+    """What they asked for against what this recipe builds, and what it is compared with: one line, first."""
+    a = r.asked_for
+    if not a:
+        return ""
+    if a["main"]:
+        out = f"**You asked for:** {a['what']}. This recipe builds it as the main experiment."
+    else:
+        src = f" ({_source(a['url'])})" if a.get("url") else ""
+        out = f"**You asked for:** {a['what']}. This recipe builds something else instead: {a['instead']}{src}"
+    if r.baseline:
+        out += f" **Compared with:** {r.baseline['option']}" + (f" ({r.baseline['why']})" if r.baseline.get("why") else "") + "."
+    if r.keep:
+        out += f" **Kept:** {r.keep}"
+    return out
+
+
+def _alt_line(a: dict[str, str]) -> str:
+    tag = {"shown": " (shown by a source)", "expected": " (expected, not shown by a source)"}.get(a.get("evidence", ""), "")
+    return a.get("why_not", "") + tag if a.get("why_not") else ""
+
+
 def render(r: Recipe) -> str:
     """The recipe as Markdown: the chat's text, the export, and the page all say the same thing."""
-    lines = [f"# {r.goal}", "", f"**Trains:** {r.base_model or 'the chat model'} · **Kind:** {r.kind}"]
+    lines = [f"# {r.goal}", ""]
+    if r.meant:
+        lines += [_read_as(r.meant), ""]
+    if r.asked_for:
+        lines += [_asked_line(r), ""]
+    lines += [f"**Trains:** {r.base_model or 'the chat model'} · **Kind:** {r.kind}"]
     if r.model_why:
         lines.append(f"**Why this model:** {r.model_why['why']} ({_source(r.model_why['url'])})")
     if r.suggest_model:
@@ -323,18 +544,20 @@ def render(r: Recipe) -> str:
     if r.starts_from:
         lines.append(f"**Starts from:** {r.starts_from}")
     lines += ["", "## Datasets", ""]
-    lines += [f"- {_ds_link(d)} · {d.size} · {d.license} · {d.use}" for d in r.datasets]
+    lines += ["- " + " · ".join(x for x in (_ds_link(d), d.size, d.use) if x) for d in r.datasets]
     if r.method != CUSTOM:
         lines += ["", "## Data recipe", "", _data(r.data_recipe)]
     if r.data_steps:
-        lines += ["", "## Data steps (its own script)", ""] + [f"{i + 1}. {s}" for i, s in enumerate(r.data_steps)]
+        head = "## Data steps (its own script)" if r.method == CUSTOM else "## Data notes (not run by OpenTrain)"
+        lines += ["", head, ""] + [f"{i + 1}. {s}" for i, s in enumerate(r.data_steps)]
     lines += ["", "## Training", "", f"**{r.method}**, {_settings(r.settings)}", "", r.why]
     if r.how:
         lines += ["", f"How: {r.how}"]
     lines += ["", "## Eval", "", r.eval, "", "## Sources", ""]
     lines += [f"- {s.claim}: {_source(s.url)}" for s in r.sources]
     if r.alternatives:
-        lines += ["", "## Also considered", ""] + [f"- {a['option']}: {a['why_not']}" for a in r.alternatives]
+        lines += ["", "## Also considered", ""] + [f"- {a['option']}" + (f": {_alt_line(a)}" if a.get("why_not") else "")
+                                                   for a in r.alternatives]
     if r.gaps:
         lines += ["", f"**Not confirmed:** {r.gaps}"]
     return "\n".join(lines)
@@ -427,12 +650,18 @@ def page(r: Recipe) -> dict[str, Any]:
 
     model = r.base_model or "the chat model"
     blocks: list[dict[str, Any]] = []
+    if r.meant:
+        title, _, text = _read_as(r.meant).partition(":** ")
+        blocks.append({"type": "callout", "tone": "info", "title": title.strip("*"), "text": text})
+    if r.asked_for:
+        blocks.append({"type": "callout", "tone": "info" if r.asked_for["main"] else "warn", "title": "You asked for",
+                       "text": _asked_line(r).removeprefix("**You asked for:** ")})
     if len(r.goal) > 80:
         blocks.append({"type": "text", "text": f"**Goal.** {r.goal}"})
 
     rows = "".join(
         f'<li><div class="rc-ds">{inline(_ds_link(d))}</div><div class="rc-meta">'
-        f'{esc(d.size)} · licence {esc(d.license)} · {esc(_use_words(d.use))}</div></li>'
+        f'{" · ".join(esc(x) for x in (d.size, _use_words(d.use)) if x)}</div></li>'
         for d in r.datasets)
     data = f'<ul class="rc-list">{rows}</ul>'
     if r.method != CUSTOM:
@@ -451,7 +680,8 @@ def page(r: Recipe) -> dict[str, Any]:
         if d.get("preset"):
             data += f'<div class="rc-sub">Preset</div><p class="rc-note">{esc(d["preset"])}</p>'
     if r.data_steps:
-        data += '<div class="rc-sub">Steps (its own script)</div><ol class="rc-steps">' + "".join(
+        label = "Steps (its own script)" if r.method == CUSTOM else "Notes (not run by OpenTrain)"
+        data += f'<div class="rc-sub">{label}</div><ol class="rc-steps">' + "".join(
             f"<li>{inline(s)}</li>" for s in r.data_steps) + "</ol>"
 
     kv = [("model", esc(model))] + ([("starts from", esc(r.starts_from))] if r.starts_from else [])
@@ -459,14 +689,14 @@ def page(r: Recipe) -> dict[str, Any]:
     train = (f'<div class="rc-method">{esc(_METHOD_NAME.get(r.method, r.method))}</div>'
              + (f'<p class="rc-muted">{esc(_METHOD_PLAIN[r.method])}</p>' if r.method in _METHOD_PLAIN else "")
              + '<dl class="rc-kv">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in kv) + "</dl>"
-             + (f'<p class="rc-note">{inline(r.why[:1].upper() + r.why[1:])}</p>' if r.why else "")
-             + (f'<p class="rc-note"><b>How.</b> {inline(r.how)}</p>' if r.how else "")
-             + (f'<p class="rc-note"><b>Why {esc(model)}.</b> {inline(r.model_why["why"])} '
-                f'{_source_html(r.model_why["url"])}</p>' if r.model_why else ""))
+             + (_folded(r.why[:1].upper() + r.why[1:]) if r.why else "")
+             + (_folded(r.how, "<b>How.</b> ") if r.how else "")
+             + (_folded(r.model_why["why"], f"<b>Why {esc(model)}.</b> ", " " + _source_html(r.model_why["url"]))
+                if r.model_why else ""))
     if not r.settings:
         train = train.replace('<dl class="rc-kv">', '<dl class="rc-kv"><dt>settings</dt><dd>the method\'s defaults</dd>', 1)
     blocks.append({"type": "html", "html": '<div class="rc">' + _card(1, "Data", data) + _card(2, "Training", train)
-                   + _card(3, "Eval", f"<p>{inline(r.eval[:1].upper() + r.eval[1:])}</p>", wide=True) + "</div>"})
+                   + _card(3, "Eval", _folded(r.eval[:1].upper() + r.eval[1:], cls=""), wide=True) + "</div>"})
     if r.suggest_model:
         sm = r.suggest_model
         blocks.append({"type": "callout", "tone": "info", "title": f"Suggested model: {sm['model']}",
@@ -485,7 +715,8 @@ def page(r: Recipe) -> dict[str, Any]:
         folds.append(f'<details class="rc-fold"><summary>Also considered <span>{len(r.alternatives)}</span></summary>'
                      '<ul class="rc-list">' + "".join(
                          f'<li><div class="rc-ds">{inline(a["option"])}</div><div class="rc-muted">'
-                         f'{inline(a["why_not"])}</div></li>' for a in r.alternatives) + "</ul></details>")
+                         f'{_folded(_alt_line(a), cls="")}</div></li>' for a in r.alternatives)
+                     + "</ul></details>")
     if r.replaces:
         from opentrain.recipes.library import find
 

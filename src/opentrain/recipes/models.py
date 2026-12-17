@@ -13,6 +13,7 @@ its config.json and model info, cached under the OpenTrain home), so the tables 
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -600,6 +601,40 @@ def search(query: str = "", *, limit: int = 20, sort: str = "downloads", task: s
     _trace(page, built)
     kept = [r for r in page if r["kind"] in ("original", "unknown")]
     return sorted(kept, key=lambda r: r["kind"] != "original")[:want]
+
+
+_PLAIN_TAGS = re.compile(r"^(transformers|safetensors|pytorch|gguf|endpoints_compatible|autotrain_compatible|"
+                         r"text-generation-inference|region:.*|license:.*|[a-z]{2}|arxiv:.*|dataset:.*|base_model:.*)$")
+
+
+def search_cards(query: str, limit: int = 10) -> list[dict[str, Any]]:
+    """Models whose card text matches ``query``: the Hub's full-text search, which finds a model by what its card
+    says ("decision model", "one forward pass") where ``search`` matches only words in the repo id. Each row: id,
+    what it is (its descriptive tags), what it is built on (``base_model``) and trained on (``datasets``), likes,
+    when it changed, and the card's matching lines. ``OSError`` when the Hub cannot be reached."""
+    if not query.strip():
+        return []
+    q = {"q": " ".join(query.split()), "type": "model", "limit": max(1, min(int(limit), 50))}
+    url = f"{HF}/api/search/full-text?{urllib.parse.urlencode(q)}"
+    try:
+        d = _fetch(url) or {}
+    except urllib.error.HTTPError as exc:
+        raise OSError(f"Hugging Face answered HTTP {exc.code}") from None
+    out = []
+    for h in d.get("hits") or []:
+        mid = h.get("name") or f"{h.get('repoOwner')}/{h.get('repoName')}"
+        tags = [t.strip() for t in str(h.get("tags") or "").split(",") if t.strip()]
+        text = "".join(x.get("text", "") for x in ((h.get("formatted") or {}).get("fileContent") or []))
+        updated = h.get("updatedAt")
+        out.append({"id": mid, "url": f"{HF}/{mid}",
+                    "tags": [t for t in tags if not _PLAIN_TAGS.match(t)][:12],
+                    "base_model": sorted({t.split(":")[-1] for t in tags if t.startswith("base_model:")}) or None,
+                    "datasets": [t[8:] for t in tags if t.startswith("dataset:")][:5] or None,
+                    "likes": h.get("likes"),
+                    "updated": datetime.datetime.fromtimestamp(updated / 1000, datetime.UTC).date().isoformat()
+                    if isinstance(updated, (int, float)) else None,
+                    "card": re.sub(r"\s+", " ", text).strip()[:300] or None})
+    return out
 
 
 def cached(model_id: str) -> dict[str, Any] | None:

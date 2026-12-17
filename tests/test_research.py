@@ -165,21 +165,25 @@ def test_arxiv_word_search_is_only_asked_by_name():
 
 _DDG_PAGE = (b'<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fa.example%2Fpost">A post</a>'
              b'<a class="result__snippet" href="x">about grpo</a>'
-             b'<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fshared.example%2F">Shared</a>'
+             b'<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fshared.example%2Fgrpo">Shared</a>'
              b'<a class="result__snippet" href="x">both found it</a>')
 
 
 def test_open_web_merges_searxng_and_duckduckgo_and_drops_redirect_stubs():
     def searx(url):
         assert url.startswith("http://127.0.0.1:8899/search?q=") and url.endswith("&format=json")
-        return {"results": [{"title": "Shared", "url": "https://shared.example", "content": "x"},
+        return {"results": [{"title": "Shared", "url": "https://shared.example/grpo", "content": "x"},
                             {"title": "Brave stub", "url": "http:///go/v1/abc", "content": "x"},
-                            {"title": "B thread", "url": "https://www.reddit.com/r/LocalLLaMA/comments/1/", "content": "y"}]}
+                            {"title": "B thread", "url": "https://www.reddit.com/r/LocalLLaMA/comments/1/",
+                             "content": "grpo on small models"},
+                            {"title": "Filler", "url": "https://github.com/", "content": "grpo"},
+                            {"title": "Off topic", "url": "https://sec.gov/filing/1", "content": "annual report"}]}
 
     rows = R._open_web("grpo small models", 5, get=lambda url: _DDG_PAGE, searx=searx, base="http://127.0.0.1:8899")
     urls = [r["url"] for r in rows]
-    assert urls == ["https://shared.example", "https://a.example/post",
-                    "https://www.reddit.com/r/LocalLLaMA/comments/1/"]  # interleaved, the shared link once, no stub
+    assert urls == ["https://shared.example/grpo", "https://a.example/post",
+                    "https://www.reddit.com/r/LocalLLaMA/comments/1/"]  # interleaved, the shared link once, no stub,
+    # no bare home page, nothing that shares no word with the query
 
 
 def test_open_web_keeps_going_when_one_engine_refuses():
@@ -187,8 +191,8 @@ def test_open_web_keeps_going_when_one_engine_refuses():
         return b"<html>are you a robot</html>"
 
     rows = R._open_web("grpo", 5, get=refused, base="http://127.0.0.1:8899",
-                       searx=lambda url: {"results": [{"title": "T", "url": "https://t.example/", "content": ""}]})
-    assert [r["url"] for r in rows] == ["https://t.example/"]
+                       searx=lambda url: {"results": [{"title": "GRPO", "url": "https://t.example/a", "content": ""}]})
+    assert [r["url"] for r in rows] == ["https://t.example/a"]
     with pytest.raises(RuntimeError, match="duckduckgo: DuckDuckGo refused"):
         R._open_web("grpo", 5, get=refused, base="")
 

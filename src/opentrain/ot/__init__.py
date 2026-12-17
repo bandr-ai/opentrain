@@ -38,7 +38,8 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
     "research": ("Search papers and practice, read a paper or a page, and what web search uses. For a recipe "
                  "with its sources, `recipe design`",
                  {"search": "research_search", "paper": "paper_read", "page": "page_read",
-                  "engine": "web_search_engine"}),
+                  "engine": "web_search_engine", "plan": "research_plan", "review": "research_review",
+                  "findings": "findings_file"}),
     "data": ("Datasets: find the best public data for a use case, bring it in, read and shape it, say how answers "
              "are graded, label it with a teacher, and show the data card",
              {"search": "dataset_search", "peek": "dataset_peek", "import": "dataset_import",
@@ -62,7 +63,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                {"design": "recipe_design", "show": "recipe_show", "export": "recipe_export", "set": "recipe_set",
                 "defaults": "dataset_recipe", "estimate": "train_estimate", "trainer": "trainer_set", "models": "model_search",
                 "backends": "backends", "students": "students", "library": "recipe_library",
-                "file": "recipe_file", "fit": "recipe_fit", "framework": "framework_design",
+                "file": "recipe_file", "map": "explore_file", "fit": "recipe_fit", "framework": "framework_design",
                 "frameworks": "frameworks_list", "framework_file": "framework_file", "chat": "chat_read", "deps": "deps_check"}),
     "run": ("Run a recipe step as a job: it returns at once and you are woken when it ends. `build` then `train` "
             "is the coding training set and its run. Read an action's `help` before its first paid run: the "
@@ -120,7 +121,7 @@ CHEAP_WRITES: frozenset[str] = frozenset({
     "artifact_make", "data_card", "eval_comparison", "framework_file", "goal_set", "init", "job_charts", "key_request",
     "plan_set", "plan_limit", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
     "run_doctor", "tasks_lint", "tasks_pick", "themes_choose", "themes_set", "traces_profile", "traces_scan",
-    "trainer_set", "web_search_engine",
+    "trainer_set", "web_search_engine", "research_plan", "research_review", "findings_file", "explore_file",
 })
 """Operations that are neither ``COSTLY`` nor ``READS``: they write the chat's own notes, settings or pages, or look at
 this machine, and cost nothing, so a repeat of one does no harm. Every operation is in exactly one of the three

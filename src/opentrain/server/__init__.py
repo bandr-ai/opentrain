@@ -108,6 +108,9 @@ def run(host: str = "127.0.0.1", port: int = service.DEFAULT_PORT, *, password: 
         trace_capture.start()
     except OSError:
         print("OpenTrain capture unavailable: state directory is not writable", file=sys.stderr)
+    from opentrain.recipes import searxng
+
+    searxng.warm()  # the local web search is up by the first research search, not started by it
     import faulthandler
 
     faulthandler.enable()  # a native crash prints its stack to the server log instead of vanishing

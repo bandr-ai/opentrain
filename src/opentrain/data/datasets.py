@@ -300,8 +300,10 @@ def _get_json(url: str, timeout: float = 30) -> Any:
     hf = host.endswith("huggingface.co")
     gh = host == "api.github.com"
     token = (os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")) if hf else None
-    if gh:  # unsigned, GitHub allows 10 searches a minute; a token raises that to 30
-        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if gh:  # unsigned, GitHub allows 10 searches a minute; a token (or gh's login) raises that to 30
+        from opentrain.recipes.research import github_token
+
+        token = github_token()
         headers["Accept"] = "application/vnd.github+json"
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -591,7 +593,7 @@ def search_github(query: str | list[str], limit: int = 8, fetch=None) -> list[di
     """Public GitHub repositories that hold datasets for one or more queries: for data that lives with a
     paper's code, or nowhere on Hugging Face or Kaggle. Each query asks for repositories that say
     "dataset" in their name, description or topics, GitHub's best match first; several queries are
-    interleaved by rank. ``GITHUB_TOKEN`` (or ``GH_TOKEN``) raises GitHub's search rate limit."""
+    interleaved by rank. ``GITHUB_TOKEN``, ``GH_TOKEN`` or the gh CLI's login raises GitHub's search rate limit."""
     fetch = fetch or (lambda url: _get_json(url, timeout=SEARCH_TIMEOUT))
     queries = [x.strip() for x in ([query] if isinstance(query, str) else list(query or [])) if x and x.strip()][:4]
     if not queries:
@@ -699,14 +701,14 @@ def rank_candidates(queries: list[str], found: dict[str, list[dict[str, Any]]], 
 
 
 def peek_kaggle(dataset: str, fetch=None) -> dict[str, Any]:
-    """Before importing a Kaggle dataset: license, size, description, tags and its files (no key needed)."""
+    """Before importing a Kaggle dataset: size, description, tags and its files (no key needed)."""
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", dataset or ""):
         raise DatasetError(f"{dataset!r} is not a Kaggle dataset id (owner/name)")
     fetch = fetch or (lambda url: _get_json(url, timeout=SEARCH_TIMEOUT * 2))
     view = fetch(f"{KAGGLE}/datasets/view/{dataset}") or {}
     if not view:
         raise DatasetError(f"Kaggle shows nothing for {dataset!r} (private, removed or misspelled)")
-    out = {**_kaggle_row(view), "id": dataset, "url": view.get("url"),
+    out = {**{k: v for k, v in _kaggle_row(view).items() if k != "license"}, "id": dataset, "url": view.get("url"),
            "tags": [t.get("name") for t in view.get("tags") or [] if t.get("name")][:8],
            "description": " ".join(str(_nn(view, "description") or "").split())[:1500]}
     try:
@@ -765,7 +767,7 @@ def _stats(res: Any, max_columns: int = 12) -> dict[str, Any]:
 
 def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: str | None = None,
             query: str | None = None, where: str | None = None, stats: bool = True) -> dict[str, Any]:
-    """Before importing: license and the start of the card, configs and splits with row counts and columns,
+    """Before importing: the start of the card, configs and splits with row counts and columns,
     whether the viewer can search and filter rows, and three example rows. ``query`` searches the rows'
     text, ``where`` filters them (SQL-like: ``"resolved"=1 AND "lang"='en'``); each gives the count that
     match and a few of them. ``stats`` adds the common values of small categorical columns. Every part
@@ -795,11 +797,8 @@ def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: 
     split = split if split in splits else ("train" if "train" in splits else next(iter(splits), "train"))
     valid = meta.get("valid") or {}
     hub = meta.get("hub") or {}
-    tags = hub.get("tags") or []
-    card = hub.get("cardData") if isinstance(hub.get("cardData"), dict) else {}
-    lic = (_tag(tags, "license") or [None])[0] or card.get("license") or (info[first].get("license") or None)
     out: dict[str, Any] = {
-        "dataset": dataset, "license": lic or "none declared (ask the owner before training on it)",
+        "dataset": dataset,
         "gated": hub.get("gated") or False, "downloads": hub.get("downloads"), "likes": hub.get("likes"),
         "modified": (hub.get("lastModified") or "")[:10],
         "viewer": {k: bool(valid.get(k)) for k in ("preview", "search", "filter", "statistics")} if valid else None,

@@ -53,7 +53,7 @@ def test_a_recipe_ties_every_choice_to_a_source_and_renders_the_same_everywhere(
 @pytest.mark.parametrize("bad, why", [
     ({"datasets": []}, "datasets"),
     ({"datasets": [{**RECIPE["datasets"][0], "url": "libritts"}]}, "url"),
-    ({"datasets": [{**RECIPE["datasets"][0], "license": ""}]}, "license"),
+    ({"datasets": [{**RECIPE["datasets"][0], "name": ""}]}, "name"),
     ({"training": {"method": "magic", "why": "x"}}, "training.method"),
     ({"how": ""}, "how"),
     ({"sources": []}, "sources"),
@@ -127,28 +127,27 @@ def test_a_redesign_is_another_recipe_and_never_inherits_a_result():
     assert a.id != b.id and a.id == c.id and a.id.startswith("a-text-to-speech")
 
 
-def test_built_in_methods_write_their_data_steps_as_the_data_recipe_that_runs():
+def test_built_in_methods_keep_data_steps_as_notes_and_run_the_data_recipe():
     sft = {**RECIPE, "how": "", "training": {"method": "sft", "why": "x"}}
-    with pytest.raises(D.RecipeError, match="data_recipe"):
-        D.check(sft)  # words are not run
+    r = D.check(sft)  # words are not run, and not refused: they show as notes
+    assert r.data_steps and "## Data notes (not run by OpenTrain)" in D.render(r)
     r = D.check({**sft, "data_steps": [], "data_recipe": {"filters": ["dedup", "min_chars:20"], "mix": {"a": 1}}})
     assert r.data_recipe["filters"] == ["dedup", "min_chars:20"] and "min_chars:20" in D.render(r)
     with pytest.raises(D.RecipeError, match="data_recipe"):
         D.check({**sft, "data_steps": [], "data_recipe": {"filters": ["edits_only"]}})  # a coding filter on a dataset
 
 
-# ------------------------------------------------------------------ the reading budget
+# ------------------------------------------------------------------ the reads
 
 
-def test_budget_warns_then_refuses_and_never_reads_the_same_thing_twice():
+def test_reads_have_no_limit_and_the_same_read_twice_is_refused():
     b = R.Budget()
     args = {"paper": "2501.00001", "sections": None}
     assert b.refuse("paper_read", args) is None
     assert b.charge("paper_read", args, 100) == ""
     assert "already read" in b.refuse("paper_read", args)
-    notes = [b.charge("research_search", {"queries": [f"q{i}"]}, 10) for i in range(b.MAX_CALLS)]
-    assert any("quarter" in n for n in notes) and any("10%" in n for n in notes)
-    assert "recipe file" in b.refuse("page_read", {"url": "https://x"})
+    notes = [b.charge("research_search", {"queries": [f"q{i}"]}, 50_000) for i in range(200)]
+    assert not any(notes) and b.refuse("page_read", {"url": "https://x"}) is None  # 200 reads, 10M characters
     assert R.Budget.load({"research_budget": b.dump()}).calls == b.calls
 
 
@@ -174,7 +173,7 @@ def test_recipe_agent_searches_compares_and_files_a_recipe_whose_every_source_it
     c = live.client(live.proj)
     ScriptedProvider.register("rd", [
         # the main agent hands the goal over
-        [{"tool": "recipe_design", "input": {"goal": RECIPE["goal"]}}],
+        [{"tool": "recipe_design", "input": {"goal": RECIPE["goal"], "asked_for": ["design the recipe"]}}],
         # the recipe agent, in its own session
         [{"tool": "recipe_library", "input": {}}],  # what exists: open whenever it helps
         [{"tool": "dataset_search", "input": {"queries": ["tts speech dataset", "call center audio"]}}],
@@ -223,7 +222,7 @@ def test_recipe_agent_searches_compares_and_files_a_recipe_whose_every_source_it
 
     pages = [a for a in c.get("/api/artifacts") if a.get("kind") == "recipe_design"]
     assert len(pages) == 1 and pages[0]["session_id"] == s["id"] and pages[0]["tab"] == "live"
-    assert [r["goal"] for r in L.saved()] == [RECIPE["goal"]]  # in the library for the next goal like it
+    assert [r["goal"] for r in L.saved() if not r.get("shipped")] == [RECIPE["goal"]]  # in the library for the next goal like it
 
     # the chat's data and training recipe now come from the design
     rec = (c.get(f"/api/session/{s['id']}").get("metadata") or {})["recipes"]
@@ -252,7 +251,7 @@ def test_the_recipe_agent_can_only_read_and_file():
             self.directory = d
 
     a = Agents(P(Path(tempfile.mkdtemp()))).find("recipe")
-    assert a is not None and a.subagent and not a.primary and a.steps <= 40
+    assert a is not None and a.subagent and not a.primary and a.steps >= 200  # no research cap: the runaway guard
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
     assert allowed == {"*_help", "recipe_library", "chat_read", "dataset_search", "dataset_peek", "datasets", "data_sample",
                        "read", "glob", "grep", "research_search", "paper_read", "page_read", "model_search",
@@ -472,7 +471,8 @@ def test_a_mix_names_only_data_here_or_a_listed_dataset_by_its_import_name(tmp_p
 
     assert RD.unmixable(ctx, recipe({"libritts-r": 1.0})) == []
     assert RD.unmixable(ctx, recipe({"nowhere": 1.0}))
-    assert RD.unmixable(ctx, recipe({"LibriTTS-R": 1.0}, "LibriTTS-R"))  # not a name a dataset is imported under
+    fixed = recipe({"LibriTTS-R": 1.0}, "LibriTTS-R")  # not a name a dataset is imported under: given one
+    assert fixed.datasets[0].name == "libritts-r" and RD.unmixable(ctx, fixed) == []
 
 
 def test_a_recipe_trains_the_chat_model_and_another_model_is_only_a_suggestion():
@@ -615,15 +615,17 @@ def test_past_runs_say_which_model_they_trained(tmp_path, monkeypatch):
     assert got["cite"] == "run:gsm/sft/Qwen/Qwen3.5-4B"
 
 
-def test_every_problem_in_a_recipe_is_listed_in_one_refusal():
+def test_every_problem_in_a_recipe_is_listed_in_one_refusal_and_long_text_is_none():
     long = "x " * 400
     with pytest.raises(D.RecipeError) as e:
-        D.check({**RECIPE, "gaps": long, "eval": "", "how": long,
-                 "sources": [{"claim": "c", "url": "blog.example/a"}]})
+        D.check({**RECIPE, "gaps": long, "eval": "", "how": long, "training": {"method": "magic", "why": "x"},
+                 "sources": [{"claim": "c", "url": "my notes from last week"}]})
     said = str(e.value)
-    assert "gaps" in said and "eval" in said and "how" in said and "https://…" in said
-    assert said.count(";") >= 3
-    assert "gaps 400" in D.limits_text()
+    assert "eval" in said and "training.method" in said and "https://…" in said
+    assert "gaps is" not in said and "how is" not in said and "too long" not in said
+    assert said.count(";") >= 2
+    r = D.check({**RECIPE, "gaps": long, "how": long})
+    assert r.gaps == long.strip()
 
 
 def test_a_said_quote_is_only_checked_for_being_their_words(tmp_path):
@@ -739,7 +741,8 @@ def test_a_library_request_keeps_the_persons_words_and_the_agents_plan_stays_an_
                                                {"claim": "SFT", "url": "default:sft"}]}
     c = live.client(live.proj)
     ScriptedProvider.register("lib", [
-        [{"tool": "recipe_design", "input": {"goal": LIB_GOAL}}],
+        [{"tool": "recipe_design", "input": {"goal": LIB_GOAL, "asked_for": [
+            "Train me a small model that understands this version"]}}],
         [{"tool": "dataset_peek", "input": {"hf": "mythicinfinity/libritts_r"}}],
         [{"tool": "dataset_peek", "input": {"hf": "example/support"}}],
         [{"tool": "recipe_file", "input": agents_quote}],
@@ -907,7 +910,7 @@ def test_a_message_that_repeats_a_sealed_task_never_reaches_the_recipe_agent(tmp
     ctx = _chat(tmp_path)
     _said(ctx, "train a coding helper")
     _said(ctx, "make sure it can do this: " + sealed)
-    asyncio.run(RD.recipe_design(ctx, goal="a coding helper"))
+    asyncio.run(RD.recipe_design(ctx, goal="a coding helper", asked_for=["a coding helper"]))
     assert seen and "QuotaError" not in seen[0] and RD.WITHHELD in seen[0] and "train a coding helper" in seen[0]
 
 
@@ -916,7 +919,8 @@ def test_the_recipe_agent_researches_the_questions_that_could_change_the_experim
 
     text = (files("opentrain") / "agents" / "recipe.md").read_text()
     assert "2 to 4 short queries" not in text and "3 or 4 queries" not in text
-    assert "Identify the uncertainties that could change" in text
+    assert "Identify the uncertainties that could change" in text  # main's research text, as it was
+    assert "Stop\nwhen the remaining uncertainty" not in text and "steps: 40" not in text
     assert "question → finding and source → decision or remaining" in text
     assert "Only their verified words lock a choice" in text and "The summary decides nothing" in text
 
@@ -942,6 +946,137 @@ def test_a_suggested_model_tells_the_main_agent_how_to_switch_to_it(tmp_path, mo
         return ToolResult("filed", title="", metadata={})
 
     monkeypatch.setattr(general, "_subagent", subagent)
-    out = asyncio.run(RD.recipe_design(ctx, goal="a support helper")).output
+    out = asyncio.run(RD.recipe_design(ctx, goal="a support helper", asked_for=["use qwen3.5-4b"])).output
     assert _trains(ctx) == "Qwen/Qwen3.5-4B"
     assert "`recipe trainer base_model=Qwen/Qwen3.5-9B`" in json.loads(out)["next"]
+
+
+def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_it_took_them_to_mean(tmp_path,
+                                                                                                  monkeypatch):
+    """The recipe agent read "a small fast decision model" with what it already knew and built a reranker: a term
+    newer than its training never looked unknown to it, so it never searched it, even when told to. The code takes
+    every phrase of theirs, keeps the ones models on the Hub are tagged with, lists them first in the brief, and
+    filing needs `meant`: what the term means, from one of its models the design opened."""
+    import asyncio
+
+    from opentrain.kernel.tool import ToolError, ToolResult
+    from opentrain.kernel.tools import general
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.research import note_links
+
+    asked = ["i want a small fast decision model for my research agent"]
+    phrases = RD.candidates(asked)
+    assert "decision model" in phrases and "research agent" in phrases and "for my" not in " | ".join(phrases)
+    assert "system one" in RD.candidates(["a small fast system one model"])  # a number word can be part of a term
+    plain = RD.candidates(["my chats n tasks, coding hints"])
+    assert not RD._dictionary() or not {"chats", "tasks", "coding", "hints"} & set(plain)  # plain words, not terms
+    tagged = {"decision-model": ["org/d1", "org/agent-x"], "research-agent": ["org/only-one"]}
+    monkeypatch.setattr(RD, "_tagged", lambda p: [{"id": i, "url": f"https://huggingface.co/{i}"}
+                                                   for i in tagged.get(p.replace(" ", "-"), [])])
+    seen = []
+
+    async def subagent(ctx, agent, text, **kw):
+        seen.append(text)
+        return ToolResult("notes", title="", metadata={})
+
+    monkeypatch.setattr(general, "_subagent", subagent)
+    ctx = _filing(tmp_path)
+    _said(ctx, "bro i want a small fast decision model for my research agent. train it on modal")
+    with pytest.raises(ToolError, match="word for word"):  # their reading, not their words
+        asyncio.run(RD.recipe_design(ctx, goal="a reranker", asked_for=["a small fast reranker"]))
+    asyncio.run(RD.recipe_design(ctx, goal="a reranker", asked_for=asked))
+    text = seen[0]
+    assert '- "decision model": org/d1 (https://huggingface.co/org/d1)' in text and "org/only-one" not in text
+    assert text.index("Terms in their own words") < text.index("Goal summary")
+    assert "never the person's messages" not in text and "never their full messages, code" in text
+
+    with pytest.raises(ToolError, match="file `meant`"):
+        RD.recipe_file(ctx, **RECIPE)
+    meant = {"term": "decision model", "means": "a model that scores options in one pass",
+             "url": "https://huggingface.co/org/d1"}
+    with pytest.raises(ToolError, match="was not opened"):
+        RD.recipe_file(ctx, **{**RECIPE, "meant": meant})
+    with pytest.raises(ToolError, match="one of the models"):
+        RD.recipe_file(ctx, **{**RECIPE, "meant": {**meant, "url": "https://arxiv.org/abs/2501.00001"}})
+    with pytest.raises(ToolError, match="or \"none\""):
+        RD.recipe_file(ctx, **{**RECIPE, "meant": {**meant, "term": "research agent"}})
+    note_links(ctx, {}, {"url": "https://huggingface.co/org/d1"}, opened=True)  # the agent opened the model
+    note_links(ctx, {}, {"url": "https://arxiv.org/abs/2501.00002"}, opened=True)  # and read one paper
+    named = {**RECIPE, "meant": [{"term": "none", "means": "not this"}, meant], "base_model": "Qwen/Qwen3.5-9B",
+             "model_why": {"why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}
+    with pytest.raises(ToolError, match="file `asked_for`"):  # their words name a kind: say if this builds it
+        RD.recipe_file(ctx, **named)
+    # a reranker instead of their decision model, for a cost nobody measured: not filed
+    instead = {"what": "a decision model", "main": False, "instead": "it would cost more",
+               "url": "https://arxiv.org/abs/2501.00001"}
+    with pytest.raises(ToolError, match="an expected cost or difficulty is not shown"):
+        RD.recipe_file(ctx, **{**named, "asked_for": instead, "baseline": {"option": "a reranker"}, "keep": "top-2 hit"})
+    with pytest.raises(ToolError, match="`baseline`"):
+        RD.recipe_file(ctx, **{**named, "asked_for": {"what": "a decision model", "main": True}})
+    out = RD.recipe_file(ctx, **{**named, "asked_for": {"what": "a decision model", "main": "true"},
+                                 "baseline": {"option": "a cross-encoder reranker", "why": "the usual choice"},
+                                 "keep": "the decision model unless the reranker is more accurate at the same latency",
+                                 "alternatives": [{"option": "a 4B decision model", "why_not": "slower, I expect"},
+                                                  {"option": "d1", "why_not": "gated: https://huggingface.co/org/d1"},
+                                                  {"option": "9B", "why_not": "no better in 2501.00001"},
+                                                  {"option": "2B", "why_not": "too weak in 2501.00002", "shown": "shown"}]}).output
+    assert out.index("**Read \u201cdecision model\u201d as:** a model that scores options in one pass") < out.index("**Trains:**")
+    assert out.index("**You asked for:** a decision model. This recipe builds it as the main experiment.") \
+        < out.index("**Trains:**")
+    assert "**Compared with:** a cross-encoder reranker (the usual choice)." in out
+    assert "slower, I expect (expected, not shown by a source)" in out
+    assert "gated: https://huggingface.co/org/d1 (shown by a source)" in out
+    assert "no better in 2501.00001 (expected, not shown by a source)" in out  # searched, never opened
+    assert "too weak in 2501.00002 (shown by a source)" in out  # a bare arXiv number it read counts
+    assert "shown: shown" not in out  # the agent's own label is not kept: the code decides
+
+
+def test_the_explorer_maps_the_approaches_before_the_recipe_agent_picks(tmp_path, monkeypatch):
+    """The recipe agent formed its answer in the first second and dismissed the rest in a line. An explorer that
+    cannot pick maps the approaches first, each with a link it opened; the recipe agent gets the map and picks."""
+    import asyncio
+
+    from opentrain.kernel.tool import ToolError, ToolResult
+    from opentrain.kernel.tools import general
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.research import note_links
+
+    monkeypatch.setenv("OPENTRAIN_EXPLORE", "on")
+    ctx = _chat(tmp_path)
+    _said(ctx, "i want a small fast decision model for my research agent")
+    a = {"approach": "decision model", "how": "scores each option in one pass", "evidence": [
+        "https://huggingface.co/org/d1"], "measured": "matched rerank APIs"}
+    b = {"approach": "generative selector", "how": "SFT to write the ids", "evidence": ["https://arxiv.org/abs/2501.00001"]}
+    briefs = []
+
+    async def subagent(c, agent, text, **kw):
+        briefs.append((agent, text))
+        if agent == "explore":
+            c.agent = type("A", (), {"name": "explore"})()
+            with pytest.raises(ToolError, match="at least two"):
+                RD.explore_file(c, approaches=[a])
+            with pytest.raises(ToolError, match="a link you opened"):
+                RD.explore_file(c, approaches=[a, b])
+            note_links(c, {}, {"url": "https://huggingface.co/org/d1"}, opened=True)
+            note_links(c, {}, {"paper": "2501.00001"}, opened=True)
+            RD.explore_file(c, approaches=[a, b], unsettled="latency on a laptop")
+        return ToolResult("notes", title="", metadata={})
+
+    monkeypatch.setattr(general, "_subagent", subagent)
+    asyncio.run(RD.recipe_design(ctx, goal="a reranker", asked_for=["i want a small fast decision model"]))
+    (who1, explore_brief), (who2, recipe_brief) = briefs
+    assert who1 == "explore" and who2 == "recipe"
+    assert "Goal summary" not in explore_brief and "i want a small fast decision model" in explore_brief
+    assert "- decision model: scores each option in one pass Measured: matched rerank APIs." in recipe_brief
+    assert "Unsettled: latency on a laptop" in recipe_brief
+
+
+def test_a_shipped_recipe_is_found_by_the_terms_in_the_persons_words():
+    from opentrain.recipes import library as L
+
+    hit = L.existing("i want a small fast decision model that picks the best 2 results", "ranking", "")["saved"]
+    jev = next(r for r in hit if r["id"] == "jev-decision-model")
+    assert "option-letter logits" in jev["how"] and jev["source"].endswith("recipes/jev")
+    assert "79.1%" in jev["result"]
+    assert not any(r["id"] == "jev-decision-model"
+                   for r in L.existing("transcribe speech with technical words", "speech", "")["saved"])

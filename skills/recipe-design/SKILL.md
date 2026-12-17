@@ -47,8 +47,8 @@ Goal in, one recipe out, then train from it.
 
 | Part | What it holds |
 |---|---|
-| Datasets | name, link, licence, size, use (train, eval, or its role) |
-| Data recipe | the data builder's own recipe: filters and mix (custom recipes: steps in words, run by their script) |
+| Datasets | name, link, size, use (train, eval, or its role) |
+| Data recipe | the data builder's own recipe: filters and mix; steps in words are run by a custom recipe's script, and are notes otherwise |
 | Training | method (prompt, sft, rejection, opd, rl, or custom with how) and settings |
 | Sources | what backs each choice: a link it saw or they gave, `said:` their words, `project:<name>` their data here, `library:<id>`, a `run:`/`measured:` the library listed, or `default:` |
 | Eval | held-out data and the score that says it worked |

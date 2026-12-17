@@ -151,7 +151,7 @@ def test_peek_shows_license_card_sizes_viewer_search_filter_and_stats():
         raise AssertionError(url)
 
     p = peek_hf("nebius/x", fetch=fetch, query="django", where='"resolved"=1')
-    assert p["license"] == "cc-by-4.0" and p["card"] == "# Runs\nAgent runs."
+    assert "license" not in p and p["card"] == "# Runs\nAgent runs."  # no licence in a peek: nothing to act on
     assert p["configs"]["python"]["splits"] == {"train": 18468}  # /size fills what /info lacks
     assert p["viewer"] == {"preview": True, "search": True, "filter": True, "statistics": True}
     assert len(p["sample"]["rows"][0]["trajectory"]) == 400
@@ -171,7 +171,7 @@ def test_peek_without_a_license_or_card_says_so_and_still_shows_the_rest():
         raise DatasetError("Hugging Face answered HTTP 404")
 
     p = peek_hf("a/b", fetch=fetch)
-    assert p["license"].startswith("none declared") and p["card"] == ""
+    assert "license" not in p and p["card"] == ""
     assert set(p["unavailable"]) >= {"valid", "size", "hub", "card"}
 
 
@@ -313,7 +313,7 @@ def test_provenance_shows_license_producer_and_provider_terms_without_deciding()
     spec_only = provenance("nebius/Longtail-SWE-trajectories", SPECS["nebius/Longtail-SWE-trajectories"])
     assert "models vary by row" in spec_only["model_output_terms"]
     none = provenance("x/y", None)
-    assert none["license"] == "none declared" and "license_note" in none
+    assert none == {"dataset": "x/y"}  # no licence declared: nothing said about it
     for name, spec in SPECS.items():  # every spec says its license and who made it
         assert spec["license"] and spec["agent"] and spec["model"] and spec.get("format"), name
 
@@ -390,7 +390,7 @@ def test_an_unknown_dataset_is_tried_with_the_generic_converter_and_its_solved_c
 
     r = import_public(tmp_path, "someone/agent-trajs", {}, 50, fetch=fetch)
     assert r["examples"] == 1 and r["converted"] == 1 and r["filter"] == '"success"=true'
-    assert r["license"] == "none declared" and "license_note" in r
+    assert "license" not in r and "license_note" not in r
     assert r["not_converted"] == {"trajectory is not a list of messages or SWE-rebench events": 1}
 
 

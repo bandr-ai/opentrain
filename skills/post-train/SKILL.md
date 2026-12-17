@@ -78,7 +78,7 @@ What this means here:
 - **Rung 1 is the default first run.** `run build` takes the person's sessions and verified passes.
   A public share (`data public_traces`, weighted by the recipe's mix.public) is your decision per person: more when their own
   good examples are few or the personal eval gap is large, settled by an ablation on the sealed personal eval. Review source
-  shares and data diagnostics before `run train`; the data card names each source, share, license and provider terms. Public
+  shares and data diagnostics before `run train`; the data card names each source, share and provider terms. Public
   data fills volume; the person's own data carries their repos and style. The R2E-Gym curve: a 14B student plateaued near 800 trajectories, 32B kept improving to 3,200.
 - **Rung 2 is the default second run**, and the cheapest rung that learns from the student itself:
   `run sample` with `teacher` = the SFT version, n 4 on training tasks; `run build` keeps the shortest

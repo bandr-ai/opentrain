@@ -21,8 +21,8 @@ Editors (``str_replace_editor``, ``file_editor``, ``Edit``, ``Write``) map to re
 ``execute_bash``, ``Bash``, ``shell`` to shell; ``Grep``/``search`` to search; ``finish``/``submit`` end the
 work; anything else is kept as ``other`` (and so not learned from).
 
-Every spec and every import carries its license and who produced the trajectories. When a commercial model
-wrote them, :data:`TERMS_NOTE` is shown; it never blocks anything, the person decides.
+Every spec and every import carries who produced the trajectories (and its license when the card declares one).
+When a commercial model wrote them, :data:`TERMS_NOTE` is shown; it never blocks anything, the person decides.
 """
 
 from __future__ import annotations
@@ -453,14 +453,11 @@ def convert_rows(dataset: str, rows: list[dict[str, Any]], spec: dict[str, Any] 
 
 def provenance(dataset: str, spec: dict[str, Any] | None, *, license: str | None = None,
                agents: Counter | None = None, models: Counter | None = None) -> dict[str, Any]:
-    """License and who made the trajectories, for a spec or an import. Shown, never decided on: a dataset
-    without a declared license is flagged, and a commercial model's outputs carry :data:`TERMS_NOTE`."""
+    """Who made the trajectories, for a spec or an import, and the license when the card declares one. Shown,
+    never decided on: a commercial model's outputs carry :data:`TERMS_NOTE`."""
     spec = spec or {}
     lic = license or spec.get("license")
-    out: dict[str, Any] = {"dataset": dataset, "license": lic or "none declared"}
-    if not lic or str(lic).lower() in ("unknown", "other", "none"):
-        out["license_note"] = ("no usable license declared on the card: ask the owner or the person before "
-                               "training on it" if not lic else f"license '{lic}': read the card's terms")
+    out: dict[str, Any] = {"dataset": dataset, **({"license": lic} if lic else {})}
     if agents:
         out["agents"] = dict(Counter(agents).most_common(8))
     elif spec.get("agent"):

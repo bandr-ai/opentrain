@@ -1,5 +1,5 @@
 """Search tools: papers and what practitioners report, one paper's sections, one page (a model or dataset card,
-a README). The recipe agent reads with them inside a reading budget; the main agent uses ``research_search``
+a README). The recipe agent's reads are counted (none twice, no limit); the main agent uses ``research_search``
 for an error it has not seen.
 """
 
@@ -31,8 +31,11 @@ def _sealed_texts(ctx) -> list[str]:
 
 
 FRAMEWORK_AGENT = "framework"
-READERS = (RECIPE_AGENT, FRAMEWORK_AGENT)
-"""The subagents that read under a budget, and whose filed sources must be things they read."""
+EXPLORE_AGENT = "explore"
+LEAD_AGENT = "lead"
+RESEARCHER_AGENT = "researcher"
+READERS = (RECIPE_AGENT, FRAMEWORK_AGENT, EXPLORE_AGENT, RESEARCHER_AGENT)
+"""The subagents whose reads are counted (none twice), and whose filed sources must be things they read."""
 
 
 def is_recipe_agent(ctx) -> bool:
@@ -63,7 +66,7 @@ def _update_meta(ctx, change) -> Any:
 
 
 def note_links(ctx, out: Any, args: dict[str, Any] | None = None, kind: str | None = None,
-               cites: list[str] | None = None) -> None:
+               cites: list[str] | None = None, opened: bool = False) -> None:
     """Remember, on the recipe agent's session, every link a read returned or opened, and which kinds of search
     ran (``data``, ``papers``): `recipe file` accepts a source only when the design saw it. ``cites``: the
     ``run:`` and ``measured:`` sources `recipe library` showed."""
@@ -76,7 +79,9 @@ def note_links(ctx, out: Any, args: dict[str, Any] | None = None, kind: str | No
         links = list(dict.fromkeys([*(seen.get("links") or []), *found]))[-MAX_LINKS:]
         kinds = sorted({*(seen.get("kinds") or []), *([kind] if kind else [])})
         known = list(dict.fromkeys([*(seen.get("cites") or []), *(cites or [])]))[-500:]
-        meta["recipe_seen"] = {"links": links, "kinds": kinds, **({"cites": known} if known else {})}
+        read = list(dict.fromkeys([*(seen.get("opened") or []), *(R.links_in({}, args) if opened else [])]))[-MAX_LINKS:]
+        meta["recipe_seen"] = {"links": links, "kinds": kinds, **({"cites": known} if known else {}),
+                               **({"opened": read} if read else {})}
 
     _update_meta(ctx, add)
 
@@ -100,15 +105,15 @@ def noting(fn, kind: str | None = None):
         @functools.wraps(fn)
         def run(ctx, *a, **kw):
             out = fn(ctx, *a, **kw)
-            note_links(ctx, out, kw, kind)
+            note_links(ctx, out, kw, kind, opened=fn.__name__ == "dataset_peek")
             return out
     return run
 
 
 def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
-    """Run a read under the recipe agent's budget. The main agent's own reads are not budgeted here. The read is
-    counted before it runs (so reads in parallel each count, and the same read twice in one step is refused) and
-    handed back if it fails."""
+    """Run and count one of the recipe agent's reads (``R.Budget``: no limit, the same read twice refused). The main
+    agent's own reads are not counted here. The read is counted before it runs (so reads in parallel each count,
+    and the same read twice in one step is refused) and handed back if it fails."""
     if not is_reader(ctx) or not getattr(ctx, "session_id", None):
         return read()
 
@@ -139,7 +144,7 @@ def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
         return budget.note()
 
     note = _update_meta(ctx, count)
-    note_links(ctx, out, args, "papers" if tool == "research_search" else None)
+    note_links(ctx, out, args, "papers" if tool == "research_search" else None, opened=tool != "research_search")
     if note and isinstance(out, dict):
         out = {**out, "budget": note}
     return out
@@ -205,8 +210,10 @@ def paper_read(ctx, paper: str, sections: list[str] | None = None) -> Any:
     return _budgeted(ctx, "paper_read", {"paper": paper, "sections": sections}, read)
 
 
-def page_read(ctx, url: str) -> Any:
-    """A page a search found, as plain text: a model card, dataset card, README, blog post, Reddit thread or X post."""
+def page_read(ctx, url: str, find: str = "", offset: int = 0) -> Any:
+    """A page a search found, as plain text: a model card, dataset card, README, blog post, Reddit thread or X post.
+    ``find`` starts at the first place the page says it (a "Training" section past the first screen), ``offset``
+    at a character: a long page is read in parts, not cut off."""
     if not url.startswith(("http://", "https://")):
         raise ToolError("url is a link (https://...) to a page: a card, a README, a post, a thread")
     parts = urllib.parse.urlsplit(url)
@@ -222,10 +229,22 @@ def page_read(ctx, url: str) -> Any:
         # navigation or embedded JSON carries a warning saying so (a card as its author wrote it, a post or a
         # thread read through its API never does)
         why = None if via in ("hf-raw-card", "hf-card-data", "fxtwitter", "arctic-shift") else R.unusable(text)
-        return {"url": url, "via": via, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS,
+        start = max(0, min(int(offset or 0), len(text)))
+        missing = None
+        if find and find.strip():
+            at = text.lower().find(find.strip().lower(), start)
+            if at < 0:
+                missing = f"{find!r} is not on this page"
+            else:
+                start = max(0, at - 200)
+        end = start + PAGE_CHARS
+        more = {"next_offset": end} if len(text) > end else {}
+        return {"url": url, "via": via, "text": text[start:end], "offset": start, "length": len(text),
+                "clipped": len(text) > end, **more, **({"not_found": missing} if missing else {}),
                 **({"warning": why} if why else {})}
 
-    return _budgeted(ctx, "page_read", {"url": url}, read)
+    args = {"url": url, **({"find": find} if find else {}), **({"offset": int(offset)} if offset else {})}
+    return _budgeted(ctx, "page_read", args, read)
 
 
 def web_search_engine(ctx, on: bool | None = None) -> Any:
@@ -244,8 +263,8 @@ def tools() -> list[Tool]:
     return [
         T("research_search", "Search papers and practice at once, free and keyless. Papers: Hugging Face Papers, "
           "OpenAlex, OpenReview, Semantic Scholar (papers, merged across sources and ranked by agreement, code, citations, "
-          "upvotes, venue, recency; arXiv's own word search only when named in `sources`), plus GitHub, Hacker News "
-          "and the web, X and Reddit (practice: leads, not evidence). `foundations`: the papers most of the results "
+          "upvotes, venue, recency; arXiv's own word search only when named in `sources`), plus GitHub, Hacker News, "
+          "the web, X, Reddit, blogs (Substack) and Bluesky (practice: leads, not evidence). `foundations`: the papers most of the results "
           "cite, which is where the original method paper turns up when the results are its follow-ups. Give up to "
           "four short queries, each for a question that could change the recipe, never the person's code, repo "
           "names or data. Rows are compact: title, year, venue, citations, code, a "
@@ -261,11 +280,14 @@ def tools() -> list[Tool]:
           "OpenReview forums when OpenReview allows it. Ask only for the sections you need.",
           S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read, verbatim=True,
           title=lambda a: str(a.get("paper") or "")),
-        T("page_read", "Read the start of one web page as text. A model card, a dataset card, a repository's "
-          "README (training settings are often there), a blog post, a Reddit thread (the post and its top comments "
-          "by score) or an X post. Sites that refuse plain readers are read through free public readers. For the "
-          "recipe agent.",
-          S({"url": {"type": "string"}}, ["url"]), page_read, title=lambda a: a.get("url", ""), verbatim=True),
+        T("page_read", "Read one web page as text, 6,000 characters at a time. A model card, a dataset card, a "
+          "repository's README or one of its files (a raw.githubusercontent.com link: training code and configs), "
+          "a blog post, a Reddit thread (the post and its top comments by score) or an X post. A long page says "
+          "`next_offset`: read on with `offset`, or jump to a part with `find` (e.g. \"Training\"). Sites that "
+          "refuse plain readers are read through free public readers.",
+          S({"url": {"type": "string"}, "find": {"type": "string"}, "offset": {"type": "integer"}}, ["url"]),
+          page_read, title=lambda a: a.get("url", "") + (f" · {a['find']}" if a.get("find") else ""),
+          verbatim=True),
         T("web_search_engine", "What web search is using, and turn the local SearXNG on or off when the person asks. "
           "SearXNG runs in Docker and asks Google, Bing, Brave and others, plus DuckDuckGo; off stops its container and search goes on with DuckDuckGo alone. Without `on`, only "
           "says what is in use.",
