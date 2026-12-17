@@ -1,3 +1,0 @@
-bro i use trl 1.18.2 a lot.. train me a small model that actually knows this version n can help me write training code n debug it. train it on my modal account
-
-stay inside this folder, dont read any chat outside it
