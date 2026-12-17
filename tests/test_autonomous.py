@@ -227,11 +227,11 @@ def test_a_timed_run_keeps_working_past_finished_work_until_it_runs_dry(live):
     c, s = _session(live, "t1", turns, metadata={"autonomous": True, "auto_minutes": 60})
     _run(c, s["id"], "go")
     said = _synthetic(c, s["id"])
-    assert len(said) == 4 and all("time limit" in t and "left" in t for t in said)
+    assert len(said) == 4 and all("left" in t for t in said)
     # three replies in a row with no work in them end it early, time or not
     assert len(ScriptedProvider.named("t1").requests) == 6
     assert c.get(f"/api/session/{s['id']}")["metadata"]["auto_until"] > 0
-    assert "work until" in autonomy.system(live.hub.project(live.proj), s["id"])
+    assert "You have until" in autonomy.system(live.hub.project(live.proj), s["id"])
 
 
 def test_a_timed_run_whose_time_is_up_wraps_up_once(live):

@@ -44,12 +44,8 @@ SYSTEM = ("# Autonomous mode\n"
 TURNED_ON = ("Autonomous mode is now on for this chat: the person will not approve or answer anything. Carry on "
              "with the work, make each call yourself, and finish it.")
 
-KEEP_GOING = ("Autonomous mode has a time limit and {left} of it is left: nobody will answer, so do not stop or wait. "
-              "If the work is not finished, carry on with it. If it is, check the result and take the next step most "
-              "likely to improve it toward the goal (a better recipe, more or cleaner data, a stronger eval), keeping "
-              "to any limit the person gave. Say in one line what you do next and do it.")
-TIME_UP = ("Autonomous mode's time limit is up. Do not start any new paid run or job. Wrap up: say in a few lines what "
-           "was done, the best result and where it is, and what you would do next with more time.")
+KEEP_GOING = "About {left} of your time is left. Keep going: carry on, or improve the result toward the goal."
+TIME_UP = "Your time is up. Start nothing new; say what was done, the best result, and what you would do next."
 TIMED_IDLE = 3  # replies in a row with no tool call before a timed run ends early: it has nothing left to try
 
 
@@ -101,9 +97,7 @@ def system(project: Any, sid: str | None) -> str:
     if until is None:
         return SYSTEM
     end = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
-    return (SYSTEM + f"\n\nThe person gave this run a time limit: work until {end}, not just until the first "
-            "result. While time is left, when the work is done, check it and keep improving it toward the goal; "
-            "when the time is up, start nothing new that costs money, wrap up and report.")
+    return SYSTEM + f"\nYou have until {end} (check with `date -u`). Plan your work to fit it."
 
 
 def is_on(project: Any, sid: str | None) -> bool:
