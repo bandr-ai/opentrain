@@ -41,7 +41,38 @@ def test_invalid_reward_never_becomes_a_pass(reward):
 
 def test_error_with_positive_reward_is_not_a_pass():
     assert not harbor.Trial("t", 1, error="bad", error_type="ApiError").passed
-    assert not harbor.Trial("t", 1, error="timeout", error_type="AgentTimeoutError").passed
+
+
+def test_a_timed_out_trial_is_graded_on_what_its_tests_say_whatever_they_say():
+    """Grading only the timed-out zeros (and setting the timed-out passes aside) would bias rates down."""
+    done = harbor.Trial("t", 1, error="timeout", error_type="AgentTimeoutError")
+    assert done.graded and done.passed and done.end_reason() == "timed_out"
+    left = harbor.Trial("t", 0, error="timeout", error_type="AgentTimeoutError")
+    assert left.graded and not left.passed
+
+
+def test_partial_credit_is_a_verdict_and_only_full_credit_passes():
+    assert ex.reward_value(0.5) == 0.5 and ex.reward_value(1) == 1.0
+    half = harbor.Trial("t", 0.5)
+    assert half.graded and not half.passed
+    observer = ex.Observer(lambda _: None)
+    observer({"event": "begin", "tasks": ["t1"], "n": 1})
+    observer(ev("end", reward=0.5))
+    assert observer.data["attempts"][0]["outcome"] == "failed"
+
+
+def test_the_finalized_files_correct_what_the_live_hook_reported():
+    """The hook saw reward 0 and no error; pi's session (read after the run) shows the endpoint refused a turn.
+    The row is corrected to ungraded, so the refusal is never counted as the model's failure."""
+    observer = ex.Observer(lambda _: None)
+    observer({"event": "begin", "tasks": ["t1"], "n": 1})
+    observer(ev("end", reward=0))
+    assert ex.outcome({"experiment": observer.data})["failed"] == 1
+    observer(ev("end", reward=0, error_type="ApiError"))  # a repeated live event still cannot change it
+    assert ex.outcome({"experiment": observer.data})["failed"] == 1
+    observer(ev("end", reward=0, error_type="ApiError", reconcile=True))
+    m = ex.outcome({"experiment": observer.data})
+    assert (m["failed"], m["ungraded"]) == (0, 1) and observer.data["attempts"][0]["reason"] == "model_error"
 
 
 def test_out_of_order_duplicates_heartbeat_and_timeout_are_honest():

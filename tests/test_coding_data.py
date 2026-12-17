@@ -132,6 +132,18 @@ def test_moments_point_at_corrections_interruptions_and_failing_checks():
     assert ("interrupted", 1) in kinds
 
 
+def test_a_follow_up_request_is_not_a_correction():
+    """"Great, now use Postgres instead of SQLite" asks for more work; read as pushback it dropped a good trace."""
+    from opentrain.data.traces.signals import CORRECTION
+
+    for follow_up in ("Great, now use Postgres instead of SQLite", "Wait, also add a test for the parser",
+                      "Don't use the old client for the new endpoint", "No problem, next add logging",
+                      "As I said before, the docs need a section too"):
+        assert not CORRECTION.search(follow_up), follow_up
+    for pushback in ("no, that's not what I asked", "you broke the build", "it still fails", "revert that"):
+        assert CORRECTION.search(pushback), pushback
+
+
 # ---------------------------------------------------------------- tasks from history
 
 

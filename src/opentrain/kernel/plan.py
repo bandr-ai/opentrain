@@ -21,12 +21,15 @@ What approving the plan covers (``covers``, checked in ``kernel.permission``): e
 (the real price joins the plan when it differs from the estimate), and what the step ``sends`` (training rows
 to the person's own trainer, ...). A step planned ``priced_after`` an earlier one gets its price when it comes
 due; that price joins the plan. Promoting, serving and publishing weights are covered only by a step whose
-``approves`` names them; otherwise they ask with a card when they come. A typed "approve the plan" (or a
-go-ahead sent as a reply to the plan card) approves it like the button; a bare "yes" does not.
+``approves`` names them; otherwise they ask with a card when they come. The person can also approve in words:
+the agent reads their reply to the plan as a go-ahead and calls ``plan_approve`` with their words, which must
+be in their latest message, typed after the plan was set (whole words: at least two words or six characters,
+or the whole message), with any steps they said to drop as ``skip``.
 """
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import re
 import time
@@ -111,6 +114,9 @@ def _rules(i: int, then: Any) -> list[dict[str, str]]:
     """A step's decision rules, written before it runs: what each kind of result leads to next."""
     if not then:
         return []
+    if isinstance(then, str):  # one rule in a sentence ("beats base: promote; within noise: doctor"), the form
+        # models write most often: kept as it was written instead of refused and sent again
+        return [{"if": "when it ends", "next": then.strip()[:320]}]
     if not isinstance(then, list) or len(then) > 4:
         raise PlanError(f"step {i + 1}: then is a list of up to 4 {{if, next}} rules")
     out = []
@@ -268,11 +274,13 @@ def _norm(text: str) -> str:
     return " ".join((text or "").split()).casefold()
 
 
-def approve_from_reply(project: Any, sid: str, quote: str) -> dict[str, Any]:
+def approve_from_reply(project: Any, sid: str, quote: str, skip: list[str] | None = None) -> dict[str, Any]:
     """The agent read the person's reply as a go-ahead for the waiting plan and approves it for them, recorded as
     the person's own words. The agent decides what the reply means (any wording); this checks only that it is
     the person's: ``quote`` must be in the latest message they typed in this chat, and that message came after
-    the plan was set, so a page, a tool result or an older message can never approve it."""
+    the plan was set, so a page, a tool result or an older message can never approve it. The quote is whole
+    words, and long enough to be words at all (two words or six characters), or the whole message: one letter
+    is in nearly any reply. ``skip``: the steps (ids or labels) the reply said to drop."""
     rec = _record(project, sid)
     if rec is None:
         raise PlanError("this chat has no plan to approve")
@@ -281,6 +289,12 @@ def approve_from_reply(project: Any, sid: str, quote: str) -> dict[str, Any]:
     q = _norm(quote)
     if not q:
         raise PlanError("quote: the person's words that approve the plan, copied from their latest message")
+    drop = []
+    for x in skip or []:
+        step = next((st for st in rec["steps"] if x in (st["id"], st.get("label"))), None)
+        if step is None:
+            raise PlanError(f"skip: no step {x!r} in the plan (give step ids or labels as plan_show lists them)")
+        drop.append(step["id"])
     root = root_session(project, sid)
     typed = [m for m in project.store.find("message", session_id=root) if m.get("role") == "user"]
     last = max(typed, key=lambda m: float((m.get("time") or {}).get("created") or 0), default=None)
@@ -289,9 +303,13 @@ def approve_from_reply(project: Any, sid: str, quote: str) -> dict[str, Any]:
                         "Approve button)")
     said = " ".join(p.get("text") or "" for p in project.store.find("part", session_id=root)
                     if p.get("message_id") == last["id"] and p.get("type") == "text")
-    if q not in _norm(said):
-        raise PlanError("quote is not in the person's latest message: copy their words exactly")
-    return approve(project, sid, by="person (in words)")
+    words = _norm(said)
+    if not re.search(rf"(?<!\w){re.escape(q)}(?!\w)", words):
+        raise PlanError("quote is not in the person's latest message: copy their words exactly (whole words)")
+    if q != words and len(q.split()) < 2 and len(q) < 6:
+        raise PlanError("quote is too short to show the person approved: copy at least two of their words (or "
+                        "their whole reply)")
+    return approve(project, sid, drop, by="person (in words)")
 
 
 def reopen_if_autonomous(project: Any, sid: str) -> bool:
@@ -307,11 +325,61 @@ def reopen_if_autonomous(project: Any, sid: str) -> bool:
     return True
 
 
+HOLD_SECONDS = 3600.0
+"""A step taken by a call that has not linked its job yet stays its own this long at most (a call that died)."""
+_holds: dict[str, tuple[Call, float]] = {}  # "<root session>:<step>" -> (the call that took it, when)
+
+
+class Call:
+    """One tool call while it runs (``kernel.tool.run`` sets it): a step it took is free again once it ends."""
+
+    def __init__(self) -> None:
+        self.ended = False
+
+    def done(self) -> bool:
+        return self.ended
+
+
+CALL: contextvars.ContextVar[Call | None] = contextvars.ContextVar("plan_call", default=None)
+
+
+def _held(root: str, step_id: str) -> bool:
+    """Another call still running took this step and has not linked its job to it yet."""
+    held = _holds.get(f"{root}:{step_id}")
+    if held is None:
+        return False
+    call, at = held
+    if not call.done() and time.time() - at < HOLD_SECONDS:
+        return True
+    _holds.pop(f"{root}:{step_id}", None)
+    return False
+
+
 def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str | None = None) -> str:
     """The plan step this job is for. Before the person approves the plan nothing paid runs (PlanError,
     shown to the agent). After it, a planned step may run again (a retry after a fix, a smoke run first):
     such a job is added to the plan, marked, so the person sees it with its cost. A kind the approved plan
-    never listed, or one the person dropped, is refused. Spend never refuses a job."""
+    never listed, or one the person dropped, is refused. Spend never refuses a job.
+
+    The step is taken at once (held until ``link`` names its job): two paid calls of one model step run side by
+    side, and each must get its own step, not both the first open one."""
+    from opentrain.kernel.store import lock_for
+
+    root = root_session(project, sid)
+    with lock_for(f"plan:{root}"):
+        step = _require(project, sid, kind, smoke, about, root)
+        call = CALL.get()  # a tool call (its context reaches the thread a sync tool runs in)
+        if step and call is not None:
+            _holds[f"{root}:{step}"] = (call, time.time())
+        return step
+
+
+def _open(s: dict[str, Any], root: str) -> bool:
+    """A step no job has taken: not run, and not held by a call still starting its job."""
+    return not s.get("skipped") and not s.get("job_id") and not _held(root, s["id"])
+
+
+def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, root: str) -> str:
     rec = _record(project, sid)
     proposal = _approved_proposal(project, sid, kind)
     if proposal is not None and (rec is None or not rec.get("approved")):
@@ -356,7 +424,7 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
     if all(s.get("skipped") for s in of_kind):
         raise PlanError(f"Not run (plan scope): the person removed this step ({of_kind[0]['label']}) from the plan; "
                         "do not run it")
-    keep = [s for s in of_kind if not s.get("skipped") and not s.get("job_id")]
+    keep = [s for s in of_kind if _open(s, root)]
     # a smoke run takes a step planned as one ("Smoke run: ..."), never the real run's step, and the other way round
     keep = [s for s in keep if _is_smoke(s) == smoke]
     if about is not None:  # which of the planned steps of this kind: base or a trained version
@@ -365,14 +433,15 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
             return fits[0]["id"]
         # every step that fits already has its job: this is that step again (a retry after a failure, a rerun),
         # not the next planned step of the kind, which is for something else ("Score again" is not the base)
-        ran = [s for s in of_kind if not s.get("skipped") and s.get("job_id") and _is_base(s, rec["steps"]) == (about == "base")]
+        ran = [s for s in of_kind if not s.get("skipped") and (s.get("job_id") or _held(root, s["id"]))
+               and _is_base(s, rec["steps"]) == (about == "base")]
         if ran:
             step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": ran[0]["label"], "of": ran[0]["id"],
                     "note": "run again after approval", "estimate_usd": 0.0, "minutes": None, "skipped": False,
                     "added": True, "then": [], "about": about, "smoke": smoke}
             project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
             return step["id"]
-    if keep:
+    elif keep:  # about given: never a step about the other model (the base eval must not take the version's)
         return keep[0]["id"]
     if smoke:  # a check before the real run, not planned: it joins the plan, marked, with its cost
         step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": "Smoke run (a few steps, same shape)",
@@ -380,7 +449,8 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
                 "added": True, "then": [], "smoke": True}
         project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
         return step["id"]
-    ran = [s for s in of_kind if not s.get("skipped") and s.get("job_id") and not s.get("smoke")]
+    ran = [s for s in of_kind if not s.get("skipped") and s.get("job_id") and not s.get("smoke")
+           and (about is None or _is_base(s, rec["steps"]) == (about == "base"))]
     of = _root(rec["steps"], ran[-1]["id"]) if ran else None  # the planned step it runs again, if any
     step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": KINDS[kind].capitalize()[:120],
             "note": "run again after approval", "estimate_usd": 0.0, "minutes": None, "skipped": False,
@@ -540,8 +610,9 @@ def attach(project: Any, sid: str, kind: str, about: str | None = None) -> str:
     rec = _active(project, sid)
     if rec is None:
         return ""
+    root = root_session(project, sid)
     for s in rec["steps"]:
-        if s["kind"] == kind and not s.get("skipped") and not s.get("job_id") and not _is_smoke(s) \
+        if s["kind"] == kind and _open(s, root) and not _is_smoke(s) \
                 and (about is None or _is_base(s, rec["steps"]) == (about == "base")):
             return s["id"]
     return ""
@@ -564,6 +635,7 @@ def _runs(project: Any, steps: list[dict[str, Any]], root: str) -> list[dict[str
 
 
 def link(project: Any, sid: str, step_id: str, job_id: str) -> None:
+    _holds.pop(f"{root_session(project, sid)}:{step_id}", None)  # its job names it now
     rec = _record(project, sid)
     if rec is None:
         return

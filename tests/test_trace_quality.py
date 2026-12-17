@@ -139,7 +139,8 @@ def test_checks_passed_beats_none_beats_failed():
 
 def test_pushback_and_the_judge():
     regex = score(_ex("", KEPT, pushback=True))
-    assert regex["score"] < 0.5 and any("reads like a correction" in r for r in regex["reasons"])
+    # a keyword match is weak evidence: -0.1, where the judge saying corrected is -0.35
+    assert regex["score"] == 0.4 and any("reads like a correction" in r for r in regex["reasons"])
     # the judge's verdict replaces the keyword prior
     assert score(_ex("", KEPT, pushback=True), verdict="accepted")["score"] == 0.6
     assert score(_ex("", KEPT), verdict="corrected")["score"] < 0.5
@@ -179,7 +180,7 @@ def _state(tmp_path: Path, rows: list[dict]) -> Path:
 def test_trace_examples_keep_the_best_first_and_say_why_the_rest_are_out(tmp_path, repo):
     rows = [_ex(str(repo), KEPT, request="0", checks="passed"),            # 0.9
             _ex("", KEPT, request="1"),                                     # 0.5
-            _ex("", KEPT, request="2", pushback=True)]                      # 0.2
+            _ex("", KEPT, request="2", pushback=True)]                      # 0.4
     state = _state(tmp_path, rows)
     review: list[dict] = []
     keep, dropped = trace_examples(state, review=review)

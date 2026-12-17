@@ -40,6 +40,7 @@ def cmd_run(a: argparse.Namespace) -> int:
 
     directory = Path(a.dir).resolve()
     c = _client(directory, a.server, a.password)
+    c.person = True  # the person's terminal: its answers, --yes and --autonomous are theirs
     text = " ".join(a.message).strip() or (sys.stdin.read().strip() if not sys.stdin.isatty() else "")
     if not text:
         print("opentrain run: nothing to do (give a message or pipe one in)", file=sys.stderr)
@@ -48,6 +49,8 @@ def cmd_run(a: argparse.Namespace) -> int:
     meta: dict[str, Any] = {}
     if a.autonomous:  # OpenTrain makes every call itself, the plan's approval included, and carries on to the end
         meta = {"autonomous": True, "unattended": True, "auto_approve": ["*"]}
+        if a.minutes:  # works for this long, not just to the first result (counted from its first step)
+            meta["auto_minutes"] = a.minutes
     elif a.yes:  # approves the plan too (autonomy.approver), so the first paid step does not wait on nobody
         meta = {"unattended": True, "auto_approve": ["*"]}
     elif not sys.stdin.isatty():
@@ -153,8 +156,8 @@ def cmd_run(a: argparse.Namespace) -> int:
                 c.post(f"/api/session/{sid}/wait", {"timeout": 24 * 3600})
                 break
     except KeyboardInterrupt:
-        c.post(f"/api/session/{sid}/interrupt")
-        print("\ninterrupted", file=sys.stderr)
+        stopped = c.post(f"/api/session/{sid}/interrupt", {"stop_subagents": True})
+        print(f"\n{_stopped_line(stopped)}", file=sys.stderr)
         return 130
     except ClientError as exc:
         print(f"opentrain run: {exc.message}", file=sys.stderr)
@@ -181,6 +184,16 @@ def _subject(inp: Any) -> str:
             extra = f" ({inp['method']})" if k == "name" and isinstance(inp.get("method"), str) else ""
             return v[:60] + extra
     return ""
+
+
+def _stopped_line(stopped: dict[str, Any]) -> str:
+    """What Ctrl-C stopped (the agent and its subagents), and the jobs that go on, each with how to stop it."""
+    n = stopped.get("subagents") or 0
+    line = "interrupted" + (f" the agent and {n} subagent{'s' * (n != 1)}" if n else "")
+    for j in stopped.get("running") or []:
+        line += (f"\n  still running: {j['kind']} job {j['id']} ({j['title']}"
+                 f"{', ' + j['detail'] if j.get('detail') else ''}); stop it: ot jobs stop job_id={j['id']}")
+    return line
 
 
 def _active_jobs(c, sid: str) -> list[dict[str, Any]]:
@@ -431,17 +444,14 @@ def cmd_web(a: argparse.Namespace) -> int:
     # nothing is written here: no Trainfile is needed, and what to train is decided in the chat
     print_checks(directory)
     c = _client(directory, a.server, a.password)
-    page = f"/?directory={urllib.parse.quote(str(directory))}"
     if link := _person_link(c, f"/?directory={directory}"):  # this machine's server: the person's own link
-        print(f"OpenTrain: {link}\n(a one-time link: signs this browser in for 30 days, sealed items included; "
-              f"after that run `opentrain web` again)")
-    elif c.get("/api/health").get("sign_in", True):  # shared or asked for: a one-time sign-in link
+        print(f"OpenTrain: {link}\n(a one-time link: signs this browser in for 30 days, sealed items and approvals "
+              f"included; after that run `opentrain web` again)")
+    else:  # another machine's server: a one-time sign-in link (approvals need the person's link, `opentrain pair`)
         link = c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}")
         base = link.split("/auth/", 1)[0]
-        print(f"OpenTrain: {link}\n(signs this browser in for 30 days; after that just open {base})")
-    else:  # on this machine alone: no sign-in, the address just works in any browser
-        link = c.url + page
-        print(f"OpenTrain: {link}")
+        print(f"OpenTrain: {link}\n(signs this browser in for 30 days; after that just open {base}. To approve "
+              "steps from it, run `opentrain pair --address <this address>` on the server's machine)")
     if not a.no_open:
         webbrowser.open(link)
     return 0
@@ -452,8 +462,16 @@ def cmd_pair(a: argparse.Namespace) -> int:
 
     directory = Path(a.dir).resolve()
     c = _client(directory, a.server, a.password)
-    print(_person_link(c, f"/?directory={directory}")
-          or c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}"))
+    nxt = f"/?directory={directory}"
+    if a.address:  # on the server's machine, for a browser elsewhere: the person's own link at that address
+        link = _person_link(c, nxt)
+        if link is None:
+            print("opentrain pair --address: run it on the machine the server runs on (it signs the link with "
+                  "that machine's cookie key)", file=sys.stderr)
+            return 1
+        print(a.address.rstrip("/") + link[len(c.url):])
+        return 0
+    print(_person_link(c, nxt) or c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(nxt))
     return 0
 
 
@@ -589,6 +607,9 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--autonomous", action="store_true",
                    help="autonomous mode: OpenTrain approves its own plan and steps, takes its recommended answers "
                         "and carries the work to the end")
+    r.add_argument("--minutes", type=float, default=None,
+                   help="with --autonomous: keep working (checking and improving the result) for this many minutes, "
+                        "then wrap up; without it the run ends when the work is done")
     r.add_argument("--json", action="store_true", help="print events as JSON lines")
     r.add_argument("--detach", action="store_true",
                    help="return when the agent's turn ends, even if a job it started is still running")
@@ -645,6 +666,9 @@ def parser() -> argparse.ArgumentParser:
 
 
     pa = sub.add_parser("pair", help="print a one-time link that signs a browser in")
+    pa.add_argument("--address", default=None, help="the address a browser on another machine reaches this server "
+                    "at (e.g. http://box:7477): prints the person's own link for it, approvals included. Run on "
+                    "the server's machine")
     server_opts(pa)
     pa.set_defaults(fn=cmd_pair)
 

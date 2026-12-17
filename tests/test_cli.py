@@ -114,3 +114,20 @@ def test_web_checks_say_how_to_install_modal_when_the_trainfile_trains_there(tmp
     assert modal_row().ready is True
     (tmp_path / "Trainfile").write_text("trainer  runpod\n")
     assert modal_row() is None
+
+
+def test_jobs_stop_keeps_what_a_training_job_trained_unless_told_not_to():
+    """Ctrl-C's hint is the plain command: by default it keeps what the job trained, like the web's Stop."""
+    import types
+
+    from opentrain.app.commands import top
+    from opentrain.kernel.tools.train import job_stop
+
+    assert top._stopped_line({"running": [{"kind": "train", "id": "j1", "title": "sft"}]}).endswith(
+        "stop it: ot jobs stop job_id=j1")
+    asked = []
+    jobs = types.SimpleNamespace(cancel=lambda jid, by, keep: asked.append(keep) or {"id": jid, "state": "running"})
+    ctx = types.SimpleNamespace(project=types.SimpleNamespace(services={"jobs": jobs}))
+    job_stop(ctx, "j1")
+    job_stop(ctx, "j1", keep=False)
+    assert asked == [True, False]

@@ -112,7 +112,7 @@ def system_prompt(project: Any, agent: Any, extra: list[str] | None = None, sess
     from opentrain.kernel import autonomy
 
     if autonomy.is_on(project, session_id):
-        parts.append(autonomy.SYSTEM)
+        parts.append(autonomy.system(project, session_id))
     parts.extend(extra or [])
     return "\n\n".join(p for p in parts if p)
 
@@ -125,10 +125,24 @@ def _body(project: Any, agent: Any, session_id: str | None) -> str:
     text = agent.prompt
     if getattr(agent, "name", "") == "train" and text == built_in.DEFAULT:  # not replaced by the person: per chat
         text = built_in.build(known=chat_facts(project, session_id))
-    parts = [speak(text.strip()), "# Environment\n" + environment(project)]
+    parts = [speak(text.strip())]
     index = Skills(project.directory).index()
     if index:
         parts.append("# Skills (load one with the skill tool before running that recipe)\n" + speak(index))
     for path, text in configured_instructions(project.directory):
         parts.append(f"# Instructions from {path}\n{text.strip()}")
+    # last: what differs between chats of one project (the date, the policy as the chat started) and what the
+    # tail adds within a chat (autonomy, the step-limit note). Everything above it is the same for every chat
+    # with the same facts, so a provider with explicit breakpoints caches it once for all of them (VOLATILE).
+    parts.append(VOLATILE + environment(project))
     return "\n\n".join(p for p in parts if p)
+
+
+VOLATILE = "# Environment\n"
+"""Where the system prompt's per-chat part starts: providers that place cache breakpoints put one before it."""
+
+
+def split_volatile(system: str) -> tuple[str, str]:
+    """(the part of a system prompt shared across chats, the per-chat part from VOLATILE on; "" when absent)."""
+    i = system.rfind("\n\n" + VOLATILE)
+    return (system, "") if i < 0 else (system[:i], system[i + 2:])

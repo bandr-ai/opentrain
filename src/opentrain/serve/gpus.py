@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -110,14 +111,40 @@ def _write(d: dict[str, dict[str, Any]]) -> None:
     tmp.replace(p)
 
 
+def modal_env() -> str:
+    """The Modal environment this process uses ("": the workspace's default)."""
+    return os.environ.get("MODAL_ENVIRONMENT", "")
+
+
 def remember(provider: str, kind: str, rid: str, **info: Any) -> None:
-    """Record that OpenTrain started ``rid`` (before anything can go wrong with it)."""
+    """Record that OpenTrain started ``rid`` (before anything can go wrong with it). A Modal app keeps the
+    environment it was started in: a server running with another one must still list and stop it there."""
     if not rid:
         return
+    if provider == "modal":
+        info.setdefault("environment", modal_env())
     with locked(_path()):
         d = registry()
         d[rid] = {"provider": provider, "kind": kind, "since": time.time(), **info}
         _write(d)
+
+
+def _env_of(app: str) -> str | None:
+    """The Modal environment an app was started in, from its registry entry (None: not recorded)."""
+    entry = registry().get(app) or {}
+    return entry.get("environment") if entry.get("provider") == "modal" else None
+
+
+def _modal(args: list[str], environment: str | None, timeout: float) -> subprocess.CompletedProcess:
+    """``python -m modal <args>`` in ``environment``: None, this process's; "", the workspace's default (the
+    CLI is run without MODAL_ENVIRONMENT); else that one."""
+    env = None
+    if environment:
+        args = [*args, "-e", environment]
+    elif environment == "" and "MODAL_ENVIRONMENT" in os.environ:
+        env = {k: v for k, v in os.environ.items() if k != "MODAL_ENVIRONMENT"}
+    return subprocess.run([sys.executable, "-m", "modal", *args], capture_output=True, text=True, timeout=timeout,
+                          stdin=subprocess.DEVNULL, env=env)
 
 
 def forget(rid: str | None) -> None:
@@ -199,21 +226,32 @@ class ModalWatch:
 # ---------------------------------------------------------------- stopping, per provider
 
 
-def modal_stop(app_id: str, *, retries: int = 2) -> tuple[bool, str]:
+def app_not_found(out: str, app_id: str) -> bool:
+    """Modal's own word that this app does not exist: "No App with name '<name>' found" for a name, or a
+    not-found error naming the app id. Any other "not found" (an environment, a profile, a token) says nothing
+    about the app, and taking it for "gone" would leave a GPU billing."""
+    if re.search(r"no app with name '[^']*' found", out, re.I):
+        return True
+    return any(app_id in line and re.search(r"\bnot found\b", line, re.I) and "environment" not in line.lower()
+               for line in out.splitlines())
+
+
+def modal_stop(app_id: str, *, environment: str | None = None, retries: int = 2) -> tuple[bool, str]:
     """``modal app stop -y``: without ``-y`` the CLI asks for confirmation and, with no terminal (a
-    detached worker), aborts without stopping anything. An app already stopped counts as stopped."""
+    detached worker), aborts without stopping anything. An app already stopped counts as stopped.
+    ``environment``: the Modal environment it runs in (default: the one its registry entry recorded)."""
+    env = environment if environment is not None else _env_of(app_id)
     last = ""
     for attempt in range(retries + 1):
         try:
-            p = subprocess.run([sys.executable, "-m", "modal", "app", "stop", "-y", app_id], capture_output=True,
-                               text=True, timeout=120, stdin=subprocess.DEVNULL)
+            p = _modal(["app", "stop", "-y", app_id], env, 120)
         except (OSError, subprocess.TimeoutExpired) as exc:
             last = f"{type(exc).__name__}: {exc}"
         else:
             out = (p.stdout + p.stderr).strip()
             if p.returncode == 0 or "already stopped" in out.lower():
                 return True, f"Modal app {app_id} stopped"
-            if "no app with name" in out.lower() or "not found" in out.lower():
+            if app_not_found(out, app_id):
                 return True, f"Modal app {app_id} is gone"
             last = out[-300:]
         if attempt < retries:
@@ -267,13 +305,14 @@ def kill_group(pid: int, *, grace: float = 10.0) -> tuple[bool, str]:
     return (not pid_alive(pid)), f"process {pid} {'stopped' if not pid_alive(pid) else 'did not stop'}"
 
 
-def modal_gone(app_id: str, timeout: float = 30.0) -> bool | None:
+def modal_gone(app_id: str, timeout: float = 30.0, environment: str | None = None) -> bool | None:
     """True once Modal lists the app as stopped (or no longer lists it); False if it is still up after
     ``timeout``; None when Modal could not be asked. Stopping one container is not this: the app stays
-    deployed and Modal starts another."""
+    deployed and Modal starts another. Listed in the app's own environment."""
+    env = environment if environment is not None else _env_of(app_id)
     deadline = time.time() + timeout
     while True:
-        apps = _modal_apps()
+        apps = _modal_apps(env) if env not in (None, modal_env()) else _modal_apps()
         if apps is None:
             return None
         app = next((a for a in apps if a.get("app_id") == app_id or a.get("description") == app_id), None)
@@ -284,11 +323,11 @@ def modal_gone(app_id: str, timeout: float = 30.0) -> bool | None:
         time.sleep(3)
 
 
-def confirm_modal_stopped(app_id: str, msg: str) -> tuple[bool, str, bool]:
+def confirm_modal_stopped(app_id: str, msg: str, environment: str | None = None) -> tuple[bool, str, bool]:
     """After ``modal app stop`` said yes: ``(ok, msg, confirmed)``. Stopping can leave the app deployed, so a
     yes alone is not a release: still listed as running is a failure. When Modal cannot be asked, the stop
     counts but is not confirmed, and the caller keeps its registry entry so the next ``reconcile`` checks it."""
-    gone = modal_gone(app_id)
+    gone = modal_gone(app_id, **({"environment": environment} if environment is not None else {}))
     if gone is False:
         return False, f"asked Modal to stop app {app_id}, but it is still listed as running", False
     if gone is None:
@@ -298,10 +337,12 @@ def confirm_modal_stopped(app_id: str, msg: str) -> tuple[bool, str, bool]:
 
 def stop(item: Running, *, how: str = "stopped on request") -> tuple[bool, str]:
     if item.provider == "modal":
-        ok, msg = modal_stop(item.id)
+        env = item.extra.get("environment")  # listed in another environment: stopped there
+        kw = {"environment": env} if env is not None else {}
+        ok, msg = modal_stop(item.id, **kw)
         confirmed = ok
         if ok:
-            ok, msg, confirmed = confirm_modal_stopped(item.id, msg)
+            ok, msg, confirmed = confirm_modal_stopped(item.id, msg, **kw)
         if ok and item.kind == "serving":
             from opentrain.recipes.backends.modal_backend import serving_stopped
 
@@ -420,15 +461,15 @@ def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -
 # ---------------------------------------------------------------- what is running
 
 
-def _modal_apps() -> list[dict[str, Any]] | None:
-    """Every app in the Modal workspace in use (a free listing call); None when Modal is not set up here."""
+def _modal_apps(environment: str | None = None) -> list[dict[str, Any]] | None:
+    """Every app in the Modal workspace in use (a free listing call), in ``environment`` (default: this process's);
+    None when Modal is not set up here."""
     from opentrain.recipes.backends.modal_backend import configured
 
     if not configured()[0]:
         return None
     try:
-        p = subprocess.run([sys.executable, "-m", "modal", "app", "list", "--json"], capture_output=True, text=True,
-                           timeout=60, stdin=subprocess.DEVNULL)
+        p = _modal(["app", "list", "--json"], environment, 60)
         return json.loads(p.stdout) if p.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
@@ -616,6 +657,23 @@ def inventory(*, providers: tuple[str, ...] = ("modal", "runpod", "local")) -> t
             unasked.add("modal")
         else:
             items += _modal_items(apps, reg)
+            # apps started in another Modal environment (the server ran with another MODAL_ENVIRONMENT then) are
+            # listed there: missing from this one's listing is no sign they stopped
+            here = modal_env()
+            for env in sorted({e.get("environment") for e in reg.values() if e.get("provider") == "modal"
+                               and e.get("environment") not in (None, here)}):
+                more = _modal_apps(env)
+                if more is None:  # the note keeps reconcile from forgetting them; they show as unknown
+                    notes.append(f"modal (environment {env or 'default'}): the listing failed")
+                    items += [Running("modal", e.get("kind", "?"), rid, e.get("name", rid), "unknown",
+                                      usd_per_hour=e.get("usd_per_hour"), job_id=e.get("job_id"), tracked=True,
+                                      detail=f"started by OpenTrain in Modal environment {env or 'default'}, which "
+                                             "could not be asked just now", extra={"environment": env})
+                              for rid, e in reg.items() if e.get("provider") == "modal" and e.get("environment") == env]
+                    continue
+                for it in _modal_items(more, reg):
+                    it.extra["environment"] = env
+                    items.append(it)
     if "runpod" in providers:
         pods = _runpod_pods()
         if pods is None:

@@ -21,13 +21,16 @@ from typing import Any
 from opentrain.data.traces import EDIT_KINDS, Step, Trace
 
 CORRECTION = re.compile(
-    r"^\s*(no\b|nope\b|wrong\b|stop\b|wait\b|undo\b|revert\b)"
-    r"|\b(that'?s not (it|what|right)|not what i (asked|wanted|meant)|i (said|told you|asked you)|"
-    r"you (didn'?t|did not|forgot|broke|missed|ignored)|why did you|don'?t (do|change|touch|use)|"
-    r"instead of|still (fails|failing|broken|not working|doesn'?t work)|it'?s (still )?broken|"
+    r"^\s*(no\b(?![ ,]+(problem|worries))|nope\b|wrong\b|stop\b|undo\b|revert\b)"
+    r"|\b(that'?s not (it|what|right)|not what i (asked|wanted|meant)|i (told you|asked you)|"
+    r"you (didn'?t|did not|forgot|broke|missed|ignored)|why did you|"
+    r"still (fails|failing|broken|not working|doesn'?t work)|it'?s (still )?broken|"
     r"doesn'?t work|didn'?t work|try again|wrong (file|place|approach)|roll ?back)\b",
     re.IGNORECASE,
 )
+"""A next message that reads like disagreement. A keyword match is weak evidence (``quality.score`` weighs it at
+-0.1): phrases a follow-up request uses as often ("now use Postgres instead of SQLite", "wait, also...", "don't
+use X for the new one", "as I said") are left out."""
 INTERRUPTED = re.compile(r"^\[Request interrupted", re.IGNORECASE)
 
 

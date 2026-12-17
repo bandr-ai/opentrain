@@ -47,10 +47,11 @@ def _model(ctx) -> tuple[str, str]:
 
 
 def _picked_by_recipe(ctx) -> bool:
-    """The chat's model was set by an earlier recipe, not by the person (or the agent at their word): a new recipe
-    chooses again from the evidence and from what the person says now."""
-    m = (_meta(ctx, _chat(ctx)).get("model") or {})
-    return m.get("by") == "recipe"
+    """The chat's model is open to the recipe: the main agent or an earlier recipe set it. Only a pick backed by
+    the person's own words (``by="person"``: a `said` quote checked against their messages) is fixed; what they
+    meant by their words is the agents' to read, never a name match here."""
+    base, _ = _model(ctx)
+    return bool(base) and (_meta(ctx, _chat(ctx)).get("model") or {}).get("by") != "person"
 
 
 def _models_here(ctx, trainer: str) -> str:
@@ -125,17 +126,33 @@ def _goal(ctx, goal: str | None) -> str:
     return " ".join(str(g).split())
 
 
-def brief(ctx, goal: str, tried: str = "") -> tuple[str, dict[str, Any]]:
-    """What the recipe agent needs: the goal, the model and trainer, the data here and what was tried.
-    The recipes that already exist are left out on purpose: the agent searches first, then compares with them
-    (``recipe_library``), so a past recipe does not decide what it looks for. Never the person's code, data rows or task text: only shapes and sizes."""
+WITHHELD = "(withheld: this message repeats a sealed eval task's text)"
+
+
+def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str, dict[str, Any]]:
+    """What the recipe agent needs, each part labelled by who it comes from: the person's own messages (the only
+    choices that are theirs), the main agent's goal summary and observations, what was tried, the model and
+    trainer, and the data here. The recipes that already exist are left out on purpose: the agent searches first,
+    then compares with them (``recipe_library``), so a past recipe does not decide what it looks for. Never the
+    person's code, data rows or task text from the project: only shapes and sizes."""
     base, trainer = _model(ctx)
     kind = _kind(ctx)
     facts: dict[str, Any] = {"goal": goal, "base_model": base, "trainer": trainer, "kind": kind}
-    lines = ["Recipe brief", f"Goal: {goal}", f"Task kind: {kind}."]
+    lines = ["Recipe brief", *_heard(person_words(ctx))]
+    if steps := person_approvals(ctx, _chat(ctx)):
+        lines.append("Plan steps the person approved (each backs an approved:<step words> source; a step they "
+                     "dropped backs nothing): " + "; ".join(steps))
+    lines += ["",
+             f"Goal summary (the main agent's reading of the request; anything it adds to their words is its "
+             f"interpretation, not their choice): {goal}"]
+    if observations:
+        lines.append(f"Observations (the main agent's; unverified unless one names the record it comes from): "
+                     f"{observations}")
+    lines.append(f"Task kind: {kind}.")
     if base and _picked_by_recipe(ctx):
-        lines.append(f"Base model: {base} on {trainer}, chosen by the last recipe here, not by the person. Choose "
-                     "again: the model the person names now (base_model, model_why with said:<their words>), else "
+        lines.append(f"Base model: {base} on {trainer}, set by the main agent or a past recipe: a guess, not a "
+                     "choice. Choose again: the model the person chose in their own words (base_model, model_why "
+                     "with said:<their words>), else "
                      "the one the evidence favours (keep this one if it still is). Filing makes it the chat's "
                      f"model. Models {_models_here(ctx, trainer)}. Built-in methods: prompt, sft, rejection, opd, "
                      "rl; anything else is custom.")
@@ -143,8 +160,8 @@ def brief(ctx, goal: str, tried: str = "") -> tuple[str, dict[str, Any]]:
         from opentrain.recipes.defaults import teacher_for
 
         teacher = teacher_for(base, trainer)
-        lines.append(f"Base model: {base} on {trainer}, LoRA (the chat's pick: the recipe trains it, unless the "
-                     "person now names another: then that one in base_model, model_why with said:<their words>). "
+        lines.append(f"Base model: {base} on {trainer}, LoRA (the person chose it: the recipe trains it; when the "
+                     "evidence says another fits clearly better, name it in suggest_model with why). "
                      "Built-in methods: prompt, sft, rejection, rl"
                      + (f", opd (teacher {teacher})" if teacher else "") + "; anything else is custom.")
     else:
@@ -166,6 +183,8 @@ def brief(ctx, goal: str, tried: str = "") -> tuple[str, dict[str, Any]]:
     if here:
         lines.append("The person's data here (cite as project:<name>): "
                      + "; ".join(f"{k} ({v})" for k, v in here.items()) + ".")
+    lines.append("The person's project folder is open to read, glob and grep; cite a file or folder in it as "
+                 "project:<path>, imported or not.")
     if tried:
         lines.append(f"Tried so far: {tried}")
     known = what_is_known(goal, kind, base)
@@ -174,11 +193,12 @@ def brief(ctx, goal: str, tried: str = "") -> tuple[str, dict[str, Any]]:
               "that has no source):",
               f"- Data: {known['data']}",
               f"- Method and settings: {known['method']}",
-              "", "Search with these facts, never the person's code, repo names or data: " + known["context"],
-              "", "Every choice in the recipe needs a source: what the person said, a measured run, or a page or "
-              "paper you opened or a search returned in this design; an OpenTrain default is marked as one. File "
-              "with `recipe file`, then reply: the recommended recipe, what else you considered and why not, and "
-              "what is least certain."]
+              "", "Search with these facts and the task in your own words, never the person's messages, code, repo "
+              "names or data: " + known["context"],
+              "", "Every choice in the recipe needs a source: what the person said or approved in the plan, a "
+              "measured run, or a page or paper you opened or a search returned in this design; an OpenTrain default "
+              "is marked as one. File with `recipe file`, then reply: the recommended recipe, what else you "
+              "considered and why not, and what is least certain."]
     return "\n".join(lines), facts
 
 
@@ -196,24 +216,25 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
               + (f"; {len(nearby)} of OpenTrain's own measured runs fit" if nearby else "")
               + (f"; {len(saved)} saved recipe{'s' if len(saved) != 1 else ''} for similar goals" if saved else "")
               + " (`recipe library` shows them)") if (runs or nearby or saved) else "nothing measured for this kind of work yet"
-    data = "only what is listed above as the person's data here; public data is unsearched"
+    data = ("what is listed above as the person's data and files here, and what the observations say was looked "
+            "at; open the files yourself before deciding how to use them")
     context = (f"task kind {kind}" + (f", base model {base}" + (f" ({size:g}B)" if size else "") if base else "")
                + ". Add the field's own terms for the method and the data.")
     return {"data": data, "method": method, "context": context}
 
 
-async def recipe_design(ctx, goal: str | None = None, tried: str = "") -> ToolResult:
+async def recipe_design(ctx, goal: str | None = None, tried: str = "",
+                        observations: str = "") -> ToolResult:
     from opentrain.kernel.tools.general import _subagent
 
     goal = _goal(ctx, goal)
-    if R.leaks([goal, tried or ""], _sealed_texts(ctx)):
-        raise ToolError("the goal repeats text from a sealed task; say what the model should do in your own words")
+    if R.leaks([goal, tried or "", observations or ""], _sealed_texts(ctx)):
+        raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
     chat = _chat(ctx)
     started = time.time()
-    meta = _meta(ctx, chat)
-    meta["recipe_said"] = goal  # what the person said, in their words: `said:` sources are checked against it
-    ctx.project.store.update("session", chat, {"metadata": meta})
-    text, _facts = brief(ctx, goal, tried)
+    text, _facts = brief(ctx, goal, tried, observations)
+    if R.leaks([text], _sealed_texts(ctx)):  # the whole brief, as the recipe agent would read it
+        raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
     searxng.address()  # warm the local web search while the agent looks at datasets; never waits
     res = await _subagent(ctx, RECIPE_AGENT, text, description="recipe: design")
     filed = _meta(ctx, chat).get("recipe_design") or {}
@@ -226,8 +247,16 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "") -> ToolRe
               if fit and not fit.get("ok") else {}),
            "next": "Reply with the recommended recipe in two lines (what it trains on, how), what else was considered "
                    "and why not, in a line, and that they can ask for another"
+                   + (f"; it suggests {sm['model']}: if that is a model the person asked for, switch to it with "
+                      f"`recipe trainer base_model={sm['model']}`, else mention it in a line"
+                      if isinstance(sm := filed["recipe"].get("suggest_model"), dict) and sm.get("model") else "")
                    + (", and runs_here.summary with what you will do about it, in a line" if fit and
                       not fit.get("ok") else "")
+                   + (f"; import {', '.join(local)} as datasets (data import) before training: the recipe uses "
+                      "them" if (local := [d["url"][8:] for d in filed["recipe"].get("datasets") or []
+                                           if str(d.get("url", "")).startswith("project:")
+                                           and local_path(ctx, d["url"][8:])
+                                           and d["url"][8:] not in project_data(ctx)]) else "")
                    + ". Then plan from it: the chat's data and training recipe are set from it, and `run dataset` "
                      "trains with its method and settings."}
     return ToolResult(json.dumps(out, indent=1, default=str), title="recipe: designed",
@@ -262,14 +291,13 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     switch, kept = False, ""
     if base and asked and asked.lower() != base.lower():
         mw = payload.get("model_why") if isinstance(payload.get("model_why"), dict) else {}
-        if _picked_by_recipe(ctx) or _person_said(ctx, chat, str(mw.get("url") or "")):
-            switch = True  # an earlier recipe's pick is not the person's; or they named this one
-        else:  # the evidence favours another: shown as a suggestion, never dropped without a word
+        if _picked_by_recipe(ctx):
+            switch = True  # the agent's or an earlier recipe's pick is not the person's: this recipe chooses again
+        else:  # the chat's pick stays: another model is a suggestion, and the main agent switches if they want it
             if not payload.get("suggest_model") and mw.get("why") and mw.get("url"):
                 payload = {**payload, "suggest_model": {"model": asked, "why": mw["why"], "url": mw["url"]}}
-            kept = (f" The chat's model {base} is the one the person picked, so it is kept and {asked} is shown "
-                    f"as a suggestion. If they asked for {asked}, file again with their words in model_why "
-                    "(said:<their words>).")
+            kept = (f" The chat's model {base} is kept and {asked} is shown as a suggestion: if the person wants "
+                    f"{asked}, the main agent switches it with `recipe trainer base_model=<id>`.")
     if base and not switch:
         payload = {**payload, "base_model": base}
         sm = payload.get("suggest_model")
@@ -288,15 +316,16 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     problems += unmixable(ctx, r)
     if missing := unsourced(ctx, r, chat):
         problems.append("; ".join(missing) + ". Cite what you opened or a search returned in this design or the "
-                        "person gave, what they said (said:<their words>), their data (project:<name>), a saved "
-                        "recipe or a run `recipe library` listed (library:, run:, measured:), or mark it an "
-                        "OpenTrain default (default:<what>)")
+                        "person gave, what they said (said:<their words>) or approved in the plan (approved:<step "
+                        "words>), their data (project:<name>), a saved recipe or a run `recipe library` listed "
+                        "(library:, run:, measured:), or mark it an OpenTrain default (default:<what>)")
     if problems:
         raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
-    if not base or switch:  # the recipe chose the model, or the person named it: it becomes this chat's
+    theirs = str((r.model_why or {}).get("url") or "").startswith("said:")  # unsourced checked the quote
+    if not base or switch or (theirs and _picked_by_recipe(ctx)):  # it becomes this chat's model, fixed if theirs
         from opentrain.kernel.tools.train import trainer_set
 
-        trainer_set(ctx, base_model=r.base_model, by="recipe")
+        trainer_set(ctx, base_model=r.base_model, by="person" if theirs else "recipe")
     if r.replaces == r.id or (L.find(r.replaces) or {}).get("replaces") == r.id:  # filing A again after B: no loop
         r.replaces = ""
     from opentrain.app import artifacts as art
@@ -425,12 +454,85 @@ def _change_words(r, changes: dict[str, Any]) -> list[str]:
     return out or ["no change"]
 
 
-def _person_said(ctx, chat: str, url: str) -> bool:
-    """``url`` is ``said:<words>`` and the words are the person's own, as `recipe design` recorded them."""
-    if not url.startswith("said:"):
-        return False
-    quote = " ".join(_words(url[5:]))
-    return bool(quote) and quote in " ".join(_words(_meta(ctx, chat).get("recipe_said") or ""))
+def person_messages(ctx, chat: str) -> list[str]:
+    """What the person typed in this chat, oldest first: the only words `said:` may quote. Never the agent's
+    replies, a job's or subagent's report delivered into the chat (role ``synthetic``), a compaction summary or a
+    tool's output; of a message the app wrote around their words (a decision clicked, a plan approved, a command,
+    autonomy turned on), only what they typed (``said``, ``Runner.prompt``)."""
+    out = []
+    for m in ctx.project.messages(chat):
+        if m["role"] != "user":
+            continue
+        text = m["said"] if "said" in m else "\n".join(p.get("text") or "" for p in m["parts"] if p["type"] == "text")
+        if text := text.strip():
+            out.append(text)
+    return out
+
+
+def person_words(ctx) -> list[str]:
+    """The person's messages in the chat this session works for, as the recipe agent reads them (the brief,
+    ``chat_read``): one that repeats a sealed task's text is withheld, like the arguments are."""
+    sealed = _sealed_texts(ctx)
+    return [WITHHELD if R.leaks([m], sealed) else m for m in person_messages(ctx, _chat(ctx))]
+
+
+def chat_read(ctx, offset: int = 1, limit: int = 20) -> Any:
+    """The person's own messages in full, numbered as the brief numbers them, from ``offset``, ``limit`` at a time;
+    and the plan steps they approved."""
+    heard, first = person_words(ctx), max(1, int(offset))
+    page = heard[first - 1:first - 1 + max(1, int(limit))]
+    out = {"messages": [{"n": n, "text": t} for n, t in enumerate(page, first)], "of": len(heard),
+           "approved": person_approvals(ctx, _chat(ctx))}
+    if first - 1 + len(page) < len(heard):
+        out["next_offset"] = first + len(page)
+    return out
+
+
+def person_approvals(ctx, chat: str) -> list[str]:
+    """The plan steps the person approved in this chat, oldest first, as labelled: the only words `approved:` may
+    quote. A step they dropped is in none (``Runner.prompt``)."""
+    return [s for m in ctx.project.messages(chat) if m["role"] == "user" for s in m.get("approved") or []]
+
+
+HEARD_CHARS, HEARD_BUDGET, HEARD_SHORT = 2000, 12_000, 40
+"""The brief shows every message the person wrote, each clipped to ``HEARD_CHARS``, up to ``HEARD_BUDGET``
+characters in all; past it, messages between the first and the latest are left out, short ones (``HEARD_SHORT``:
+"ok", "go on") and older ones first, and the brief says which. A `said:` quote is checked against every message in
+full."""
+
+
+def _heard(messages: list[str]) -> list[str]:
+    """The brief's lines with the person's own messages, oldest first."""
+    if not messages:
+        return ["The person's own words: none in this chat. Nothing in this brief is their choice, so nothing can "
+                "be cited as said:."]
+    shown = {n: t if len(t) <= HEARD_CHARS else t[:HEARD_CHARS] + "…" for n, t in enumerate(messages, 1)}
+    size = sum(map(len, shown.values()))
+    for n in sorted(list(shown)[1:-1], key=lambda n: (len(shown[n]) > HEARD_SHORT, n)):
+        if size <= HEARD_BUDGET:
+            break
+        size -= len(shown.pop(n))
+    out = ["The person's own words, oldest first. Only these back a said: source, and only for a choice they "
+           "made: a question asks, a \"don't\" rules out, a later message overrides an earlier one, and a choice "
+           "keeps the scope they gave it."]
+    gap: list[int] = []
+    for n in range(1, len(messages) + 1):
+        if n not in shown:
+            gap.append(n)
+            continue
+        if gap:
+            span = f"message {gap[0]}" if len(gap) == 1 else f"messages {gap[0]}–{gap[-1]}"
+            out.append(f"({span} not shown; read with `recipe chat offset={gap[0]}`)")
+            gap = []
+        out.append(f"{n}. " + " ".join(shown[n].split()))
+    return out
+
+
+def quoted(messages: list[str], quote: str) -> bool:
+    """``quote`` is the person's own words: they appear, in order, in one of their messages. What they meant by
+    them (a question, a choice, something ruled out) is the recipe agent's to read, never the server's."""
+    words = " ".join(_words(quote))
+    return bool(words) and any(f" {words} " in f" {' '.join(_words(m))} " for m in messages)
 
 
 def _words(text: str) -> list[str]:
@@ -474,6 +576,22 @@ def project_data(ctx) -> dict[str, str]:
     return out
 
 
+def local_path(ctx, name: str) -> bool:
+    """``project:<name>`` names a file or folder of the person's in the project folder (not imported yet)."""
+    from opentrain.kernel.tools.paths import reads_own_source, sealed
+
+    name = name.strip()
+    if not name or name.startswith(("/", "~")) or ".." in Path(name).parts:
+        return False
+    root = Path(ctx.project.directory).resolve()
+    p = (root / name).resolve()
+    try:
+        p.relative_to(root)
+    except ValueError:
+        return False
+    return p.exists() and not sealed(ctx.project, p) and not reads_own_source(ctx.project, str(p))
+
+
 def _links(text: str) -> set[str]:
     from opentrain.recipes.research import link_key
 
@@ -489,16 +607,16 @@ def _links(text: str) -> set[str]:
 
 def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
     """What in the recipe claims a source the design never saw: a link no search returned, nothing opened and the
-    person did not give, a `said:` they did not say, data that is not here, a saved recipe that does not exist, a
-    measured run `recipe library` never showed. Empty when every source is real."""
+    person did not give, a `said:` that is no choice they made in their messages, data that is not here, a saved
+    recipe that does not exist, a measured run `recipe library` never showed. Empty when every source is real."""
     from opentrain.kernel.tools.research import seen_by
     from opentrain.recipes.research import link_key
 
     seen_meta = seen_by(ctx)
     seen = set(seen_meta.get("links") or [])
     cites = [str(c) for c in seen_meta.get("cites") or []]
-    raw = _meta(ctx, chat).get("recipe_said") or ""
-    said, given = " ".join(_words(raw)), _links(raw)
+    heard, approved = person_messages(ctx, chat), person_approvals(ctx, chat)
+    given = set().union(*map(_links, heard))
     saved = {x.get("id") for x in L.saved()}
     here = project_data(ctx)
     out = []
@@ -508,11 +626,15 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
             ok = link_key(url) in seen or link_key(url) in given
             return None if ok else "was not returned by a search, opened in this design, or given by the person"
         if url.startswith("said:"):
-            quote = " ".join(_words(url[5:]))
-            return None if quote and quote in said else "is not what the person said"
+            return None if quoted(heard, url[5:]) else "is not in any message the person wrote"
+        if url.startswith("approved:"):
+            return None if quoted(approved, url[9:]) else "is not a plan step the person approved"
         if url.startswith("project:"):
             name = url[8:].strip()
-            return None if name in here else (f"is not data in this project (here: {', '.join(here) or 'none'})")
+            if name in here or local_path(ctx, name):
+                return None
+            return (f"is not data or a file in this project (datasets here: {', '.join(here) or 'none'}; a file or "
+                    "folder is its path inside the project folder)")
         if url.startswith("library:"):
             return None if url[8:].strip() in saved else "is not a saved recipe"
         if url.startswith("run:"):
@@ -563,6 +685,9 @@ def unmixable(ctx, r: D.Recipe) -> list[str]:
         elif n not in listed:
             out.append(f"mix {n!r} is neither the person's data here ({', '.join(sorted(here)) or 'none'}) nor "
                        "a dataset this recipe lists")
+        elif n.startswith("project:"):
+            out.append(f"mix {n!r}: project:<path> is where a dataset comes from (its url), not its name; name it "
+                       f"(e.g. {re.sub(r'[^a-z0-9._-]+', '-', n[8:].lower()).strip('-.') or 'data'!r}) in datasets and the mix")
         elif not NAME.match(n):
             out.append(f"mix {n!r}: a dataset is imported under a lowercase name (letters, digits, . - _): name "
                        "it so in datasets and the mix")
@@ -626,9 +751,13 @@ def tools() -> list[Tool]:
           "and files one recipe (datasets, data steps, method and settings, eval), every choice "
           "with its source. The recipe becomes this chat's data and training recipe (its settings the starting points "
           "for its method's rung) and a page on the Live tab. "
-          "`goal`: what the model should do, plus anything they said about the data, method or settings, in their "
-          "words; never their code, repo names or data rows (defaults to the chat's goal). `tried`: after a run fell short, what ran and the numbers.",
-          S({"goal": {"type": "string"}, "tried": {"type": "string"}}, []), recipe_design,
+          "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "
+          "`goal`: what the model should do, in a line (defaults to the chat's goal). Never a plan of your own: it "
+          "researches first. `observations`: what you checked, each "
+          "with where (a file, a run, a tool's result). Never their code, repo names or data rows. `tried`: after "
+          "a run fell short, what ran and the numbers.",
+          S({"goal": {"type": "string"}, "observations": {"type": "string"},
+             "tried": {"type": "string"}}, []), recipe_design,
           title=lambda a: "recipe: " + (a.get("goal") or "design")[:60]),
         T("recipe_library", "The recipes that already exist for a goal: OpenTrain's measured runs, past runs on this "
           "machine with their gain, and the closest saved recipes with how they did. Candidates to compare with "
@@ -643,10 +772,10 @@ def tools() -> list[Tool]:
           "suggest_model {model, why, url} (optional: another model the evidence favours, shown as a suggestion), "
           "model_why {why, url} (when the chat has no model yet: why the recipe chose base_model), "
           "gaps. A url is a link this design opened or a search returned or the person gave, said:<the person's "
-          "words>, project:<name> (their data here), library:<id>, a run: or measured: as `recipe library` lists "
-          "it, or default:<what> for an OpenTrain default. Refused, with the reason, when a dataset has no link, "
-          "licence or size, a mix names data that is not here or listed, or a source was never seen; every problem is "
-          "listed at once. Longest text per field, in characters: " + D.limits_text() + ".",
+          "words>, approved:<a plan step they approved>, project:<name> (their data here), library:<id>, a run: or "
+          "measured: as `recipe library` lists it, or default:<what> for an OpenTrain default. Refused, with the "
+          "reason, when a dataset has no link, licence or size, a mix names data that is not here or listed, or a "
+          "source was never seen; every problem is listed at once. Longest text per field, in characters: " + D.limits_text() + ".",
           S({"goal": {"type": "string"}, "kind": {"type": "string"}, "base_model": {"type": "string"},
              "datasets": arr, "data_recipe": obj, "data_steps": strs, "training": obj, "how": {"type": "string"},
              "sources": arr,
@@ -654,6 +783,10 @@ def tools() -> list[Tool]:
              "gaps": {"type": "string"}, "suggest_model": obj, "model_why": obj},
             ["goal", "datasets", "training", "sources", "eval"]),
           recipe_file),
+        T("chat_read", "The person's own messages in this chat in full, numbered as the recipe brief numbers them, "
+          "and the plan steps they approved: what the brief left out or clipped. `offset`: the first message's "
+          "number; `limit`: how many.",
+          S({"offset": {"type": "integer"}, "limit": {"type": "integer"}}, []), chat_read),
         T("recipe_show", "The recipe designed for this chat and what the run has used of it.", S({}, []), recipe_show),
         T("recipe_fit", "How this chat's recipe runs here: the settings that reach the trainer and those that do not, "
           "whether the model trains on this trainer, and the next step. It also says where else it trains. Pass "

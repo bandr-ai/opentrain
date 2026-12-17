@@ -90,6 +90,8 @@ export type Message = {
   id: string;
   session_id: string;
   role: "user" | "assistant" | "synthetic" | "compaction";
+  /** autonomous mode's own prompt to the agent (turned on, keep going, write the report): not shown */
+  hidden?: boolean;
   agent?: string;
   model?: string;
   finish?: string;
@@ -99,6 +101,8 @@ export type Message = {
   tokens?: { input?: number; output?: number; cache_read?: number };
   time?: { created?: number; completed?: number };
   parts: Part[];
+  /** The final report of an Autoresearch run cut off at its time limit. */
+  auto_report?: { minutes?: number | null };
 };
 
 export type Session = {

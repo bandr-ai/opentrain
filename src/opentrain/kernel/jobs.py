@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from opentrain.kernel.failures import classify, clean, smoke_note, smoke_result, track_steps, warnings
+from opentrain.kernel.failures import classify, clean, observe, smoke_note, smoke_result, track_steps, warnings
 from opentrain.kernel.failures import note as failure_note
 
 log = logging.getLogger("opentrain.jobs")
@@ -70,6 +70,7 @@ class JobContext:
         self.cancel_event = threading.Event()
         self.stopped: str | None = None  # why the job stopped itself (its timeout, a failed check): it failed
         self.cancelled_by: str | None = None  # who cancelled it: the person, the agent
+        self.quiet = False  # cancelled without telling its chat (the person stopped the whole chat)
         from opentrain.kernel.experiments import Observer
 
         self._observed: dict[str, tuple[str, str]] = {}
@@ -94,6 +95,15 @@ class JobContext:
             moved = getattr(self.jobs, "moved", {})  # a stand-in Jobs (tests) may not watch
             if self.job_id in moved:
                 moved[self.job_id] = time.time()
+            get = getattr(self.jobs.store, "get", None)  # a stand-in store (tests) may not read
+            if "progress" in patch and get:  # the clock a forecast reads for a job that reports only a fraction done
+                seen = dict((get("job", self.job_id) or {}).get("progress_seen") or {})
+                point = [time.time(), patch["progress"]]
+                if "first" not in seen and patch["progress"] > 0:
+                    seen["first"] = point
+                if seen.get("first") and patch["progress"] >= seen["first"][1]:
+                    seen["last"] = point
+                patch["progress_seen"] = seen
             self.jobs.store.update("job", self.job_id, patch)
 
     def metrics(self, values: dict[str, float]) -> None:
@@ -317,8 +327,8 @@ class Jobs:
                 theirs = JobStore(self.project.state).logs(j["backend_job"], tail)
             except (KeyError, OSError):  # the trainer's record is gone: what OpenTrain wrote still shows
                 theirs = []
-            return clean([*theirs, *ours])[-tail:]
-        return _tail(p, tail) if p.exists() else []
+            return hidden(clean([*theirs, *ours])[-tail:])
+        return hidden(_tail(p, tail)) if p.exists() else []
 
     # ------------------------------------------------------------------ local jobs
 
@@ -401,7 +411,8 @@ class Jobs:
                                                  **({"failure": failure} if failure else {}),
                                                  "time": {"ended": _now()}})
             summary = summarize(result) if (summarize and state == "succeeded") else None
-            self._notify(job["id"], summary)
+            if not ctx.quiet:
+                self._notify(job["id"], summary)
 
         threading.Thread(target=work, name=f"job {job['id']}", daemon=True).start()
         threading.Thread(target=watch, name=f"watch {job['id']}", daemon=True).start()
@@ -507,6 +518,11 @@ class Jobs:
         clock = track_steps(j, st.get("detail") or "", now)
         if clock:
             patch["steps_seen"] = clock
+        if st.get("runtime"):  # what the run measured about itself, and what that says about the rest of it
+            patch["runtime"] = st["runtime"]
+            seen = observe({**j, **patch}, now)
+            if seen:
+                patch["observed"] = seen
         if (st.get("progress") != j.get("progress") or patch.get("loss") not in (None, j.get("loss"))
                 or (clock or {}).get("last") != (j.get("steps_seen") or {}).get("last")):
             patch["moved_at"] = now
@@ -530,6 +546,13 @@ class Jobs:
                     if j["framework"] in specs.names():
                         specs.passed_smoke(j["framework"], job_id, str(j.get("title") or ""))
         self.store.update("job", job_id, patch)
+        if st["state"] in TERMINAL and j.get("kind") == "train":  # what this model's pace was, for the next quote
+            try:
+                from opentrain.recipes import measured
+
+                measured.record({**j, **patch})
+            except (OSError, ValueError, TypeError) as exc:
+                log.warning("could not keep %s's measurement: %s", job_id, exc)
         if st["state"] in TERMINAL:
             v = st.get("version")
             if j.get("smoke"):  # a smoke run is a check, not a version to score
@@ -557,29 +580,38 @@ class Jobs:
         new = [w for w in found if w["kind"] not in said]
         for w in new:
             self.append_log(job_id, f"warning: {w['text']}")
-            self.store.publish("job.warning", {"id": job_id, "session_id": j.get("session_id"), **w})
+            self.store.publish("job.warning", {"id": job_id, "session_id": j.get("session_id"),
+                                               **{k: v for k, v in w.items() if k != "total_s"}})
         if new:
-            self.store.update("job", job_id, {"warned": sorted(said | {w["kind"] for w in new})})
+            told = [w["total_s"] for w in new if w["kind"].startswith("forecast_") and "total_s" in w]
+            self.store.update("job", job_id, {"warned": sorted(said | {w["kind"] for w in new}),
+                                              **({"forecast_said_s": told[-1]} if told else {})})
             try:
                 tail = "\n".join(self.logs(job_id, 10))
             except (KeyError, OSError):
                 tail = ""
             money = all(w["kind"].startswith(("over_estimate", "over_time", "plan_step_over")) for w in new)
+            measured = all(w["kind"].startswith("forecast_") for w in new)
             advice = ("Do not stop it for this: tell the person and let them decide." if money else
+                      "This is what the run measured, not an instruction: whether it is worth its time, and what to "
+                      "change if not, is your call; tell the person what it means for their time and spend."
+                      if measured else
                       "Read its log (jobs logs) before deciding: an image build or a weights download early on is "
                       "not a hang. If the log shows it is stuck or broken, tell the person what you see and ask "
                       "whether to stop it; stop it yourself only in autonomous mode, and say why.")
-            self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}) is still running but: "
+            lead = "is running: " if measured else "is still running but: "
+            self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}) {lead}"
                           + "; ".join(w["text"] for w in new) + ". " + advice
-                          + (f" Last log lines:\n{tail}" if tail else ""))
+                          + (f" Last log lines:\n{tail}" if tail and not measured else ""))
 
     # ------------------------------------------------------------------ control
 
-    def cancel(self, job_id: str, by: str = "the person", keep: bool = False) -> dict[str, Any]:
+    def cancel(self, job_id: str, by: str = "the person", keep: bool = False, quiet: bool = False) -> dict[str, Any]:
         """Stop a job. ``by`` is who asked, so the job ends saying so (a person's cancel is not a failure).
         ``keep``: a training job is asked to end at its next step and keep its adapter (a version), for a run
         the person wants what it has trained so far. Otherwise, and on a second stop or a trainer that cannot
-        be asked, it is cancelled outright and leaves no version."""
+        be asked, it is cancelled outright and leaves no version. ``quiet``: a local job's end is not told to its
+        chat, which would wake the agent the person just stopped."""
         j = self.get(job_id)
         if j["state"] in TERMINAL:
             return j
@@ -603,6 +635,7 @@ class Jobs:
             self.store.update("job", job_id, {"detail": "cancelling"})
         elif job_id in self.contexts:
             self.contexts[job_id].cancelled_by = by
+            self.contexts[job_id].quiet = quiet
             self.contexts[job_id].cancel_event.set()
             self.store.update("job", job_id, {"detail": "cancelling"})
         return self.get(job_id)
@@ -700,6 +733,16 @@ def with_release(project: Any, j: dict[str, Any]) -> dict[str, Any]:
 def _under() -> dict[str, Any]:
     u = UNDER.get()
     return {"under": u} if u else {}
+
+
+def hidden(lines: list[str]) -> list[str]:
+    """Log lines without credentials: a command's output may echo a key from its environment, and the log goes to
+    the agent's model, the app and anyone who can call the API."""
+    if not lines:
+        return lines
+    from opentrain.kernel.tools.general import hide_secrets
+
+    return hide_secrets("\n".join(lines)).split("\n")
 
 
 def _tail(path: Any, n: int) -> list[str]:

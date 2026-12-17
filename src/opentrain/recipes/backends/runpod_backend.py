@@ -413,7 +413,14 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             from opentrain.recipes.backends.algorithm import metrics_of
 
             for ev in got["events"]:
-                if ev["event"] == "step":
+                if ev["event"] in ("started", "step", "settings", "notice"):  # what the run measured about itself
+                    from opentrain.recipes.backends.runtime import fold
+
+                    store.update_with(jid, lambda j, ev=ev: {"runtime": fold(j.get("runtime") or {}, ev,
+                                                                             gpu=pod.get("gpu"), usd_per_hour=pod.get("hourly"))})
+                if ev["event"] == "notice":
+                    log(f"notice: {ev.get('text')}")
+                elif ev["event"] == "step":
                     total = ev["total"] or 1
                     extra = {k: ev[k] for k in ("reward", "kl") if k in ev}
                     shown = (f" · reward {ev['reward']:.0%}" if "reward" in ev else "") + (

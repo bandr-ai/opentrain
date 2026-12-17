@@ -25,8 +25,12 @@ def reporter(stopped: list[bool]):
         def on_log(self, args, state, control, logs=None, **kw):
             logs = logs or {}
             if "loss" in logs or "reward" in logs:  # Trainer logs "loss"; GRPO adds "reward", "kl", ...
+                if state.global_step >= 3 and NOTICES:  # what the libraries said at start has been said
+                    NOTICES[0].stop()
+                tokens = logs.get("num_input_tokens_seen")
                 common.step(state.global_step, state.max_steps, logs.get("loss"), reward=logs.get("reward"),
-                            kl=logs.get("kl"), token_acc=logs.get("mean_token_accuracy"))  # SFT logs token accuracy
+                            kl=logs.get("kl"), token_acc=logs.get("mean_token_accuracy"),  # SFT logs token accuracy
+                            tokens=tokens)
 
         def on_step_end(self, args, state, control, **kw):
             if common.stop_requested() and not stopped[0]:
@@ -44,37 +48,25 @@ def common_args(spec: dict[str, Any], s: dict[str, Any]) -> dict[str, Any]:
             "gradient_checkpointing": True}
 
 
-def sft_examples(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=None) -> list[dict[str, Any]]:
-    """What ``SFTTrainer`` trains on. Prompt-answer rows: TRL's conversational prompt-completion pairs (loss on
-    the answer). With any agent trace in the set: every row rendered by the model's chat template with its tool
-    specs, tool calls and tool results, as ``input_ids`` + ``labels`` (-100 except on assistant tokens), the
-    pre-tokenized rows TRL trains on as they are. The tokens are ``gpu_train.trace_tokens``': the masking
-    OpenTrain's own SFT uses, so the two loops learn the same thing from a trace, on any chat template (TRL's
-    ``assistant_only_loss`` needs ``{% generation %}`` markers that many templates lack)."""
-    data = [common.sft_row(r) for r in rows]
-    if not any("messages" in x for x in data):
-        return data
-    import gpu_train
-
-    if tokenizer is None:
-        from transformers import AutoTokenizer
-
-        tokenizer = AutoTokenizer.from_pretrained(spec["base_model"])
-    out = [ex for x in data for ex in gpu_train.trace_tokens(tokenizer, x, int(spec["max_tokens"]))]
-    common.log(f"agent traces: {len(data)} rows as {len(out)} tokenized examples, loss on every assistant turn")
-    return out
+sft_examples = common.sft_examples  # shared with every runner that trains SFT on traces
 
 
 def sft(spec, rows, s):
+    import runtime
     from datasets import Dataset
     from trl import SFTConfig, SFTTrainer
 
     data = sft_examples(spec, rows)
-    device = int((spec.get("extra") or {}).get("device_batch", 4))
-    cfg = SFTConfig(num_train_epochs=spec["epochs"], per_device_train_batch_size=device,
-                    gradient_accumulation_steps=max(1, int(spec["batch_size"]) // device),
+    # the same resolution as OpenTrain's own SFT (``runtime.resolve_batch``): a pinned micro-batch, or "auto"
+    # (measured once the model is loaded, in ``run``); the effective batch is never changed
+    batch = runtime.resolve_batch(int(spec["batch_size"]), (spec.get("extra") or {}).get("device_batch", "auto"))
+    if batch["note"]:
+        common.emit("notice", text=batch["note"])
+    BATCH[:] = [batch]
+    cfg = SFTConfig(num_train_epochs=spec["epochs"], per_device_train_batch_size=batch["device_batch"],
+                    gradient_accumulation_steps=batch["accumulation"],
                     lr_scheduler_type="cosine", warmup_steps=0.05, max_length=spec["max_tokens"],
-                    **common_args(spec, s))
+                    include_num_input_tokens_seen="non_padding", **common_args(spec, s))
     return lambda cb: SFTTrainer(model=spec["base_model"], args=cfg, train_dataset=Dataset.from_list(data),
                                  peft_config=lora(spec), callbacks=[cb])
 
@@ -94,9 +86,9 @@ def grpo_reward(score):
     return reward
 
 
-def grpo(spec, rows, s):
-    from datasets import Dataset
-    from trl import GRPOConfig, GRPOTrainer
+def grpo_parts(spec, rows, s):
+    """GRPO's config, prompts and reward, whichever loader made the model (TRL's from the name, Unsloth's)."""
+    from trl import GRPOConfig
 
     items = common.prompts(rows)
     k, per_step = int(s["samples"]), int(s["prompts_per_step"])
@@ -108,13 +100,22 @@ def grpo(spec, rows, s):
         scale_rewards="none", loss_type="dapo", beta=0.0,  # Dr. GRPO advantages, token-mean loss, no KL term
         chat_template_kwargs=common.template_kwargs(rows) or None,  # the run's thinking switch
         **common_args(spec, s))
-    return lambda cb: GRPOTrainer(model=spec["base_model"], reward_funcs=grpo_reward(common.reward(spec)), args=cfg,
+    return cfg, items, grpo_reward(common.reward(spec))
+
+
+def grpo(spec, rows, s):
+    from datasets import Dataset
+    from trl import GRPOTrainer
+
+    cfg, items, reward = grpo_parts(spec, rows, s)
+    return lambda cb: GRPOTrainer(model=spec["base_model"], reward_funcs=reward, args=cfg,
                                   train_dataset=Dataset.from_list(items), peft_config=lora(spec), callbacks=[cb])
 
 
-def gkd(spec, rows, s):
-    from datasets import Dataset
-    from trl.experimental.gkd import GKDConfig, GKDTrainer
+def gkd_parts(spec, rows, s):
+    """GKD's config and examples (the student's own samples, reverse KL to the teacher), whichever loader made
+    the student."""
+    from trl.experimental.gkd import GKDConfig
 
     if not s.get("teacher"):
         raise ValueError("OPD needs a teacher model (extra.teacher) that shares the student's tokenizer")
@@ -128,11 +129,22 @@ def gkd(spec, rows, s):
     kw = common.template_kwargs(rows)
     data = [{"messages": x["prompt"] + [{"role": "assistant", "content": x["reference"]}],
              **({"chat_template_kwargs": kw} if kw else {})} for x in items]
+    return cfg, data
+
+
+def gkd(spec, rows, s):
+    from datasets import Dataset
+    from trl.experimental.gkd import GKDTrainer
+
+    cfg, data = gkd_parts(spec, rows, s)
     return lambda cb: GKDTrainer(model=spec["base_model"], teacher_model=s["teacher"], args=cfg,
                                  train_dataset=Dataset.from_list(data), peft_config=lora(spec), callbacks=[cb])
 
 
 BUILD = {"sft": sft, "rl": grpo, "opd": gkd}
+BATCH: list[dict[str, Any]] = []
+"""The SFT batch as resolved before the trainer was built (``runtime.resolve_batch``)."""
+NOTICES: list[Any] = []
 
 
 def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
@@ -140,12 +152,38 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
     if method not in BUILD:
         raise ValueError(f"TRL here runs {', '.join(BUILD)}, not {method}")
     s = common.settings(spec)
+    import runtime
+
     stopped = [False]
+    NOTICES[:] = [runtime.Notices(lambda text: common.emit("notice", text=text)).start()]
     trainer = BUILD[method](spec, rows, s)(reporter(stopped))
     common.log(f"TRL {method}: {type(trainer).__name__} on {spec['base_model']}")
-    trainer.train()
+    found, capped = common.durable(trainer, spec, out)  # saves on the volume; goes on from extra.resume_from
+    resume = found[1] if found else None
+
+    def train() -> None:
+        trainer.train(resume_from_checkpoint=resume)
+
+    if method == "sft" and BATCH:
+        batch = BATCH[0]
+        steps = runtime.planned_steps(trainer, spec["epochs"], spec["batch_size"])
+        if batch["auto"]:  # the rule every SFT path shares (runtime.auto_batch)
+            hint = ((spec.get("extra") or {}).get("runtime_hint") or {}).get(runtime.device_name())
+            batch = runtime.auto_batch(trainer, int(spec["batch_size"]), steps, common.log, hint=hint,
+                                       resume=resume) or batch
+
+        def said(b: dict[str, Any]) -> None:
+            common.emit("settings", settings=runtime.settings_of(trainer, b, max_length=spec["max_tokens"],
+                                                                 steps_planned=steps or None))
+
+        said(batch)
+        runtime.train_fitting(trainer, batch, train, common.log, said)
+    else:
+        train()
     trainer.save_model(out)
-    common.finish(out, method=method, steps=trainer.state.global_step, stopped_early=stopped[0])
+    common.finish(out, method=method, steps=trainer.state.global_step, stopped_early=stopped[0],
+                  **({"stopped_at_cap": True, "step": trainer.state.global_step} if capped else {}),
+                  **({"resumed_from": found[0]} if found else {}))
 
 
 if __name__ == "__main__":

@@ -189,23 +189,76 @@ def test_subagents_started_in_one_reply_run_side_by_side(live):
     assert len(later) == 2  # the second and third were told what the others work on
 
 
-def test_stopping_the_parent_leaves_its_subagent_working(live):
+def test_a_message_sent_while_it_works_leaves_its_subagent_working(live):
     """2026-12-16 08:14: a message sent with interrupt stopped the parent's turn and killed the subagent with
     it, 4 min of its work lost. Only the parent stops now; the subagent reports when it ends."""
     c = live.client(live.proj)
     sp = _split("subw", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "slow", "description": "slow",
-                                                         "wait": True}}], ["after the report"]],
+                                                         "wait": True}}], ["answered the message"],
+                         ["after the report"]],
                 [["still here, done."]], child_delay=1.5)
     s = c.post("/api/session", {"model": "scripted/subw"})
     sp.parent_sid = s["id"]
     c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
     _until(lambda: sp.started)
-    c.post(f"/api/session/{s['id']}/interrupt", {})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "how is it going?", "interrupt": True})
     kid = [x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]][0]
     _until(lambda: "still here, done." in " ".join(p.get("text", "") for p in _parts(c, kid["id"])))
     def texts():
         return " ".join(p.get("text", "") for p in _parts(c, s["id"]) if p["type"] == "text")
     _until(lambda: "Its report" in texts() and "still here, done." in texts())
+
+
+def _waits_for_stop(job):
+    job.cancel_event.wait(30)
+    return "stopped"
+
+
+def test_stop_stops_the_chats_subagents_and_leaves_its_other_jobs(live):
+    """The person's Stop: the background subagent's job is cancelled and its session stopped, without waking the
+    chat; a training job goes on and is listed as still running."""
+    c = live.client(live.proj)
+    sp = _split("stopb", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "long", "description": "long"}}],
+                          ["started it"]],
+                [["one", "two", "three", "four", "five"]], child_delay=2.0)
+    s = c.post("/api/session", {"model": "scripted/stopb"})
+    sp.parent_sid = s["id"]
+    p = live.hub.project(live.proj)
+    jobs, runner = p.services["jobs"], p.services["runner"]
+    train = jobs.start_local(s["id"], "train", "train support", _waits_for_stop)
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    sub = _until(lambda: next((j for j in jobs.list(s["id"]) if j["kind"] == "subagent"), None))
+    _until(lambda: sp.started)
+    got = c.post(f"/api/session/{s['id']}/interrupt", {"stop_subagents": True})
+    assert got["subagents"] == 1 and [j["id"] for j in got["running"]] == [train["id"]]
+    assert _until(lambda: jobs.get(sub["id"])["state"] == "cancelled")
+    assert not runner.busy(jobs.get(sub["id"])["subagent_session"])
+    assert jobs.get(train["id"])["state"] == "running"
+    time.sleep(0.5)  # a cancelled job's result would wake the chat by now
+    assert not runner.busy(s["id"]) and not runner._pending(s["id"])
+    # it was told the report would reach it: its next turn reads that none will
+    told = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"]
+    assert len(told) == 1 and f"subagent long ({sub['id']})" in told[0]["parts"][0]["text"]
+    assert "No report will come" in told[0]["parts"][0]["text"]
+    jobs.cancel(train["id"], quiet=True)
+
+
+def test_stop_stops_a_subagent_the_turn_waits_on(live):
+    """``subagent wait=true`` (recipe design): Stop stops the child too, and no job is left following it."""
+    c = live.client(live.proj)
+    sp = _split("stopw", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "slow", "description": "slow",
+                                                          "wait": True}}], ["after"]],
+                [["one", "two", "three", "four", "five"]], child_delay=2.0)
+    s = c.post("/api/session", {"model": "scripted/stopw"})
+    sp.parent_sid = s["id"]
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    _until(lambda: sp.started)
+    assert c.post(f"/api/session/{s['id']}/interrupt", {"stop_subagents": True})["subagents"] == 1
+    p = live.hub.project(live.proj)
+    kid = [x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]][0]
+    assert not p.services["runner"].busy(kid["id"]) and not p.services["runner"].busy(s["id"])
+    time.sleep(0.5)
+    assert [j for j in p.services["jobs"].list(s["id"]) if j["kind"] == "subagent"] == []
 
 
 def test_stopping_a_subagents_job_stops_the_subagent(live):

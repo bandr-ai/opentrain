@@ -49,8 +49,8 @@ def test_windows_keep_every_action_once_with_atomic_results():
         messages += [{'role': 'assistant', 'content': str(i), 'tool_calls': [{'id': str(i)}]},
                      {'role': 'tool', 'tool_call_id': str(i), 'content': 'result'}]
     windows = split_windows({'messages': messages}, 6, lambda r: len(r['messages']))
-    assert len(windows) == 4
-    actions = [m['content'] for w in windows for m in w['messages'] if m['role'] == 'assistant']
+    # each trains once: a window cut mid-request keeps its last turn as context, and the next window trains it
+    actions = [m['content'] for w in windows for m in w['messages'] if m['role'] == 'assistant' and m.get('train', True)]
     assert actions == list(map(str, range(8)))
     for w in windows:
         assert len(w['messages']) <= 6
@@ -58,6 +58,25 @@ def test_windows_keep_every_action_once_with_atomic_results():
         assert w['messages'][-1]['role'] == 'tool'
     with pytest.raises(ValueError, match='nothing was truncated'):
         split_windows({'messages': messages}, 3, lambda r: len(r['messages']))
+
+
+def test_a_turn_masked_at_a_window_cut_trains_in_the_next_window():
+    """The cut's last turn was masked and the next window started after it, so it never trained. Now it opens the
+    next window; and a cut that falls where the person speaks next needs no mask at all."""
+    messages = [{'role': 'user', 'content': 'request'}]
+    for i in range(6):
+        messages += [{'role': 'assistant', 'content': f'a{i}', 'tool_calls': [{'id': str(i)}]},
+                     {'role': 'tool', 'tool_call_id': str(i), 'content': 'ok'}]
+    messages += [{'role': 'assistant', 'content': 'Done.'}, {'role': 'user', 'content': 'thanks, now the docs'},
+                 {'role': 'assistant', 'content': 'Docs done.'}]
+    windows = split_windows({'messages': messages}, 8, lambda r: len(r['messages']))
+    trained = [m['content'] for w in windows for m in w['messages'] if m['role'] == 'assistant' and m.get('train', True)]
+    assert trained == [f'a{i}' for i in range(6)] + ['Done.', 'Docs done.']
+    for w in windows:  # no window ends on a trained mid-request turn, unless that turn is all it holds
+        last = [m for m in w['messages'] if m['role'] == 'assistant'][-1]
+        ends_request = last['content'] in ('Done.', 'Docs done.')
+        alone = sum(m['role'] == 'assistant' for m in w['messages']) == 1
+        assert ends_request or alone or last.get('train') is False
 
 
 def test_an_oversized_turn_is_left_out_whole_and_reported_not_fatal():
@@ -74,7 +93,7 @@ def test_an_oversized_turn_is_left_out_whole_and_reported_not_fatal():
 
     skipped = []
     windows = split_windows({'messages': messages, 'meta': {'trace': 't'}}, 30, count, skipped)
-    kept = [m['content'] for w in windows for m in w['messages'] if m['role'] == 'assistant']
+    kept = [m['content'] for w in windows for m in w['messages'] if m['role'] == 'assistant' and m.get('train', True)]
     assert kept == ['0x', '1x', '3x']
     assert [s['trace'] for s in skipped] == ['t'] and skipped[0]['tokens'] > 30
     assert all(count(w) <= 30 for w in windows)

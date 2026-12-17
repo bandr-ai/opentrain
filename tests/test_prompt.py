@@ -96,6 +96,19 @@ def test_rules_for_the_agents_own_code_and_the_turn_state():
         assert rule in text, rule
 
 
+def test_the_recipe_gets_the_persons_words_and_the_agents_plan_as_an_idea():
+    """02-trl: told to pass "the goal and what they said", the agent appended its own plan to the goal, and the
+    recipe kept that plan as the person's."""
+    text = " ".join(prompt.DEFAULT.split())
+    assert "`recipe design` with the goal and what they said" not in text
+    for rule in ("`recipe design` with the goal and what you checked, no plan. It researches",
+                 "give a preliminary recipe estimate", "No paid plan (an eval excepted) before it files",
+                 'A choice they left open goes in `assumes` with its tradeoff ("Assumed 9B; 4B costs half and runs 2× '
+                 'faster; say 4B to switch")', "undoing it would waste data generation or training",
+                 "the options mean substantially different work", "nothing you can check settles it"):
+        assert rule in text, rule
+
+
 def test_what_the_model_reads_names_each_call_once_and_no_internal_names(tmp_path):
     """The prompt, every skill, the environment and every verb's schema, as the model reads them: no call
     named twice (`tasks tasks repo_env`) and no operation the model cannot call (`goal_set`, `dataset_train`)."""

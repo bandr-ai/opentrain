@@ -178,7 +178,7 @@ def test_the_stop_button_keeps_the_adapter_first_and_cancels_on_a_second_press(t
     assert cancelled == ["bj1"]
 
 
-def test_the_agents_stop_cancels_outright_and_leaves_no_version(tmp_path, monkeypatch):
+def test_the_agents_stop_with_keep_false_cancels_outright_and_leaves_no_version(tmp_path, monkeypatch):
     from opentrain.kernel.jobs import Jobs
     from opentrain.kernel.project import Project
     from opentrain.recipes.service import RunService
@@ -193,5 +193,27 @@ def test_the_agents_stop_cancels_outright_and_leaves_no_version(tmp_path, monkey
     monkeypatch.setattr(RunService, "t_train_stop", lambda self, jid, by: asked.append(jid) or True)
     monkeypatch.setattr("opentrain.recipes.backends.get_backend",
                         lambda name, state: types.SimpleNamespace(cancel=lambda jid: cancelled.append(jid)))
-    jobs.cancel(j["id"], by="the agent (job_stop)")  # relaunching a broken run: no junk version
+    jobs.cancel(j["id"], by="the agent (job_stop)", keep=False)  # relaunching a broken run: no junk version
     assert asked == [] and cancelled == ["bj1"]
+
+
+def test_weighted_sft_rows_go_to_opentrains_own_loop_which_reads_the_advantage(monkeypatch, tmp_path):
+    # TRL's SFT trainer drops an "advantage" field: weighted transcripts (agent RL) train on the loop that uses it
+    store, job, _ = _fake(monkeypatch, tmp_path, drop_after=None)
+    called = []
+    loaded = modal_backend.load_app
+
+    def app(**env):
+        mod = loaded(**env)
+        gen = mod.train.remote_gen
+        mod.train = types.SimpleNamespace(remote_gen=lambda *a: (called.append("train"), gen(*a))[1])
+        mod.train_loop = types.SimpleNamespace(remote_gen=lambda *a: (called.append("train_loop"), gen(*a))[1])
+        return mod
+
+    monkeypatch.setattr(modal_backend, "load_app", app)
+    data = tmp_path / "w.jsonl"
+    data.write_text('{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}], '
+                    '"advantage": 0.5}\n')
+    store.save({**job, "spec": {**job["spec"], "data": str(data)}})
+    modal_backend.run(store, store.load("j"))
+    assert called == ["train_loop"]

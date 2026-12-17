@@ -1,0 +1,18 @@
+<!doctype html>
+<html class=""><head><meta charset="utf-8"><title>Qwen/Qwen3.5-9B · Hugging Face</title>
+<script>window.hubConfig = {"features":{"signupDisabled":false}};</script>
+<style>.prose{max-width:none}</style></head>
+<body>
+<header class="border-b"><nav aria-label="Main"><ul><li><a href="/models">Models</a></li><li><a href="/datasets">Datasets</a></li><li><a href="/spaces">Spaces</a></li><li><a href="/docs">Docs</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/login">Log In</a></li><li><a href="/join">Sign Up</a></li></ul></nav></header>
+<main class="flex flex-1 flex-col">
+<div class="SVELTE_HYDRATER contents" data-target="ModelHeader" data-props="{&quot;model&quot;:{&quot;id&quot;:&quot;Qwen/Qwen3.5-9B&quot;,&quot;config&quot;:{&quot;tokenizer_config&quot;:{&quot;pad_token&quot;:&quot;<|endoftext|>&quot;,&quot;chat_template&quot;:&quot;{%- set image_count = namespace(value=0) %}\n{%- if messages|length > 0 and messages[0].role == 'system' %}{{- '<|im_start|>system\n' + messages[0].content + '<|im_end|>\n' }}{%- endif %}{%- for message in messages %}{%- if loop.index0 > 0 %}{{- '<|im_start|>' + message.role }}{%- endif %}{%- endfor %}&quot;}}}}"><!----></div>
+<article class="model-card-content prose">
+<h1>Qwen3.5-9B</h1>
+<p>This repository contains model weights and configuration files for the post-trained model in the Hugging Face Transformers format.</p>
+<h2>Quickstart</h2>
+<p>Qwen3.5 thinks by default before answering. To turn thinking off, pass <code>enable_thinking=False</code> to the chat template &amp; keep the sampling settings below: temperature 0.7, top_p 0.8 and top_k 20 for non-thinking mode.</p>
+<p>The model&#39;s context length is 262,144 tokens natively. For fine-tuning, the authors recommend keeping the chat template unchanged so that the trained model answers in the same format as the released one.</p>
+</article>
+</main>
+<footer><p>© Hugging Face</p><a href="/terms">TOS</a><a href="/privacy">Privacy</a></footer>
+</body></html>

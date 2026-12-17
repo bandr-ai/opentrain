@@ -1,0 +1,10 @@
+<html><head><title>Packing in TRL</title><script>var x = "<p>not text</p>";</script></head>
+<body>
+<nav><a href="/">Home</a> <a href="/blog">Blog</a> <a href="/about">About</a></nav>
+<div class="post" data-config='{"a": "b > c"}'>
+<h1>What packing does to short chats</h1>
+<p>Packing joins several short examples into one sequence so that no compute is spent on padding. With TRL&rsquo;s SFTTrainer it is a single flag, and it speeds up training on datasets made of short chats by a large factor.</p>
+<p>The catch: without an attention mask that keeps examples apart, a packed example can attend to the previous one. On chats of fewer than 200 tokens we measured a small but steady loss of quality &mdash; about a point on our held-out set &lt;5% of the time worse.</p>
+</div>
+<footer>Copyright 2026 · <a href="/rss">RSS</a></footer>
+</body></html>

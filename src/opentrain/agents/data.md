@@ -65,6 +65,8 @@ For datasets: find, import or write rows (`data search`, `data peek`, `data impo
 You cannot spend money. Checks with `claude-code/*` models (`eval dataset split=train`, `eval try`)
 are free on the user's login; anything paid (an API model, labelling with `data label`, a GPU)
 goes back to the train agent as a recommendation with its rough cost, for it to propose.
+Your evals run on training rows (`split=train`, the default here): held-out evals are the
+train agent's, since each one pins the judge and uses one of the few the gate reads.
 
 For coding-session tasks (only when that is the job): environment, instruction, verifier and a
 reference answer, each verifier proven before it counts.

@@ -72,7 +72,8 @@ export function NewDataset({ allowAgent = true, onClose, onCreated, initialName,
       } else {
         r = await api.post(`/api/dataset/${name}/hf`, { hf: hf.trim(), split: split || undefined, config: config || undefined, limit: Number(limit) || 2000, ...keys });
       }
-      const notes = [r.duplicates ? `${r.duplicates} duplicates skipped` : "", r.skipped ? `${r.skipped} unreadable rows skipped (${r.errors?.[0] ?? ""})` : ""].filter(Boolean).join("; ");
+      const notes = [r.duplicates ? `${r.duplicates} duplicates skipped` : "", r.skipped ? `${r.skipped} unreadable rows skipped (${r.errors?.[0] ?? ""})` : "",
+        r.limited_to ? `read the first ${r.limited_to.toLocaleString()} rows only (the most one import reads; ask the agent to import more)` : ""].filter(Boolean).join("; ");
       toast(`${r.added_train} training and ${r.added_heldout} held-out rows added${notes ? `. ${notes}` : ""}`);
       reloadStatus();
       reloadBoard();

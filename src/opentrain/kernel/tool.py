@@ -3,7 +3,8 @@
 A tool is a name, a description, a JSON schema and an ``execute`` function (sync functions run in
 a worker thread). ``permission`` maps an input to the (action, resource) pairs the call needs; the
 permission service decides allow / ask / deny for each before ``execute`` runs. Outputs are
-clipped, head and tail kept, so one noisy command cannot flood the context.
+clipped, head and tail kept, so one noisy command cannot flood the context; the whole output is saved to a
+file the agent can read back, so nothing in the middle is lost.
 """
 
 from __future__ import annotations
@@ -11,8 +12,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -81,19 +85,82 @@ def schema(props: dict[str, Any] | None = None, required: list[str] | None = Non
     return {"type": "object", "properties": props or {}, "required": required or [], "additionalProperties": False}
 
 
-def clip(text: str, limit: int = MAX_OUTPUT) -> str:
+def clip(text: str, limit: int = MAX_OUTPUT, saved: tuple[str, int, int] | None = None, reads: bool = True) -> str:
+    """``text`` within ``limit`` characters, head and tail kept. ``saved``: where the whole of it was written and
+    how many lines that file has and its longest line, so the middle is not lost but one ``read`` or ``grep`` away.
+    ``reads``: the agent can ``read`` and ``grep``; one that cannot is told to narrow the call instead."""
     if len(text) <= limit:
         return text
     head, tail = text[: limit * 2 // 3], text[-limit // 3:]
-    return f"{head}\n\n... [{len(text) - len(head) - len(tail)} characters cut] ...\n\n{tail}"
+    cut = len(text) - len(head) - len(tail)
+    if not reads:
+        note = (f"[{cut} characters cut from the middle: make the call again narrower (fewer rows, a filter, a "
+                "smaller limit) for the part you need]")
+    elif saved:
+        path, lines, longest = saved
+        note = (f"[{cut} characters not shown here. The whole output is saved, exactly, at {path} ({lines} lines): "
+                "`read` it with offset and limit, or `grep` it, for the part you need"
+                + (f"; its longest line is {longest} characters and `read` shows {READ_LINE} of a line, so parse "
+                   "that one in the shell (python, jq)" if longest > READ_LINE else "") + ".]")
+    else:
+        note = f"[{cut} characters cut]"
+    return f"{head}\n\n... {note} ...\n\n{tail}"
 
 
-def _normalize(result: Any) -> ToolResult:
+SPILL_DIR = "tool-output"
+"""Under the project's state folder: the full text of tool results too long to show inline, one file per call."""
+
+READ_LINE = 2000
+"""How much of one line ``read`` shows (``tools/general.py`` ``MAX_LINE``): a saved result stays exactly as it
+was, and the note says when a line is longer than this."""
+
+SPILL_MAX = 20_000_000
+"""Characters of one result saved at most: past it, its head and tail, and where it was cut."""
+
+
+def _spill(ctx: ToolContext | None, whole: str) -> tuple[str, int, int] | None:
+    """Write a result too long to show inline, exactly, to a file the agent can read back: (where, its line count,
+    its longest line), or None when it could not be saved."""
+    if ctx is None:
+        return None
+    try:
+        d = Path(ctx.project.state) / SPILL_DIR / (ctx.session_id or "outside")
+        d.mkdir(parents=True, exist_ok=True)
+        name = re.sub(r"[^A-Za-z0-9_.-]", "_", ctx.call_id or ctx.part_id or "") or f"{time.time_ns()}"
+        path = d / f"{name}.txt"
+        if len(whole) > SPILL_MAX:
+            whole = (f"{whole[: SPILL_MAX * 2 // 3]}\n\n... [cut at {SPILL_MAX} characters: the result was "
+                     f"{len(whole)}] ...\n\n{whole[-SPILL_MAX // 3:]}")
+        path.write_text(whole)
+        return str(path), whole.count("\n") + 1, max(map(len, whole.split("\n")))
+    except (OSError, AttributeError, TypeError):  # no state folder (a bare context in tests): clip as before
+        return None
+
+
+def _normalize(result: Any, ctx: ToolContext | None = None, limit: int | None = None) -> ToolResult:
+    """A tool's return value as the agent sees it. Past ``limit`` characters the head and tail are shown and the
+    whole is saved (structured results indented, long lines broken), its path in ``metadata["full_output"]`` so
+    the web UI can show all of it when the call is opened."""
+    limit = MAX_OUTPUT if limit is None else limit
+    structured = not isinstance(result, (ToolResult, str))
     if isinstance(result, ToolResult):
-        return ToolResult(clip(result.output), result.title, result.metadata)
-    if isinstance(result, str):
-        return ToolResult(clip(result))
-    return ToolResult(clip(json.dumps(result, indent=1, default=str)))
+        text, title, metadata = result.output, result.title, result.metadata
+    elif isinstance(result, str):
+        text, title, metadata = result, None, {}
+    else:
+        text, title, metadata = json.dumps(result, indent=1, default=str), None, {}
+    if len(text) <= limit:
+        return ToolResult(text, title, metadata)
+    saved = _spill(ctx, json.dumps(result, indent=1, ensure_ascii=False, default=str) if structured else text)
+    if saved:
+        metadata = {**metadata, "full_output": saved[0]}
+    return ToolResult(clip(text, limit, saved, _reads(ctx)), title, metadata)
+
+
+def _reads(ctx: ToolContext | None) -> bool:
+    """Whether the calling agent can ``read`` and ``grep`` a saved result back (the recipe agent cannot)."""
+    perms = ctx.project.services.get("permissions") if ctx is not None else None
+    return perms is None or not (perms.hidden(ctx.agent, "read") or perms.hidden(ctx.agent, "grep"))
 
 
 def validate(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
@@ -187,17 +254,29 @@ def _mismatch(value: Any, schema: Any, where: str) -> str | None:
     return None
 
 
-async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any],
+              begin: Callable[[], None] | None = None) -> ToolResult:
+    """``begin`` is called once the call is allowed, as the tool starts its work."""
     args = validate(tool, args)
     for action, resource, *more in (tool.permission(args) if tool.permission else [(tool.name, "*")]):
         # a third item adds to what the ask card and the approval check know (a publish's repo and visibility)
         await ctx.ask(action, [resource], metadata={"tool": tool.name, "input": args, **(more[0] if more else {})})
-    if inspect.iscoroutinefunction(tool.execute):
-        result = await tool.execute(ctx, **args)
-    else:
-        ctx.loop = asyncio.get_running_loop()
-        result = await asyncio.to_thread(tool.execute, ctx, **args)
-    return _normalize(result)
+    if begin is not None:
+        begin()
+    from opentrain.kernel import plan
+
+    call = plan.Call()  # a plan step this call takes is its own until it links a job or ends
+    token = plan.CALL.set(call)
+    try:
+        if inspect.iscoroutinefunction(tool.execute):
+            result = await tool.execute(ctx, **args)
+        else:
+            ctx.loop = asyncio.get_running_loop()
+            result = await asyncio.to_thread(tool.execute, ctx, **args)
+    finally:
+        call.ended = True
+        plan.CALL.reset(token)
+    return _normalize(result, ctx)
 
 
 class Registry:

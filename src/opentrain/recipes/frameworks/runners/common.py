@@ -29,8 +29,15 @@ def emit(event: str, **kw: Any) -> None:
 
 
 def step(n: int, total: int, loss: float | None, **metrics: Any) -> None:
+    """One step event, with the GPU's memory (``runtime.memory``) unless the runner measured it itself."""
+    try:
+        import runtime
+
+        mem = runtime.memory()
+    except ImportError:  # an older image without runtime.py
+        mem = {}
     emit("step", step=int(n), total=int(total or 0), loss=float(loss or 0.0), seconds=round(time.time() - T0, 1),
-         **{k: float(v) for k, v in metrics.items() if v is not None})
+         **{**mem, **{k: float(v) for k, v in metrics.items() if v is not None}})
 
 
 def log(note: str) -> None:
@@ -144,10 +151,67 @@ def reward(spec: dict[str, Any]) -> Callable[[str, str, str, int], float]:
     return score
 
 
+def sft_examples(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=None) -> list[dict[str, Any]]:
+    """What ``SFTTrainer`` trains on. Prompt-answer rows: TRL's conversational prompt-completion pairs (loss on
+    the answer). With any agent trace in the set: every row rendered by the model's chat template with its tool
+    specs, tool calls and tool results, as ``input_ids`` + ``labels`` (-100 except on assistant tokens), the
+    pre-tokenized rows TRL trains on as they are. The tokens are ``gpu_train.trace_tokens``': the masking
+    OpenTrain's own SFT uses, so the two loops learn the same thing from a trace, on any chat template (TRL's
+    ``assistant_only_loss`` needs ``{% generation %}`` markers that many templates lack)."""
+    data = [sft_row(r) for r in rows]
+    if not any("messages" in x for x in data):
+        return data
+    import gpu_train
+
+    if tokenizer is None:
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(spec["base_model"])
+    out = [ex for x in data for ex in gpu_train.trace_tokens(tokenizer, x, int(spec["max_tokens"]))]
+    log(f"agent traces: {len(data)} rows as {len(out)} tokenized examples, loss on every assistant turn")
+    return out
+
+
 def lora_targets(spec: dict[str, Any]):
     import gpu_train
 
     return gpu_train.lora_targets(spec.get("extra") or {})
+
+
+def durable(trainer: Any, spec: dict[str, Any], out: str) -> tuple[tuple[int, str] | None, list[int]]:
+    """Make an HF trainer's run resumable, as OpenTrain's own loop is (``checkpoints``): it saves next to the
+    adapter on the volume (``<out>/checkpoints``) every few steps or minutes, keeps the newest few, and saves and
+    stops a margin before the function's time limit (``OT_LOOP_TIMEOUT_S``). Each save is a ``checkpoint``
+    event, which the job record keeps for ``resume_from``. Returns (the (step, path) of ``extra.resume_from``'s
+    newest save, for ``trainer.train(resume_from_checkpoint=path)``, or None; the step it stopped at the limit)."""
+    import checkpoints
+
+    extra = spec.get("extra") or {}
+    every, root = checkpoints.plan(extra), os.path.join(out, "checkpoints")
+    trainer.args.output_dir, trainer.args.save_total_limit = root, every["keep"]
+    capped: list[int] = []
+    limit = float(os.environ.get("OT_LOOP_TIMEOUT_S") or 0) or None
+
+    def saved(n: int) -> None:
+        emit("checkpoint", step=n, path=os.path.join(root, f"checkpoint-{n}"), seconds=round(time.time() - T0, 1))
+
+    def at_cap(n: int) -> None:
+        capped.append(n)
+        log("near the time cap: saving and stopping")
+
+    trainer.add_callback(checkpoints.trainer_callback(
+        checkpoints.Cadence(every["every_steps"], every["every_minutes"]),
+        checkpoints.Deadline(limit, started=T0), on_saved=saved, on_cap=at_cap))
+    job = extra.get("resume_from")
+    if not job:
+        return None, capped
+    # the job's own saves, next to its adapter: /vol/adapters/<job>/checkpoints
+    found = checkpoints.latest(os.path.join(os.path.dirname(os.path.normpath(out)), str(job), "checkpoints"))
+    if not found:
+        log(f"nothing saved by {job} to go on from: starting from the base model")
+        return None, capped
+    log(f"resuming from the save at step {found[0]}")
+    return found, capped
 
 
 def finish(out: str, **summary: Any) -> None:

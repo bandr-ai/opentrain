@@ -52,35 +52,41 @@ line), not content: overlap on it says nothing about one row leaking into anothe
 
 
 def boilerplate(texts: list[str], n: int = N) -> set[tuple[str, ...]]:
-    """The n-grams that at least ``BOILERPLATE_SHARE`` of ``texts`` (and at least five of them) contain."""
+    """The n-grams that at least ``BOILERPLATE_SHARE`` of the distinct ``texts`` (and at least five of them)
+    contain. Each text counts once however often it repeats: a held-out prompt copied into many training rows
+    is a leak, and counting every copy would learn it as the template and subtract it from the check."""
+    distinct = {tuple(_words(t)) for t in texts}
     counts: dict[tuple[str, ...], int] = {}
-    for t in texts:
-        for g in ngrams(t, n):
+    for w in distinct:
+        for g in {w[i:i + n] for i in range(len(w) - n + 1)}:
             counts[g] = counts.get(g, 0) + 1
-    floor = max(5, BOILERPLATE_SHARE * len(texts))
+    floor = max(5, BOILERPLATE_SHARE * len(distinct))
     return {g for g, c in counts.items() if c >= floor}
 
 
-def contaminated(state: Path, training_text: str) -> list[dict[str, Any]]:
-    """Held-out tasks whose instruction or reference solution appears in the training text."""
+def contaminated(state: Path, training_file: Path) -> list[dict[str, Any]]:
+    """Held-out tasks whose instruction or reference solution appears in the training file, read a line (a row) at
+    a time, keeping only the held-out tasks' n-grams."""
     from opentrain.data.tasks import HeldoutStore
 
-    train = ngrams(training_text)
-    out = []
-    if not train:
-        return out
     held = HeldoutStore(state)
+    texts = []  # (task, instruction or solution, its n-grams)
     for tid in held.ids():
         folder = held.folder(tid)
         for label, f in (("instruction", folder / "instruction.md"), ("solution", folder / "solution" / "solution.patch")):
-            if not f.exists():
-                continue
-            grams = ngrams(f.read_text(errors="replace"))
-            if len(grams) < 3:
-                continue
-            share = len(grams & train) / len(grams)
-            if share >= OVERLAP:
-                out.append({"task_id": tid, "what": label, "overlap": round(share, 2)})
+            if f.exists() and len(grams := ngrams(f.read_text(errors="replace"))) >= 3:
+                texts.append((tid, label, grams))
+    if not texts:
+        return []
+    every, found = set().union(*(g for _, _, g in texts)), set()
+    with training_file.open(errors="replace") as lines:
+        for line in lines:
+            found |= ngrams(line) & every
+    out = []
+    for tid, label, grams in texts:
+        share = len(grams & found) / len(grams)
+        if share >= OVERLAP:
+            out.append({"task_id": tid, "what": label, "overlap": round(share, 2)})
     return out
 
 
@@ -116,7 +122,7 @@ def provenance(project_state: Path, version: str, base_model: str, event_store: 
             flags.append(f"event log tampered: {where}")
     manifest = project_state / "data" / "manifest.json"
     data = project_state / "data" / "train.jsonl"
-    snap = _snapshot(project_state, v.run_id)
+    snap = _snapshot(project_state, v.run_id, v.training_job_id, v.checkpoint)
     if snap:  # what this version was actually trained on, frozen at launch
         data = Path(snap["data"])
         manifest = data.with_name("manifest.json")
@@ -133,7 +139,7 @@ def provenance(project_state: Path, version: str, base_model: str, event_store: 
         if dup:
             flags.append(f"training tasks identical to held-out tasks: {', '.join(dup[:5])}")
     if data.exists():
-        hits = contaminated(project_state, data.read_text(errors="replace"))
+        hits = contaminated(project_state, data)
         if hits:
             ids = ", ".join(f"{h['task_id']} ({h['what']} {int(h['overlap'] * 100)}%)" for h in hits[:5])
             flags.append(f"training data reproduces held-out tasks: {ids}")
@@ -146,8 +152,9 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _snapshot(project_state: Path, run_id: str | None) -> dict[str, Any] | None:
-    """The frozen training data recorded when this run launched its training job (the latest one)."""
+def _snapshot(project_state: Path, run_id: str | None, job_id: str | None = None,
+              checkpoint: str = "") -> dict[str, Any] | None:
+    """Match a version to its own launch. Older Modal checkpoints encode the job id."""
     if not run_id:
         return None
     from opentrain.kernel.record import RunRecord
@@ -156,5 +163,9 @@ def _snapshot(project_state: Path, run_id: str | None) -> dict[str, Any] | None:
         events = RunRecord(project_state).get(run_id).events()
     except Exception:  # noqa: BLE001 - no record: fall back to the project's current data
         return None
-    snaps = [e["data"].get("data_snapshot") for e in events if e["kind"] == "job" and e["data"].get("data_snapshot")]
-    return snaps[-1] if snaps else None
+    launches = [e["data"] for e in events if e["kind"] == "job" and e["data"].get("data_snapshot")]
+    if not job_id and checkpoint.startswith("modal://"):
+        job_id = checkpoint.removeprefix("modal://")
+    if job_id:
+        launches = [job for job in launches if job.get("job_id") == job_id]
+    return launches[0]["data_snapshot"] if len(launches) == 1 else None

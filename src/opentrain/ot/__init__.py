@@ -42,7 +42,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
     "data": ("Datasets: find the best public data for a use case, bring it in, read and shape it, say how answers "
              "are graded, label it with a teacher, and show the data card",
              {"search": "dataset_search", "peek": "dataset_peek", "import": "dataset_import",
-              "public_traces": "coding_data_import", "list": "datasets", "show": "dataset_show",
+              "public_traces": "coding_data_import", "list": "datasets", "show": "dataset_show", "sample": "data_sample",
               "add": "dataset_add", "edit": "dataset_edit", "label": "dataset_label", "grade": "dataset_grade",
               "card": "data_card"}),
     "traces": ("The person's own coding-agent logs on this machine (Claude Code, Codex, Cursor, ...): find and "
@@ -63,7 +63,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                 "defaults": "dataset_recipe", "estimate": "train_estimate", "trainer": "trainer_set", "models": "model_search",
                 "backends": "backends", "students": "students", "library": "recipe_library",
                 "file": "recipe_file", "fit": "recipe_fit", "framework": "framework_design",
-                "frameworks": "frameworks_list", "framework_file": "framework_file"}),
+                "frameworks": "frameworks_list", "framework_file": "framework_file", "chat": "chat_read"}),
     "run": ("Run a recipe step as a job: it returns at once and you are woken when it ends. `build` then `train` "
             "is the coding training set and its run. Read an action's `help` before its first paid run: the "
             "pre-flight and the order rules it checks are there",
@@ -108,10 +108,10 @@ listed as destructive (``kernel/bridge.py``)."""
 
 READS: frozenset[str] = frozenset({
     "plan_show", "artifacts", "artifact_show", "status", "research_search", "paper_read", "page_read",
-    "dataset_search", "dataset_peek", "datasets", "dataset_show", "traces", "trace_show", "moments", "themes",
+    "dataset_search", "dataset_peek", "datasets", "dataset_show", "data_sample", "traces", "trace_show", "moments", "themes",
     "tasks_list", "task_show", "attempt_show", "recipe_show", "dataset_recipe", "train_estimate", "model_search",
-    "backends", "students", "recipe_library", "frameworks_list", "jobs", "job_status", "job_logs", "job_wait",
-    "evals", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
+    "backends", "students", "recipe_library", "chat_read", "frameworks_list", "jobs", "job_status", "job_logs",
+    "job_wait", "evals", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
 } | {f"{v}_help" for v in VERBS})
 """Operations that only read. For an agent outside OpenTrain a tool is listed read-only only if every action it
 shows is one of these: a verb that also writes (``data`` shows and labels) is listed as writing."""
