@@ -1,0 +1,187 @@
+"""Research goes deep and filing takes what the agent wrote: web search that finds results, model cards searched,
+GitHub signed by gh's login, links in any common form, alternatives under any key names, no length limits."""
+
+from __future__ import annotations
+
+import pytest
+
+from opentrain.recipes import design as D
+from opentrain.recipes import research as R
+from tests.test_recipe_design import RECIPE
+
+# ------------------------------------------------------------------ filing takes what was written
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("arXiv:2610.17205", "https://arxiv.org/abs/2610.17205"),
+    ("2610.17205v2", "https://arxiv.org/abs/2610.17205v2"),
+    ("arxiv.org/pdf/2610.02076", "https://arxiv.org/abs/2610.02076"),
+    ("doi:10.1145/3442188.3445922", "https://doi.org/10.1145/3442188.3445922"),
+    ("huggingface.co/Qwen/Qwen3.5-4B", "https://huggingface.co/Qwen/Qwen3.5-4B"),
+    ("Qwen/Qwen3.5-4B", "https://huggingface.co/Qwen/Qwen3.5-4B"),
+    ("Said: use the 4B model", "said:use the 4B model"),
+    ("https://example.com/a", "https://example.com/a"),
+])
+def test_a_link_in_any_common_form_is_read_as_the_page_it_names(raw, want):
+    assert D.normalize_link(raw) == want
+
+
+def test_a_dataset_id_is_its_dataset_page_and_a_note_is_still_refused():
+    r = D.check({**RECIPE, "datasets": [{**RECIPE["datasets"][0], "url": "org/support-calls"}]})
+    assert r.datasets[0].url == "https://huggingface.co/datasets/org/support-calls"
+    with pytest.raises(D.RecipeError, match="https://…"):
+        D.check({**RECIPE, "sources": [{"claim": "c", "url": "my notes from last week"}]})
+
+
+def test_alternatives_are_taken_under_any_key_names_and_as_sentences():
+    r = D.check({**RECIPE, "alternatives": [
+        {"name": "RAG over the docs", "why": "no gain on style"},
+        {"option": "Full fine-tune", "why_not": "4x the cost"},
+        "A cross-encoder reranker: scores pairs, not two options at once",
+        {"approach": "Prompting", "cost": "free", "verdict": "too slow"},
+        {"weird_key": "kept as text"}]})
+    a = r.alternatives
+    assert a[0] == {"option": "RAG over the docs", "why_not": "no gain on style"}
+    assert a[1] == {"option": "Full fine-tune", "why_not": "4x the cost"}
+    assert a[2]["option"].startswith("A cross-encoder") and a[2]["why_not"] == ""
+    assert a[3]["option"] == "Prompting" and "too slow" in a[3]["why_not"] and "cost: free" in a[3]["why_not"]
+    assert a[4]["option"] == "weird_key: kept as text"
+    assert "- A cross-encoder reranker" in D.render(r)
+
+
+def test_a_mix_in_words_is_share_1_and_the_words_are_kept_as_a_note():
+    sft = {**RECIPE, "how": "", "data_steps": [], "training": {"method": "sft", "why": "x"},
+           "data_recipe": {"filters": ["dedup"], "mix": {"a": "20000 queries from v1.1, 1000 held out"}}}
+    r = D.check(sft)
+    assert r.data_recipe["mix"] == {"a": 1}
+    assert r.data_steps == ["a: 20000 queries from v1.1, 1000 held out"]
+    assert "Data notes (not run by OpenTrain)" in D.render(r)
+
+
+def test_no_field_has_a_length_limit_and_the_card_folds_long_text():
+    long = "This sentence says one thing about the recipe. " * 30
+    r = D.check({**RECIPE, "how": long, "eval": long, "gaps": long, "datasets": [
+        {**RECIPE["datasets"][0], "license": None, "size": None}]})
+    assert r.how == long.strip() and r.datasets[0].size == ""
+    html = "".join(b.get("html", "") for b in D.page(r)["blocks"])
+    assert '<details class="rc-more"><summary>more</summary>' in html and "licence" not in html
+    head, rest = D._lead(long)
+    assert len(head) <= D.LEAD + 100 and head.endswith(".") and (head + " " + rest).strip() == long.strip()
+
+
+# ------------------------------------------------------------------ web search finds results
+
+
+def test_brave_redirect_stubs_are_read_for_their_real_link():
+    page = b'<a class="destination svelte-1" href="https://real.example/post?a=1&amp;b=2">x</a>'
+    rows = [{"title": "T", "url": "http:///go/v1/abc", "snippet": ""},
+            {"title": "U", "url": "https://kept.example/", "snippet": ""},
+            {"title": "V", "url": "http:///go/v1/dead", "snippet": ""}]
+    got = R._unbrave(rows, 5, get=lambda url, timeout=8: page if url.endswith("/abc") else b"<html></html>")
+    assert [r["url"] for r in got] == ["https://real.example/post?a=1&b=2", "https://kept.example/"]
+
+
+def test_the_local_searxng_is_asked_for_the_engines_that_answer():
+    from opentrain.recipes import searxng
+
+    seen = []
+    R._searxng(searxng.LOCAL, "q", 3, get=lambda url: seen.append(url) or {"results": []}, page=lambda *a, **k: b"")
+    assert "&engines=" in seen[0] and "brave" in seen[0] and seen[0].endswith("&format=json")
+    R._searxng("http://10.0.0.5:8080", "q", 3, get=lambda url: seen.append(url) or {"results": []})
+    assert "&engines=" not in seen[1]  # the person's own SearXNG keeps its own engines
+
+
+def test_when_every_engine_finds_nothing_claude_codes_web_search_is_asked():
+    refused = lambda url: b"<html>are you a robot</html>"  # noqa: E731
+    rows = R._open_web("grpo", 5, get=refused, base="",
+                       last=lambda q, n: [{"title": "A", "url": "https://a.example/", "snippet": ""}])
+    assert [r["url"] for r in rows] == ["https://a.example/"]
+    assert any(e.startswith("duckduckgo:") for e in rows.notes)
+
+
+def test_claude_web_reads_the_links_its_web_search_returned(monkeypatch):
+    import json
+    import subprocess
+
+    monkeypatch.setenv("OPENTRAIN_CLAUDE_WEB", "on")
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/claude")
+    events = [{"type": "user", "tool_use_result": {"query": "q", "results": [
+        {"tool_use_id": "s1", "content": [{"title": "Paper", "url": "https://arxiv.org/abs/2610.17205"},
+                                          {"title": "Bad", "url": "not a link"}]}, "a summary"]}},
+        {"type": "result", "subtype": "success"}]
+
+    def run(argv, **kw):
+        assert argv[argv.index("--tools") + 1] == "WebSearch" and "q" in argv[2]
+        return subprocess.CompletedProcess(argv, 0, "\n".join(map(json.dumps, events)), "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert R._claude_web("q", 5) == [{"title": "Paper", "url": "https://arxiv.org/abs/2610.17205", "snippet": ""}]
+
+
+def test_x_and_reddit_keep_only_their_own_sites(monkeypatch):
+    rows = R.Rows([{"title": "a", "url": "https://x.com/lab/status/1", "snippet": ""},
+                   {"title": "b", "url": "https://stackoverflow.com/a/1", "snippet": ""},
+                   {"title": "c", "url": "https://old.reddit.com/r/ml/comments/1/", "snippet": ""}], ["note"])
+    monkeypatch.setattr(R, "_open_web", lambda q, n, get=None: rows)
+    assert [r["url"] for r in R._x("q", 5)] == ["https://x.com/lab/status/1"]
+    got = R._reddit("q", 5)
+    assert [r["url"] for r in got] == ["https://old.reddit.com/r/ml/comments/1/"] and got.notes == ["note"]
+
+
+def test_a_search_waits_for_the_local_searxng_to_come_up(monkeypatch):
+    from opentrain.recipes import searxng
+
+    monkeypatch.delenv("OPENTRAIN_SEARXNG")
+    monkeypatch.setattr(searxng, "_state", {"ready": False, "starting": False, "failed_at": 0.0, "why": None,
+                                            "proc": None})
+
+    real = searxng.threading.Thread
+
+    class Later:
+        def __init__(self, target, **kw):
+            self.target = target
+
+        def start(self):
+            import time
+
+            def up():
+                time.sleep(0.3)
+                searxng._state.update(ready=True, starting=False)
+
+            real(target=up, daemon=True).start()
+
+    monkeypatch.setattr(searxng.threading, "Thread", Later)
+    assert searxng.address() is None  # the server's start: never waits
+    assert searxng.address(wait=5) == searxng.LOCAL  # a search: waits for it
+
+
+# ------------------------------------------------------------------ GitHub and the Hub
+
+
+def test_github_is_signed_with_the_gh_login_when_there_is_no_token(monkeypatch):
+    import subprocess
+
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setattr(R, "_GH_TOKEN", [])
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/gh")
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "gho_abc\n", ""))
+    assert R.github_token() == "gho_abc"
+    monkeypatch.setenv("GITHUB_TOKEN", "env_tok")
+    assert R.github_token() == "env_tok"
+
+
+def test_model_cards_are_searched_by_what_they_say(monkeypatch):
+    from opentrain.recipes import models
+
+    hit = {"name": "lab/decider-4b", "likes": 3, "updatedAt": 1791599440643,
+           "tags": "transformers, safetensors, qwen3_5, decision-model, jev, en, dataset:lab/bank, "
+                   "base_model:Qwen/Qwen3.5-4B, base_model:finetune:Qwen/Qwen3.5-4B, license:apache-2.0",
+           "formatted": {"fileContent": [{"text": "A one-pass "}, {"text": "decision", "type": "highlight"},
+                                         {"text": " model."}]}}
+    seen = []
+    monkeypatch.setattr(models, "_fetch", lambda url, timeout=15: seen.append(url) or {"hits": [hit]})
+    [c] = models.search_cards("decision model", 5)
+    assert "full-text" in seen[0] and "type=model" in seen[0]
+    assert c["id"] == "lab/decider-4b" and c["base_model"] == ["Qwen/Qwen3.5-4B"] and c["datasets"] == ["lab/bank"]
+    assert "decision-model" in c["tags"] and "transformers" not in c["tags"] and c["card"] == "A one-pass decision model."
