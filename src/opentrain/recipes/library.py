@@ -46,6 +46,41 @@ MEASURED = (
 """OpenTrain's own measured runs (docs/RECIPES.md)."""
 
 
+SHIPPED = (
+    {
+        "id": "jev-decision-model",
+        "goal": "Jev-style decision model: a small model that reads a state, a question and 2 to 26 options and "
+                "returns a calibrated probability for every option in one forward pass, with no generated text "
+                "(choose, pick the best, route, judge or verify, rank options)",
+        "kind": "label",
+        "terms": ("decision model", "system one", "system 1", "jev", "rlcd", "pick the best", "choose between",
+                  "router", "verifier", "classifier", "calibrated"),
+        "base_model": "Qwen/Qwen3.5-4B-Base",
+        "training": {
+            "method": "custom",
+            "how": "Prompt: the state, the question, and the options as single-token letters A to Z. Read the "
+                   "last position's logits for those letters only and softmax over them (no generate). Loss: "
+                   "cross-entropy over the option-letter logits, not the full-vocabulary LM loss. LoRA rank 16, "
+                   "alpha 32, dropout 0.05 on all linear layers, lr 5e-5, batch 8, 1 epoch, best checkpoint "
+                   "picked on dev. Position bias: shuffle option order in training and average two orders at "
+                   "inference. Confidence: one temperature fitted on its own calibration split (1.05 here). "
+                   "Rows split by group (task or trace), about 70/10/10/10 train/dev/calibration/test.",
+        },
+        "datasets": [{"name": "AgentProcessBench human step labels",
+                      "url": "https://arxiv.org/abs/2603.14465"}],
+        "result": "79.1% vs TypeSafe Jev 66.8% on 1,920 held-out AgentProcessBench steps (+12.3, 95% CI +7.3 to "
+                  "+17.3); ECE 0.012 vs 0.073; 0.135 s p50 on one L40S; untrained base 60.7%. One seed, "
+                  "in-distribution training.",
+        "source": "https://github.com/bandr-ai/bandits/tree/main/recipes/jev",
+        "built_from": "Nimble's core (Bespoke Labs) with AutoJev's calibration and discipline; research notes in "
+                      "recipes/jev/docs/decision-models-learnings.md",
+        "shipped": True,
+        "saved_at": 0,
+    },
+)
+"""Recipes OpenTrain ships, each built and measured before: candidates like saved ones, found by their terms."""
+
+
 def size_b(model: str) -> float | None:
     """The model's size in billions of parameters, from its id (``Qwen/Qwen3.5-4B`` is 4.0), or None."""
     m = re.search(r"(\d+(?:\.\d+)?)\s*[bB](?![a-zA-Z])", (model or "").split("/")[-1])
@@ -112,6 +147,8 @@ def saved() -> list[dict[str, Any]]:
             out.append(json.loads(p.read_text()))
         except (OSError, ValueError):
             continue
+    mine = {r.get("id") for r in out}
+    out += [dict(r) for r in SHIPPED if r["id"] not in mine]
     return sorted(out, key=lambda r: r.get("saved_at") or 0, reverse=True)
 
 
@@ -135,7 +172,7 @@ def listing(state: Any = None) -> list[dict[str, Any]]:
                     "size_b": size_b(r.get("base_model") or ""), "method": t.get("method") or r.get("method"),
                     "settings": t.get("settings") or r.get("settings") or {},
                     "datasets": [d.get("name") for d in r.get("datasets") or []],
-                    "sources": len(r.get("sources") or []), "result": done.get(r.get("id")),
+                    "sources": len(r.get("sources") or []), "result": done.get(r.get("id")) or r.get("result"),
                     "replaces": r.get("replaces") or None, "replaced_by": replaced_by.get(r.get("id")),
                     "project": use.get("project"), "page": use.get("page"), "version": use.get("version"), "here": bool(mine),
                     "projects": sorted({u.get("project") for u in uses if u.get("project")}),
@@ -165,6 +202,9 @@ def _match(goal: str, kind: str, r: dict[str, Any]) -> float:
     """How close a saved recipe is to this goal: same kind counts most, then shared words in the goal."""
     a, b = _words(goal), _words(r.get("goal", ""))
     overlap = len(a & b) / max(1, len(a | b))
+    named = any(t in (goal or "").lower() for t in r.get("terms") or ())
+    if r.get("shipped"):  # found by what the person names, never by the task kind alone
+        return 1.0 + overlap if named else 0.0
     return (1.0 if kind and r.get("kind") == kind else 0.0) + overlap
 
 
@@ -195,9 +235,12 @@ def results() -> dict[str, str]:
 
 def _brief_saved(r: dict[str, Any], done: dict[str, str]) -> dict[str, Any]:
     t = r.get("training") or {}
-    return {"id": r.get("id"), "goal": r.get("goal"), "kind": r.get("kind"), "base_model": r.get("base_model"),
-            "method": t.get("method"), "datasets": [d.get("name") for d in r.get("datasets") or []],
-            "result": done.get(r.get("id") or "") or "not run yet"}
+    out = {"id": r.get("id"), "goal": r.get("goal"), "kind": r.get("kind"), "base_model": r.get("base_model"),
+           "method": t.get("method"), "datasets": [d.get("name") for d in r.get("datasets") or []],
+           "result": done.get(r.get("id") or "") or r.get("result") or "not run yet"}
+    if r.get("shipped"):  # built and measured before: how it was trained and where its code is
+        out.update({"how": t.get("how"), "source": r.get("source"), "built_from": r.get("built_from")})
+    return out
 
 
 def _brief_run(r: dict[str, Any]) -> dict[str, Any]:

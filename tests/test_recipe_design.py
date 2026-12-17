@@ -222,7 +222,7 @@ def test_recipe_agent_searches_compares_and_files_a_recipe_whose_every_source_it
 
     pages = [a for a in c.get("/api/artifacts") if a.get("kind") == "recipe_design"]
     assert len(pages) == 1 and pages[0]["session_id"] == s["id"] and pages[0]["tab"] == "live"
-    assert [r["goal"] for r in L.saved()] == [RECIPE["goal"]]  # in the library for the next goal like it
+    assert [r["goal"] for r in L.saved() if not r.get("shipped")] == [RECIPE["goal"]]  # in the library for the next goal like it
 
     # the chat's data and training recipe now come from the design
     rec = (c.get(f"/api/session/{s['id']}").get("metadata") or {})["recipes"]
@@ -1044,3 +1044,14 @@ def test_the_explorer_maps_the_approaches_before_the_recipe_agent_picks(tmp_path
     assert "Goal summary" not in explore_brief and "i want a small fast decision model" in explore_brief
     assert "- decision model: scores each option in one pass Measured: matched rerank APIs." in recipe_brief
     assert "Unsettled: latency on a laptop" in recipe_brief
+
+
+def test_a_shipped_recipe_is_found_by_the_terms_in_the_persons_words():
+    from opentrain.recipes import library as L
+
+    hit = L.existing("i want a small fast decision model that picks the best 2 results", "ranking", "")["saved"]
+    jev = next(r for r in hit if r["id"] == "jev-decision-model")
+    assert "option-letter logits" in jev["how"] and jev["source"].endswith("recipes/jev")
+    assert "79.1%" in jev["result"]
+    assert not any(r["id"] == "jev-decision-model"
+                   for r in L.existing("transcribe speech with technical words", "speech", "")["saved"])
