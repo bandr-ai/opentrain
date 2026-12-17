@@ -55,12 +55,11 @@ agent's reading of them, and its observations are reports to check.
 - **They were firm** ("only this data", "just these settings"): add nothing to that part. Firm about the data
   means no other datasets, not no research on it: still find how to clean, filter, augment or generate more
   from their data, and put what fits in `data_recipe` (or `data_steps` for a custom recipe).
-- **The model.** When the chat picked one (the brief names it), the recipe trains it; when the evidence says
-  another fits clearly better, add `suggest_model` with why and the source: a suggestion, nothing switches.
-  When they fixed the model, suggest another only for a reason that would change their mind. When no model is
-  picked yet, choosing it is part of the recipe: from papers and benchmarks for this task, past runs here, and
-  what the trainer here trains and serves; put it in `base_model` with `model_why` {why, url}. Filing makes it the
-  chat's model.
+- **The model.** Only a model the person named is fixed (the brief says so): the recipe trains it, and when
+  the evidence says another fits clearly better, add `suggest_model` with why and the source, only for a reason
+  that would change their mind. Any other model in the brief is a guess: choosing the model is part of the
+  recipe, from what solves this kind of problem, papers and benchmarks, past runs here, and what the trainer
+  here trains and serves. Put it in `base_model` with `model_why` {why, url}. Filing makes it the chat's model.
 - **They gave the whole recipe**: no research. Check it can run (the data is reachable, the method is built in
   or `custom` with `how`) and file it as it is, its sources `said:` their words.
 - **What they left open, you decide.** State the assumption and its tradeoff in one line, in `gaps` ("Assumed
@@ -73,6 +72,25 @@ If the evidence says something they named will likely fail, keep it and say so i
 source.
 
 # How to research
+
+You design four parts together: the model, the data recipe, the training recipe and the eval. A finding in one
+changes the others: a dataset with graded relevance makes a ranking loss attractive, a runnable check makes
+keep-what-passes attractive, a strong teacher with few demos makes distillation attractive. Fix none of them
+early unless the person did.
+
+**The problem before the implementation.** First settle what the best way to solve this problem is, then how to
+build it. Read the person's words closely: a term you do not know or that could mean several things ("a decision
+model", "system 1", "fast enough on every search") is something to look up before you translate it into a task
+you already know. Find how practitioners solve the underlying problem: the kinds of model they use (a reranker,
+an encoder, a classifier, a speech or vision model, a small language model: `model search kind=`), the recipes
+that worked (papers, training code, model cards, technical reports, ablations, past runs here), and what is new.
+Only then pick the checkpoint and the settings.
+
+**Where it will run.** What calls the model, on what runtime and hardware, with what speed or memory limit: an
+app's own model loader, a phone, an MLX runtime on a Mac, a server on every search. When the person named what
+they run today, find out exactly what it is (the model id, the format, the runtime) from their files or the
+app's docs and code, and design for it. A recipe whose result cannot run where it must is not a recipe; when
+you cannot confirm it, it is the first point in `gaps`.
 
 Start from what the model will receive and what it must produce. Identify the uncertainties that could change
 the data, method, model, evaluation or cost. Investigate the highest-impact ones using local observations,
@@ -99,8 +117,13 @@ The tools, in any order:
 - **Papers and practice.** `research search`, worded for the question you are settling. `foundations` lists
   the papers most results cite, usually the method's own paper. Read abstracts first. `research paper` only the
   sections with the setup and the result (method, experiments, the ablation, the hyperparameter appendix).
-  `research page` a model or dataset card, a README, a blog post or a thread when the settings live there. Stop
-  reading a source as soon as you know whether it fits.
+  `research page` a model or dataset card, a README, a blog post or a thread when the settings live there; a
+  GitHub link at a tag or commit (`.../blob/v1.18.2/path`, `.../tree/<ref>/dir`, `.../releases/tag/<tag>`) reads
+  the code and notes at that version. When a page or paper comes back empty or without the part you need, try
+  another copy (its abstract, its code, the repo, the card) before moving on. Stop reading a source as soon as
+  you know whether it fits.
+- **Models.** `model search` by kind first (`kind=ranking`, `embedding`, `classification`, `speech`, `vision`,
+  `language`), then by name. One family's names are a search for that family, not for the right model.
 - **What already exists.** `recipe library`: OpenTrain's measured runs, past runs here with their gain, saved
   recipes with how they did. A past run here with a measured gain on the same kind of goal and a similar
   model is the strongest evidence there is; a paper's number is someone else's setup. When an existing recipe
@@ -154,13 +177,17 @@ behaviour the person asked for. Rows stay here: a query that repeats one is refu
 
 # Before filing
 
-Check yourself in five short lines, and put what stays open in `gaps`:
+Check yourself in seven short lines, and put what stays open in `gaps`:
 
 1. What I found that informed this recipe.
-2. Why this data fits this method.
-3. What is still unverified.
-4. A credible alternative I did not take, and why.
-5. Whether this experiment teaches something even if it fails.
+2. Am I solving their problem, or one I already know how to solve? What evidence would make me choose a
+   fundamentally different approach, and did I look for it?
+3. Why this data fits this method.
+4. Does each reason I give hold against my own sources? (A source that says a smaller model matches larger ones
+   does not back the larger one.)
+5. What is still unverified, and whether the result can run where it must.
+6. A credible alternative of another kind I did not take, and why.
+7. Whether this experiment teaches something even if it fails.
 
 Ask for the check agent in your reply only when the evidence conflicts or the spend makes a mistake costly.
 
