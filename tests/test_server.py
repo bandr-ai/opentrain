@@ -64,7 +64,6 @@ def test_event_stream_delivers_project_events(live):
 
 
 def test_pairing_gives_a_cookie_once(live, monkeypatch):
-    monkeypatch.setenv("OPENTRAIN_SIGN_IN", "1")  # links only matter when sign-in is required
     c = live.client(live.proj)
     link = c.post("/api/pair")["url"]
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
@@ -89,24 +88,44 @@ def test_pairing_only_redirects_within_the_server(live):
     assert safe_next("/?directory=/Users/a b/项目") == "/?directory=/Users/a b/项目"
 
 
-def test_on_this_machine_no_sign_in_is_needed_but_other_sites_are_refused(live):
-    # no credentials at all: the address just works
-    assert json.loads(urllib.request.urlopen(live.url + "/api/health").read())["sign_in"] is False
-    # a page on another site using the person's browser is refused
-    for headers in ({"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"}):
-        req = urllib.request.Request(live.url + "/api/session", headers=headers)
+def _auth() -> dict:
+    import base64
+
+    return {"Authorization": "Basic " + base64.b64encode(b"opentrain:pw").decode()}
+
+
+def test_sign_in_is_needed_on_this_machine_too_and_other_sites_are_refused(live):
+    # no credentials at all: refused, on localhost too (any local process could otherwise run commands)
+    for path in ("/api/session", "/api/health"):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(live.url + path)
+        assert e.value.code == 401
+    assert json.loads(urllib.request.urlopen(urllib.request.Request(live.url + "/api/health",
+                                                                    headers=_auth())).read())["sign_in"] is True
+    # a page on another site (or another port of this machine) using the person's browser is refused
+    port = live.url.rsplit(":", 1)[1]
+    for headers in ({"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "cross-site"},
+                    {"Sec-Fetch-Site": "same-site"}, {"Origin": "http://localhost:3000"},
+                    {"Origin": f"http://localhost:{int(port) + 1}"}, {"Origin": "null"}):
+        req = urllib.request.Request(live.url + "/api/session", headers={**headers, **_auth()})
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req)
-        assert e.value.code == 403
+        assert e.value.code == 403, headers
     # the app's own page is fine
-    ok = urllib.request.Request(live.url + "/api/health", headers={"Origin": live.url})
-    assert json.loads(urllib.request.urlopen(ok).read())["ok"]
+    for headers in ({"Origin": live.url}, {"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}):
+        ok = urllib.request.Request(live.url + "/api/health", headers={**headers, **_auth()})
+        assert json.loads(urllib.request.urlopen(ok).read())["ok"]
 
 
-def test_sign_in_can_be_required_on_a_shared_machine(live, monkeypatch):
-    monkeypatch.setenv("OPENTRAIN_SIGN_IN", "1")
+def test_a_local_process_without_the_password_cannot_run_commands(live, monkeypatch):
+    """The audit's repro: a candidate model's shell on this machine calling the API with no credential to start a
+    command job that echoes a key, then reading it back from the job's log."""
+    monkeypatch.setenv("HF_TOKEN", "hf_SECRETVALUE1234567890abcd")
+    body = json.dumps({"name": "job_command", "input": {"title": "x", "command": "echo T=$HF_TOKEN"}}).encode()
+    req = urllib.request.Request(live.url + "/api/outside/call", data=body, method="POST",
+                                 headers={"Content-Type": "application/json"})
     with pytest.raises(urllib.error.HTTPError) as e:
-        urllib.request.urlopen(live.url + "/api/session")
+        urllib.request.urlopen(req)
     assert e.value.code == 401
 
 
@@ -116,7 +135,7 @@ def test_a_url_encoded_project_header_is_decoded(live, tmp_path):
     proj = tmp_path / "项目 x"
     proj.mkdir()
     req = urllib.request.Request(live.url + "/api/session",
-                                 headers={"X-OpenTrain-Directory": urllib.parse.quote(str(proj))})
+                                 headers={"X-OpenTrain-Directory": urllib.parse.quote(str(proj)), **_auth()})
     assert json.loads(urllib.request.urlopen(req).read()) == []
 
 
@@ -131,7 +150,7 @@ def test_registration_file_roundtrip(tmp_path, monkeypatch):
 
 def test_a_remembered_folder_that_is_gone_falls_back_instead_of_failing(live, tmp_path):
     gone = tmp_path / "moved-away"
-    stale = {"Cookie": f"opentrain_dir={gone}"}
+    stale = {"Cookie": f"opentrain_dir={gone}", **_auth()}
     # every API call works, on the server's own folder, as if no folder were named
     board = json.loads(urllib.request.urlopen(urllib.request.Request(live.url + "/api/board", headers=stale)).read())
     assert board["project"]["directory"] == str((tmp_path / "proj").resolve())
@@ -139,7 +158,7 @@ def test_a_remembered_folder_that_is_gone_falls_back_instead_of_failing(live, tm
     page = urllib.request.urlopen(urllib.request.Request(live.url + "/", headers=stale))
     assert "opentrain_dir=" in page.headers.get("Set-Cookie", "") and "Max-Age=0" in page.headers["Set-Cookie"]
     # a folder the tab names itself is still checked: a typo is reported, not hidden
-    named = urllib.request.Request(live.url + "/api/board", headers={"X-OpenTrain-Directory": str(gone)})
+    named = urllib.request.Request(live.url + "/api/board", headers={"X-OpenTrain-Directory": str(gone), **_auth()})
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(named)
     assert e.value.code == 404

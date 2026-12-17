@@ -26,11 +26,27 @@ def _auth(password: str) -> str:
     return "Basic " + base64.b64encode(f"opentrain:{password}".encode()).decode()
 
 
+def person_token() -> str | None:
+    """The person's terminal, proven: a short-lived token signed with the cookie key on this machine (which the
+    agent's sandbox cannot read). None when the key cannot be read."""
+    from opentrain.server.app import terminal_token
+    from opentrain.server.service import cookie_key_path
+
+    try:
+        key = cookie_key_path().read_bytes()
+    except OSError:
+        return None
+    return terminal_token(key[:32]) if len(key) >= 32 else None
+
+
 class _Base:
-    def __init__(self, url: str, password: str, directory: str | Path):
+    def __init__(self, url: str, password: str, directory: str | Path, person: bool = False):
         self.url = url.rstrip("/")
         self.password = password
         self.directory = str(Path(directory).expanduser().resolve())
+        # the person's own terminal (`opentrain run`): its answers to cards count as theirs. Never set for the
+        # agent's clients (`ot`, the engines' bridge): the server refuses their approvals.
+        self.person = person
 
     def _url(self, path: str, query: dict[str, Any] | None = None) -> str:
         q = {"directory": self.directory, **{k: v for k, v in (query or {}).items() if v is not None}}
@@ -38,7 +54,12 @@ class _Base:
 
     @property
     def headers(self) -> dict[str, str]:
-        return {"Authorization": _auth(self.password), "Content-Type": "application/json"}
+        h = {"Authorization": _auth(self.password), "Content-Type": "application/json"}
+        if self.person and (tok := person_token()):
+            from opentrain.server.app import PERSON_HEADER
+
+            h[PERSON_HEADER] = tok
+        return h
 
 
 class Client(_Base):

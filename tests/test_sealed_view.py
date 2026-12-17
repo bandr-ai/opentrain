@@ -92,6 +92,8 @@ def _sign_in(live, link: str) -> dict[str, str]:
     conn.request("GET", f"{parts.path}?{parts.query}")
     r = conn.getresponse()
     r.read()
+    if r.status == 403:  # a link already used (or not signed with the server's key): the "sign in again" page
+        return {}
     assert r.status == 302
     jar: SimpleCookie = SimpleCookie()
     for h in r.headers.get_all("Set-Cookie") or []:
@@ -138,7 +140,8 @@ def test_the_agents_credentials_get_403(live):
         for who in [{"password": live.password}, {}, {"cookies": paired}, {"cookies": forged},
                     {"cookies": browser, "password": live.password}]:  # a tool's password next to the cookie
             status, body, _ = _request(live, path, **who)
-            assert status == 403 and SECRET not in json.dumps(body), (path, who, body)
+            # 401: not signed in at all (no password, no valid session); 403: signed in, but not as the person
+            assert status in (401, 403) and SECRET not in json.dumps(body), (path, who, body)
             assert "opentrain web" in body["error"]["message"]
     assert _request(live, "/api/sealed", password=live.password)[1] == {"person": False}
     # the agent's own client (the one its tools and the MCP bridge use)
@@ -208,9 +211,10 @@ def test_sealed_routes_refuse_when_the_key_file_is_unusable(keyless, live):
     for path, q in [(f"/api/sealed/tasks/{tid}", None), ("/api/board/grid", {"dataset": "x", "reveal": "1"})]:
         for who in [{"cookies": forged}, {"password": live.password}, {}]:
             status, body, _ = _request(live, path, query=q, **who)
-            assert status == 403 and SECRET not in json.dumps(body), (path, who, body)
-            assert NO_KEY in body["error"]["message"] and "chmod 600" in body["error"]["message"]
-    assert _request(live, "/api/sealed", cookies=forged)[1] == {"person": False}
+            assert status in (401, 403) and SECRET not in json.dumps(body), (path, who, body)
+            if status == 403:  # signed in (the password): why the person's own sign-in cannot work here
+                assert NO_KEY in body["error"]["message"] and "chmod 600" in body["error"]["message"]
+    assert _request(live, "/api/sealed", cookies=forged, password=live.password)[1] == {"person": False}
 
 
 def test_held_out_rows_are_revealed_to_the_person_only(live):
@@ -227,7 +231,7 @@ def test_held_out_rows_are_revealed_to_the_person_only(live):
     q = {"dataset": "bd", "reveal": "1"}
     status, body, _ = _request(live, "/api/board/grid", password=live.password, query=q)
     assert status == 403 and "prompt" not in json.dumps(body)
-    assert _request(live, "/api/board/grid", query=q)[0] == 403
+    assert _request(live, "/api/board/grid", query=q)[0] == 401  # not signed in at all
     assert "prompt" not in c.get("/api/board/grid", dataset="bd")["rows"][0]  # counts and pass/fail stay open
     status, g, _ = _request(live, "/api/board/grid", cookies=_person(live), query=q)
     r = g["rows"][0]
