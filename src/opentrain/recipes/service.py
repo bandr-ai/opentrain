@@ -117,6 +117,28 @@ def _smoke_cut(data: Path, kw: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
     return out, {**kw, "epochs": 1}
 
 
+RESUME_FREE = ("resume_from", "runtime_hint", "checkpoint_every_steps", "checkpoint_every_minutes", "checkpoint_keep")
+"""Settings a resumed job may change: where it goes on from, how often it saves, the measured micro-batch hint."""
+
+
+def _recipe(spec: TrainSpec) -> str:
+    """Everything a launch trains with except its data (compared by hash) and the settings a resume may change:
+    an automatic resume goes on only when this is the same, so a new learning rate, batch, length, framework,
+    seed or teacher is a new run and never continues the old adapter, optimizer and schedule."""
+    d = {k: v for k, v in asdict(spec).items() if k not in ("data", "name", "extra")}
+    d["extra"] = {k: v for k, v in (spec.extra or {}).items() if k not in RESUME_FREE}
+    return json.dumps(d, sort_keys=True, default=str)
+
+
+def _recipe_changes(old: str, new: str) -> list[str]:
+    """The settings two ``_recipe`` keys differ in, by name."""
+    a, b = json.loads(old), json.loads(new)
+    flat = [(k, a.get(k), b.get(k)) for k in sorted(set(a) | set(b)) if k != "extra"]
+    ea, eb = a.get("extra") or {}, b.get("extra") or {}
+    flat += [(k, ea.get(k), eb.get(k)) for k in sorted(set(ea) | set(eb))]
+    return [k for k, x, y in flat if x != y]
+
+
 def _same_data(a: Any, b: Any) -> bool:
     """Two launches trained on the same examples (their frozen training sets hash the same)."""
     return bool(a and b and a.get("data_sha256") and a.get("data_sha256") == b.get("data_sha256"))
@@ -438,14 +460,15 @@ class RunService:
         spec = TrainSpec(base_model=self.tf.base_model, data=data, name=name, framework=framework,
                          max_tokens=training_token_cap(self.tf.base_model, self.tf.trainer, max_tokens, data=manifest_data),
                          **kw)
-        resumed = None if smoke else self._resume_from(spec, snapshot)  # a smoke run always starts fresh
+        recipe = _recipe(spec)
+        resumed, fresh_note = (None, None) if smoke else self._resume_candidate(spec, snapshot)  # smoke: fresh
         if resumed:
             from dataclasses import replace
 
             spec = replace(spec, extra={**spec.extra, "resume_from": resumed})
         from opentrain.recipes.backends.caps import fits
 
-        too_long = fits(self.tf.trainer, spec)
+        too_long, long_note = fits(self.tf.trainer, spec)  # refused only when it cannot finish at all
         if too_long:
             raise ToolError(too_long)
         note = None
@@ -472,38 +495,52 @@ class RunService:
                      state="launched", estimate_usd=est,
                      # the one thinking setting it is trained with: its version is scored and served with it
                      thinking=thinking_for(spec.base_model, spec.extra.get("thinking")),
-                     reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot)
+                     reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot,
+                     recipe=recipe)
         from opentrain.recipes.measured import shape
 
         return {"job_id": job_id, "estimate_usd": est, **({"estimate": note} if note else {}),
                 "shape": shape(spec),
                 **({"estimate_minutes": round(float(minutes), 1)} if minutes else {}),
                 **({"smoke": True} if smoke else {}),
-                **({"resumes": resumed} if resumed else {})}
+                **({"time_limit": long_note} if long_note else {}),
+                **({"resumes": resumed} if resumed else {}),
+                **({"fresh": fresh_note} if fresh_note else {})}
 
     def _resume_from(self, spec: TrainSpec, snapshot: Any) -> str | None:
-        """The job this launch goes on from: one named in ``extra.resume_from``, else this run's latest
-        training job on the same trainer, base model, method and data when it ended without finishing
-        (failed, cancelled) and left a save. A finished run is never resumed: training again is a new run."""
+        return self._resume_candidate(spec, snapshot)[0]
+
+    def _resume_candidate(self, spec: TrainSpec, snapshot: Any) -> tuple[str | None, str | None]:
+        """``(job, note)``: the job this launch goes on from: one named in ``extra.resume_from``, else this run's
+        latest training job on the same trainer when it ended without finishing (failed, cancelled), left a
+        save, and trained the same data with the same recipe (``_recipe``). A finished run is never resumed:
+        training again is a new run. ``note``: why a save that is there was not gone on from, and how to."""
         if spec.extra.get("resume_from"):
-            return str(spec.extra["resume_from"])
+            return str(spec.extra["resume_from"]), None
         from opentrain.recipes.backends import JobStore
 
         jobs = [e["data"] for e in self.run.events() if e["kind"] == "job" and e["data"].get("state") == "launched"]
         for prev in reversed(jobs):
             if prev.get("backend") != self.tf.trainer:
                 continue
-            p = prev.get("spec") or {}
-            same = (p.get("base_model") == spec.base_model and p.get("method") == spec.method
-                    and str(p.get("lora_rank")) == str(spec.lora_rank) and _same_data(prev.get("data_snapshot"), snapshot))
             try:
                 rec = JobStore(self.state).load(prev["job_id"])
             except (OSError, ValueError, KeyError):
-                return None
-            if same and rec.get("state") in ("failed", "cancelled") and rec.get("resume"):
-                return prev["job_id"]
-            return None  # only the latest job of this trainer is a candidate
-        return None
+                return None, None
+            if rec.get("state") not in ("failed", "cancelled") or not rec.get("resume"):
+                return None, None  # only the latest job of this trainer is a candidate
+            if not _same_data(prev.get("data_snapshot"), snapshot):
+                return None, None  # other examples: a new run, nothing to say
+            old, new = prev.get("recipe"), _recipe(spec)
+            if old == new:
+                return prev["job_id"], None
+            changed = _recipe_changes(old, new) if old else []
+            step = (rec.get("resume") or {}).get("step")
+            return None, (f"job {prev['job_id']} left a save{f' at step {step}' if step else ''}, but this launch "
+                          + (f"changes {', '.join(changed)}" if changed else "may train with other settings")
+                          + f", so it starts fresh. To go on from that save anyway, launch with "
+                          f"resume_from={prev['job_id']}")
+        return None, None
 
     def _job_event(self, job_id: str) -> dict[str, Any]:
         for e in self.run.events():
