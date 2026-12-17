@@ -10,6 +10,7 @@ import { AutoMark, short } from "./Composer";
 
 export function MessageView({ m, jobById, live = false }: { m: Message; jobById: Record<string, Job>; live?: boolean }) {
   const text = (ps: Part[]) => ps.filter((p) => p.type === "text").map((p) => p.text || "").join("\n");
+  if (m.hidden) return null;
   if (m.role === "user") return <div className="msg-user" aria-label="You wrote"><div>{text(m.parts)}</div></div>;
   if (m.role === "synthetic") {
     return <SynthLine text={text(m.parts)} />;
