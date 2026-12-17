@@ -468,15 +468,17 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
         out.append({**{k: v for k, v in m.items() if v not in (None, "")}, "url": f"{models.HF}/{m['id']}",
                     "trains": sup.status, **({"how": sup.said()} if sup.status != "ready" else {})})
     res = {"trainer": trainer, "models": out,
-           "note": ("Originals only: models the Hub records as built by their org on its own repo, then those it "
-                    "records no lineage for. finetunes=true adds community fine-tunes, quantized copies and merges, "
-                    "for when the evidence favours one. " if not finetunes
+           "note": ("Originals only: models built by their org on its own repo or built on by it, then those whose "
+                    "lineage nothing records. finetunes=true adds community fine-tunes, mirrors, quantized copies and "
+                    "merges, for when the evidence favours one. " if not finetunes
                     else "") + "Any of these, or any other Hugging Face id: `recipe trainer base_model=<id>` picks "
                                "it for this chat."}
     if any(m.get("kind") == "unknown" for m in out):
-        res["note"] += (" kind: unknown is a repo whose lineage the Hub does not record: a lab's base release and "
-                        "anyone's re-upload look alike there. Judge by author, downloads, likes, gated and created, "
-                        "and check its card before relying on one.")
+        res["note"] += (" kind: unknown is a repo whose lineage neither the Hub's tags nor its weights settle: a "
+                        "re-saved copy and a release its org builds nothing on look alike there. Judge by author, "
+                        "downloads, likes, gated and created, and check its card before relying on one.")
+    if any(m.get("kind") == "mirror" for m in out):
+        res["note"] += " kind: mirror holds the very weights of `of`, uploaded earlier: prefer `of`."
     if failed:
         res["note"] += (" Not searched: " + "; ".join(failed) + ", so models listed only there are missing: search "
                         "again before concluding a model is not on the Hub.")
