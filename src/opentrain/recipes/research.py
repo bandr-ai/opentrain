@@ -754,53 +754,60 @@ def _x(q: str, n: int, get: Callable = _get) -> list[dict]:
 _ARCTIC = "https://arctic-shift.photon-reddit.com/api"
 REDDIT_SUBS = ("MachineLearning", "LocalLLaMA", "learnmachinelearning")
 """The subreddits searched for practice. Arctic Shift (a free public archive of Reddit, current to the day) searches
-titles within one subreddit at a time; Reddit itself refuses logged-out search since 2026."""
+titles within one subreddit at a time; Reddit itself refuses logged-out search since 2026, and Claude Code's web
+search finds nothing on reddit.com."""
 _ARCTIC_GAP, _ARCTIC_COOL = 1.5, 60.0
 _arctic_lock = threading.Lock()
 _arctic_at = {"last": 0.0, "blocked_until": 0.0}
 
 
 def _arctic_get(url: str, get: Callable = _get) -> Any:
-    """One Arctic Shift call at a time, 1.5 s apart, retried once when it asks to slow down (422 or 429); after a
-    second refusal it is skipped for a minute."""
+    """One Arctic Shift call at a time, 1.5 s apart. A 429 (rate limit) skips it for a minute; a 422 is its own
+    query timing out (a long window over a big subreddit), raised for the caller to narrow."""
     with _arctic_lock:
-        now = time.time()
-        if now < _arctic_at["blocked_until"]:
+        if time.time() < _arctic_at["blocked_until"]:
             raise RuntimeError("Arctic Shift (the Reddit archive) asked to slow down; skipped for a minute")
+        time.sleep(max(0.0, _arctic_at["last"] + _ARCTIC_GAP - time.time()))
         try:
-            for attempt in (0, 1):
-                time.sleep(max(0.0, _arctic_at["last"] + _ARCTIC_GAP - time.time()))
-                try:
-                    return json.loads(get(url, timeout=30))
-                except Exception as exc:
-                    _arctic_at["last"] = time.time()
-                    if attempt or not re.search(r"\b(422|429)\b", str(exc)):
-                        raise
-                    time.sleep(3)
+            return json.loads(get(url, timeout=30))
         except Exception as exc:
-            if re.search(r"\b(422|429)\b", str(exc)):
+            if re.search(r"\b429\b", str(exc)):
                 _arctic_at["blocked_until"] = time.time() + _ARCTIC_COOL
             raise
         finally:
             _arctic_at["last"] = time.time()
-    return None
+
+
+def _phrase(q: str) -> str:
+    """The query's first two neighbouring words that carry it ("fine-tune a small decision model": "decision
+    model"), for a title search that needs every word; else its two key words."""
+    toks = re.findall(r"[\w-]+", q)
+    keep = [w.lower() not in _STOP and len(w) > 2 for w in toks]
+    for a in range(len(toks) - 1):
+        if keep[a] and keep[a + 1]:
+            return f"{toks[a]} {toks[a + 1]}"
+    return _keywords(q, 2)
 
 
 def _reddit(q: str, n: int, get: Callable = _get) -> list[dict]:
-    """Reddit posts on the query, from Arctic Shift's title search over ``REDDIT_SUBS`` (the last two years, most
-    upvoted first); the web's ``site:reddit.com`` when the archive finds nothing or is busy."""
-    title = _keywords(q, 2)
-    after = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 730 * 86400))
+    """Reddit posts on the query, from Arctic Shift's title search over ``REDDIT_SUBS`` (the last six months, the
+    last two when that times out; most upvoted first); the web's reddit threads when the archive finds nothing."""
+    title = _phrase(q)
     rows, errors = [], []
     for sub in REDDIT_SUBS if title else ():
-        url = (f"{_ARCTIC}/posts/search?subreddit={sub}&title={_q(title)}&after={after}&limit={n}"
-               "&fields=id,title,subreddit,score,num_comments,created_utc,selftext")
-        try:
-            d = _arctic_get(url, get) or {}
-        except Exception as exc:  # noqa: BLE001 - the other subreddits, then the web
-            errors.append(f"r/{sub}: {_clip(str(exc), 80)}")
-            continue
-        for p in d.get("data") or []:
+        d = None
+        for days in (180, 60):
+            after = time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))
+            url = (f"{_ARCTIC}/posts/search?subreddit={sub}&title={_q(title)}&after={after}&limit={n}"
+                   "&fields=id,title,subreddit,score,num_comments,created_utc,selftext")
+            try:
+                d = _arctic_get(url, get) or {}
+                break
+            except Exception as exc:  # noqa: BLE001 - a narrower window, the other subreddits, then the web
+                if not re.search(r"\b422\b", str(exc)) or days == 60:
+                    errors.append(f"r/{sub}: {_clip(str(exc), 80)}")
+                    break
+        for p in (d or {}).get("data") or []:
             rows.append({"title": _clip(p.get("title"), 160), "points": p.get("score"),
                          "url": f"https://www.reddit.com/r/{p.get('subreddit') or sub}/comments/{p.get('id')}/",
                          "snippet": _clip(_strip(p.get("selftext") or ""), 200), "comments": p.get("num_comments"),

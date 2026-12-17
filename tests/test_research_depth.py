@@ -143,7 +143,7 @@ def test_reddit_is_searched_in_the_archive_by_title_across_ml_subreddits(monkeyp
     monkeypatch.setattr(R, "_arctic_get", arctic)
     monkeypatch.setattr(R, "_open_web", lambda *a, **k: pytest.fail("asked the web"))
     rows = R._reddit("decision model fine-tune", 5)
-    assert len(asked) == len(R.REDDIT_SUBS) and all("title=decision%20model" in u for u in asked)
+    assert len(asked) == len(R.REDDIT_SUBS) and all("title=decision%20model" in u for u in asked)  # the phrase, not "decision fine-tune"
     assert rows[0]["url"] == f"https://www.reddit.com/r/{R.REDDIT_SUBS[-1]}/comments/a3/"  # most upvoted first
     assert rows[0]["thread"] == "reddit:a3" and rows[0]["updated"].startswith("2026-")
 
