@@ -534,3 +534,62 @@ def crash_in_log(lines: list[str], window: int = 40) -> str | None:
     after = tail[starts[-1]:]
     exc = next((x.strip() for x in reversed(after) if _EXC.match(x.strip())), None)
     return (exc or after[0].strip())[:300]
+
+
+# ------------------------------------------------------------------ the same crash at every start
+
+CRASH_LOOP = 3
+"""Identical crashes before a job's first step that mean its restarts will fail the same way again."""
+_CRASH_HEAD = re.compile(r"Traceback \(most recent call last\)|Fatal Python error|terminate called after throwing|"
+                         r"Segmentation fault|EngineCore (?:failed|encountered a fatal error)|"
+                         r"Engine core initialization failed")
+_CHAINED = re.compile(r"During handling of the above exception|The above exception was the direct cause")
+_VOLATILE = re.compile(r"0x[0-9a-fA-F]+|\bpid[ =:]\d+|\b\d{4,}\b")
+"""What changes from one start to the next of the same crash: addresses, process ids, ports, timestamps."""
+
+
+def crash_loop(lines: list[str], at_least: int = CRASH_LOOP) -> dict[str, Any] | None:
+    """A job that crashes the same way at every start: its log ends in ``at_least`` or more crashes in a row
+    whose last exception is the same (addresses and process ids aside), with no step of work between them.
+    Returns the count, the exception and the last crash's lines; None for one crash, different crashes, or
+    crashes a step of training separates (a run that got going and then broke is not a startup loop)."""
+    text = [x for x in clean(lines) if x.strip()]
+    crashes: list[tuple[str, list[str]]] = []  # (signature, lines) of each crash, oldest first
+    cur: list[str] | None = None
+    for i, line in enumerate(text):
+        if _CRASH_HEAD.search(line) and not (cur and any(_CHAINED.search(x) for x in text[max(0, i - 3):i])):
+            if cur:
+                crashes.append(_signed(cur))
+            cur = [line]
+        elif cur is not None:
+            if _STEP.search(line):  # work happened after this crash: what came before is not a startup loop
+                crashes.clear()
+                cur = None
+            else:
+                cur.append(line)
+    if cur:
+        crashes.append(_signed(cur))
+    crashes = [c for c in crashes if c[0]]
+    if len(crashes) < at_least:
+        return None
+    sig = crashes[-1][0]
+    run = 0
+    for s, _ in reversed(crashes):
+        if s != sig:
+            break
+        run += 1
+    if run < at_least:
+        return None
+    return {"count": run, "error": crashes[-1][1][-1] if crashes[-1][1] else sig, "evidence": crashes[-1][1][-12:]}
+
+
+_STEP = re.compile(r"\bstep[ =:]+\d+|\b\d+/\d+ \[|\bloss[ =:]+[-\d.]")
+
+
+def _signed(crash: list[str]) -> tuple[str, list[str]]:
+    exc = next((x.strip() for x in reversed(crash) if _EXC.match(x.strip())), None)
+    if exc is None and not _TRACEBACK.search(crash[0]):
+        return "", crash
+    last = exc or crash[0].strip()
+    end = max(i for i, x in enumerate(crash) if x.strip() == last) + 1
+    return _VOLATILE.sub("#", last)[:300], crash[:end]

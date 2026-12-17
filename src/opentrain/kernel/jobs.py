@@ -573,7 +573,45 @@ class Jobs:
 
     def _warn(self, job_id: str, j: dict[str, Any], status: dict[str, Any], now: float) -> None:
         """A running job going wrong without failing: once per kind, a ``job.warning`` event and a log line."""
-        self.say_warnings(job_id, j, warnings(j, status, now))
+        found = warnings(j, status, now)
+        loop = self._crash_loop(job_id, j)
+        stop = bool(loop) and "crash_loop" not in (j.get("warned") or []) and self._stoppable(job_id, j)
+        if loop:
+            found = [{"kind": "crash_loop", "text": f"it crashed {loop['count']} times in a row at startup with "
+                                                    f"the same error, before any step: {loop['error']}"
+                                                    + (" (OpenTrain is stopping it now)" if stop else
+                                                       " (OpenTrain did not stop it: ask the person whether to)"),
+                      "evidence": "\n".join(loop["evidence"])},
+                     *[w for w in found if w["kind"] != "quiet"]]
+        self.say_warnings(job_id, j, found)
+        if stop:
+            self.append_log(job_id, f"stopping: the same startup crash {loop['count']} times; restarts would "
+                                    "only fail the same way again")
+            self.cancel(job_id, by=f"OpenTrain: the same startup crash {loop['count']} times ({loop['error'][:120]})")
+
+    def _crash_loop(self, job_id: str, j: dict[str, Any]) -> dict[str, Any] | None:
+        """The same fatal crash at every start of a job that has not made a step yet, from its own log only."""
+        if j.get("progress") or j.get("steps_seen") or j.get("loss") is not None or j.get("stopping"):
+            return None
+        try:
+            lines = self.logs(job_id, 400)
+        except (AttributeError, KeyError, OSError, TypeError):  # no log to read yet
+            return None
+        from opentrain.kernel.failures import crash_loop
+
+        return crash_loop(lines)
+
+    def _stoppable(self, job_id: str, j: dict[str, Any]) -> bool:
+        """Whether OpenTrain may stop a crash-looping job itself: this job only (never a GPU or app it shares),
+        one OpenTrain started and owns (a local job running here, or a trainer job of this project's run), in a
+        chat of this OpenTrain (not an outside agent's), and with nothing trained yet to lose."""
+        sid = j.get("session_id")
+        session = self.store.get("session", sid) if sid else None
+        if not session or (session.get("metadata") or {}).get("outside"):
+            return False
+        if j.get("backend_job"):
+            return bool(j.get("backend") and j.get("run_id"))
+        return job_id in getattr(self, "contexts", {})
 
     def say_warnings(self, job_id: str, j: dict[str, Any], found: list[dict[str, str]]) -> None:
         said = set(j.get("warned") or [])
@@ -590,9 +628,13 @@ class Jobs:
                 tail = "\n".join(self.logs(job_id, 10))
             except (KeyError, OSError):
                 tail = ""
+            tail = next((w["evidence"] for w in new if w.get("evidence")), tail)  # the crash, not the warning
             money = all(w["kind"].startswith(("over_estimate", "over_time", "plan_step_over")) for w in new)
             measured = all(w["kind"].startswith("forecast_") for w in new)
-            advice = ("Do not stop it for this: tell the person and let them decide." if money else
+            looped = any(w["kind"] == "crash_loop" for w in new)
+            advice = ("Each restart runs the same code and fails the same way: the traceback below names the file "
+                      "and line. Fix the cause before running it again; do not relaunch it unchanged." if looped else
+                      "Do not stop it for this: tell the person and let them decide." if money else
                       "This is what the run measured, not an instruction: whether it is worth its time, and what to "
                       "change if not, is your call; tell the person what it means for their time and spend."
                       if measured else
