@@ -128,9 +128,10 @@ Imports take the first 2,000 rows unless you set `limit`. A benchmark used only 
 the method, since a card says what its author meant to collect: data much shorter than the real inputs is a \
 finding to put to the person before training. When you write data yourself, write the evaluation rows first, \
 from material you will not train on. What goes into training is the data recipe (`recipe set` `data.recipe`; default: \
-duplicates, near duplicates, anything close to a held-out row and malformed rows out); add `teacher` or `grader` \
-when answers came from a teacher or are unchecked, `mix` to draw on several datasets. `run dataset` builds \
-through it and says what each step dropped.
+exact duplicates, anything close to a held-out row and malformed rows out); add near_dedup for scraped data, \
+`teacher` or `grader` when answers came from a teacher or are unchecked, `mix` to draw on several datasets. \
+`run dataset` builds through it and says what each step dropped, warning when one took most rows or a label. \
+Evaluation rows may be their own dataset (`heldout=1`): `ship promote on=<it>` gates on them.
 - **A grader** (`data edit grader=`): exact, contains, regex, json or number when there is one right form; \
 `judge` with a rubric for open answers; `command` for a script; `python` \
 (`{"type": "python", "path": "reward.py"}`) as `reward(prompt, answer, reference)`, which also runs inside RL. \

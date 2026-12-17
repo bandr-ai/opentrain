@@ -253,10 +253,12 @@ async def versions(request: web.Request):
 
 @routes.post("/api/version/{v}/promote")
 async def promote(request: web.Request):
-    """Run the dataset gate for a version: {baseline}. Only a passing version goes live."""
+    """Run the dataset gate for a version: {baseline, on}. Only a passing version goes live. ``on``: the dataset
+    whose held-out rows judge it, as the agent's ``dataset_promote`` picks it when not given."""
     from opentrain.evals.registry import Registry
     from opentrain.kernel import trainfile
-    from opentrain.kernel.tools.data import gate_and_promote
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.data import gate_and_promote, judging_set
 
     b = await body_of(request)
     p, version = project_of(request), request.match_info["v"]
@@ -265,7 +267,13 @@ async def promote(request: web.Request):
     if not v.dataset:
         raise ApiError(400, f"{version} was trained on coding tasks: ship it from its chat, where the gate scores it on the sealed coding tasks")
     tf = trainfile.for_project(p.directory)
-    d = await _run(gate_and_promote, p.state, v, b.get("baseline"), rule=tf.gate, where=" (web)")
+    try:
+        on, note = await _run(judging_set, p.state, v, b.get("on"))
+    except ToolError as exc:
+        raise ApiError(400, str(exc)) from None
+    d = await _run(gate_and_promote, p.state, v, b.get("baseline"), rule=tf.gate, where=" (web)", on=on)
+    if d is not None and note:
+        d = {**d, "note": note}
     if d is None:
         raise ApiError(400, "name a baseline model you evaluated on the same dataset")
     return ok(d)

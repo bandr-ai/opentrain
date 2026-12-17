@@ -6,6 +6,22 @@ says so here.
 
 ## [Unreleased]
 
+### Data steps say what they did; judge a model on your own evaluation set
+- The default data recipe for a dataset (`clean`) is now exact duplicates, overlap with held-out rows and
+  malformed rows out. `near_dedup` is still there to add; it now leaves out the template rows share (an
+  instruction or label list) before comparing, so rows that wrap different requests in one instruction are no
+  longer near duplicates.
+- A data step that takes most of the rows it got, or every row of a label, is named in the recipe's warnings:
+  in `recipe defaults` (before anything is paid for), first in `dataset_train` (the first launch on such data
+  says them and starts nothing; the same call again trains as asked), in the training set's manifest and on the
+  model's page. Nothing is refused for it.
+- The held-out overlap check reads each row's text, not its JSON (where escaped line breaks hid a verbatim copy of
+  a multi-line prompt), leaves out each side's shared instruction, matches equal prompts of any length, and finds a
+  short request's own words inside a training row.
+- An eval of a dataset with no held-out rows names the datasets that have them. `dataset_promote on=<dataset>`
+  (and the web app's "Judge on") gates on another dataset's held-out rows once none of them appear in what the
+  version learned from: its training sets, the jobs it resumed from, and the system prompts of prompt versions.
+
 ### Sign-in on this machine too, and approvals only from the person
 - Every API request needs a sign-in now, on localhost too: the browser signs in once with the link
   `opentrain web` prints (30 days); the CLI, `ot` and the agent's engines send the server password as before.

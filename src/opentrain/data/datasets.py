@@ -219,6 +219,19 @@ def prompt_text(row: dict[str, Any]) -> str:
     return "\n\n".join(_text(m.get("content")) for m in prompt_of(row) if m["role"] != "system")
 
 
+def messages_text(msgs: list[dict[str, Any]] | None) -> str:
+    """Every turn's words as plain text (contents, content parts, tool-call arguments), one turn a line: what an
+    overlap check reads. Not the row's JSON, where escapes (``\\n``) glue words across a line break and hide a
+    verbatim copy of a multi-line prompt from a 13-gram match."""
+    out = []
+    for m in msgs or []:
+        out.append(_text(m.get("content")))
+        for call in m.get("tool_calls") or []:
+            fn = call.get("function") if isinstance(call, dict) else None
+            out.append(_text((fn or {}).get("arguments")))
+    return "\n".join(out)
+
+
 def norm_text(text: str) -> str:
     """Lowercased, spacing collapsed: the same prompt written twice compares equal."""
     return re.sub(r"\s+", " ", text or "").strip().lower()
