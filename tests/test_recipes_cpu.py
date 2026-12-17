@@ -100,7 +100,7 @@ def test_a_masked_turn_is_read_not_learned_and_a_long_session_is_windowed_not_cu
     assert len(examples) >= 3 and not skipped
     assert all(len(ex["input_ids"]) <= full // 3 for ex in examples)
     learned = tok.decode([t for ex in examples for t in ex["labels"] if t != -100])
-    # The last assistant at an artificial boundary is intentionally context-only.
+    # Every turn trains once: these cuts fall where the person speaks next, so none is held back as context.
     import re
 
     from opentrain.recipes.data.windows import split_windows
@@ -109,9 +109,9 @@ def test_a_masked_turn_is_read_not_learned_and_a_long_session_is_windowed_not_cu
         return len(tok(tok.apply_chat_template(row["messages"], tokenize=False), add_special_tokens=False)["input_ids"])
 
     windows = split_windows(long, full // 3, count)
-    turns = [m for w in windows for m in w["messages"] if m["role"] == "assistant"]
-    assert [m["content"] for m in turns] == [f"ANSWER-{i}" for i in range(40)]
-    assert re.findall(r"ANSWER-\d+", learned) == [m["content"] for m in turns if m.get("train", True)]
+    turns = [m for w in windows for m in w["messages"] if m["role"] == "assistant" and m.get("train", True)]
+    assert [m["content"] for m in turns] == [f"ANSWER-{i}" for i in range(40)]  # each trains once
+    assert re.findall(r"ANSWER-\d+", learned) == [m["content"] for m in turns]
 
 
 def test_a_sampling_method_refuses_traces_before_loading_a_model(tmp_path):

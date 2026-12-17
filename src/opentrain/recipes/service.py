@@ -807,7 +807,10 @@ class RunService:
             except EvalBroken as exc:
                 raise ToolError(f"could not score the baseline {name}: {exc}") from None
         broken = [r["task_id"] for r in lint(self.state, only_heldout=True)["broken"]]
-        d = gate_mod.decide(cur_scores, cand, self.tf.goal, rule=self.tf.gate, broken_verifiers=broken)
+        from opentrain.kernel.integrity import min_heldout
+
+        d = gate_mod.decide(cur_scores, cand, self.tf.goal, rule=self.tf.gate, broken_verifiers=broken,
+                            tries=ev.tries(cand, name), min_shared=min_heldout())
         reg.record_gate(version, d.explain(), {**summarise(cand), "per_task": [asdict(s) for s in cand]})
         self.run.add("gate", promote=d.promote, version=version, reasons=d.reasons,
                      regressions=d.regressions, fixed=d.fixed, summary=d.summary)

@@ -117,6 +117,33 @@ def test_an_attempt_the_judge_could_not_grade_is_ungraded_not_a_fail(monkeypatch
     assert "judge unavailable" in att.error
 
 
+def test_a_cli_that_never_reached_the_model_is_ungraded_but_running_out_of_time_is_a_fail(monkeypatch):
+    """A teacher CLI that exits on a plan limit or a login prompt left the tree untouched: no verdict, never a 0.
+    Running out of time is the model's own failure and is still graded."""
+    from opentrain.data.workspace import Verdict
+    from opentrain.evals import sample
+
+    class Cli:
+        name = "claude"
+
+        def __init__(self, error):
+            self.error = error
+
+        def attempt(self, instruction, ws, *, task_id, timeout):
+            return Attempt(task_id=task_id, model="claude", passed=None, seconds=1.0, error=self.error)
+
+    class Task:
+        task_id, instruction, test_command = "t1", "fix it", "pytest"
+
+    ran = []
+    monkeypatch.setattr(sample, "fresh_checkout", lambda task: _Box())
+    monkeypatch.setattr(sample.ws_mod, "run_tests", lambda *a, **k: ran.append(1) or Verdict(False, 1, 0.1, "1 failed"))
+    att = sample.attempt_task(Task(), Cli("exit code 1: You've hit your usage limit"))
+    assert att.passed is None and att.end_reason == "model_error" and not att.graded and not ran
+    att = sample.attempt_task(Task(), Cli("timed out after 900s"))
+    assert att.passed is False and att.graded and ran
+
+
 def test_a_check_that_hangs_fails_the_judged_task_instead_of_crashing(tmp_path):
     from types import SimpleNamespace
 

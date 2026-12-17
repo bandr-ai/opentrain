@@ -52,12 +52,15 @@ line), not content: overlap on it says nothing about one row leaking into anothe
 
 
 def boilerplate(texts: list[str], n: int = N) -> set[tuple[str, ...]]:
-    """The n-grams that at least ``BOILERPLATE_SHARE`` of ``texts`` (and at least five of them) contain."""
+    """The n-grams that at least ``BOILERPLATE_SHARE`` of the distinct ``texts`` (and at least five of them)
+    contain. Each text counts once however often it repeats: a held-out prompt copied into many training rows
+    is a leak, and counting every copy would learn it as the template and subtract it from the check."""
+    distinct = {tuple(_words(t)) for t in texts}
     counts: dict[tuple[str, ...], int] = {}
-    for t in texts:
-        for g in ngrams(t, n):
+    for w in distinct:
+        for g in {w[i:i + n] for i in range(len(w) - n + 1)}:
             counts[g] = counts.get(g, 0) + 1
-    floor = max(5, BOILERPLATE_SHARE * len(texts))
+    floor = max(5, BOILERPLATE_SHARE * len(distinct))
     return {g for g, c in counts.items() if c >= floor}
 
 
