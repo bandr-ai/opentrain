@@ -109,3 +109,74 @@ def test_an_import_that_drops_most_rows_as_duplicates_says_so_and_a_wrong_one_ca
     from opentrain.data.datasets import Datasets
 
     assert not Datasets(ctx.project.state).exists("attempts")
+
+
+def test_model_search_can_ask_for_rerankers_and_says_they_train_custom(monkeypatch, tmp_path):
+    """Every replay searched one model family by name and only language models could come back: a reranker for
+    "pick the best 2 results, on every search" was never a candidate."""
+    from opentrain.kernel.tools.train import model_search
+    from opentrain.recipes import models
+
+    asked = []
+
+    def fetch(url, timeout=15):
+        asked.append(url)
+        if "text-ranking" in url:
+            return [{"id": "BAAI/bge-reranker-v2-m3", "pipeline_tag": "text-ranking", "downloads": 9, "tags": [],
+                     "safetensors": {"total": 568_000_000}}]
+        return []
+
+    monkeypatch.setattr(models, "_fetch", fetch)
+    out = model_search(_chat(tmp_path, agent="recipe"), query="reranker", kind="ranking", trainer="modal")
+    assert any("pipeline_tag=text-ranking" in u for u in asked)
+    assert not any("pipeline_tag=text-generation" in u for u in asked)
+    (row,) = out["models"]
+    assert row["id"] == "BAAI/bge-reranker-v2-m3" and row["trains"] == "custom" and "custom recipe" in out["note"]
+    with pytest.raises(ToolError, match="kind is one of"):
+        model_search(_chat(tmp_path, agent="recipe"), kind="robots")
+
+
+def test_a_github_link_is_read_at_the_version_it_names():
+    """02-trl replay: the v1.18.2 release page came back empty and the repo at that tag was never opened."""
+    from opentrain.recipes import research as R
+
+    def get(url, timeout=20):
+        assert url == "https://raw.githubusercontent.com/huggingface/trl/v1.18.2/trl/trainer/sft_config.py"
+        return b"class SFTConfig:\n    max_length: int = 1024\n"
+
+    def get_json(url):
+        if url.endswith("/releases/tags/v1.18.2"):
+            return {"name": "v1.18.2", "published_at": "2026-11-02T00:00:00Z", "body": "Fix GRPO loss scaling"}
+        assert "/contents/trl/trainer?ref=v1.18.2" in url
+        return [{"type": "file", "path": "trl/trainer/sft_config.py"}]
+
+    text, via = R.read_page("https://github.com/huggingface/trl/blob/v1.18.2/trl/trainer/sft_config.py", get, get_json)
+    assert "max_length" in text and via == "github-raw"
+    text, via = R.read_page("https://github.com/huggingface/trl/releases/tag/v1.18.2", get, get_json)
+    assert "Fix GRPO loss scaling" in text and via == "github-api"
+    text, _ = R.read_page("https://github.com/huggingface/trl/tree/v1.18.2/trl/trainer", get, get_json)
+    assert "sft_config.py" in text and "at v1.18.2" in text
+
+
+def test_a_page_that_loads_by_script_is_read_again_through_a_reader():
+    from opentrain.recipes import research as R
+
+    prose = " ".join(["The model ranks passages for a query and returns the best ones quickly."] * 6)
+
+    def get(url, timeout=20):
+        if url.startswith("https://r.jina.ai/"):
+            return prose.encode()
+        return b"<html><body><div id=app></div></body></html>"
+
+    text, via = R.read_page("https://example.com/blog/rerankers", get, lambda u: {})
+    assert via == "jina-reader" and "ranks passages" in text
+
+
+def test_a_paper_read_with_no_matching_section_gives_the_abstract_and_outline():
+    """Decision-model replay: FIRST came back with sections null; the agent moved on without its abstract."""
+    from opentrain.recipes import research as R
+
+    page = ('<title>FIRST</title><h2 class="ltx_title ltx_title_section">Abstract</h2><p>Single token decoding makes '
+            'listwise reranking fast.</p><h2 class="ltx_title ltx_title_section">4 Experiments</h2><p>Results.</p>')
+    out = R.read("2406.15657", ["latency"], get=lambda url, timeout=30: page.encode())
+    assert out["sections"] is None and "outline" in out and "ask again" in out["next"]

@@ -478,18 +478,20 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
 
 def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, limit: int = 15,
                  sort: str = "downloads", author: str = "", max_b: float | None = None,
-                 finetunes: bool = False) -> Any:
+                 finetunes: bool = False, kind: str = "language") -> Any:
     """Any base model on the Hugging Face Hub, each with its size and how it trains on this chat's trainer (as it
     is, a smoke run first, or the route: another trainer, a framework). Originals only unless ``finetunes``."""
     from opentrain.kernel import trainfile
     from opentrain.recipes import models
     from opentrain.recipes.support import support
 
+    if kind not in models.KINDS:
+        raise ToolError(f"kind is one of {', '.join(models.KINDS)}")
     trainer = trainer or trainfile.for_chat(ctx.project, ctx.session_id).trainer
     failed: list[str] = []
     try:
         found = models.search(query, limit=limit if max_b is None else min(50, limit * 3), sort=sort, author=author,
-                              originals=not finetunes, failed=failed)
+                              originals=not finetunes, failed=failed, kind=kind)
     except OSError as exc:
         raise ToolError(f"The Hugging Face Hub did not answer ({exc}); any model id still works with "
                         "`recipe trainer base_model=<id>`, which reads it from the Hub when it answers.") from None
@@ -497,14 +499,21 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
         found = [m for m in found if m["params_b"] is None or m["params_b"] <= max_b]
     out = []
     for m in found[:limit]:
-        sup = support(m["id"], trainer, look=False, size_b=m["params_b"])
-        out.append({**{k: v for k, v in m.items() if v not in (None, "")}, "url": f"{models.HF}/{m['id']}",
-                    "trains": sup.status, **({"how": sup.said()} if sup.status != "ready" else {})})
+        row = {**{k: v for k, v in m.items() if v not in (None, "")}, "url": f"{models.HF}/{m['id']}"}
+        if not m.get("pipeline") or m.get("pipeline") in models.SEARCH_TASKS:
+            sup = support(m["id"], trainer, look=False, size_b=m["params_b"])
+            row |= {"trains": sup.status, **({"how": sup.said()} if sup.status != "ready" else {})}
+        else:  # a reranker, encoder, speech or vision model: not a language model the built-in loops train
+            row["trains"] = "custom"
+        out.append(row)
     res = {"trainer": trainer, "models": out,
            "note": ("Originals only: models released by the lab that made them. finetunes=true adds community "
                     "fine-tunes, quantized copies and merges, for when the evidence favours one. " if not finetunes
                     else "") + "Any of these, or any other Hugging Face id: `recipe trainer base_model=<id>` picks "
                                "it for this chat."}
+    if kind != "language":
+        res["note"] += (f" kind={kind}: models whose trains is custom train through a custom recipe (method custom, "
+                        "its own script: sentence-transformers, NeMo, a classifier head), not the built-in loops.")
     if any(m.get("kind") == "unknown" for m in out):
         res["note"] += (" kind: unknown is a repo whose lineage the Hub does not record (a new release, or anyone's "
                         "upload): check its card before relying on one.")
@@ -2076,10 +2085,14 @@ def tools() -> list[Tool]:
                                                a.get("train_gpu")) if x), changes_state=True),
         T("model_search", "Search every base model on the Hugging Face Hub, each with its size and how it trains on "
           "this chat's trainer. Originals from the labs by default; finetunes=true adds community fine-tunes. "
+          "kind: language (default), ranking (rerankers), embedding, classification, speech or vision: a small "
+          "model of another kind can fit a goal better than a language model. "
           "query: words in the id (empty: the most downloaded); author: one org; sort: downloads, likes, trending "
           "or updated; max_b: largest size in billions; trainer: ask about another.",
           S({"query": {"type": "string"}, "author": {"type": "string"}, "sort": {"type": "string"},
              "finetunes": {"type": "boolean"},
+             "kind": {"type": "string", "enum": ["language", "ranking", "embedding", "classification", "speech",
+                                                 "vision"]},
              "max_b": {"type": "number"}, "limit": {"type": "integer"}, "trainer": {"type": "string"}}, []),
           model_search, title=lambda a: "models: " + (a.get("query") or a.get("author") or "most downloaded")),
         T("backends", "Trainer backends: whether each can run here, which methods its loop runs, and whether it "
