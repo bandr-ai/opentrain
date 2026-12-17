@@ -1001,6 +1001,6 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_i
     with pytest.raises(ToolError, match="or \"none\""):
         RD.recipe_file(ctx, **{**RECIPE, "meant": {**meant, "term": "research agent"}})
     note_links(ctx, {"url": "https://huggingface.co/org/d1"})  # the agent opened the model
-    out = RD.recipe_file(ctx, **{**RECIPE, "meant": meant, "base_model": "Qwen/Qwen3.5-9B", "model_why": {
+    out = RD.recipe_file(ctx, **{**RECIPE, "meant": [{"term": "none", "means": "not this"}, meant], "base_model": "Qwen/Qwen3.5-9B", "model_why": {
         "why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}).output
     assert out.index("**Read \u201cdecision model\u201d as:** a model that scores options in one pass") < out.index("**Trains:**")

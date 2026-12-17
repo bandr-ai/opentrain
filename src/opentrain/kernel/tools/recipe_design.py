@@ -953,7 +953,7 @@ def tools() -> list[Tool]:
              "datasets": arr, "data_recipe": obj, "data_steps": strs, "training": obj, "how": {"type": "string"},
              "sources": arr,
              "eval": {"type": "string"}, "starts_from": {"type": "string"}, "alternatives": arr,
-             "gaps": {"type": "string"}, "suggest_model": obj, "model_why": obj, "meant": obj},
+             "gaps": {"type": "string"}, "suggest_model": obj, "model_why": obj, "meant": {"type": ["object", "array"]}},
             ["goal", "datasets", "training", "sources", "eval"]),
           recipe_file),
         T("chat_read", "The person's own messages in this chat in full, numbered as the recipe brief numbers them, "

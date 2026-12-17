@@ -318,6 +318,9 @@ def check(payload: dict[str, Any]) -> Recipe:
     model_why = ({"why": text(mw.get("why"), "model_why.why", "model_why.why"), "url": link(mw.get("url"), "model_why.url")}
                  if mw else {})
     mt = payload.get("meant") or {}
+    if isinstance(mt, list):  # one per term: the one that names what they want is the reading, "none" ones say no
+        mt = next((m for m in mt if isinstance(m, dict) and str(m.get("term", "")).lower().strip() != "none"),
+                  next(iter(mt), {}))
     if mt and not isinstance(mt, dict):
         raise RecipeError("meant is {term, means, url}: what their term means today, and the model or page that says so")
     meant = ({"term": text(mt.get("term"), "meant.term", "meant.term"), "means": text(mt.get("means"), "meant.means",
