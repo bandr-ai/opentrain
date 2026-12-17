@@ -510,7 +510,9 @@ def _unbrave(rows: list[dict], n: int, get: Callable = _get) -> list[dict]:
             return None
         return html.unescape(m.group(1)) if m else None
 
+    # only as many as the search keeps: each is one more request to Brave, which rate-limits a busy machine
     stubs = [r for r in rows if not _real(r["url"]) and urllib.parse.urlparse(r["url"] or "").path.startswith("/go/")]
+    stubs = stubs[: max(0, n - sum(1 for r in rows if _real(r["url"])))]
     if stubs:
         with ThreadPoolExecutor(max_workers=8) as pool:
             for r, u in zip(stubs, pool.map(lambda r: real(urllib.parse.urlparse(r["url"]).path), stubs)):
@@ -518,11 +520,40 @@ def _unbrave(rows: list[dict], n: int, get: Callable = _get) -> list[dict]:
     return [r for r in rows if _real(r["url"])][:n]
 
 
+_SX_GAP, _SX_KEEP = 1.0, 600.0
+"""The local SearXNG is asked one search at a time, a second apart: every search goes to all its engines, and a
+burst (a research search runs up to four queries over web, X and Reddit at once) is what gets engines rate-limited.
+A query's answer is reused for ten minutes."""
+_sx_lock = threading.Lock()
+_sx_at = {"last": 0.0}
+_sx_cache: dict[str, tuple[float, Any]] = {}
+
+
+def _searxng_get(url: str, get: Callable) -> Any:
+    with _sx_lock:
+        now = time.time()
+        hit = _sx_cache.get(url)
+        if hit and now - hit[0] < _SX_KEEP:
+            return hit[1]
+        time.sleep(max(0.0, _sx_at["last"] + _SX_GAP - now))
+        try:
+            d = get(url)
+        finally:
+            _sx_at["last"] = time.time()
+        if d.get("results"):
+            _sx_cache[url] = (time.time(), d)
+            for k in [k for k, (t, _) in _sx_cache.items() if time.time() - t > _SX_KEEP]:
+                _sx_cache.pop(k, None)
+        return d
+
+
 def _searxng(base: str, q: str, n: int, get: Callable = _local_json, page: Callable = _get) -> list[dict]:
     from . import searxng
 
-    engines = f"&engines={_q(searxng.ENGINES)}" if base.rstrip("/") == searxng.LOCAL else ""
-    d = get(f"{base.rstrip('/')}/search?q={_q(q)}{engines}&format=json")
+    local = base.rstrip("/") == searxng.LOCAL
+    engines = f"&engines={_q(searxng.ENGINES)}" if local else ""
+    url = f"{base.rstrip('/')}/search?q={_q(q)}{engines}&format=json"
+    d = _searxng_get(url, get) if local and get is _local_json else get(url)
     rows = [{"title": _clip(_strip(r.get("title")), 160), "url": r.get("url"),
              "snippet": _clip(_strip(r.get("content")), 220)} for r in (d.get("results") or [])][: n * 2]
     rows = _unbrave(rows, n, page)
