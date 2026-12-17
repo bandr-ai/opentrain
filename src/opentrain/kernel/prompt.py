@@ -262,7 +262,7 @@ pre-built kernels.
 - Open with cheap checks (data loads, model id resolves, output writable); log loss, `step n/total` and \
 `OPENTRAIN_METRIC tokens_per_s=… peak_memory_gb=…` for its forecast.
 - Out of memory: smaller per-device batch with more accumulation, then gradient checkpointing, then a bigger \
-GPU."""
+GPU. Not shorter inputs or a smaller model unless asked: that changes what is trained."""
 
 MODAL_RULES = """- Modal: stop an app with `gpus stop`, never `modal container stop` (Modal replaces the container and the \
 app keeps billing)."""
