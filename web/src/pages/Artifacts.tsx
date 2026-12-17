@@ -59,7 +59,7 @@ async function decideArtifact(id: string, option: string, note: string, sid: str
   if (sid) {
     const said = option ? `${option}.${note ? ` ${note}` : ""}` : `They answered in their own words instead of picking an option: ${note}`;
     await api.post(`/api/session/${sid}/prompt`, {
-      text: `${d?.question} ${said}${go} (decided on ${a.title}, #/a/${a.id})`, decided: true,
+      text: `${d?.question} ${said}${go} (decided on ${a.title}, #/a/${a.id})`, decided: true, said: note,
     }).catch(() => toast("Decision saved; the agent will see it next time it looks."));
   }
   return a;

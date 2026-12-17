@@ -24,18 +24,20 @@ async def prompt(request: web.Request):
     if not text:
         raise ApiError(400, "text is required")
     sid = request.match_info["sid"]
+    said = b.get("said")  # what of text the person typed, when not all of it ("" for a button's own words)
     if not b.get("decided"):  # typed in the chat: it answers any decision this chat's pages are waiting on
         from opentrain.app import artifacts
 
         closed = artifacts.answer_in_words(project_of(request).state, sid, text)
         if closed:
+            said = text if said is None else said
             text += f"\n\n(This answers the open decision on {', '.join(closed)}: they wrote it instead of picking an option.)"
     runner = _runner(request)
     # Chat submissions replace the active reply, except when answering an open ask.
     if b.get("interrupt") and not runner._waiting_on_person(sid):
         await runner.interrupt(sid)
     item = runner.prompt(sid, text, delivery=b.get("delivery", "steer"),
-                                   agent=b.get("agent"), model=b.get("model"))
+                                   agent=b.get("agent"), model=b.get("model"), said=said)
     return ok(item, 202)
 
 
@@ -412,9 +414,9 @@ async def run_command(request: web.Request):
     if name not in cmds:
         raise ApiError(404, f"no command /{name}; known: {', '.join('/' + n for n in sorted(cmds))}", "not_found")
     cmd = cmds[name]
-    text = cmd.expand(b.get("arguments") or "")
-    item = p.services["runner"].prompt(request.match_info["sid"], text, delivery=b.get("delivery", "steer"),
-                                       agent=cmd.agent, model=cmd.model)
+    args = b.get("arguments") or ""
+    item = p.services["runner"].prompt(request.match_info["sid"], cmd.expand(args), delivery=b.get("delivery", "steer"),
+                                       agent=cmd.agent, model=cmd.model, said=f"/{name} {args}".strip())
     return ok({**item, "command": name}, 202)
 
 
@@ -494,7 +496,7 @@ async def session_autonomous(request: web.Request):
     out = autonomy.set_mode(p, sid, on)
     runner = _runner(request)
     if on and not runner.busy(sid) and (any(out["settled"].values()) or runner._plan_unfinished(sid, after_failure=True)):
-        runner.prompt(sid, autonomy.TURNED_ON, delivery="steer")
+        runner.prompt(sid, autonomy.TURNED_ON, delivery="steer", said="")
         out["resumed"] = True
     return ok(out)
 
