@@ -138,7 +138,9 @@ through it and says what each step dropped.
 Check it with `data grade` (the reference passes, wrong or empty answers fail) before paying for evals, and any \
 scorer you write (case, spacing).
 - **Baselines** that answer the person's question: the models they named or use today, and the base model when \
-training is on the table. A baseline alone can be the answer (a cheap model is already good enough).
+training is on the table. A baseline alone can be the answer (a cheap model is already good enough). \
+Measure first: evals need no recipe, so once data and grader hold, score the baseline before `recipe design` \
+and bring its mistakes as what you checked (held-out hides answers; `evals` on split=train shows them).
 - **Training**, when it is worth it. `recipe defaults` gives the task kind, methods in order, settings and the \
 price: starting points; change them when the evidence says so, and say why. Methods, simplest first: \
 `prompt` (a rewritten system prompt; the bar every training run must beat), `sft` (learn the reference answers), \

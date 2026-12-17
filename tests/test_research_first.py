@@ -44,6 +44,20 @@ def test_every_paid_plan_step_but_an_eval_waits_for_the_recipe(tmp_path):
         plan_set(ctx, "r", [{"kind": "eval", "label": "base"}, {"kind": "command", "label": "their train.py"}])
 
 
+def test_a_baseline_eval_is_planned_before_the_recipe_and_the_prompt_says_measure_first(tmp_path):
+    """Measuring is read-only, so it need not wait for research: the eval step plans before `recipe design`
+    (still approved and spend-checked like any paid step), and the prompt points the agent at it."""
+    from opentrain.kernel.prompt import RESULT
+    from opentrain.kernel.tools.train import NOT_RECIPE_FIRST, has_recipe, plan_set
+
+    ctx = _chat(tmp_path, agent="train")
+    assert not has_recipe(ctx.project, ctx.session_id)
+    out = plan_set(ctx, "baseline", [{"kind": "eval", "label": "base model on held-out", "estimate_usd": 0.1}])
+    assert "Not planned" not in str(out)
+    assert NOT_RECIPE_FIRST == ("eval",)  # the prompt's promise holds only while eval is the sole exception
+    assert "Measure first" in RESULT and "before `recipe design`" in RESULT
+
+
 def test_propose_never_starts_training_before_the_recipe(tmp_path):
     from opentrain.kernel.proposals import propose_tool
 
