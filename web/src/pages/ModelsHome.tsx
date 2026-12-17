@@ -88,8 +88,8 @@ export default function ModelsHome() {
   const decisions = open.filter(a => a.session_id && a.decision && !a.decision.chosen);
   const waiting = sessions.filter(s => !s.parent_id && needsYou.has(s.id) &&
     (!decisionChats.has(s.id) || otherAsks.has(s.id) || planPending(plans[s.id]))).slice(0, 4);
-  // the three start cards are the whole page only when there is nothing else on it; once there are sealed tasks,
-  // chats or jobs to get back to, one wide "Describe a model" card stands in for them
+  // the three start cards are the whole page only when there is nothing else on it; once there are models, sealed
+  // tasks, chats or jobs to get back to, one wide "Describe a model" card under the hill stands in for them
   const bare = empty && !ready.length && !recent.length && !waiting.length && !running.length && !open.length;
   const describe = TEMPLATES.find(t => t.key === "describe")!;
 
@@ -100,6 +100,12 @@ export default function ModelsHome() {
           <h1>What should your model<br />get better at?</h1>
           <ClimbDither />
         </div>
+        {!res.data ? null : bare ? <section className="home-bento" aria-label="Start a model">
+          {TEMPLATES.map(({ key, ...t }, i) => <StartCard key={key} {...t} tall={i === 0}
+            onPick={() => { setAbout(""); fillComposer(t.text); }} />)}
+        </section> : <section className="home-bento is-wide" aria-label="Start a model">
+          <StartCard {...describe} tall={false} onPick={() => { setAbout(""); fillComposer(describe.text); }} />
+        </section>}
         {res.error && <div role="alert">Couldn’t load models. <button className="rv-btn" onClick={res.reload}>Retry</button></div>}
         {!res.data && !res.error && <p role="status">Loading models…</p>}
 
@@ -146,19 +152,6 @@ export default function ModelsHome() {
               const href = "#/m/" + encodeURIComponent(m.id) + suffix;
               return <ModelTile key={href} m={m} version={version} href={href} />;
             })}
-          </div>
-        </section>}
-
-        {!res.data ? null : bare ? <section className="home-bento" aria-label="Start a model">
-          {TEMPLATES.map(({ key, ...t }, i) => <StartCard key={key} {...t} tall={i === 0}
-            onPick={() => { setAbout(""); fillComposer(t.text); }} />)}
-        </section> : empty ? <section className="home-bento is-wide" aria-label="Start a model">
-          <StartCard {...describe} tall={false} onPick={() => { setAbout(""); fillComposer(describe.text); }} />
-        </section> : <section aria-label="Start a model">
-          <h2>Start another</h2>
-          <div className="home-bento is-row">
-            {TEMPLATES.map(({ key, ...t }) => <StartCard key={key} {...t} tall={false}
-              onPick={() => { setAbout(""); fillComposer(t.text); }} />)}
           </div>
         </section>}
 
