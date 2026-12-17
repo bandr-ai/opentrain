@@ -65,6 +65,10 @@ CPU_CORES, MEMORY_GIB = 2, 16
 CPU_RATE = 0.0000131 * CPU_CORES + 0.00000222 * MEMORY_GIB  # $/s for those cores and GiB, modal.com/pricing
 
 
+BUILD_CORES, BUILD_GIB = 16, 32  # ``kernels_ready``'s CPU container (opentrain_modal.BUILD_CPU, BUILD_MEMORY)
+BUILD_RATE = 0.0000131 * BUILD_CORES + 0.00000222 * BUILD_GIB
+
+
 class ModalError(RuntimeError):
     pass
 
@@ -212,13 +216,29 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
         smoke = None  # a supervised smoke run measures a different update
     gpus = job_gpus(spec)
     sps = (smoke or {}).get("seconds_per_step")
+    measured_on = (smoke or {}).get("gpu")
+    before = None
+    if not sps and spec.method == "sft" and b.get("trained_tokens"):
+        # an earlier run of this model on this machine measured its real pace: it replaces the rule of thumb
+        from opentrain.recipes import measured
+
+        per_row = b["trained_tokens"] / max(1, spec.epochs) / max(1, b.get("examples") or 1)
+        before = measured.best(spec.base_model, "sft", per_row, gpus)
+        if before:
+            b["train_s"] = b["trained_tokens"] / before["tokens_per_s"]
+            b["train_tokens_per_s"] = before["tokens_per_s"]
+            measured_on = before["gpu"]
     opts = hardware.options(spec.base_model, spec.method, b["sample_s"] + b["train_s"] + b["teacher_s"],
-                            gpus=gpus, setup_s=b["setup_s"], measured_on=(smoke or {}).get("gpu"),
-                            sec_per_step=sps, steps=b["steps"])
+                            gpus=gpus, setup_s=b["setup_s"], measured_on=measured_on,
+                            sec_per_step=sps, steps=b["steps"],
+                            basis=(f"measured {before['tokens_per_s']:,} tokens/s: {before['evidence']}")
+                            if before else None)
     dearest = max(opts, key=lambda o: o["usd"])
     first = next(o for o in opts if o["gpu"] == gpus[0])
     usd = round(first["usd"] * PAD, 4)
-    work = f"{b['steps']} steps at {sps} s/step, measured by the smoke run" if sps else _work_line(spec, b)
+    work = (f"{b['steps']} steps at {sps} s/step, measured by the smoke run" if sps else
+            _work_line(spec, b) + (f" at {before['tokens_per_s']:,} tokens/s measured on {before['gpu']} "
+                                   f"({before['evidence']})" if before else ""))
     method = "Agent RL" if weighted else spec.method
     if weighted:
         work = f"{len(rows)} trajectories, one reward-weighted update"
@@ -228,7 +248,10 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
             + (f"; up to ${dearest['usd']:.2f} if Modal runs it on {dearest['gpu']}" if dearest is not first else "")
             + ".")
     return {"usd": usd, "gpus": gpus, "minutes": first["minutes"], "steps": b["steps"],
-            "basis": "measured by the smoke run" if sps else "throughput rules of thumb (a smoke run measures it)",
+            "basis": "measured by the smoke run" if sps else f"measured on an earlier run of this model ({before['match']})"
+            if before else "throughput rules of thumb (the run measures itself once it starts)",
+            **({"measured_from": {k: before.get(k) for k in ("match", "gpu", "band", "runs", "evidence")}}
+               if before and not sps else {}),
             "breakdown": {k: round(v) if isinstance(v, float) else v for k, v in b.items()}, "options": opts,
             "note": note}
 
@@ -466,7 +489,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         fn = mod.train_loop if own else mod.train
     store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}"
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
-    st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None}
+    st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None, "pre_usd": 0.0}
 
     def handle(ev: dict[str, Any]) -> bool:
         """Record one event; True when the job is over (done). An error event raises."""
@@ -483,12 +506,21 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             # Modal's own H100 -> H200 upgrade bills as the H100 that was asked for
             st["gpu"] = "H100" if dev == "H200" and "H100" in gpus and "H200" not in gpus else dev
             st["per_s"] = rate(st["gpu"])
-            store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}"
-                           + (f"; linear attention: {ev['linear_attention']}" if ev.get("linear_attention") else ""))
+            store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}")
             store.update(jid, detail=f"loading {spec.base_model} on {ev['gpu']}", device=ev["gpu"],
                          usd_per_hour=round(st["per_s"] * 3600, 2))
-        cost = round((now - st["started"]) * st["per_s"], 4) if st["started"] else 0.0
+        cost = round((now - st["started"]) * st["per_s"] + st["pre_usd"], 4) if st["started"] else st["pre_usd"]
         gpu = st["gpu"]
+        if ev["event"] in ("started", "step", "settings", "notice"):  # what the run measured about itself
+            from opentrain.recipes.backends.runtime import fold
+
+            store.update_with(jid, lambda j: {"runtime": fold(j.get("runtime") or {}, ev, gpu=gpu,
+                                                              usd_per_hour=round(st["per_s"] * 3600, 4))})
+        if ev["event"] == "notice":
+            store.log(jid, f"notice: {ev.get('text')}")
+        elif ev["event"] == "settings":
+            store.log(jid, "runs with " + ", ".join(f"{k} {v}" for k, v in (ev.get("settings") or {}).items()
+                                                     if k != "trials" and v is not None))
         if ev["event"] == "step":
             total = ev["total"] or 1
             extra = {k: ev[k] for k in ("reward", "kl") if k in ev}
@@ -532,7 +564,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             return False
         store.log(jid, "cancelled; stopping the Modal app")
         release(st, store, jid)
-        cost = round((time.time() - st["started"]) * st["per_s"], 4) if st["started"] else 0.0
+        cost = round((time.time() - st["started"]) * st["per_s"] + st["pre_usd"], 4) if st["started"] else st["pre_usd"]
         store.update(jid, state="cancelled", cost_usd=cost, detail="cancelled; no adapter saved")
         return True
 
@@ -548,6 +580,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                          state_dir=str(store.root.parent), usd_per_hour=round(st["per_s"] * 3600, 2))
                 store.update(jid, modal_app=st["app"], release=release_record(
                     "pending", f"Modal app {st['app']} is held by this job until it ends"))
+                if not fw:
+                    st["pre_usd"] = _kernels_ready(store, jid, mod, spec)
                 for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
                     if handle(ev) or cancelled():
                         break
@@ -564,6 +598,40 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         _follow(store, jid, st, handle, cancelled)
     finally:
         release(st, store, jid)
+
+
+def _kernels_ready(store: JobStore, jid: str, mod: Any, spec: Any) -> float:
+    """Before the GPU starts: find the kernel packages the model's fast paths run on and build any this image
+    lacks, once (``fastpath``; on a CPU container). A model checked before on this image is not checked again.
+    extra.kernels "off" skips it, "refresh" rebuilds at the newest releases. A failure here never stops the run:
+    the model trains on transformers' own PyTorch fallback, and the run's notices and speed say so. Returns what
+    the check cost, which the job's cost includes."""
+    from opentrain.recipes.backends import fastpath
+
+    how = spec.extra.get("kernels")
+    if how == "off" or not hasattr(mod, "kernels_ready"):  # an app with no build function (another framework)
+        return 0.0
+    image = f"torch{mod.TORCH}-transformers{mod.TRANSFORMERS}"
+    state = str(store.root.parent)
+    seen = None if how == "refresh" else fastpath.known(state, spec.base_model, image)
+    if seen:
+        store.log(jid, fastpath.said(seen))
+        return 0.0
+    store.update(jid, detail=f"checking which kernel packages {spec.base_model} runs on (once per model and image)")
+    t0 = time.time()
+    try:
+        report = mod.kernels_ready.remote(spec.base_model, how == "refresh")
+    except Exception as exc:  # noqa: BLE001 - the run goes on without them
+        store.log(jid, f"could not check the model's kernel packages ({type(exc).__name__}: {exc}); "
+                       "it trains on whatever transformers finds")
+        return round((time.time() - t0) * BUILD_RATE, 4)
+    for line in report.get("lines") or []:
+        store.log(jid, line)
+    spent = round((time.time() - t0) * BUILD_RATE, 4)  # its CPU container while it ran, no GPU
+    store.update(jid, cost_usd=spent, kernels_usd=spent)
+    store.log(jid, f"{fastpath.said(report)} ({round(time.time() - t0)}s, ${spent:.3f} of CPU)")
+    fastpath.remember(state, spec.base_model, image, report)
+    return spent
 
 
 def release(st: dict[str, Any], store: JobStore, jid: str) -> None:

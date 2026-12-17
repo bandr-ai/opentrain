@@ -112,7 +112,7 @@ def system_prompt(project: Any, agent: Any, extra: list[str] | None = None, sess
     from opentrain.kernel import autonomy
 
     if autonomy.is_on(project, session_id):
-        parts.append(autonomy.SYSTEM)
+        parts.append(autonomy.system(project, session_id))
     parts.extend(extra or [])
     return "\n\n".join(p for p in parts if p)
 

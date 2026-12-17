@@ -563,7 +563,7 @@ def backends(ctx: ToolContext) -> Any:
     return out
 
 
-UNTESTED = ("trl", "art", "skyrl", "river")
+UNTESTED = ("trl", "unsloth", "art", "skyrl", "river")
 """Frameworks whose loops have only run in tests with fakes, never on a real GPU: the agent is told so."""
 
 
@@ -1594,7 +1594,11 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                                    r.get("estimate_usd"), smoke=smoke)
     fw_name = (est.get("trainer_runs") or {}).get("framework")
     ctx.project.store.update("job", job["id"], {"method": method or "sft", "epochs": epochs,  # smoke: method only
+                                                "base_model": est["base_model"],
+                                                **({"estimate_minutes": r["estimate_minutes"]}
+                                                   if r.get("estimate_minutes") else {}),
                                                 **({"framework": fw_name} if fw_name else {}),
+                                                **({"shape": r["shape"]} if r.get("shape") else {}),
                                                 **({"skip_reason": skip_reason.strip()[:300]}
                                                    if (skip_reason or "").strip() else {})})
     _jobs(ctx).append_log(job["id"], rendering_note(est["base_model"], method or "sft", extra))
@@ -1690,7 +1694,11 @@ def job_status(ctx: ToolContext, job_id: str) -> Any:
     from opentrain.kernel.charts import for_agent
 
     out = {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
-                                 "version", "error", "result", "time")}
+                                 "estimate_minutes", "version", "error", "result", "time")}
+    rt = j.get("runtime") or {}
+    if j.get("observed") or rt:  # what the run measured about itself: pace, time left, GPU use, memory
+        out["observed"] = {**(j.get("observed") or {}), **{k: rt[k] for k in ("settings", "notices", "versions")
+                                                          if rt.get(k)}}
     charts = for_agent(j)
     if charts:
         out["charts"] = charts  # every series it reported, what is recommended, warnings, and what is shown
@@ -2047,7 +2055,7 @@ def tools() -> list[Tool]:
           model_search, title=lambda a: "models: " + (a.get("query") or a.get("author") or "most downloaded")),
         T("backends", "Trainer backends: whether each can run here, which methods its loop runs, and whether it "
                       "trains the base model. Also which recipe settings each applies per method, and other "
-                      "frameworks that run there (TRL, ART, SkyRL on modal: pick one with settings "
+                      "frameworks that run there (TRL, Unsloth, ART, SkyRL on modal: pick one with settings "
                       "{\"framework\": name}; these and River are untested on a real GPU).", S(),
           backends),
         T("record_query", "Past runs: triggers, data, recipes, spend, scores, gate decisions.",

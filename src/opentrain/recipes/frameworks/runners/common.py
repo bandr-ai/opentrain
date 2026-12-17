@@ -29,8 +29,15 @@ def emit(event: str, **kw: Any) -> None:
 
 
 def step(n: int, total: int, loss: float | None, **metrics: Any) -> None:
+    """One step event, with the GPU's memory (``runtime.memory``) unless the runner measured it itself."""
+    try:
+        import runtime
+
+        mem = runtime.memory()
+    except ImportError:  # an older image without runtime.py
+        mem = {}
     emit("step", step=int(n), total=int(total or 0), loss=float(loss or 0.0), seconds=round(time.time() - T0, 1),
-         **{k: float(v) for k, v in metrics.items() if v is not None})
+         **{**mem, **{k: float(v) for k, v in metrics.items() if v is not None}})
 
 
 def log(note: str) -> None:
@@ -142,6 +149,27 @@ def reward(spec: dict[str, Any]) -> Callable[[str, str, str, int], float]:
         return algorithm.shaped(float(grade(text, algorithm.final_answer(answer), reference)), tokens, s)
 
     return score
+
+
+def sft_examples(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=None) -> list[dict[str, Any]]:
+    """What ``SFTTrainer`` trains on. Prompt-answer rows: TRL's conversational prompt-completion pairs (loss on
+    the answer). With any agent trace in the set: every row rendered by the model's chat template with its tool
+    specs, tool calls and tool results, as ``input_ids`` + ``labels`` (-100 except on assistant tokens), the
+    pre-tokenized rows TRL trains on as they are. The tokens are ``gpu_train.trace_tokens``': the masking
+    OpenTrain's own SFT uses, so the two loops learn the same thing from a trace, on any chat template (TRL's
+    ``assistant_only_loss`` needs ``{% generation %}`` markers that many templates lack)."""
+    data = [sft_row(r) for r in rows]
+    if not any("messages" in x for x in data):
+        return data
+    import gpu_train
+
+    if tokenizer is None:
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(spec["base_model"])
+    out = [ex for x in data for ex in gpu_train.trace_tokens(tokenizer, x, int(spec["max_tokens"]))]
+    log(f"agent traces: {len(data)} rows as {len(out)} tokenized examples, loss on every assistant turn")
+    return out
 
 
 def lora_targets(spec: dict[str, Any]):

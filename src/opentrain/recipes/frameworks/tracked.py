@@ -49,6 +49,12 @@ def _pinned(framework: str, package: str) -> str:
     raise LookupError(f"{framework} pins no exact version of {package}")
 
 
+def _unsloth_released() -> str:
+    from opentrain.recipes.frameworks.unsloth import RELEASED
+
+    return RELEASED
+
+
 def tracked() -> list[Tracked]:
     """vLLM is not here on its own: TRL decides which vLLM it supports, so it moves when TRL does."""
     return [
@@ -61,6 +67,10 @@ def tracked() -> list[Tracked]:
                 ("src/opentrain/recipes/backends/river.py", "src/opentrain/recipes/backends/river_worker.py")),
         Tracked("trl", "trl", _pinned("trl", "trl"), "https://huggingface.co/docs/trl",
                 ("src/opentrain/recipes/frameworks/trl.py", "src/opentrain/recipes/frameworks/runners/trl_run.py")),
+        # pinned to main commits until a release fits (``frameworks.unsloth``): a newer release is the signal
+        Tracked("unsloth", "unsloth", _unsloth_released(), "https://unsloth.ai/docs",
+                ("src/opentrain/recipes/frameworks/unsloth.py",
+                 "src/opentrain/recipes/frameworks/runners/unsloth_run.py")),
         Tracked("art", "openpipe-art", _pinned("art", "openpipe-art"), "https://art.openpipe.ai/",
                 ("src/opentrain/recipes/frameworks/art.py", "src/opentrain/recipes/frameworks/runners/art_run.py")),
         Tracked("skyrl", "skyrl-train", _pinned("skyrl", "skyrl-train"), "https://docs.skyrl.ai/docs",

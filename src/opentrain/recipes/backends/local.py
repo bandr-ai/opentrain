@@ -130,12 +130,22 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
 
     every = plan(spec.extra)
     bf16 = dev == "cuda" and torch.cuda.is_bf16_supported()
+    from opentrain.recipes.backends.runtime import resolve_batch
+
+    # the same resolution as every other trainer: a pinned micro-batch is honoured (lowered to a divisor if it
+    # must be, and said); "auto" stays at 1 on this machine, where a probe would cost more than it saves
+    want = spec.extra.get("device_batch")
+    batch = resolve_batch(spec.batch_size, None if isinstance(want, str) else want)
+    if batch["note"]:
+        store.log(jid, f"notice: {batch['note']}")
+    if isinstance(want, str) or want is None:
+        store.log(jid, "micro-batch 1 (no probe on a local machine; set device_batch to pin one)")
     config = SFTConfig(
         output_dir=str(out / "checkpoints"),  # resumable saves next to the adapter; the newest few are kept
         save_total_limit=every["keep"],
         num_train_epochs=spec.epochs,
-        per_device_train_batch_size=1,
-        gradient_accumulation_steps=spec.batch_size,
+        per_device_train_batch_size=batch["device_batch"],
+        gradient_accumulation_steps=batch["accumulation"],
         learning_rate=spec.learning_rate,
         max_length=spec.max_tokens,
         assistant_only_loss=bool(spec.extra.get("assistant_only_loss", True)),

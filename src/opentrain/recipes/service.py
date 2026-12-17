@@ -11,7 +11,7 @@ import json
 import os
 import time
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +138,22 @@ STOP_GRACE_S = 300  # an SFT step is seconds, plus saving the adapter
 STOP_GRACE_SLOW_S = 900  # RL, rejection and distillation steps sample rollouts first: minutes each
 SLOW_METHODS = ("rl", "rejection", "opd")
 """How long a training job asked to stop at its next step may take before it is cancelled outright."""
+
+
+def _with_hints(spec: TrainSpec, breakdown: dict[str, Any]) -> TrainSpec:
+    """An SFT spec whose micro-batch is left to the runtime ("auto") carries what earlier runs of this model
+    measured to fit, per GPU (``measured.hints``), so the worker checks it first instead of probing every size. A micro-batch the
+    agent or the person set is theirs and stays. Only runs of the same shape (``measured.shape``) share one, and the
+    worker checks it on this run's longest examples before training with it."""
+    if spec.method != "sft" or spec.extra.get("device_batch") not in (None, "auto"):
+        return spec
+    from opentrain.recipes import measured
+
+    per_row = None
+    if breakdown.get("trained_tokens") and breakdown.get("examples"):
+        per_row = breakdown["trained_tokens"] / max(1, spec.epochs) / breakdown["examples"]
+    found = measured.hints(spec.base_model, "sft", spec.batch_size, per_row, measured.shape(spec))
+    return replace(spec, extra={**spec.extra, "runtime_hint": found}) if found else spec
 
 
 class RunService:
@@ -433,10 +449,12 @@ class RunService:
         if too_long:
             raise ToolError(too_long)
         note = None
+        minutes = None
         try:
             if hasattr(backend, "quote"):
                 q = backend.quote(spec, measured)
-                est, note = q["usd"], q["note"]
+                est, note, minutes = q["usd"], q["note"], q.get("minutes")
+                spec = _with_hints(spec, q.get("breakdown") or {})
             else:
                 est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
@@ -455,7 +473,11 @@ class RunService:
                      # the one thinking setting it is trained with: its version is scored and served with it
                      thinking=thinking_for(spec.base_model, spec.extra.get("thinking")),
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot)
+        from opentrain.recipes.measured import shape
+
         return {"job_id": job_id, "estimate_usd": est, **({"estimate": note} if note else {}),
+                "shape": shape(spec),
+                **({"estimate_minutes": round(float(minutes), 1)} if minutes else {}),
                 **({"smoke": True} if smoke else {}),
                 **({"resumes": resumed} if resumed else {})}
 
@@ -496,7 +518,8 @@ class RunService:
         st = get_backend(launched["backend"], self.state).status(job_id)
         out: dict[str, Any] = {"state": st.state, "progress": st.progress, "cost_usd": st.cost_usd,
                                "detail": st.detail, "logs": st.logs[-10:], "loss": st.loss,
-                               "reward": st.reward, "metrics": dict(st.metrics or {})}
+                               "reward": st.reward, "metrics": dict(st.metrics or {}),
+                               "runtime": dict(getattr(st, "runtime", None) or {})}
         why = self._note(job_id, "cancel")
         if why and st.done:
             # who ended it and how, for the agent and the user: said only once the job has ended, so it is true
