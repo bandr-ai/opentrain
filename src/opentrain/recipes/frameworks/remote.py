@@ -41,7 +41,8 @@ def shipped(runner: str) -> dict[str, Path]:
             "fastpath.py": BACKENDS / "fastpath.py",  # the kernel packages built for this torch
             "windows.py": BACKENDS.parent / "data" / "windows.py",
             "graders.py": BACKENDS.parents[1] / "evals" / "graders.py", "skyrl_env.py": RUNNERS / "skyrl_env.py",
-            "trl_run.py": RUNNERS / "trl_run.py"}  # its GRPO and GKD settings, for runners that load models their own way
+            "trl_run.py": RUNNERS / "trl_run.py",
+            "opentrain_reward.py": RUNNERS / "opentrain_reward.py"}  # a researched framework's RL reward  # its GRPO and GKD settings, for runners that load models their own way
 
 
 @dataclass(frozen=True)

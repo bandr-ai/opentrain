@@ -106,8 +106,8 @@ def loop_gpu(model: str, method: str, teacher: str | None = None) -> list[str]:
     if p <= 30:
         return ["H200", "B200"]
     raise ModalError(f"{model} ({method}{', teacher ' + teacher if teacher else ''}): more than the built-in loop "
-                     "holds on one GPU. Train it with SFT on a multi-GPU framework (`recipe framework`), or a smaller "
-                     "student or teacher for this method")
+                     "holds on one GPU. Train it on a multi-GPU framework (`recipe framework`: SFT, RL or OPD), or a "
+                     "smaller student or teacher for this method")
 
 
 SETUP_S = {"sft": 180, "loop": 360}
@@ -463,6 +463,108 @@ def prompt_completion(row: dict[str, Any]) -> dict[str, Any]:
 
 
 FOLLOW_SILENCE = 3 * 3600  # following by polling: give up after this long with no new event
+# Before the container says it started: Modal restarts a container that crashes at startup, without end and
+# without telling the client, so the job would sit at "starting". Every STARTUP_LOOK seconds the app's own log
+# is read; STARTUP_CRASHES containers that crashed the same way end the job with Modal's message. A slow image
+# build or a long queue for a GPU crashes nothing, so it only shows in the job's detail.
+STARTUP_LOOK, STARTUP_CRASHES = 120, 3
+_EXC = re.compile(r"^(?:[\w.]+\.)?\w*(?:Error|Exception|Exit|Interrupt)\b:?.*")
+
+
+def startup_crashes(log: str) -> tuple[int, str]:
+    """From ``modal app logs --show-container-id``: how many containers crashed, and the last one's exception."""
+    crashed: dict[str, str] = {}
+    last: dict[str, str] = {}
+    for line in log.splitlines():
+        cid, _, text = line.partition(" ")
+        if not cid.startswith("ta-"):
+            continue
+        text = text.strip()
+        if _EXC.match(text):
+            last[cid] = text
+        elif text.startswith("Runner failed with exit code"):
+            crashed[cid] = last.get(cid) or text
+    return len(crashed), (list(crashed.values())[-1] if crashed else "")
+
+
+def _app_log(app_id: str) -> str:
+    try:
+        return subprocess.run([sys.executable, "-m", "modal", "app", "logs", app_id, "--show-container-id",
+                               "-n", "400"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+GUARD_S = 10
+
+
+def _guard(store: JobStore, jid: str, st: dict[str, Any], cap: float | None, done: threading.Event) -> None:
+    """Between the run's own events (an image build, a model download, a long RL round): a cancel stops the app
+    within seconds, and so does the person's spend limit, priced by the GPU's clock rather than by the next event."""
+    while not done.wait(GUARD_S):
+        if st.get("released"):
+            return
+        if store.cancel_requested(jid):
+            store.log(jid, "cancelled; stopping the Modal app")
+            st["cancelled_by_guard"] = True
+            release(st, store, jid)
+            return
+        if cap is None or not st.get("started"):
+            continue
+        cost = (time.time() - st["started"]) * st["per_s"] + st["pre_usd"]
+        if cost >= cap and not st.get("at_limit"):
+            st["at_limit"] = True
+            store.log(jid, f"reached the ${cap:.2f} left under the person's spend limit (${cost:.2f}); "
+                           "stopping at the next step and keeping the adapter")
+            request_stop(jid)
+        elif cost >= cap:
+            # no step came to stop at: the limit is a guarantee, so the GPU stops now
+            st["limit_failure"] = f"stopped at the person's ${cap:.2f} spend limit before a step could save"
+            store.log(jid, st["limit_failure"])
+            release(st, store, jid)
+            return
+
+
+def _remote_failure(exc: BaseException) -> bool:
+    """A failure of the function on Modal (it timed out, crashed, was cancelled), not a dropped connection: no
+    event will ever follow it."""
+    try:
+        import modal.exception as me
+    except ImportError:
+        return False
+    kinds = tuple(getattr(me, n) for n in ("FunctionTimeoutError", "RemoteError", "ExecutionError", "InputCancellation",
+                                           "UserCodeException", "ImageBuildError", "ResourceExhaustedError",
+                                           "InternalFailure") if hasattr(me, n))
+    return isinstance(exc, kinds)
+
+
+def _watch_startup(store: JobStore, jid: str, st: dict[str, Any], done: threading.Event) -> None:
+    """Until the container starts: end the job with Modal's own words when its containers keep crashing."""
+    t0 = time.time()
+    while not done.wait(STARTUP_LOOK):
+        if st.get("started") or not st.get("app"):
+            return
+        n, why = startup_crashes(_app_log(st["app"]))
+        mins = round((time.time() - t0) / 60)
+        if n >= STARTUP_CRASHES:
+            st["startup_failure"] = f"{n} Modal containers crashed while starting, before training began: {why}"
+            store.log(jid, st["startup_failure"])
+            stop_app(st["app"])  # ends the wait for the stream; run() raises with this message
+            return
+        if n:
+            store.update(jid, detail=f"starting for {mins} min; {n} container crash(es) so far: {why[:160]}")
+        else:
+            store.update(jid, detail=f"starting for {mins} min (image build or a queue for the GPU)")
+
+
+def _budget_seconds(cap: float | None, gpus: list[str]) -> str:
+    """Bound each remote invocation at the highest requested rate, including multi-GPU allocations."""
+    if cap is None:
+        return ""
+    seconds = int(float(cap) / rate(gpus))
+    if seconds < 1:
+        raise ModalError("training budget cannot cover a second on the selected GPU")
+    return str(seconds)
 
 
 def run(store: JobStore, job: dict[str, Any]) -> None:
@@ -472,21 +574,34 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
     spec = spec_from_dict(job["spec"])
     gpus = job.get("gpu") or job_gpus(spec)
     gpus = [gpus] if isinstance(gpus, str) else gpus
+    budget = _budget_seconds(spec.extra.get("spend_limit_usd"), gpus)
     fw = external(framework_of(spec, "modal"))
+    pins = [str(p).strip() for p in spec.extra.get("packages") or [] if str(p).strip()]
     if fw:  # another framework's loop: its runner reads the rows as they are
         rows = template_rows(spec, _rows(spec.data))
-        mod = load_app(OT_MODAL_MODE="framework", OT_FW=json.dumps(fw.image()), OT_FW_GPU=json.dumps(gpus))
+        image = fw.image()
+        if pins:
+            from opentrain.recipes.deps import with_packages
+
+            image = {**image, "pip": list(with_packages(image["pip"], pins))}
+        mod = load_app(OT_MODAL_MODE="framework", OT_FW=json.dumps(image), OT_FW_GPU=json.dumps(gpus),
+                       OT_PACKAGES="[]", OT_BUDGET_SECONDS=budget)
         fn = mod.train
+        stack = list(image["pip"])
     else:
         rows = [sft_row(r) if spec.method == "sft" else prompt_completion(r)
                 for r in template_rows(spec, _rows(spec.data))]
         # a GPU the person named is that GPU: Modal may otherwise run an H100 request on an H200 ("H100!" pins it)
         ask = [g + "!" if g == "H100" and spec.extra.get("gpu") else g for g in gpus]
-        mod = load_app(OT_MODAL_MODE="train", OT_TRAIN_GPU=json.dumps(ask), OT_LOOP_GPU=json.dumps(ask))
+        mod = load_app(OT_MODAL_MODE="train", OT_TRAIN_GPU=json.dumps(ask), OT_LOOP_GPU=json.dumps(ask),
+                       OT_PACKAGES=json.dumps(pins), OT_BUDGET_SECONDS=budget)
         # OpenTrain's own loop for the sampling methods, and for SFT that needs it: weighted transcripts (agent
         # RL) or a start from an earlier adapter; TRL's trainer for plain SFT
         own = spec.method != "sft" or spec.extra.get("own_loop") or spec.extra.get("init_from") or any("advantage" in r for r in rows)
         fn = mod.train_loop if own else mod.train
+        stack = list(getattr(mod, "LOOP_PACKAGES" if own else "TRAIN_PACKAGES", ()) or ()) if pins else []
+    if pins:
+        _packages_fit(store, jid, pins, stack)
     store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}"
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
     st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None, "pre_usd": 0.0}
@@ -499,13 +614,16 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 store.log(jid, said["note"])
             return False
         st["seen"] += 1
-        now = time.time()
+        now = ev.get("remote_at") or time.time()
+        if ev.get("remote_start"):
+            st["started"] = ev["remote_start"]
         if ev["event"] == "started":
-            st["started"] = now
+            st["started"] = ev.get("remote_start") or now
             dev = device_gpu(ev["gpu"]) or st["gpu"]
             # Modal's own H100 -> H200 upgrade bills as the H100 that was asked for
             st["gpu"] = "H100" if dev == "H200" and "H100" in gpus and "H200" not in gpus else dev
-            st["per_s"] = rate(st["gpu"])
+            requested = next((g for g in gpus if g.split(":")[0] == st["gpu"]), None)
+            st["per_s"] = rate(requested or gpus)
             store.log(jid, f"container up on {ev['gpu']}: {ev['versions']}")
             store.update(jid, detail=f"loading {spec.base_model} on {ev['gpu']}", device=ev["gpu"],
                          usd_per_hour=round(st["per_s"] * 3600, 2))
@@ -521,6 +639,14 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         elif ev["event"] == "settings":
             store.log(jid, "runs with " + ", ".join(f"{k} {v}" for k, v in (ev.get("settings") or {}).items()
                                                      if k != "trials" and v is not None))
+        cap = spec.extra.get("spend_limit_usd")
+        if cap is not None and cost >= float(cap) and not st.get("at_limit"):
+            # the limit the person set is a guarantee: stop at the next step and keep the adapter
+            st["at_limit"] = True
+            store.log(jid, f"reached the ${float(cap):.2f} this chat had left under the person's spend limit "
+                           f"(${cost:.2f}); stopping at the next step and keeping the adapter")
+            if not request_stop(jid):
+                release(st, store, jid)
         if ev["event"] == "step":
             total = ev["total"] or 1
             extra = {k: ev[k] for k in ("reward", "kl") if k in ev}
@@ -580,24 +706,87 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                          state_dir=str(store.root.parent), usd_per_hour=round(st["per_s"] * 3600, 2))
                 store.update(jid, modal_app=st["app"], release=release_record(
                     "pending", f"Modal app {st['app']} is held by this job until it ends"))
-                if not fw:
-                    st["pre_usd"] = _kernels_ready(store, jid, mod, spec)
-                for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
-                    if handle(ev) or cancelled():
-                        break
-                else:
-                    raise ModalError("the Modal app ended without saving an adapter")
+                watch = threading.Event()
+                threading.Thread(target=_watch_startup, args=(store, jid, st, watch), daemon=True).start()
+                cap = spec.extra.get("spend_limit_usd")
+                threading.Thread(target=_guard, args=(store, jid, st, None if cap is None else float(cap), watch),
+                                 daemon=True).start()
+                try:
+                    if budget:
+                        store.log(jid, f"Modal runtime limit {budget}s at the highest requested GPU rate; "
+                                       "skipping the optional paid kernel build")
+                    elif not fw:
+                        st["pre_usd"] = _kernels_ready(store, jid, mod, spec)
+                    if hasattr(fn, "spawn"):
+                        # spawned, then followed through its event log: the run goes on when this machine
+                        # sleeps or loses its network (a streamed call is cancelled when the client goes quiet)
+                        call = fn.spawn(jid, spec_to_dict(spec), rows)
+                        store.update(jid, modal_call=getattr(call, "object_id", None))
+                        _follow(store, jid, st, handle, cancelled, call=call)
+                    else:
+                        for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
+                            if handle(ev) or cancelled():
+                                break
+                        else:
+                            if not _stopped_here(store, jid, st):
+                                raise ModalError("the Modal app ended without saving an adapter")
+                finally:
+                    watch.set()
             return
         except ModalError:
             raise
         except Exception as exc:  # noqa: BLE001 - a dropped connection; the detached job goes on
+            if _stopped_here(store, jid, st):
+                return
             if not st["app"]:
                 raise
+            if _remote_failure(exc):
+                raise ModalError(f"the run failed on Modal ({type(exc).__name__}: {str(exc)[:500]})") from None
             store.log(jid, f"lost the stream from Modal ({type(exc).__name__}: {exc}); the job keeps running "
                            "there, following its event log instead")
         _follow(store, jid, st, handle, cancelled)
+    except ModalError:
+        _final_cost(store, jid, st)  # a failed run still cost what its GPU ran for
+        raise
     finally:
         release(st, store, jid)
+
+
+def _stopped_here(store: JobStore, jid: str, st: dict[str, Any]) -> bool:
+    """When a watcher of this worker stopped the app: True for a cancel (the job is marked cancelled); a start-up
+    that kept crashing or the person's spend limit raises with what happened."""
+    if why := st.get("startup_failure") or st.get("limit_failure"):
+        raise ModalError(why)
+    if st.get("cancelled_by_guard"):
+        _final_cost(store, jid, st, state="cancelled", detail="cancelled; no adapter saved")
+        return True
+    return False
+
+
+def _final_cost(store: JobStore, jid: str, st: dict[str, Any], **more: Any) -> None:
+    cost = round((time.time() - st["started"]) * st["per_s"] + st["pre_usd"], 4) if st.get("started") \
+        else st.get("pre_usd", 0.0)
+    try:
+        store.update(jid, cost_usd=cost, **more)
+    except (KeyError, OSError, ValueError):
+        pass
+
+
+def _packages_fit(store: JobStore, jid: str, pins: list[str], stack: list[str]) -> None:
+    """A run's own versions (extra.packages), checked for free with the resolver against the image they go
+    into. A conflict the resolver proves ends the run here, before anything is built or billed; a check that
+    could not run says so and the run goes on."""
+    from opentrain.recipes import deps
+
+    if loose := [p for p in pins if not deps.exact(p)]:
+        raise ModalError("extra.packages: pin each one exactly (name==1.2.3, or name @ <url of a fixed commit>), "
+                         f"so what is checked is what runs: {', '.join(loose[:4])}")
+    store.log(jid, f"this run's own versions: {', '.join(pins)}")
+    r = deps.resolve(stack)
+    if r.get("ok") is False:
+        raise ModalError(f"extra.packages: with this image's other pins, {deps.said(r)}. `recipe deps` checks "
+                         "a set for free")
+    store.log(jid, "packages checked with the resolver: " + deps.said(r, tuple(deps.name(p) for p in pins)))
 
 
 def _kernels_ready(store: JobStore, jid: str, mod: Any, spec: Any) -> float:
@@ -660,20 +849,43 @@ def release(st: dict[str, Any], store: JobStore, jid: str) -> None:
               f"{msg}. It may still be billing: run `opentrain gpus --stop`, or `modal app stop -y {st['app']}`")
 
 
-def _follow(store: JobStore, jid: str, st: dict[str, Any], handle, cancelled) -> None:
-    """Poll the job's events from the Modal Dict until it ends, riding out network errors."""
+def _call_state(call) -> tuple[str, Any]:
+    """A spawned call's state: ("running", None), ("done", its return), ("failed", the exception)."""
+    import modal.exception as me
+
+    try:
+        return "done", call.get(timeout=0)
+    except me.TimeoutError as exc:
+        if type(exc) is me.TimeoutError:  # not ready yet (FunctionTimeoutError, a subclass, is the call's own)
+            return "running", None
+        return "failed", exc
+    except Exception as exc:  # noqa: BLE001 - the function failed on Modal, or the network did
+        return ("failed", exc) if _remote_failure(exc) else ("running", None)  # offline: ask again later
+
+
+def _follow(store: JobStore, jid: str, st: dict[str, Any], handle, cancelled, call=None) -> None:
+    """Poll the job's events from the Modal Dict until it ends, riding out network errors. With the spawned
+    ``call``, its end is known too: a call that ended or failed without a final event ends the job, with
+    Modal's words."""
     import modal
 
     d = modal.Dict.from_name("opentrain-events", create_if_missing=True)
-    last_new, wait = time.time(), 10
+    last_new, wait, base = time.time(), 5, 5
+
+    def drain() -> bool:
+        nonlocal last_new
+        n = d.get(f"{jid}/n", 0)
+        while st["seen"] < n:
+            if handle(d[f"{jid}/{st['seen']}"]):
+                return True  # the caller stops the app
+            last_new = time.time()
+        return False
+
     while True:
         try:
-            n = d.get(f"{jid}/n", 0)
-            while st["seen"] < n:
-                if handle(d[f"{jid}/{st['seen']}"]):
-                    return  # the caller stops the app
-                last_new = time.time()
-            wait = 10
+            if drain():
+                return
+            wait = base
         except ModalError:
             raise
         except Exception as exc:  # noqa: BLE001 - still offline: back off and try again
@@ -681,7 +893,25 @@ def _follow(store: JobStore, jid: str, st: dict[str, Any], handle, cancelled) ->
             wait = min(wait * 2, 120)
         if cancelled():
             return
-        if time.time() - last_new > FOLLOW_SILENCE:
+        if call is not None:
+            state, got = _call_state(call)
+            if state != "running":
+                try:
+                    if drain():  # the last events landed before the call returned
+                        return
+                except ModalError:
+                    raise
+                except Exception:  # noqa: BLE001 - what is there was read above
+                    pass
+                if _stopped_here(store, jid, st):
+                    return
+                if state == "done" and isinstance(got, dict) and got.get("event") in ("done", "error"):
+                    if handle(got):
+                        return
+                if state == "failed":
+                    raise ModalError(f"the run failed on Modal ({type(got).__name__}: {str(got)[:500]})")
+                raise ModalError("the Modal app ended without saving an adapter")
+        if call is None and time.time() - last_new > FOLLOW_SILENCE:
             raise ModalError(f"no news from the Modal job for {FOLLOW_SILENCE // 3600} hours; stopped it")
         time.sleep(wait)
 

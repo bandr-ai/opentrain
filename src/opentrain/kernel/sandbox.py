@@ -112,6 +112,8 @@ def seatbelt_profile() -> str:
     state = r"/\.opentrain/(projects/[^/]+/)?"
     sealed = f'"{state}(heldout|evaluator)(/|$)"'
     db = f'"{state}opentrain\\.db(-wal|-shm)?$"'
+    # what was spent and the person's spend limit: readable, never written from a shell (only the server writes)
+    money = f'"{state}runs/(ledger\\.jsonl|limits\\.json|limits\\.tmp)$"'
     exact = ""
     for known in sorted(_KNOWN):
         q = known.replace("\\", "\\\\").replace('"', '\\"')
@@ -120,6 +122,7 @@ def seatbelt_profile() -> str:
     return ("(version 1)\n(allow default)\n"
             f"(deny file-read* file-write* (regex #{sealed}))\n"
             f"(deny file-read* file-write* (regex #{db}))\n"
+            f"(deny file-write* (regex #{money}))\n"
             f"{exact}"
             f'(deny file-read* file-write* (literal "{auth}"))\n'
             f'(deny file-read* file-write* (literal "{key}"))\n')
@@ -147,6 +150,10 @@ def wrap(argv: list[str], *, server: bool = True) -> list[str]:
                 p = Path(state) / name
                 if p.exists():
                     out += ["--ro-bind", "/dev/null", str(p)]
+            for name in ("ledger.jsonl", "limits.json"):  # what was spent, the person's limit: read-only here
+                p = Path(state) / "runs" / name
+                if p.exists():
+                    out += ["--ro-bind", str(p), str(p)]
         secrets = [Path(_auth_file()), Path(_cookie_key_file())] + ([] if server else [Path(_registration_file())])
         for secret in secrets:
             if secret.exists():

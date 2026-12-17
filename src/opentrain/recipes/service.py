@@ -484,7 +484,11 @@ class RunService:
                 est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
             raise ToolError(str(exc)) from None
-        rid = self.ledger.reserve(est, f"training on {self.tf.trainer}", self.run.run_id)
+        rid, allocation = self.ledger.reserve_budget(est, f"training on {self.tf.trainer}", self.run.run_id)
+        if allocation is not None and self.tf.trainer == "modal":
+            from dataclasses import replace
+
+            spec = replace(spec, extra={**spec.extra, "spend_limit_usd": allocation})
         try:
             job_id = backend.launch(spec)
         except Exception as exc:  # noqa: BLE001 - nothing started: nothing was spent, then report

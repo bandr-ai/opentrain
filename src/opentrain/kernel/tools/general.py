@@ -39,9 +39,15 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
 
     if why := refused(command):
         raise ToolError(why)
-    from opentrain.kernel.tools.paths import OWN_SOURCE, reads_own_source
+    from opentrain.kernel.tools.command import paid_launch
 
-    if reads_own_source(ctx.project, f"{cwd.resolve()} {command}", cwd):
+    if launch := paid_launch(command):  # billed work runs, but where it is priced, approved and counted
+        raise ToolError(f"`{launch}` starts work a provider bills. Run it with `run command` (cost_usd and "
+                        "expected_minutes, or cost_command), so it is a plan step the person approved, its spend is "
+                        "counted and it can be stopped; the shell is for free work")
+    from opentrain.kernel.tools.paths import OWN_SOURCE, writes_own_source
+
+    if writes_own_source(ctx.project, f"{cwd.resolve()} {command}", cwd):
         raise ToolError(OWN_SOURCE)
     timeout = max(1.0, min(float(timeout), 3600.0))
     from opentrain.kernel.sandbox import wrap
@@ -182,7 +188,7 @@ def _must_have_read(ctx: ToolContext, p: Path) -> None:
 
 def _write(ctx: ToolContext, path: str, content: str) -> ToolResult:
     p = resolve(ctx.project, path)
-    guard(ctx.project, p)
+    guard(ctx.project, p, write=True)
     _must_have_read(ctx, p)
     existed = p.exists()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -194,7 +200,7 @@ def _write(ctx: ToolContext, path: str, content: str) -> ToolResult:
 
 def _edit(ctx: ToolContext, path: str, old: str, new: str, replace_all: bool = False) -> ToolResult:
     p = resolve(ctx.project, path)
-    guard(ctx.project, p)
+    guard(ctx.project, p, write=True)
     if not p.exists():
         raise ToolError(f"no such file: {path}")
     _must_have_read(ctx, p)
@@ -221,13 +227,24 @@ def _walk(root: Path):
             yield Path(dirpath) / f
 
 
+def _shown(ctx: ToolContext, root: Path):
+    """What a search from ``root`` lists: never a sealed file; OpenTrain's own code only when the search starts in
+    it (asked for), not when it sits in the project's .venv."""
+    from opentrain.kernel.tools.paths import reads_own_source
+
+    if reads_own_source(ctx.project, str(Path(root).resolve())):
+        return lambda f: not sealed(ctx.project, Path(f))
+    return lambda f: not hidden(ctx.project, Path(f))
+
+
 def _glob(ctx: ToolContext, pattern: str, path: str | None = None) -> ToolResult:
     root = resolve(ctx.project, path) if path else ctx.project.directory
     guard(ctx.project, root)
     out = []
+    shown = _shown(ctx, root)
     for f in _walk(root):
         r = str(f.relative_to(root))
-        if (fnmatch.fnmatch(r, pattern) or fnmatch.fnmatch(f.name, pattern)) and not hidden(ctx.project, f):
+        if (fnmatch.fnmatch(r, pattern) or fnmatch.fnmatch(f.name, pattern)) and shown(f):
             out.append(f)
     out.sort(key=lambda f: f.stat().st_mtime, reverse=True)
     lines = [rel(ctx.project, f) for f in out[:300]]
@@ -263,7 +280,8 @@ def _grep(ctx: ToolContext, pattern: str, path: str | None = None, include: str 
             except (UnicodeDecodeError, OSError):
                 continue
     base = str(ctx.project.directory) + os.sep
-    lines = [ln.replace(base, "", 1) for ln in lines if not hidden(ctx.project, Path(ln.split(":", 1)[0]))]
+    shown = _shown(ctx, root)
+    lines = [ln.replace(base, "", 1) for ln in lines if shown(Path(ln.split(":", 1)[0]))]
     return ToolResult("\n".join(lines[:400]) + (f"\n[{len(lines) - 400} more]" if len(lines) > 400 else "")
                       or "no matches", title=pattern, metadata={"count": len(lines)})
 

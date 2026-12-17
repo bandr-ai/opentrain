@@ -168,6 +168,37 @@ def plan_approve(ctx: ToolContext, quote: str, skip: list[str] | None = None) ->
     return {**out, "note": "Approved in the person's words. Run its first step now and carry on to the end."}
 
 
+async def plan_limit(ctx: ToolContext, usd: float | None = None, quote: str = "") -> Any:
+    """The reservation limit for new work in this chat. Setting or lowering it is always allowed: it only restricts. Raising or
+    removing it asks the person, on a card only they answer (autonomous mode does not)."""
+    import math
+
+    from opentrain.kernel.spend import chat_summary, limit, set_limit
+
+    if usd is not None and (not math.isfinite(float(usd)) or float(usd) < 0):
+        raise ToolError("usd: a limit in dollars, 0 or more; leave it out to remove the limit")
+    run_id = _server(ctx).run.run_id
+    state = ctx.project.state
+    cur = limit(state, run_id)
+    spent = chat_summary(ctx.project, ctx.session_id)["total_usd"]
+    if cur is None and usd is None:
+        return {"limit_usd": None, "spent_usd": spent, "note": "No limit set."}
+    if not (usd is not None and (cur is None or float(usd) <= cur)):
+        perms = ctx.project.services.get("permissions")
+        what = (f"raise this chat's spend limit from ${cur:.2f} to ${float(usd):.2f}" if usd is not None else
+                f"remove this chat's ${cur:.2f} spend limit")
+        if perms is None:
+            raise ToolError(f"Not changed: to {what}, the person says so in the app")
+        await perms.person(ctx, "spend", [what], {"usd": usd, "spent_usd": spent, "limit": True,
+                                                  "why": quote or what})
+    set_limit(state, run_id, None if usd is None else float(usd))
+    now = limit(state, run_id)
+    return {"limit_usd": now, "spent_usd": spent,
+            "note": (f"New reservations are limited to ${now:.2f} total. Existing jobs keep their deadlines. "
+                     "Modal training uses a runtime budget based on estimated rates. Actual bills may differ." if now is not None else
+                     "No limit: spend is shown as it goes")}
+
+
 def plan_show(ctx: ToolContext) -> Any:
     from opentrain.kernel.plan import show
 
@@ -2282,6 +2313,11 @@ def tools() -> list[Tool]:
           "the Plan tab's checkboxes would.",
           S({"quote": {"type": "string"}, "skip": {"type": "array", "items": {"type": "string"}}}, ["quote"]),
           plan_approve, changes_state=True),
+        T("plan_limit", "Limit new reservations for this chat. Existing jobs keep their deadlines. "
+          "Modal training gets an estimated runtime budget, which cannot guarantee the final bill. Set it as soon as they give one ('$20 max', 'keep it under 50'), with "
+          "`quote`: their words. Lowering is immediate; raising or removing it (`usd` left out) asks the person "
+          "on a card only they answer. No limit unless they give one.",
+          S({"usd": {"type": "number"}, "quote": {"type": "string"}}, []), plan_limit, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
           "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "
           "cancelled.", S(), plan_show),

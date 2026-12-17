@@ -197,6 +197,80 @@ def test_the_agents_stop_with_keep_false_cancels_outright_and_leaves_no_version(
     assert asked == [] and cancelled == ["bj1"]
 
 
+def _spawned(monkeypatch, events, outcome):
+    """A fake spawned call whose events are in a fake EventLog Dict; ``outcome``: what call.get returns or raises
+    once every event is in."""
+    import types
+
+    import modal.exception as me
+
+    from opentrain.recipes.backends import modal_backend
+
+    d: dict = {}
+    monkeypatch.setattr("modal.Dict.from_name", lambda *a, **k: d)
+    monkeypatch.setattr(modal_backend.time, "sleep", lambda s: None)
+    pending = list(events)
+
+    class Call:
+        object_id = "fc-1"
+
+        def get(self, timeout=None):
+            if pending:  # one event lands per poll, as a running job's do
+                n = d.get("j/n", 0)
+                d[f"j/{n}"], d["j/n"] = pending.pop(0), n + 1
+                raise me.TimeoutError()
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+    return types.SimpleNamespace(), Call()
+
+
+def test_a_spawned_run_is_followed_to_its_end_through_the_event_log(monkeypatch):
+    from opentrain.recipes.backends import modal_backend
+
+    seen = []
+    _, call = _spawned(monkeypatch, [{"event": "started"}, {"event": "step"}, {"event": "done"}], None)
+    st = {"seen": 0}
+
+    def handle(ev):
+        st["seen"] += 1
+        seen.append(ev["event"])
+        return ev["event"] == "done"
+
+    modal_backend._follow(None, "j", st, handle, lambda: False, call=call)
+    assert seen == ["started", "step", "done"]
+
+
+def test_a_spawned_run_that_fails_on_modal_ends_the_job_with_modals_words(monkeypatch):
+    import modal.exception as me
+    import pytest
+
+    from opentrain.recipes.backends import modal_backend
+
+    _, call = _spawned(monkeypatch, [{"event": "started"}], me.FunctionTimeoutError("took over 12h"))
+    st = {"seen": 0}
+
+    def handle(ev):
+        st["seen"] += 1
+        return False
+
+    with pytest.raises(modal_backend.ModalError, match="FunctionTimeoutError: took over 12h"):
+        modal_backend._follow(None, "j", st, handle, lambda: False, call=call)
+
+
+def test_a_dropped_network_while_checking_the_call_is_not_a_failure(monkeypatch):
+    import modal.exception as me
+
+    from opentrain.recipes.backends import modal_backend
+
+    assert modal_backend._call_state(type("C", (), {"get": lambda self, timeout=None: (_ for _ in ()).throw(
+        me.ConnectionError("offline"))})()) == ("running", None)
+    assert modal_backend._call_state(type("C", (), {"get": lambda self, timeout=None: (_ for _ in ()).throw(
+        me.TimeoutError())})()) == ("running", None)
+    assert modal_backend._call_state(type("C", (), {"get": lambda self, timeout=None: 7})()) == ("done", 7)
+
+
 def test_weighted_sft_rows_go_to_opentrains_own_loop_which_reads_the_advantage(monkeypatch, tmp_path):
     # TRL's SFT trainer drops an "advantage" field: weighted transcripts (agent RL) train on the loop that uses it
     store, job, _ = _fake(monkeypatch, tmp_path, drop_after=None)
@@ -217,3 +291,71 @@ def test_weighted_sft_rows_go_to_opentrains_own_loop_which_reads_the_advantage(m
     store.save({**job, "spec": {**job["spec"], "data": str(data)}})
     modal_backend.run(store, store.load("j"))
     assert called == ["train_loop"]
+
+
+def test_spawned_result_recovers_a_missing_terminal_event(monkeypatch):
+    _, call = _spawned(monkeypatch, [], EVENTS[-1])
+    seen = []
+    modal_backend._follow(None, "j", {"seen": 0}, lambda ev: not seen.append(ev), lambda: False, call)
+    assert seen == [EVENTS[-1]]
+
+
+def test_gap_in_event_log_does_not_hide_saved_adapter(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr("modal.Dict.from_name", lambda *a, **k: {"j/n": 2, "j/1": EVENTS[-1]})
+    call = Mock()
+    call.get.return_value = EVENTS[-1]
+    seen = []
+    modal_backend._follow(Mock(), "j", {"seen": 0}, lambda ev: not seen.append(ev), lambda: False, call)
+    assert seen == [EVENTS[-1]]
+
+
+def test_remote_deadline_uses_the_highest_total_gpu_rate():
+    gpus = ["L40S", "H100:2"]
+    assert modal_backend._budget_seconds(None, gpus) == ""
+    assert int(modal_backend._budget_seconds(1.0, gpus)) == int(1 / modal_backend.rate("H100:2"))
+    with pytest.raises(modal_backend.ModalError):
+        modal_backend._budget_seconds(0, gpus)
+
+
+def test_short_budget_leaves_time_for_training():
+    from opentrain.recipes.backends.checkpoints import Deadline
+
+    d = Deadline(300, started=0, now=lambda: 5)
+    assert not d.reached() and 0 < d.left() < 300
+
+
+def test_spawned_modes_share_the_deadline_and_event_writes_do_not_leave_holes(monkeypatch):
+    import json
+
+    from opentrain.recipes.frameworks import external
+
+    for mode in ("train", "framework"):
+        monkeypatch.setenv("OT_MODAL_MODE", mode)
+        monkeypatch.setenv("OT_FW", json.dumps(external("trl").image()))
+        monkeypatch.setenv("OT_BUDGET_SECONDS", "300")
+        monkeypatch.setenv("OT_VLLM", modal_backend.SERVE_VLLM)
+        app = modal_backend.load_app()
+        assert app.TRAIN_TIMEOUT_S == app.LOOP_TIMEOUT_S == 300
+        assert hasattr(app.train, "spawn")
+        if mode == "train":
+            assert hasattr(app.train_loop, "spawn")
+
+    class Offline(dict):
+        offline = True
+
+        def __setitem__(self, k, v):
+            if self.offline:
+                raise ConnectionError()
+            super().__setitem__(k, v)
+
+    db = Offline()
+    monkeypatch.setattr(app.modal.Dict, "from_name", lambda *a, **kw: db)
+    monkeypatch.setattr(app.time, "sleep", lambda seconds: None)
+    log = app.EventLog("job")
+    log({"event": "started"})
+    db.offline = False
+    last = log(EVENTS[-1])
+    assert db["job/n"] == 1 and db["job/0"] == last
+    assert last["remote_at"] >= last["remote_start"]
