@@ -195,3 +195,77 @@ def test_the_agents_stop_cancels_outright_and_leaves_no_version(tmp_path, monkey
                         lambda name, state: types.SimpleNamespace(cancel=lambda jid: cancelled.append(jid)))
     jobs.cancel(j["id"], by="the agent (job_stop)")  # relaunching a broken run: no junk version
     assert asked == [] and cancelled == ["bj1"]
+
+
+def _spawned(monkeypatch, events, outcome):
+    """A fake spawned call whose events are in a fake EventLog Dict; ``outcome``: what call.get returns or raises
+    once every event is in."""
+    import types
+
+    import modal.exception as me
+
+    from opentrain.recipes.backends import modal_backend
+
+    d: dict = {}
+    monkeypatch.setattr("modal.Dict.from_name", lambda *a, **k: d)
+    monkeypatch.setattr(modal_backend.time, "sleep", lambda s: None)
+    pending = list(events)
+
+    class Call:
+        object_id = "fc-1"
+
+        def get(self, timeout=None):
+            if pending:  # one event lands per poll, as a running job's do
+                n = d.get("j/n", 0)
+                d[f"j/{n}"], d["j/n"] = pending.pop(0), n + 1
+                raise me.TimeoutError()
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+    return types.SimpleNamespace(), Call()
+
+
+def test_a_spawned_run_is_followed_to_its_end_through_the_event_log(monkeypatch):
+    from opentrain.recipes.backends import modal_backend
+
+    seen = []
+    _, call = _spawned(monkeypatch, [{"event": "started"}, {"event": "step"}, {"event": "done"}], None)
+    st = {"seen": 0}
+
+    def handle(ev):
+        st["seen"] += 1
+        seen.append(ev["event"])
+        return ev["event"] == "done"
+
+    modal_backend._follow(None, "j", st, handle, lambda: False, call=call)
+    assert seen == ["started", "step", "done"]
+
+
+def test_a_spawned_run_that_fails_on_modal_ends_the_job_with_modals_words(monkeypatch):
+    import modal.exception as me
+    import pytest
+
+    from opentrain.recipes.backends import modal_backend
+
+    _, call = _spawned(monkeypatch, [{"event": "started"}], me.FunctionTimeoutError("took over 12h"))
+    st = {"seen": 0}
+
+    def handle(ev):
+        st["seen"] += 1
+        return False
+
+    with pytest.raises(modal_backend.ModalError, match="FunctionTimeoutError: took over 12h"):
+        modal_backend._follow(None, "j", st, handle, lambda: False, call=call)
+
+
+def test_a_dropped_network_while_checking_the_call_is_not_a_failure(monkeypatch):
+    import modal.exception as me
+
+    from opentrain.recipes.backends import modal_backend
+
+    assert modal_backend._call_state(type("C", (), {"get": lambda self, timeout=None: (_ for _ in ()).throw(
+        me.ConnectionError("offline"))})()) == ("running", None)
+    assert modal_backend._call_state(type("C", (), {"get": lambda self, timeout=None: (_ for _ in ()).throw(
+        me.TimeoutError())})()) == ("running", None)
+    assert modal_backend._call_state(type("C", (), {"get": lambda self, timeout=None: 7})()) == ("done", 7)

@@ -700,12 +700,19 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 try:
                     if not fw:
                         st["pre_usd"] = _kernels_ready(store, jid, mod, spec)
-                    for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
-                        if handle(ev) or cancelled():
-                            break
+                    if hasattr(fn, "spawn"):
+                        # spawned, then followed through its event log: the run goes on when this machine
+                        # sleeps or loses its network (a streamed call is cancelled when the client goes quiet)
+                        call = fn.spawn(jid, spec_to_dict(spec), rows)
+                        store.update(jid, modal_call=getattr(call, "object_id", None))
+                        _follow(store, jid, st, handle, cancelled, call=call)
                     else:
-                        if not _stopped_here(store, jid, st):
-                            raise ModalError("the Modal app ended without saving an adapter")
+                        for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
+                            if handle(ev) or cancelled():
+                                break
+                        else:
+                            if not _stopped_here(store, jid, st):
+                                raise ModalError("the Modal app ended without saving an adapter")
                 finally:
                     watch.set()
             return
@@ -825,20 +832,43 @@ def release(st: dict[str, Any], store: JobStore, jid: str) -> None:
               f"{msg}. It may still be billing: run `opentrain gpus --stop`, or `modal app stop -y {st['app']}`")
 
 
-def _follow(store: JobStore, jid: str, st: dict[str, Any], handle, cancelled) -> None:
-    """Poll the job's events from the Modal Dict until it ends, riding out network errors."""
+def _call_state(call) -> tuple[str, Any]:
+    """A spawned call's state: ("running", None), ("done", its return), ("failed", the exception)."""
+    import modal.exception as me
+
+    try:
+        return "done", call.get(timeout=0)
+    except me.TimeoutError as exc:
+        if type(exc) is me.TimeoutError:  # not ready yet (FunctionTimeoutError, a subclass, is the call's own)
+            return "running", None
+        return "failed", exc
+    except Exception as exc:  # noqa: BLE001 - the function failed on Modal, or the network did
+        return ("failed", exc) if _remote_failure(exc) else ("running", None)  # offline: ask again later
+
+
+def _follow(store: JobStore, jid: str, st: dict[str, Any], handle, cancelled, call=None) -> None:
+    """Poll the job's events from the Modal Dict until it ends, riding out network errors. With the spawned
+    ``call``, its end is known too: a call that ended or failed without a final event ends the job, with
+    Modal's words."""
     import modal
 
     d = modal.Dict.from_name("opentrain-events", create_if_missing=True)
-    last_new, wait = time.time(), 10
+    last_new, wait, base = time.time(), 5, 5
+
+    def drain() -> bool:
+        nonlocal last_new
+        n = d.get(f"{jid}/n", 0)
+        while st["seen"] < n:
+            if handle(d[f"{jid}/{st['seen']}"]):
+                return True  # the caller stops the app
+            last_new = time.time()
+        return False
+
     while True:
         try:
-            n = d.get(f"{jid}/n", 0)
-            while st["seen"] < n:
-                if handle(d[f"{jid}/{st['seen']}"]):
-                    return  # the caller stops the app
-                last_new = time.time()
-            wait = 10
+            if drain():
+                return
+            wait = base
         except ModalError:
             raise
         except Exception as exc:  # noqa: BLE001 - still offline: back off and try again
@@ -846,6 +876,21 @@ def _follow(store: JobStore, jid: str, st: dict[str, Any], handle, cancelled) ->
             wait = min(wait * 2, 120)
         if cancelled():
             return
+        if call is not None and wait == base:
+            state, got = _call_state(call)
+            if state != "running":
+                try:
+                    if drain():  # the last events landed before the call returned
+                        return
+                except ModalError:
+                    raise
+                except Exception:  # noqa: BLE001 - what is there was read above
+                    pass
+                if _stopped_here(store, jid, st):
+                    return
+                if state == "failed":
+                    raise ModalError(f"the run failed on Modal ({type(got).__name__}: {str(got)[:500]})")
+                raise ModalError("the Modal app ended without saving an adapter")
         if time.time() - last_new > FOLLOW_SILENCE:
             raise ModalError(f"no news from the Modal job for {FOLLOW_SILENCE // 3600} hours; stopped it")
         time.sleep(wait)
