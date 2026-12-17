@@ -88,8 +88,8 @@ What the tools are for:
   (Hugging Face and Kaggle datasets, papers, blogs, past runs here; a few minutes) and files one
   recipe (datasets, data recipe, method, settings, the model, eval, each with its source) that
   dataset_train and job_start then train with. recipe_show shows it; recipe_set changes it (a
-  change is scored as a variant of it). Training, prices (dataset_recipe, train_estimate), plans
-  that train and model picks all wait for it: they refuse until a recipe is filed.
+  change is scored as a variant of it). Training, prices (dataset_recipe, train_estimate) and
+  every paid plan step but an eval wait for it: they refuse until a recipe is filed.
 - training: trainer_set (where and what), dataset_recipe (task kind, a plan of methods sft / opd /
   rl / rejection, settings, and the price), dataset_train, then dataset_eval the new version and
   dataset_promote (the gate decides).

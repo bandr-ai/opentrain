@@ -22,8 +22,8 @@ say matches what it finds.
 
 ## Before trusting a grader
 
-- Try three answers with `data grade`: a correct one, a plausible wrong one (the right parameter with
-  the wrong value) and a valid alternative. The wrong one must fail and the other two pass.
+- Try three answers with `data grade`: a correct one, a plausible wrong one and a valid
+  alternative. The wrong one must fail and the other two pass.
 - The eval covers each behaviour the person asked for, not only the easiest to score.
 - Split train and eval by the unit most likely to leak (the script family, the document, the
   conversation), not by row.

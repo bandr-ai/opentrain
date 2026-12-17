@@ -13,8 +13,8 @@ Each task gets a fresh OpenTrain home and an empty folder holding only its promp
 copy of `--chats`). The prompt goes in word for word, plus one line asking to stop once the recipe is filed. The
 run is not autonomous and approves nothing, so no paid step can start. It costs the agents' tokens only.
 
-Each task's `digest.txt` lists every tool call of the main agent and the recipe agent with its timing. Grade
-it against [rubric.md](rubric.md), which never enters a task folder.
+Each task's `digest.txt` lists every tool call of the main agent and the recipe agent with its timing. Grading
+notes stay out of this repository: anything written here can be found by the research it grades.
 
 Run it before and after a change to research, and compare the digests. A paid rerun is worth it only once the
 recipes get better here.

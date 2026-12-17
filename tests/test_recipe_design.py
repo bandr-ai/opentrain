@@ -689,7 +689,7 @@ def test_a_model_the_agent_picked_is_a_guess_the_recipe_replaces(tmp_path):
     ctx = _filing(tmp_path)
     _said(ctx, "i want a small fast model that picks the best 2 search results")
     trainer_set(ctx, base_model="Qwen/Qwen3.5-4B")  # the agent's guess: the person named no model
-    assert RD._picked_by_recipe(ctx) and not RD.person_named(ctx, "Qwen/Qwen3.5-4B")
+    assert RD._picked_by_recipe(ctx)
     text, _ = RD.brief(ctx, "pick the best 2 results")
     assert "a guess, not a choice" in text
     out = RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B", "model_why": {
@@ -703,7 +703,7 @@ def test_a_model_the_person_picked_stays_and_another_is_a_suggestion(tmp_path):
 
     ctx = _filing(tmp_path)
     _said(ctx, "train Qwen/Qwen3.5-4B on my support tickets")
-    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B")  # the person's pick: their own message names it
+    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B", said="train Qwen/Qwen3.5-4B")  # the person's pick, quoted
     out = RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B", "model_why": {
         "why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}).output
     assert _trains(ctx) == "Qwen/Qwen3.5-4B" and "Suggested model:** Qwen/Qwen3.5-9B" in out
@@ -862,7 +862,7 @@ def test_a_suggested_model_tells_the_main_agent_how_to_switch_to_it(tmp_path, mo
 
     ctx = _filing(tmp_path)
     _said(ctx, "use qwen3.5-4b for this")
-    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B")
+    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B", said="use qwen3.5-4b")
 
     async def subagent(c, agent, text, **kw):
         RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-9B", "model_why": {

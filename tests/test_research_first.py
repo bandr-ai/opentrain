@@ -35,15 +35,17 @@ def test_a_model_without_a_recipe_still_waits_for_the_recipe(tmp_path):
     assert need_model(ctx).base_model == "Qwen/Qwen3.5-4B"
 
 
-def test_a_plan_that_trains_waits_for_the_recipe_and_an_eval_does_not(tmp_path):
+def test_every_paid_plan_step_but_an_eval_waits_for_the_recipe(tmp_path):
+    """A script can train too: a `command` step waits like `train` does, so no paid step skips research."""
+    from opentrain.kernel.plan import KINDS
     from opentrain.kernel.tools.train import needs_recipe_first, plan_set
 
     ctx = _chat(tmp_path, agent="train")
-    for kind in ("train", "ladder", "prompt", "teach", "sample_base"):
-        assert "comes after the recipe" in needs_recipe_first(ctx, [kind]), kind
-    assert needs_recipe_first(ctx, ["eval", "serve", "command", "rewrite", "sample_frontier"]) is None
-    with pytest.raises(ToolError, match="Not planned: train comes after the recipe"):
-        plan_set(ctx, "r", [{"kind": "eval", "label": "base"}, {"kind": "train", "label": "sft"}])
+    for kind in set(KINDS) - {"eval"}:
+        assert "after the recipe" in needs_recipe_first(ctx, [kind]), kind
+    assert needs_recipe_first(ctx, ["eval"]) is None
+    with pytest.raises(ToolError, match="Not planned: command comes after the recipe"):
+        plan_set(ctx, "r", [{"kind": "eval", "label": "base"}, {"kind": "command", "label": "their train.py"}])
 
 
 def test_propose_never_starts_training_before_the_recipe(tmp_path):
@@ -63,10 +65,8 @@ def test_the_recipe_agent_sees_the_persons_files_and_cites_a_folder_not_imported
     (tmp_path / "chats").mkdir()
     (tmp_path / "chats" / "a.jsonl").write_text('{"role": "user", "text": "bro"}\n')
     (tmp_path / "notes.md").write_text("what i want")
-    files = RD.local_files(ctx)
-    assert files["chats/"].startswith("folder, 1 files") and files["notes.md"].startswith("file, ")
     text, _ = RD.brief(ctx, "a model that writes like me")
-    assert "project:chats/" in text and "public data is unsearched" not in text
+    assert "project:<path>" in text and "public data is unsearched" not in text
     assert RD.local_path(ctx, "chats/") and not RD.local_path(ctx, "../elsewhere") and not RD.local_path(ctx, "nope/")
     mine = {"name": "chats", "url": "project:chats/", "license": "theirs", "size": "1 file", "use": "train"}
     out = RD.recipe_file(ctx, **{**RECIPE, "datasets": [mine], "data_recipe": {},
@@ -76,15 +76,34 @@ def test_the_recipe_agent_sees_the_persons_files_and_cites_a_folder_not_imported
     assert "Filed" in out
 
 
-def test_a_person_named_model_is_theirs_in_any_spelling(tmp_path):
+def test_a_model_is_the_persons_only_with_their_quoted_words(tmp_path):
+    """No name match decides what they meant: "don't use qwen3.5-4b" names the model and chooses nothing. The
+    agent that read them passes their words as said; the server only checks the words are theirs."""
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.train import trainer_set
+
+    ctx = _filing(tmp_path)
+    _said(ctx, "don't use qwen3.5-4b, it was too slow")
+    trainer_set(ctx, base_model="Qwen/Qwen3.5-4B")  # the agent's pick, with no words of theirs: open
+    assert RD._picked_by_recipe(ctx)
+    _said(ctx, "the assistant said Qwen3-1.7B", role="assistant")
+    with pytest.raises(ToolError, match="not in any message the person wrote"):
+        trainer_set(ctx, base_model="Qwen/Qwen3-1.7B", said="Qwen3-1.7B")
+    _said(ctx, "ok post train qwen3.5 9b on my modal")
+    trainer_set(ctx, base_model="Qwen/Qwen3.5-9B", said="post train qwen3.5 9b")
+    assert not RD._picked_by_recipe(ctx)
+    trainer_set(ctx, train_gpu="H100")  # only the GPU changes: still theirs
+    assert not RD._picked_by_recipe(ctx)
+
+
+def test_a_recipe_that_quotes_the_persons_choice_fixes_the_model(tmp_path):
     from opentrain.kernel.tools import recipe_design as RD
 
     ctx = _filing(tmp_path)
-    _said(ctx, "post train qwen3.5 4b on my modal")
-    assert RD.person_named(ctx, "Qwen/Qwen3.5-4B")
-    assert not RD.person_named(ctx, "Qwen/Qwen3.5-9B")
-    _said(ctx, "the assistant said Qwen3-1.7B", role="assistant")  # only the person's words count
-    assert not RD.person_named(ctx, "Qwen/Qwen3-1.7B")
+    _said(ctx, "train qwen3.5 4b on this")
+    RD.recipe_file(ctx, **{**RECIPE, "base_model": "Qwen/Qwen3.5-4B",
+                           "model_why": {"why": "they chose it", "url": "said:train qwen3.5 4b"}})
+    assert not RD._picked_by_recipe(ctx)
 
 
 def test_an_import_that_drops_most_rows_as_duplicates_says_so_and_a_wrong_one_can_be_deleted(tmp_path):

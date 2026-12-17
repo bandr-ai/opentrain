@@ -193,9 +193,9 @@ holds when what they named does not resolve: say so before using something simil
 RECIPES = """# Design the recipe, then plan the climb
 
 Each chat is one run: a data recipe (what it trains on) and a training recipe (method, base model, settings). \
-Research comes first: look at what they gave you (import their data, it is free), then `recipe design` with \
-the goal and what you checked, no plan: it researches the model, data, method and eval together and picks the \
-model. No model pick, price or training plan before it files. Edit: `recipe set`. Say the idea before you spend (what should get better, and how you will \
+Research comes first: `recipe design` with the goal and what you checked, no plan. It researches the model, \
+data, method and eval together, reads the person's files and picks the model. No price or paid plan (an eval \
+excepted) before it files. Edit: `recipe set`. Say the idea before you spend (what should get better, and how you will \
 know) and whether it held after: a null result, stated clearly, is a result.
 
 For a dataset, plan a climb: pick the rungs that suit the data, the model and the goal (prompt, GEPA, SFT, then OPD, \

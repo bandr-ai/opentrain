@@ -9,16 +9,15 @@ Goal in, one recipe out, then train from it.
 
 ## When
 
-- **Before the first training run**, every time, and before any model pick, price or plan that trains: those
-  refuse until a recipe is filed. What the person said decides how much it researches.
+- **Before the first training run**, every time, and before any price or paid plan (an eval excepted):
+  those refuse until a recipe is filed. What the person said decides how much it researches.
 - **After a run that worked and did not gain beyond noise**: `eval doctor` first. Broken setup is fixed and
   run again; a gap within noise needs more held-out rows. Only then `recipe design` again, with `tried`
   saying what ran and the numbers.
 
 ## How
 
-1. Look at what the person gave you first: list their folder, open a few files, import their data
-   (free) so the recipe agent can sample it. Then `recipe design` with the goal in a line ("a TTS model for support calls"). The agent reads the person's
+1. `recipe design` with the goal in a line ("a TTS model for support calls"). The agent reads the person's
    own messages in the chat; only those make a choice theirs. Hand over no plan of your own (a method, a
    teacher, a model): it researches before it decides. What you checked goes in `observations`, each with where.
    Never their code, repo names, task text or data rows: the agent's searches leave this machine. Without

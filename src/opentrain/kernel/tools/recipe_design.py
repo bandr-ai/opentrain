@@ -47,21 +47,11 @@ def _model(ctx) -> tuple[str, str]:
 
 
 def _picked_by_recipe(ctx) -> bool:
-    """The chat's model is open to the recipe: it was set by an earlier recipe or by the main agent, not named by
-    the person in their own messages. Only the person's words fix a model; anything else is a guess the recipe
-    may replace from the evidence."""
+    """The chat's model is open to the recipe: the main agent or an earlier recipe set it. Only a pick backed by
+    the person's own words (``by="person"``: a `said` quote checked against their messages) is fixed; what they
+    meant by their words is the agents' to read, never a name match here."""
     base, _ = _model(ctx)
-    return bool(base) and not person_named(ctx, base)
-
-
-def person_named(ctx, model: str) -> bool:
-    """The person typed this model's name in one of their messages (its id, or its name without the org, in any
-    case and with spaces or dashes)."""
-    name = model.split(":")[0].strip().lower()
-    forms = {name, name.rsplit("/", 1)[-1]}
-    forms |= {f.replace("-", " ") for f in forms} | {f.replace("_", "-") for f in forms}
-    heard = [" ".join(m.lower().split()) for m in person_messages(ctx, _chat(ctx))]
-    return any(f and len(f) >= 4 and f in text for f in forms for text in heard)
+    return bool(base) and (_meta(ctx, _chat(ctx)).get("model") or {}).get("by") != "person"
 
 
 def _models_here(ctx, trainer: str) -> str:
@@ -158,9 +148,9 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
                      f"{observations}")
     lines.append(f"Task kind: {kind}.")
     if base and _picked_by_recipe(ctx):
-        lines.append(f"Base model: {base} on {trainer}, picked by the main agent or a past recipe, not named by the "
-                     "person: a guess, not a choice. Choose "
-                     "again: the model the person names now (base_model, model_why with said:<their words>), else "
+        lines.append(f"Base model: {base} on {trainer}, set by the main agent or a past recipe: a guess, not a "
+                     "choice. Choose again: the model the person chose in their own words (base_model, model_why "
+                     "with said:<their words>), else "
                      "the one the evidence favours (keep this one if it still is). Filing makes it the chat's "
                      f"model. Models {_models_here(ctx, trainer)}. Built-in methods: prompt, sft, rejection, opd, "
                      "rl; anything else is custom.")
@@ -168,7 +158,7 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
         from opentrain.recipes.defaults import teacher_for
 
         teacher = teacher_for(base, trainer)
-        lines.append(f"Base model: {base} on {trainer}, LoRA (the person named it: the recipe trains it; when the "
+        lines.append(f"Base model: {base} on {trainer}, LoRA (the person chose it: the recipe trains it; when the "
                      "evidence says another fits clearly better, name it in suggest_model with why). "
                      "Built-in methods: prompt, sft, rejection, rl"
                      + (f", opd (teacher {teacher})" if teacher else "") + "; anything else is custom.")
@@ -191,11 +181,8 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
     if here:
         lines.append("The person's data here (cite as project:<name>): "
                      + "; ".join(f"{k} ({v})" for k, v in here.items()) + ".")
-    files = local_files(ctx)
-    if files:
-        lines.append("The person's files in the project folder, not all imported (open them with read, glob and grep; "
-                     "cite one as project:<path>, e.g. project:chats/): "
-                     + "; ".join(f"{k} ({v})" for k, v in files.items()) + ".")
+    lines.append("The person's project folder is open to read, glob and grep; cite a file or folder in it as "
+                 "project:<path>, imported or not.")
     if tried:
         lines.append(f"Tried so far: {tried}")
     known = what_is_known(goal, kind, base)
@@ -332,10 +319,11 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                         "OpenTrain default (default:<what>)")
     if problems:
         raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
-    if not base or switch:  # the recipe chose the model, or the person named it: it becomes this chat's
+    theirs = str((r.model_why or {}).get("url") or "").startswith("said:")  # unsourced checked the quote
+    if not base or switch or (theirs and _picked_by_recipe(ctx)):  # it becomes this chat's model, fixed if theirs
         from opentrain.kernel.tools.train import trainer_set
 
-        trainer_set(ctx, base_model=r.base_model, by="recipe")
+        trainer_set(ctx, base_model=r.base_model, by="person" if theirs else "recipe")
     if r.replaces == r.id or (L.find(r.replaces) or {}).get("replaces") == r.id:  # filing A again after B: no loop
         r.replaces = ""
     from opentrain.app import artifacts as art
@@ -542,49 +530,6 @@ def project_data(ctx) -> dict[str, str]:
     return out
 
 
-LOCAL_SKIP = {".git", ".opentrain", ".venv", "node_modules", "__pycache__", ".DS_Store"}
-
-
-def local_files(ctx, limit: int = 40) -> dict[str, str]:
-    """The person's own files in the project folder, top level only, as `project:<path>` sources the recipe may
-    cite before anything is imported: path -> what it is (a folder's file count and size, a file's size). Names
-    and sizes only, never contents; held-out and run-record folders are left out."""
-    from opentrain.kernel.tools.paths import reads_own_source, sealed
-
-    root = Path(ctx.project.directory)
-    out: dict[str, str] = {}
-    try:
-        entries = sorted(root.iterdir(), key=lambda p: p.name)
-    except OSError:
-        return out
-    for p in entries:
-        if p.name in LOCAL_SKIP or p.name.startswith(".") or sealed(ctx.project, p) \
-                or reads_own_source(ctx.project, str(p.resolve())):
-            continue
-        if p.is_dir():
-            n = size = 0
-            for f in p.rglob("*"):
-                if f.is_file():
-                    n += 1
-                    size += f.stat().st_size
-                    if n >= 100_000:
-                        break
-            out[p.name + "/"] = f"folder, {n} files, {_size(size)}"
-        elif p.is_file():
-            out[p.name] = f"file, {_size(p.stat().st_size)}"
-        if len(out) >= limit:
-            break
-    return out
-
-
-def _size(n: float) -> str:
-    for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024 or unit == "GB":
-            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
-        n /= 1024
-    return f"{n:.1f} GB"
-
-
 def local_path(ctx, name: str) -> bool:
     """``project:<name>`` names a file or folder of the person's in the project folder (not imported yet)."""
     from opentrain.kernel.tools.paths import reads_own_source, sealed
@@ -640,7 +585,8 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
             name = url[8:].strip()
             if name in here or local_path(ctx, name):
                 return None
-            return f"is not data in this project (here: {', '.join([*here, *local_files(ctx)]) or 'none'})"
+            return (f"is not data or a file in this project (datasets here: {', '.join(here) or 'none'}; a file or "
+                    "folder is its path inside the project folder)")
         if url.startswith("library:"):
             return None if url[8:].strip() in saved else "is not a saved recipe"
         if url.startswith("run:"):

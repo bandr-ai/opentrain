@@ -3,8 +3,7 @@
 Each task gets a fresh OpenTrain home and an empty folder holding its prompt (and its fixture or the person's
 chats), its own server, and the prompt word for word plus one line asking to stop once the recipe is filed. The
 run is not autonomous and approves nothing, so no paid step can start. What came back is written to
-<out>/<task>/digest.txt (every tool call of the main agent and the recipe agent, with its timing) for grading
-against rubric.md, which never enters a task's folder.
+<out>/<task>/digest.txt (every tool call of the main agent and the recipe agent, with its timing) to grade.
 
 usage: python3 -I run.py [tasks...] [--out DIR] [--code DIR] [--chats DIR]
   tasks   decision trl stt stt-blind writing explainer zero-hints highlights (default: all)

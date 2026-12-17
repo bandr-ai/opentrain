@@ -53,14 +53,15 @@ def need_model(ctx: ToolContext) -> Any:
     return tf
 
 
-RECIPE_FIRST_KINDS = ("train", "prompt", "ladder", "teach", "sample_base", "sample_version")
-"""Plan kinds that train, label with a teacher or sample the model: they come after the recipe, which picks the
-model, the data and the method. Evals, commands, serving, task rewrites and frontier samples do not wait."""
+NOT_RECIPE_FIRST = ("eval",)
+"""The one paid step kind that does not wait for the recipe: an eval only measures a model. Everything else
+(training, data a model or teacher writes, a command or script, a server) comes after the recipe, which picks the
+model, the data and the method; a command is in that list because a script can train."""
 
 
 def needs_recipe_first(ctx: ToolContext, kinds: list[str]) -> str | None:
     """Why these steps cannot be planned or proposed yet (the chat has no designed recipe), else None."""
-    early = sorted({k for k in kinds if k in RECIPE_FIRST_KINDS})
+    early = sorted({k for k in kinds if k and k not in NOT_RECIPE_FIRST})
     sid = getattr(ctx, "session_id", None)
     if not early or not sid or has_recipe(ctx.project, sid):
         return None
@@ -410,11 +411,12 @@ def problem_report(ctx: ToolContext, kind: str, seen: str, tool: str | None = No
 
 
 def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | None = None,
-                serve_gpu: str | None = None, train_gpu: str | None = None, by: str | None = None) -> ToolResult:
+                serve_gpu: str | None = None, train_gpu: str | None = None, by: str | None = None,
+                said: str | None = None) -> ToolResult:
     """This chat's trainer, base model and GPUs. The project's Trainfile (its defaults for new chats, its allowed
-    models and gate) is the person's and does not change. ``by="recipe"``: a filed recipe chose the model. Only a
-    model the person named in their own messages is fixed: any other pick (the agent's, a recipe's) is one the
-    next recipe may replace (``recipe_design.person_named``)."""
+    models and gate) is the person's and does not change. ``said``: the person's own words choosing this model,
+    checked against their messages; only such a pick is fixed (``by="person"``). Any other pick (the agent's, a
+    recipe's: ``by``) is one the next recipe may replace."""
     from opentrain.kernel import trainfile
     from opentrain.recipes.backends import BACKENDS, get_backend
 
@@ -426,30 +428,36 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
     was_by = ((ctx.project.session(s.get("parent_id") or s["id"]) or {}).get("metadata") or {}).get("model", {}).get("by")
     if was_by and not base_model:  # only the trainer or GPUs change: who chose the model does not
         pick["by"] = was_by
-    said = []
+    told = []
     if trainer:
         if trainer not in BACKENDS or trainer == "fake":
             raise ToolError(f"no trainer {trainer!r}; known: {', '.join(b for b in BACKENDS if b != 'fake')}")
         pick["trainer"] = trainer
         ok, why = get_backend(trainer, ctx.project.state).available()
-        said.append(f"trainer {trainer}" + ("" if ok else f" (not ready here: {why})"))
+        told.append(f"trainer {trainer}" + ("" if ok else f" (not ready here: {why})"))
     if base_model:
         base_model = " ".join(base_model.split())
         if not tf.allows(base_model):
             raise ToolError(f"{base_model!r} is not an allowed model in this project; allowed: "
                             f"{', '.join(tf.allowed_models)}. Only the person can widen the list, in Settings.")
+        if said and said.strip():
+            from opentrain.kernel.tools.recipe_design import person_messages, quoted
+
+            if not quoted(person_messages(ctx, s.get("parent_id") or s["id"]), said):
+                raise ToolError("said is not in any message the person wrote: quote their own words choosing the "
+                                "model, or leave said out (then the pick is yours, and the recipe may replace it)")
+            by = "person"
         facts = _resolve_model(base_model, trainer or tf.trainer)
         pick["base_model"] = base_model
-        if by:
-            pick["by"] = by
-        said.append(f"base model {base_model}{f' ({facts})' if facts else ''}")
+        pick["by"] = by or "agent"
+        told.append(f"base model {base_model}{f' ({facts})' if facts else ''}")
     for key, value in (("serve_gpu", serve_gpu), ("train_gpu", train_gpu)):
         if value is None:
             continue
         v = " ".join(value.split())
         if v.lower() in trainfile.AUTO_GPU or not v:
             pick[key] = "auto"
-            said.append(f"{key.replace('_', ' ')} by model size")
+            told.append(f"{key.replace('_', ' ')} by model size")
             continue
         try:
             trainfile.gpu_list(v)
@@ -457,12 +465,12 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
             raise ToolError(str(exc).replace("serve gpu", key.replace("_", " "))) from None
         pick[key] = v
         if key == "train_gpu":
-            said.append(f"train gpu {v}")
+            told.append(f"train gpu {v}")
     s = ctx.project.session(ctx.session_id)
     root = s.get("parent_id") or s["id"]
     ctx.project.store.update("session", root, {"metadata": {"model": pick}})
     if serve_gpu is not None:
-        said.append(_serve_gpu_moved(ctx))
+        told.append(_serve_gpu_moved(ctx))
     note = ""
     if trainer or base_model:  # whether the pair trains here, and where else the model does
         from opentrain.recipes.support import support
@@ -472,7 +480,7 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
             note = "" if sup.status == "ready" else " " + sup.said()
         except Exception:  # noqa: BLE001 - a note, never a reason the pick fails
             note = ""
-    return ToolResult("This chat now uses " + " and ".join(said) + " (the project default is unchanged). "
+    return ToolResult("This chat now uses " + " and ".join(told) + " (the project default is unchanged). "
                       "dataset_recipe shows the new cost." + note, title="trainer")
 
 
@@ -513,7 +521,7 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
                                "it for this chat."}
     if kind != "language":
         res["note"] += (f" kind={kind}: models whose trains is custom train through a custom recipe (method custom, "
-                        "its own script: sentence-transformers, NeMo, a classifier head), not the built-in loops.")
+                        "with its own script), not the built-in loops.")
     if any(m.get("kind") == "unknown" for m in out):
         res["note"] += (" kind: unknown is a repo whose lineage the Hub does not record (a new release, or anyone's "
                         "upload): check its card before relying on one.")
@@ -2075,8 +2083,10 @@ def tools() -> list[Tool]:
         T("trainer_set", "Set where this chat trains (trainer: modal, runpod, fireworks, tinker, river, local), its base "
           "model and its GPUs. base_model: a Hugging Face id (e.g. Qwen/Qwen3.5-4B) within the project's allowed "
           "models; serve_gpu serves it for scoring and use (a deployed Modal server moves onto it now and restarts), "
-          "train_gpu trains it. Only this chat changes: the Trainfile's defaults and gate stay.",
-          S({"trainer": {"type": "string"}, "base_model": {"type": "string"},
+          "train_gpu trains it. Only this chat changes: the Trainfile's defaults and gate stay. said: the person's "
+          "own words choosing base_model, quoted from their message; only then is the model theirs and fixed, else "
+          "the recipe may replace it.",
+          S({"trainer": {"type": "string"}, "base_model": {"type": "string"}, "said": {"type": "string"},
              "serve_gpu": {"type": "string", "description": "a GPU name or fallback list: L4, A10, L40S, A100-40GB, "
                            "A100-80GB, H100, H200, B200 (e.g. 'L40S or H100'); 'auto': by model size"},
              "train_gpu": {"type": "string", "description": "the same names, for training; an H100 on Modal is that "
