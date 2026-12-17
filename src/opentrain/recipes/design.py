@@ -85,6 +85,14 @@ class Recipe:
     meant: dict[str, str] = field(default_factory=dict)
     """What the recipe took the person's term to mean, ``{term, means, url}``: shown first, so a misreading is seen
     and corrected in a line. Required when their words hold a term models are tagged with."""
+    asked_for: dict[str, Any] = field(default_factory=dict)
+    """What kind of model the person's words name and whether this recipe builds it, ``{what, main, instead, url}``:
+    ``main`` true when the training builds that kind; when false, ``instead`` is the reason and ``url`` the opened
+    source that shows it. Shown first, so a substitution is never quiet."""
+    baseline: dict[str, str] = field(default_factory=dict)
+    """The conventional option the eval compares the main experiment against, ``{option, why}``."""
+    keep: str = ""
+    """Which of the two is kept, and by what measure (accuracy, latency, calibration, cost on their task)."""
     data_recipe: dict[str, Any] = field(default_factory=dict)
     """The data builder's recipe the training set is built with: ``{filters, mix, traces}``; empty for the default."""
     replaces: str = ""
@@ -325,6 +333,24 @@ def check(payload: dict[str, Any]) -> Recipe:
         raise RecipeError("meant is {term, means, url}: what their term means today, and the model or page that says so")
     meant = ({"term": text(mt.get("term"), "meant.term", "meant.term"), "means": text(mt.get("means"), "meant.means",
               "meant.means"), "url": link(mt.get("url"), "meant.url") if mt.get("url") else ""} if mt else {})
+    af = payload.get("asked_for") or {}
+    if af and not isinstance(af, dict):
+        raise RecipeError("asked_for is {what, main, instead, url}: the kind of model their words name, whether "
+                          "this recipe builds it, and if not the reason and the source that shows it")
+    asked_for: dict[str, Any] = {}
+    if af:
+        main = af.get("main")
+        main = main if isinstance(main, bool) else str(main).strip().lower() in ("true", "yes", "1")
+        asked_for = {"what": text(af.get("what"), "asked_for.what", "asked_for.what"), "main": main,
+                     "instead": text(af.get("instead"), "asked_for.instead", "asked_for.instead", required=not main),
+                     "url": link(af.get("url"), "asked_for.url") if af.get("url") else ""}
+    bl = payload.get("baseline") or {}
+    if bl and not isinstance(bl, dict):
+        bl = {"option": _flat(bl)}
+    baseline = ({"option": text(bl.get("option") or bl.get("name") or bl.get("model"), "baseline.option",
+                                "baseline.option"), "why": text(bl.get("why"), "baseline.why", required=False)}
+                if bl else {})
+    keep = text(payload.get("keep"), "keep", "keep", required=False)
     suggest = {}
     if sm:
         suggest = {"model": text(sm.get("model"), "suggest_model.model", "base_model"),
@@ -393,7 +419,7 @@ def check(payload: dict[str, Any]) -> Recipe:
                base_model=base, datasets=datasets, data_steps=steps, method=method, settings=settings,
                why=why, sources=sources, eval=ev, starts_from=starts, alternatives=alts, gaps=gaps, how=how,
                data_recipe=data_recipe, replaces=str(payload.get("replaces") or "")[:80], suggest_model=suggest,
-               model_why=model_why, meant=meant)
+               model_why=model_why, meant=meant, asked_for=asked_for, baseline=baseline, keep=keep)
     return r
 
 
@@ -476,11 +502,35 @@ def _read_as(m: dict[str, str]) -> str:
     return f"**Read \u201c{m['term']}\u201d as:** {m['means']}{src}"
 
 
+def _asked_line(r: Recipe) -> str:
+    """What they asked for against what this recipe builds, and what it is compared with: one line, first."""
+    a = r.asked_for
+    if not a:
+        return ""
+    if a["main"]:
+        out = f"**You asked for:** {a['what']}. This recipe builds it as the main experiment."
+    else:
+        src = f" ({_source(a['url'])})" if a.get("url") else ""
+        out = f"**You asked for:** {a['what']}. This recipe builds something else instead: {a['instead']}{src}"
+    if r.baseline:
+        out += f" **Compared with:** {r.baseline['option']}" + (f" ({r.baseline['why']})" if r.baseline.get("why") else "") + "."
+    if r.keep:
+        out += f" **Kept:** {r.keep}"
+    return out
+
+
+def _alt_line(a: dict[str, str]) -> str:
+    tag = {"shown": " (shown by a source)", "expected": " (expected, not shown by a source)"}.get(a.get("evidence", ""), "")
+    return a.get("why_not", "") + tag if a.get("why_not") else ""
+
+
 def render(r: Recipe) -> str:
     """The recipe as Markdown: the chat's text, the export, and the page all say the same thing."""
     lines = [f"# {r.goal}", ""]
     if r.meant:
         lines += [_read_as(r.meant), ""]
+    if r.asked_for:
+        lines += [_asked_line(r), ""]
     lines += [f"**Trains:** {r.base_model or 'the chat model'} · **Kind:** {r.kind}"]
     if r.model_why:
         lines.append(f"**Why this model:** {r.model_why['why']} ({_source(r.model_why['url'])})")
@@ -503,7 +553,7 @@ def render(r: Recipe) -> str:
     lines += ["", "## Eval", "", r.eval, "", "## Sources", ""]
     lines += [f"- {s.claim}: {_source(s.url)}" for s in r.sources]
     if r.alternatives:
-        lines += ["", "## Also considered", ""] + [f"- {a['option']}" + (f": {a['why_not']}" if a.get("why_not") else "")
+        lines += ["", "## Also considered", ""] + [f"- {a['option']}" + (f": {_alt_line(a)}" if a.get("why_not") else "")
                                                    for a in r.alternatives]
     if r.gaps:
         lines += ["", f"**Not confirmed:** {r.gaps}"]
@@ -600,6 +650,9 @@ def page(r: Recipe) -> dict[str, Any]:
     if r.meant:
         title, _, text = _read_as(r.meant).partition(":** ")
         blocks.append({"type": "callout", "tone": "info", "title": title.strip("*"), "text": text})
+    if r.asked_for:
+        blocks.append({"type": "callout", "tone": "info" if r.asked_for["main"] else "warn", "title": "You asked for",
+                       "text": _asked_line(r).removeprefix("**You asked for:** ")})
     if len(r.goal) > 80:
         blocks.append({"type": "text", "text": f"**Goal.** {r.goal}"})
 
@@ -659,7 +712,7 @@ def page(r: Recipe) -> dict[str, Any]:
         folds.append(f'<details class="rc-fold"><summary>Also considered <span>{len(r.alternatives)}</span></summary>'
                      '<ul class="rc-list">' + "".join(
                          f'<li><div class="rc-ds">{inline(a["option"])}</div><div class="rc-muted">'
-                         f'{_folded(a.get("why_not") or "", cls="")}</div></li>' for a in r.alternatives)
+                         f'{_folded(_alt_line(a), cls="")}</div></li>' for a in r.alternatives)
                      + "</ul></details>")
     if r.replaces:
         from opentrain.recipes.library import find

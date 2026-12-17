@@ -1000,10 +1000,29 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_i
         RD.recipe_file(ctx, **{**RECIPE, "meant": {**meant, "url": "https://arxiv.org/abs/2501.00001"}})
     with pytest.raises(ToolError, match="or \"none\""):
         RD.recipe_file(ctx, **{**RECIPE, "meant": {**meant, "term": "research agent"}})
-    note_links(ctx, {"url": "https://huggingface.co/org/d1"})  # the agent opened the model
-    out = RD.recipe_file(ctx, **{**RECIPE, "meant": [{"term": "none", "means": "not this"}, meant], "base_model": "Qwen/Qwen3.5-9B", "model_why": {
-        "why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}).output
+    note_links(ctx, {}, {"url": "https://huggingface.co/org/d1"}, opened=True)  # the agent opened the model
+    named = {**RECIPE, "meant": [{"term": "none", "means": "not this"}, meant], "base_model": "Qwen/Qwen3.5-9B",
+             "model_why": {"why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}
+    with pytest.raises(ToolError, match="file `asked_for`"):  # their words name a kind: say if this builds it
+        RD.recipe_file(ctx, **named)
+    # a reranker instead of their decision model, for a cost nobody measured: not filed
+    instead = {"what": "a decision model", "main": False, "instead": "it would cost more",
+               "url": "https://arxiv.org/abs/2501.00001"}
+    with pytest.raises(ToolError, match="an expected cost or difficulty is not shown"):
+        RD.recipe_file(ctx, **{**named, "asked_for": instead, "baseline": {"option": "a reranker"}, "keep": "top-2 hit"})
+    with pytest.raises(ToolError, match="`baseline`"):
+        RD.recipe_file(ctx, **{**named, "asked_for": {"what": "a decision model", "main": True}})
+    out = RD.recipe_file(ctx, **{**named, "asked_for": {"what": "a decision model", "main": "true"},
+                                 "baseline": {"option": "a cross-encoder reranker", "why": "the usual choice"},
+                                 "keep": "the decision model unless the reranker is more accurate at the same latency",
+                                 "alternatives": [{"option": "a 4B decision model", "why_not": "slower, I expect"},
+                                                  {"option": "d1", "why_not": "gated: https://huggingface.co/org/d1"}]}).output
     assert out.index("**Read \u201cdecision model\u201d as:** a model that scores options in one pass") < out.index("**Trains:**")
+    assert out.index("**You asked for:** a decision model. This recipe builds it as the main experiment.") \
+        < out.index("**Trains:**")
+    assert "**Compared with:** a cross-encoder reranker (the usual choice)." in out
+    assert "slower, I expect (expected, not shown by a source)" in out
+    assert "gated: https://huggingface.co/org/d1 (shown by a source)" in out
 
 
 def test_the_explorer_maps_the_approaches_before_the_recipe_agent_picks(tmp_path, monkeypatch):

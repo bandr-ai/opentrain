@@ -453,9 +453,11 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
     if review.get("measure"):
         out.append("Only a measurement on their task can settle (propose the comparison in the recipe): "
                    + "; ".join(review["measure"]))
-    out.append("Keep what they asked for as the main candidate: build the kind of model their words name unless "
-               "the findings rule it out. Unfamiliar or more work is not ruled out; if you recommend something "
-               "else, say so first and keep theirs as an option with what it would take.")
+    out.append("The main experiment builds the kind of model their words name, in its strongest version the findings "
+               "show; the conventional option is the baseline the eval compares it with, and `keep` says which one "
+               "wins on what measure. A reason to build something else is shown by a source you opened "
+               "(`asked_for.url`); a cost or difficulty you expect but no source shows is no reason: measure it. "
+               "Familiar and unfamiliar options meet the same standard.")
     return out
 
 
@@ -756,6 +758,47 @@ def unmeant(ctx, r: D.Recipe, chat: str) -> list[str]:
     return []
 
 
+def _shown(ctx, chat: str) -> set[str]:
+    """Links opened in this design, by the recipe agent or its researchers: what can show a reason."""
+    from opentrain.kernel.tools.research import seen_by
+
+    return set(seen_by(ctx).get("opened") or []) | _opened_for(ctx, chat)
+
+
+def tag_alternatives(ctx, r: D.Recipe, chat: str) -> None:
+    """Each option not picked is marked by what its why_not rests on: a source opened here (shown), or an
+    expectation no source showed. The card says which, so a guess never reads like a finding."""
+    shown = _shown(ctx, chat)
+    for a in r.alternatives:
+        links = _links(f"{a.get('option', '')} {a.get('why_not', '')}")
+        a["evidence"] = "shown" if links & shown else "expected"
+
+
+def unasked(ctx, r: D.Recipe, chat: str) -> list[str]:
+    """When their words name what they want, the recipe says whether it builds that kind of model and compares it
+    with the conventional option. Building something else needs a reason a source opened here shows."""
+    if not r.meant or r.meant["term"].lower().strip() == "none":
+        return []
+    out = []
+    if not r.asked_for:
+        out.append("file `asked_for` {what, main, instead, url}: the kind of model their words name (as `meant` "
+                   "reads it), main true when this training builds that kind; when it builds another kind, instead "
+                   "is why and url the opened source that shows it")
+    elif not r.asked_for["main"]:
+        url = r.asked_for.get("url") or ""
+        from opentrain.recipes.research import link_key
+
+        k, shown = link_key(url) if url else "", _shown(ctx, chat)
+        if not k or not (k in shown or (k.count("/") >= 2 and any(x.startswith(k + "/") for x in shown))):
+            out.append("asked_for.main is false, so asked_for.url is a source opened in this design that shows why "
+                       "their kind cannot meet the goal; an expected cost or difficulty is not shown: make their kind "
+                       "the main experiment and measure it against the baseline")
+    if not r.baseline or not r.keep:
+        out.append("`baseline` {option, why}: the conventional option the eval compares the main experiment with, "
+                   "and `keep`: which one is kept and by what measure on their task")
+    return out
+
+
 def recipe_file(ctx, **payload: Any) -> ToolResult:
     if not is_recipe_agent(ctx):
         raise ToolError("only the recipe agent files a recipe: use recipe design")
@@ -792,6 +835,7 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     # where the model trains is training's question, not the design's: the fit below says it, never a refusal
     problems += unmixable(ctx, r)
     problems += unmeant(ctx, r, chat)
+    problems += unasked(ctx, r, chat)
     if missing := unsourced(ctx, r, chat):
         problems.append("; ".join(missing) + ". Cite what you opened or a search returned in this design or the "
                         "person gave, what they said (said:<their words>) or approved in the plan (approved:<step "
@@ -799,6 +843,7 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                         "(library:, run:, measured:), or mark it an OpenTrain default (default:<what>)")
     if problems:
         raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
+    tag_alternatives(ctx, r, chat)
     theirs = str((r.model_why or {}).get("url") or "").startswith("said:")  # unsourced checked the quote
     if not base or switch or (theirs and _picked_by_recipe(ctx)):  # it becomes this chat's model, fixed if theirs
         from opentrain.kernel.tools.train import trainer_set
@@ -1273,7 +1318,11 @@ def tools() -> list[Tool]:
           "base_model (the chat's model when it has one), datasets [{name, url, size, use}], how (custom: how it "
           "runs) and data_steps [str] (what is done to the data in words: a custom recipe's script runs them, "
           "otherwise they are notes), sources [{claim, url}], eval, starts_from (the existing recipe it reuses), "
-          "alternatives [{option, why_not}] (shown as 'Also considered'), "
+          "alternatives [{option, why_not}] (shown as 'Also considered', each marked shown when its why_not links "
+          "a source opened here, else expected), "
+          "asked_for {what, main, instead, url} (when `meant` names their term: the kind their words name, whether "
+          "this builds it, and if not why, from an opened source), baseline {option, why} (the conventional option "
+          "the eval compares with), keep (which one is kept, by what measure), "
           "suggest_model {model, why, url} (optional: another model the evidence favours, shown as a suggestion), "
           "model_why {why, url} (when the chat has no model yet: why the recipe chose base_model), "
           "gaps. A url is a link this design opened or a search returned or the person gave (arXiv:<id>, a "
@@ -1286,7 +1335,8 @@ def tools() -> list[Tool]:
              "datasets": arr, "data_recipe": obj, "data_steps": strs, "training": obj, "how": {"type": "string"},
              "sources": arr,
              "eval": {"type": "string"}, "starts_from": {"type": "string"}, "alternatives": arr,
-             "gaps": {"type": "string"}, "suggest_model": obj, "model_why": obj, "meant": {"type": ["object", "array"]}},
+             "gaps": {"type": "string"}, "suggest_model": obj, "model_why": obj, "meant": {"type": ["object", "array"]},
+             "asked_for": obj, "baseline": obj, "keep": {"type": "string"}},
             ["goal", "datasets", "training", "sources", "eval"]),
           recipe_file),
         T("chat_read", "The person's own messages in this chat in full, numbered as the recipe brief numbers them, "
