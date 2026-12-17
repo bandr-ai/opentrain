@@ -362,27 +362,32 @@ def _parents(tags: list[str]) -> list[tuple[str, str]]:
     return [(t.split(":", 2)[1], t.split(":", 2)[2]) for t in tags if t.startswith("base_model:") and t.count(":") >= 2]
 
 
+def _own_release(model_id: str, rel: str, parent: str) -> bool:
+    """A lab's release built on its own base: a fine-tune of a repo of the same org whose name is this one's with a
+    suffix added or taken off (Qwen/Qwen3.5-9B of Qwen/Qwen3.5-9B-Base, ...-Instruct of ...). A same-org parent
+    with another name is the org's fine-tune of a copy (NousResearch/Hermes-2-Pro-Llama-3-8B of
+    NousResearch/Meta-Llama-3-8B)."""
+    org, _, name = model_id.lower().partition("/")
+    porg, _, pname = parent.lower().partition("/")
+    return rel == "finetune" and org == porg and (name.startswith(pname) or pname.startswith(name))
+
+
 def labs(rows: list[dict]) -> set[str]:
-    """What the Hub itself shows releasing its own models, read from a search's rows so no list of labs is kept here:
-    an org one of whose repos names another of its repos as its base (Qwen, from Qwen/Qwen3.5-9B of
-    Qwen/Qwen3.5-9B-Base), and a repo id other repos name as their base (Qwen/Qwen3.5-9B-Base, from its fine-tunes)."""
-    out: set[str] = set()
-    for m in rows:
-        org = m["id"].split("/")[0].lower()
-        for _, parent in _parents(m.get("tags") or []):
-            out.add(parent.lower())
-            if parent.split("/")[0].lower() == org:
-                out.add(org)
-    return out
+    """The orgs the Hub itself shows releasing their own models, read from a search's rows so no list of labs is kept
+    here: one of whose repos is a release built on another of its repos (``_own_release``: Qwen, from Qwen/Qwen3.5-9B
+    of Qwen/Qwen3.5-9B-Base). A quantized copy, an adapter or a merge of its own repo, or other orgs building on its
+    repos, does not make an org a lab: a quantizer re-uploads models and quantizes its own copies."""
+    return {m["id"].split("/")[0].lower() for m in rows
+            if any(_own_release(m["id"], rel, parent) for rel, parent in _parents(m.get("tags") or []))}
 
 
 def lineage(model_id: str, tags: list[str], released: set[str] | frozenset[str] = frozenset()) -> dict[str, str]:
     """Where a model comes from, read from the Hub's ``base_model:<relation>:<id>`` tags and the repo itself.
     ``quantized``: tagged so, or a quantized format by name or library (GGUF, AWQ, GPTQ, NVFP4, EXL2, MLX...), tags or
-    not; ``adapter`` or ``merge``: tagged so; ``finetune``: a parent of another org; ``original``: released by the lab
-    that made it (a parent of its own org, as Qwen/Qwen3-8B is of Qwen/Qwen3-8B-Base; or no parent, from an org in
-    ``released`` or named as a base there, see ``labs``); ``unknown``: no lineage tags, which says nothing about where
-    it came from (``of``: the parent)."""
+    not; ``adapter`` or ``merge``: tagged so; ``finetune``: a parent that is not the lab's own base
+    (``_own_release``); ``original``: released by the lab that made it (built on its own base, as Qwen/Qwen3-8B is
+    on Qwen/Qwen3-8B-Base; or no parent, from an org in ``released``, see ``labs``); ``unknown``: no lineage tags,
+    which says nothing about where it came from: a mirror or anyone's upload (``of``: the parent)."""
     org = model_id.split("/")[0].lower()
     parents = _parents(tags)
     for rel, parent in parents:
@@ -390,10 +395,10 @@ def lineage(model_id: str, tags: list[str], released: set[str] | frozenset[str] 
             return {"kind": rel, "of": parent}
     if _QUANT_NAME.search(model_id.split("/")[-1]) or _QUANT_TAGS & {t.lower() for t in tags}:
         return {"kind": "quantized", **({"of": parents[0][1]} if parents else {})}
-    for _rel, parent in parents:
-        if parent.split("/")[0].lower() != org:
+    for rel, parent in parents:
+        if not _own_release(model_id, rel, parent):
             return {"kind": "finetune", "of": parent}
-    if parents or org in released or model_id.lower() in released:
+    if parents or org in released:
         return {"kind": "original"}
     return {"kind": "unknown"}
 

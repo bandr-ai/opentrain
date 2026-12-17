@@ -346,12 +346,26 @@ def test_missing_lineage_is_unknown_and_listed_after_the_originals(tmp_path, mon
     assert models.lineage("Qwen/Qwen3.5-9B-Base", [], {"qwen"}) == {"kind": "original"}
     assert models.labs([{"id": "Qwen/Qwen3.5-9B", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]},
                         {"id": "x/Qwen3.5-9B-tuned", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B"]},
-                        {"id": "Qwen/Qwen3.5-9B-Base", "tags": []}]) == {"qwen", "qwen/qwen3.5-9b-base",
-                                                                          "qwen/qwen3.5-9b"}
-    # a base that only fine-tunes name is a release; an untagged copy nobody names stays unknown
-    named = models.labs([{"id": "y/Qwen3.5-9B-Base-CPT", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]}])
-    assert models.lineage("Qwen/Qwen3.5-9B-Base", [], named) == {"kind": "original"}
-    assert models.lineage("z/Qwen3.5-9B-Base", [], named) == {"kind": "unknown"}
+                        {"id": "Qwen/Qwen3.5-9B-Base", "tags": []}]) == {"qwen"}
+    # #171 review: a quantizer's re-upload, a repo others quantize and an org's fine-tune of its own mirror are no
+    # lab's releases; being named as a base alone makes nothing original
+    rows = [{"id": "unsloth/gemma-2b-it", "tags": []},
+            {"id": "unsloth/gemma-2b-it-bnb-4bit", "tags": ["base_model:quantized:unsloth/gemma-2b-it"]},
+            {"id": "Orenguteng/Lexi-8B", "tags": []},
+            {"id": "bartowski/Lexi-8B-GGUF", "tags": ["base_model:quantized:Orenguteng/Lexi-8B"]},
+            {"id": "NousResearch/Meta-Llama-3-8B", "tags": []},
+            {"id": "NousResearch/Hermes-2-Pro-Llama-3-8B", "tags": ["base_model:finetune:NousResearch/Meta-Llama-3-8B"]},
+            {"id": "y/Qwen3.5-9B-Base-CPT", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]}]
+    released = models.labs(rows)
+    assert released == set()
+    kinds = {r["id"]: models.lineage(r["id"], r["tags"], released)["kind"] for r in rows}
+    assert kinds == {"unsloth/gemma-2b-it": "unknown", "unsloth/gemma-2b-it-bnb-4bit": "quantized",
+                     "Orenguteng/Lexi-8B": "unknown", "bartowski/Lexi-8B-GGUF": "quantized",
+                     "NousResearch/Meta-Llama-3-8B": "unknown", "NousResearch/Hermes-2-Pro-Llama-3-8B": "finetune",
+                     "y/Qwen3.5-9B-Base-CPT": "finetune"}
+    assert models.lineage("Qwen/Qwen3.5-9B-Base", [], released) == {"kind": "unknown"}
+    assert models.lineage("meta-llama/Llama-3.1-8B-Instruct", ["base_model:finetune:meta-llama/Llama-3.1-8B"]) == {
+        "kind": "original"}
     for name in ("x/Qwen3.5-9B-GGUF", "x/Qwen3.5-9B-AWQ", "x/m-GPTQ-Int4", "x/m-NVFP4", "x/m-exl2-4.0bpw", "x/m-Q4_K_M"):
         assert models.lineage(name, [])["kind"] == "quantized", name
     assert models.lineage("x/plain-model", ["gguf"])["kind"] == "quantized"  # the library tag alone
