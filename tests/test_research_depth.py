@@ -367,3 +367,62 @@ def test_x_keeps_posts_not_profiles_and_ddg_is_skipped_after_a_timeout(monkeypat
         R._ddg("q", 5, get=slow)
     with pytest.raises(RuntimeError, match="skipped"):
         R._ddg("q", 5, get=lambda url: pytest.fail("asked DuckDuckGo again"))
+
+
+def test_searxng_settings_route_engines_through_warp_and_tor_and_keep_the_secret():
+    from opentrain.recipes import searxng
+
+    d = searxng._settings()
+    (d / "settings.yml").write_text('use_default_settings: true\nserver:\n  secret_key: "old-secret"\n  limiter: false\n'
+                                    "search:\n  formats: [html, json]\n")  # what an earlier OpenTrain wrote
+    text = (searxng._settings(routes=True) / "settings.yml").read_text()
+    assert searxng.MARK in text and 'secret_key: "old-secret"' in text and 'default_lang: "en-US"' in text
+    assert "socks5h://127.0.0.1:1080" in text and "socks5h://c4:x@127.0.0.1:9050" in text
+    assert "  - name: duckduckgo\n    network: tor\n    timeout: 6.0\n" in text
+    assert "  - name: google cse\n    network: warp\n" in text
+    direct = (searxng._settings(routes=False) / "settings.yml").read_text()
+    assert "outgoing" not in direct and 'secret_key: "old-secret"' in direct
+    mine = direct.replace(searxng.MARK + "\n", "") + "ui:\n  theme: simple\n"
+    (d / "settings.yml").write_text(mine)
+    assert (searxng._settings(routes=True) / "settings.yml").read_text() == mine  # the person's own: kept
+
+
+@pytest.mark.parametrize("warp_up", [True, False])
+def test_searxng_joins_warps_network_or_goes_direct_when_warp_cannot_start(monkeypatch, warp_up):
+    from opentrain.recipes import searxng
+
+    runs = []
+
+    class Proc:
+        stdin = None
+
+        def poll(self):
+            return None
+
+    monkeypatch.setenv("OPENTRAIN_SEARXNG", "")
+    monkeypatch.setattr(searxng.shutil, "which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr(searxng, "_docker_up", lambda: True)
+    monkeypatch.setattr(searxng, "_docker", lambda *a, **k: subprocess_result(a))
+    monkeypatch.setattr(searxng, "_port_taken", lambda port: False)
+    monkeypatch.setattr(searxng, "_pull", lambda image, what: None)
+    monkeypatch.setattr(searxng, "_run", lambda name, args, image, cmd: runs.append((name, args)) or Proc())
+    monkeypatch.setattr(searxng, "_running", lambda name, proc, s: warp_up)
+    monkeypatch.setattr(searxng, "_answers", lambda base, timeout=3: True)
+    monkeypatch.setattr(searxng, "_state", {**searxng._state, "ready": False, "starting": True, "sidecars": []})
+    searxng._start()
+    assert searxng._state["ready"] and searxng._state["routes"] is warp_up
+    names = [n for n, _ in runs]
+    sx = dict(runs)[searxng.NAME]
+    if warp_up:
+        assert names == [searxng.WARP_NAME, searxng.TOR_NAME, searxng.NAME]
+        assert sx[:2] == ["--network", f"container:{searxng.WARP_NAME}"]
+        assert f"127.0.0.1:{searxng.PORT}:8080" in dict(runs)[searxng.WARP_NAME]  # WARP holds the port
+    else:
+        assert names == [searxng.WARP_NAME, searxng.NAME] and sx[:2] == ["-p", f"127.0.0.1:{searxng.PORT}:8080"]
+    assert ("outgoing" in (searxng._settings() / "settings.yml").read_text()) is warp_up
+
+
+def subprocess_result(args):
+    import subprocess
+
+    return subprocess.CompletedProcess(args, 0, "", "")

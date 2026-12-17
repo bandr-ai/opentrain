@@ -6,11 +6,19 @@ needs no key and costs nothing.
 
 It is always on. The server starts it when it starts (``warm``), and a search waits for it (``address(wait=...)``)
 instead of going on without it: before 2026-12-17 the first searches of a process skipped it, and most searches
-found nothing. ``ENGINES`` are the engines asked: measured from this machine on 2026-12-17, Google refused
-SearXNG outright (its IP is flagged, the newest image too), Brave rate-limits it after a burst, and Yandex
-answered 15 of 15 queries in a burst. Bing answers with pages unrelated to the query (SearXNG sends it no market
-for US English: searxng#6944), as do 360search and quark; DuckDuckGo cannot be reached from some networks. Brave's links come
-back as its own redirect pages (``http:///go/v1/...``); ``research._unbrave`` reads the real link from them.
+found nothing.
+
+Many engines refuse a home or office IP that has been flagged, and some networks cannot reach DuckDuckGo at all.
+So SearXNG sends some engines out another way (``ROUTES``), through two small sidecar containers that share its
+network and need no extra privileges: Cloudflare WARP (a free, anonymous Cloudflare exit, through wireproxy) for
+Google CSE and Brave, and Tor for DuckDuckGo. Measured from a flagged IP on 2026-12-17, 15-query bursts: direct,
+Google refused SearXNG outright and Google CSE and Brave answered 429, DuckDuckGo was unreachable, and only Yandex,
+Mwmbl and Naver answered (44 good links a query); with the routes, Google CSE and DuckDuckGo answered every query too
+(70 good links a query, about 1 s each; 75 of 75 queries five at a time). Google's own engine refuses every route
+(it needs JavaScript now); Bing answers with pages unrelated to the query (no market for US English: searxng#6944),
+so neither is asked. DuckDuckGo needs ``default_lang: en-US`` (searxng#6779). Brave's links come back as its own
+redirect pages (``http:///go/v1/...``); ``research._unbrave`` reads the real link from them. When a sidecar cannot
+start, SearXNG runs on its own (direct).
 
 When Docker is installed but not running, OpenTrain opens Docker Desktop (or OrbStack) on a Mac and waits for it.
 
@@ -20,6 +28,7 @@ crash, ``kill -9``). Another OpenTrain process that was using it starts its own 
 
 - ``OPENTRAIN_SEARXNG=http://host:port`` uses that instance and starts nothing;
 - ``OPENTRAIN_SEARXNG=off`` (or ``set_enabled(False)``, remembered in ``~/.opentrain/searxng/off``) turns it off;
+- ``OPENTRAIN_SEARXNG_ROUTES=off`` starts no sidecars: every engine goes direct;
 - no Docker at all: None, and search goes on with DuckDuckGo and then Claude Code's web search.
 """
 
@@ -29,6 +38,7 @@ import atexit
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -41,38 +51,79 @@ from pathlib import Path
 
 from ..kernel.home import home
 
-IMAGE = "docker.io/searxng/searxng:2026.10.24-ef0ec03da"
+IMAGE = "docker.io/searxng/searxng:2026.12.16-8394d4f5b"
+WARP_IMAGE = "ghcr.io/nkg/warp-wireproxy@sha256:24464fb8f9d9118a224e03793e602f01ec10ff2293024e48144a3f7e7a22fb0b"
+"""wireproxy with a free WARP registration (v1.1.0, 25 MB): a SOCKS5 proxy into Cloudflare WARP, with no VPN device
+and no added privileges. Its registration is kept in the ``opentrain-searxng-warp`` Docker volume."""
+TOR_IMAGE = "docker.io/osminogin/tor-simple@sha256:66ef601cad46f8058aaf5f5ce99844bf3ac02754696d283a71cb3e3b7caaad3d"
+"""Tor as a SOCKS5 proxy (62 MB)."""
 NAME = "opentrain-searxng"
+WARP_NAME, TOR_NAME = "opentrain-searxng-warp", "opentrain-searxng-tor"
 PORT = int(os.environ.get("OPENTRAIN_SEARXNG_PORT") or 8899)
 LOCAL = f"http://127.0.0.1:{PORT}"
 RETRY = 60.0  # after a failed start, wait this long before trying Docker again
 WAIT = 240.0
 """How long a search waits for the local SearXNG to answer: its first start downloads ~380 MB."""
-ENGINES = os.environ.get("OPENTRAIN_SEARXNG_ENGINES") or "yandex,mwmbl,brave,naver,google cse"
+ENGINES = os.environ.get("OPENTRAIN_SEARXNG_ENGINES") or "yandex,duckduckgo,google cse,mwmbl,naver,brave"
 """The engines a search asks (the rest of SearXNG's defaults timed out or were refused from here: see above)."""
+ROUTES = {"google cse": "warp", "brave": "warp", "duckduckgo": "tor"}
+"""The engines sent out through a sidecar, and which: the rest go direct (Mwmbl cannot be reached through WARP,
+Yandex and Naver answer direct)."""
 APPS = ("Docker", "OrbStack")
 """The Mac apps that run Docker, opened when Docker is installed but not running."""
 
 log = logging.getLogger("opentrain.searxng")
 _lock = threading.Lock()
-_state: dict[str, object] = {"ready": False, "starting": False, "failed_at": 0.0, "why": None, "proc": None}
+_state: dict[str, object] = {"ready": False, "starting": False, "failed_at": 0.0, "why": None, "proc": None,
+                             "sidecars": [], "routes": False}
 SWITCH = "opentrain.searxng=attached"
 """The label of a container that stops with the process that started it; one without it (an older OpenTrain's,
 which restarted forever) is replaced."""
-ENTRY = "/usr/local/searxng/entrypoint.sh >/dev/null 2>&1 & pid=$!; cat >/dev/null; kill $pid; wait $pid"
-"""SearXNG's own entrypoint, stopped when the container's input closes: the dead-man's switch."""
 
 
-def _settings() -> Path:
+def _switch(cmd: str) -> str:
+    """The container's own command, stopped when the container's input closes: the dead-man's switch."""
+    return f"{cmd} >/dev/null 2>&1 & pid=$!; cat >/dev/null; kill $pid; wait $pid"
+
+
+ENTRY = _switch("/usr/local/searxng/entrypoint.sh")
+
+
+MARK = "# Written by OpenTrain: it rewrites this file. Remove this line to keep your own settings."
+
+
+def _settings_text(secret: str, routes: bool) -> str:
+    # json on (the API this module reads), the bot limiter off (only this machine can reach it)
+    text = (f"{MARK}\nuse_default_settings: true\nserver:\n  secret_key: \"{secret}\"\n  limiter: false\n"
+            "search:\n  formats: [html, json]\n  default_lang: \"en-US\"\n")
+    if routes:
+        circuits = "".join(f"          - socks5h://c{i}:x@127.0.0.1:9050\n" for i in range(1, 5))  # one Tor circuit each
+        text += ("outgoing:\n  networks:\n    warp:\n      proxies: socks5h://127.0.0.1:1080\n"
+                 f"    tor:\n      proxies:\n        all://:\n{circuits}engines:\n")
+        text += "".join(f"  - name: {e}\n    network: {net}\n" + ("    timeout: 6.0\n" if net == "tor" else "")
+                        for e, net in ROUTES.items())
+    return text
+
+
+def _settings(routes: bool | None = None) -> Path:
+    """The settings directory. With ``routes`` given, its settings.yml is written for that (kept as it is when the
+    person removed ``MARK`` to keep their own)."""
     d = home() / "searxng"
     d.mkdir(parents=True, exist_ok=True)
     f = d / "settings.yml"
-    if not f.exists():
-        # json on (the API this module reads), the bot limiter off (only this machine can reach it)
-        f.write_text("use_default_settings: true\n"
-                     f"server:\n  secret_key: \"{secrets.token_urlsafe(32)}\"\n  limiter: false\n"
-                     "search:\n  formats: [html, json]\n")
+    old = f.read_text() if f.exists() else ""
+    ours = not old or MARK in old or old.count("\n") <= 7  # ours, or the plain one an earlier OpenTrain wrote
+    if routes is not None and ours:
+        m = re.search(r'secret_key: "([^"]+)"', old)
+        new = _settings_text(m.group(1) if m else secrets.token_urlsafe(32), routes)
+        if new != old:
+            f.write_text(new)
     return d
+
+
+def routes_on() -> bool:
+    """False when ``OPENTRAIN_SEARXNG_ROUTES=off``: no sidecars, every engine direct."""
+    return (os.environ.get("OPENTRAIN_SEARXNG_ROUTES") or "").strip().lower() not in ("off", "0", "false", "no")
 
 
 def _off_file() -> Path:
@@ -100,7 +151,7 @@ def set_enabled(on: bool) -> str:
     _let_go()
     if shutil.which("docker"):
         try:
-            _docker("stop", NAME, timeout=30)
+            _docker("rm", "-f", NAME, WARP_NAME, TOR_NAME, timeout=30)
         except Exception:  # noqa: BLE001 - not running, or Docker not up: off either way
             pass
     return "Local web search (SearXNG) is off and its container is stopped; web search uses DuckDuckGo alone."
@@ -125,14 +176,15 @@ def _docker(*args: str, timeout: float = 30) -> subprocess.CompletedProcess:
 
 
 def _let_go() -> None:
-    """Close the container's input: the one this process started stops and is removed."""
-    proc = _state.get("proc")
-    _state["proc"] = None
-    if proc is not None:
-        try:
-            proc.stdin.close()
-        except Exception:  # noqa: BLE001 - already gone
-            pass
+    """Close the containers' input: the ones this process started stop and are removed."""
+    procs = [_state.get("proc"), *(_state.get("sidecars") or [])]
+    _state.update(proc=None, sidecars=[])
+    for proc in procs:
+        if proc is not None:
+            try:
+                proc.stdin.close()
+            except Exception:  # noqa: BLE001 - already gone
+                pass
 
 
 def lost() -> None:
@@ -176,6 +228,64 @@ def _comes_up(seconds: float) -> bool:
         time.sleep(1)
 
 
+def _pull(image: str, what: str) -> None:
+    if _docker("image", "inspect", image).returncode != 0:
+        log.info("web search: downloading %s (once)", what)
+        r = _docker("pull", image, timeout=900)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip()[:200])
+
+
+def _run(name: str, args: list[str], image: str, cmd: str) -> subprocess.Popen:
+    errlog = _settings() / f"{name}.log"  # a file, never an unread pipe that could fill and stall docker
+    return subprocess.Popen(["docker", "run", "-i", "--rm", "--name", name, *args, "--label", "opentrain=searxng",
+                             "--label", SWITCH, "--entrypoint", "/bin/sh", image, "-c", _switch(cmd)],
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errlog.open("wb"))  # noqa: SIM115
+
+
+def _running(name: str, proc: subprocess.Popen, seconds: float) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and proc.poll() is None:
+        if _docker("inspect", "-f", "{{.State.Running}}", name).stdout.strip() == "true":
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def _sidecars() -> bool:
+    """Start WARP (which holds SearXNG's port: the three share its network) and Tor. True when WARP is up; Tor not
+    starting only loses DuckDuckGo."""
+    try:
+        _pull(WARP_IMAGE, "Cloudflare WARP for web search (~25 MB)")
+        warp = _run(WARP_NAME, ["-p", f"127.0.0.1:{PORT}:8080", "--cap-drop", "ALL", "--security-opt",
+                                "no-new-privileges", "-e", "HTTP_BIND=", "-e", "SOCKS5_BIND=127.0.0.1:1080",
+                                "-v", "opentrain-searxng-warp:/var/lib/warp-wireproxy"], WARP_IMAGE, "/usr/bin/warp-reg run")
+        _state["sidecars"] = [warp]
+        if not _running(WARP_NAME, warp, 30):
+            raise RuntimeError("its container did not start")
+    except Exception as exc:  # noqa: BLE001 - SearXNG alone, every engine direct
+        _let_go_sidecars()
+        log.info("web search: no WARP route (%s); SearXNG goes direct", exc)
+        return False
+    try:
+        _pull(TOR_IMAGE, "Tor for web search (~62 MB)")
+        tor = _run(TOR_NAME, ["--network", f"container:{WARP_NAME}"], TOR_IMAGE, "tor")
+        _state["sidecars"] = [warp, tor]
+    except Exception as exc:  # noqa: BLE001
+        log.info("web search: no Tor route (%s); DuckDuckGo is asked directly only", exc)
+    return True
+
+
+def _let_go_sidecars() -> None:
+    for proc in _state.get("sidecars") or []:
+        try:
+            proc.stdin.close()
+        except Exception:  # noqa: BLE001
+            pass
+    _state["sidecars"] = []
+    _docker("rm", "-f", WARP_NAME, TOR_NAME)
+
+
 def _start() -> None:
     try:
         if not shutil.which("docker"):
@@ -187,37 +297,34 @@ def _start() -> None:
         if json.loads(state or '""') == "running" and SWITCH in labels and _comes_up(60):
             _state.update(ready=True, why=None)  # another OpenTrain's, alive: use it (it restarts ours if it goes)
             return
-        if json.loads(state or '""'):  # stopping, broken, or an older one that restarted forever: replace it
-            _docker("rm", "-f", NAME)
+        # stopping, broken, or an older one that restarted forever, and its sidecars: replace them
+        _docker("rm", "-f", NAME, WARP_NAME, TOR_NAME)
         if not enabled():  # the person turned it off while Docker was being checked
             return
         if _port_taken(PORT):  # another program has the port: a container would be created and never answer
             raise RuntimeError(f"port {PORT} is used by another program (set OPENTRAIN_SEARXNG_PORT to another)")
-        if _docker("image", "inspect", IMAGE).returncode != 0:
-            log.info("web search: downloading SearXNG for local web search (~380 MB, once)")
-            r = _docker("pull", IMAGE, timeout=900)
-            if r.returncode != 0:
-                raise RuntimeError(r.stderr.strip()[:200])
+        _pull(IMAGE, "SearXNG for local web search (~400 MB)")
         if not enabled():  # turned off while the image downloaded
             return
-        errlog = _settings() / "docker.log"  # a file, never an unread pipe that could fill and stall docker
-        err = errlog.open("wb")
-        proc = subprocess.Popen(["docker", "run", "-i", "--rm", "--name", NAME, "-p", f"127.0.0.1:{PORT}:8080",
-                                 "-v", f"{_settings()}:/etc/searxng", "--label", "opentrain=searxng",
-                                 "--label", SWITCH, "--entrypoint", "/bin/sh", IMAGE, "-c", ENTRY],
-                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err)  # noqa: SIM115
+        routes = routes_on() and _sidecars()
+        _state["routes"] = routes
+        _settings(routes)
+        net = ["--network", f"container:{WARP_NAME}"] if routes else ["-p", f"127.0.0.1:{PORT}:8080"]
+        proc = _run(NAME, [*net, "-v", f"{_settings()}:/etc/searxng"], IMAGE, "/usr/local/searxng/entrypoint.sh")
         _state["proc"] = proc
         for _ in range(60):
             if proc.poll() is not None:
-                raise RuntimeError(errlog.read_text(errors="replace").strip()[:200] or "the container stopped at once")
+                why = (_settings() / f"{NAME}.log").read_text(errors="replace").strip()[:200]
+                raise RuntimeError(why or "the container stopped at once")
             if _answers(LOCAL):
                 _state.update(ready=True, why=None)
-                log.info("web search: SearXNG + DuckDuckGo (local SearXNG at %s, stops when OpenTrain does)", LOCAL)
+                log.info("web search: local SearXNG at %s%s (stops when OpenTrain does)", LOCAL,
+                         ", with WARP and Tor routes" if routes else "")
                 return
             time.sleep(1)
-        _let_go()
         raise RuntimeError("SearXNG started but did not answer within a minute")
     except Exception as exc:  # noqa: BLE001 - search goes on without it
+        _let_go()
         _state.update(failed_at=time.monotonic(), why=str(exc))
         log.info("web search: DuckDuckGo only, no local SearXNG (%s); trying again in %d minutes", exc, RETRY // 60)
     finally:
@@ -281,6 +388,7 @@ def engines() -> dict[str, object]:
     if enabled() and _state["ready"] and not _answers(LOCAL, timeout=0.5):
         lost()  # the status says what is really running
     if enabled() and _state["ready"]:
+        via = "; Google CSE and Brave through Cloudflare WARP, DuckDuckGo through Tor" if _state.get("routes") else ""
         return {"on": True, "engines": "SearXNG + DuckDuckGo",
-                "note": f"local SearXNG in Docker ({NAME}, 127.0.0.1:{PORT}); it stops when OpenTrain does"}
+                "note": f"local SearXNG in Docker ({NAME}, 127.0.0.1:{PORT}{via}); it stops when OpenTrain does"}
     return {"on": enabled(), "engines": "DuckDuckGo only", "note": status()}
