@@ -46,6 +46,9 @@ async def _serve(host: str, port: int, password: str, register: bool, default: P
         await site.start()
     sock = site._server.sockets[0]  # type: ignore[union-attr]
     real_port = sock.getsockname()[1]
+    from opentrain.kernel.sandbox import register_server
+
+    register_server(real_port)  # candidate and grader shells this process starts cannot reach it
     url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{real_port}"
     from opentrain.server.app import HUB
 

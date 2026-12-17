@@ -59,7 +59,7 @@ async function decideArtifact(id: string, option: string, note: string, sid: str
   if (sid) {
     const said = option ? `${option}.${note ? ` ${note}` : ""}` : `They answered in their own words instead of picking an option: ${note}`;
     await api.post(`/api/session/${sid}/prompt`, {
-      text: `${d?.question} ${said}${go} (decided on ${a.title}, #/a/${a.id})`, decided: true,
+      text: `${d?.question} ${said}${go} (decided on ${a.title}, #/a/${a.id})`, decided: true, said: option ? said : note,
     }).catch(() => toast("Decision saved; the agent will see it next time it looks."));
   }
   return a;
@@ -206,8 +206,12 @@ export function livePages(artifacts: Artifact[] | null, sid: string): { main: Ar
 export function LiveDocument({ shown, headRef, folded }: { shown: Artifact; headRef?: Ref<HTMLHeadingElement>; folded?: boolean }) {
   // A recipe already in use (its run is going) is folded to one line under the run: open it to read it again.
   if (folded) return (
-    <details className="live-doc live-doc-folded" aria-label={shown.title}>
-      <summary><span className="live-doc-k">Recipe in use</span><b>{shown.title}</b><span className="live-doc-more" aria-hidden="true" /></summary>
+    <details className="live-doc live-doc-folded live-disclosure" aria-label={shown.title}>
+      <summary>
+        <span className="live-caption">Recipe in use</span>
+        <span className="live-action"><span>View recipe</span><span>Hide recipe</span></span>
+        <span className="live-preview">{shown.title}</span>
+      </summary>
       <div className="live-doc-body">
         <DocHead a={shown} headRef={headRef} compact />
         <ArtifactFrame id={shown.id} version={shown.version} title={shown.title} />

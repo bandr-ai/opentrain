@@ -236,6 +236,10 @@ def test_stop_stops_the_chats_subagents_and_leaves_its_other_jobs(live):
     assert jobs.get(train["id"])["state"] == "running"
     time.sleep(0.5)  # a cancelled job's result would wake the chat by now
     assert not runner.busy(s["id"]) and not runner._pending(s["id"])
+    # it was told the report would reach it: its next turn reads that none will
+    told = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"]
+    assert len(told) == 1 and f"subagent long ({sub['id']})" in told[0]["parts"][0]["text"]
+    assert "No report will come" in told[0]["parts"][0]["text"]
     jobs.cancel(train["id"], quiet=True)
 
 

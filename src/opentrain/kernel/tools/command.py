@@ -248,9 +248,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     log_file = (cwd / log_path) if log_path else None
     if log_file is not None:
         guard(ctx.project, log_file)
-    if usd_per_hour and not cost_usd:
-        raise ToolError("a job billed by the hour needs cost_usd too: what you expect it to cost in all, the "
-                        "estimate the person approves. The meter shows what it has spent as it runs")
+    if (usd_per_hour or cost_command) and not cost_usd:  # billed either way: priced and approved before it runs
+        raise ToolError("a billed job (usd_per_hour or cost_command) needs cost_usd too: what you expect it to cost "
+                        "in all, the estimate the person approves. The meter shows what it has spent as it runs")
     if (launch := paid_launch(command)) and not (cost_usd and expected_minutes):
         raise ToolError(f"`{launch}` starts work a provider bills, so it cannot run as free or open-ended: give "
                         "cost_usd (what you expect it to cost; it needs an approved plan step of kind `command`) and "
@@ -263,7 +263,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                         "own stop (e.g. `modal app stop <app>`, `runpodctl remove pod <id>`). It runs at the timeout "
                         "and on cancel")
     _Progress(None, cwd, progress_regex, None, None)  # a bad regex fails here, before anything starts
-    paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0)
+    paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
     step = _plan_step(ctx, "command") if paid else None
     ledger, rid = _record(ctx, cost_usd, title)
     source = cost_source or ("estimate" if paid else None)

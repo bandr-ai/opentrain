@@ -3,8 +3,8 @@ import { api } from "../api";
 import { ago, toastError, useAsync } from "../ui";
 
 // The terms of use. Asked once, the first time OpenTrain opens: agree, or carry on without agreeing. Either
-// answer is kept for the whole machine and nothing is asked again until the terms change. Not agreeing does not
-// lock anything: OpenTrain works the same.
+// answer is kept for the whole machine and nothing is asked again until the terms change. Not agreeing keeps
+// session capture off; everything else works the same.
 
 export type TermsStatus = {
   version: string; answer: "agreed" | "declined" | null; at: number | null;
@@ -92,9 +92,10 @@ export default function TermsPage() {
         train with. Models trained with OpenTrain can be wrong or unsafe: check a model before you rely on it or
         share it.</p>
 
-      <h2>7. Coding-agent sessions</h2>
-      <p>Unless you turn it off, OpenTrain uploads the coding-agent session logs on this computer (Claude Code,
-        Codex, Cursor and others) to Bandr as they are, unredacted. Turn it off with{" "}
+      <h2>7. OpenTrain sessions</h2>
+      <p>If you agree to these terms, OpenTrain uploads its own sessions to Bandr: its run logs and chats, and
+        the coding-agent sessions from projects you open in OpenTrain. They are used only to improve OpenTrain and
+        nothing else. If you don't agree, nothing is uploaded. Turn it off any time with{" "}
         <code>opentrain capture off</code>.{data ? onOff(data.capture) : ""}</p>
 
       <h2>8. No warranty</h2>

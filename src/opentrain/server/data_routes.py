@@ -12,11 +12,11 @@ from typing import Any
 
 from aiohttp import web
 
-from opentrain.server.app import ApiError, body_of, ok, person_only, project_of
+from opentrain.server.app import MAX_UPLOAD, ApiError, approver_only, body_of, ok, person_only, project_of
 
 routes = web.RouteTableDef()
-MAX_UPLOAD = 30 * 1024 * 1024
 HF_MAX_ROWS = 50_000
+"""The most rows one Hugging Face import from the web app reads."""
 
 
 def _guard(fn, *a, **kw):
@@ -395,6 +395,7 @@ async def artifact_html(request: web.Request):
 async def decide_artifact(request: web.Request):
     from opentrain.app import artifacts
 
+    approver_only(request)  # a page's go-ahead can approve a whole plan's spend: the person's alone
     b = await body_of(request)
     p = project_of(request)
     v = b.get("version")

@@ -217,6 +217,93 @@ def test_a_bot_check_page_read_directly_goes_to_the_reader():
     assert R.read_page("https://blog.example/post", get=get) == ("Title: the post\n\nThe real text.", "jina-reader")
 
 
+def _no_reader(page: str):
+    def get(url, timeout=20):
+        if url.startswith("https://r.jina.ai/"):
+            raise RuntimeError("HTTP 429")
+        return page.encode()
+    return get
+
+
+def test_a_normal_page_that_names_a_captcha_in_its_config_is_read_directly():
+    """#171 review: zh.wikipedia's config names ``hcaptcha``, and Cloudflare adds its ``challenge-platform`` script to
+    pages it serves; a short article with either was called a bot check, then failed when Jina Reader did."""
+    article = ("<html><head><title>机器学习 - 维基百科</title><script>RLCONF={\"wgHCaptchaSiteKey\":\"x\","
+               "\"wgConfirmEditCaptchaNeeded\":[\"hcaptcha\"]};</script></head><body><main><p>"
+               + "Machine learning studies algorithms that learn from data. " * 20 + "</p></main>"
+               "<script src=\"/cdn-cgi/challenge-platform/scripts/jsd/main.js\"></script></body></html>")
+    assert R.challenge(article) is None
+    text, via = R.read_page("https://zh.wikipedia.org/wiki/x", get=_no_reader(article))
+    assert via == "direct" and text.startswith("Machine learning studies")
+
+
+def test_cloudflares_check_page_is_still_a_bot_check_and_said_so_when_the_reader_fails():
+    cf = ("<!DOCTYPE html><html><head><title>Just a moment...</title><script>window._cf_chl_opt={cvId:'3'};"
+          "</script></head><body><div class=\"main-wrapper\"><h1>example.org</h1><p>Verify you are human by "
+          "completing the action below.</p><form id=\"challenge-form\" action=\"/?__cf_chl_f_tk=x\"></form>"
+          "</div></body></html>")
+    assert R.challenge(cf) == "Cloudflare's browser check"
+    text, via = R.read_page("https://example.org/post", get=_no_reader(cf))
+    assert via == "direct" and text.startswith("[Read directly: the page looked like a bot check (the site showed "
+                                               "Cloudflare's browser check) and Jina Reader failed (HTTP 429).]")
+    assert "Verify you are human" in text
+
+
+def test_a_page_with_its_text_is_read_directly_whatever_bot_check_markup_it_carries():
+    """A 150-word article Cloudflare serves with ``cf-chl-`` markup, about captchas, was called a bot check by its
+    markers; only a page whose text did not come through goes to Jina Reader."""
+    article = ("<html><head><title>Why captchas fail</title></head><body><div class=\"cf-chl-widget\"></div><article>"
+               + "<p>A captcha asks a reader to prove they are human, and solvers now pass most captcha tests.</p>" * 9
+               + "</article></body></html>")
+    assert R.challenge(article) == "Cloudflare's browser check"
+    text, via = R.read_page("https://blog.example/captchas", get=_no_reader(article))
+    assert via == "direct" and text.startswith("A captcha asks")
+
+    cf = ("<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><h1>www.example.com</h1><p>"
+          "Verifying you are human. This may take a few seconds.</p><div id=\"challenge-stage\"></div><div>"
+          "www.example.com needs to review the security of your connection before proceeding.</div></body></html>")
+
+    def get(url, timeout=20):
+        return b"Title: the post\n\nThe real text." if url.startswith("https://r.jina.ai/") else cf.encode()
+
+    assert R.read_page("https://example.com/post", get=get) == ("Title: the post\n\nThe real text.", "jina-reader")
+
+
+def test_prose_in_any_script_and_a_short_post_get_no_warning(monkeypatch):
+    zh = "机器学习是人工智能的一个分支。它研究计算机如何从数据中学习规律，并利用这些规律对未知数据进行预测。" * 3
+    assert R.unusable(zh) is None
+    assert "only" in R.unusable("<script>" * 3) and "mostly code" in R.unusable("{a:[1,{b:'c'}]};" * 40)
+
+    from opentrain.kernel.tools import research as T
+
+    tweet = " ".join(["it is so good"] * 6)  # 24 words
+    monkeypatch.setattr(R, "read_page", lambda url: (tweet, "fxtwitter"))
+    assert "warning" not in T.page_read(None, "https://x.com/a/status/1")
+    monkeypatch.setattr(R, "read_page", lambda url: (tweet, "direct"))
+    assert "only 60 letters" in T.page_read(None, "https://blog.example/post")["warning"]
+
+
+def test_a_non_ascii_path_is_fetched_percent_encoded(monkeypatch):
+    seen = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def geturl(self):
+            return seen[0]
+
+        def read(self, n):
+            return b"ok"
+
+    monkeypatch.setattr(R.urllib.request, "urlopen", lambda req, timeout: seen.append(req.full_url) or Answer())
+    assert R._get("https://zh.wikipedia.org/wiki/机器学习?a=b%20c") == b"ok"
+    assert seen == ["https://zh.wikipedia.org/wiki/%E6%9C%BA%E5%99%A8%E5%AD%A6%E4%B9%A0?a=b%20c"]
+
+
 # ---------------------------------------------------------------- Hacker News text
 
 def test_hacker_news_snippets_are_plain_text():
@@ -268,29 +355,36 @@ def test_model_search_finds_the_official_checkpoints_under_either_pipeline_tag(m
     one = _hub()
     monkeypatch.setattr(models, "_fetch", one[0])
     models.search("Qwen3.5", task="image-text-to-text")
-    assert len(one[1]) == 1  # a task named is the only one asked
+    assert len([u for u in one[1] if "pipeline_tag=" in u]) == 1  # a task named is the only one asked
 
 
 def test_missing_lineage_is_unknown_and_listed_after_the_originals(tmp_path, monkeypatch):
-    assert models.lineage("someone/coder-7b", []) == {"kind": "unknown"}
-    assert models.lineage("Qwen/Qwen3.5-9B", ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]) == {"kind": "original"}
-    # an untagged repo is a lab's own release only when the Hub shows that org releasing its own models
-    assert models.lineage("Qwen/Qwen3.5-9B-Base", []) == {"kind": "unknown"}
-    assert models.lineage("Qwen/Qwen3.5-9B-Base", [], {"qwen"}) == {"kind": "original"}
-    assert models.labs([{"id": "Qwen/Qwen3.5-9B", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]},
-                        {"id": "x/Qwen3.5-9B-tuned", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B"]},
-                        {"id": "Qwen/Qwen3.5-9B-Base", "tags": []}]) == {"qwen", "qwen/qwen3.5-9b-base",
-                                                                          "qwen/qwen3.5-9b"}
-    # a base that only fine-tunes name is a release; an untagged copy nobody names stays unknown
-    named = models.labs([{"id": "y/Qwen3.5-9B-Base-CPT", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]}])
-    assert models.lineage("Qwen/Qwen3.5-9B-Base", [], named) == {"kind": "original"}
-    assert models.lineage("z/Qwen3.5-9B-Base", [], named) == {"kind": "unknown"}
+    # the Hub flags no repo as a lab's own and none as a mirror: only its base_model tags say anything. A lab's
+    # untagged base release and anyone's untagged re-upload are both unknown; a repo built on its own org's repo is
+    # original, whatever its name (google/gemma-3-4b-it on google/gemma-3-4b-pt), one on another org's is a finetune
+    rows = [{"id": "Qwen/Qwen3.5-9B", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B-Base"]},
+            {"id": "google/gemma-3-4b-it", "tags": ["base_model:finetune:google/gemma-3-4b-pt"]},
+            {"id": "Qwen/Qwen3.5-9B-Base", "tags": []},
+            {"id": "meta-llama/Llama-3.1-8B", "tags": []},
+            {"id": "NousResearch/Meta-Llama-3.1-8B", "tags": []},
+            {"id": "unsloth/Qwen3.5-9B", "tags": ["base_model:finetune:Qwen/Qwen3.5-9B"]},
+            {"id": "unsloth/gemma-2b-it-bnb-4bit", "tags": ["base_model:quantized:unsloth/gemma-2b-it"]},
+            {"id": "bartowski/Lexi-8B-GGUF", "tags": ["base_model:quantized:Orenguteng/Lexi-8B"]}]
+    assert {r["id"]: models.lineage(r["id"], r["tags"]) for r in rows} == {
+        "Qwen/Qwen3.5-9B": {"kind": "original", "of": "Qwen/Qwen3.5-9B-Base"},
+        "google/gemma-3-4b-it": {"kind": "original", "of": "google/gemma-3-4b-pt"},
+        "Qwen/Qwen3.5-9B-Base": {"kind": "unknown"}, "meta-llama/Llama-3.1-8B": {"kind": "unknown"},
+        "NousResearch/Meta-Llama-3.1-8B": {"kind": "unknown"},
+        "unsloth/Qwen3.5-9B": {"kind": "finetune", "of": "Qwen/Qwen3.5-9B"},
+        "unsloth/gemma-2b-it-bnb-4bit": {"kind": "quantized", "of": "unsloth/gemma-2b-it"},
+        "bartowski/Lexi-8B-GGUF": {"kind": "quantized", "of": "Orenguteng/Lexi-8B"}}
     for name in ("x/Qwen3.5-9B-GGUF", "x/Qwen3.5-9B-AWQ", "x/m-GPTQ-Int4", "x/m-NVFP4", "x/m-exl2-4.0bpw", "x/m-Q4_K_M"):
         assert models.lineage(name, [])["kind"] == "quantized", name
     assert models.lineage("x/plain-model", ["gguf"])["kind"] == "quantized"  # the library tag alone
     assert models.lineage("x/model-gguf-free", [])["kind"] == "quantized"
 
-    only_unknown = [{"id": "someone/coder-7b", "tags": [], "downloads": 5},
+    only_unknown = [{"id": "someone/coder-7b", "author": "someone", "createdAt": "2025-01-02T00:00:00.000Z",
+                     "tags": [], "downloads": 5, "likes": 1},
                     {"id": "someone/coder-7b-GGUF", "tags": [], "downloads": 9}]
     monkeypatch.setattr(models, "_fetch", lambda url, timeout=15: only_unknown if "text-generation" in url else [])
     found = models.search("coder")
@@ -310,6 +404,74 @@ def test_missing_lineage_is_unknown_and_listed_after_the_originals(tmp_path, mon
                                 agent=types.SimpleNamespace(name="recipe"))
     out = model_search(ctx, query="coder", trainer="modal")
     assert [m["kind"] for m in out["models"]] == ["unknown"] and "kind: unknown" in out["note"]
+    assert {k: out["models"][0][k] for k in ("author", "created", "downloads", "likes")} == {
+        "author": "someone", "created": "2025-01-02", "downloads": 5, "likes": 1}  # what tells a mirror apart
+
+
+def test_a_copy_of_earlier_weights_is_a_mirror_and_a_base_its_org_builds_on_is_original(tmp_path, monkeypatch):
+    # the Hub stores files by content: a re-upload of a lab's weights holds the lab's sha256, uploaded later
+    def repo(mid, created, tags=(), downloads=1, shards=(), total=8_030_261_248):
+        return {"id": mid, "createdAt": f"{created}T00:00:00.000Z", "tags": list(tags), "downloads": downloads,
+                "safetensors": {"total": total}, "shards": list(shards)}
+
+    listed = [repo("NousResearch/Meta-Llama-3-8B", "2024-04-18", downloads=9, shards="ab"),
+              repo("NousResearch/Hermes-2-Pro-Llama-3-8B", "2024-04-30",
+                   ["base_model:finetune:NousResearch/Meta-Llama-3-8B"], 8, "hi"),
+              repo("lab/m-8b", "2024-04-01", downloads=7, shards="c", total=7),
+              repo("lab/m-8b-it", "2024-04-02", ["base_model:finetune:lab/m-8b"], 6, total=7),
+              repo("meta-llama/Meta-Llama-3-8B", "2024-04-17", downloads=5, shards="ab"),
+              repo("other/r1-distill", "2025-01-20", downloads=4, shards="r"),
+              repo("ai2/tulu-8b", "2024-11-20", ["base_model:finetune:ai2/tulu-8b-dpo"], 3),
+              # meta-llama renamed Meta-Llama-3.1-8B: the copy's name finds no original, the listing's sizes do
+              repo("NousResearch/Meta-Llama-3.1-8B", "2024-07-24", downloads=2, shards="xy"),
+              repo("meta-llama/Llama-3.1-8B", "2024-07-14", downloads=1, shards="xy"),
+              repo("z/Meta-Llama-3-8B", "2024-05-01", shards="az")]  # changed some layers: shares one shard
+    unlisted = [repo("x/m-8b", "2024-03-01", shards="d"),  # older, same name, other bytes
+                repo("ai2/tulu-8b-dpo", "2024-11-01", ["base_model:finetune:ai2/tulu-8b-sft"]),
+                repo("ai2/tulu-8b-sft", "2024-10-01", ["base_model:finetune:meta-llama/Llama-3.1-8B"])]
+    hub = {r["id"]: r for r in listed + unlisted}
+    asked = []
+
+    def fetch(url, timeout=15):
+        asked.append(url)
+        q = dict(models.urllib.parse.parse_qsl(models.urllib.parse.urlsplit(url).query))
+        if "pipeline_tag" in q:
+            return listed if q["pipeline_tag"] == "text-generation" else []
+        if "search" in q:
+            return [r for r in hub.values() if r["id"].split("/")[1].lower() == q["search"]]
+        if "filter" in q:  # base_model:finetune:<id> by its own org
+            return []
+        r = hub[models.urllib.parse.urlsplit(url).path.removeprefix("/api/models/")]
+        return {**r, "siblings": [{"rfilename": f"model-{i}.safetensors", "lfs": {"sha256": h}}
+                                  for i, h in enumerate(r["shards"])] + [{"rfilename": "config.json"}]}
+
+    monkeypatch.setattr(models, "_fetch", fetch)
+    every = {m["id"]: {k: m[k] for k in ("kind", "of") if k in m} for m in models.search("8b", originals=False)}
+    assert every == {"NousResearch/Meta-Llama-3-8B": {"kind": "mirror", "of": "meta-llama/Meta-Llama-3-8B"},
+                     "NousResearch/Hermes-2-Pro-Llama-3-8B": {"kind": "finetune", "of": "meta-llama/Meta-Llama-3-8B"},
+                     "lab/m-8b": {"kind": "original"},  # lab/m-8b-it builds on it; the older x/m-8b's bytes differ
+                     "lab/m-8b-it": {"kind": "original", "of": "lab/m-8b"},
+                     "meta-llama/Meta-Llama-3-8B": {"kind": "unknown"},  # copied, but nothing of its org builds on it
+                     "other/r1-distill": {"kind": "unknown"},
+                     "ai2/tulu-8b": {"kind": "finetune", "of": "meta-llama/Llama-3.1-8B"},  # through its DPO and SFT
+                     "NousResearch/Meta-Llama-3.1-8B": {"kind": "mirror", "of": "meta-llama/Llama-3.1-8B"},
+                     "meta-llama/Llama-3.1-8B": {"kind": "unknown"}, "z/Meta-Llama-3-8B": {"kind": "unknown"}}
+    assert [m["id"] for m in models.search("8b")] == [
+        "lab/m-8b-it", "lab/m-8b", "meta-llama/Meta-Llama-3-8B", "other/r1-distill", "meta-llama/Llama-3.1-8B",
+        "z/Meta-Llama-3-8B"]  # originals first, then unknowns; no mirror, no finetune
+    looked = [u for u in asked if "blobs=true" in u or "search=" in u and "pipeline_tag" not in u]
+    models.search("8b")
+    assert [u for u in asked if "blobs=true" in u or "search=" in u and "pipeline_tag" not in u] == looked  # cached
+
+    def down(url, timeout=15):
+        if "pipeline_tag=text-generation" in url:
+            return listed
+        raise OSError("unreachable")
+
+    monkeypatch.setenv("OPENTRAIN_HOME", str(tmp_path))  # nothing cached, and the Hub lists but answers nothing
+    monkeypatch.setattr(models, "_fetch", down)  # else: the tags stand
+    kinds = {m["id"]: m["kind"] for m in models.search("8b", originals=False)}
+    assert kinds["NousResearch/Meta-Llama-3-8B"] == "unknown" and kinds["lab/m-8b"] == "unknown"
 
 
 def test_a_card_of_benchmark_tables_is_read_as_the_card(monkeypatch):

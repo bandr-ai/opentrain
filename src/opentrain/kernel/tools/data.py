@@ -304,6 +304,11 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
         out["note"] = f"took the first {remote_limit} rows of the source; pass limit to take more (up to 50,000)"
     elif path and limit and total > int(limit):
         out["note"] = f"took {limit} of the file's {total} rows"
+    dup = int(r.get("duplicates") or 0)
+    if dup and dup >= int(r.get("added_train") or 0) + int(r.get("added_heldout") or 0):
+        out["warning"] = (f"{dup} rows were dropped as duplicates: they share a prompt with a row already kept. If "
+                          "each row is its own record, import again under a new name with input_template naming the "
+                          "fields that tell them apart")
     grader = _ds(ctx).meta(name).get("grader") or {}
     if grader.get("type", "judge") == "judge" and len(grader) <= 1:  # still the default judge
         hint = suggest_grader(_ds(ctx).rows(name))
@@ -366,11 +371,16 @@ def dataset_add(ctx: ToolContext, name: str, rows: list[dict[str, Any]], descrip
 def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, system: str | None = None,
                  grader: dict[str, Any] | None = None, remove_ids: list[str] | None = None,
                  inference: dict[str, Any] | None = None,
-                 label: dict[str, str] | None = None) -> Any:
+                 label: dict[str, str] | None = None, delete: bool = False) -> Any:
     from opentrain.evals.graders import check, describe
 
     ds = _ds(ctx)
     out: dict[str, Any] = {}
+    if delete:  # a wrong import goes away instead of staying as a dataset marked "do not use"
+        if _evaluated(ctx, name):
+            raise ToolError(f"{name} has a held-out eval on record, so it stays: scores on it must stay checkable")
+        _err(ds.delete)(name)
+        return {"deleted": name}
     if grader is not None:
         if _evaluated(ctx, name):
             raise ToolError(f"{name} already has a held-out eval on record, so its grader is fixed: a grader is "
@@ -575,9 +585,16 @@ def _heldout_slot_free(ctx: ToolContext, name: str, model: str) -> None:
 
 
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
-                 split: str = "heldout", ids: list[str] | None = None, batched: bool | None = None) -> ToolResult:
+                 split: str | None = None, ids: list[str] | None = None, batched: bool | None = None) -> ToolResult:
     from opentrain.evals.datasets import admit, run
 
+    sub = bool((ctx.project.session(ctx.session_id) or {}).get("parent_id"))
+    if sub and split == "heldout":
+        # a held-out eval pins the judge and takes one of the few slots the gate reads: the chat's own agent
+        # decides when to spend them, not a subagent checking the data it built
+        raise ToolError("a subagent evaluates on training rows only (split=train); the held-out evals, which the "
+                        "gate reads, are the chat's own agent's to run")
+    split = split or ("train" if sub else "heldout")
     if split not in ("heldout", "train"):
         raise ToolError("split is heldout or train")
     if ids and split != "train":
@@ -608,10 +625,9 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                       f"rows of {name}, graded", about="version" if is_version(model) else "base",
                       planned=split == "heldout")
 
-    from opentrain.kernel.runspace import training_set
-    from opentrain.kernel.tools.train import tf_run_id
+    from opentrain.evals.overlap import trained_on
 
-    trained_on = training_set(state, tf_run_id(ctx))[0]
+    trained = trained_on(state, model)  # a base model or a prompt version saw none: no overlap is claimed
 
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
@@ -623,7 +639,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
         from opentrain.evals.overlap import for_eval
 
         try:
-            if ov := for_eval(state, rec, trained_on):
+            if trained and (ov := for_eval(state, rec, trained)):
                 out["overlap"] = ov
         except Exception as e:  # noqa: BLE001 - a fact about the result, never a reason to lose it
             logging.getLogger("opentrain").warning("%s: overlap not counted: %s", rec["id"], e)
@@ -1109,9 +1125,12 @@ async def dataset_peek(ctx: ToolContext, hf: str | None = None, config: str | No
                        query: str | None = None, where: str | None = None, stats: bool = True,
                        kaggle: str | None = None) -> Any:
     from opentrain.data.datasets import peek_hf, peek_kaggle
+    from opentrain.kernel.tools.research import leaves
 
     if bool(hf) == bool(kaggle):
         raise ToolError("give one dataset: hf=<owner/name> or kaggle=<owner/name>")
+    if why := leaves(ctx, [x for x in (query, where) if x]):
+        raise ToolError(why)
     if kaggle:
         return await asyncio.to_thread(_err(peek_kaggle), kaggle)
 
@@ -1817,9 +1836,11 @@ def tools() -> list[Tool]:
           "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL; command: prints a 0-1 score, "
           "or set exit_code: true; a grader that passes an empty or wrong answer is refused. remove_ids: rows to "
           "remove; label: reference answers ({row_id: answer}); `inference` ({thinking: bool, max_tokens}): how "
-          "every model answers this dataset in evals, the same for the base and each trained version.",
+          "every model answers this dataset in evals, the same for the base and each trained version. delete: true removes "
+          "a dataset made by mistake (one with no held-out eval on record).",
           S({"name": {"type": "string"}, "description": {"type": "string"}, "system": {"type": "string"},
              "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}}, "inference": obj,
+             "delete": {"type": "boolean"},
              "label": {"type": "object", "additionalProperties": {"type": "string"}}}, ["name"]),
           dataset_edit, permission=lambda a: [], changes_state=True),
         T("dataset_label", "Job: write reference answers for training rows with a teacher model (distillation). "
@@ -1863,14 +1884,11 @@ def tools() -> list[Tool]:
           "result says what each step dropped and the recipe's hash. Checks held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps. "
           "Start at the method most likely to meet the goal on the evidence (the designed recipe, a measurement, "
           "what the person asked); `run ladder` climbs several in order. "
-          "Refused before the chat has a designed recipe (`recipe design`), unless skip_reason says why.",
+          "Refused before the chat has a designed recipe (`recipe design`).",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["prompt", "sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "settings": obj, "smoke": {"type": "boolean", "description": "about 5 steps on the same GPU, batch "
-                                        "and sequence length first, a few cents; needed after two failed runs"},
-             "skip_reason": {"type": "string", "description": "why this run starts where it does: the person's "
-                             "own words when they asked for this method (\"just do RL\"), or what was measured; "
-                             "recorded with the run"}},
+                                        "and sequence length first, a few cents; needed after two failed runs"}},
             ["name"]), dataset_train, permission=lambda a: []),
         T("prompt_version", "A version that is a model with a hand-written system prompt (system), or a file such as "
           "the repo's CLAUDE.md (path): a baseline training must beat. model: a target (modal/<base>), "

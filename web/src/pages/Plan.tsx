@@ -92,6 +92,7 @@ export function PlanView({ sid }: { sid: string }) {
       const labels = p.steps.filter((s) => s.skipped).map((s) => s.label);
       await api.post(`/api/session/${encodeURIComponent(sid)}/prompt`, {
         text: `Plan approved. Dropped: ${labels.length ? labels.join("; ") : "none"}. Run the approved steps.`, decided: true,
+        said: "", approved: p.steps.filter((s) => !s.skipped).map((s) => s.label),
       }).catch(() => toast("Plan approved; the agent will see it next time it looks."));
     } catch (e) { toastError(e); } finally { setBusy(false); }
   };
@@ -108,7 +109,10 @@ export function PlanView({ sid }: { sid: string }) {
         <div className="plan-top">
           <h2 className="plan-title">{headline}</h2>
           <span className="plan-nums">{pending
-            ? <>{money(totals.keepUsd)}{minutes > 0 && <> · {hours(minutes)}{parallel.length > 1 ? " total step time" : ""}</>}</>
+            ? <>
+                <span>Estimated cost <b>{money(totals.keepUsd)}</b></span>
+                {minutes > 0 && <span>{parallel.length > 1 ? "Total step time" : "Est. time"} <b>{hours(minutes)}</b></span>}
+              </>
             : <>{done}/{groups.length} · {money(spent || plan.spent_usd)} of {money(plan.estimate_usd)}
               {plan.approved_by === "autonomous" && <span className="plan-auto" title="Autonomous mode was on: OpenTrain approved this plan itself"> · approved automatically</span>}</>}</span>
         </div>
@@ -145,28 +149,45 @@ export function PlanView({ sid }: { sid: string }) {
   );
 }
 
-// outcome first: the person is agreeing to a result, and the rest says what it rests on
-const BRIEF_ROWS = [["done", "done when"], ["for", "for"], ["data", "from"], ["limits", "within"]] as const;
+const BRIEF_ROWS = [
+  ["done", "Target", <><circle cx="10" cy="10" r="8"/><circle cx="10" cy="10" r="4.5"/><circle cx="10" cy="10" r="1" fill="currentColor"/></>],
+  ["for", "Use case", <path d="M3 6h14l-3-3m3 11H3l3 3"/>],
+  ["data", "Training data", <><ellipse cx="10" cy="5" rx="7" ry="3"/><path d="M3 5v10a7 3 0 0 0 14 0V5M3 10a7 3 0 0 0 14 0"/></>],
+  ["limits", "Constraints", <><path d="M2 6h3m4 0h9M2 14h9m4 0h3"/><circle cx="7" cy="6" r="2"/><circle cx="13" cy="14" r="2"/></>],
+] as const;
 
-/** Inside the plan's card, in the Live card's mono: what it is for, as short rows, then what the agent took for
- *  granted, each a click (while it waits) that starts the correction in the chat, then what changed. */
 function Brief({ plan, rest, pending }: { plan: Plan; rest: string; pending: boolean }) {
   const rows = BRIEF_ROWS.filter(([k]) => plan.brief?.[k]);
-  const assumes = plan.assumes || [];
-  const more = rest || plan.recipe;
-  if (!rows.length && !assumes.length && !plan.change && !more) return null;
+  const assumptions = plan.assumes || [];
+  if (!rows.length && !assumptions.length && !plan.change && !rest && !plan.recipe) return null;
   return (
     <div className="plan-body">
-      {rows.map(([k, label]) => <div key={k} className="plan-row"><span>{label}</span><p>{plan.brief![k]}</p></div>)}
-      {assumes.length > 0 && <div className="plan-row plan-assumes"><span>{pending ? "check" : "assumed"}</span><div>
-        {assumes.map((a) => pending
-          ? <button key={a} type="button" className="plan-assume" onClick={() => fillComposer(`Not quite: "${a}". Actually, `)}>
-              <span>{a}</span><em>not right?</em></button>
-          : <p key={a}>{a}</p>)}
-      </div></div>}
-      {plan.change && <div className="plan-row plan-changed"><span>changed</span><p>{plan.change}</p></div>}
-      {more && <details className="plan-more"><summary>full brief</summary>
-        {plan.recipe && <p>recipe: {plan.recipe}</p>}{rest && <p>{rest}</p>}</details>}
+      {rows.length > 0 && <dl className="plan-facts">
+        {rows.map(([key, label, icon]) => (
+          <div key={key} className={key === "done" ? "plan-target" : undefined}>
+            <dt>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+                strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{icon}</svg>
+              {label}
+            </dt>
+            <dd>{plan.brief![key]}</dd>
+          </div>
+        ))}
+      </dl>}
+      {plan.change && <div><h3>What changed</h3><p>{plan.change}</p></div>}
+      {assumptions.length > 0 && <section className="plan-review">
+        <h3>{pending ? "Review before approving" : "Assumptions"} <span>{assumptions.length}</span></h3>
+        <ul>{assumptions.map((a, i) => <li key={i}>
+          {pending ? <button type="button" className="plan-assume"
+            onClick={() => fillComposer(`Not quite: "${a}". Actually, `)}>
+            <span>{a}</span><strong>Edit</strong></button> : <p>{a}</p>}
+        </li>)}</ul>
+      </section>}
+      {(rest || plan.recipe) && <details className="plan-more">
+        <summary>{rest ? "Full brief" : "Recipe details"}</summary>
+        {rest && <p>{rest}</p>}
+        {plan.recipe && <p className="plan-recipe">Recipe <code>{plan.recipe}</code></p>}
+      </details>}
     </div>
   );
 }

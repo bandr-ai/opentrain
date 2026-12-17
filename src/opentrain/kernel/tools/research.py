@@ -5,7 +5,10 @@ for an error it has not seen.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import urllib.parse
+from pathlib import Path
 from typing import Any
 
 from opentrain.kernel.tool import Tool, ToolError, schema
@@ -142,21 +145,28 @@ def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
     return out
 
 
-ROWS_SEEN = 60
-"""How many of the texts `data sample` showed the recipe agent are kept for the outbound check."""
+SEEN_MAX = 200_000
+"""How many phrases of the person's rows the recipe agent read are kept for the outbound check (one `data sample`
+adds a few thousand); past it, the oldest go."""
 
 
-def rows_seen(ctx, texts: list[str] | None = None) -> list[str]:
-    """The person's rows the recipe agent read here (``data sample``), kept so no query carries them off this
-    machine; ``texts`` adds to them."""
+def _phrase(gram: str) -> str:
+    return hashlib.blake2b(gram.encode(), digest_size=8).hexdigest()
+
+
+def rows_seen(ctx, texts: list[str] | None = None) -> set[str]:
+    """Every 6-word phrase (hashed) of the person's rows the recipe agent read here (``data sample``), kept so no
+    query carries them off this machine; ``texts`` adds to them."""
     if not getattr(ctx, "session_id", None):
-        return []
-    meta = dict((ctx.project.session(ctx.session_id) or {}).get("metadata") or {})
-    kept = list(meta.get("recipe_rows") or [])
-    if texts:
-        kept = [*kept, *texts][-ROWS_SEEN:]
-        ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "recipe_rows": kept}})
-    return kept
+        return set()
+    f = Path(ctx.project.state) / "recipe-seen" / f"{ctx.session_id}.txt"
+    with session_lock(ctx.session_id):
+        kept = f.read_text().split() if f.is_file() else []
+        if texts:
+            kept = list(dict.fromkeys([*kept, *(_phrase(g) for t in texts for g in R._shingles(t))]))[-SEEN_MAX:]
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("\n".join(kept))
+    return set(kept)
 
 
 def leaves(ctx, queries: list[str]) -> str | None:
@@ -165,7 +175,7 @@ def leaves(ctx, queries: list[str]) -> str | None:
     if R.leaks(queries, _sealed_texts(ctx)):
         return ("a query repeats text from a sealed task; describe the method and the failure in your own words, "
                 "without the task's wording")
-    if R.leaks(queries, rows_seen(ctx)):
+    if {_phrase(g) for q in queries for g in R._shingles(q)} & rows_seen(ctx):
         return "a query repeats a row of the person's data; describe the task in your own words"
     return None
 
@@ -199,6 +209,9 @@ def page_read(ctx, url: str) -> Any:
     """A page a search found, as plain text: a model card, dataset card, README, blog post, Reddit thread or X post."""
     if not url.startswith(("http://", "https://")):
         raise ToolError("url is a link (https://...) to a page: a card, a README, a post, a thread")
+    parts = urllib.parse.urlsplit(url)
+    if why := leaves(ctx, [urllib.parse.unquote_plus(f"{parts.path} {parts.query}")]):
+        raise ToolError(why)
 
     def read() -> Any:
         try:
@@ -206,8 +219,9 @@ def page_read(ctx, url: str) -> Any:
         except Exception as exc:  # noqa: BLE001 - a page that does not answer is said plainly, not a crash
             raise ToolError(f"{url} did not answer: {str(exc)[:160]}") from None
         # the text always comes back: whether it is worth reading is the agent's call; a page that looks like
-        # navigation or embedded JSON carries a warning saying so (a card as its author wrote it never does)
-        why = None if via in ("hf-raw-card", "hf-card-data") else R.unusable(text)
+        # navigation or embedded JSON carries a warning saying so (a card as its author wrote it, a post or a
+        # thread read through its API never does)
+        why = None if via in ("hf-raw-card", "hf-card-data", "fxtwitter", "arctic-shift") else R.unusable(text)
         return {"url": url, "via": via, "text": text[:PAGE_CHARS], "clipped": len(text) > PAGE_CHARS,
                 **({"warning": why} if why else {})}
 

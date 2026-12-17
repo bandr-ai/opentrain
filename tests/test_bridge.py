@@ -141,6 +141,96 @@ def test_a_call_is_remembered_across_a_server_restart(tmp_path):
     assert [r["id"] for r in Store(tmp_path).find("repeat")] == [cut]
 
 
+def test_a_call_the_shutdown_cut_off_after_it_began_is_not_run_again(tmp_path):
+    """The server stopping cancels a call in flight: once its tool began, a replay after the restart must not run
+    it again; one that never began (the agent wrote first, cancelled before it ran) is forgotten as before."""
+    import asyncio
+
+    from opentrain.kernel.loop import RESTARTED_CALL, Repeats
+    from opentrain.kernel.store import Store
+    from opentrain.kernel.tool import ToolResult
+
+    began, waiting = Repeats.key("ses", "job_start", {}, "toolu_A"), Repeats.key("ses", "job_start", {}, "toolu_B")
+    stopping = asyncio.Event()
+    repeats = Repeats(Store(tmp_path), stopping=stopping.is_set)
+
+    async def cut_off(key, begin):
+        async def launch():
+            if begin:
+                repeats.begin(key)
+            await asyncio.sleep(3600)
+        t = asyncio.create_task(repeats.once(key, launch))
+        await asyncio.sleep(0.01)
+        stopping.set()
+        t.cancel()
+        await asyncio.gather(t, return_exceptions=True)
+
+    asyncio.run(cut_off(began, True))
+    asyncio.run(cut_off(waiting, False))
+    assert [r["id"] for r in Store(tmp_path).find("repeat")] == [began]
+    after, ran = Repeats(Store(tmp_path)), []
+
+    async def again():
+        ran.append(1)
+        return ToolResult("started")
+
+    assert asyncio.run(after.once(began, again)).output == RESTARTED_CALL and ran == []
+    assert asyncio.run(after.once(waiting, again)).output == "started"
+
+
+def test_a_call_resumed_under_a_new_id_is_told_it_was_interrupted_once(tmp_path):
+    """A resumed Claude Code session re-issues the call cut by a restart under a new tool-use id: it is told the
+    original was interrupted instead of run; sent again after that, it runs."""
+    import asyncio
+
+    from opentrain.kernel.loop import Repeats
+    from opentrain.kernel.store import Store
+    from opentrain.kernel.tool import ToolResult
+
+    args, ran = {"steps": 4}, []
+    same = Repeats.key("ses", "job_start", args, "")
+    Store(tmp_path).create("repeat", {"id": Repeats.key("ses", "job_start", args, "toolu_A"), "made": 0.0,
+                                      "same": same})  # in flight when the server stopped
+    after = Repeats(Store(tmp_path))
+
+    async def launch():
+        ran.append(1)
+        return ToolResult("started")
+
+    told = asyncio.run(after.once(Repeats.key("ses", "job_start", args, "toolu_B"), launch, same))
+    assert "in progress when the server restarted" in told.output and told.metadata["error"] and ran == []
+    assert asyncio.run(after.once(Repeats.key("ses", "job_start", args, "toolu_C"), launch, same)).output == "started"
+
+
+def test_a_cut_call_made_again_an_hour_after_the_restart_is_told_once_then_runs(tmp_path, monkeypatch):
+    """A resumed chat may re-issue a cut call long after the restart: it is still told, once, under its own id or a
+    new one; the call after that runs."""
+    import asyncio
+
+    from opentrain.kernel import loop
+    from opentrain.kernel.loop import Repeats
+    from opentrain.kernel.store import Store
+    from opentrain.kernel.tool import ToolResult
+
+    args, ran = {"steps": 4}, []
+    same, first = Repeats.key("ses", "job_start", args, ""), Repeats.key("ses", "job_start", args, "toolu_A")
+    for key in (first, Repeats.key("ses", "eval_request", args, "toolu_E")):
+        Store(tmp_path).create("repeat", {"id": key, "made": 0.0, "same": same if key == first else None})
+    monkeypatch.setattr(loop, "_now", lambda: 1000.0)
+    after = Repeats(Store(tmp_path))  # startup: both marked interrupted at 1000
+
+    async def launch():
+        ran.append(1)
+        return ToolResult("started")
+
+    monkeypatch.setattr(loop, "_now", lambda: 1000.0 + 3600)
+    eval_key = Repeats.key("ses", "eval_request", args, "toolu_E")
+    assert "in progress when the server restarted" in asyncio.run(after.once(eval_key, launch)).output
+    assert asyncio.run(after.once(eval_key, launch)).output == "started"
+    told = asyncio.run(after.once(Repeats.key("ses", "job_start", args, "toolu_B"), launch, same))
+    assert "in progress when the server restarted" in told.output and ran == [1]
+
+
 def test_every_operation_is_costly_read_or_a_cheap_write():
     """A new operation must be sorted, or a costly one would run twice on a replay (``Repeats`` checks ``COSTLY``)."""
     from opentrain.ot import CHEAP_WRITES, COSTLY, HELP, READS, VERBS

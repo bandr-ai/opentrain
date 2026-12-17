@@ -3,8 +3,8 @@ every framework.
 
 ``python spec_run.py spec.json rows.jsonl <adapter dir>``, with the researched spec at ``OT_FRAMEWORK_SPEC``
 (``/root/framework.json`` where the execution backend ships it; Modal today). Nothing here is tied to a provider:
-it needs a shell, the spec's packages and GPUs, and writes only to its work folder and the adapter folder. SFT,
-with a PEFT adapter as the output.
+it needs a shell, the spec's packages and GPUs, and writes only to its work folder and the adapter folder. SFT, RL
+(scored by ``opentrain_reward.py``, the dataset's grader) and OPD (from a teacher), a PEFT adapter as the output.
 It writes the training set in the format the spec names, writes the spec's files, runs its setup lines and then its
 command with the placeholders filled in (paths and numbers quoted for the shell), turns the framework's own log
 into OpenTrain step events (loss and step counts, whatever the framework prints them like), and copies the PEFT
@@ -31,6 +31,7 @@ FRAMEWORK = Path(os.environ.get("OT_FRAMEWORK_SPEC", "/root/framework.json"))
 WORK = Path(os.environ.get("OT_FRAMEWORK_WORK", "/tmp/ot/framework"))
 LOSS = re.compile(r"""['"]?\b(?:train_)?loss['"]?\s*[:=]\s*([0-9]+(?:\.[0-9]+)?(?:e-?\d+)?)""", re.I)
 STEP = re.compile(r"""\b(\d+)\s*/\s*(\d+)\b""")
+REWARD = re.compile(r"""['"]?\b(?:train_|rewards/\w+/)?reward(?:_mean|/mean)?['"]?\s*[:=]\s*(-?[0-9]+(?:\.[0-9]+)?(?:e-?\d+)?)""", re.I)
 
 
 def data_rows(rows: list[dict[str, Any]], fmt: str) -> list[dict[str, Any]]:
@@ -43,13 +44,24 @@ def data_rows(rows: list[dict[str, Any]], fmt: str) -> list[dict[str, Any]]:
         tools = r.get("tools")
         if isinstance(tools, str):
             tools = json.loads(tools)
+        # the run's thinking switch, as the host stamped it (``modal_backend.template_rows``): TRL-style trainers
+        # render each example with it, so without it the template's own default (often thinking on) is trained
+        kw = {"chat_template_kwargs": dict(r["chat_template_kwargs"])} if r.get("chat_template_kwargs") else {}
         if fmt == "prompt_completion":
-            out.append({"prompt": msgs[:-1], "completion": msgs[-1:]})
+            out.append({"prompt": msgs[:-1], "completion": msgs[-1:], **kw})
         else:
-            out.append({"messages": msgs, **({"tools": tools} if tools else {})})
+            out.append({"messages": msgs, **({"tools": tools} if tools else {}), **kw})
     if not out:
         raise ValueError("no training examples ending with the assistant's answer")
     return out
+
+
+HERE = Path(__file__).resolve().parent
+
+
+def prompt_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """RL and OPD's prompts: ``{prompt: chat messages, reference: the answer}``, one a line."""
+    return [{"prompt": x["prompt"], "reference": x["reference"]} for x in common.prompts(rows)]
 
 
 def values(spec: dict[str, Any], fw: dict[str, Any], work: Path) -> dict[str, str]:
@@ -58,7 +70,11 @@ def values(spec: dict[str, Any], fw: dict[str, Any], work: Path) -> dict[str, st
          "workdir": str(work), "epochs": spec.get("epochs"), "lr": spec.get("learning_rate"),
          "lora_rank": spec.get("lora_rank"), "batch_size": spec.get("batch_size"),
          "max_tokens": spec.get("max_tokens"), "gpus": int(extra.get("gpus") or fw.get("gpus") or 1),
-         "seed": int(extra.get("seed", 0))}
+         "seed": int(extra.get("seed", 0)), "reward": str(HERE / "opentrain_reward.py"), "reward_dir": str(HERE)}
+    if (spec.get("method") or "sft") != "sft":
+        s = common.settings(spec)
+        v.update({k: s.get(k) for k in ("steps", "samples", "prompts_per_step", "max_new_tokens", "temperature")})
+        v["teacher"] = s.get("teacher") or extra.get("teacher")
     for name in fw.get("applies") or []:
         if name in extra:
             v[f"setting.{name}"] = extra[name]
@@ -87,17 +103,24 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
     fw = json.loads(FRAMEWORK.read_text())
     work = WORK
     (work / "out").mkdir(parents=True, exist_ok=True)
-    data = data_rows(rows, fw.get("data_format") or "messages")
+    method = spec.get("method") or "sft"
+    data = data_rows(rows, fw.get("data_format") or "messages") if method == "sft" else prompt_rows(rows)
     (work / "train.jsonl").write_text("\n".join(json.dumps(r) for r in data))
+    (work / "spec.json").write_text(json.dumps(spec))  # what opentrain_reward.py scores with
     vals = values(spec, fw, work)
+    if method == "opd" and not vals.get("teacher"):
+        raise ValueError("OPD needs a teacher model (extra.teacher) that shares the student's tokenizer")
     for name, text in (fw.get("files") or {}).items():
         (work / name).write_text(fill(text, vals, quote=False))
-    common.log(f"{fw['name']}: {len(data)} examples as {fw.get('data_format') or 'messages'}; "
+    common.log(f"{fw['name']}: {method}, {len(data)} "
+               f"{'examples as ' + (fw.get('data_format') or 'messages') if method == 'sft' else 'prompts'}; "
                f"{fw.get('gpus', 1)} x {fw.get('gpu')}")
     script = "set -euo pipefail\n" + "\n".join(fill(x, vals, quote=True) for x in fw.get("setup") or []) + "\n" + \
         fill(fw["command"], vals, quote=True)
+    env = {**os.environ, "OT_REWARD_SPEC": str(work / "spec.json"),
+           "PYTHONPATH": os.pathsep.join(x for x in (str(HERE), os.environ.get("PYTHONPATH", "")) if x)}
     proc = subprocess.Popen(["bash", "-lc", script], cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, bufsize=1, start_new_session=True)
+                            text=True, bufsize=1, start_new_session=True, env=env)
     stopped = [False]
 
     def watch() -> None:
@@ -119,7 +142,8 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
                 n, total = int(s.group(1)), int(s.group(2))
             else:
                 n += 1
-            common.step(n, total, float(m.group(1)))
+            extra = {"reward": float(r.group(1))} if (r := REWARD.search(line)) else {}
+            common.step(n, total, float(m.group(1)), **extra)
     code = proc.wait()
     if code and not stopped[0]:
         raise RuntimeError(f"the command exited with {code}: {last[:300]}")

@@ -41,7 +41,8 @@ def shipped(runner: str) -> dict[str, Path]:
             "fastpath.py": BACKENDS / "fastpath.py",  # the kernel packages built for this torch
             "windows.py": BACKENDS.parent / "data" / "windows.py",
             "graders.py": BACKENDS.parents[1] / "evals" / "graders.py", "skyrl_env.py": RUNNERS / "skyrl_env.py",
-            "trl_run.py": RUNNERS / "trl_run.py"}  # its GRPO and GKD settings, for runners that load models their own way
+            "trl_run.py": RUNNERS / "trl_run.py",
+            "opentrain_reward.py": RUNNERS / "opentrain_reward.py"}  # a researched framework's RL reward  # its GRPO and GKD settings, for runners that load models their own way
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,9 @@ class External:
     gpus_per_job: int = 1
     traces: bool = False
     """Its SFT keeps agent traces whole (tool calls, tool results, every assistant turn)."""
+    resumes: bool = False
+    """Its runner saves on OpenTrain's cadence and before the time limit, and goes on from ``extra.resume_from``
+    (``common.durable``). A framework without it refuses ``resume_from`` instead of starting over silently."""
     note: str = ""
 
     def capabilities(self, trainer: str) -> Capabilities | None:

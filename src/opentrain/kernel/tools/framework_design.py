@@ -138,6 +138,12 @@ def framework_file(ctx, **payload: Any) -> ToolResult:
         raise ToolError("Not filed: every source is a page you read or a search returned in this research "
                         + (f"({', '.join(unseen[:3])} was not)" if unseen else "(none was)")
                         + ". Read it with `research page` (a raw GitHub file reads best), then file again.")
+    from opentrain.recipes import deps
+
+    resolved = deps.resolve(sp.pip)
+    if resolved.get("ok") is False:  # a build that cannot succeed: say why before anyone pays for it
+        raise ToolError(f"Not filed: {deps.said(resolved)}. Pick versions that fit together (`recipe deps` checks a "
+                        "set for free) and file again.")
     old = specs.load(sp.name)
     specs.save(sp)
     chat = _chat(ctx)
@@ -146,10 +152,22 @@ def framework_file(ctx, **payload: Any) -> ToolResult:
     ctx.project.store.update("session", chat, {"metadata": meta})
     kept = " Its earlier smoke run still counts: what runs did not change." if old and old.smoke and \
         specs.load(sp.name).smoke else ""
+    checked = "" if resolved.get("ok") else f" Packages {deps.said(resolved)}."
     return ToolResult(f"Filed framework {sp.name}: {', '.join(sp.methods)} on {sp.gpus} x {sp.gpu}, "
-                      f"{len(sp.pip)} pinned packages, for {', '.join(sp.models)}.{kept} Now reply: what it runs, on "
+                      f"{len(sp.pip)} pinned packages, for {', '.join(sp.models)}.{kept}{checked} Now reply: what it runs, on "
                       "which GPUs, what is least certain, and what the smoke run should show.",
                       title=f"framework filed: {sp.name}")
+
+
+def deps_check(ctx, packages: list[str], python: str = "3.12") -> ToolResult:
+    """Whether these packages install together on a Linux GPU image, for free, before any build."""
+    from opentrain.recipes import deps
+
+    if not packages:
+        raise ToolError("packages: the pins to check, e.g. [\"torch==2.14.0\", \"transformers==5.22.2\"]")
+    r = deps.resolve(list(packages), python=python)
+    return ToolResult(json.dumps(r, indent=1), title="deps: " + ("install together" if r.get("ok") else
+                                                                 "conflict" if r.get("ok") is False else "unchecked"))
 
 
 def frameworks_list(ctx, base_model: str | None = None) -> Any:
@@ -176,7 +194,8 @@ def tools() -> list[Tool]:
              "why": {"type": "string"}}, []), framework_design,
           title=lambda a: "framework: " + (a.get("base_model") or "the chat's model")[:50]),
         T("framework_file", "File the researched framework; only the framework agent files one. Fields: name, models [ids or patterns], "
-          "methods [sft], pip [pinned packages], command (reads {data}, leaves a PEFT adapter under {out}), "
+          "methods [sft, rl, opd], pip [pinned packages], command (reads {data}, leaves a PEFT adapter under {out}; "
+          "rl scores with {reward}, opd learns from {teacher}), "
           "setup [shell lines, optional], files {name: text, optional}, gpu, gpus, base_image (fixed tag, "
           "optional), data_format (messages or prompt_completion), applies [recipe settings the command uses as "
           "{setting.<name>}], adapter_glob (optional), sources [{claim, url}] (pages you read), notes. Refused, "
@@ -187,6 +206,11 @@ def tools() -> list[Tool]:
              "base_image": {"type": "string"}, "data_format": {"type": "string"}, "applies": strs,
              "adapter_glob": {"type": "string"}, "sources": arr, "notes": {"type": "string"}},
             ["name", "models", "pip", "command", "sources"]), framework_file),
+        T("deps_check", "Free: whether these pinned packages install together on a Linux GPU image (uv's resolver, "
+          "for Python `python`, default 3.12): every version it picks, or what caps what. Check a stack before a "
+          "paid build: a framework to file, extra packages for a run, an image of your own.",
+          S({"packages": strs, "python": {"type": "string"}}, ["packages"]), deps_check,
+          title=lambda a: "deps: " + ", ".join((a.get("packages") or [])[:3])[:60]),
         T("frameworks_list", "The researched frameworks: models, method, GPUs, whether a smoke run proved each, and "
           "its sources. `base_model`: only the ones that train it.",
           S({"base_model": {"type": "string"}}, []), frameworks_list),

@@ -15,6 +15,23 @@ from opentrain.evals.rule import Rule
 from opentrain.kernel.engines.scripted import ScriptedProvider
 
 
+def test_a_function_calling_row_keeps_its_calls_results_and_tools():
+    """The calls are what such a row teaches: once stripped, the assistant turn was left empty."""
+    call = {"id": "c1", "type": "function", "function": {"name": "weather", "arguments": '{"city": "Oslo"}'}}
+    tools = [{"type": "function", "function": {"name": "weather", "parameters": {"type": "object"}}}]
+    r = dsm.normalize({"messages": [
+        {"role": "user", "content": "Weather in Oslo?"},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "name": "weather", "content": "4 C, rain"},
+        {"role": "assistant", "content": "4 C and raining."}], "tools": json.dumps(tools)})
+    assert [m["role"] for m in r["messages"]] == ["user", "assistant", "tool", "assistant"]
+    assert r["messages"][1]["tool_calls"] == [call] and r["messages"][2]["tool_call_id"] == "c1"
+    assert r["tools"] == tools and "tools" not in r.get("meta", {})
+    assert dsm.answered(r) and dsm.reference_of(r) == "4 C and raining."
+    plain = dsm.normalize({"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}]})
+    assert "tools" not in plain and all(set(m) == {"role", "content"} for m in plain["messages"])
+
+
 def test_normalize_shapes():
     a = dsm.normalize({"question": "2+2?", "answer": "4"})
     assert [m["role"] for m in a["messages"]] == ["user", "assistant"] and a["messages"][1]["content"] == "4"

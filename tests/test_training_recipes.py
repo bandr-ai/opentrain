@@ -122,7 +122,7 @@ def test_dataset_train_launches_what_it_quoted_with_the_callers_settings(live, m
     ask = {"name": "gsm", "method": "rl", "settings": {"samples": 24}}
     plan = json.loads(c.post("/api/outside/call", {"name": "dataset_recipe", "input": ask})["output"])
     assert plan["extra"]["samples"] == 24 and plan["cost"]["usd"] > 0 and "fitted" not in plan["cost"]
-    r = c.post("/api/outside/call", {"name": "dataset_train", "input": {**ask, "skip_reason": "testing RL alone"}})
+    r = c.post("/api/outside/call", {"name": "dataset_train", "input": ask})
     assert not r["is_error"], r["output"]
     (job,) = started
     assert job["extra"]["samples"] == 24 and job["extra"]["steps"] == plan["extra"]["steps"]  # one path, one answer

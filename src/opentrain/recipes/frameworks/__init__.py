@@ -19,6 +19,7 @@ framework's real Python API on the GPU and leaves a PEFT LoRA adapter the evalua
 
 from __future__ import annotations
 
+from dataclasses import replace
 from importlib import import_module
 from typing import Any
 
@@ -64,6 +65,11 @@ def external(name: str):
     raise ValueError(f"no training framework {name!r}; known: {', '.join(known())}")
 
 
+# Settings every run on Modal reads, whatever framework trains: its own package versions (``packages``, a list
+# of exact pins, checked with the resolver before the run starts) and the kernel check (``kernels``: off, refresh).
+EVERY_RUN = {"modal": ("packages", "kernels")}
+
+
 def split_choice(extra: dict[str, Any] | None, default: str = "") -> tuple[str, dict[str, Any]]:
     """``(framework, extra without it)``: a tool call may name the framework among its settings."""
     extra = dict(extra or {})
@@ -73,10 +79,14 @@ def split_choice(extra: dict[str, Any] | None, default: str = "") -> tuple[str, 
 def capabilities(framework: str, trainer: str) -> Capabilities | None:
     """What ``framework`` runs on ``trainer``; None when it does not run there at all."""
     if framework in FRAMEWORKS:
-        return import_module(f"{__name__}.{framework}").capabilities(trainer)
-    if sp := _spec(framework):
-        return sp.external().capabilities(trainer)
-    raise ValueError(f"no training framework {framework!r}; known: {', '.join(known())}")
+        cap = import_module(f"{__name__}.{framework}").capabilities(trainer)
+    elif sp := _spec(framework):
+        cap = sp.external().capabilities(trainer)
+    else:
+        raise ValueError(f"no training framework {framework!r}; known: {', '.join(known())}")
+    if cap is None or not (every := EVERY_RUN.get(trainer)):
+        return cap
+    return replace(cap, options={m: tuple(dict.fromkeys((*cap.options.get(m, ()), *every))) for m in cap.methods})
 
 
 def everywhere() -> list[Capabilities]:
@@ -115,6 +125,12 @@ def check(spec: TrainSpec, trainer: str) -> Capabilities:
                  for c in everywhere() if spec.method in c.attempts]
         raise ValueError(f"{who} does not run {spec.method} from scored attempts; it runs there on: "
                          f"{', '.join(there) or 'none yet'}")
+    ext = external(name) if (spec.extra or {}).get("resume_from") else None
+    if ext is not None and not ext.resumes:
+        raise ValueError(f"{who} makes no saves to go on from, so it cannot resume "
+                         f"{spec.extra['resume_from']}: leave resume_from out to train from the start, or resume "
+                         "where saves are kept: " + ", ".join(f"{c.framework}@{c.trainer}" for c in everywhere()
+                                                              if c.trainer == "modal" and _resumes(c.framework)))
     applied = ATTEMPT_OPTIONS if env == "attempts" else cap.options.get(spec.method, ())
     bad = [k for k in RECIPE_OPTIONS if _set((spec.extra or {}).get(k)) and k not in applied]
     if bad:
@@ -124,6 +140,11 @@ def check(spec: TrainSpec, trainer: str) -> Capabilities:
                          + ("; leave it out, or train where it applies: " + ", ".join(elsewhere) if elsewhere else
                             f"; leave it out (no trainer applies it for {spec.method})"))
     return cap
+
+
+def _resumes(framework: str) -> bool:
+    ext = external(framework)
+    return ext is None or ext.resumes  # OpenTrain's own loops save and resume
 
 
 def _applies(pair: str, method: str, keys: list[str]) -> bool:

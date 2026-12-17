@@ -29,7 +29,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
             {"question": "question", "approve": "propose", "key": "key_request"}),
     "plan": ("This chat's plan: one step per paid or long job, each with its estimate and decision rule; approved "
              "once by the person, then every approved step runs without asking again",
-             {"set": "plan_set", "show": "plan_show", "approve": "plan_approve"}),
+             {"set": "plan_set", "show": "plan_show", "approve": "plan_approve", "limit": "plan_limit"}),
     "artifact": ("Pages beside the chat that lead the work (load skill artifact-design before your first make)",
                  {"make": "artifact_make", "list": "artifacts", "show": "artifact_show"}),
     # ---------------------------------------------------------------- the post-training loop
@@ -63,7 +63,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                 "defaults": "dataset_recipe", "estimate": "train_estimate", "trainer": "trainer_set", "models": "model_search",
                 "backends": "backends", "students": "students", "library": "recipe_library",
                 "file": "recipe_file", "fit": "recipe_fit", "framework": "framework_design",
-                "frameworks": "frameworks_list", "framework_file": "framework_file"}),
+                "frameworks": "frameworks_list", "framework_file": "framework_file", "chat": "chat_read", "deps": "deps_check"}),
     "run": ("Run a recipe step as a job: it returns at once and you are woken when it ends. `build` then `train` "
             "is the coding training set and its run. Read an action's `help` before its first paid run: the "
             "pre-flight and the order rules it checks are there",
@@ -107,18 +107,18 @@ Codex runs once (``kernel/loop.py`` ``Repeats``); for an agent outside OpenTrain
 listed as destructive (``kernel/bridge.py``)."""
 
 READS: frozenset[str] = frozenset({
-    "plan_show", "artifacts", "artifact_show", "status", "research_search", "paper_read", "page_read",
+    "plan_show", "deps_check", "artifacts", "artifact_show", "status", "research_search", "paper_read", "page_read",
     "dataset_search", "dataset_peek", "datasets", "dataset_show", "data_sample", "traces", "trace_show", "moments", "themes",
     "tasks_list", "task_show", "attempt_show", "recipe_show", "dataset_recipe", "train_estimate", "model_search",
-    "backends", "students", "recipe_library", "frameworks_list", "jobs", "job_status", "job_logs", "job_wait",
-    "evals", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
+    "backends", "students", "recipe_library", "chat_read", "frameworks_list", "jobs", "job_status", "job_logs",
+    "job_wait", "evals", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
 } | {f"{v}_help" for v in VERBS})
 """Operations that only read. For an agent outside OpenTrain a tool is listed read-only only if every action it
 shows is one of these: a verb that also writes (``data`` shows and labels) is listed as writing."""
 
 CHEAP_WRITES: frozenset[str] = frozenset({
     "artifact_make", "data_card", "eval_comparison", "framework_file", "goal_set", "init", "job_charts", "key_request",
-    "plan_set", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
+    "plan_set", "plan_limit", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
     "run_doctor", "tasks_lint", "tasks_pick", "themes_choose", "themes_set", "traces_profile", "traces_scan",
     "trainer_set", "web_search_engine",
 })

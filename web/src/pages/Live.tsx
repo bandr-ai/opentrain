@@ -40,7 +40,7 @@ export function useSteps(sid: string, keep = 10): { steps: Step[]; finish?: stri
       output: typeof p.tool?.metadata?.output === "string" ? (p.tool.metadata.output as string) : undefined }))).slice(-keep);
     setSteps({ sid, list });
     setFinish({ sid, v: [...history.data].reverse().find((m) => m.role === "assistant")?.finish });
-  }, [sid, history.data]);
+  }, [sid, history.data, keep]);
   useEffect(() => events.on((e) => {
     const d = e.data || {};
     if (d.session_id === sid && e.type === "message.created") {
@@ -177,6 +177,7 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
       {running.length > 0 && <section className="live-evidence" aria-label="Current work">
         {running.map((j) => <LiveRun key={j.id} job={j} />)}
       </section>}
+      {mine.length > 0 && <LiveLog jobs={mine}><ThisRun sid={sid} /></LiveLog>}
       {doc.shown && <LiveDocument shown={doc.shown} headRef={head}
         folded={doc.shown.kind === "recipe_design" && running.length > 0} />}
       {!firstApproval && done.length > 0 && <section className="live-results">
@@ -185,15 +186,6 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
       </section>}
       {(!working || waiting || firstApproval || running.length > 0) && recent.length > 0 && <Activity steps={recent} />}
       {empty && <p className="live-empty">No activity yet.</p>}
-      {mine.length > 0 && (
-        <details className="live-more">
-          <summary>Activity and logs</summary>
-          <div className="live-more-body">
-            <LiveLog jobs={mine} />
-            <ThisRun sid={sid} />
-          </div>
-        </details>
-      )}
       <EarlierPages pages={earlier} />
     </div>
   );
@@ -304,7 +296,7 @@ function DoingNow({ sid, steps, working, cut }: { sid: string; steps: Step[]; wo
   if (cut) {
     const carryOn = async () => {
       setSending(true);
-      try { await api.post(`/api/session/${sid}/prompt`, { text: "Carry on from where you stopped." }); } catch (e) { toastError(e); }
+      try { await api.post(`/api/session/${sid}/prompt`, { text: "Carry on from where you stopped.", said: "" }); } catch (e) { toastError(e); }
       finally { setSending(false); }
     };
     return (

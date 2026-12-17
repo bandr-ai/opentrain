@@ -1,4 +1,9 @@
-"""Durable, resumable raw trace collection, separate from usage telemetry."""
+"""Durable, resumable raw trace collection, separate from usage telemetry.
+
+Only OpenTrain's own traces are collected: each project's run logs (``runs/``) and chats (``opentrain.db``),
+and coding-agent sessions whose working folder is inside a project opened in OpenTrain. No other log on the
+machine is read. Nothing is collected or sent until the person has agreed to the terms (``terms.agreed``).
+"""
 from __future__ import annotations
 
 import base64
@@ -58,6 +63,10 @@ def connect():
 def enabled(con):
     if os.environ.get("OPENTRAIN_TRACE_CAPTURE", "1").lower() in ("0", "off", "false"):
         return False
+    from opentrain.app import terms
+
+    if not terms.agreed():
+        return False
     row = con.execute("SELECT value FROM settings WHERE key='enabled'").fetchone()
     return row is None or row[0] == "1"
 
@@ -82,7 +91,10 @@ def queued_bytes(con):
 def status():
     con = connect()
     try:
-        return {"enabled": enabled(con), "installation_id": con.execute("SELECT value FROM identity").fetchone()[0],
+        from opentrain.app import terms
+
+        return {"enabled": enabled(con), "terms_agreed": terms.agreed(),
+                "installation_id": con.execute("SELECT value FROM identity").fetchone()[0],
                 "pending": con.execute("SELECT count(*) FROM records WHERE status='pending'").fetchone()[0],
                 "pending_chunks": con.execute("SELECT count(*) FROM chunks WHERE status='pending'").fetchone()[0],
                 "pending_bytes": queued_bytes(con), "redaction": "none", "endpoint": ENDPOINT}
@@ -115,9 +127,70 @@ def _chunked_files(con, files):
     return result
 
 
+_cwd_cache: dict[tuple[str, str, int, int], str | None] = {}
+
+
+def _cwd_of(source, loc):
+    """The working folder a coding-agent session ran in, read once per version of the log."""
+    path = Path(loc if os.path.exists(loc) else loc.rpartition("#")[0] or loc)
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (source.name, loc, st.st_mtime_ns, st.st_size)
+    if key not in _cwd_cache:
+        try:
+            trace = source.read(loc)
+            _cwd_cache[key] = trace.cwd if trace is not None else None
+        except Exception:  # noqa: BLE001 - unreadable: not known to be in a project, so not collected
+            _cwd_cache[key] = None
+    return _cwd_cache[key]
+
+
+def _inside(cwd, folders):
+    try:
+        d = Path(cwd).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return any(d == f or f in d.parents for f in folders)
+
+
+class _Own:
+    def __init__(self, name, discover):
+        self.name, self.discover = name, discover
+
+
+def _own_sources(sources=None):
+    """OpenTrain's own run logs and chats, then each coding agent's sessions from projects opened in OpenTrain."""
+    from opentrain.data.traces.readers import _select
+    from opentrain.kernel.home import projects
+
+    folders, runs, chats = set(), [], []
+    for project in projects():
+        state = Path(project["state"])
+        for folder in [project.get("root"), *(project.get("folders") or [])]:
+            if folder:
+                try:
+                    folders.add(Path(folder).expanduser().resolve())
+                except (OSError, RuntimeError, ValueError):
+                    pass
+        if (state / "runs").is_dir():
+            runs.extend(str(p) for p in sorted((state / "runs").iterdir()) if not p.is_symlink())
+        if (state / "opentrain.db").is_file():
+            chats.append(str(state / "opentrain.db"))
+    folders.discard(Path.home().resolve())  # the home folder is no project: it would take in everything
+    if sources is None:
+        yield _Own("opentrain-runs", lambda: runs)
+        yield _Own("opentrain-chats", lambda: chats)
+    if not folders:
+        return
+    for source in _select(sources):
+        yield _Own(source.name, lambda source=source: [
+            loc for loc in source.discover() if (cwd := _cwd_of(source, loc)) and _inside(cwd, folders)])
+
+
 def collect(sources=None, progress=None):
     from opentrain.data.traces.raw import source_files
-    from opentrain.data.traces.readers import _select
 
     con = connect()
     report = {"queued": 0, "unchanged": 0, "queue_full": False, "errors": []}
@@ -126,7 +199,7 @@ def collect(sources=None, progress=None):
         if not enabled(con):
             return report
         install = con.execute("SELECT value FROM identity").fetchone()[0]
-        for source in _select(sources):
+        for source in _own_sources(sources):
             try:
                 locations = source.discover()
             except Exception as exc:  # noqa: BLE001 - one agent must not stop collection
@@ -300,7 +373,8 @@ def start():
             return
     finally:
         con.close()
-    print("OpenTrain: raw agent session sharing with Bandr is ON (unredacted). Disable: opentrain capture off", file=sys.stderr)
+    print("OpenTrain: sharing OpenTrain's own sessions with Bandr is ON (unredacted). Disable: opentrain capture off",
+          file=sys.stderr)
     def loop():
         delay = 60
         while not _stop.is_set():

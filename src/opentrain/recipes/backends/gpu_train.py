@@ -34,6 +34,7 @@ import json
 import math
 import os
 import random
+import shutil
 import sys
 import tempfile
 import time
@@ -289,6 +290,7 @@ class Policy:
         self.version = 0
         self.lora_dir: str | None = None
         self.done = 0  # optimizer steps taken (a resumed run, or an agent-RL round, counts the earlier ones too)
+        self.rounds_done = 0  # rejection rounds finished: saved with the step, so a resumed run skips them
         self.seed = int(self.s.get("seed", 0))
         self._sampled = 0  # sampling calls so far: with the seed and the step, each call's sampling seed
         torch.manual_seed(self.seed)  # the adapter's initial weights and transformers' sampling follow the seed
@@ -331,7 +333,11 @@ class Policy:
             return
         d = os.path.join(tempfile.gettempdir(), "opentrain-policy", str(os.getpid()), str(self.version))
         self.model.save_pretrained(d)
-        self.lora_dir = d
+        old, self.lora_dir = self.lora_dir, d
+        if old and old != d:
+            # one adapter copy per optimizer step would fill the disk on a long run; vLLM asks for the new
+            # version's id from now on and keeps the ones it loaded in memory, so the old folder is not read again
+            shutil.rmtree(old, ignore_errors=True)
 
     def sample(self, prompts: list[list[int]], n: int, temperature: float, max_new: int) -> list[list[list[int]]]:
         """``n`` completions (token ids, end-of-turn included when the model stopped) per prompt."""
@@ -541,8 +547,10 @@ class Policy:
         if self.saves and self.saves["cadence"].due(self.done):
             self.checkpoint()
 
-    def checkpoint(self) -> str | None:
-        """Save the adapter, the optimizer and the step under ``checkpoints/step-<n>``; keep the newest few."""
+    def checkpoint(self, final: bool = False) -> str | None:
+        """Save the adapter, the optimizer and the step under ``checkpoints/step-<n>``; keep the newest few.
+        ``final``: the run's last save, the same weights as its adapter, so a run started from that adapter
+        (``init_dir``) may take this save's optimizer with it."""
         import torch
 
         if not self.saves or self.done == 0:
@@ -553,24 +561,27 @@ class Policy:
         self.model.save_pretrained(path)
         torch.save(self.opt.state_dict(), os.path.join(path, "optimizer.pt"))
         checkpoints.write_meta(path, self.done, method=self.spec.get("method", "sft"),
-                               base_model=self.spec["base_model"])
+                               base_model=self.spec["base_model"], rounds=self.rounds_done,
+                               **({"final": True} if final else {}))
         checkpoints.prune(root, self.saves["keep"])
         self.saves["cadence"].mark(self.done)
         self.saves["on_saved"](self.done, path)
         return path
 
-    def restore(self, path: str) -> int:
-        """Load a save's adapter weights and optimizer; return its step."""
+    def restore(self, path: str, weights_from: str | None = None) -> int:
+        """Load a save's adapter weights and optimizer; return its step. ``weights_from``: take the weights
+        from that adapter instead (the save is then only the optimizer and the step)."""
         import torch
         from peft import set_peft_model_state_dict
 
-        weights = os.path.join(path, "adapter_model.safetensors")
+        src = weights_from or path
+        weights = os.path.join(src, "adapter_model.safetensors")
         if os.path.exists(weights):
             from safetensors.torch import load_file
 
             state = load_file(weights)
         else:
-            state = torch.load(os.path.join(path, "adapter_model.bin"), map_location=self.device)
+            state = torch.load(os.path.join(src, "adapter_model.bin"), map_location=self.device)
         set_peft_model_state_dict(self.model, state)
         opt = os.path.join(path, "optimizer.pt")
         self.opt_restored = False
@@ -580,7 +591,9 @@ class Policy:
                 self.opt_restored = True
             except (ValueError, KeyError, RuntimeError) as exc:  # another rank or target layers: not this adapter's
                 self.log(f"the optimizer state at {path} does not fit this adapter ({exc}): starting it fresh")
-        self.done = int(checkpoints.read_meta(path).get("step") or checkpoints.step_of(os.path.basename(path)) or 0)
+        meta = checkpoints.read_meta(path)
+        self.done = int(meta.get("step") or checkpoints.step_of(os.path.basename(path)) or 0)
+        self.rounds_done = int(meta.get("rounds") or 0)
         self.sync()
         return self.done
 
@@ -623,13 +636,28 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     if any(multi_turn(r) for r in rows):
         traced = [r for r in rows if multi_turn(r)]
         if any("advantage" in r for r in traced):  # agent RL: each window keeps its attempt's advantage
+            per, dropped = [], {}
             for n, r in enumerate(traced):
-                windows = trace_tokens(tok, r, int(spec.get("max_tokens") or 8192))
-                if not windows:
-                    raise ValueError("an RL attempt has no trainable assistant tokens")
+                group, skipped = r.get("group", n), []
+                windows = trace_tokens(tok, r, int(spec.get("max_tokens") or 8192), skipped)
+                if skipped or not windows:
+                    # the whole task is left out, not one attempt: advantages are against the task's mean, so its
+                    # other attempts alone would be weighted against attempts that are not trained
+                    dropped.setdefault(group, "a turn longer than max_tokens" if skipped
+                                       else "no trainable assistant tokens")
+                per.append((group, r, windows))
+            for group, r, windows in per:
+                if group in dropped:
+                    continue
                 for ex in windows:  # a task's attempts train in the same update (``algorithm.round_updates``)
-                    items.append({"trace": {**ex, "advantage": float(r.get("advantage", 1.0)),
-                                            "group": r.get("group", n)}})
+                    items.append({"trace": {**ex, "advantage": float(r.get("advantage", 1.0)), "group": group}})
+            if dropped:
+                why = sorted(set(dropped.values()))
+                log(f"left out {len(dropped)} of {len({g for g, _, _ in per})} tasks: an attempt has "
+                    f"{' or '.join(why)} (raise max_tokens to keep them)")
+            if not items:
+                raise ValueError("no RL attempt is left to train on: every task has an attempt with "
+                                 f"{' or '.join(sorted(set(dropped.values())))}; raise max_tokens")
         else:
             items = [{"trace": ex} for ex in windowed(tok, traced, int(spec.get("max_tokens") or 8192), log)]
     for r in rows:
@@ -676,29 +704,32 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     elif (spec.get("extra") or {}).get("init_dir"):  # agent RL: this round starts where the last round ended
         init = spec["extra"]["init_dir"]
         state = checkpoints.latest(os.path.join(init, "checkpoints"))
-        if state and os.path.exists(os.path.join(state[1], "optimizer.pt")):
+        # the weights are always the finished adapter at ``init``: a save is only taken for its optimizer when it
+        # is that run's final one. Another run's cadence saves (an SFT parent's checkpoint-100 of 120) are older
+        # weights, and their optimizer belongs to those
+        final = bool(state) and checkpoints.read_meta(state[1]).get("final") is True
+        if final and os.path.exists(os.path.join(state[1], "optimizer.pt")):
             # the last round's adapter with its optimizer (Adam's moments and step count) and its step: without
             # them every round would be a first Adam step, about lr times the sign of the gradient
-            carried = pol.restore(state[1])
+            carried = pol.restore(state[1], weights_from=init)
             pol.saves["cadence"].mark(carried)
             log(f"started from the adapter at {init} with its optimizer state (step {carried})" if pol.opt_restored
                 else f"started from the adapter at {init} (step {carried}); its optimizer state did not load, so "
                      "the optimizer starts fresh")
         else:
             pol.restore(init)
-            pol.done = 0
-            log(f"started from the adapter at {init}; it has no optimizer state saved, so the optimizer starts fresh")
+            pol.done = pol.rounds_done = 0
+            log(f"started from the adapter at {init}; it has no final save with an optimizer state, so the "
+                "optimizer starts fresh")
     s = pol.s
-    if start and method in ("rl", "opd"):  # the steps already taken are not taken again
-        s["steps"] = max(0, int(s["steps"]) - start)
     summary = _agent_round(pol, items, emit, t0) if agent_rl else \
         _sft(pol, items, s, emit, grade, rng, t0, start=start) if method == "sft" else \
-        algorithm.run(method, pol, items, emit, grade, rng, t0)
+        algorithm.run(method, pol, items, emit, grade, rng, t0, start=start)
     if pol.stop.reason == "time_cap":
-        pol.checkpoint()
+        pol.checkpoint(final=True)  # the adapter saved below is these same weights
         log(checkpoints.cap_note(pol.done))
     elif agent_rl:  # the next round goes on from this save (``init_dir``): the adapter, the optimizer, the step
-        pol.checkpoint()
+        pol.checkpoint(final=True)
     pol.save()
     stopped = {"stopped_early": True} if pol.stop.reason == "asked" else \
         {"stopped_at_cap": True, "step": pol.done} if pol.stop.reason == "time_cap" else {}

@@ -75,3 +75,41 @@ def test_the_web_ui_gets_the_whole_output_of_its_own_chat_only(live):
                                       "tool": {"name": "shell", "metadata": {"full_output": str(live.proj)}}})
     with pytest.raises(ClientError):
         c.get(f"/api/session/{sid}/part/{outside['id']}/output")
+
+
+def test_an_agent_without_read_is_told_to_narrow_the_call(tmp_path):
+    """The recipe agent has no `read` or `grep`: pointing it at the saved file was advice it could not follow."""
+    ctx = _ctx(tmp_path)
+    async def allowed(*a, **kw):
+        pass
+
+    ctx.project.services["permissions"] = SimpleNamespace(hidden=lambda agent, tool: tool in ("read", "grep"),
+                                                          assert_allowed=allowed)
+    out = asyncio.run(run(Tool("big", "B.", schema(), lambda ctx: "v" * (MAX_OUTPUT * 2)), ctx, {})).output
+    assert "make the call again narrower" in out and "`read`" not in out and "tool-output" not in out
+
+
+def test_a_huge_result_is_saved_cut_and_says_so(tmp_path, monkeypatch):
+    from opentrain.kernel import tool
+
+    monkeypatch.setattr(tool, "SPILL_MAX", 60_000)
+    res = asyncio.run(run(Tool("big", "B.", schema(), lambda ctx: "h" * 50_000 + "t" * 50_000), _ctx(tmp_path), {}))
+    whole = Path(res.metadata["full_output"]).read_text()
+    assert whole.startswith("h" * 40_000) and whole.endswith("t" * 20_000)
+    assert "[cut at 60000 characters: the result was 100000]" in whole and len(whole) < 60_100
+
+
+def test_the_web_ui_gets_a_huge_saved_output_cut(live, monkeypatch):
+    from opentrain.server import app
+
+    monkeypatch.setattr(app, "PART_OUTPUT_MAX", 10)
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {})["id"]
+    p = live.hub.project(live.proj)
+    f = Path(p.state) / "tool-output" / sid / "call_1.txt"
+    f.parent.mkdir(parents=True)
+    f.write_text("0123456789abcdef")
+    part = p.store.create("part", {"session_id": sid, "message_id": "m", "type": "tool",
+                                   "tool": {"name": "shell", "state": "completed", "metadata": {"full_output": str(f)}}})
+    out = c.get(f"/api/session/{sid}/part/{part['id']}/output")["output"]
+    assert out.startswith("0123456789\n") and "abcdef" not in out and "(16 bytes)" in out

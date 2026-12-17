@@ -86,6 +86,40 @@ def test_a_finished_eval_records_its_overlap_with_the_chats_training_set(tmp_pat
     assert ov["against"].startswith("training set from docs ")
 
 
+def test_only_a_version_trained_on_a_frozen_set_is_compared_and_with_that_set(tmp_path):
+    """#174 review: every eval was compared with the chat's current training set, so a base model's score was
+    called "not a score on unseen inputs", and a version with the set built after it trained."""
+    from opentrain.evals.overlap import for_eval, trained_on
+    from opentrain.evals.registry import Registry
+    from opentrain.kernel.record import RunRecord
+
+    ctx = _chat(tmp_path)
+    state = ctx.project.state
+    _training_file(ctx, [_prompt(i) for i in range(8)])  # the chat's set now: not what the version saw
+    frozen = state / "data" / "runs" / "r-abc" / "train.jsonl"
+    frozen.parent.mkdir(parents=True)
+    frozen.write_text("".join(json.dumps({"messages": [{"role": "user", "content": _prompt(i)}]}) + "\n"
+                              for i in range(2)))
+    run = RunRecord(state).open("test", {})
+    run.add("job", job_id="j1", data_snapshot={"data": str(frozen), "data_sha256": "d" * 64})
+    reg = Registry(state)
+    trained = reg.add(run_id=run.run_id, base_model="Qwen/Qwen3-4B", backend="modal", checkpoint="modal://j1")
+    prompt = reg.add(run_id=run.run_id, base_model="Qwen/Qwen3-4B", backend="prompt", checkpoint="base")
+    untracked = reg.add(run_id=None, base_model="Qwen/Qwen3-4B", backend="modal", checkpoint="modal://j0")
+    second = state / "other.jsonl"
+    run.add("job", job_id="j2", data_snapshot={"data": str(second)})
+    newer = reg.add(run_id=run.run_id, base_model="other", backend="local", checkpoint="path", training_job_id="j2")
+    assert trained_on(state, newer.version) == second
+    assert trained_on(state, trained.version) == frozen
+    assert trained_on(state, f"version:{trained.version}") == frozen
+    for model in ("modal/Qwen/Qwen3-4B", prompt.version, untracked.version, "v99"):
+        assert trained_on(state, model) is None, model
+
+    Datasets(state).add("ev", [{"prompt": _prompt(i), "completion": "x"} for i in range(8)], heldout=0)
+    rec = {"id": "e1", "dataset": "ev", "split": "train", "rows": [{"id": r["id"]} for r in Datasets(state).rows("ev")]}
+    assert for_eval(state, rec, frozen)["exact"] == 2  # the 2 it trained on, not the 8 in the chat's set now
+
+
 # ------------------------------------------------------------------ launch vs design
 
 
@@ -200,3 +234,23 @@ def test_a_row_the_recipe_agent_read_never_leaves_in_a_search(tmp_path):
         research_search(ctx, ["retries the stripe webhook three times then drops"])
     with pytest.raises(ToolError, match="the person's data"):
         asyncio.run(dataset_search(ctx, query="retries the stripe webhook three times then drops the invoice"))
+
+
+def test_every_row_of_a_long_sample_stays_here(tmp_path):
+    """#173/#174 review: one sample of 12 rows stores 72 texts and the check kept the last 60, so the first rows
+    could leave; page_read, dataset_peek and model_search sent their arguments out unchecked."""
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.data import dataset_peek
+    from opentrain.kernel.tools.research import leaves, page_read, rows_seen
+    from opentrain.kernel.tools.train import model_search
+
+    ctx = _chat(tmp_path, agent="recipe")
+    texts = [" ".join(f"w{i}x{k}" for k in range(12)) for i in range(72)]
+    rows_seen(ctx, texts)
+    assert leaves(ctx, [texts[0]]) and leaves(ctx, [texts[-1]])
+    with pytest.raises(ToolError, match="the person's data"):
+        page_read(ctx, "https://www.google.com/search?q=" + texts[1].replace(" ", "+"))
+    with pytest.raises(ToolError, match="the person's data"):
+        asyncio.run(dataset_peek(ctx, hf="a/b", query=texts[3]))
+    with pytest.raises(ToolError, match="the person's data"):
+        model_search(ctx, query=texts[5])
