@@ -28,9 +28,9 @@ function logJob(jobs: Job[]): Job | undefined {
   return [...jobs].sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0))[0];
 }
 
-export function LiveLog({ jobs }: { jobs: Job[] }) {
+export function LiveLog({ jobs, children }: { jobs: Job[]; children: React.ReactNode }) {
   const [pick, setPick] = useState<string | null>(null);
-  const job = jobs.find((j) => j.id === pick) ?? logJob(jobs);
+  const job = jobs.find((j) => j.id === pick && j.state === "running") ?? logJob(jobs);
   const running = job?.state === "running";
   const res = useJobTail(job, true, { tail: TAIL, every: 2000 });
   const lines = useMemo(() => res.lines.map(parse).filter((l) => l.text), [res.lines]);
@@ -48,8 +48,22 @@ export function LiveLog({ jobs }: { jobs: Job[] }) {
     if (el) setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
   };
   const others = jobs.filter((j) => j.id !== job.id && j.state === "running");
+  const latest = lines.at(-1);
+  const loading = latest?.text.match(/^container up on (.+?): .*?; loading (.+)$/i);
+  const preview = loading ? `Loading ${loading[2]} on ${loading[1]}`
+    : latest?.text || job.detail || (running ? "Waiting for the first update…" : job.title);
   return (
-    <section className="ll" aria-label="Log">
+    <details className="live-more live-disclosure" onToggle={e => {
+      const el = body.current;
+      if (e.currentTarget.open && el && follow) el.scrollTop = el.scrollHeight;
+    }}>
+      <summary>
+        <span className="live-caption">Activity and logs</span>
+        <span className="live-action"><span>View logs</span><span>Hide logs</span></span>
+        <span className="live-preview">{preview}</span>
+      </summary>
+      <div className="live-more-body">
+      <section className="ll" aria-label="Log">
       <header className="ll-head">
         <span className={`ll-dot ${running ? "on" : ""}`} aria-hidden="true" />
         <h2>Log</h2>
@@ -68,11 +82,14 @@ export function LiveLog({ jobs }: { jobs: Job[] }) {
           <p className="ll-empty">{res.loading ? "Loading…" : running ? "Waiting for the first line…" : "This job wrote no log lines."}</p>
         ) : lines.map((l) => (
           <div key={l.key} className={`ll-row ${l.kind}`}>
-            <time>{l.time}</time>
+            {l.time && <time>{l.time}</time>}
             <span>{l.text}</span>
           </div>
         ))}
       </div>
-    </section>
+      </section>
+      {children}
+      </div>
+    </details>
   );
 }

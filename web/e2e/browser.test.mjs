@@ -136,3 +136,60 @@ test("the brand monkey keeps its own look (no container's styles leak onto it)",
   assert.ok(look.rects > 100);
   await p.close();
 });
+
+test("the plan keeps success, constraints and editable assumptions readable", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Plan review" });
+  const p = await browser.newPage({ storageState, colorScheme: "dark" });
+  const plan = {
+    id: "example", session_id: s.id, approved: false, goal: "IT helpdesk reply model on Qwen3.5-9B. Write a support reply that beats both baselines on sealed tickets.",
+    brief: { done: "Higher mean judge score than the base model and prompt version on 1,188 sealed tickets, outside noise.",
+      for: "One support email in, one reply out.", data: "2,672 English IT tickets. Typical input length is 130 tokens.",
+      limits: "LoRA on Modal, serving on one L40S." },
+    assumes: ["English only. German tickets are also available.", "Use a teacher for better replies (about $12).",
+      "Data is licensed for non-commercial use only.", "The 4B model costs about half as much and runs twice as fast."],
+    recipe: "example-" + "long-id-".repeat(15),
+    steps: [{ id: "s1", state: "planned", label: "Train and evaluate", kind: "train", estimate_usd: 31, minutes: 115 }],
+  };
+  await p.route("**/api/session/*/plan*", r => r.fulfill({ json: plan }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  await p.getByRole("tab", { name: /^Plan/ }).click();
+  const card = p.locator("header.plan-card").first();
+  await card.getByText("What counts as success").waitFor({ timeout: 5000 });
+  await card.getByText("Full brief").click();
+  for (const width of [1440, 390]) {
+    await p.setViewportSize({ width, height: 950 });
+    if (width === 390) await p.locator("#pane-panel").click();
+    await card.waitFor({ state: "visible", timeout: 3000 });
+    assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    if (process.env.OT_PLAN_PREVIEW) await card.screenshot({ path: process.env.OT_PLAN_PREVIEW + width + ".png" });
+  }
+  await p.setViewportSize({ width: 1440, height: 950 });
+  await card.getByRole("button", { name: /German tickets/ }).click();
+  await until(async () => (await p.locator("#composer").inputValue()).includes("German tickets"));
+  await p.close();
+});
+
+test("a running job shows the latest update and expandable log before its recipe", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Running job" });
+  const p = await browser.newPage({ storageState, colorScheme: "dark", viewport: { width: 1440, height: 950 } });
+  const job = { id: "demo", session_id: s.id, title: "Evaluate Qwen3.5-9B on IT helpdesk tickets",
+    kind: "eval", state: "running", time: { started: Date.now()/1000 - 110 }, progress: 0 };
+  await p.route("**/api/job", r => r.fulfill({ json: [job] }));
+  await p.route("**/api/job/demo/logs*", r => r.fulfill({ json: { lines: [
+    "Answering 1,188 tickets in one batch on Modal.",
+    "container up on NVIDIA L40S: {'vllm': '0.34.0'}; loading Qwen/Qwen3.5-9B"] } }));
+  await p.route("**/api/artifacts", r => r.fulfill({ json: [{ id: "recipe", session_id: s.id, tab: "live",
+    title: "An IT helpdesk model trained with LoRA on Qwen3.5-9B", version: 1, kind: "recipe_design" }] }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  await p.getByRole("tab", { name: /^Live/ }).click();
+  const panel = p.locator(".live-panel");
+  await panel.getByText("Loading Qwen/Qwen3.5-9B on NVIDIA L40S").waitFor({ timeout: 5000 });
+  assert.deepEqual(await panel.locator(".live-disclosure .live-caption").allTextContents(), ["Activity and logs", "Recipe in use"]);
+  if (process.env.OT_PLAN_PREVIEW) await panel.screenshot({ path: process.env.OT_PLAN_PREVIEW + "live.png" });
+  await panel.getByText("View logs").click();
+  assert.ok(await panel.getByRole("log").isVisible());
+  await panel.getByText("Hide logs").click();
+  await panel.getByText("View recipe").click();
+  assert.ok(await panel.getByText("Hide recipe").isVisible());
+  await p.close();
+});
