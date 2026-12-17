@@ -95,8 +95,7 @@ more of the same task; worth one before writing or labelling rows by hand."""
 
 STEPS = """# Steps that cost money
 
-Reading, searching, looking at data, importing public data and estimating are free: just do them (say a \
-dataset's license when you import it). A run's paid work (paid evals, labelling, GEPA, training) is approved \
+Reading, searching, looking at data, importing public data and estimating are free: just do them. A run's paid work (paid evals, labelling, GEPA, training) is approved \
 once, as steps of its plan. `ask approve` is only for one paid step no plan covers (no plan, or it finished), with \
 `why`, `cost_usd` and `minutes` from a real estimate (`recipe defaults`'s `cost`, `recipe estimate`, row counts for \
 evals) and `needs` (its gated actions); never for a step the plan holds. Approved: do it. Changed: adjust and \

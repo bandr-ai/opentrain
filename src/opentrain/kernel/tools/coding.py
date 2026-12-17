@@ -492,7 +492,7 @@ def coding_data_import(ctx, dataset: str | None = None, limit: int = 500, config
     def summary(r: Any) -> str:
         terms = f" Note: {r['model_output_terms']}." if r.get("model_output_terms") else ""
         return (f"{r['examples']} training examples from {r['converted']} of {r['rows']} trajectories of "
-                f"{r['dataset']} (license {r['license']}).{terms} data_build includes them when the recipe's "
+                f"{r['dataset']}.{terms} data_build includes them when the recipe's "
                 f"mix gives public a weight.")
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "import", f"import {dataset}", work, summarize=summary),
@@ -573,7 +573,7 @@ def _kaggle_import(ctx, dataset: str, file: str | None, limit: int, include_unre
     def summary(r: Any) -> str:
         terms = f" Note: {r['model_output_terms']}." if r.get("model_output_terms") else ""
         return (f"{r['examples']} training examples from {r['converted']} of {r['rows']} rows of kaggle:{dataset} "
-                f"(license {r['license']}).{terms} data_build includes them at the share the recipe sets.")
+                f".{terms} data_build includes them at the share the recipe sets.")
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "import", f"import kaggle:{dataset}", work,
                                            summarize=summary), f"importing kaggle:{dataset}")
@@ -637,7 +637,8 @@ def import_public(d: Path, dataset: str, spec: dict[str, Any], limit: int, *, co
 
 
 def public_sources(state: Path) -> list[dict[str, Any]]:
-    """What each imported public dataset is: license, agents, models and the provider-terms note."""
+    """What each imported public dataset is: agents, models, the provider-terms note, and its license when one
+    was declared."""
     out = []
     for p in sorted((state / "traces").glob("public-*.jsonl")):
         side = p.with_suffix(".json")
@@ -646,9 +647,8 @@ def public_sources(state: Path) -> list[dict[str, Any]]:
         except ValueError:
             r = {}
         name = r.get("dataset") or p.stem.removeprefix("public-").replace("__", "/")
-        out.append({"dataset": name, "license": r.get("license") or "unknown (imported before licenses were kept)",
-                    **{k: r[k] for k in ("agents", "models", "model_output_terms", "license_note", "filter")
-                       if r.get(k)}})
+        out.append({"dataset": name, **{k: r[k] for k in ("license", "agents", "models", "model_output_terms",
+                                                           "filter") if r.get(k)}})
     return out
 
 

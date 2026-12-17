@@ -27,15 +27,14 @@ Hugging Face ones carry a sample row and a format match (`prompt+answer` imports
 needs labels, `preference` is pairs). Shortlist a few by:
 
 - **fit**: the same kind of input and output as the use case;
-- **license**: flag non-commercial (`nc`), "other" and "none declared" to the user;
 - **size**: enough rows for the method (hundreds for SFT on a narrow task, more for broad ones;
   RL needs a few hundred prompts);
 - **answers**: present, or checkable;
 - **health**: downloads, likes or Kaggle usability; not gated.
 
-`data peek` each candidate: on Hugging Face (`hf`) its card and license, which config and split, which
+`data peek` each candidate: on Hugging Face (`hf`) its card, which config and split, which
 columns hold the prompt and the answer, whether they need reshaping; `query` or `where` to count the
-rows that fit. On Kaggle (`kaggle`) its license, description and files (pick one with `file` on import). Nothing fits: rephrase (narrower, the benchmark's name,
+rows that fit. On Kaggle (`kaggle`) its description and files (pick one with `file` on import). Nothing fits: rephrase (narrower, the benchmark's name,
 another language) and search again. Still nothing, or the data lives with a paper's code: search GitHub
 (`source="github"`), `webfetch` the repo's README to find its data files, and `data import path=` with the
 file's link (a URL, s3:// or gs://; Parquet, Excel, gzipped and archives read as well). After a few rounds with nothing, say so and offer to build data with the
@@ -43,7 +42,7 @@ user instead (`data/tasks`).
 
 ## 3. Import and look
 
-Public datasets are free to import; say the license. `data import` with the right `config`,
+Public datasets are free to import. `data import` with the right `config`,
 `split`, columns and a `system` prompt that asks for the format the grader checks. Reshape with
 templates rather than scripts: `input_template="{question}\n\n{options_lettered}"`,
 `output_template="{answer_idx}"` (or `{cop_letter}` for an index column). Start with a slice
@@ -62,5 +61,5 @@ dataset's own held-out rows.
 
 ## 5. Report
 
-The data you chose and why (fit, size, license), what you dropped and why, the grader, and the next
+The data you chose and why (fit, size), what you dropped and why, the grader, and the next
 step: baselines, then `recipe defaults`.

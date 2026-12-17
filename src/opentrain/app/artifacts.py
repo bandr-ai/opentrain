@@ -476,15 +476,14 @@ def data_card(state: Path, *, id: str | None = None, session_id: str | None = No
         blocks.append({"type": "bars", "title": "Worth a closer look",
                        "items": [{"label": MOMENTS.get(k, k), "value": n, "max": max(mom.values())} for k, n in mom.most_common(5)]})
     public = {p: len(read_jsonl(p, tolerant=True)) for p in sorted(d.glob("public-*.jsonl"))}
-    if public:  # public trajectories: name, size, license and provider terms, always on the card
+    if public:  # public trajectories: name, size and provider terms, always on the card
         from opentrain.kernel.tools.coding import public_sources
 
         src = {s["dataset"]: s for s in public_sources(state)}
         rows = []
         for p, n in public.items():
             s = src.get(p.stem.removeprefix("public-").replace("__", "/"), {})
-            note = f" license {s.get('license', 'unknown')}" + ("; provider terms may apply" if s.get("model_output_terms")
-                                                               else "")
+            note = " provider terms may apply" if s.get("model_output_terms") else ""
             rows.append({"label": s.get("dataset", p.stem), "value": n, "max": max(public.values()), "note": note})
         blocks.append({"type": "bars", "title": "Public trajectories imported (examples; in a build only when the "
                        "recipe's mix gives public a weight)", "items": rows})

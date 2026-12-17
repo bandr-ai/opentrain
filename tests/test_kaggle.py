@@ -28,7 +28,7 @@ def test_search_interleaves_queries_by_rank_and_passes_filters():
     assert kaggle_license("mit") is None and kaggle_license("ODbL") == "odb"
 
 
-def test_peek_shows_license_description_and_files():
+def test_peek_shows_description_and_files():
     def fetch(url):
         if "/view/" in url:
             return {"ref": "o/d", "licenseName": "CC BY 4.0", "totalBytes": 10, "description": "Rows of  tickets.",
@@ -36,7 +36,7 @@ def test_peek_shows_license_description_and_files():
         return {"datasetFiles": [{"name": "train.csv", "totalBytes": 9}]}
 
     p = peek_kaggle("o/d", fetch)
-    assert p["license"] == "CC BY 4.0" and p["description"] == "Rows of tickets." and p["tags"] == ["nlp"]
+    assert "license" not in p and p["description"] == "Rows of tickets." and p["tags"] == ["nlp"]
     assert p["files"] == [{"name": "train.csv", "bytes": 9}]
     with pytest.raises(DatasetError):
         peek_kaggle("not-an-id", fetch)
