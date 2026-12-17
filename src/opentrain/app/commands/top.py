@@ -48,6 +48,8 @@ def cmd_run(a: argparse.Namespace) -> int:
     meta: dict[str, Any] = {}
     if a.autonomous:  # OpenTrain makes every call itself, the plan's approval included, and carries on to the end
         meta = {"autonomous": True, "unattended": True, "auto_approve": ["*"]}
+        if a.minutes:  # works for this long, not just to the first result (counted from its first step)
+            meta["auto_minutes"] = a.minutes
     elif a.yes:  # approves the plan too (autonomy.approver), so the first paid step does not wait on nobody
         meta = {"unattended": True, "auto_approve": ["*"]}
     elif not sys.stdin.isatty():
@@ -599,6 +601,9 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--autonomous", action="store_true",
                    help="autonomous mode: OpenTrain approves its own plan and steps, takes its recommended answers "
                         "and carries the work to the end")
+    r.add_argument("--minutes", type=float, default=None,
+                   help="with --autonomous: keep working (checking and improving the result) for this many minutes, "
+                        "then wrap up; without it the run ends when the work is done")
     r.add_argument("--json", action="store_true", help="print events as JSON lines")
     r.add_argument("--detach", action="store_true",
                    help="return when the agent's turn ends, even if a job it started is still running")

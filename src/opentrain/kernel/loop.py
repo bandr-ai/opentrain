@@ -78,6 +78,7 @@ class Turn:
     guard: LoopGuard = field(default_factory=LoopGuard)  # keeps the turn from going round in circles
     nudges: int = 0  # reminders given this turn to carry on with an approved plan
     nudge_part: str | None = None  # the newest reminder's part: a reply to it with no tool call ends the nudging
+    idle: int = 0  # a timed autonomous run: reminders in a row answered with no tool call
     too_long: bool = False  # compaction could not bring the history under the limit this turn
     process: Any = None  # an agent provider's subprocess
     calls: set = field(default_factory=set)  # tool calls from an agent provider, still running
@@ -192,6 +193,7 @@ class Runner:
         if self.loop is not None:  # once the server runs (its jobs service too), take up what the restart left,
             # off the event loop: it reads every plan, page and inbox item
             self.resumed = asyncio.run_coroutine_threadsafe(asyncio.to_thread(self._resume, cut), self.loop)
+            self.watching = asyncio.run_coroutine_threadsafe(self._watch_deadlines(), self.loop)
 
     # ------------------------------------------------------------------ admission
 
@@ -307,6 +309,8 @@ class Runner:
         from opentrain.kernel import autonomy
 
         sid = turn.session_id
+        if self._timed_root(sid):
+            return self._timed_nudge(turn)
         given = int((self.project.session(sid).get("metadata") or {}).get("auto_nudges") or 0)
         if given >= self.AUTO_NUDGES or self._stopped_this_turn(turn):
             return False  # it stopped something on purpose: that is a decision, not a pause
@@ -320,6 +324,125 @@ class Runner:
             return False
         self.store.update("session", sid, {"metadata": {"auto_nudges": given + 1}})
         return self._remind(turn, autonomy.NUDGE)
+
+    def _timed_root(self, sid: str) -> bool:
+        """A chat (not a subagent: it reports back to its parent) in autonomous mode with a time limit."""
+        from opentrain.kernel import autonomy
+        from opentrain.kernel.plan import root_session
+
+        try:
+            return root_session(self.project, sid) == sid and autonomy.deadline(self.project, sid) is not None
+        except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
+            return False
+
+    def _timed_nudge(self, turn: Turn) -> bool:
+        """Autonomous mode with a time limit: until it is up, push the agent on even past finished work (check it,
+        improve it toward the goal); once it is up, tell it once to wrap up and push no more. A run that answers
+        ``autonomy.TIMED_IDLE`` reminders in a row with words only has nothing left to try, and ends early."""
+        from opentrain.kernel import autonomy
+
+        sid = turn.session_id
+        if self._stopped_this_turn(turn):
+            return False  # it stopped something on purpose: that is a decision, not a pause
+        autonomy.settle_waiting(self.project, sid)
+        left = autonomy.time_left(self.project, sid) or 0.0
+        if left <= 0:
+            return False  # the cutoff (``_watch_deadlines``) stops the work and asks for the final report
+        jobs = self.project.services.get("jobs")
+        if (jobs is not None and jobs.list(sid, active=True)) or self._waiting_on_person(sid):
+            return False  # a job's result (or the person's own yes) wakes the chat again
+        turn.idle = turn.idle + 1 if self._declined(turn) else 0
+        if turn.idle >= autonomy.TIMED_IDLE:
+            return False
+        return self._remind(turn, autonomy.KEEP_GOING.format(left=autonomy.say_left(left)))
+
+    def _out_of_time(self, sid: str) -> bool:
+        """No more tool calls: a timed run's time is up, or its final report is being written."""
+        from opentrain.kernel import autonomy
+
+        try:
+            if (self.project.session(sid).get("metadata") or {}).get("auto_reporting"):
+                return True
+            return self._timed_root(sid) and (autonomy.time_left(self.project, sid) or 0) <= 0
+        except Exception:  # noqa: BLE001 - a check is a help, never a reason to fail a call
+            return False
+
+    DEADLINE_EVERY = 15.0  # seconds between checks for timed autonomous runs whose time is up
+
+    async def _watch_deadlines(self) -> None:
+        """Cut off every timed autonomous run whose time is up, also one whose deadline passed while the server
+        was down."""
+        while True:
+            try:
+                await self.sweep_deadlines()
+            except Exception:  # noqa: BLE001 - the watch never dies; the next round tries again
+                log.exception("deadline watch failed")
+            await asyncio.sleep(self.DEADLINE_EVERY)
+
+    async def sweep_deadlines(self) -> list[str]:
+        """One round of the watch: cut off the timed runs whose time is up. Returns their chats."""
+        now, cut = _now(), []
+        for s in self.store.find("session"):
+            meta = s.get("metadata") or {}
+            if s.get("parent_id") or not meta.get("autonomous") or meta.get("auto_cut"):
+                continue
+            if meta.get("auto_minutes") and meta.get("auto_until") and float(meta["auto_until"]) <= now:
+                await self.cutoff(s["id"])
+                cut.append(s["id"])
+        return cut
+
+    async def cutoff(self, sid: str) -> dict[str, Any]:
+        """The hard end of a timed autonomous run: stop the turn and the chat's subagents, cancel every job of the
+        chat (a training run ends at its next step and keeps its adapter; anything else outright), drop what waits
+        on an answer, turn autonomous mode off, and give the agent one turn with no tools for the final report."""
+        from opentrain.kernel import autonomy
+
+        if (self.project.session(sid).get("metadata") or {}).get("auto_cut"):
+            return {}
+        self.store.update("session", sid, {"metadata": {"auto_cut": True}})
+        children = [c["id"] for c in self.store.find("session", parent_id=sid)]
+        jobs = self.project.services.get("jobs")
+        stopped: list[str] = []
+        for s in [sid, *children]:
+            for j in jobs.list(s, active=True) if jobs is not None else []:
+                try:
+                    jobs.cancel(j["id"], by="the time limit", keep=j.get("kind") == "train", quiet=True)
+                    if j.get("kind") != "subagent":
+                        stopped.append(str(j.get("title") or j.get("kind") or j["id"]))
+                except Exception:  # noqa: BLE001 - one job that cannot be stopped does not keep the rest running
+                    log.exception("could not cancel job %s", j.get("id"))
+        for child in children:
+            await self.interrupt(child)
+        await self.interrupt(sid)
+        svc = self.project.services
+        for s in [sid, *children]:  # nobody will answer these now
+            for name in ("proposals", "questions", "permissions"):
+                for w in svc[name].pending(s) if svc.get(name) else []:
+                    try:
+                        if name == "questions":
+                            svc[name].reply(w["id"], None, rejected=True)
+                        else:
+                            svc[name].reply(w["id"], "skip" if name == "proposals" else "reject", autonomy.OUT_OF_TIME)
+                    except Exception:  # noqa: BLE001 - a turn that is gone already closed it
+                        pass
+        autonomy.set_mode(self.project, sid, False)  # from here the person decides
+        self.store.update("session", sid, {"metadata": {"auto_reporting": True, "idle_turns": 0}})
+        said = f" and cancelled {len(stopped)} running job{'s' if len(stopped) != 1 else ''} ({', '.join(stopped)})" \
+            if stopped else ""
+        cost = float(self.project.session(sid).get("cost") or 0)
+        self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat"), delivery="queue",
+                    synthetic=True)
+        return {"stopped_jobs": stopped}
+
+    def _timed_continue(self, sid: str) -> None:
+        """A timed autonomous run whose turn ended at the step limit with time left goes on in a new turn."""
+        from opentrain.kernel import autonomy
+
+        if self._timed_root(sid) and (autonomy.time_left(self.project, sid) or 0) > 0 and not self._pending(sid):
+            left = autonomy.time_left(self.project, sid) or 0
+            self.store.create("inbox", {"session_id": sid, "text": autonomy.KEEP_GOING.format(left=autonomy.say_left(left)),
+                                        "delivery": "queue", "status": "pending", "synthetic": True, "files": [],
+                                        "time": {"created": _now()}})
 
     SHIP_TOOLS = frozenset({"dataset_promote", "version_propose"})
 
@@ -559,6 +682,12 @@ class Runner:
                 if items:
                     self._deliver(items)
                 await self._turn(sid, person=bool(left) or any(not i.get("synthetic") for i in items))
+                meta = self.project.session(sid).get("metadata") or {}
+                if meta.get("auto_reporting"):
+                    self.store.update("session", sid, {"metadata": {"auto_reporting": None}})  # the report is written
+                    last = self.store.find("message", session_id=sid, newest_first=True, limit=1)
+                    if last and last[0].get("role") == "assistant":  # shown as the run's report card
+                        self.store.update("message", last[0]["id"], {"auto_report": {"minutes": meta.get("auto_minutes")}})
         except asyncio.CancelledError:
             hub = self.project.services.get("hub")
             stopping = getattr(hub, "stop_event", None)
@@ -704,8 +833,9 @@ class Runner:
                 steer = self._pending(sid, "steer")
                 if steer:
                     self._deliver(steer)
-            last = steps >= agent.steps
-            extra = [MAX_STEPS_NOTE] if last else []
+            reporting = bool((self.project.session(sid).get("metadata") or {}).get("auto_reporting"))
+            last = steps >= agent.steps or reporting  # the final report of a timed run: no tools
+            extra = [MAX_STEPS_NOTE] if last and not reporting else []
             system = system_prompt(self.project, agent, extra, sid)
             specs = [llm.ToolSpec(t.name, t.description, t.schema) for t in tools]
             history = self.history(sid)
@@ -725,6 +855,8 @@ class Runner:
                 await self._run_calls(turn, agent, calls)
             if not calls and finish == "stop" and not last and self._nudge(turn):
                 continue  # replied in text with an approved plan unfinished and nothing running: carry on
+            if last and not reporting:
+                self._timed_continue(sid)
             if not calls or finish in ("error", "length") or last:
                 break
             if turn.guard.stop:
@@ -876,6 +1008,10 @@ class Runner:
         ctx = ToolContext(self.project, turn.session_id, turn.message_id or "", call_id, agent, part_id=part["id"],
                           loop=asyncio.get_running_loop())
         refused = turn.guard.refusal(name, args)
+        if not refused and self._out_of_time(turn.session_id):
+            from opentrain.kernel import autonomy
+
+            refused = autonomy.OUT_OF_TIME
         if error and not refused:  # a call the verb layer could not resolve failed all the same: the guard
             refused = error  # counts it, or a model that repeats it is never stopped (707 times on 2026-12-08)
             if note := turn.guard.record(name, args, error, failed=True):

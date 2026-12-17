@@ -482,8 +482,9 @@ async def plan_approve(request: web.Request):
 
 @routes.post("/api/session/{sid}/autonomous")
 async def session_autonomous(request: web.Request):
-    """Turn autonomous mode on or off for a chat ({on: bool}). On settles what already waits on the person and,
-    when the chat is idle with work left, tells the agent to carry on."""
+    """Turn autonomous mode on or off for a chat ({on: bool, minutes?: number | null}). ``minutes``: how long the
+    run works, from now (null or 0: until done); left out, the chat's limit stays. On settles what already waits
+    on the person and, when the chat is idle with work left (or time to use), tells the agent to carry on."""
     from opentrain.kernel import autonomy
 
     b = await body_of(request)
@@ -491,9 +492,19 @@ async def session_autonomous(request: web.Request):
     sid = request.match_info["sid"]
     p.session(sid)
     on = bool(b.get("on", True))
-    out = autonomy.set_mode(p, sid, on)
+    kw = {}
+    if "minutes" in b:
+        try:
+            kw["minutes"] = float(b["minutes"] or 0)
+        except (TypeError, ValueError):
+            raise ApiError(400, "minutes must be a number") from None
+        if kw["minutes"] < 0:
+            raise ApiError(400, "minutes must be 0 or more")
+    out = autonomy.set_mode(p, sid, on, **kw)
     runner = _runner(request)
-    if on and not runner.busy(sid) and (any(out["settled"].values()) or runner._plan_unfinished(sid, after_failure=True)):
+    timed = on and bool(kw.get("minutes")) and bool(p.store.find("message", session_id=sid, limit=1))
+    if on and not runner.busy(sid) and (any(out["settled"].values()) or timed
+                                        or runner._plan_unfinished(sid, after_failure=True)):
         runner.prompt(sid, autonomy.TURNED_ON, delivery="steer")
         out["resumed"] = True
     return ok(out)

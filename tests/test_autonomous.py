@@ -217,3 +217,85 @@ def test_a_plan_with_no_steps_left_ends_the_run(live):
     approve(p, s["id"], skip=[st["id"] for st in plan["steps"]])  # every step dropped: nothing left to run
     _run(c, s["id"], "go")
     assert _synthetic(c, s["id"]) == []
+
+
+def test_a_timed_run_keeps_working_past_finished_work_until_it_runs_dry(live):
+    from opentrain.kernel import autonomy
+
+    turns = [["All done: shipped."], [{"tool": "shell", "input": {"command": "echo more"}}],
+             ["done"], ["done"], ["done"], ["done"], ["unused"]]
+    c, s = _session(live, "t1", turns, metadata={"autonomous": True, "auto_minutes": 60})
+    _run(c, s["id"], "go")
+    said = _synthetic(c, s["id"])
+    assert len(said) == 4 and all("left" in t for t in said)
+    # three replies in a row with no work in them end it early, time or not
+    assert len(ScriptedProvider.named("t1").requests) == 6
+    assert c.get(f"/api/session/{s['id']}")["metadata"]["auto_until"] > 0
+    assert "You have until" in autonomy.system(live.hub.project(live.proj), s["id"])
+
+
+def test_when_the_time_is_up_the_work_is_cut_off_and_reported(live, monkeypatch):
+    import asyncio
+    import time
+
+    c, s = _session(live, "t2", [["Final report: SFT got 0.7."], ["unused"]],
+                    metadata={"autonomous": True, "auto_minutes": 60, "auto_until": time.time() + 3600})
+    p = live.hub.project(live.proj)
+    runner, jobs = p.services["runner"], p.services["jobs"]
+    cancelled = []
+    monkeypatch.setattr(jobs, "list", lambda sid=None, active=False: [{"id": "j1", "kind": "train", "title": "SFT"}]
+                        if sid == s["id"] and active and not cancelled else [])
+    monkeypatch.setattr(jobs, "cancel", lambda jid, **kw: cancelled.append((jid, kw)))
+    p.store.update("session", s["id"], {"metadata": {"auto_until": time.time() - 1}})  # the time runs out
+    # the watch (every DEADLINE_EVERY seconds) or this round, whichever comes first, cuts it off
+    asyncio.run_coroutine_threadsafe(runner.sweep_deadlines(), runner.loop).result(20)
+    # the GPU job is stopped, keeping what it trained
+    assert cancelled == [("j1", {"by": "the time limit", "keep": True, "quiet": True})]
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    said = _synthetic(c, s["id"]) + [m["parts"][0]["text"] for m in c.get(f"/api/session/{s['id']}/message")
+                                     if m["role"] == "user"]
+    assert any("time is up" in t and "SFT" in t for t in said)
+    msgs = c.get(f"/api/session/{s['id']}/message")
+    assert msgs[-1]["role"] == "assistant" and "Final report" in msgs[-1]["parts"][-1]["text"]
+    reqs = ScriptedProvider.named("t2").requests
+    assert len(reqs) == 1 and reqs[0].tool_choice == "none"  # the report turn has no tools
+    meta = c.get(f"/api/session/{s['id']}")["metadata"]
+    assert meta["autonomous"] is False and meta["auto_cut"] and "auto_reporting" not in meta
+    assert asyncio.run_coroutine_threadsafe(runner.sweep_deadlines(), runner.loop).result(20) == []
+    # the report comes in a fixed shape, and its message is marked as the run's report card
+    assert any("**Best:**" in t and "**Spent:** $" in t for t in said)
+    assert msgs[-1].get("auto_report") == {"minutes": 60}
+    # turned on again, the run starts over and can be cut off again
+    again = c.post(f"/api/session/{s['id']}/autonomous", {"on": True, "minutes": 30})["session"]["metadata"]
+    assert again["autonomous"] and "auto_cut" not in again
+
+
+def test_no_tool_runs_once_the_time_is_up(live):
+    import time
+
+    c, s = _session(live, "t5", [[{"tool": "shell", "input": {"command": "echo late"}}], ["ok"]],
+                    metadata={"autonomous": True, "auto_minutes": 60, "auto_until": time.time() - 1})
+    _run(c, s["id"], "go")
+    t = _tools(c, s["id"])[0]
+    assert t["state"] == "error" and "late" not in str(t.get("output") or "")
+
+
+def test_the_time_limit_is_set_and_cleared_from_the_switch(live):
+    import time
+
+    c, s = _session(live, "t3", [["x"]])
+    on = c.post(f"/api/session/{s['id']}/autonomous", {"on": True, "minutes": 240})
+    meta = on["session"]["metadata"]
+    assert meta["autonomous"] and meta["auto_minutes"] == 240
+    assert abs(meta["auto_until"] - (time.time() + 240 * 60)) < 60
+    done = c.post(f"/api/session/{s['id']}/autonomous", {"on": True, "minutes": None})["session"]["metadata"]
+    assert "auto_minutes" not in done and "auto_until" not in done
+    kept = c.post(f"/api/session/{s['id']}/autonomous", {"on": True, "minutes": 60})
+    again = c.post(f"/api/session/{s['id']}/autonomous", {"on": True})["session"]["metadata"]
+    assert again["auto_until"] == kept["session"]["metadata"]["auto_until"]
+
+
+def test_without_a_time_limit_finished_work_is_still_left_alone(live):
+    c, s = _session(live, "t4", [["All done: shipped."], ["unused"]], metadata={"autonomous": True})
+    _run(c, s["id"], "go")
+    assert _synthetic(c, s["id"]) == []

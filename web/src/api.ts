@@ -99,6 +99,8 @@ export type Message = {
   tokens?: { input?: number; output?: number; cache_read?: number };
   time?: { created?: number; completed?: number };
   parts: Part[];
+  /** The final report of an Autoresearch run cut off at its time limit. */
+  auto_report?: { minutes?: number | null };
 };
 
 export type Session = {
