@@ -15,9 +15,9 @@ def split_windows(row: dict[str, Any], max_tokens: int,
     handed to a renderer that would cut off its ending. Without ``skipped`` it is refused; with it,
     the unit is left out whole and recorded there, so the caller can report it and train the rest.
 
-    A window that stops before the conversation's real end gets no loss on its last assistant turn (it stays as
-    context): trained on, the model would learn to stop where a window happened to be cut, not where the work
-    was done.
+    A window that stops before the conversation's real end, mid-request, gets no loss on its last assistant turn
+    (it stays as context): trained on, the model would learn to stop where a window happened to be cut, not where
+    the work was done. That turn opens the next window and trains there.
     """
     messages = row["messages"]
     system = [m for m in messages if m["role"] == "system"]
@@ -64,15 +64,20 @@ def split_windows(row: dict[str, Any], max_tokens: int,
             start += 1
             continue
         result = window(low)
-        if low < len(units):  # cut here by length, not the end: its last turn must not teach stopping
+        after = low
+        # Cut here by length, not the end: its last turn must not teach stopping, unless the person speaks next
+        # (the turn really was the last before them). A masked turn opens the next window, where it trains, so
+        # every assistant turn trains once; a window holding that one turn alone trains it, or it never would.
+        if low < len(units) and units[low][0]["role"] != "user" and low - 1 > start:
             msgs = result["messages"]
             last = max(i for i, m in enumerate(msgs) if m["role"] != "tool")
             if msgs[last]["role"] == "assistant":
                 msgs[last] = {**msgs[last], "train": False}
+                after = low - 1
         if any(m["role"] == "assistant" and m.get("train", True) for m in result["messages"]):
             out.append(result)
-        for unit in units[start:low]:
+        for unit in units[start:after]:
             if unit[0]["role"] == "user":
                 latest_user = unit[0]
-        start = low
+        start = after
     return out
