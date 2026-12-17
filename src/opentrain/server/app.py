@@ -38,6 +38,7 @@ HEARTBEAT = 15.0
 GPU_RECONCILE_EVERY = 600.0  # seconds between passes that stop training GPUs whose job is over
 PAIR_TTL = 24 * 3600.0
 """A sign-in link works once, within a day (links are only needed when the server is shared)."""
+PART_OUTPUT_MAX = 2_000_000  # characters of a saved tool output the chat shows; the file has the rest
 COOKIE = "opentrain_session"
 COOKIE_TTL = 30 * 24 * 3600
 PERSON_COOKIE = "opentrain_person"
@@ -581,7 +582,8 @@ async def session_messages(request: web.Request):
 @routes.get("/api/session/{sid}/part/{pid}/output")
 async def part_output(request: web.Request):
     """The whole output of a tool call too long to show inline (``kernel/tool.py`` saved it), for the chat's
-    tool dropdown. Only a file under the project's ``tool-output`` folder is served."""
+    tool dropdown, up to ``PART_OUTPUT_MAX`` characters. Only a file under the project's ``tool-output`` folder
+    is served."""
     from opentrain.kernel.tool import SPILL_DIR
 
     p = project_of(request)
@@ -593,7 +595,12 @@ async def part_output(request: web.Request):
     f = Path(path).resolve() if isinstance(path, str) and path else None
     if f is None or root not in f.parents or not f.is_file():
         raise ApiError(404, "this call's whole output was not saved")
-    return ok({"output": f.read_text(errors="replace")})
+    with f.open(errors="replace") as fh:
+        text = fh.read(PART_OUTPUT_MAX + 1)
+    if len(text) > PART_OUTPUT_MAX:
+        text = (f"{text[:PART_OUTPUT_MAX]}\n\n... [shown up to {PART_OUTPUT_MAX} characters; the whole output "
+                f"({f.stat().st_size} bytes) is at {f}]")
+    return ok({"output": text})
 
 
 @routes.post("/api/pair")
