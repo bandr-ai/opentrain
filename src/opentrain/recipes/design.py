@@ -82,6 +82,9 @@ class Recipe:
     suggest_model: dict[str, str] = field(default_factory=dict)
     """Optional: another model the evidence favours, ``{model, why, url}``. Shown as a suggestion; nothing switches
     to it. The recipe trains the chat's model (``base_model``) either way."""
+    meant: dict[str, str] = field(default_factory=dict)
+    """What the recipe took the person's term to mean, ``{term, means, url}``: shown first, so a misreading is seen
+    and corrected in a line. Required when their words hold a term models are tagged with."""
     data_recipe: dict[str, Any] = field(default_factory=dict)
     """The data builder's recipe the training set is built with: ``{filters, mix, traces}``; empty for the default."""
     replaces: str = ""
@@ -314,6 +317,11 @@ def check(payload: dict[str, Any]) -> Recipe:
         raise RecipeError("model_why is {why, url}: why this model, and the source that says so")
     model_why = ({"why": text(mw.get("why"), "model_why.why", "model_why.why"), "url": link(mw.get("url"), "model_why.url")}
                  if mw else {})
+    mt = payload.get("meant") or {}
+    if mt and not isinstance(mt, dict):
+        raise RecipeError("meant is {term, means, url}: what their term means today, and the model or page that says so")
+    meant = ({"term": text(mt.get("term"), "meant.term", "meant.term"), "means": text(mt.get("means"), "meant.means",
+              "meant.means"), "url": link(mt.get("url"), "meant.url")} if mt else {})
     suggest = {}
     if sm:
         suggest = {"model": text(sm.get("model"), "suggest_model.model", "base_model"),
@@ -382,7 +390,7 @@ def check(payload: dict[str, Any]) -> Recipe:
                base_model=base, datasets=datasets, data_steps=steps, method=method, settings=settings,
                why=why, sources=sources, eval=ev, starts_from=starts, alternatives=alts, gaps=gaps, how=how,
                data_recipe=data_recipe, replaces=str(payload.get("replaces") or "")[:80], suggest_model=suggest,
-               model_why=model_why)
+               model_why=model_why, meant=meant)
     return r
 
 
@@ -459,7 +467,10 @@ def _ds_link(d: Dataset) -> str:
 
 def render(r: Recipe) -> str:
     """The recipe as Markdown: the chat's text, the export, and the page all say the same thing."""
-    lines = [f"# {r.goal}", "", f"**Trains:** {r.base_model or 'the chat model'} · **Kind:** {r.kind}"]
+    lines = [f"# {r.goal}", ""]
+    if r.meant:
+        lines += [f"**Read \u201c{r.meant['term']}\u201d as:** {r.meant['means']} ({_source(r.meant['url'])})", ""]
+    lines += [f"**Trains:** {r.base_model or 'the chat model'} · **Kind:** {r.kind}"]
     if r.model_why:
         lines.append(f"**Why this model:** {r.model_why['why']} ({_source(r.model_why['url'])})")
     if r.suggest_model:
@@ -575,6 +586,9 @@ def page(r: Recipe) -> dict[str, Any]:
 
     model = r.base_model or "the chat model"
     blocks: list[dict[str, Any]] = []
+    if r.meant:
+        blocks.append({"type": "callout", "tone": "info", "title": f"Read \u201c{r.meant['term']}\u201d as",
+                       "text": f"{r.meant['means']} ({_source(r.meant['url'])})"})
     if len(r.goal) > 80:
         blocks.append({"type": "text", "text": f"**Goal.** {r.goal}"})
 

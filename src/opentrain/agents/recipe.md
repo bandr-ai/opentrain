@@ -135,6 +135,8 @@ It is the recipe that runs, not a description of one.
 - `alternatives`: what you considered and did not pick, and why.
 - `suggest_model`: optional, `{model, why, url}`: another model the evidence favours.
 - `gaps`: what you could not confirm.
+- `meant`: when the brief lists terms in their words, {term, means, url}: what the one naming what they want
+  means today, from one of its models you opened.
 
 # Look at the data
 

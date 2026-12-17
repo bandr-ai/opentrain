@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -227,8 +228,77 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
 
 
 ASKED_WORDS = 40   # one sentence of theirs at most: it leaves this machine as a query
-CARD_WORDS = 6     # model cards match a name, not a sentence
-MEANING_WAIT = 60.0
+TERM_WAIT = 30.0
+TERM_MODELS = 4    # models listed per term: enough to see what the term names today
+_STOP = frozenset("""a an the and or but if so to of in on for with at by from as is are was were be been being it its
+this that these those i me my mine we us our you your u ur he she they them their what which who whom how why when where
+there here than then just only also very really actually too n can could should would will wont dont cant do does did
+done have has had not no yes all any some each every more most much many few like about into out up down over under
+again once get gets got make makes made want wants need needs give gives given im bro pls please ideally figure keep
+keeps let lets try say says tell told know think one two three""".split())
+# a tag that names a task or a format (most models carry one) says nothing a person's term could mean
+_TASK_TAGS = frozenset("""text-generation text2text-generation text-classification token-classification
+question-answering summarization translation fill-mask feature-extraction sentence-similarity text-to-speech
+speech-to-text automatic-speech-recognition text-to-image image-to-text image-text-to-text video audio image text
+conversational chat instruct small-model fast safetensors gguf transformers pytorch lora peft""".split())
+
+
+def _dictionary() -> frozenset[str]:
+    """The machine's word list, when it has one: a single word outside it ("jev", "rlcd") may be a term."""
+    import functools
+
+    @functools.cache
+    def words() -> frozenset[str]:
+        for f in ("/usr/share/dict/words", "/usr/dict/words"):
+            try:
+                return frozenset(w.strip().lower() for w in open(f, encoding="utf-8", errors="ignore"))
+            except OSError:
+                continue
+        return frozenset()
+
+    return words()
+
+
+def candidates(asked: list[str]) -> list[str]:
+    """The phrases in the person's words that could be a term: every run of 2 or 3 words between stopwords ("decision
+    model"), and a single word no dictionary has ("jev"). No model chooses them: the code takes every one."""
+    out: list[str] = []
+    known = _dictionary()
+    for text in asked:
+        run: list[str] = []
+        for w in [*re.findall(r"[a-z][a-z0-9.\-]*[a-z0-9]|[a-z]", text.lower()), ""]:
+            if w and w not in _STOP:
+                run.append(w)
+                if known and len(w) >= 3 and w.isalpha() and w not in known:
+                    out.append(w)
+                continue
+            out += [" ".join(run[i:i + n]) for n in (3, 2) for i in range(len(run) - n + 1)]
+            run = []
+    return list(dict.fromkeys(out))[:30]
+
+
+def _tagged(phrase: str) -> list[dict[str, str]]:
+    """The most liked models tagged with ``phrase`` on the Hub (its hyphenated form, the way tags are written)."""
+    from opentrain.recipes import models
+
+    tag = phrase.replace(" ", "-")
+    if tag in _TASK_TAGS:
+        return []
+    try:
+        rows = models._fetch(f"{models.HF}/api/models?{urllib.parse.urlencode({'filter': tag, 'sort': 'likes', 'limit': TERM_MODELS})}")
+    except Exception:  # noqa: BLE001 - the Hub is unreachable: no term from this phrase
+        return []
+    return [{"id": m["id"], "url": f"{models.HF}/{m['id']}"} for m in rows or [] if isinstance(m, dict) and m.get("id")]
+
+
+def _terms(asked: list[str]) -> dict[str, list[dict[str, str]]]:
+    """Each phrase of theirs that at least two models on the Hub carry as a tag: a name people use today."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    phrases = candidates(asked)
+    with ThreadPoolExecutor(8) as pool:
+        found = list(pool.map(_tagged, phrases))
+    return {p: rows for p, rows in zip(phrases, found) if len(rows) >= 2}
 
 
 def _asked(ctx, asked_for: Any) -> list[str]:
@@ -253,51 +323,27 @@ def _asked(ctx, asked_for: Any) -> list[str]:
     return asked
 
 
-def _found(q: str) -> list[str]:
-    """One search of ``q`` as written: the model cards that use it (a short name only) and the web, papers and
-    practice. Lines for the brief; a source that fails is left out."""
-    from opentrain.recipes import models
-
-    out: list[str] = []
-    if len(_words(q)) <= CARD_WORDS:
-        try:
-            cards = models.search_cards(q, limit=8)
-        except Exception:  # noqa: BLE001 - the Hub is unreachable: the web results still stand
-            cards = []
-        for c in cards[:8]:
-            tags = str(c.get("tags") or "").strip("[]").replace("'", "")
-            base = str(c.get("base_model") or "").strip("[]").replace("'", "")
-            out.append(f"  - model {c['id']} ({tags[:120]}"
-                       + (f"; built on {base}" if base and base != "None" else "") + f"): {c.get('url', '')}")
-    try:
-        res = R.search([q], limit=6)
-    except Exception:  # noqa: BLE001
-        res = {}
-    for p in (res.get("papers") or [])[:5]:
-        out.append(f"  - paper {p.get('title', '')}: {p.get('url', '')}")
-    for p in (res.get("practice") or [])[:8]:
-        out.append(f"  - {p.get('source', 'page')} {str(p.get('title', ''))[:110]}: {p.get('url', '')}")
-    return out
-
-
-async def meaning(asked: list[str], find=None) -> list[str]:
-    """The brief's lines with what a search of the person's own words found, before anyone's reading of them: run
-    every time, so finding out what a term means never waits on the agent noticing it does not know."""
+async def meaning(asked: list[str], find=None) -> tuple[list[str], dict[str, list[str]]]:
+    """The brief's lines with the terms in the person's own words, found by the code every time, so finding out what
+    a term means today never waits on the agent noticing it does not know; and each term's links, which `meant`
+    must cite."""
     import asyncio
 
     if not asked:
-        return []
-    find = find or _found
+        return [], {}
     try:
-        found = await asyncio.wait_for(asyncio.gather(*(asyncio.to_thread(find, q) for q in asked)), MEANING_WAIT)
-    except Exception:  # noqa: BLE001 - too slow or down: the agent searches itself
-        return []
-    lines = ["What their own words find, searched as they wrote them before anyone reworded them. Read what these "
-             "say a term means before deciding what kind of model this is; open the ones you use."]
-    for q, rows in zip(asked, found):
-        lines.append(f'"{q}":' if rows else f'"{q}": nothing found; read it as plain words.')
-        lines += rows
-    return lines
+        found = await asyncio.wait_for(asyncio.to_thread(find or _terms, asked), TERM_WAIT)
+    except Exception:  # noqa: BLE001 - too slow or down: no terms
+        return [], {}
+    if not found:
+        return [], {}
+    lines = ["Terms in their own words that models on Hugging Face carry as a tag: names people use today, which "
+             "may mean something newer than you know. Before you design, open these models, find out what each "
+             "term means now and which one names what they want, and file that in `meant` {term, means, url}, its "
+             "url one of that term's models below:"]
+    for term, rows in found.items():
+        lines.append(f'- "{term}": ' + ", ".join(f"{r['id']} ({r['url']})" for r in rows))
+    return lines, {term: [r["url"] for r in rows] for term, rows in found.items()}
 
 
 async def recipe_design(ctx, goal: str | None = None, tried: str = "",
@@ -310,7 +356,11 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     asked = _asked(ctx, asked_for)
     chat = _chat(ctx)
     started = time.time()
-    text, _facts = brief(ctx, goal, tried, observations, await meaning(asked))
+    lines, terms = await meaning(asked)
+    from opentrain.recipes.recipe import write_meta
+
+    write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}}, keys=("recipe_terms",))
+    text, _facts = brief(ctx, goal, tried, observations, lines)
     if R.leaks([text], _sealed_texts(ctx)):  # the whole brief, as the recipe agent would read it
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
     searxng.address()  # warm the local web search while the agent looks at datasets; never waits
@@ -357,6 +407,31 @@ def recipe_library(ctx, goal: str | None = None, kind: str | None = None) -> Any
     return out
 
 
+def unmeant(ctx, r: D.Recipe, chat: str) -> list[str]:
+    """When the person's words hold a term models are tagged with, the recipe says what it took the term to mean,
+    from one of that term's models the design opened or a search returned: the agent's own reading is not enough."""
+    terms = ((_meta(ctx, chat).get("recipe_terms") or {}).get("terms")) or {}
+    if not terms:
+        return []
+    names = ", ".join(f'"{t}"' for t in terms)
+    if not r.meant:
+        return [f"their words hold terms models are tagged with ({names}): file `meant` {{term, means, url}}, what "
+                "the one naming what they want means today, from one of its models you opened"]
+    links = terms.get(r.meant["term"].lower().strip()) or []
+    if not links:
+        return [f"meant.term is one of {names}, as the brief lists it"]
+    from opentrain.kernel.tools.research import seen_by
+    from opentrain.recipes.research import link_key
+
+    seen = set(seen_by(ctx).get("links") or [])
+    url = r.meant["url"].rstrip("/")
+    if url not in {u.rstrip("/") for u in links}:
+        return [f"meant.url is one of the models the brief lists for \"{r.meant['term']}\": {', '.join(links)}"]
+    if link_key(url) not in seen:
+        return [f"meant.url {url} was not opened in this design: open it (`model search`, `research page`) first"]
+    return []
+
+
 def recipe_file(ctx, **payload: Any) -> ToolResult:
     if not is_recipe_agent(ctx):
         raise ToolError("only the recipe agent files a recipe: use recipe design")
@@ -392,6 +467,7 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                         "said:<their words> when the person named it)")
     # where the model trains is training's question, not the design's: the fit below says it, never a refusal
     problems += unmixable(ctx, r)
+    problems += unmeant(ctx, r, chat)
     if missing := unsourced(ctx, r, chat):
         problems.append("; ".join(missing) + ". Cite what you opened or a search returned in this design or the "
                         "person gave, what they said (said:<their words>) or approved in the plan (approved:<step "
@@ -866,7 +942,7 @@ def tools() -> list[Tool]:
              "datasets": arr, "data_recipe": obj, "data_steps": strs, "training": obj, "how": {"type": "string"},
              "sources": arr,
              "eval": {"type": "string"}, "starts_from": {"type": "string"}, "alternatives": arr,
-             "gaps": {"type": "string"}, "suggest_model": obj, "model_why": obj},
+             "gaps": {"type": "string"}, "suggest_model": obj, "model_why": obj, "meant": obj},
             ["goal", "datasets", "training", "sources", "eval"]),
           recipe_file),
         T("chat_read", "The person's own messages in this chat in full, numbered as the recipe brief numbers them, "

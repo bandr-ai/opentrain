@@ -64,11 +64,11 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_meaning_search(monkeypatch):
-    """`recipe design` searches the person's own words before the agent starts: offline in tests, finding nothing,
-    unless a test fakes it."""
+    """`recipe design` looks up the terms in the person's own words on the Hub before the agent starts: offline in
+    tests, finding none, unless a test fakes it."""
     from opentrain.kernel.tools import recipe_design
 
-    monkeypatch.setattr(recipe_design, "_found", lambda q: [])
+    monkeypatch.setattr(recipe_design, "_tagged", lambda phrase: [])
 
 
 @pytest.fixture(autouse=True)

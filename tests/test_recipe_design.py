@@ -907,7 +907,6 @@ def test_a_message_that_repeats_a_sealed_task_never_reaches_the_recipe_agent(tmp
         return ToolResult("notes", title="", metadata={})
 
     monkeypatch.setattr(general, "_subagent", subagent)
-    monkeypatch.setattr(RD, "_found", lambda q: [])
     ctx = _chat(tmp_path)
     _said(ctx, "train a coding helper")
     _said(ctx, "make sure it can do this: " + sealed)
@@ -947,40 +946,56 @@ def test_a_suggested_model_tells_the_main_agent_how_to_switch_to_it(tmp_path, mo
         return ToolResult("filed", title="", metadata={})
 
     monkeypatch.setattr(general, "_subagent", subagent)
-    monkeypatch.setattr(RD, "_found", lambda q: [])
     out = asyncio.run(RD.recipe_design(ctx, goal="a support helper", asked_for=["use qwen3.5-4b"])).output
     assert _trains(ctx) == "Qwen/Qwen3.5-4B"
     assert "`recipe trainer base_model=Qwen/Qwen3.5-9B`" in json.loads(out)["next"]
 
 
-def test_the_persons_own_words_are_searched_as_written_before_the_design_starts(tmp_path, monkeypatch):
-    """The recipe agent read "a small fast decision model" as plain words and searched reranking: what the person's
-    term means was never looked up, since it did not feel unsure. Their words are searched, as written, every time,
-    and what that finds comes first in the brief, before the main agent's reading of them."""
+def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_it_took_them_to_mean(tmp_path,
+                                                                                                  monkeypatch):
+    """The recipe agent read "a small fast decision model" with what it already knew and built a reranker: a term
+    newer than its training never looked unknown to it, so it never searched it, even when told to. The code takes
+    every phrase of theirs, keeps the ones models on the Hub are tagged with, lists them first in the brief, and
+    filing needs `meant`: what the term means, from one of its models the design opened."""
     import asyncio
 
     from opentrain.kernel.tool import ToolError, ToolResult
     from opentrain.kernel.tools import general
     from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.research import note_links
 
-    searched, seen = [], []
-    monkeypatch.setattr(RD, "_found", lambda q: searched.append(q) or (
-        ["  - model org/agent-x (decision): https://huggingface.co/org/agent-x"] if "decision" in q else []))
+    asked = ["i want a small fast decision model for my research agent"]
+    phrases = RD.candidates(asked)
+    assert "decision model" in phrases and "research agent" in phrases and "for my" not in " | ".join(phrases)
+    tagged = {"decision-model": ["org/d1", "org/agent-x"], "research-agent": ["org/only-one"]}
+    monkeypatch.setattr(RD, "_tagged", lambda p: [{"id": i, "url": f"https://huggingface.co/{i}"}
+                                                   for i in tagged.get(p.replace(" ", "-"), [])])
+    seen = []
 
     async def subagent(ctx, agent, text, **kw):
         seen.append(text)
         return ToolResult("notes", title="", metadata={})
 
     monkeypatch.setattr(general, "_subagent", subagent)
-    ctx = _chat(tmp_path)
+    ctx = _filing(tmp_path)
     _said(ctx, "bro i want a small fast decision model for my research agent. train it on modal")
     with pytest.raises(ToolError, match="word for word"):  # their reading, not their words
         asyncio.run(RD.recipe_design(ctx, goal="a reranker", asked_for=["a small fast reranker"]))
-    with pytest.raises(ToolError, match="asked_for"):
-        asyncio.run(RD.recipe_design(ctx, goal="a reranker"))
-    asyncio.run(RD.recipe_design(ctx, goal="a reranker", asked_for=["a small fast decision model", "for my research agent"]))
-    assert searched == ["a small fast decision model", "for my research agent"]
+    asyncio.run(RD.recipe_design(ctx, goal="a reranker", asked_for=asked))
     text = seen[0]
-    assert "org/agent-x" in text and '"for my research agent": nothing found; read it as plain words.' in text
-    assert text.index("What their own words find") < text.index("Goal summary")
+    assert '- "decision model": org/d1 (https://huggingface.co/org/d1)' in text and "org/only-one" not in text
+    assert text.index("Terms in their own words") < text.index("Goal summary")
     assert "never the person's messages" not in text and "never their full messages, code" in text
+
+    with pytest.raises(ToolError, match="file `meant`"):
+        RD.recipe_file(ctx, **RECIPE)
+    meant = {"term": "decision model", "means": "a model that scores options in one pass",
+             "url": "https://huggingface.co/org/d1"}
+    with pytest.raises(ToolError, match="was not opened"):
+        RD.recipe_file(ctx, **{**RECIPE, "meant": meant})
+    with pytest.raises(ToolError, match="one of the models"):
+        RD.recipe_file(ctx, **{**RECIPE, "meant": {**meant, "url": "https://arxiv.org/abs/2501.00001"}})
+    note_links(ctx, {"url": "https://huggingface.co/org/d1"})  # the agent opened the model
+    out = RD.recipe_file(ctx, **{**RECIPE, "meant": meant, "base_model": "Qwen/Qwen3.5-9B", "model_why": {
+        "why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}).output
+    assert out.index("**Read \u201cdecision model\u201d as:** a model that scores options in one pass") < out.index("**Trains:**")
