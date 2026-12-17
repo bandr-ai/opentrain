@@ -534,9 +534,21 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
     try:
         found = models.search(query, limit=limit if max_b is None else min(50, limit * 3), sort=sort, author=author,
                               originals=not finetunes, failed=failed, kind=kind)
+        words = sorted({w for w in query.split() if len(w) > 2}, key=len, reverse=True)
+        for w in words[:3] if not found and len(words) > 1 else []:  # an id rarely holds a phrase: its longest words
+            found = models.search(w, limit=limit if max_b is None else min(50, limit * 3), sort=sort,
+                                  author=author, originals=not finetunes, failed=failed, kind=kind)
+            if found:
+                break
     except OSError as exc:
         raise ToolError(f"The Hugging Face Hub did not answer ({exc}); any model id still works with "
                         "`recipe trainer base_model=<id>`, which reads it from the Hub when it answers.") from None
+    cards: list[dict[str, Any]] = []
+    if query.strip() and not author.strip():
+        try:
+            cards = models.search_cards(query, limit=min(limit, 10))
+        except OSError as exc:
+            failed.append(f"the Hub's card search ({exc})")
     if max_b is not None:
         found = [m for m in found if m["params_b"] is None or m["params_b"] <= max_b]
     out = []
@@ -557,6 +569,11 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
     if kind != "language":
         res["note"] += (f" kind={kind}: models whose trains is custom train through a custom recipe (method custom, "
                         "with its own script), not the built-in loops.")
+    if cards:
+        listed = {m["id"] for m in out}
+        res["by_card"] = [c for c in cards if c["id"] not in listed]
+        res["note"] += (" by_card: models whose card text matches the query (the list above matches words in repo "
+                        "ids): often a fine-tune built for this very task; its base_model is what it was built on.")
     if any(m.get("kind") == "unknown" for m in out):
         res["note"] += (" kind: unknown is a repo whose lineage neither the Hub's tags nor its weights settle: a "
                         "re-saved copy and a release its org builds nothing on look alike there. Judge by author, "
@@ -2159,8 +2176,9 @@ def tools() -> list[Tool]:
           "default; finetunes=true adds community fine-tunes. "
           "kind: language (default), ranking (rerankers), embedding, classification, speech or vision: a small "
           "model of another kind can fit a goal better than a language model. "
-          "query: words in the id (empty: the most downloaded); author: one org; sort: downloads, likes, trending "
-          "or updated; max_b: largest size in billions; trainer: ask about another.",
+          "query: words in the id (empty: the most downloaded), also searched in model cards: by_card lists models "
+          "whose card says it (a fine-tune built for this task, and the base it was built on); author: one org; "
+          "sort: downloads, likes, trending or updated; max_b: largest size in billions; trainer: ask about another.",
           S({"query": {"type": "string"}, "author": {"type": "string"}, "sort": {"type": "string"},
              "finetunes": {"type": "boolean"},
              "kind": {"type": "string", "enum": ["language", "ranking", "embedding", "classification", "speech",
