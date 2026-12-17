@@ -517,7 +517,8 @@ class Runner:
     async def stop(self, sid: str) -> dict[str, Any]:
         """The person's Stop: the turn is interrupted, and so is every subagent of the chat that is working: those
         running as jobs (their jobs are cancelled without waking this chat) and one the turn waited on inline
-        (``subagent wait=true``, recipe design). Other jobs (training, GPUs, evals) go on: they are returned,
+        (``subagent wait=true``, recipe design). The agent was told a background subagent's report reaches it:
+        it is told at its next turn that none will. Other jobs (training, GPUs, evals) go on: they are returned,
         so the person is shown what is still running."""
         jobs = self.project.services["jobs"]
         active = jobs.list(sid, active=True)
@@ -529,7 +530,13 @@ class Runner:
                   and c["id"] not in {j.get("subagent_session") for j in followed}]
         for child in inline:
             await self.interrupt(child)
-        return {"interrupted": await self.interrupt(sid), "subagents": len(followed) + len(inline),
+        interrupted = await self.interrupt(sid)
+        if followed:  # delivered, not queued: it waits for the next turn and wakes no one
+            names = ", ".join(f"{j.get('title') or j['id']} ({j['id']})" for j in followed)
+            self._deliver([self.store.create("inbox", {
+                "session_id": sid, "text": f"Stopped by the person: subagent {names}. No report will come from it.",
+                "delivery": "queue", "status": "pending", "synthetic": True, "files": [], "time": {"created": _now()}})])
+        return {"interrupted": interrupted, "subagents": len(followed) + len(inline),
                 "running": [{k: j.get(k) for k in ("id", "kind", "title", "detail", "progress")}
                             for j in active if j.get("kind") != "subagent"]}
 
