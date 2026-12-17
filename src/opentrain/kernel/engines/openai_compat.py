@@ -13,7 +13,24 @@ from opentrain.kernel.llm import Delta, Event, Finish, ProviderError, Reasoning,
 RETRY = {408, 409, 429, 500, 502, 503, 504, 529}
 
 
-def _messages(req: Request) -> list[dict[str, Any]]:
+def _pictures(content: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The pictures that ``read`` returned in one tool turn, as a user message: chat completions takes images
+    only from the user, never in a tool result. Read from disk now; ``None`` when there are none."""
+    from opentrain.kernel import images
+
+    parts: list[dict[str, Any]] = []
+    for c in content:
+        img = images.payload({"image": {"path": c["image"]}}) if c.get("image") else None
+        if img:
+            parts.append({"type": "image_url", "image_url": {"url": f"data:{img[0]};base64,{img[1]}"}})
+    if not parts:
+        return None
+    return {"role": "user", "content": [{"type": "text", "text": "The image you opened with `read`:"}, *parts]}
+
+
+def _messages(req: Request, pictures: bool = True) -> list[dict[str, Any]]:
+    """The conversation as chat-completions messages. With ``pictures``, an image opened with ``read`` follows
+    its tool result as a user message; without, the model gets the one-line description only."""
     out: list[dict[str, Any]] = [{"role": "system", "content": req.system}]
     for m in req.messages:
         if m["role"] == "assistant":
@@ -28,6 +45,8 @@ def _messages(req: Request) -> list[dict[str, Any]]:
         elif m["role"] == "tool":
             for c in m["content"]:
                 out.append({"role": "tool", "tool_call_id": c["id"], "content": c["output"] or "(no output)"})
+            if pictures and (pic := _pictures(m["content"])):
+                out.append(pic)
         else:
             out.append({"role": "user", "content": "\n".join(c.get("text", "") for c in m["content"])})
     return out
@@ -48,15 +67,18 @@ class OpenAICompatProvider:
 
     def __init__(self, id: str, base_url: str, api_key: str | None, headers: dict[str, str] | None = None):
         self.id, self.base_url, self.api_key = id, base_url.rstrip("/"), api_key
+        self.blind: set[str] = set()
+        """Models that refused an image: they get the description only from then on."""
         self.headers = {"Content-Type": "application/json", **(headers or {})}
         if api_key:
             self.headers["Authorization"] = f"Bearer {api_key}"
 
-    def request(self, req: Request) -> tuple[dict[str, Any], dict[str, str]]:
+    def request(self, req: Request, pictures: bool = True) -> tuple[dict[str, Any], dict[str, str]]:
         """The body and headers for ``req``. The chat's id goes as ``user`` (and, on Fireworks, as the
         ``x-session-affinity`` header): providers that cache prompts route one user's requests to the same
         machine, so each step reads the conversation from that machine's cache."""
-        body: dict[str, Any] = {"model": req.model, "messages": _messages(req), "stream": True,
+        body: dict[str, Any] = {"model": req.model, "stream": True,
+                                "messages": _messages(req, pictures and req.model not in self.blind),
                                 "max_tokens": req.max_tokens, "stream_options": {"include_usage": True}}
         if req.tools:
             body["tools"] = [{"type": "function", "function": {"name": t.name, "description": t.description,
@@ -73,12 +95,20 @@ class OpenAICompatProvider:
         import aiohttp
 
         body, headers = self.request(req)
+        sent = any(isinstance(m.get("content"), list) for m in body["messages"])
         calls: dict[int, dict[str, Any]] = {}
         finish, usage = "stop", Usage()
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=600)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as s:
-                async with s.post(f"{self.base_url}/chat/completions", json=body, headers=headers) as r:
+                r = await s.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
+                if sent and r.status in (400, 404, 415, 422):
+                    # A text-only model refuses an image: send again with the description only.
+                    r.release()
+                    self.blind.add(req.model)
+                    body, headers = self.request(req, pictures=False)
+                    r = await s.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
+                async with r:
                     if r.status >= 400:
                         text = (await r.text())[:500]
                         raise ProviderError(f"{self.id} HTTP {r.status}: {text}", retryable=r.status in RETRY,

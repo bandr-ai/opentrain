@@ -27,7 +27,7 @@ TYPES = {".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", 
 DIR_COOKIE = "opentrain_dir"
 SECURITY = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                                        "connect-src 'self'; img-src 'self' data:; font-src 'self'; media-src 'self'; "
+                                        "connect-src 'self'; img-src 'self' data: blob:; font-src 'self'; media-src 'self'; "
                                         "frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")}
 
 routes = web.RouteTableDef()

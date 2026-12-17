@@ -147,7 +147,10 @@ class Bridge:
                                     timeout=7 * 24 * 3600)
         except ClientError as exc:
             return {"content": [{"type": "text", "text": f"error: {exc.message}"}], "isError": True}
-        return {"content": [{"type": "text", "text": r.get("output") or "(no output)"}], "isError": bool(r.get("is_error"))}
+        content = [{"type": "text", "text": r.get("output") or "(no output)"}]
+        if isinstance(r.get("image"), dict) and r["image"].get("data"):  # ``read`` of a picture: the picture itself
+            content.append({"type": "image", "data": r["image"]["data"], "mimeType": r["image"].get("mime") or "image/png"})
+        return {"content": content, "isError": bool(r.get("is_error"))}
 
     def handle(self, msg: dict[str, Any]) -> dict[str, Any] | None:
         method, mid = msg.get("method"), msg.get("id")
