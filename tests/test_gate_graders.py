@@ -213,6 +213,48 @@ def test_contains_does_not_pass_an_answer_naming_every_option():
     assert graders.grade(spec, "p", "I think it is (B), a guess", "B").passed
 
 
+def test_contains_fails_an_answer_that_also_names_a_wrong_capital_option():
+    """"A" and "I" were left out as English words, so "The answer is A, but B" passed for B. A capital letter
+    counts unless a lowercase word follows it; options the prompt lists narrow what counts."""
+    spec = {"type": "contains"}
+    assert not graders.grade(spec, "p", "The answer is A, but on reflection B", "B").passed
+    assert not graders.grade(spec, "p", "I pick B, not I", "B").passed
+    assert graders.grade(spec, "p", "A good answer is B", "B").passed
+    options = "Which?\nA. one\nB. two\nC. three"
+    assert graders.grade(spec, options, "B, since x > y", "B").passed  # x and y are not options here
+    assert not graders.grade(spec, options, "B, or maybe C", "B").passed
+
+
+def test_regex_with_no_pattern_wants_the_reference_on_its_own():
+    spec = {"type": "regex"}
+    assert not graders.grade(spec, "p", "The answer is 14", "4").passed
+    assert not graders.grade(spec, "p", "about 4.5", "4").passed
+    assert graders.grade(spec, "p", "The answer is 4.", "4").passed
+    assert graders.grade(spec, "p", "costs $4", "$4").passed
+
+
+def test_number_reads_the_marked_answer_before_the_last_number():
+    spec = {"type": "number"}
+    assert graders.grade(spec, "p", "The answer is 42 (from 3 steps)", "42").passed
+    assert graders.grade(spec, "p", "so 3 + 4 = 7\n#### 7\nchecked in 2 ways", "#### 7").passed
+    assert graders.grade(spec, "p", "\\boxed{1,250} after 3 tries", "1250").passed
+    assert graders.grade(spec, "p", "3 apples and 5 pears: 8", "8").passed  # nothing marked: the last number
+
+
+def test_the_judge_sees_the_end_of_a_long_answer(monkeypatch):
+    from opentrain.kernel import complete as complete_mod
+
+    seen = {}
+
+    def judge(model, messages, **kw):
+        seen["text"] = messages[-1]["content"]
+        return Completion("SCORE: 9 | fine", 0.0)
+
+    monkeypatch.setattr(complete_mod, "complete", judge)
+    graders.grade({"type": "judge", "model": "m"}, "p", "START " + "x" * 50000 + " FINAL ANSWER 17", "17")
+    assert "START" in seen["text"] and "FINAL ANSWER 17" in seen["text"] and "characters cut" in seen["text"]
+
+
 def test_a_judge_reply_with_no_score_is_ungraded():
     ScriptedProvider.register("mute-judge", [["I cannot grade this"]])
     with pytest.raises(graders.GraderError, match="no score"):
