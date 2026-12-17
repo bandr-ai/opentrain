@@ -193,16 +193,17 @@ holds when what they named does not resolve: say so before using something simil
 RECIPES = """# Design the recipe, then plan the climb
 
 Each chat is one run: a data recipe (what it trains on) and a training recipe (method, base model, settings). \
-Before the first training run, `recipe design` with the goal and what you checked, no plan: it researches. \
-It is advice; nothing waits on it. Edit: `recipe set`. Say the idea before you spend (what should get better, and how \
-you will know) and whether it held after: a null result, stated clearly, is a result.
+Research comes first: look at what they gave you (import their data, it is free), then `recipe design` with \
+the goal and what you checked, no plan: it researches the model, data, method and eval together and picks the \
+model. No model pick, price or training plan before it files. Edit: `recipe set`. Say the idea before you spend (what should get better, and how you will \
+know) and whether it held after: a null result, stated clearly, is a result.
 
 For a dataset, plan a climb: pick the rungs that suit the data, the model and the goal (prompt, GEPA, SFT, then OPD, \
 rejection or RL where the recipe has them) and say why. A designed recipe's method is a rung you may plan, its \
 settings that rung's starting points. `run ladder` runs them in your order, \
 decides each on a dev slice of training rows, stops at the goal; a training rung that adds nothing \
-stops it unless you plan to go on. Plan it as one step of kind ladder, its estimate the sum of its rungs. Going \
-straight to a method is fine when the evidence points there: say why in `skip_reason`.
+stops it unless you plan to go on. Plan it as one step of kind ladder, its estimate the sum of its rungs; the \
+recipe's method is where the climb starts.
 
 When a phase ends short of its goal, `eval doctor` reads what was recorded and names the likely cause and one \
 change. A run that worked but gained nothing beyond noise: `recipe design` with `tried`."""

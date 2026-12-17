@@ -42,13 +42,46 @@ def _server(ctx: ToolContext, role: str = "trainer"):
 
 
 def need_model(ctx: ToolContext) -> Any:
-    """This chat's Trainfile, refusing (to the agent) when the chat has not picked what it post-trains."""
+    """This chat's Trainfile, refusing (to the agent) until the chat has a designed recipe and the model it picked:
+    research comes first, then prices, plans and training. Only the agent hears the refusal."""
     from opentrain.kernel import trainfile
 
-    tf = trainfile.for_chat(ctx.project, getattr(ctx, "session_id", None))
-    if not tf.chosen:
+    sid = getattr(ctx, "session_id", None)
+    tf = trainfile.for_chat(ctx.project, sid)
+    if not tf.chosen or (sid and not has_recipe(ctx.project, sid)):
         raise ToolError(trainfile.NOT_CHOSEN)
     return tf
+
+
+RECIPE_FIRST_KINDS = ("train", "prompt", "ladder", "teach", "sample_base", "sample_version")
+"""Plan kinds that train, label with a teacher or sample the model: they come after the recipe, which picks the
+model, the data and the method. Evals, commands, serving, task rewrites and frontier samples do not wait."""
+
+
+def needs_recipe_first(ctx: ToolContext, kinds: list[str]) -> str | None:
+    """Why these steps cannot be planned or proposed yet (the chat has no designed recipe), else None."""
+    early = sorted({k for k in kinds if k in RECIPE_FIRST_KINDS})
+    sid = getattr(ctx, "session_id", None)
+    if not early or not sid or has_recipe(ctx.project, sid):
+        return None
+    from opentrain.kernel import trainfile
+
+    return f"Not planned: {', '.join(early)} {'comes' if len(early) == 1 else 'come'} after the recipe. " + \
+        trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + "."
+
+
+def has_recipe(project: Any, session_id: str) -> bool:
+    """The chat (a subagent counts as its parent) has a recipe filed by `recipe design`: the one gate before
+    anything that trains or is priced."""
+    from opentrain.kernel.plan import root_session
+    from opentrain.recipes.recipe import get
+
+    try:
+        chat = root_session(project, session_id)
+        meta = (project.session(chat) or {}).get("metadata") or {}
+    except KeyError:
+        return False
+    return bool(meta.get("recipe_design") or ((get(project, chat).get("training") or {}).get("design")))
 
 
 def tf_run_id(ctx: ToolContext) -> str | None:
@@ -107,6 +140,8 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
     from opentrain.kernel import autonomy
     from opentrain.kernel.plan import PlanError, set_plan
 
+    if (early := needs_recipe_first(ctx, [str(s.get("kind") or "") for s in steps or [] if isinstance(s, dict)])):
+        raise ToolError(early)
     try:
         out = set_plan(ctx.project, ctx.session_id, recipe, steps, goal=goal, change=change, brief=brief,
                        assumes=assumes)
@@ -377,8 +412,9 @@ def problem_report(ctx: ToolContext, kind: str, seen: str, tool: str | None = No
 def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | None = None,
                 serve_gpu: str | None = None, train_gpu: str | None = None, by: str | None = None) -> ToolResult:
     """This chat's trainer, base model and GPUs. The project's Trainfile (its defaults for new chats, its allowed
-    models and gate) is the person's and does not change. ``by="recipe"``: a filed recipe chose the model,
-    not the person, so the next recipe may choose again (any other pick is the chat's own)."""
+    models and gate) is the person's and does not change. ``by="recipe"``: a filed recipe chose the model. Only a
+    model the person named in their own messages is fixed: any other pick (the agent's, a recipe's) is one the
+    next recipe may replace (``recipe_design.person_named``)."""
     from opentrain.kernel import trainfile
     from opentrain.recipes.backends import BACKENDS, get_backend
 
@@ -1528,6 +1564,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                     credit: bool = True) -> ToolResult:
     """``credit``: score the run against the chat's designed recipe here (``run dataset`` does it itself, with what
     it knows of the call); not an argument the agent sees."""
+    need_model(ctx)  # a smoke run too: what it trains comes from the recipe
     if not smoke:
         _smoke_gate(ctx)
     designed, unused = None, []
@@ -2284,9 +2321,7 @@ def tools() -> list[Tool]:
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"},
              "override_data_check": {"type": "string", "description": "Only when the person agreed: the reason to "
                                      "train on a set that fails the data check (too few examples, or under 60% "
-                                     "ending in a verified edit). Recorded with the job."},
-             "skip_reason": {"type": "string", "description": "Why this run starts where it does (the person's "
-                             "own words, or what was measured). Recorded with the job."}}),
+                                     "ending in a verified edit). Recorded with the job."}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),

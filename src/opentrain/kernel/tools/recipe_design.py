@@ -47,10 +47,21 @@ def _model(ctx) -> tuple[str, str]:
 
 
 def _picked_by_recipe(ctx) -> bool:
-    """The chat's model was set by an earlier recipe, not by the person (or the agent at their word): a new recipe
-    chooses again from the evidence and from what the person says now."""
-    m = (_meta(ctx, _chat(ctx)).get("model") or {})
-    return m.get("by") == "recipe"
+    """The chat's model is open to the recipe: it was set by an earlier recipe or by the main agent, not named by
+    the person in their own messages. Only the person's words fix a model; anything else is a guess the recipe
+    may replace from the evidence."""
+    base, _ = _model(ctx)
+    return bool(base) and not person_named(ctx, base)
+
+
+def person_named(ctx, model: str) -> bool:
+    """The person typed this model's name in one of their messages (its id, or its name without the org, in any
+    case and with spaces or dashes)."""
+    name = model.split(":")[0].strip().lower()
+    forms = {name, name.rsplit("/", 1)[-1]}
+    forms |= {f.replace("-", " ") for f in forms} | {f.replace("_", "-") for f in forms}
+    heard = [" ".join(m.lower().split()) for m in person_messages(ctx, _chat(ctx))]
+    return any(f and len(f) >= 4 and f in text for f in forms for text in heard)
 
 
 def _models_here(ctx, trainer: str) -> str:
@@ -147,7 +158,8 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
                      f"{observations}")
     lines.append(f"Task kind: {kind}.")
     if base and _picked_by_recipe(ctx):
-        lines.append(f"Base model: {base} on {trainer}, chosen by the last recipe here, not by the person. Choose "
+        lines.append(f"Base model: {base} on {trainer}, picked by the main agent or a past recipe, not named by the "
+                     "person: a guess, not a choice. Choose "
                      "again: the model the person names now (base_model, model_why with said:<their words>), else "
                      "the one the evidence favours (keep this one if it still is). Filing makes it the chat's "
                      f"model. Models {_models_here(ctx, trainer)}. Built-in methods: prompt, sft, rejection, opd, "
@@ -156,8 +168,8 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
         from opentrain.recipes.defaults import teacher_for
 
         teacher = teacher_for(base, trainer)
-        lines.append(f"Base model: {base} on {trainer}, LoRA (the chat's pick: the recipe trains it, unless the "
-                     "person wants another: then name it in suggest_model, and the main agent switches it). "
+        lines.append(f"Base model: {base} on {trainer}, LoRA (the person named it: the recipe trains it; when the "
+                     "evidence says another fits clearly better, name it in suggest_model with why). "
                      "Built-in methods: prompt, sft, rejection, rl"
                      + (f", opd (teacher {teacher})" if teacher else "") + "; anything else is custom.")
     else:
@@ -280,7 +292,7 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     if base and asked and asked.lower() != base.lower():
         mw = payload.get("model_why") if isinstance(payload.get("model_why"), dict) else {}
         if _picked_by_recipe(ctx):
-            switch = True  # an earlier recipe's pick is not the person's: this recipe chooses again
+            switch = True  # the agent's or an earlier recipe's pick is not the person's: this recipe chooses again
         else:  # the chat's pick stays: another model is a suggestion, and the main agent switches if they want it
             if not payload.get("suggest_model") and mw.get("why") and mw.get("url"):
                 payload = {**payload, "suggest_model": {"model": asked, "why": mw["why"], "url": mw["url"]}}

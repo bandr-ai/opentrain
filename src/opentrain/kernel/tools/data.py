@@ -1863,14 +1863,11 @@ def tools() -> list[Tool]:
           "result says what each step dropped and the recipe's hash. Checks held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps. "
           "Start at the method most likely to meet the goal on the evidence (the designed recipe, a measurement, "
           "what the person asked); `run ladder` climbs several in order. "
-          "Refused before the chat has a designed recipe (`recipe design`), unless skip_reason says why.",
+          "Refused before the chat has a designed recipe (`recipe design`).",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["prompt", "sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "settings": obj, "smoke": {"type": "boolean", "description": "about 5 steps on the same GPU, batch "
-                                        "and sequence length first, a few cents; needed after two failed runs"},
-             "skip_reason": {"type": "string", "description": "why this run starts where it does: the person's "
-                             "own words when they asked for this method (\"just do RL\"), or what was measured; "
-                             "recorded with the run"}},
+                                        "and sequence length first, a few cents; needed after two failed runs"}},
             ["name"]), dataset_train, permission=lambda a: []),
         T("prompt_version", "A version that is a model with a hand-written system prompt (system), or a file such as "
           "the repo's CLAUDE.md (path): a baseline training must beat. model: a target (modal/<base>), "

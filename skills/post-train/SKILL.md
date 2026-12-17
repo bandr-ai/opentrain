@@ -58,8 +58,8 @@ What this means here:
   back undecided); the climb stops at the goal (one plan step of kind ladder, its estimate the sum of its
   rungs), and at a training rung that adds nothing unless you pass `on_no_gain: continue` (SFT that adds
   nothing does not always mean RL will not). Only the winner is scored on held-out rows. Money never picks
-  the method: go straight to the one the evidence points at, and say why in `skip_reason`.
-- **`recipe design` informs the climb, it does not make it.** Its method is a rung you may plan, its settings
+  the method: the recipe's method, chosen on the evidence, is where the climb starts.
+- **`recipe design` comes first and sets the climb.** Its method is where the climb starts, its settings
   that rung's starting points, its sources part of your `why`.
 - **How it runs here is training's question.** The recipe is designed from the evidence, whatever OpenTrain runs
   today; `recipe fit` reads it against the chat's model and trainer: its `constraints` (each way the run would
