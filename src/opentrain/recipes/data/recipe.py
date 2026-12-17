@@ -713,16 +713,75 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
             out += rng.sample(items, take)
         before, rows = rows, out
         steps.append(step("mix", before, rows, f"weights {recipe.mix}"))
+        mix_report = mix_shortfall(recipe.mix, have, count(rows))
     deco = next((s for s in steps if s["step"] == "decontaminate"), None)
     overlap = {"ran": deco is not None and bool(ctx.get("heldout") or ctx.get("sealed_texts")),
                "dropped": (deco or {}).get("dropped", 0), "method": (deco or {}).get("why")}
     return rows, {"recipe": recipe.to_dict(), "recipe_hash": recipe.hash(), "steps": steps, "out": count(rows),
                   "source_snapshots": snapshots, "overlap_check": overlap,
                   **({"split": ctx["split"]} if ctx.get("split") else {}),
-                  **({"grader": ctx["grader"]} if ctx.get("grader") else {})}
+                  **({"grader": ctx["grader"]} if ctx.get("grader") else {}),
+                  **({"mix": mix_report} if recipe.mix else {})}
 
 
-MANIFEST_KEYS = ("source_snapshots", "split", "grader", "overlap_check")
+def _share(n: float, total: float) -> float:
+    return round(n / total, 3) if total else 0.0
+
+
+def mix_shortfall(mix: dict[str, float], have: dict[str, int], took: dict[str, int]) -> dict[str, Any]:
+    """What the mix asked for beside what it got, and why they differ. Read only: it reports the sampling
+    ``apply`` did, never changes it. A source is never taken more than once, so the source with the fewest rows
+    for its share sets the size of the whole set (``limited_by``), and every other source leaves rows unused.
+
+    ``sources``: per source, ``requested`` and ``achieved`` shares, rows ``available`` after the filters and
+    ``taken``. ``short``: sources that got less than they asked (none at all, or a share 0.02+ below), each
+    with why. ``fixes``: ways to close the gap or use more of the data without repeating a row: add rows to
+    the limiting source (how many to use every row of the others), or set its shares to what the data has.
+    These are the mix step's own counts: a cap applied after it (``traces.max_share``) is in ``diagnostics``."""
+    asked = {s: w for s, w in mix.items() if w > 0}
+    asked_total = sum(asked.values())
+    took_total = sum(took.values())
+    names = list(dict.fromkeys([*mix, *have]))
+    sources = {s: {"requested": _share(asked.get(s, 0), asked_total), "achieved": _share(took.get(s, 0), took_total),
+                   "available": have.get(s, 0), "taken": took.get(s, 0)} for s in names}
+    present = {s: w for s, w in asked.items() if have.get(s, 0)}
+    limit = min(present, key=lambda s: have[s] / present[s]) if present else None
+    short: list[dict[str, Any]] = []
+    for s, w in asked.items():
+        row = sources[s]
+        if not row["available"]:
+            short.append({"source": s, "requested": row["requested"], "achieved": 0.0,
+                          "why": f"no {s} rows left after the filters; the other sources fill the set without it"})
+        elif row["requested"] - row["achieved"] >= 0.02:
+            short.append({"source": s, "requested": row["requested"], "achieved": row["achieved"],
+                          "why": "rows outside the mix, or rounding, take part of its share"})
+    unlisted = {s: n for s, n in took.items() if s not in mix}
+    unused = {s: have.get(s, 0) - took.get(s, 0) for s in asked if have.get(s, 0) > took.get(s, 0)}
+    fixes: list[str] = []
+    for item in short:
+        if not have.get(item["source"]):
+            fixes.append(f"import or keep more {item['source']} rows (check which filter took them in the steps "
+                         f"above), or set its share to 0 so the mix says what the set holds")
+    if unlisted:
+        fixes.append(f"give {', '.join(sorted(unlisted))} a share in the mix (or 0 to leave it out): a source the "
+                     "mix does not name comes in whole")
+    if limit and unused:
+        need = max(have[s] / present[s] for s in present) * present[limit]
+        more = max(0, round(need) - have[limit])
+        if more:
+            fixes.append(f"add about {more} {limit} rows to use every row of the other sources at these shares")
+        fit = {s: _share(have[s], sum(have[s] for s in present)) for s in present}
+        fixes.append(f"set the mix to {fit} to use every row you have, at shares the data supports")
+    out: dict[str, Any] = {"sources": sources, "rows": took_total, "short": short, "fixes": fixes,
+                           "repeats_rows": False}
+    if limit:
+        out["limited_by"] = limit
+    if unused:
+        out["unused"] = unused
+    return out
+
+
+MANIFEST_KEYS = ("source_snapshots", "split", "grader", "overlap_check", "mix")
 """What a built training set's manifest keeps from the recipe's report beside its steps (``manifest_fields``)."""
 
 
