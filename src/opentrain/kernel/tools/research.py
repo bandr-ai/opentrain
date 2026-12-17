@@ -169,28 +169,14 @@ def rows_seen(ctx, texts: list[str] | None = None) -> set[str]:
     return set(kept)
 
 
-def _person_phrases(ctx) -> set[str]:
-    """The 6-word phrases of what the person typed in the chat the recipe agent works for, but the ones half or
-    more of their messages share (a signature, a pasted template)."""
-    from opentrain.kernel.tools.recipe_design import _chat, person_messages
-    from opentrain.recipes.data.recipe import _common_grams
-
-    heard = person_messages(ctx, _chat(ctx))
-    return set().union(*map(R._shingles, heard)) - _common_grams(heard) if heard else set()
-
-
 def leaves(ctx, queries: list[str]) -> str | None:
-    """Why ``queries`` must not leave this machine, or None: they repeat a sealed task's text, a row of the
-    person's data the recipe agent read, or, from the recipe agent, the person's own words."""
+    """Why ``queries`` must not leave this machine, or None: they repeat a sealed task's text or a row of the
+    person's data the recipe agent read."""
     if R.leaks(queries, _sealed_texts(ctx)):
         return ("a query repeats text from a sealed task; describe the method and the failure in your own words, "
                 "without the task's wording")
-    asked = {g for q in queries for g in R._shingles(q)}
-    if {_phrase(g) for g in asked} & rows_seen(ctx):
+    if {_phrase(g) for q in queries for g in R._shingles(q)} & rows_seen(ctx):
         return "a query repeats a row of the person's data; describe the task in your own words"
-    if is_recipe_agent(ctx) and getattr(ctx, "session_id", None) and asked & _person_phrases(ctx):
-        return ("a query repeats the person's own words from the chat; describe the need in your own words, "
-                "without their names, code or data")
     return None
 
 

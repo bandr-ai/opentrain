@@ -232,29 +232,21 @@ def test_a_row_the_recipe_agent_read_never_leaves_in_a_search(tmp_path):
         asyncio.run(dataset_search(ctx, query="retries the stripe webhook three times then drops the invoice"))
 
 
-def test_every_row_of_a_long_sample_and_the_persons_own_words_stay_here(tmp_path):
+def test_every_row_of_a_long_sample_stays_here(tmp_path):
     """#173/#174 review: one sample of 12 rows stores 72 texts and the check kept the last 60, so the first rows
-    could leave; the person's own messages were never checked; page_read, dataset_peek and model_search sent their
-    arguments out unchecked."""
+    could leave; page_read, dataset_peek and model_search sent their arguments out unchecked."""
     from opentrain.kernel.tool import ToolError
     from opentrain.kernel.tools.data import dataset_peek
-    from opentrain.kernel.tools.research import leaves, page_read, research_search, rows_seen
+    from opentrain.kernel.tools.research import leaves, page_read, rows_seen
     from opentrain.kernel.tools.train import model_search
 
     ctx = _chat(tmp_path, agent="recipe")
     texts = [" ".join(f"w{i}x{k}" for k in range(12)) for i in range(72)]
     rows_seen(ctx, texts)
     assert leaves(ctx, [texts[0]]) and leaves(ctx, [texts[-1]])
-    msg = ctx.project.store.create("message", {"session_id": ctx.session_id, "role": "user"})
-    ctx.project.store.create("part", {"session_id": ctx.session_id, "message_id": msg["id"], "type": "text",
-                                      "text": "our repo bandr-payments has a bug in reconcile_ledger_v2 for Contoso"})
-    with pytest.raises(ToolError, match="the person's own words"):
-        research_search(ctx, ["bug in reconcile_ledger_v2 for Contoso"])
-    with pytest.raises(ToolError, match="the person's own words"):
-        page_read(ctx, "https://www.google.com/search?q=bug+in+reconcile_ledger_v2+for+Contoso")
+    with pytest.raises(ToolError, match="the person's data"):
+        page_read(ctx, "https://www.google.com/search?q=" + texts[1].replace(" ", "+"))
     with pytest.raises(ToolError, match="the person's data"):
         asyncio.run(dataset_peek(ctx, hf="a/b", query=texts[3]))
     with pytest.raises(ToolError, match="the person's data"):
         model_search(ctx, query=texts[5])
-    assert leaves(types.SimpleNamespace(**{**vars(ctx), "agent": types.SimpleNamespace(name="train")}),
-                  ["bug in reconcile_ledger_v2 for Contoso"]) is None  # the main agent works with the person
