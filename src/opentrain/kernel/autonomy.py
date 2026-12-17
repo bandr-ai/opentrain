@@ -16,8 +16,10 @@ In it:
 A time limit (``metadata.auto_minutes``, chosen beside the switch: 1h, 4h, 24h, any number of minutes, or none
 for "until done") changes when the run ends. Until ``metadata.auto_until`` (stamped when the mode is turned on, or
 at the chat's first step), the agent is pushed on even once the work is finished: to check it and keep improving
-toward the goal. Only three replies in a row with no work in them end it early. Once the time is up it is told
-once to wrap up (no new paid runs, report what it got) and is pushed no further.
+toward the goal. Only three replies in a row with no work in them end it early. Once the time is up the cutoff is
+hard (``Runner.cutoff``, within ``Runner.DEADLINE_EVERY`` seconds): the turn and its subagents are stopped, every
+job of the chat is cancelled (a training run ends at its next step, keeping its adapter), autonomous mode turns
+off, and the agent gets one last turn with no tools to write the final report.
 
 What it never changes: every paid step is still counted in the chat's spend, and every decision taken this way
 is recorded with ``by: autonomous`` so the person can see what was decided for them.
@@ -45,7 +47,10 @@ TURNED_ON = ("Autonomous mode is now on for this chat: the person will not appro
              "with the work, make each call yourself, and finish it.")
 
 KEEP_GOING = "About {left} of your time is left. Keep going: carry on, or improve the result toward the goal."
-TIME_UP = "Your time is up. Start nothing new; say what was done, the best result, and what you would do next."
+REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are off. Write the final report from what "
+          "you already have: what was done, the best result and where it is, what was stopped unfinished, and what "
+          "you would do next with more time.")
+OUT_OF_TIME = "Not run: the time limit is up and the work is being stopped. Write your final report instead."
 TIMED_IDLE = 3  # replies in a row with no tool call before a timed run ends early: it has nothing left to try
 
 
