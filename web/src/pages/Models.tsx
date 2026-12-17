@@ -6,17 +6,22 @@ import { ModelPicker } from "./ModelPicker";
 
 
 export function PromoteModal({ v, current, onClose, onDone }: { v: Version; current: string | null; onClose: () => void; onDone: () => void }) {
-  const { data: evals } = useAsync(() => api.get<EvalSummary[]>(`/api/eval?dataset=${v.dataset}`), [v.dataset]);
-  const targets = [...new Set((evals || []).filter((e) => e.split === "heldout" && e.target !== v.version).map((e) => e.target))];
+  const { data: all } = useAsync(() => api.get<EvalSummary[]>(`/api/eval`), [v.version]);
+  // where this version has a held-out score: its training dataset, or an evaluation set of the person's own
+  const judgeable = [...new Set((all || []).filter((e) => e.split === "heldout" && e.target === v.version).map((e) => e.dataset))];
+  const [on, setOn] = useState("");
+  const judged = on || (judgeable.includes(v.dataset || "") ? v.dataset || "" : judgeable[0] || v.dataset || "");
+  const evals = (all || []).filter((e) => e.dataset === judged);
+  const targets = [...new Set(evals.filter((e) => e.split === "heldout" && e.target !== v.version).map((e) => e.target))];
   const [base, setBase] = useState(current && current !== v.version ? current : "");
   const [result, setResult] = useState<any>(null);
   const [busy, setBusy] = useState(false);
-  const chosen = base || targets[0] || "";
-  const hasOwn = (evals || []).some((e) => e.target === v.version && e.split === "heldout");
+  const chosen = base && targets.includes(base) ? base : targets[0] || "";
+  const hasOwn = judgeable.includes(judged);
   const run = async () => {
     setBusy(true);
     try {
-      const r = await api.post<any>(`/api/version/${v.version}/promote`, { baseline: chosen });
+      const r = await api.post<any>(`/api/version/${v.version}/promote`, { baseline: chosen, ...(judged !== v.dataset ? { on: judged } : {}) });
       setResult(r);
       if (r.promote) toast(`${v.version} is live`);
     } catch (e) { toastError(e); } finally { setBusy(false); }
@@ -28,8 +33,15 @@ export function PromoteModal({ v, current, onClose, onDone }: { v: Version; curr
     </>}>
       {!result ? (
         <>
-          <p className="muted" style={{ marginTop: 0 }}>The gate compares {v.version} with a baseline on the same held-out rows of <b className="mono">{v.dataset}</b>. It goes live only if it scores higher and loses no row the baseline passed.</p>
-          {!hasOwn && <p className="err">Evaluate {v.version} on {v.dataset} first.</p>}
+          <p className="muted" style={{ marginTop: 0 }}>The gate compares {v.version} with a baseline on the same held-out rows of <b className="mono">{judged}</b>. It goes live only if it scores higher and loses no row the baseline passed.{judged !== v.dataset && ` Those rows are first checked against everything ${v.version} was trained on.`}</p>
+          {!hasOwn && <p className="err">Evaluate {v.version} on held-out rows first: on {v.dataset}, or on an evaluation set of your own.</p>}
+          {judgeable.length > 1 && (
+            <label className="field"><span>Judge on</span>
+              <select className="select" value={judged} onChange={(e) => setOn(e.target.value)}>
+                {judgeable.map((d) => <option key={d} value={d}>{d}{d === v.dataset ? " (trained on)" : ""}</option>)}
+              </select>
+            </label>
+          )}
           <label className="field"><span>Baseline</span>
             <select className="select" value={chosen} onChange={(e) => setBase(e.target.value)}>
               {targets.length === 0 && <option value="">no other model evaluated on this dataset yet</option>}
@@ -42,6 +54,7 @@ export function PromoteModal({ v, current, onClose, onDone }: { v: Version; curr
           <div className={`ask`} style={{ borderColor: result.promote ? "var(--good)" : "var(--bad)", background: result.promote ? "var(--good-soft)" : "var(--bad-soft)" }}>
             <h3>{result.promote ? `${v.version} passed the gate and is now live` : `${v.version} stays out`}</h3>
             {result.reasons?.length > 0 && <ul style={{ margin: 0, paddingLeft: 18 }}>{result.reasons.map((r: string) => <li key={r}>{r}</li>)}</ul>}
+            {(result.note || result.caveat) && <p className="muted" style={{ marginBottom: 0 }}>{[result.note, result.caveat].filter(Boolean).join(" ")}</p>}
           </div>
           {result.rows !== undefined && (
             <dl className="kv">

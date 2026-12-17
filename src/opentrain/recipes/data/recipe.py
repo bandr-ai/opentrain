@@ -252,18 +252,24 @@ def _shingles(text: str, n: int = 3) -> set[int]:
     return {zlib.crc32(g.encode()) for g in grams}
 
 
-def _template(prompts: list[set[int]]) -> set[int]:
-    """The 3-grams at least ``BOILERPLATE_SHARE`` of the distinct prompts (and at least five) share: an
-    instruction, a label list or a format line every row repeats, which says nothing about whether two rows ask
-    the same thing. The same rule the held-out overlap check uses (``kernel.integrity.boilerplate``)."""
-    from opentrain.kernel.integrity import BOILERPLATE_SHARE
+TEMPLATE_SHARE = 0.1
+"""A prompt 3-gram in at least this share of the distinct prompts (and at least five) is template to
+``near_dedup``. Lower than the overlap check's 20% (``kernel.integrity.BOILERPLATE_SHARE``) because data often
+mixes several instructions, each in a small share of the rows (a handful of task templates, one templated dataset
+in a mix). Not lower: a cluster of near copies of one document is also text many rows share, and at a few percent
+it would be taken for template and kept. Below this share a template is not seen; the step's warning says so
+when it then takes most rows."""
 
+
+def _template(prompts: list[set[int]]) -> set[int]:
+    """The 3-grams ``TEMPLATE_SHARE`` of the distinct prompts (and at least five) share: an instruction, a label
+    list or a format line rows repeat, which says nothing about whether two rows ask the same thing."""
     distinct = {frozenset(p) for p in prompts}
     counts: dict[int, int] = {}
     for p in distinct:
         for g in p:
             counts[g] = counts.get(g, 0) + 1
-    floor = max(5, BOILERPLATE_SHARE * len(distinct))
+    floor = max(5, TEMPLATE_SHARE * len(distinct))
     return {g for g, c in counts.items() if c >= floor}
 
 
@@ -271,7 +277,7 @@ def near_dedup(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
     """A row whose prompt shares at least ``arg`` (default 0.9) of its word 3-grams with an earlier kept row's
     (Jaccard), judged on each prompt's own words: the template the rows share (``_template``) is left out first,
     so rows that repeat one long instruction around short, different requests are not near duplicates. A prompt
-    that is all template has nothing of its own to compare and is left to ``dedup``. Candidates are rows that
+    that is all template is compared whole. Candidates are rows that
     share one of their four smallest hashes (a bottom-k MinHash sketch), then the exact Jaccard decides: no pair
     is compared that has no chance."""
     threshold = float(arg or 0.9)
@@ -283,7 +289,7 @@ def near_dedup(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
     sets: list[set[int]] = []
     by_key: dict[int, list[int]] = {}
     for (src, ex), full in zip(rows, whole):
-        sh = full - shared
+        sh = (full - shared) or full  # all template: compared whole, so the same bare prompt twice is one
         keys = sorted(sh)[:4]
         cands = {i for k in keys for i in by_key.get(k, [])}
         if sh and any(len(sh & sets[i]) / len(sh | sets[i]) >= threshold for i in cands):
@@ -299,23 +305,29 @@ def near_dedup(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
 def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list[Row]:
     """The held-out check the training file must pass (``evals.datasets.contamination``), row by row: a
     held-out prompt or reference whose 13-grams are covered 50% or more by training rows takes every row that
-    shares one of them out; a short held-out prompt takes out rows whose prompt equals it, normalized."""
-    from opentrain.data.datasets import norm_text, prompt_text
-    from opentrain.kernel.integrity import OVERLAP, boilerplate, ngrams
+    shares one of them out; a held-out prompt takes out rows whose prompt equals it, normalized, whatever its length.
+    The n-grams come from each row's messages as text (``messages_text``), not its JSON."""
+    from opentrain.data.datasets import messages_text, norm_text, prompt_text
+    from opentrain.kernel.integrity import OVERLAP, Copies, boilerplate, ngrams, own_ngrams, own_run
 
-    lines = [json.dumps({"messages": ex.get("messages") or []}, ensure_ascii=False) for _, ex in rows]
+    lines = [messages_text(ex.get("messages")) for _, ex in rows]
     # an instruction most prompts share is not a leak; learned from prompts only, so a copied answer, however
     # often it repeats, is never mistaken for one, and it is ignored only in held-out prompts
-    template = boilerplate([*(prompt_text(ex) for _, ex in rows), *(p for p, _ in heldout)])
+    # each side's own instruction too: an evaluation set wrapped in a prompt the training rows never use
+    template = boilerplate([*(prompt_text(ex) for _, ex in rows), *(p for p, _ in heldout)]) \
+        | boilerplate([p for p, _ in heldout])
     held: list[tuple[set, str]] = []
-    for prompt, ref in heldout:
+    runs: dict[int, list[str]] = {}
+    for k, (prompt, ref) in enumerate(heldout):
         for label, text in (("prompt", prompt), ("reference", ref or "")):
-            full = ngrams(text)
-            g = full - template if label == "prompt" else full
+            g = own_ngrams(text, template) if label == "prompt" else ngrams(text)
             if len(g) >= 3:
                 held.append((g, ""))
-            elif label == "prompt" and len(full) < 3 and norm_text(text):
+            elif label == "prompt":  # too short for n-grams: its own words, found in a row (the gate's check too)
+                runs[k] = own_run(text, template)
+            if label == "prompt" and norm_text(text):
                 held.append((set(), norm_text(text)))
+    copies = Copies(runs)
     index: dict[tuple, list[int]] = {}
     for i, (g, _) in enumerate(held):
         for x in g:
@@ -330,7 +342,7 @@ def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list
         msgs = ex.get("messages") or []
         texts = {norm_text(prompt_text({"messages": msgs}))} | {norm_text(_user({"messages": [m]})) for m in msgs
                                                                   if m.get("role") == "user"}
-        if any(t in short for t in texts):
+        if any(t in short for t in texts) or copies.found(lines[n]):
             equal.add(n)
     drop = set(equal)
     for i, grams in touched.items():
@@ -526,7 +538,7 @@ def fmt(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row
 
 LABEL_SHARE = 0.25
 """Answers are labels when the distinct ones are at most this share of the rows (a classifier, yes/no, a score):
-then a short answer several rows give is a class, not a sloppy reply."""
+then an answer several rows give is a class, and a step that removes all of its rows is worth saying."""
 
 
 def _norm_answer(a: str | None) -> str | None:
@@ -548,18 +560,12 @@ def labels(rows: list[Row]) -> set[str]:
 
 
 def min_chars(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
-    """Answers shorter than ``arg`` characters out: a reply cut off or left nearly empty. A label is never one
-    (``labels``): ``no``, ``42`` or ``age_limit`` given by several rows of a classifier is the answer, however
-    short, so the rows that give it stay."""
+    """Answers shorter than ``arg`` characters out, as asked. It cannot tell a cut-off reply from a short label
+    (``no``, ``42``, ``age_limit``), so it does not guess: a label it takes out whole is named in the recipe's
+    warnings (``warnings_of``), before anything is paid for."""
     n = int(arg or 1)
-    keep = labels(rows)
-    out = [(s, ex) for s, ex in rows
-           if _answer(ex) is None or len(_answer(ex).strip()) >= n or _norm_answer(_answer(ex)) in keep]
-    why = f"an answer shorter than {n} characters"
-    short = sorted(a for a in keep if len(a) < n)
-    if short:
-        why += f" (labels kept whatever their length: {', '.join(short[:5])}{', ...' if len(short) > 5 else ''})"
-    return out, why
+    return [(s, ex) for s, ex in rows if _answer(ex) is None or len(_answer(ex).strip()) >= n], \
+        f"an answer shorter than {n} characters"
 
 
 def _grade_all(items: list[tuple[dict[str, Any], str, str | None]], ctx: dict[str, Any]) -> list[bool | None]:
@@ -684,8 +690,11 @@ def warnings_of(steps: list[dict[str, Any]], total_in: int) -> list[str]:
         if s.get("step") in ("in", "mix") or not s.get("dropped"):
             continue
         got = s["dropped"] + sum((s.get("kept") or {}).values()) - int(s.get("added") or 0)
-        if got and s["dropped"] >= MOST_FLOOR and s["dropped"] / got >= MOST:
-            out.append(f"{s['step']} took {s['dropped']} of the {got} rows it got ({s['dropped'] / got:.0%}): "
+        took = s.get("net_dropped", s["dropped"])  # a step that rewrites rows loses only what it did not replace
+        if "net_dropped" in s:
+            got = took + sum((s.get("kept") or {}).values())
+        if got and took >= MOST_FLOOR and took / got >= MOST:
+            out.append(f"{s['step']} took {took} of the {got} rows it got ({took / got:.0%}): "
                        f"{s['why']}. If that is not what it was meant to do, change or drop the step")
         lost = s.get("labels_lost")
         if lost:
@@ -758,7 +767,11 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
         gone = [r for r in before if id(r[1]) not in left]
         new = len(after) - (len(before) - len(gone))
         out = {"step": name, "dropped": len(gone), "why": why, "kept": count(after)}
-        lost = _lost(before, after) if gone else []
+        had = {id(ex) for _, ex in before}
+        made = sum(id(ex) not in had for _, ex in after)  # rows a step wrote in place of others (rejection)
+        if made:
+            out["net_dropped"] = max(0, len(before) - len(after))
+        lost = _lost(before, after) if gone and not made else []  # rewritten answers are not lost labels
         if lost:  # held-out matches are counted only: naming an answer could say which row it was
             out["labels_lost"] = len(lost)
             if name.partition(":")[0] not in NO_TEXT:

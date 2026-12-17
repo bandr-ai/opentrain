@@ -132,6 +132,9 @@ function TrainedOn({ a, recipes }: { a: Attempt; recipes: Recipe[] }) {
           {a.data.steps.map((s) => <li key={s.step}><span className="rv-num-s">−{s.dropped.toLocaleString()}</span> {s.why || s.step}</li>)}
         </ul>
       )}
+      {a.data && (a.data.warnings || []).length > 0 && (
+        <ul className="rv-steps">{(a.data.warnings || []).map((w) => <li key={w} className="err">{w}</li>)}</ul>
+      )}
       <p><b>Training.</b> {a.method ? <>{METHOD[a.method] || a.method}{a.base_model ? <> on {a.base_model}</> : null}.</>
         : <span className="rv-muted">Not recorded for this version.</span>}</p>
     </div>

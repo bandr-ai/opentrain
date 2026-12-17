@@ -522,6 +522,7 @@ export type Verdict = "better" | "worse" | "close" | "same";
 export type DataUsed = {
   examples: number | null; sources: Record<string, number>; recipe: string | null;
   steps: { step: string; dropped: number; why: string }[];
+  warnings?: string[];
 };
 export type Recipe = { id: string; name?: string; what: string; proven?: string | null };
 /** A recipe designed for a goal, from any project, with how it did when a scored run trained from it. */

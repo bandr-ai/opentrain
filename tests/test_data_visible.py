@@ -47,11 +47,20 @@ def test_near_dedup_judges_each_prompt_on_its_own_words_not_the_shared_instructi
     assert [ex["id"] for _, ex in kept].count("copy") == 0 and report["steps"][1]["dropped"] == 1
 
 
-def test_a_prompt_that_is_all_template_is_left_to_exact_dedup():
+def test_several_templates_each_in_a_small_share_are_all_template():
+    """Six task instructions, each on about a sixth of the rows: every one is template, not content."""
+    heads = [f"Task {t}: " + " ".join(f"rule{t}_{j}" for j in range(60)) for t in range(6)]
+    rows = [row(f"{heads[i % 6]}\n\nInput: {r}", f"out {i}", f"m{i}") for i, r in enumerate(requests(300))]
+    kept, _ = run(["near_dedup:0.9"], rows)
+    assert len(kept) == 300
+
+
+def test_a_prompt_that_is_all_template_is_compared_whole():
     rows = [row(f"{INSTRUCTION}\n\nMessage: {r}", f"intent_{i % 4}", f"r{i}") for i, r in enumerate(requests(20))]
-    bare = [row(INSTRUCTION, f"answer {i}", f"t{i}") for i in range(3)]  # nothing of their own beyond it
+    bare = [row(INSTRUCTION, f"answer {i}", f"t{i}") for i in range(3)]  # the same bare prompt three times
     kept, _ = run(["near_dedup:0.9"], [*rows, *bare])
-    assert {"t0", "t1", "t2"} <= {ex["id"] for _, ex in kept}
+    ids = {ex["id"] for _, ex in kept}
+    assert len({"t0", "t1", "t2"} & ids) == 1 and {f"r{i}" for i in range(20)} <= ids
 
 
 def test_near_dedup_still_means_one_row_per_prompt():
@@ -72,29 +81,45 @@ def test_the_default_recipe_keeps_near_duplicates():
 # ---------------------------------------------------------------------- short labels
 
 
-def test_min_chars_keeps_a_short_label_and_still_drops_a_cut_off_reply():
+def test_min_chars_does_what_it_is_told_and_names_a_label_it_takes_out_whole():
     rows = [row(r, ("age_limit" if i % 10 == 0 else f"intent_{i % 5}_long_name"), f"c{i}")
             for i, r in enumerate(requests(50))]
-    rows.append(row("a lone message", "x", "junk"))  # one row's one-character answer is not a label
     kept, report = run(["min_chars:10"], rows)
-    ids = {ex["id"] for _, ex in kept}
-    assert {f"c{i}" for i in range(0, 50, 10)} <= ids and "junk" not in ids
-    assert "age_limit" in report["steps"][1]["why"]
+    assert not {f"c{i}" for i in range(0, 50, 10)} & {ex["id"] for _, ex in kept}  # as asked
+    assert report["steps"][1]["labels_lost_names"] == ["age_limit"]
+    assert any("every row of 1 answer" in w and "age_limit" in w for w in report["warnings"])
 
 
 def test_free_form_answers_have_no_labels():
     rows = [row(r, f"a reply of its own, number {i}", f"f{i}") for i, r in enumerate(requests(40))]
     rows += [row("thanks", "ok", "ok1"), row("thank you", "ok", "ok2")]
     assert labels(rows) == set()
-    kept, _ = run(["min_chars:5"], rows)
-    assert {"ok1", "ok2"}.isdisjoint(ex["id"] for _, ex in kept)  # a short reply in chat data is still short
+    _, report = run(["min_chars:5"], rows)
+    assert "labels_lost" not in report["steps"][1]  # a short reply in chat data is not a class
 
 
 def test_yes_no_is_labels():
     rows = [row(r, "yes" if i % 3 else "no", f"y{i}") for i, r in enumerate(requests(30))]
     assert labels(rows) == {"yes", "no"}
-    kept, _ = run(["min_chars:10"], rows)
-    assert len(kept) == 30
+
+
+def test_a_step_that_rewrites_rows_is_not_said_to_take_them():
+    """rejection writes sampled answers in place of the rows it got: 40 in and 80 out is no loss."""
+    from opentrain.recipes.data import recipe as R
+
+    rows = [row(r, "yes" if i % 2 else "no", f"j{i}") for i, r in enumerate(requests(40))]
+
+    def twice(rs, arg, ctx):
+        return [(s, {**ex, "id": f"{ex['id']}~{k}", "messages": [*ex["messages"][:-1],
+                                                                {"role": "assistant", "content": "Yes."}]})
+                for s, ex in rs for k in range(2)], "sampled answers that pass"
+
+    R.FILTERS["twice_test"] = twice
+    try:
+        _, report = apply(R.DataRecipe(filters=["twice_test"]), rows, {"name": "qa"})
+    finally:
+        del R.FILTERS["twice_test"]
+    assert "warnings" not in report, report.get("warnings")
 
 
 # ---------------------------------------------------------------------- warnings
@@ -162,7 +187,150 @@ def test_an_eval_with_no_held_out_rows_names_where_they_are(tmp_path):
     assert "train has no held-out rows" in said and "dev (40 held-out rows)" in said and "on=" in said
 
 
-def _versions(tmp_path):
+MESSAGES = [  # real-looking requests, all different: what a person's own evaluation set holds
+    "I was charged twice for the same coffee this morning, can you reverse one?",
+    "Why has my transfer to my sister in Spain not arrived after three days?",
+    "My new card still has not come in the post and I ordered it two weeks ago",
+    "How do I change the PIN on my card without going to a cash machine",
+    "Is there a fee for sending money abroad in a currency other than euros",
+    "The exchange rate on my last payment in Tokyo looks wrong to me",
+    "I want to close my account and move what is left to another bank",
+    "Can a sixteen year old open an account here or do they need a parent",
+    "My top up from yesterday is still pending, when will it show",
+    "Someone I do not know made a payment with my card last night",
+]
+
+
+def _launched(tmp_path, dataset, run=None, job="j1", resume_from=None, prompts=None):
+    """A real training set, frozen for a job the way a launch freezes it, and the launch event that records it."""
+    from opentrain.kernel.record import RunRecord
+    from opentrain.recipes.service import _freeze_training_data
+
+    out, man = tmp_path / f"{job}.jsonl", tmp_path / f"{job}.json"
+    if prompts is None:
+        m = dsm.Datasets(tmp_path).training_file(dataset, out)
+    else:
+        out.write_text("".join(json.dumps({"messages": [{"role": "user", "content": p},
+                                                        {"role": "assistant", "content": "done"}]}) + "\n"
+                               for p in prompts))
+        m = {"examples": len(prompts)}
+    man.write_text(json.dumps(m))
+    run = run or RunRecord(tmp_path).open("test", {})
+    _, snap = _freeze_training_data(tmp_path, out, man, run.run_id)
+    extra = {"resume_from": resume_from} if resume_from else {}
+    run.add("job", job_id=job, backend="fake", state="launched", data_snapshot=snap,
+            spec={"extra": str(extra)})
+    return run
+
+
+def _version(tmp_path, run, job="j1"):
+    from opentrain.evals.registry import Registry
+
+    reg = Registry(tmp_path)
+    return reg, reg.add(run_id=run.run_id, base_model="m", backend="fake", checkpoint=f"fake://{job}",
+                        dataset="train", training_job_id=job)
+
+
+def _wrapped(ds, n, prompts, heldout):
+    head = "Route the message to one intent. Labels: " + ", ".join(f"intent_{k}" for k in range(40)) + "."
+    ds.add(n, [{"prompt": f"{head}\n\nMessage: {p}", "completion": "done"} for p in prompts], heldout=heldout)
+    ds.update_meta(n, grader={"type": "exact"})
+
+
+def test_a_verbatim_multi_line_copy_of_the_eval_set_is_found():
+    """The review's case: the same templated, multi-line rows as training and as the evaluation set."""
+    import tempfile
+    from pathlib import Path
+
+    from opentrain.kernel.tools import data as D
+
+    tmp_path = Path(tempfile.mkdtemp())
+    ds = dsm.Datasets(tmp_path)
+    _wrapped(ds, "train", MESSAGES, 0.0)
+    _wrapped(ds, "dev", MESSAGES, 1.0)
+    run = _launched(tmp_path, "train")
+    _, v = _version(tmp_path, run)
+    why, _ = D.judged_elsewhere(tmp_path, v, "dev")
+    assert why and why.startswith("10 of dev's held-out rows appear in what")
+
+
+def test_the_same_requests_wrapped_another_way_are_found(tmp_path):
+    from opentrain.kernel.tools import data as D
+
+    ds = dsm.Datasets(tmp_path)
+    _wrapped(ds, "dev", MESSAGES, 1.0)
+    run = _launched(tmp_path, "train", prompts=[f"Customer says: {m}" for m in MESSAGES[:4]])
+    _, v = _version(tmp_path, run)
+    why, _ = D.judged_elsewhere(tmp_path, v, "dev")
+    assert why and why.startswith("4 of dev's")
+
+
+def test_different_requests_behind_the_same_instruction_are_not_a_leak(tmp_path, monkeypatch):
+    from opentrain.kernel.tools import data as D
+
+    ds = dsm.Datasets(tmp_path)
+    _wrapped(ds, "train", requests(40), 0.0)
+    _wrapped(ds, "dev", MESSAGES, 1.0)
+    run = _launched(tmp_path, "train")
+    reg, v = _version(tmp_path, run)
+    assert D.judged_elsewhere(tmp_path, v, "dev") == (None, "")
+    monkeypatch.setattr(evals, "complete", lambda t, m, **kw: Completion("done" if t == v.version else "no", 0.1))
+    evals.run(tmp_path, tmp_path, "dev", "base")
+    evals.run(tmp_path, tmp_path, "dev", v.version)
+    assert D.judging_set(tmp_path, v, None)[0] == "dev"  # the one other dataset it was evaluated on
+    d = D.gate_and_promote(tmp_path, v, "base", on="dev", rule=None)
+    assert d["judged_on"] == "dev" and "appear in what" not in " ".join(d["reasons"])
+
+
+def test_a_job_resumed_from_another_counts_that_jobs_data_too(tmp_path):
+    from opentrain.kernel.tools import data as D
+
+    ds = dsm.Datasets(tmp_path)
+    _wrapped(ds, "dev", MESSAGES, 1.0)
+    run = _launched(tmp_path, "train", job="j1", prompts=MESSAGES[:3])  # the first job saw three dev requests
+    run = _launched(tmp_path, "train", run=run, job="j2", resume_from="j1", prompts=requests(20))
+    _, v = _version(tmp_path, run, job="j2")
+    assert len(D.trained_on(tmp_path, v)["files"]) == 2
+    why, _ = D.judged_elsewhere(tmp_path, v, "dev")
+    assert why and why.startswith("3 of dev's")
+
+
+def test_a_prompt_version_with_eval_rows_as_examples_is_refused(tmp_path):
+    from opentrain.evals.registry import Registry
+    from opentrain.kernel.tools import data as D
+
+    ds = dsm.Datasets(tmp_path)
+    _wrapped(ds, "dev", MESSAGES, 1.0)
+    head = "Route the message to one intent. Labels: " + ", ".join(f"intent_{k}" for k in range(40)) + "."
+    shots = "Examples:\n" + "\n".join(f"{head}\n\nMessage: {m} -> done" for m in MESSAGES[:5])
+    p = Registry(tmp_path).add_prompt("base", shots, base_model="m", dataset="train", how="hand")
+    why, _ = D.judged_elsewhere(tmp_path, Registry(tmp_path).get(p.version), "dev")
+    assert why and why.startswith("5 of dev's") and "system prompt" in why
+
+
+def test_weights_from_outside_are_judged_with_the_unknown_said(tmp_path):
+    from opentrain.evals.registry import Registry
+    from opentrain.kernel.tools import data as D
+
+    ds = dsm.Datasets(tmp_path)
+    _wrapped(ds, "dev", MESSAGES, 1.0)
+    reg = Registry(tmp_path)
+    v = reg.update(reg.add(run_id=None, base_model="m", backend="fake", checkpoint="hf://x").version,
+                   dataset="train", origin={"kind": "adapter", "given": "x"})
+    why, note = D.judged_elsewhere(tmp_path, v, "dev")
+    assert why is None and "trained outside OpenTrain" in note
+
+
+def test_the_gate_refuses_when_the_training_data_cannot_be_found(tmp_path):
+    from opentrain.kernel.tools import data as D
+
+    _train_and_dev(tmp_path)
+    reg, v = _versions_without_record(tmp_path)
+    d = D.gate_and_promote(tmp_path, v, "base", on="dev")
+    assert not d["promote"] and "cannot be found" in d["reasons"][0] and "Train it again" in d["reasons"][0]
+
+
+def _versions_without_record(tmp_path):
     from opentrain.evals.registry import Registry
 
     reg = Registry(tmp_path)
@@ -171,51 +339,19 @@ def _versions(tmp_path):
     return reg, v
 
 
-def _trained_file(tmp_path, prompts):
-    f = tmp_path / "frozen.jsonl"
-    f.write_text("".join(json.dumps({"messages": [{"role": "user", "content": p},
-                                                  {"role": "assistant", "content": "done"}]}) + "\n"
-                         for p in prompts))
-    return f
+def _versions(tmp_path):
+    return _versions_without_record(tmp_path)
 
 
-def test_the_gate_judges_on_a_separate_eval_set_it_never_trained_on(tmp_path, monkeypatch):
+def test_a_mistyped_eval_set_is_an_answer_not_a_rejection(tmp_path):
+    from opentrain.kernel.tool import ToolError
     from opentrain.kernel.tools import data as D
 
     _train_and_dev(tmp_path)
     reg, v = _versions(tmp_path)
-    clean = _trained_file(tmp_path, [f"do {i}" for i in range(100, 140)])
-    monkeypatch.setattr(D, "trained_on", lambda state, ver: [clean])
-    _model(monkeypatch, lambda n: n < 10)
-    evals.run(tmp_path, tmp_path, "dev", "base")
-    _model(monkeypatch, lambda n: n < 34)
-    evals.run(tmp_path, tmp_path, "dev", v.version)
-    assert D.judging_set(tmp_path, v, None)[0] == "dev"  # the one other dataset it was evaluated on
-    d = D.gate_and_promote(tmp_path, v, "base", on="dev")
-    assert d["promote"] and d["judged_on"] == "dev"
-    assert reg.current().version == v.version
-
-
-def test_the_gate_refuses_an_eval_set_the_model_trained_on(tmp_path, monkeypatch):
-    from opentrain.kernel.tools import data as D
-
-    _train_and_dev(tmp_path)
-    _, v = _versions(tmp_path)
-    leaked = _trained_file(tmp_path, [f"do {i}" for i in range(100, 140)] + [f"say {i}" for i in range(5)])
-    monkeypatch.setattr(D, "trained_on", lambda state, ver: [leaked])
-    d = D.gate_and_promote(tmp_path, v, "base", on="dev")
-    assert not d["promote"] and "5 of dev's held-out rows appear in what" in d["reasons"][0]
-    assert not any(f"say {i}" in json.dumps(d) for i in range(5))  # counted, never named
-
-
-def test_the_gate_refuses_when_the_training_data_cannot_be_found(tmp_path, monkeypatch):
-    from opentrain.kernel.tools import data as D
-
-    _train_and_dev(tmp_path)
-    _, v = _versions(tmp_path)
-    monkeypatch.setattr(D, "trained_on", lambda state, ver: None)
-    d = D.gate_and_promote(tmp_path, v, "base", on="dev")
-    assert not d["promote"] and "cannot be found" in d["reasons"][0]
+    with pytest.raises(ToolError, match="no dataset 'devv'.*have: "):
+        D.judging_set(tmp_path, v, "devv")
+    assert not reg.get(v.version).decision.startswith("rejected")
 
 
 def test_judging_set_asks_when_several_eval_sets_could_judge(tmp_path, monkeypatch):
@@ -259,7 +395,8 @@ def test_the_agent_sees_the_warning_before_paying_and_first_when_it_trains(live,
                               {"role": "assistant", "content": "intent_0_name"}])) for r in requests(80)) + 20
     c.post("/api/dataset/bank/upload", {"filename": "bank.jsonl", "content": "".join(json.dumps(r) + "\n" for r in rows)})
     c.patch("/api/dataset/bank", {"grader": {"type": "exact"}})
-    _call(c, "recipe_set", data={"name": "strict", "recipe": {"filters": ["dedup", "near_dedup:0.9", f"max_chars:{cap}",
+    _call(c, "recipe_set", data={"name": "strict", "recipe": {"filters": ["dedup", "decontaminate", "near_dedup:0.9",
+                                                                          f"max_chars:{cap}",
                                                                           "format"]}})
     plan = _call(c, "dataset_recipe", name="bank", method="sft")
     warned = plan["cost"].get("data_warnings") or []
@@ -276,5 +413,8 @@ def test_the_agent_sees_the_warning_before_paying_and_first_when_it_trains(live,
 
     monkeypatch.setattr(train_tools, "job_start", launched)
     r = c.post("/api/outside/call", {"name": "dataset_train", "input": {"name": "bank", "method": "sft"}})
-    assert not r["is_error"], r["output"]
-    assert r["output"].startswith(f"Check the data first: max_chars:{cap} took") and "Started." in r["output"]
+    assert r["is_error"] and r["output"].startswith("Not started yet: check the data first.")
+    assert f"max_chars:{cap} took" in r["output"] and not c.get("/api/job")  # nothing launched, nothing spent
+    r = c.post("/api/outside/call", {"name": "dataset_train", "input": {"name": "bank", "method": "sft"}})
+    assert not r["is_error"], r["output"]  # the same call again: trained as asked
+    assert r["output"].startswith("Trained as asked, after these warnings:") and "Started." in r["output"]
