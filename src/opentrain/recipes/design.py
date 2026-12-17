@@ -114,14 +114,15 @@ def _text(v: Any, name: str, required: bool = True, problems: list[str] | None =
 
 SOURCE_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:", "said:", "approved:",
                 "default:")
-DATA_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:")
+DATA_KINDS = ("https://", "http://", "project:", "library:", "run:", "measured:", "generated:")
 """``project:<name>`` is the person's own data here: a dataset in this project by name, or ``project:traces``,
 ``project:attempts``, ``project:tasks`` for a coding project's sessions, agent attempts and mined tasks."""
 
 
 LINK_FORMS = {"https://": "https://…", "http://": "http://…", "project:": "project:<name>",
               "library:": "library:<id>", "run:": "run:<name>", "measured:": "measured:<note>",
-              "said:": "said:<their words>", "approved:": "approved:<step words>", "default:": "default:<what>"}
+              "said:": "said:<their words>", "approved:": "approved:<step words>", "default:": "default:<what>",
+              "generated:": "generated:<how it is made>"}
 """Each source kind as it is written, prefix included: the refusal shows these, so the fix is copied, not guessed."""
 
 
@@ -130,7 +131,9 @@ _ARXIV_REF = re.compile(r"^(?:arxiv\s*:?\s*|(?:https?://)?(?:www\.)?arxiv\.org/(
 _DOI_REF = re.compile(r"^(?:doi\s*:\s*)?(10\.\d{4,9}/\S+)$", re.I)
 _BARE_HOST = re.compile(r"^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/\S*)?$", re.I)
 _REPO_ID = re.compile(r"^(?:hf:)?([A-Za-z0-9][\w.-]*/[\w.-]+)$")
-_PREFIXES = {k[:-1]: k for k in ("said:", "approved:", "project:", "library:", "run:", "measured:", "default:")}
+_PREFIXES = {k[:-1]: k for k in ("said:", "approved:", "project:", "library:", "run:", "measured:", "default:",
+                                  "generated:")}
+_URL_HEAD = re.compile(r"^(https?://\S+?)[,;.]?\s+(.+)$")
 
 
 def normalize_link(v: Any, dataset: bool = False) -> str:
@@ -154,8 +157,23 @@ def normalize_link(v: Any, dataset: bool = False) -> str:
     return s
 
 
-def _link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS, problems: list[str] | None = None) -> str:
+def split_note(v: Any) -> tuple[Any, str]:
+    """A link followed by words ("https://github.com/x/y (the 1.18 tag)") as the link and the words."""
+    s = " ".join(str(v or "").split())
+    m = _URL_HEAD.match(s)
+    return (m.group(1), m.group(2).strip("()[] ")) if m else (v, "")
+
+
+_MADE = re.compile(r"\b(generat\w*|synthe\w*|built|build\w*|made|mak\w*|creat\w*|writ\w*|llm|tts|script\w*|"
+                   r"augment\w*|distill\w*|collect\w*|record\w*|label\w*|scrap\w*|extract\w*|convert\w*)\b", re.I)
+"""Words that say a dataset is made by the recipe ("generated: LLM sentences + open TTS", "built from the tag")."""
+
+
+def _link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS, problems: list[str] | None = None,
+          made: bool = False) -> str:
     s = normalize_link(_text(v, name, problems=problems), dataset=kinds == DATA_KINDS)
+    if made and s and not s.startswith((*SOURCE_KINDS, "generated:")) and _MADE.search(s):
+        s = f"generated:{s}"  # data the recipe makes (a script, an LLM, a TTS): its words say how
     if s and not s.startswith(kinds):
         why = f"{name} is one of: {', '.join(LINK_FORMS[k] for k in kinds)}"
         if problems is None:
@@ -235,6 +253,46 @@ def _mix_notes(dr: Any) -> tuple[Any, list[str]]:
     return {**dr, "mix": mix}, notes
 
 
+_IMPORT_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+"""The name a dataset is imported under (``data.datasets.NAME``)."""
+
+
+def _slug(v: str) -> str:
+    v = re.sub(r"^(project|generated):", "", v.strip().lower())
+    return re.sub(r"[^a-z0-9._-]+", "-", v).strip("-.")[:64] or "data"
+
+
+def _mix_names(datasets: list[Dataset], dr: Any) -> tuple[list[Dataset], Any]:
+    """The mix and the datasets naming the same data the same way. A mix key is matched to the dataset it means:
+    its name, its url (``project:chats/x``), or the same words in another case or form (``tech-sentences`` for
+    ``danielrosehill/Tech-Sentences``); that dataset then gets the importable name (lowercase letters, digits,
+    . - _) both use. A key that names no dataset is left for the check that says so."""
+    if not isinstance(dr, dict) or not isinstance(dr.get("mix"), dict):
+        return datasets, dr
+    ds = list(datasets)
+
+    def find(k: str) -> int | None:
+        for test in (lambda d: d.name == k, lambda d: d.url == k,
+                     lambda d: _slug(k) in (_slug(d.name), _slug(d.name.rsplit("/", 1)[-1]), _slug(d.url))):
+            hit = [i for i, d in enumerate(ds) if test(d)]
+            if len(hit) == 1:
+                return hit[0]
+        return None
+
+    mix = {}
+    for k, v in dr["mix"].items():
+        i = find(str(k))
+        if i is None:
+            mix[k] = v
+            continue
+        own = ds[i].name
+        name = str(k) if _IMPORT_NAME.match(str(k)) else (
+            own if _IMPORT_NAME.match(own) else _slug(own if own.startswith("project:") else own.rsplit("/", 1)[-1]))
+        ds[i] = Dataset(name=name, url=ds[i].url, size=ds[i].size, use=ds[i].use)
+        mix[name] = v
+    return ds, {**dr, "mix": mix}
+
+
 def check(payload: dict[str, Any]) -> Recipe:
     """A recipe as the agent filed it, checked. Raises ``RecipeError`` listing everything to fix at once: a part
     whose shape is wrong (not a list, not an object) stops the reading there, everything else is collected."""
@@ -243,8 +301,8 @@ def check(payload: dict[str, Any]) -> Recipe:
     def text(v: Any, name: str, _key: str = "", required: bool = True) -> str:
         return _text(v, name, required, P)
 
-    def link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS) -> str:
-        return _link(v, name, kinds, P)
+    def link(v: Any, name: str, kinds: tuple[str, ...] = SOURCE_KINDS, made: bool = False) -> str:
+        return _link(v, name, kinds, P, made)
 
     goal = text(payload.get("goal"), "goal", "goal")
     base = text(payload.get("base_model"), "base_model", "base_model", required=False)
@@ -269,10 +327,12 @@ def check(payload: dict[str, Any]) -> Recipe:
         if not isinstance(d, dict):
             raise RecipeError(f"datasets[{i}] is an object")
         where = f"datasets[{i}]"
+        url, note = split_note(d.get("url"))
+        use = text(d.get("use") or "train", f"{where}.use")
         datasets.append(Dataset(name=text(d.get("name"), f"{where}.name", "datasets[].name"),
-                                url=link(d.get("url"), f"{where}.url", DATA_KINDS),
+                                url=link(url, f"{where}.url", DATA_KINDS, made=True),
                                 size=text(d.get("size"), f"{where}.size", required=False),
-                                use=text(d.get("use") or "train", f"{where}.use")))
+                                use=f"{use} ({note})" if note else use))
     steps = payload.get("data_steps") or []
     if isinstance(steps, str):
         steps = [steps]
@@ -282,6 +342,7 @@ def check(payload: dict[str, Any]) -> Recipe:
     kind = _text(payload.get("kind") or "other", "kind")
     dr, notes = _mix_notes(payload.get("data_recipe"))
     steps += notes
+    datasets, dr = _mix_names(datasets, dr)
     try:
         data_recipe = _data_recipe(dr, kind)
     except RecipeError as exc:
@@ -301,10 +362,11 @@ def check(payload: dict[str, Any]) -> Recipe:
     src_in = payload.get("sources")
     if not isinstance(src_in, list) or not src_in:
         raise RecipeError("sources lists where each choice came from: {claim, url}; at least one for the training")
-    sources = [Source(claim=text(s.get("claim") if isinstance(s, dict) else None, f"sources[{i}].claim",
-                                 "sources[].claim"),
-                      url=link(s.get("url") if isinstance(s, dict) else None, f"sources[{i}].url"))
-               for i, s in enumerate(src_in)]
+    sources = []
+    for i, x in enumerate(src_in):
+        url, note = split_note(x.get("url") if isinstance(x, dict) else None)
+        claim = text(x.get("claim") if isinstance(x, dict) else None, f"sources[{i}].claim", "sources[].claim")
+        sources.append(Source(claim=f"{claim} ({note})" if note else claim, url=link(url, f"sources[{i}].url")))
     alts = [a for a in map(_alternative, _as_list(payload.get("alternatives"))) if a["option"]]
     starts = str(payload.get("starts_from") or "").strip()
     if starts:
@@ -383,6 +445,8 @@ def _source(url: str) -> str:
         return f"you approved: \u201c{url[9:].strip()}\u201d (plan)"
     if url.startswith("project:"):
         return f"your own data: {url[8:].strip()} (only its name and size are in the recipe)"
+    if url.startswith("generated:"):
+        return f"made by the recipe: {url[10:].strip()}"
     return url
 
 

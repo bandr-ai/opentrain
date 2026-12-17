@@ -623,7 +623,10 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
 
     def bad(url: str) -> str | None:
         if url.startswith(("http://", "https://")):
-            ok = link_key(url) in seen or link_key(url) in given
+            k = link_key(url)
+            # a repo or a model's own page counts when a page inside it was read (its README, its releases)
+            inside = k.count("/") >= 2 and any(x.startswith(k + "/") for x in seen | given)
+            ok = k in seen or k in given or inside
             return None if ok else "was not returned by a search, opened in this design, or given by the person"
         if url.startswith("said:"):
             return None if quoted(heard, url[5:]) else "is not in any message the person wrote"
@@ -646,7 +649,7 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
             # the note as listed, or its start: a stray fragment ("4 labels") could be anything
             ok = bool(quote) and any(n == quote or (n.startswith(quote) and len(quote.split()) >= 4) for n in notes)
             return None if ok else "is not a measured run `recipe library` showed: cite the measured: it lists"
-        return None  # default: (shown as an OpenTrain default)
+        return None  # default: (shown as an OpenTrain default); generated: (data the recipe makes)
 
     for i, d in enumerate(r.datasets):
         if why := bad(d.url):

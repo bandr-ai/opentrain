@@ -471,7 +471,8 @@ def test_a_mix_names_only_data_here_or_a_listed_dataset_by_its_import_name(tmp_p
 
     assert RD.unmixable(ctx, recipe({"libritts-r": 1.0})) == []
     assert RD.unmixable(ctx, recipe({"nowhere": 1.0}))
-    assert RD.unmixable(ctx, recipe({"LibriTTS-R": 1.0}, "LibriTTS-R"))  # not a name a dataset is imported under
+    fixed = recipe({"LibriTTS-R": 1.0}, "LibriTTS-R")  # not a name a dataset is imported under: given one
+    assert fixed.datasets[0].name == "libritts-r" and RD.unmixable(ctx, fixed) == []
 
 
 def test_a_recipe_trains_the_chat_model_and_another_model_is_only_a_suggestion():
