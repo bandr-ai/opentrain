@@ -61,26 +61,29 @@ def boilerplate(texts: list[str], n: int = N) -> set[tuple[str, ...]]:
     return {g for g, c in counts.items() if c >= floor}
 
 
-def contaminated(state: Path, training_text: str) -> list[dict[str, Any]]:
-    """Held-out tasks whose instruction or reference solution appears in the training text."""
+def contaminated(state: Path, training_file: Path) -> list[dict[str, Any]]:
+    """Held-out tasks whose instruction or reference solution appears in the training file, read a line (a row) at
+    a time, keeping only the held-out tasks' n-grams."""
     from opentrain.data.tasks import HeldoutStore
 
-    train = ngrams(training_text)
-    out = []
-    if not train:
-        return out
     held = HeldoutStore(state)
+    texts = []  # (task, instruction or solution, its n-grams)
     for tid in held.ids():
         folder = held.folder(tid)
         for label, f in (("instruction", folder / "instruction.md"), ("solution", folder / "solution" / "solution.patch")):
-            if not f.exists():
-                continue
-            grams = ngrams(f.read_text(errors="replace"))
-            if len(grams) < 3:
-                continue
-            share = len(grams & train) / len(grams)
-            if share >= OVERLAP:
-                out.append({"task_id": tid, "what": label, "overlap": round(share, 2)})
+            if f.exists() and len(grams := ngrams(f.read_text(errors="replace"))) >= 3:
+                texts.append((tid, label, grams))
+    if not texts:
+        return []
+    every, found = set().union(*(g for _, _, g in texts)), set()
+    with training_file.open(errors="replace") as lines:
+        for line in lines:
+            found |= ngrams(line) & every
+    out = []
+    for tid, label, grams in texts:
+        share = len(grams & found) / len(grams)
+        if share >= OVERLAP:
+            out.append({"task_id": tid, "what": label, "overlap": round(share, 2)})
     return out
 
 
@@ -133,7 +136,7 @@ def provenance(project_state: Path, version: str, base_model: str, event_store: 
         if dup:
             flags.append(f"training tasks identical to held-out tasks: {', '.join(dup[:5])}")
     if data.exists():
-        hits = contaminated(project_state, data.read_text(errors="replace"))
+        hits = contaminated(project_state, data)
         if hits:
             ids = ", ".join(f"{h['task_id']} ({h['what']} {int(h['overlap'] * 100)}%)" for h in hits[:5])
             flags.append(f"training data reproduces held-out tasks: {ids}")

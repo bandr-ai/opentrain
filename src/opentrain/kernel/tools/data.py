@@ -588,10 +588,9 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                       f"rows of {name}, graded", about="version" if is_version(model) else "base",
                       planned=split == "heldout")
 
-    from opentrain.kernel.runspace import training_set
-    from opentrain.kernel.tools.train import tf_run_id
+    from opentrain.evals.overlap import trained_on
 
-    trained_on = training_set(state, tf_run_id(ctx))[0]
+    trained = trained_on(state, model)  # a base model or a prompt version saw none: no overlap is claimed
 
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
@@ -603,7 +602,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
         from opentrain.evals.overlap import for_eval
 
         try:
-            if ov := for_eval(state, rec, trained_on):
+            if trained and (ov := for_eval(state, rec, trained)):
                 out["overlap"] = ov
         except Exception as e:  # noqa: BLE001 - a fact about the result, never a reason to lose it
             logging.getLogger("opentrain").warning("%s: overlap not counted: %s", rec["id"], e)
