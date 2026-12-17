@@ -191,6 +191,11 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "") -> tuple[str,
     if here:
         lines.append("The person's data here (cite as project:<name>): "
                      + "; ".join(f"{k} ({v})" for k, v in here.items()) + ".")
+    files = local_files(ctx)
+    if files:
+        lines.append("The person's files in the project folder, not all imported (open them with read, glob and grep; "
+                     "cite one as project:<path>, e.g. project:chats/): "
+                     + "; ".join(f"{k} ({v})" for k, v in files.items()) + ".")
     if tried:
         lines.append(f"Tried so far: {tried}")
     known = what_is_known(goal, kind, base)
@@ -222,7 +227,8 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
               + (f"; {len(nearby)} of OpenTrain's own measured runs fit" if nearby else "")
               + (f"; {len(saved)} saved recipe{'s' if len(saved) != 1 else ''} for similar goals" if saved else "")
               + " (`recipe library` shows them)") if (runs or nearby or saved) else "nothing measured for this kind of work yet"
-    data = "only what is listed above as the person's data here; public data is unsearched"
+    data = ("what is listed above as the person's data and files here, and what the observations say was looked "
+            "at; open the files yourself before deciding how to use them")
     context = (f"task kind {kind}" + (f", base model {base}" + (f" ({size:g}B)" if size else "") if base else "")
                + ". Add the field's own terms for the method and the data.")
     return {"data": data, "method": method, "context": context}
@@ -257,6 +263,11 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                       if isinstance(sm := filed["recipe"].get("suggest_model"), dict) and sm.get("model") else "")
                    + (", and runs_here.summary with what you will do about it, in a line" if fit and
                       not fit.get("ok") else "")
+                   + (f"; import {', '.join(local)} as datasets (data import) before training: the recipe uses "
+                      "them" if (local := [d["url"][8:] for d in filed["recipe"].get("datasets") or []
+                                           if str(d.get("url", "")).startswith("project:")
+                                           and local_path(ctx, d["url"][8:])
+                                           and d["url"][8:] not in project_data(ctx)]) else "")
                    + ". Then plan from it: the chat's data and training recipe are set from it, and `run dataset` "
                      "trains with its method and settings."}
     return ToolResult(json.dumps(out, indent=1, default=str), title="recipe: designed",
@@ -531,6 +542,65 @@ def project_data(ctx) -> dict[str, str]:
     return out
 
 
+LOCAL_SKIP = {".git", ".opentrain", ".venv", "node_modules", "__pycache__", ".DS_Store"}
+
+
+def local_files(ctx, limit: int = 40) -> dict[str, str]:
+    """The person's own files in the project folder, top level only, as `project:<path>` sources the recipe may
+    cite before anything is imported: path -> what it is (a folder's file count and size, a file's size). Names
+    and sizes only, never contents; held-out and run-record folders are left out."""
+    from opentrain.kernel.tools.paths import reads_own_source, sealed
+
+    root = Path(ctx.project.directory)
+    out: dict[str, str] = {}
+    try:
+        entries = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return out
+    for p in entries:
+        if p.name in LOCAL_SKIP or p.name.startswith(".") or sealed(ctx.project, p) \
+                or reads_own_source(ctx.project, str(p.resolve())):
+            continue
+        if p.is_dir():
+            n = size = 0
+            for f in p.rglob("*"):
+                if f.is_file():
+                    n += 1
+                    size += f.stat().st_size
+                    if n >= 100_000:
+                        break
+            out[p.name + "/"] = f"folder, {n} files, {_size(size)}"
+        elif p.is_file():
+            out[p.name] = f"file, {_size(p.stat().st_size)}"
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _size(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
+def local_path(ctx, name: str) -> bool:
+    """``project:<name>`` names a file or folder of the person's in the project folder (not imported yet)."""
+    from opentrain.kernel.tools.paths import reads_own_source, sealed
+
+    name = name.strip()
+    if not name or name.startswith(("/", "~")) or ".." in Path(name).parts:
+        return False
+    root = Path(ctx.project.directory).resolve()
+    p = (root / name).resolve()
+    try:
+        p.relative_to(root)
+    except ValueError:
+        return False
+    return p.exists() and not sealed(ctx.project, p) and not reads_own_source(ctx.project, str(p))
+
+
 def _links(text: str) -> set[str]:
     from opentrain.recipes.research import link_key
 
@@ -568,7 +638,9 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
             return None if quoted(heard, url[5:]) else "is not in any message the person wrote"
         if url.startswith("project:"):
             name = url[8:].strip()
-            return None if name in here else (f"is not data in this project (here: {', '.join(here) or 'none'})")
+            if name in here or local_path(ctx, name):
+                return None
+            return f"is not data in this project (here: {', '.join([*here, *local_files(ctx)]) or 'none'})"
         if url.startswith("library:"):
             return None if url[8:].strip() in saved else "is not a saved recipe"
         if url.startswith("run:"):

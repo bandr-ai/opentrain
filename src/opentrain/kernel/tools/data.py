@@ -304,6 +304,11 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
         out["note"] = f"took the first {remote_limit} rows of the source; pass limit to take more (up to 50,000)"
     elif path and limit and total > int(limit):
         out["note"] = f"took {limit} of the file's {total} rows"
+    dup = int(r.get("duplicates") or 0)
+    if dup and dup >= int(r.get("added_train") or 0) + int(r.get("added_heldout") or 0):
+        out["warning"] = (f"{dup} rows were dropped as duplicates: they share a prompt with a row already kept. If "
+                          "each row is its own record (attempts, logs, votes), import again under a new name with "
+                          "input_template naming the fields that tell them apart (e.g. \"{task} attempt {attempt}\")")
     grader = _ds(ctx).meta(name).get("grader") or {}
     if grader.get("type", "judge") == "judge" and len(grader) <= 1:  # still the default judge
         hint = suggest_grader(_ds(ctx).rows(name))
@@ -366,11 +371,16 @@ def dataset_add(ctx: ToolContext, name: str, rows: list[dict[str, Any]], descrip
 def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, system: str | None = None,
                  grader: dict[str, Any] | None = None, remove_ids: list[str] | None = None,
                  inference: dict[str, Any] | None = None,
-                 label: dict[str, str] | None = None) -> Any:
+                 label: dict[str, str] | None = None, delete: bool = False) -> Any:
     from opentrain.evals.graders import check, describe
 
     ds = _ds(ctx)
     out: dict[str, Any] = {}
+    if delete:  # a wrong import goes away instead of staying as a dataset marked "do not use"
+        if _evaluated(ctx, name):
+            raise ToolError(f"{name} has a held-out eval on record, so it stays: scores on it must stay checkable")
+        _err(ds.delete)(name)
+        return {"deleted": name}
     if grader is not None:
         if _evaluated(ctx, name):
             raise ToolError(f"{name} already has a held-out eval on record, so its grader is fixed: a grader is "
@@ -1817,9 +1827,11 @@ def tools() -> list[Tool]:
           "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL; command: prints a 0-1 score, "
           "or set exit_code: true; a grader that passes an empty or wrong answer is refused. remove_ids: rows to "
           "remove; label: reference answers ({row_id: answer}); `inference` ({thinking: bool, max_tokens}): how "
-          "every model answers this dataset in evals, the same for the base and each trained version.",
+          "every model answers this dataset in evals, the same for the base and each trained version. delete: true removes "
+          "a dataset made by mistake (one with no held-out eval on record).",
           S({"name": {"type": "string"}, "description": {"type": "string"}, "system": {"type": "string"},
              "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}}, "inference": obj,
+             "delete": {"type": "boolean"},
              "label": {"type": "object", "additionalProperties": {"type": "string"}}}, ["name"]),
           dataset_edit, permission=lambda a: [], changes_state=True),
         T("dataset_label", "Job: write reference answers for training rows with a teacher model (distillation). "

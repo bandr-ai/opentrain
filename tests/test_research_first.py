@@ -56,6 +56,26 @@ def test_propose_never_starts_training_before_the_recipe(tmp_path):
             asyncio.run(propose_tool(ctx, "Train it", cost_usd=1.0, **kw))
 
 
+def test_the_recipe_agent_sees_the_persons_files_and_cites_a_folder_not_imported(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _filing(tmp_path)
+    (tmp_path / "chats").mkdir()
+    (tmp_path / "chats" / "a.jsonl").write_text('{"role": "user", "text": "bro"}\n')
+    (tmp_path / "notes.md").write_text("what i want")
+    files = RD.local_files(ctx)
+    assert files["chats/"].startswith("folder, 1 files") and files["notes.md"].startswith("file, ")
+    text, _ = RD.brief(ctx, "a model that writes like me")
+    assert "project:chats/" in text and "public data is unsearched" not in text
+    assert RD.local_path(ctx, "chats/") and not RD.local_path(ctx, "../elsewhere") and not RD.local_path(ctx, "nope/")
+    mine = {"name": "chats", "url": "project:chats/", "license": "theirs", "size": "1 file", "use": "train"}
+    out = RD.recipe_file(ctx, **{**RECIPE, "datasets": [mine], "data_recipe": {},
+                                 "sources": [*RECIPE["sources"], {"claim": "their chats", "url": "project:chats/"}],
+                                 "model_why": {"why": "the paper fine-tuned it",
+                                               "url": "https://arxiv.org/abs/2501.00001"}}).output
+    assert "Filed" in out
+
+
 def test_a_person_named_model_is_theirs_in_any_spelling(tmp_path):
     from opentrain.kernel.tools import recipe_design as RD
 
@@ -65,3 +85,27 @@ def test_a_person_named_model_is_theirs_in_any_spelling(tmp_path):
     assert not RD.person_named(ctx, "Qwen/Qwen3.5-9B")
     _said(ctx, "the assistant said Qwen3-1.7B", role="assistant")  # only the person's words count
     assert not RD.person_named(ctx, "Qwen/Qwen3-1.7B")
+
+
+def test_an_import_that_drops_most_rows_as_duplicates_says_so_and_a_wrong_one_can_be_deleted(tmp_path):
+    """2026-12-17, 0/8 replay: 8 attempts per task imported with input_key=task kept 40 of 320 rows, silently; the
+    agent then marked the bad dataset "SUPERSEDED. Do not use" because nothing could remove it."""
+    import json
+
+    from opentrain.kernel.tools.data import dataset_edit, dataset_import
+
+    ctx = _chat(tmp_path, agent="train")
+
+    async def ask(*a, **kw):  # the person allows the read
+        return None
+
+    ctx.ask = ask
+    rows = [{"task": f"t{t}", "attempt": a, "passed": a == 0} for t in range(3) for a in range(8)]
+    (tmp_path / "attempts.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = asyncio.run(dataset_import(ctx, "attempts", path=str(tmp_path / "attempts.jsonl"), input_key="task",
+                                     output_key="passed", heldout=0))
+    assert out["duplicates"] == 21 and "input_template" in out["warning"]
+    assert dataset_edit(ctx, "attempts", delete=True) == {"deleted": "attempts"}
+    from opentrain.data.datasets import Datasets
+
+    assert not Datasets(ctx.project.state).exists("attempts")
