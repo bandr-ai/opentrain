@@ -1032,49 +1032,73 @@ def _retire_containers(base: str, say, *, graceful: bool = True) -> int:
     return stopped
 
 
+def _deploying(base: str):
+    """Held while ``base``'s server is deployed: one deploy of a base at a time, across threads and servers."""
+    from opentrain.serve.gpus import locked
+
+    return locked(_deployments_path().with_name(f"deploy-{_slug(base)}"))
+
+
+def _plan_serving(base: str, adapter: str | None, rank: int, gpu: str | list[str] | None):
+    """What ``endpoint`` must do for ``base`` (called holding the deployments file): ``(cur, want, gpus,
+    signature, need)``, ``need`` being "" (the server stands), "new", "outdated" or "moving". Raises
+    ServerStopped for a server someone stopped."""
+    d = _deployments()
+    cur = d.get(base) or {}
+    if cur.get("stopped"):
+        when = time.strftime("%H:%M", time.localtime(cur["stopped"]))
+        raise ServerStopped(
+            f"the {base} server on Modal was stopped at {when} ({cur.get('stopped_how') or 'on request'}). "
+            "Nothing deploys it again on its own, so it cannot start billing behind the person's back. To use "
+            "it, ask the person first, then call serving_start (it bills while a container is up).")
+    if cur.get("url") and _live_url(base) not in (cur["url"], "unknown"):
+        # the remembered server is gone from the Modal account in use: someone stopped it (the dashboard,
+        # `modal app stop`), or the account changed. Either way, never bring it back silently.
+        raise ServerStopped(
+            f"the {base} server is no longer deployed in this Modal account (stopped from the Modal dashboard "
+            "or CLI, or another Modal account is in use now). Nothing deploys it again on its own. To use it, "
+            "ask the person first, then call serving_start (it bills while a container is up).")
+    want = dict(cur.get("adapters") or {})
+    if adapter:
+        if int(rank) > RUNTIME_MAX_RANK:
+            raise ModalError(f"adapter {adapter} has rank {rank}; the server loads adapters up to rank "
+                             f"{RUNTIME_MAX_RANK}. Train at rank {RUNTIME_MAX_RANK} or lower.")
+        want[adapter] = rank  # recorded only: the server loads it by name, no redeploy
+    gpus = serve_gpu(base, gpu) if gpu else (cur.get("gpu") or serve_gpu(base))
+    moving = bool(cur.get("url") and cur.get("gpu") and gpus != cur["gpu"])
+    # A server built from other settings (another vLLM, flags or idle window; or one deployed before adapters
+    # loaded at runtime) is replaced, its old containers stopped.
+    signature = serve_signature(base, gpus)
+    outdated = bool(cur.get("url")) and (not cur.get("runtime_adapters") or cur.get("signature") != signature)
+    need = "moving" if moving else "outdated" if outdated else "" if cur.get("url") else "new"
+    return cur, want, gpus, signature, need
+
+
 def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | list[str] | None = None) -> Endpoint:
     """The endpoint answering for ``base`` (``adapter=None``) or for one adapter on it, deploying
     or redeploying its app first when needed. ``gpu``: the GPU(s) the project wants it served on
     (``serve_gpu(base, trainfile.serve_gpus)``); a server on other GPUs is redeployed onto them. None: no
     preference, so a deployed server keeps its GPU and a new one is placed by model size."""
     serving_key()
-    with _state():
-        d = _deployments()
-        cur = d.get(base) or {}
-        if cur.get("stopped"):
-            when = time.strftime("%H:%M", time.localtime(cur["stopped"]))
-            raise ServerStopped(
-                f"the {base} server on Modal was stopped at {when} ({cur.get('stopped_how') or 'on request'}). "
-                "Nothing deploys it again on its own, so it cannot start billing behind the person's back. To use "
-                "it, ask the person first, then call serving_start (it bills while a container is up).")
-        if cur.get("url") and _live_url(base) not in (cur["url"], "unknown"):
-            # the remembered server is gone from the Modal account in use: someone stopped it (the dashboard,
-            # `modal app stop`), or the account changed. Either way, never bring it back silently.
-            raise ServerStopped(
-                f"the {base} server is no longer deployed in this Modal account (stopped from the Modal dashboard "
-                "or CLI, or another Modal account is in use now). Nothing deploys it again on its own. To use it, "
-                "ask the person first, then call serving_start (it bills while a container is up).")
-        want = dict(cur.get("adapters") or {})
-        if adapter:
-            if int(rank) > RUNTIME_MAX_RANK:
-                raise ModalError(f"adapter {adapter} has rank {rank}; the server loads adapters up to rank "
-                                 f"{RUNTIME_MAX_RANK}. Train at rank {RUNTIME_MAX_RANK} or lower.")
-            want[adapter] = rank  # recorded only: the server loads it by name, no redeploy
-        gpus = serve_gpu(base, gpu) if gpu else (cur.get("gpu") or serve_gpu(base))
-        moving = bool(cur.get("url") and cur.get("gpu") and gpus != cur["gpu"])
-        # A server built from other settings (another vLLM, flags or idle window; or one deployed before adapters
-        # loaded at runtime) is replaced, its old containers stopped.
-        signature = serve_signature(base, gpus)
-        outdated = bool(cur.get("url")) and (not cur.get("runtime_adapters") or cur.get("signature") != signature)
-        if outdated and not moving:
-            from opentrain.kernel.progress import say as _say
-
-            _say(f"the {base} server was built from other settings: it is replaced (a cold start)")
-        if not cur.get("url") or outdated or moving:
+    # One deploy of a base at a time (across threads and servers), but the deployments file is held only to read
+    # and to write: a deploy takes up to 30 minutes, and a stop must be able to record itself meanwhile.
+    with _deploying(base):
+        with _state():
+            cur, want, gpus, signature, need = _plan_serving(base, adapter, rank, gpu)
+            if not need:
+                d = _deployments()
+                if want != (cur.get("adapters") or {}):
+                    d[base] = {**cur, "adapters": want}
+                    _save_deployments(d)
+                    cur = d[base]
+                _gpu_of[base] = cur.get("gpu") or gpus
+        if need:
             from opentrain.kernel.progress import say
 
-            if moving:
+            if need == "moving":
                 say(f"moving the {base} server from {' or '.join(cur['gpu'])} to {' or '.join(gpus)}: it restarts")
+            elif need == "outdated":
+                say(f"the {base} server was built from other settings: it is replaced (a cold start)")
             redeploy = bool(cur.get("url"))
             url = deploy(base, want, gpus)
             if redeploy:
@@ -1082,17 +1106,23 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
                 # (the readiness check's too) keeps it warm: on 2026-12-10 the base-only server answered
                 # "is v1 there?" for 25 minutes and the deployment with v1 never started.
                 _retire_containers(base, say)
-            _ready_drop(base)
-            _live[base] = (time.time(), url)
-            d[base] = {"url": url, "adapters": want, "gpu": gpus, "deployed": time.time(), "runtime_adapters": True,
-                       "signature": signature, **({"users": cur["users"]} if cur.get("users") else {})}
-            _save_deployments(d)
-            cur = d[base]
-        elif want != (cur.get("adapters") or {}):
-            d[base] = {**cur, "adapters": want}
-            _save_deployments(d)
-            cur = d[base]
-        _gpu_of[base] = cur.get("gpu") or gpus
+            with _state():
+                d = _deployments()
+                now = d.get(base) or {}
+                if now.get("stopped"):  # stopped while it deployed: what was just deployed must not stay up
+                    stop_app(app_name(base))
+                    raise ServerStopped(f"the {base} server on Modal was stopped while it was being deployed "
+                                        f"({now.get('stopped_how') or 'on request'}); the new deployment was stopped "
+                                        "too. To use it, ask the person first, then call serving_start.")
+                _ready_drop(base)
+                _live[base] = (time.time(), url)
+                want = {**(now.get("adapters") or {}), **want}  # adapters another server added meanwhile stay
+                d[base] = {"url": url, "adapters": want, "gpu": gpus, "deployed": time.time(),
+                           "runtime_adapters": True, "signature": signature,
+                           **({"users": now["users"]} if now.get("users") else {})}
+                _save_deployments(d)
+                cur = d[base]
+                _gpu_of[base] = cur.get("gpu") or gpus
     from opentrain.kernel import settings
     from opentrain.kernel.progress import note_server
     from opentrain.recipes.models import request_extra
