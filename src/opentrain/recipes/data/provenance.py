@@ -65,8 +65,9 @@ def training_provenance(path: Path, manifest: dict[str, Any], jobs: list[dict[st
         rows.append({"id": j.get("job_id") or j.get("id"), "state": j.get("state"), "trained_on": trained,
                      "data_hash": h[:16] or None})
     if any(r["trained_on"] == "differs" for r in rows):
-        limits.append("a job trained on a different file than this set: the set was rebuilt after it ran")
-    if any(r["trained_on"] == "unknown" for r in rows):
+        limits.append("a job trained on a different file than this set: the set was rebuilt after it ran, "
+                      "or the job was given other data")
+    if current and any(r["trained_on"] == "unknown" for r in rows):  # no file: already said above
         limits.append("a job did not record which file it trained on")
     return {"fingerprint": fp["fingerprint"] if fp else None, "version": FINGERPRINT_VERSION,
             "rows": fp["rows"] if fp else None, "file_matches_manifest": file_ok, "jobs": rows, "limits": limits}

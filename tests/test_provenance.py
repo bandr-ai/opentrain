@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from opentrain.app.project import Project
+from opentrain.kernel.project import Project
 from opentrain.data.datasets import Datasets
 from opentrain.kernel.runspace import training_set
 from opentrain.recipes.data.provenance import content_fingerprint, training_provenance
@@ -45,6 +45,16 @@ def test_jobs_match_differ_or_are_unknown(tmp_path):
     stale = training_provenance(p, {"sha256": "f" * 64}, [])
     assert stale["file_matches_manifest"] is False and stale["limits"]
     assert training_provenance(tmp_path / "gone.jsonl", {}, [])["fingerprint"] is None
+    gone = training_provenance(tmp_path / "gone.jsonl", {"sha256": sha}, [{"id": "j1", "data_hash": sha}])
+    assert [j["trained_on"] for j in gone["jobs"]] == ["unknown"] and gone["file_matches_manifest"] is None
+    assert len(gone["limits"]) == 1 and "missing" in gone["limits"][0]  # not "the job did not record a file"
+
+
+def test_chat_without_a_training_set_has_no_provenance(tmp_path):
+    project = Project(tmp_path)
+    s = project.store.create("session", {"title": "empty"})
+    out = api.chat_manifest(project, s["id"])
+    assert out["available"] is False and out["provenance"] is None
 
 
 def test_dataset_training_manifest_carries_provenance_without_rows(tmp_path):

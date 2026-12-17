@@ -1298,7 +1298,7 @@ def chat_manifest(project: Any, sid: str) -> dict[str, Any]:
     m = _read_json(mpath)
     if not isinstance(m, dict):
         return {"available": False, "manifest_id": None, "format": None, "output": None, "sources": [],
-                "recipe": None, "exclusions": [], "split": None, "grader": None, "final_examples": []}
+                "recipe": None, "exclusions": [], "split": None, "grader": None, "provenance": None, "final_examples": []}
     fmt = m.get("format")
     kind = "dataset" if m.get("dataset") else "sft"
     tasks = m.get("tasks") if isinstance(m.get("tasks"), list) else []
@@ -1372,17 +1372,18 @@ def _chat_provenance(project: Any, sid: str, path: Path, manifest: dict[str, Any
     from opentrain.recipes.data.provenance import training_provenance
 
     jobs = []
-    for s in chat_sessions(project, sid):
-        for j in project.store.find("job", session_id=s):
-            if j.get("kind") == "eval":
-                continue
-            h = j.get("data_hash")
-            if not h and j.get("backend_job"):
-                try:
-                    from opentrain.recipes.backends import JobStore
+    found = [j for s in chat_sessions(project, sid) for j in project.store.find("job", session_id=s)]
+    # chat_sessions is a set: order by creation so the same chat always lists its jobs the same way
+    for j in sorted(found, key=lambda j: (str(j.get("created_at") or ""), str(j.get("id") or ""))):
+        if j.get("kind") == "eval":
+            continue
+        h = j.get("data_hash")
+        if not h and j.get("backend_job"):
+            try:
+                from opentrain.recipes.backends import JobStore
 
-                    h = JobStore(project.state).load(j["backend_job"]).get("data_hash")
-                except Exception:  # noqa: BLE001 - the backend's own record may be gone: unknown, not an error
-                    h = None
-            jobs.append({"id": j.get("id"), "state": j.get("state"), "data_hash": h})
+                h = JobStore(project.state).load(j["backend_job"]).get("data_hash")
+            except Exception:  # noqa: BLE001 - the backend's own record may be gone: unknown, not an error
+                h = None
+        jobs.append({"id": j.get("id"), "state": j.get("state"), "data_hash": h})
     return training_provenance(path, manifest, jobs)
