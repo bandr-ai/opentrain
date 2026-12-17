@@ -255,7 +255,7 @@
 }
 
 /* no rule between the page and the chat bar on home */
-.rv-home .rv-dock { border-top: 0; background: var(--bg); }
+.rv-home .rv-dock { border-top: 0; background:linear-gradient(transparent, var(--bg) 12px); }
 
 /* Workspace accents inherit the current theme's foreground contrast. */
 :root {
