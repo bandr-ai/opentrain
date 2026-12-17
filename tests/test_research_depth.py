@@ -255,3 +255,11 @@ def test_an_openreview_forum_behind_a_browser_check_is_read_through_its_search(m
     assert out["title"] == "Autoregressive Direct Preference Optimization" and out["ratings"] == ["4"]
     assert out["weaknesses"] == ["Weak."] and "some may be missing" in out["note"]
     assert any("term=ADPO" in u and "source=reply" in u for u in asked)
+
+
+def test_thin_web_results_are_topped_up_by_claude_codes_web_search():
+    one = lambda url: {"results": [{"title": "T", "url": "https://t.example/", "content": ""}]}  # noqa: E731
+    rows = R._open_web("grpo", 5, get=lambda url: b"<html>are you a robot</html>", base="http://10.0.0.5:8080",
+                       searx=one, last=lambda q, n: [{"title": "T", "url": "https://t.example", "snippet": ""},
+                                                     {"title": "A", "url": "https://a.example/", "snippet": ""}])
+    assert [r["url"] for r in rows] == ["https://t.example/", "https://a.example/"]  # the shared link once

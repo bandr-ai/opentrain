@@ -586,7 +586,7 @@ def _ddg(q: str, n: int, get: Callable = _get) -> list[dict]:
 
 def _claude_web(q: str, n: int) -> list[dict]:
     """The last web search: Claude Code's own WebSearch, run as ``claude -p`` with that one tool, under the person's
-    Claude Code login. Used only when SearXNG and DuckDuckGo found nothing. The query is the same as every other
+    Claude Code login. Used when SearXNG and DuckDuckGo found fewer than ``THIN`` rows. The query is the same as every other
     engine's (never the person's data). Off when ``OPENTRAIN_CLAUDE_WEB=off`` or Claude Code is not installed."""
     import shutil
     import subprocess
@@ -619,11 +619,17 @@ def _claude_web(q: str, n: int) -> list[dict]:
     return out[:n]
 
 
+THIN = 3
+"""Fewer web results than this and Claude Code's web search is asked too (about $0.01 a search): from this machine
+on 2026-12-17 Google refused SearXNG outright and Brave and Bing rate-limited it, so the free engines alone can come
+back with one or two rows."""
+
+
 def _open_web(q: str, n: int, get: Callable = _get, searx: Callable | None = None,
               base: str | None = None, last: Callable[[str, int], list[dict]] | None = None) -> list[dict]:
     """The open web from every keyless engine at once: the local SearXNG (``searxng.ENGINES``; the search waits
-    for it to be up) and DuckDuckGo, interleaved and deduplicated. When neither finds anything, Claude Code's own
-    web search (``_claude_web``, or ``last``). One of them refusing is fine (said in the rows' ``notes``); all
+    for it to be up) and DuckDuckGo, interleaved and deduplicated. When they find fewer than ``THIN``, Claude Code's
+    own web search too (``_claude_web``, or ``last``). One of them refusing is fine (said in the rows' ``notes``); all
     refusing is the error (a ``Challenge`` when a bot check was one of the reasons)."""
     from . import searxng
 
@@ -666,8 +672,12 @@ def _open_web(q: str, n: int, get: Callable = _get, searx: Callable | None = Non
         if key not in seen:
             seen.add(key)
             out.append(row)
-    if not out:  # every keyless engine refused or found nothing: Claude Code's web search, if all else fails
-        out = ask("claude code web search", lambda: (last or _claude_web)(q, n))
+    if len(out) < min(THIN, n):  # the keyless engines refused or found next to nothing: Claude Code's web search
+        for row in ask("claude code web search", lambda: (last or _claude_web)(q, n)):
+            key = row["url"].split("#")[0].rstrip("/")
+            if key not in seen:
+                seen.add(key)
+                out.append(row)
     if not out and errors:
         why = "; ".join(errors + ([] if base else [searxng.status()]))
         raise (Challenge if checked else RuntimeError)(why)
