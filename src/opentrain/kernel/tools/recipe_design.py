@@ -1290,22 +1290,22 @@ def tools() -> list[Tool]:
           S({"asked_for": {"type": "array", "items": {"type": "string"}}, "goal": {"type": "string"},
              "observations": {"type": "string"}, "tried": {"type": "string"}}, ["asked_for"]), recipe_design,
           title=lambda a: "recipe: " + (a.get("goal") or "design")[:60]),
-        T("explore_file", "File the map of approaches (explorer only): `approaches` [{approach, how, evidence: "
+        T("explore_file", "File the map of approaches (explorer only). `approaches` [{approach, how, evidence: "
           "[links you opened], measured, fit}], at least two distinct ones (or `only_one`: why only one exists, with "
           "its link), the terms in their words mapped; `unsettled`: what you could not settle.",
           S({"approaches": arr, "unsettled": {"type": "string"}, "only_one": {"type": "string"}}, ["approaches"]),
           explore_file, title=lambda a: f"map: {len(a.get('approaches') or [])} approaches"),
-        T("research_plan", "File the research questions (research lead only): `questions` [{question, goal}], two "
+        T("research_plan", "File the research questions (research lead only). `questions` [{question, goal}], two "
           "or three, each a different angle, one per researcher.",
           S({"questions": arr}, ["questions"]), research_plan,
           title=lambda a: f"plan: {len(a.get('questions') or [])} questions"),
-        T("research_review", "Review all findings so far (research lead only): `follow_ups` [{question, known, "
+        T("research_review", "Review all findings so far (research lead only). `follow_ups` [{question, known, "
           "missing, affects}], at most three, each a gap a source could settle that could change the recipe; "
           "`measure`: what only a measurement on their task can settle; `summary`: what you conclude.",
           S({"follow_ups": arr, "measure": {"type": "array", "items": {"type": "string"}},
              "summary": {"type": "string"}}, []), research_review,
           title=lambda a: f"review: {len(a.get('follow_ups') or [])} follow-ups"),
-        T("findings_file", "File your findings (researcher only): `findings` [{finding, url, quote}], each url a link "
+        T("findings_file", "File your findings (researcher only). `findings` [{finding, url, quote}], each url a link "
           "you opened, quote a short line from it; `unsettled`: what you could not settle.",
           S({"findings": arr, "unsettled": {"type": "string"}}, ["findings"]), findings_file,
           title=lambda a: f"findings: {len(a.get('findings') or [])}"),

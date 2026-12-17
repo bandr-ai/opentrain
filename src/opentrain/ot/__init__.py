@@ -121,7 +121,7 @@ CHEAP_WRITES: frozenset[str] = frozenset({
     "artifact_make", "data_card", "eval_comparison", "framework_file", "goal_set", "init", "job_charts", "key_request",
     "plan_set", "plan_limit", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
     "run_doctor", "tasks_lint", "tasks_pick", "themes_choose", "themes_set", "traces_profile", "traces_scan",
-    "trainer_set", "web_search_engine",
+    "trainer_set", "web_search_engine", "research_plan", "research_review", "findings_file", "explore_file",
 })
 """Operations that are neither ``COSTLY`` nor ``READS``: they write the chat's own notes, settings or pages, or look at
 this machine, and cost nothing, so a repeat of one does no harm. Every operation is in exactly one of the three
