@@ -113,12 +113,43 @@ def test_build_takes_the_release_pip_picks_for_this_image_and_keeps_it(tmp_path,
     assert got == {"causal_conv1d": "1.7.0"}
     assert [b[0] for b in built] == ["causal-conv1d==1.7.0", "einops==0.8.1"]
     assert "TORCH_CUDA_ARCH_LIST" in built[0][1] and "10.0" in built[0][1]["TORCH_CUDA_ARCH_LIST"]
+    assert built[0][1]["CXX"] == "g++"  # not the clang a standalone Python's sysconfig names
     assert fastpath.wheels(str(tmp_path / "k"), "causal-conv1d") and fastpath.wheels(str(tmp_path / "k"), "einops")
     assert any("building causal-conv1d" in s for s in said) and any("built causal-conv1d 1.7.0" in s for s in said)
     # kept: the next check builds nothing
     built.clear()
     assert fastpath.build(str(tmp_path), ["causal_conv1d"], said.append) == {"causal_conv1d": "1.7.0"}
     assert built == []
+
+
+def test_a_build_tool_a_built_package_needs_at_run_time_is_kept_with_it(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    where = tmp_path / "k"
+    where.mkdir()
+    _wheel(where, "causal_conv1d", "1.7.0", requires=["torch", "ninja", "packaging", "pytest; extra == 'dev'"])
+    monkeypatch.setattr(fastpath, "_installed", lambda n: {"ninja": "1.13.0", "packaging": "25.0"}.get(n))
+    got = []
+
+    def pip(*args, **kw):
+        got.append(args[-1])
+        name, ver = args[-1].split("==")
+        _wheel(Path(args[args.index("-d") + 1]), name, ver)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(fastpath, "_pip", pip)
+    fastpath._keep_tools(str(where), [].append)
+    assert sorted(got) == ["ninja==1.13.0", "packaging==25.0"]  # not torch (the image has it), not a dev extra
+    got.clear()
+    fastpath._keep_tools(str(where), [].append)
+    assert got == []  # kept already
+
+
+def test_the_build_image_has_the_build_tools():
+    from pathlib import Path
+
+    app = (Path(fastpath.__file__).parent / "opentrain_modal.py").read_text()
+    assert ".uv_pip_install(*TRAIN_PACKAGES, " + ", ".join(f'"{t}"' for t in fastpath.BUILD_TOOLS) + ")" in app
 
 
 def test_a_package_no_release_of_which_fits_the_image_is_reported_not_forced(tmp_path, monkeypatch):
@@ -219,3 +250,16 @@ def test_the_build_image_compiles_with_torchs_cuda():
 
     app = (Path(fastpath.__file__).parent / "opentrain_modal.py").read_text()
     assert 'f"nvidia/cuda:{TORCH_CUDA}.0-devel-ubuntu22.04"' in app and 'TORCH_CUDA = "13.0"' in app
+
+
+def test_the_modeling_folder_is_found_by_type_without_importing_transformers(tmp_path):
+    models = tmp_path / "models"
+    (models / "qwen3_5").mkdir(parents=True)
+    (models / "xlm_roberta").mkdir()
+    (models / "xlm_roberta" / "configuration_xlm_roberta.py").write_text('class C:\n    model_type = "xlm-roberta"\n')
+    (models / "gpt_neox_japanese").mkdir()
+    (models / "gpt_neox_japanese" / "configuration_gpt_neox_japanese.py").write_text("model_type = 'odd-name'\n")
+    assert fastpath.modeling_dirs("qwen3_5", str(models)) == [str(models / "qwen3_5")]
+    assert fastpath.modeling_dirs("xlm-roberta", str(models)) == [str(models / "xlm_roberta")]
+    assert fastpath.modeling_dirs("odd-name", str(models)) == [str(models / "gpt_neox_japanese")]
+    assert fastpath.modeling_dirs("unknown", str(models)) == [] and fastpath.modeling_dirs("", str(models)) == []

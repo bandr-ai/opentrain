@@ -48,25 +48,7 @@ def common_args(spec: dict[str, Any], s: dict[str, Any]) -> dict[str, Any]:
             "gradient_checkpointing": True}
 
 
-def sft_examples(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=None) -> list[dict[str, Any]]:
-    """What ``SFTTrainer`` trains on. Prompt-answer rows: TRL's conversational prompt-completion pairs (loss on
-    the answer). With any agent trace in the set: every row rendered by the model's chat template with its tool
-    specs, tool calls and tool results, as ``input_ids`` + ``labels`` (-100 except on assistant tokens), the
-    pre-tokenized rows TRL trains on as they are. The tokens are ``gpu_train.trace_tokens``': the masking
-    OpenTrain's own SFT uses, so the two loops learn the same thing from a trace, on any chat template (TRL's
-    ``assistant_only_loss`` needs ``{% generation %}`` markers that many templates lack)."""
-    data = [common.sft_row(r) for r in rows]
-    if not any("messages" in x for x in data):
-        return data
-    import gpu_train
-
-    if tokenizer is None:
-        from transformers import AutoTokenizer
-
-        tokenizer = AutoTokenizer.from_pretrained(spec["base_model"])
-    out = [ex for x in data for ex in gpu_train.trace_tokens(tokenizer, x, int(spec["max_tokens"]))]
-    common.log(f"agent traces: {len(data)} rows as {len(out)} tokenized examples, loss on every assistant turn")
-    return out
+sft_examples = common.sft_examples  # shared with every runner that trains SFT on traces
 
 
 def sft(spec, rows, s):

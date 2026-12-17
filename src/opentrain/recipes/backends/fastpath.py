@@ -36,6 +36,12 @@ DIST = {"fla": "flash-linear-attention"}
 ARCHS = "8.0;8.6;8.9;9.0;10.0"
 
 
+# What the build container has on top of the training image's packages, to compile with. A built package may
+# also need one of these at run time (causal-conv1d needs ninja), and the training image lacks them, so a
+# wheel of each one a kept wheel asks for is kept with it (``_keep_tools``). opentrain_modal installs these.
+BUILD_TOOLS = ("setuptools", "wheel", "ninja", "packaging", "pip")
+
+
 def dist_of(package: str) -> str:
     return DIST.get(package, package.replace("_", "-"))
 
@@ -50,27 +56,49 @@ def wanted_in(sources: list[str]) -> list[str]:
     return sorted({m.split(".")[0] for s in sources for m in FALLBACK.findall(s)})
 
 
+def modeling_dirs(kind: str, models: str) -> list[str]:
+    """transformers' folders under ``models`` for a ``model_type``: its own name, else the folder whose
+    configuration declares that type."""
+    import glob
+
+    own = os.path.join(models, kind.replace("-", "_"))
+    if kind and os.path.isdir(own):
+        return [own]
+    said = re.compile(r"model_type\s*=\s*['\"]" + re.escape(kind) + r"['\"]")
+    found = sorted({os.path.dirname(f) for f in glob.glob(os.path.join(models, "*", "configuration_*.py"))
+                    if kind and said.search(open(f, errors="replace").read())})
+    # a text config other folders copy (qwen3_5_text in minicpm's): the folder its name starts with
+    named = [d for d in found if kind.replace("-", "_").startswith(os.path.basename(d))]
+    return named or found
+
+
 def modeling_sources(model_id: str) -> tuple[str, list[str]]:
     """The model's type and the text of the modeling code it loads: transformers' own files for a built-in
-    architecture, the repo's Python files for remote code."""
+    architecture, the repo's Python files for remote code. Imports neither transformers nor the model (a
+    framework such as Unsloth must be imported before transformers)."""
     import importlib.util
-    from pathlib import Path
+    import json
 
-    from transformers import AutoConfig
-    from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES, model_type_to_module_name
+    from huggingface_hub import hf_hub_download
 
-    cfg = AutoConfig.from_pretrained(model_id, trust_remote_code=True)
-    kind = getattr(cfg, "model_type", "") or ""
-    files: list[Path] = []
-    if kind in CONFIG_MAPPING_NAMES:
-        spec = importlib.util.find_spec(f"transformers.models.{model_type_to_module_name(kind)}")
-        for where in (spec.submodule_search_locations or []) if spec else []:
-            files += sorted(Path(where).glob("modeling_*.py"))
-    if getattr(cfg, "auto_map", None):  # remote code: the repo's own modeling files
+    with open(hf_hub_download(model_id, "config.json")) as f:
+        cfg = json.load(f)
+    kind = str(cfg.get("model_type") or "")
+    found = importlib.util.find_spec("transformers")  # where it is, without importing it
+    files: list[str] = []
+    if found and found.submodule_search_locations:
+        for d in modeling_dirs(kind, os.path.join(list(found.submodule_search_locations)[0], "models")):
+            files += sorted(os.path.join(d, f) for f in os.listdir(d) if re.fullmatch(r"modeling_.*\.py", f))
+    if cfg.get("auto_map"):  # remote code: the repo's own modeling files
         from huggingface_hub import snapshot_download
 
-        files += sorted(Path(snapshot_download(model_id, allow_patterns=["*.py"])).glob("*.py"))
-    return kind, [f.read_text(errors="replace") for f in files]
+        where = snapshot_download(model_id, allow_patterns=["*.py"])
+        files += sorted(os.path.join(where, f) for f in os.listdir(where) if f.endswith(".py"))
+    out = []
+    for f in files:
+        with open(f, errors="replace") as fh:
+            out.append(fh.read())
+    return kind, out
 
 
 def image_key() -> str:
@@ -95,13 +123,16 @@ def wheels(where: str, dist: str) -> list[str]:
 
 
 def version_of(package: str) -> str | None:
-    """The installed version of the distribution that provides import name ``package``, when it imports."""
-    import importlib
+    """The installed version of the distribution that provides import name ``package``, when it imports. The
+    import is tried in a child process: some of these import transformers, which a framework such as Unsloth
+    must import first."""
     from importlib.metadata import PackageNotFoundError, packages_distributions, version
 
     try:
-        importlib.import_module(package)
-    except Exception:  # noqa: BLE001 - a missing package and a broken build both mean the slow path
+        ok = subprocess.run([sys.executable, "-c", f"import {package}"], capture_output=True, timeout=300).returncode
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if ok != 0:  # a missing package and a broken build both mean the slow path
         return None
     for d in packages_distributions().get(package, []) or [dist_of(package)]:
         try:
@@ -175,6 +206,44 @@ def resolve(dist: str, cons: str, env: dict[str, str]) -> tuple[list[tuple[str, 
     return [(n, v) for n, v in picked if _installed(n) != v], ""
 
 
+def _requires(wheel: str) -> list[str]:
+    """The requirement names a wheel declares that apply here (no extras)."""
+    import zipfile
+
+    from packaging.requirements import Requirement
+
+    with zipfile.ZipFile(wheel) as z:
+        meta = next(n for n in z.namelist() if n.endswith(".dist-info/METADATA"))
+        lines = z.read(meta).decode(errors="replace").splitlines()
+    out = []
+    for ln in lines:
+        if ln.startswith("Requires-Dist:"):
+            r = Requirement(ln.split(":", 1)[1].strip())
+            if not r.marker or r.marker.evaluate({"extra": ""}):
+                out.append(r.name)
+    return out
+
+
+def _keep_tools(where: str, say: Callable[[str], None]) -> None:
+    """Keep a wheel of each build tool a kept wheel needs at run time, at the version built with."""
+    import shutil
+    import tempfile
+
+    need = {canon(n) for w in os.listdir(where) if w.endswith(".whl")
+            for n in _requires(os.path.join(where, w)) if canon(n) in {canon(t) for t in BUILD_TOOLS}}
+    for tool in sorted(need):
+        ver = _installed(tool)
+        if not ver or wheels(where, tool):
+            continue
+        tmp = tempfile.mkdtemp()
+        p = _pip("download", "--no-deps", "--only-binary", ":all:", "-d", tmp, f"{tool}=={ver}")
+        for f in os.listdir(tmp) if p.returncode == 0 else []:
+            shutil.copy(os.path.join(tmp, f), where)
+        if p.returncode != 0:
+            say(f"could not keep {tool} {ver}, which a built package needs: {(p.stderr or p.stdout).strip()[-200:]}")
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _installed(name: str) -> str | None:
     from importlib.metadata import PackageNotFoundError, version
 
@@ -217,7 +286,9 @@ def build(root: str, packages: list[str], say: Callable[[str], None], refresh: b
     cons = os.path.join(where, ".constraints.txt")
     with open(cons, "w") as f:
         f.write(pinned())
-    env = {"TORCH_CUDA_ARCH_LIST": os.environ.get("TORCH_CUDA_ARCH_LIST", ARCHS),
+    # the system compiler: a standalone Python's sysconfig names the clang it was built with, which is not here
+    env = {"CC": os.environ.get("CC", "gcc"), "CXX": os.environ.get("CXX", "g++"),
+           "TORCH_CUDA_ARCH_LIST": os.environ.get("TORCH_CUDA_ARCH_LIST", ARCHS),
            "MAX_JOBS": os.environ.get("MAX_JOBS", str(max(1, (os.cpu_count() or 2) // 2)))}
     out: dict[str, Any] = {}
     for pkg in packages:
@@ -251,6 +322,7 @@ def build(root: str, packages: list[str], say: Callable[[str], None], refresh: b
             out[pkg] = dict((canon(n), v) for n, v in plan)[canon(dist)]
             say(f"built {dist} {out[pkg]} for {image_key()}")
         shutil.rmtree(tmp, ignore_errors=True)
+    _keep_tools(where, say)
     return out
 
 

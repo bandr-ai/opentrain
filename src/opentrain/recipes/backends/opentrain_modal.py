@@ -438,7 +438,7 @@ if MODE == "train":
     build_image = (
         modal.Image.from_registry(f"nvidia/cuda:{TORCH_CUDA}.0-devel-ubuntu22.04", add_python="3.12")
         .entrypoint([])
-        .uv_pip_install(*TRAIN_PACKAGES, "setuptools", "wheel", "ninja", "packaging", "pip")
+        .uv_pip_install(*TRAIN_PACKAGES, "setuptools", "wheel", "ninja", "packaging", "pip")  # fastpath.BUILD_TOOLS
         .env(SAFE_ENV)
         .add_local_file(os.path.join(HERE, "fastpath.py"), "/root/fastpath.py")
     )
@@ -467,7 +467,9 @@ if MODE == "framework":
     app = modal.App(f"opentrain-{FW['name']}")
     fw_image = (modal.Image.from_registry(FW["base"], add_python=FW["python"]) if FW.get("python")
                 else modal.Image.from_registry(FW["base"]))
-    fw_image = fw_image.entrypoint([]).uv_pip_install(*FW["pip"]).env({**SAFE_ENV, **FW["env"]})
+    # the container imports this file again: it must define the same framework app, as serve and eval do
+    fw_image = fw_image.entrypoint([]).uv_pip_install(*FW["pip"]).env(
+        {**SAFE_ENV, **FW["env"], "OT_MODAL_MODE": "framework", "OT_FW": os.environ["OT_FW"]})
     for _name, _path in FW["files"].items():
         fw_image = fw_image.add_local_file(_path, f"/root/{_name}")
 
@@ -489,7 +491,10 @@ if MODE == "framework":
         (work / "rows.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
         out = f"{ADAPTERS}/{job_id}"
         stop_file = work / "stop"
-        env = {**os.environ, "OT_STOP_FILE": str(stop_file), "PYTHONUNBUFFERED": "1"}
+        # Triton's compiled kernels (a framework's own and the fast-path packages') on the volume, as OpenTrain's
+        # own runs keep them: only the first run on a GPU type and versions pays the compile; committed at the end
+        os.makedirs(TRITON_CACHE, exist_ok=True)
+        env = {"TRITON_CACHE_DIR": TRITON_CACHE, **os.environ, "OT_STOP_FILE": str(stop_file), "PYTHONUNBUFFERED": "1"}
         proc = subprocess.Popen(["python", f"/root/{FW['runner']}", str(work / "spec.json"), str(work / "rows.jsonl"),
                                  out], cwd="/root", env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, bufsize=1)

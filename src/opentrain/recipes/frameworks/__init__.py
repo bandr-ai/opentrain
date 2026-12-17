@@ -24,7 +24,7 @@ from typing import Any
 
 from opentrain.kernel.plugs import RECIPE_OPTIONS, Capabilities, TrainSpec
 
-FRAMEWORKS = ("own", "tinker", "river", "fireworks", "trl", "art", "skyrl")
+FRAMEWORKS = ("own", "tinker", "river", "fireworks", "trl", "unsloth", "art", "skyrl")
 """Registered frameworks, each a module here with ``capabilities(trainer)``."""
 
 NATIVE = {"modal": "own", "runpod": "own", "local": "own", "tinker": "tinker", "river": "river",
