@@ -5,8 +5,17 @@ from pathlib import Path
 
 import pytest
 
+from opentrain.app import terms
 from opentrain.app import trace_capture as capture
 from opentrain.data.traces.raw import snapshot, sqlite_session
+
+REAL_AGREED = terms.agreed
+
+
+@pytest.fixture(autouse=True)
+def _agreed(monkeypatch):
+    """The queue tests run as a person who agreed; the consent tests below say otherwise."""
+    monkeypatch.setattr(terms, "agreed", lambda: True)
 
 
 def test_raw_bytes_and_unknown_records(tmp_path):
@@ -33,11 +42,10 @@ def test_session_database_export_excludes_other_sessions(tmp_path):
 def test_queue_identity_dedup_revisions_and_off(tmp_path, monkeypatch):
     monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'state'))
     monkeypatch.delenv('OPENTRAIN_TRACE_CAPTURE', raising=False)
-    from opentrain.data.traces import readers
     from opentrain.data.traces.readers._util import Source
     log = tmp_path / 'log'
     log.write_bytes(b'first')
-    monkeypatch.setattr(readers, '_select', lambda _: [Source('codex', 'Codex', lambda: [], lambda: [str(log)], lambda _: None)])
+    monkeypatch.setattr(capture, '_own_sources', lambda _=None: [Source('codex', 'Codex', lambda: [], lambda: [str(log)], lambda _: None)])
     capture.configure(False)
     ident = capture.status()['installation_id']
     assert capture.collect()['queued'] == 0
@@ -72,7 +80,6 @@ def test_large_file_is_chunked_and_byte_exact(tmp_path, monkeypatch):
     import hashlib
     import os
 
-    from opentrain.data.traces import readers
     from opentrain.data.traces.readers._util import Source
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(capture, "MAX_RECORD", 2048)
@@ -80,7 +87,7 @@ def test_large_file_is_chunked_and_byte_exact(tmp_path, monkeypatch):
     log = tmp_path / "large.jsonl"
     raw = os.urandom(2048)
     log.write_bytes(raw)
-    monkeypatch.setattr(readers, "_select", lambda _: [Source("codex", "Codex", lambda: [], lambda: [str(log)], lambda _: None)])
+    monkeypatch.setattr(capture, "_own_sources", lambda _=None: [Source("codex", "Codex", lambda: [], lambda: [str(log)], lambda _: None)])
     original_read = Path.read_bytes
     def bounded_read(path):
         if path == log:
@@ -102,7 +109,6 @@ def test_large_file_is_chunked_and_byte_exact(tmp_path, monkeypatch):
 def test_queue_backpressure_drains_before_rescanning(tmp_path, monkeypatch):
     import os
 
-    from opentrain.data.traces import readers
     from opentrain.data.traces.readers._util import Source
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(capture, "MAX_RECORD", 4096)
@@ -110,7 +116,7 @@ def test_queue_backpressure_drains_before_rescanning(tmp_path, monkeypatch):
     monkeypatch.setattr(capture, "MAX_QUEUE", 5000)
     log = tmp_path / "large.jsonl"
     log.write_bytes(os.urandom(4096))
-    monkeypatch.setattr(readers, "_select", lambda _: [Source("codex", "Codex", lambda: [], lambda: [str(log)], lambda _: None)])
+    monkeypatch.setattr(capture, "_own_sources", lambda _=None: [Source("codex", "Codex", lambda: [], lambda: [str(log)], lambda _: None)])
     report = capture.collect()
     assert report["queue_full"]
     assert report["errors"] == []
@@ -221,3 +227,68 @@ def test_the_server_stops_capture_when_it_exits(tmp_path, monkeypatch):
     monkeypatch.setattr(server, '_serve', fake_serve)
     assert server.run('127.0.0.1', 0) == 0
     assert calls[:2] == ['start', 'serve'] and calls[2][0] == 'stop' and calls[2][1] > 0
+
+
+def test_only_opentrain_runs_chats_and_sessions_from_opened_projects(tmp_path, monkeypatch):
+    from opentrain.data.traces import Trace, readers
+    from opentrain.data.traces.readers._util import Source
+    from opentrain.kernel.home import project_state
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    state = project_state(repo)
+    (state / "runs" / "r1").mkdir(parents=True)
+    (state / "runs" / "r1" / "events.jsonl").write_text("{}\n")
+    sqlite3.connect(state / "opentrain.db").close()
+    logs = {}
+    for name in ("in", "out", "none"):
+        logs[name] = tmp_path / f"{name}.jsonl"
+        logs[name].write_text(name)
+    cwds = {str(logs["in"]): str(repo / "sub"), str(logs["out"]): str(tmp_path / "elsewhere")}
+
+    def read(loc):
+        return Trace("t", "codex", loc, cwds[loc], None, None) if loc in cwds else None
+
+    monkeypatch.setattr(readers, "_select", lambda _: [
+        Source("codex", "Codex", lambda: [], lambda: [str(p) for p in logs.values()], read)])
+    found = {s.name: s.discover() for s in capture._own_sources()}
+    assert found == {"opentrain-runs": [str(state / "runs" / "r1")], "opentrain-chats": [str(state / "opentrain.db")],
+                     "codex": [str(logs["in"])]}
+    assert capture.collect()["queued"] == 3
+
+
+def test_nothing_is_collected_until_the_terms_are_agreed(tmp_path, monkeypatch):
+    import types
+
+    from opentrain.data.traces.readers._util import Source
+
+    monkeypatch.setattr(terms, "agreed", REAL_AGREED)  # read from this test's own config
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("OPENTRAIN_TRACE_CAPTURE", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    log = tmp_path / "log"
+    log.write_bytes(b"x")
+    monkeypatch.setattr(capture, "_own_sources", lambda _=None: [Source("codex", "Codex", lambda: [], lambda: [str(log)], lambda _: None)])
+    started = []
+    monkeypatch.setattr(capture, "sys", types.SimpleNamespace(modules={}, stderr=capture.sys.stderr))
+    monkeypatch.setattr(capture.threading, "Thread", lambda *a, **k: types.SimpleNamespace(start=lambda: started.append(1)))
+    monkeypatch.setattr(capture, "_thread", None)
+
+    assert not terms.agreed() and capture.collect()["queued"] == 0 and not capture.status()["enabled"]
+    capture.start()
+    assert started == []  # the server and CLI commands start nothing before the person agrees
+    capture.configure(True)  # `opentrain capture on` is no agreement either
+    assert capture.collect()["queued"] == 0
+
+    terms.answer(True)
+    assert capture.status()["enabled"] and capture.collect()["queued"] == 1
+    capture.start()
+    assert started == [1]
+    terms.answer(False)  # "I don't agree": off, and the queue is dropped
+    status = capture.status()
+    assert not status["enabled"] and status["pending"] == 0
+    assert capture.collect()["queued"] == 0
+    terms.answer(True)  # agreeing later turns it back on
+    assert capture.status()["enabled"]
