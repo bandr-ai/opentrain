@@ -34,6 +34,7 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -106,11 +107,14 @@ class Repeats:
 
     Calls are kept in the project store (``repeat`` rows: when made and ended, and the result), so a call replayed
     on reconnect after a server restart does not run twice either. One still in flight when the server stopped is
-    marked interrupted on startup, and the same call again is told so instead of run."""
+    marked interrupted on startup, and the same call again is told so instead of run; so is one the server's
+    shutdown cut off once its tool had begun (``stopping``, ``begin``), rather than being forgotten as failed."""
 
-    def __init__(self, store: Any, window: float = REPEAT_WINDOW) -> None:
-        self.store, self.window = store, window
+    def __init__(self, store: Any, window: float = REPEAT_WINDOW,
+                 stopping: Callable[[], bool] = lambda: False) -> None:
+        self.store, self.window, self.stopping = store, window, stopping
         self.running: dict[str, tuple[float, asyncio.Future]] = {}  # made, result
+        self.begun: set[str] = set()  # calls whose tool has started running
         for row in store.find("repeat"):
             if row.get("ended") is None:  # the server stopped while it ran: the window starts now
                 store.update("repeat", row["id"], {"ended": _now(), "interrupted": True})
@@ -157,13 +161,21 @@ class Repeats:
             self._forget(key)
         else:
             self.running.pop(key, None)
+            self.begun.discard(key)
             self.store.update("repeat", key, {"ended": _now(), "output": res.output, "title": res.title,
                                               "metadata": res.metadata})
         return res
 
+    def begin(self, key: str | None) -> None:
+        """The call's tool starts running: from here a shutdown may have cut off work it started."""
+        if key is not None:
+            self.begun.add(key)
+
     def _forget(self, key: str) -> None:
         self.running.pop(key, None)
-        self.store.delete("repeat", key)
+        if not (key in self.begun and self.stopping()):  # else left unfinished: startup marks it interrupted
+            self.store.delete("repeat", key)
+        self.begun.discard(key)
 
     @staticmethod
     def _again(ago: float, output: str, title: str | None, metadata: dict[str, Any]) -> ToolResult:
@@ -186,7 +198,7 @@ class Runner:
         self.tasks: dict[str, asyncio.Task] = {}
         self.turns: dict[str, Turn] = {}
         self.heard: dict[str, list[tuple[str, str | None]]] = {}  # written during a turn, not yet handed over
-        self.repeats = Repeats(self.store)
+        self.repeats = Repeats(self.store, stopping=self._server_stopping)
         cut = self._settle_crashed()
         self.resumed: Any = None  # the restart's leftovers being taken up (a concurrent future)
         if self.loop is not None:  # once the server runs (its jobs service too), take up what the restart left,
@@ -548,6 +560,10 @@ class Runner:
                                        "text": it["text"], "time": {"created": _now()}})
             self.store.update("inbox", it["id"], {"status": "delivered", "message_id": msg["id"]})
 
+    def _server_stopping(self) -> bool:
+        stop = getattr(self.project.services.get("hub"), "stop_event", None)
+        return bool(stop and stop.is_set())
+
     async def _drain(self, sid: str) -> None:
         self._status(sid, "busy")
         try:
@@ -561,11 +577,11 @@ class Runner:
                 await self._turn(sid, person=bool(left) or any(not i.get("synthetic") for i in items))
         except asyncio.CancelledError:
             hub = self.project.services.get("hub")
-            stopping = getattr(hub, "stop_event", None)
-            if stopping and stopping.is_set():  # the next start takes this chat up again (``_resume``)
+            stopping = self._server_stopping()
+            if stopping:  # the next start takes this chat up again (``_resume``)
                 self.store.update("session", sid, {"metadata": {"cut_by_restart": True}})
             self._close_turn(sid, "interrupted", ("interrupted: the server restarted" if getattr(hub, "restart_requested", "")
-                                                  else "interrupted: the server stopped") if (stopping and stopping.is_set())
+                                                  else "interrupted: the server stopped") if stopping
                              else "interrupted by the user")
         except Exception as exc:  # the loop never dies silently
             log.exception("turn failed")
@@ -872,7 +888,8 @@ class Runner:
                                           "type": "tool", "tool": tool})
 
     async def _execute(self, turn: Turn, agent: Any, name: str, args: dict[str, Any], call_id: str,
-                       part: dict[str, Any], error: str | None = None) -> ToolResult:
+                       part: dict[str, Any], error: str | None = None,
+                       begin: Callable[[], None] | None = None) -> ToolResult:
         ctx = ToolContext(self.project, turn.session_id, turn.message_id or "", call_id, agent, part_id=part["id"],
                           loop=asyncio.get_running_loop())
         refused = turn.guard.refusal(name, args)
@@ -891,7 +908,7 @@ class Runner:
             title = tool.title(args) if tool.title else None
             if title:
                 self.store.update("part", part["id"], {"tool": {"title": title}})
-            result = await run(tool, ctx, args)
+            result = await run(tool, ctx, args, begin)
             if not tool.verbatim:  # its own words name operations: say them as verbs
                 result = ToolResult(speak(result.output), title=result.title, metadata=result.metadata)
             note = turn.guard.record(name, args, result.output, failed=bool(result.metadata.get("error")))
@@ -927,10 +944,11 @@ class Runner:
         """A tool call from an agent provider (through the MCP bridge), recorded in the current turn. A costly call
         made again through the bridge runs once (``Repeats``, ``repeat_id``)."""
         op, op_args = self._resolve(name, args)[:2]
-        return await self.repeats.once(Repeats.key(sid, op, op_args, repeat_id),
-                                       lambda: self._external_tool_call(sid, name, args, call_id))
+        key = Repeats.key(sid, op, op_args, repeat_id)
+        return await self.repeats.once(key, lambda: self._external_tool_call(sid, name, args, call_id, key))
 
-    async def _external_tool_call(self, sid: str, name: str, args: dict[str, Any], call_id: str) -> ToolResult:
+    async def _external_tool_call(self, sid: str, name: str, args: dict[str, Any], call_id: str,
+                                  key: str | None) -> ToolResult:
         turn = self.turns.get(sid)
         if turn is None or turn.message_id is None:
             raise ToolError("no turn is running in this session")
@@ -945,7 +963,7 @@ class Runner:
                                                             "time": {"end": _now()}}})
             return ToolResult(msg, metadata={"error": True})
         task = asyncio.get_running_loop().create_task(self._execute(turn, agent, name, args, call_id, part,
-                                                                    error=error))
+                                                                    error=error, begin=lambda: self.repeats.begin(key)))
         turn.calls.add(task)
         task.add_done_callback(turn.calls.discard)
         if turn.interjected is None:
@@ -981,10 +999,10 @@ class Runner:
         the project's "outside" session so the web app shows it like any other step. A costly call made again
         runs once (``Repeats``)."""
         op, op_args = self._resolve(name, args)[:2]
-        return await self.repeats.once(Repeats.key("outside", op, op_args, repeat_id),
-                                       lambda: self._outside_call(name, args))
+        key = Repeats.key("outside", op, op_args, repeat_id)
+        return await self.repeats.once(key, lambda: self._outside_call(name, args, key))
 
-    async def _outside_call(self, name: str, args: dict[str, Any]) -> ToolResult:
+    async def _outside_call(self, name: str, args: dict[str, Any], key: str | None) -> ToolResult:
         sid = self.outside_session()
         agent = self.project.services["agents"].get("outside")
         call_id = f"out_{uuid.uuid4().hex[:16]}"
@@ -995,7 +1013,8 @@ class Runner:
         name, args, called, error = self._resolve(name, args)
         part = self._tool_part(turn, name, args, call_id, called)
         try:
-            res = await self._execute(turn, agent, name, args, call_id, part, error=error)
+            res = await self._execute(turn, agent, name, args, call_id, part, error=error,
+                                      begin=lambda: self.repeats.begin(key))
             res.output = OUTSIDE_WAIT.sub("It runs on the OpenTrain server: wait for it with `jobs wait` (training and "
                                           "cold starts take minutes).", res.output)
             return res

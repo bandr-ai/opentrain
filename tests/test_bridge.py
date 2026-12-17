@@ -141,6 +141,43 @@ def test_a_call_is_remembered_across_a_server_restart(tmp_path):
     assert [r["id"] for r in Store(tmp_path).find("repeat")] == [cut]
 
 
+def test_a_call_the_shutdown_cut_off_after_it_began_is_not_run_again(tmp_path):
+    """The server stopping cancels a call in flight: once its tool began, a replay after the restart must not run
+    it again; one that never began (the agent wrote first, cancelled before it ran) is forgotten as before."""
+    import asyncio
+
+    from opentrain.kernel.loop import RESTARTED_CALL, Repeats
+    from opentrain.kernel.store import Store
+    from opentrain.kernel.tool import ToolResult
+
+    began, waiting = Repeats.key("ses", "job_start", {}, "toolu_A"), Repeats.key("ses", "job_start", {}, "toolu_B")
+    stopping = asyncio.Event()
+    repeats = Repeats(Store(tmp_path), stopping=stopping.is_set)
+
+    async def cut_off(key, begin):
+        async def launch():
+            if begin:
+                repeats.begin(key)
+            await asyncio.sleep(3600)
+        t = asyncio.create_task(repeats.once(key, launch))
+        await asyncio.sleep(0.01)
+        stopping.set()
+        t.cancel()
+        await asyncio.gather(t, return_exceptions=True)
+
+    asyncio.run(cut_off(began, True))
+    asyncio.run(cut_off(waiting, False))
+    assert [r["id"] for r in Store(tmp_path).find("repeat")] == [began]
+    after, ran = Repeats(Store(tmp_path)), []
+
+    async def again():
+        ran.append(1)
+        return ToolResult("started")
+
+    assert asyncio.run(after.once(began, again)).output == RESTARTED_CALL and ran == []
+    assert asyncio.run(after.once(waiting, again)).output == "started"
+
+
 def test_every_operation_is_costly_read_or_a_cheap_write():
     """A new operation must be sorted, or a costly one would run twice on a replay (``Repeats`` checks ``COSTLY``)."""
     from opentrain.ot import CHEAP_WRITES, COSTLY, HELP, READS, VERBS

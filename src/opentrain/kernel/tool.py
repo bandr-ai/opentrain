@@ -238,11 +238,15 @@ def _mismatch(value: Any, schema: Any, where: str) -> str | None:
     return None
 
 
-async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any],
+              begin: Callable[[], None] | None = None) -> ToolResult:
+    """``begin`` is called once the call is allowed, as the tool starts its work."""
     args = validate(tool, args)
     for action, resource, *more in (tool.permission(args) if tool.permission else [(tool.name, "*")]):
         # a third item adds to what the ask card and the approval check know (a publish's repo and visibility)
         await ctx.ask(action, [resource], metadata={"tool": tool.name, "input": args, **(more[0] if more else {})})
+    if begin is not None:
+        begin()
     if inspect.iscoroutinefunction(tool.execute):
         result = await tool.execute(ctx, **args)
     else:
