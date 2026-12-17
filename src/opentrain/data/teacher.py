@@ -540,7 +540,7 @@ def local_attempt(task: Any, folder: Path, teacher: Teacher, trial_dir: Path, ca
             env = _task_env({k: v for k, v in os.environ.items() if k not in _NOT_PASSED}, ws, agent / "bin")
             timed_out = stopped = False
             try:
-                proc = subprocess.Popen(wrap(cmd), cwd=ws, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                proc = subprocess.Popen(wrap(cmd, server=False), cwd=ws, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True, start_new_session=True)
                 deadline = time.monotonic() + cap
                 while True:  # wait in short steps, so a stopped job ends its running attempts at once

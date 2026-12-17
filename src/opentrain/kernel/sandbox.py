@@ -11,6 +11,11 @@ or write:
 - the key browser cookies are signed with: with it, a shell could sign itself in as the person and read
   sealed items through the server.
 
+A shell that is not the agent's own (a candidate model being scored, the teacher, a grader script: ``wrap(...,
+server=False)``) is also kept off the OpenTrain server: no connection to its port, and no reading the file that
+holds its password. The agent's shell keeps both, since ``ot`` talks to the server. On Linux, bwrap cannot block
+one port without taking the whole network away, so there only the password file is hidden.
+
 A project's state is ``~/.opentrain/projects/<name>-<hash>/`` (docs/STORAGE.md); folders from before
 that, ``<repo>/.opentrain/``, are covered too. macOS uses ``sandbox-exec`` (Seatbelt) with a regex
 profile that covers every project in either place at once, plus the exact paths of the projects this
@@ -63,6 +68,44 @@ def _cookie_key_file() -> str:
     return str(cookie_key_path().resolve())
 
 
+_SERVER_PORTS: set[int] = set()  # ports this process serves the OpenTrain API on
+
+
+def register_server(port: int) -> None:
+    _SERVER_PORTS.add(int(port))
+
+
+def server_ports() -> list[int]:
+    """Every port an OpenTrain server here may listen on: this process's, the registered service's, the one named
+    by OPENTRAIN_SERVER, and the default."""
+    import urllib.parse
+
+    from opentrain.server.service import DEFAULT_PORT, read_registration
+
+    ports = {DEFAULT_PORT, *_SERVER_PORTS}
+    reg = read_registration()
+    for url in (reg.url if reg else "", os.environ.get("OPENTRAIN_SERVER", "")):
+        try:
+            if port := urllib.parse.urlsplit(url).port:
+                ports.add(port)
+        except ValueError:
+            pass
+    return sorted(ports)
+
+
+def _registration_file() -> str:
+    from opentrain.server.service import registration_path
+
+    return str(registration_path().resolve())
+
+
+def _off_server() -> str:
+    """Seatbelt rules that keep a shell away from the OpenTrain server: its ports and its password."""
+    reg = _registration_file().replace("\\", "\\\\").replace('"', '\\"')
+    rules = "".join(f'(deny network-outbound (remote ip "*:{port}"))\n' for port in server_ports())
+    return rules + f'(deny file-read* file-write* (literal "{reg}"))\n'
+
+
 def seatbelt_profile() -> str:
     auth = _auth_file().replace("\\", "\\\\").replace('"', '\\"')
     key = _cookie_key_file().replace("\\", "\\\\").replace('"', '\\"')
@@ -87,11 +130,12 @@ def _rx(path: str) -> str:
     return "".join("\\" + c if c in ".^$*+?()[]{}|\\" else c for c in path).replace('"', '\\"')
 
 
-def wrap(argv: list[str]) -> list[str]:
-    """``argv`` run inside the sandbox (unchanged when there is none)."""
+def wrap(argv: list[str], *, server: bool = True) -> list[str]:
+    """``argv`` run inside the sandbox (unchanged when there is none). ``server=False``: a shell that is not the
+    agent's (a candidate model, the teacher, a grader) cannot reach the OpenTrain server either."""
     k = kind()
     if k == "seatbelt":
-        return ["sandbox-exec", "-p", seatbelt_profile(), *argv]
+        return ["sandbox-exec", "-p", seatbelt_profile() + ("" if server else _off_server()), *argv]
     if k == "bwrap":
         out = ["bwrap", "--dev-bind", "/", "/", "--die-with-parent"]
         for state in sorted(_KNOWN):
@@ -103,7 +147,8 @@ def wrap(argv: list[str]) -> list[str]:
                 p = Path(state) / name
                 if p.exists():
                     out += ["--ro-bind", "/dev/null", str(p)]
-        for secret in (Path(_auth_file()), Path(_cookie_key_file())):
+        secrets = [Path(_auth_file()), Path(_cookie_key_file())] + ([] if server else [Path(_registration_file())])
+        for secret in secrets:
             if secret.exists():
                 out += ["--ro-bind", "/dev/null", str(secret)]
         return out + argv
@@ -120,9 +165,9 @@ def confine(argv: list[str], scratch: Path | None = None) -> list[str] | None:
         if scratch is not None:
             q = str(Path(scratch).resolve()).replace("\\", "\\\\").replace('"', '\\"')
             extra += f'(allow file-read* file-write* (subpath "{q}"))\n'
-        return ["sandbox-exec", "-p", seatbelt_profile() + extra, *argv]
+        return ["sandbox-exec", "-p", seatbelt_profile() + _off_server() + extra, *argv]
     if k == "bwrap":
-        out = wrap(argv)
+        out = wrap(argv, server=False)
         head = ["bwrap", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "--unshare-net",
                 "--die-with-parent"]
         return head + out[out.index("--die-with-parent") + 1:]

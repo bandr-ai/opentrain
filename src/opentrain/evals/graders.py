@@ -224,7 +224,7 @@ def _walled(argv: list[str], heldout_state: Path | None):
     from opentrain.kernel.sandbox import confine, wrap
 
     if heldout_state is None:
-        yield wrap(argv), None
+        yield wrap(argv, server=False), None
         return
     scratch = Path(heldout_state) / "evaluator" / f"grader-{uuid.uuid4().hex[:8]}"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -232,7 +232,7 @@ def _walled(argv: list[str], heldout_state: Path | None):
         walled = confine(argv, scratch)
         # macOS: the scratch folder; Linux: bwrap's own empty /tmp
         env = {**os.environ, "TMPDIR": str(scratch) if walled[0] == "sandbox-exec" else "/tmp"} if walled else None
-        yield (walled or wrap(argv)), env
+        yield (walled or wrap(argv, server=False)), env
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
