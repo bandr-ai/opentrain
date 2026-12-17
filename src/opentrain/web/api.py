@@ -1119,6 +1119,9 @@ def recipe_export(state: Path, recipe_id: str, fmt: str = "md") -> tuple[str, st
 #    split: {train: int|None, heldout: int|None, split_id: str|None, overlap_check: {ran, dropped, method}|None,
 #            frozen: [{folder, data_sha256, split_id}]},
 #    grader: {type, fingerprint} | None,
+#    provenance: {fingerprint, version, rows, file_matches_manifest: bool|None,
+#                 jobs: [{id, state, trained_on: match|differs|unknown, data_hash}], limits: [str]}
+#                 (recipes.data.provenance: hashes and counts only),
 #    final_examples: [{index, ask, answer, turns, source}] (at most 3, from the training file only)}
 #   View = {ask, answer, turns, learned_replies}. Held-out rows appear as counts and ids of the split only.
 
@@ -1359,4 +1362,27 @@ def chat_manifest(project: Any, sid: str) -> dict[str, Any]:
             "split": {"train": _num(m.get("examples")), "heldout": heldout, "split_id": split.get("id"),
                       "overlap_check": m.get("overlap_check"), "frozen": frozen},
             "grader": m.get("grader"),
+            "provenance": _chat_provenance(project, sid, path, m),
             "final_examples": _final_examples(path) if path.is_file() else []}
+
+
+def _chat_provenance(project: Any, sid: str, path: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+    """The set's content fingerprint and, per training job in this chat, whether it trained on this exact file."""
+    from opentrain.app.views import chat_sessions
+    from opentrain.recipes.data.provenance import training_provenance
+
+    jobs = []
+    for s in chat_sessions(project, sid):
+        for j in project.store.find("job", session_id=s):
+            if j.get("kind") == "eval":
+                continue
+            h = j.get("data_hash")
+            if not h and j.get("backend_job"):
+                try:
+                    from opentrain.recipes.backends import JobStore
+
+                    h = JobStore(project.state).load(j["backend_job"]).get("data_hash")
+                except Exception:  # noqa: BLE001 - the backend's own record may be gone: unknown, not an error
+                    h = None
+            jobs.append({"id": j.get("id"), "state": j.get("state"), "data_hash": h})
+    return training_provenance(path, manifest, jobs)
