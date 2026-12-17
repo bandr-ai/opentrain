@@ -17,14 +17,66 @@ def _runner(request: web.Request):
     return project_of(request).services["runner"]
 
 
+@routes.post("/api/attachment")
+async def attach(request: web.Request):
+    """An image the person pasted or dropped into the chat. Body: {data: base64}. It is kept in the project's
+    ``attachments/`` and its path comes back, for the message that sends it (``images`` on a prompt)."""
+    import base64
+    import binascii
+
+    from opentrain.kernel import images
+
+    b = await body_of(request)
+    try:
+        data = base64.b64decode(str(b.get("data") or ""), validate=True)
+    except (binascii.Error, ValueError):
+        raise ApiError(400, "data must be the image as base64") from None
+    try:
+        path = await asyncio.to_thread(images.save, project_of(request), data)
+    except ValueError as exc:
+        raise ApiError(400, str(exc)) from None
+    return ok({"path": str(path), "mime": images.sniff(data), "bytes": len(data)}, 201)
+
+
+@routes.get("/api/attachment")
+async def attachment(request: web.Request):
+    """An attached image, for the chat to show where the person sent it."""
+    from opentrain.kernel import images
+
+    p = images.attached(project_of(request), request.query.get("path") or "")
+    if not p:
+        raise web.HTTPNotFound()
+    data = await asyncio.to_thread(p.read_bytes)
+    return web.Response(body=data, content_type=images.sniff(data) or "application/octet-stream",
+                        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+
+
+def _with_images(request: web.Request, text: str, said: Any, paths: Any) -> tuple[str, Any, list[str]]:
+    """The message with a line naming each attached image, so the agent opens it with ``read``; what the person
+    typed stays what they said."""
+    from opentrain.kernel import images
+
+    if not isinstance(paths, list) or not paths:
+        return text, said, []
+    project = project_of(request)
+    kept = [str(p) for p in (images.attached(project, x) for x in paths if isinstance(x, str)) if p]
+    if len(kept) != len(paths):
+        raise ApiError(400, "an attached image is missing: attach it again")
+    lines = "\n".join(f"[Image attached: {p}]" for p in kept)
+    note = f"{lines}\n(The person attached {'this image' if len(kept) == 1 else 'these images'}: open "
+    note += f"{'it' if len(kept) == 1 else 'each'} with `read` to see it.)"
+    return (f"{text}\n\n{note}" if text else note), (text if said is None else said), kept
+
+
 @routes.post("/api/session/{sid}/prompt")
 async def prompt(request: web.Request):
     b = await body_of(request)
     text = (b.get("text") or "").strip()
+    said = b.get("said")  # what of text the person typed, when not all of it ("" for a button's own words)
+    text, said, files = _with_images(request, text, said, b.get("images"))
     if not text:
         raise ApiError(400, "text is required")
     sid = request.match_info["sid"]
-    said = b.get("said")  # what of text the person typed, when not all of it ("" for a button's own words)
     approved = b.get("approved")  # the plan steps an approval kept, as labelled
     approved = [s for s in approved if isinstance(s, str)] if isinstance(approved, list) else None
     if not b.get("decided"):  # typed in the chat: it answers any decision this chat's pages are waiting on
@@ -38,7 +90,7 @@ async def prompt(request: web.Request):
     # Chat submissions replace the active reply, except when answering an open ask.
     if b.get("interrupt") and not runner._waiting_on_person(sid):
         await runner.interrupt(sid)
-    item = runner.prompt(sid, text, delivery=b.get("delivery", "steer"),
+    item = runner.prompt(sid, text, delivery=b.get("delivery", "steer"), files=files or None,
                                    agent=b.get("agent"), model=b.get("model"), said=said, approved=approved)
     return ok(item, 202)
 
@@ -91,7 +143,11 @@ async def tool_call(request: web.Request):
                                          b.get("call_id") or "", _repeat_id(b))
     except Exception as exc:  # noqa: BLE001 - a slash command's failure is shown to the person, not raised
         return ok({"output": str(exc), "is_error": True})
-    return ok({"output": res.output, "is_error": bool(res.metadata.get("error"))})
+    from opentrain.kernel import images
+
+    img = images.payload(res.metadata)
+    return ok({"output": res.output, "is_error": bool(res.metadata.get("error")),
+               **({"image": {"mime": img[0], "data": img[1]}} if img else {})})
 
 
 @routes.get("/api/outside/tools")

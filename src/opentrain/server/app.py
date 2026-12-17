@@ -502,6 +502,8 @@ async def projects_list(request: web.Request):
         cur = str(here.state)
         out = []
         for pj in projects():
+            if pj["state"] != cur and not Path(pj.get("root") or "/nonexistent").is_dir():
+                continue  # its folder is gone (deleted, moved, a test's temporary folder): nothing to open there
             n, recent = recent_chats(Path(pj["state"]))
             if not n and pj["state"] != cur and not (Path(pj.get("root") or "/nonexistent") / "Trainfile").is_file():
                 continue  # a folder that was only looked at, never chatted in (one `opentrain web` set up stays)

@@ -219,6 +219,9 @@ export function stationOf(s: PlanStep): Station["state"] {
  *  long one is cut at its first clause, or at a word near 80 characters, and the whole goal goes under the brief. */
 function splitGoal(goal: string): string[] {
   const g = goal.trim();
+  // a goal written as a title line, then what it means: the first line is the headline, never run into the next
+  const nl = g.match(/^([^\n]{3,120})\n+([\s\S]+)$/);
+  if (nl) return [nl[1].trim().replace(/[.:;]$/, ""), nl[2].trim()];
   const m = g.match(/^(.{8,100}?[.:;!?])\s+(.*)$/s);
   if (m) return [m[1].replace(/[.:;]$/, ""), m[2]];
   if (g.length <= 100) return [g.replace(/[.:;]$/, "")];

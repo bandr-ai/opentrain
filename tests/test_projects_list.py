@@ -115,3 +115,14 @@ def test_the_home_folder_is_refused_as_a_project_and_ignored_as_a_tab_folder(liv
             raise AssertionError(f"{asked} was opened as a project")
         except urllib.error.HTTPError as e:
             assert e.code == 400 and "home folder" in json.loads(e.read())["error"]["message"]
+
+
+def test_a_project_whose_folder_is_gone_is_not_listed(live, tmp_path):
+    import shutil
+
+    gone = _project_with_chats(tmp_path / "pytest-tmp", "a test's chat")
+    gone.store.close()
+    shutil.rmtree(tmp_path / "pytest-tmp")
+    c = live.client(live.proj)
+    names = {p["name"] for p in c.get("/api/projects")["projects"]}
+    assert "pytest-tmp" not in names and live.proj.name in names
