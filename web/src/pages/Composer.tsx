@@ -88,14 +88,34 @@ export function useLeft(until?: number | null): number | null {
   return until ? Math.max(0, (until - now) / 60) : null;
 }
 
-/** The Autoresearch mark: a loop around a dot. */
-export function AutoMark({ size = 15, off = false }: { size?: number; off?: boolean }) {
+// The Autoresearch mark: a pixel flask, drawn like the app's other glyphs. O: the glass, L/D: the brew,
+// B: bubbles, which rise while a run is going.
+const FLASK = [
+  "..OOOOOO..",
+  "...O..O...",
+  "...O.BO...",
+  "...O..O...",
+  "..O..B.O..",
+  ".O......O.",
+  "OLLLLLBLLO",
+  "OLLBLLLLLO",
+  "ODLLLLLLDO",
+  ".OOOOOOOO.",
+];
+const BREW: Record<string, string> = { O: "currentColor", L: "var(--accent)", D: "var(--accent-hover)", B: "var(--info)" };
+const RISE: Record<string, string> = { "2,5": "ar-b3", "4,5": "ar-b2", "6,6": "ar-b1", "7,3": "ar-b2" };
+
+/** The Autoresearch mark. `off`: one colour, the pill's own. `brewing`: its bubbles rise. */
+export function AutoMark({ size = 20, off = false, brewing = false }: { size?: number; off?: boolean; brewing?: boolean }) {
+  const cells: ReactNode[] = [];
+  FLASK.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (ch === ".") return;
+    cells.push(<rect key={`${x}.${y}`} x={x} y={y} width={1.04} height={1.04} fill={off ? "currentColor" : BREW[ch]}
+      className={brewing ? RISE[`${y},${x}`] : undefined} />);
+  }));
   return (
-    <svg className={`ar-mark${off ? " off" : ""}`} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M12 4a8 8 0 1 1-7.4 5" fill="none" strokeWidth="2.2" strokeLinecap="round" className="ar-loop" />
-      <path d="M2.8 4.6 4.6 9.4 9.3 7.7" fill="none" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="ar-loop" />
-      <circle cx="12" cy="12" r="2.6" className="ar-dot" />
-    </svg>
+    <svg className={`ar-mark${off ? " off" : ""}${brewing ? " brewing" : ""}`} width={size} height={size} viewBox="0 0 10 10"
+      shapeRendering="crispEdges" aria-hidden="true">{cells}</svg>
   );
 }
 
@@ -148,7 +168,8 @@ function AutoPill({ state, setOn, setMinutes }: {
   };
   const ends = minutes ? (until && left !== null ? until : Date.now() / 1000 + minutes * 60) : null;
 
-  let cls = "ar-pill", tail: ReactNode = null, fill: number | null = null, lead: ReactNode = <AutoMark off={!on && !cut} />;
+  let cls = "ar-pill", tail: ReactNode = null, fill: number | null = null;
+  let lead: ReactNode = <AutoMark off={!on && !cut} brewing={on && !!minutes && left !== null && left > 0} />;
   let label = "Autoresearch";
   if (reporting) {
     cls += " warn"; lead = <span className="ar-spin" aria-hidden="true" />; label = "Wrapping up";
@@ -180,7 +201,7 @@ function AutoPill({ state, setOn, setMinutes }: {
         <div className="ar-pop" role="dialog" aria-label="Autoresearch time"
           style={at ? { left: at.left, bottom: at.bottom } : { visibility: "hidden" }}>
           <div className="ar-head">
-            <AutoMark size={22} />
+            <AutoMark size={30} />
             <div><b>Autoresearch</b><span>Set the clock. It cooks.</span></div>
           </div>
           <div className="ar-seg">
@@ -201,21 +222,6 @@ function AutoPill({ state, setOn, setMinutes }: {
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-/** The running clock above the chat bar: how much of the run is left, and when it ends. */
-export function AutoStrip({ minutes, until, reporting }: { minutes: number; until: number; reporting?: boolean }) {
-  const left = useLeft(until) ?? 0;
-  const done = Math.min(100, Math.max(0, 100 * (1 - left / minutes)));
-  return (
-    <div className={`ar-strip${reporting || left <= 0 ? " up" : left <= WARN_MINUTES ? " warn" : ""}`} role="status">
-      <AutoMark size={16} />
-      <span className="ar-strip-name">Autoresearch</span>
-      <span className="ar-track"><span style={{ width: `${done}%` }} /></span>
-      <b>{reporting || left <= 0 ? "time's up · wrapping up" : `${short(left)} left`}</b>
-      <span className="ar-strip-end">ends {clock(until)}</span>
     </div>
   );
 }

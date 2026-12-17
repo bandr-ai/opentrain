@@ -7,7 +7,7 @@ import { useResource } from "../useResource";
 import { artifactIdOf, PendingDecision } from "./Artifacts";
 import { PermissionAsk, ProposalCard, QuestionAsk } from "./Asks";
 import { AgentHello } from "./AgentHello";
-import { AutoStrip, Composer, send, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
+import { Composer, send, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
 import { JobCard, MessageView } from "./Transcript";
 import { Working } from "./Working";
 
@@ -219,8 +219,6 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
         {questions.map((q) => <QuestionAsk key={q.id} q={q} onDone={reloadAsks} />)}
         {isBusy && state !== "waiting" && <Working messages={messages} />}
         {stopped?.sid === sid && !isBusy && <StopNote subagents={stopped.subagents} running={sessionJobs.filter((j) => j.kind !== "subagent")} />}
-        {auto && autoMinutes && autoUntil && (auto.on || auto.reporting)
-          ? <AutoStrip minutes={autoMinutes} until={autoUntil} reporting={auto.reporting} /> : null}
         <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} commands={commands}
           autonomous={autonomous} setAutonomous={setAutonomous}
           autoMinutes={autoMinutes} autoUntil={autoUntil} setAutoMinutes={setAutoMinutes} auto={auto}

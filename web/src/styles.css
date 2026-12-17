@@ -363,11 +363,13 @@ pre.err { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; min-w
 .plan-auto { color: var(--accent); }
 /* Autoresearch: the pill in the chat bar, its clock, the running strip and the report card */
 .ar { position: relative; flex: none; }
-.ar-mark .ar-loop { stroke: var(--accent); }
-.ar-mark .ar-dot { fill: var(--info); }
-.ar-mark.off .ar-loop { stroke: currentColor; }
-.ar-mark.off .ar-dot { fill: currentColor; }
-.ar-pill { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 8px; overflow: hidden;
+.ar-mark { flex: none; }
+.ar-mark.brewing .ar-b1, .ar-mark.brewing .ar-b2, .ar-mark.brewing .ar-b3 { animation: ar-rise 1.2s steps(3) infinite; }
+.ar-mark.brewing .ar-b2 { animation-delay: .4s; }
+.ar-mark.brewing .ar-b3 { animation-delay: .8s; }
+@keyframes ar-rise { 0% { opacity: 0; transform: translateY(1px); } 30% { opacity: 1; } 100% { opacity: 0; transform: translateY(-2px); } }
+@media (prefers-reduced-motion: reduce) { .ar-mark.brewing rect { animation: none !important; } }
+.ar-pill { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 6px; overflow: hidden;
   border: 1px solid var(--line-strong); border-radius: 999px; background: none; color: var(--faint); font: inherit;
   font-size: var(--fs-xs); white-space: nowrap; cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
 .ar-pill:hover { color: var(--text); border-color: var(--muted); }
@@ -407,16 +409,6 @@ pre.err { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; min-w
   border-top: 1px solid var(--line); color: var(--faint); font-size: var(--fs-xs); }
 .ar-off { flex: none; border: 0; background: none; padding: 0; color: var(--muted); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
 .ar-off:hover { color: var(--bad); }
-.ar-strip { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 8px 12px; border: 1px solid var(--line);
-  border-radius: 10px; background: var(--panel); color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; }
-.ar-strip-name { color: var(--text); }
-.ar-track { flex: 1; min-width: 40px; height: 4px; border-radius: 2px; background: var(--hover); overflow: hidden; }
-.ar-track > span { display: block; height: 100%; background: var(--accent); transition: width 1s linear; }
-.ar-strip b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
-.ar-strip.warn .ar-track > span { background: var(--warn); }
-.ar-strip.warn b, .ar-strip.up b { color: var(--warn); }
-.ar-strip.up .ar-track > span { background: var(--warn); }
-@media (max-width: 520px) { .ar-strip-end { display: none; } }
 .msg-ai.ar-report { padding-top: 12px; padding-bottom: 12px; padding-right: 14px; border: 1px solid var(--line);
   border-radius: 12px; background: var(--panel); }
 .ar-report-h { display: flex; align-items: center; gap: 7px; font-size: var(--fs-s); font-weight: 600; color: var(--text); }
