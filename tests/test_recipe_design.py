@@ -967,6 +967,7 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_i
     asked = ["i want a small fast decision model for my research agent"]
     phrases = RD.candidates(asked)
     assert "decision model" in phrases and "research agent" in phrases and "for my" not in " | ".join(phrases)
+    assert "system one" in RD.candidates(["a small fast system one model"])  # a number word can be part of a term
     tagged = {"decision-model": ["org/d1", "org/agent-x"], "research-agent": ["org/only-one"]}
     monkeypatch.setattr(RD, "_tagged", lambda p: [{"id": i, "url": f"https://huggingface.co/{i}"}
                                                    for i in tagged.get(p.replace(" ", "-"), [])])

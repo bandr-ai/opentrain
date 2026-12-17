@@ -235,7 +235,7 @@ this that these those i me my mine we us our you your u ur he she they them thei
 there here than then just only also very really actually too n can could should would will wont dont cant do does did
 done have has had not no yes all any some each every more most much many few like about into out up down over under
 again once get gets got make makes made want wants need needs give gives given im bro pls please ideally figure keep
-keeps let lets try say says tell told know think one two three""".split())
+keeps let lets try say says tell told know think""".split())
 # a tag that names a task or a format (most models carry one) says nothing a person's term could mean
 _TASK_TAGS = frozenset("""text-generation text2text-generation text-classification token-classification
 question-answering summarization translation fill-mask feature-extraction sentence-similarity text-to-speech
