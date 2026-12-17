@@ -407,7 +407,7 @@ def _run(ws: Path, cmd: str, timeout: float) -> tuple[int, str]:
 
     try:
         # no bytecode: a bug of the same size written and undone within a second would leave a stale .pyc
-        p = subprocess.run(wrap(["bash", "-c", f"export PYTHONDONTWRITEBYTECODE=1; {cmd}"]), cwd=ws, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(wrap(["bash", "-c", f"export PYTHONDONTWRITEBYTECODE=1; {cmd}"], server=False), cwd=ws, capture_output=True, text=True, timeout=timeout)
         return p.returncode, (p.stdout + p.stderr)[-6000:]
     except subprocess.TimeoutExpired:
         return 124, "timed out"

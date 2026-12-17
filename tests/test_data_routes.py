@@ -132,7 +132,7 @@ def test_the_web_promote_also_requires_beating_the_best_prompt_only_version(live
 
 
 def test_web_app_is_served(live, monkeypatch):
-    monkeypatch.setenv("OPENTRAIN_SIGN_IN", "1")  # with sign-in required, data needs it; pages and assets do not
+    # sign-in is always required: data needs it; pages and assets do not
     with urllib.request.urlopen(live.url + "/") as r:
         html = r.read().decode()
     assert r.status == 200 and '<div id="root">' in html

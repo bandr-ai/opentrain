@@ -140,9 +140,13 @@ The same shape as opencode: one server per user, and every front end is a client
 
 ## The web app
 
-`opentrain web` opens it in your browser. On your own machine there is nothing to sign in to: the
-address (`http://127.0.0.1:7477`) just works, and other websites cannot reach it. On a shared computer,
-`OPENTRAIN_SIGN_IN=1` asks for a one-time link instead.
+`opentrain web` opens it in your browser with a one-time link that signs that browser in as you for 30
+days. Every request needs a sign-in, on your own machine too, so no other program here (a model being
+scored, another user's process) can drive the server; the CLI and the agent's tools send the server
+password. Approving a card, a step, a plan or a page's go-ahead, and turning on autonomous mode, take
+your own sign-in: your browser from that link, or `opentrain run` in your terminal. The password alone is
+not enough, so the agent can never approve its own request. For a browser on another machine, run
+`opentrain pair --address http://<host>:<port>` on the server's machine.
 
 ```
  opentrain▌ ~                                              ● needs you   $0 spent  ●

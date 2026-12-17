@@ -575,9 +575,16 @@ def _heldout_slot_free(ctx: ToolContext, name: str, model: str) -> None:
 
 
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
-                 split: str = "heldout", ids: list[str] | None = None, batched: bool | None = None) -> ToolResult:
+                 split: str | None = None, ids: list[str] | None = None, batched: bool | None = None) -> ToolResult:
     from opentrain.evals.datasets import admit, run
 
+    sub = bool((ctx.project.session(ctx.session_id) or {}).get("parent_id"))
+    if sub and split == "heldout":
+        # a held-out eval pins the judge and takes one of the few slots the gate reads: the chat's own agent
+        # decides when to spend them, not a subagent checking the data it built
+        raise ToolError("a subagent evaluates on training rows only (split=train); the held-out evals, which the "
+                        "gate reads, are the chat's own agent's to run")
+    split = split or ("train" if sub else "heldout")
     if split not in ("heldout", "train"):
         raise ToolError("split is heldout or train")
     if ids and split != "train":

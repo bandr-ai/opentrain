@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from opentrain.kernel.state import ensure
@@ -29,7 +30,12 @@ def cmd_serve(args) -> int:
             print("--handoff needs --handoff-model (the frontier model name at that endpoint)", file=sys.stderr)
             return 2
         handoff = Handoff(args.handoff, args.handoff_model, args.handoff_key_env)
-    server = make_server(d, args.host, args.port, handoff)
+    try:
+        server = make_server(d, args.host, args.port, handoff,
+                             password=args.password or os.environ.get("OPENTRAIN_MODEL_SERVE_PASSWORD"))
+    except ValueError as exc:
+        print(f"opentrain model serve: {exc}", file=sys.stderr)
+        return 2
     host, port = server.server_address[:2]
     print(f"Serving   http://{host}:{port}/v1  (opentrain/current -> {live_version(d) or 'nothing live yet'})")
     if handoff:
@@ -109,6 +115,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--handoff", metavar="URL", help="frontier OpenAI-compatible base URL to use when the specialist fails")
     p.add_argument("--handoff-model", help="model name at the handoff endpoint")
     p.add_argument("--handoff-key-env", help="environment variable that holds the handoff endpoint's key")
+    p.add_argument("--password", help="needed with a --host beyond this machine: clients send it as their API key "
+                   "(or OPENTRAIN_MODEL_SERVE_PASSWORD)")
     _state(p)
     p.set_defaults(fn=cmd_serve)
 

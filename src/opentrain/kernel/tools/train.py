@@ -122,11 +122,11 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
     return out
 
 
-def plan_approve(ctx: ToolContext, quote: str) -> Any:
+def plan_approve(ctx: ToolContext, quote: str, skip: list[str] | None = None) -> Any:
     from opentrain.kernel.plan import PlanError, approve_from_reply
 
     try:
-        out = approve_from_reply(ctx.project, ctx.session_id, quote)
+        out = approve_from_reply(ctx.project, ctx.session_id, quote, skip)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
     return {**out, "note": "Approved in the person's words. Run its first step now and carry on to the end."}
@@ -1967,12 +1967,23 @@ def versions(ctx: ToolContext) -> Any:
 
 
 def version_use(ctx: ToolContext, version: str) -> Any:
-    from opentrain.evals.registry import Registry
+    from opentrain.evals.registry import Registry, RegistryError
     from opentrain.serve.serving import use_version
 
     if version == "previous":
         v = Registry(ctx.project.state).revert("reverted by the train agent")
         return {"current": v.version if v else None}
+    if version != "current":
+        reg = Registry(ctx.project.state)
+        try:
+            v = reg.get(version)
+        except RegistryError as exc:
+            raise ToolError(str(exc)) from None
+        # serving is what the gate decides: only a promoted version, or one that was live before (a rollback)
+        if v.decision != "promoted" and not reg.was_live(version):
+            raise ToolError(f"{version} is not promoted (the gate said: {v.decision or 'nothing yet'}), so it "
+                            "cannot be served as opentrain/current. Run it through the gate (version_propose), "
+                            "or ask the person to switch it themselves (`opentrain model use`)")
     use_version(ctx.project.state, None if version == "current" else version, why="set by the train agent")
     return {"serving": version}
 
@@ -2183,11 +2194,14 @@ def tools() -> list[Tool]:
              "assumes": {"type": "array", "items": {"type": "string"}},
              "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set,
              changes_state=True),
-        T("plan_approve", "Approve the plan for the person when their reply to it means go ahead as it stands, in "
-          "any words ('sounds good', 'yes', 'perfect, run it'). Not when they ask for a change, ask a question, or "
-          "answer something else: change the plan (plan set) or answer. "
-          "`quote`: their words that say go, copied exactly from that reply; the server checks it is theirs.",
-          S({"quote": {"type": "string"}}, ["quote"]), plan_approve, changes_state=True),
+        T("plan_approve", "Approve the plan for the person when their reply to it means go ahead, in any words "
+          "('sounds good', 'yes', 'perfect, run it'). Not when they ask for a change, ask a question, or answer "
+          "something else: change the plan (plan set) or answer. "
+          "`quote`: their words that say go, copied exactly from that reply (at least two words, or their whole "
+          "reply); the server checks it is theirs. `skip`: steps (ids or labels) the reply said to drop, as "
+          "the Plan tab's checkboxes would.",
+          S({"quote": {"type": "string"}, "skip": {"type": "array", "items": {"type": "string"}}}, ["quote"]),
+          plan_approve, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
           "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "
           "cancelled.", S(), plan_show),

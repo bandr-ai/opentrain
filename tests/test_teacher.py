@@ -672,7 +672,7 @@ def test_a_local_teacher_past_its_cap_is_graded_on_what_it_left(tmp_path, monkey
     monkeypatch.setattr(teach_mod, "teacher_root", lambda: tmp_path / "root")
     monkeypatch.setattr(teach_mod, "forget_session", lambda ws, sid: [])
     monkeypatch.setattr(harbor, "phase_seconds", lambda folder, phase: 0.1)
-    monkeypatch.setattr(sandbox, "wrap", lambda argv: argv)
+    monkeypatch.setattr(sandbox, "wrap", lambda argv, *, server: argv)
     monkeypatch.setattr(workspace, "checkout", checkout)
     monkeypatch.setattr(workspace, "run_tests", lambda task, ws, t: ran.append(ws) or workspace.Verdict(True, 0, 0.1, "ok"))
     task = SimpleNamespace(task_id="t1", instruction="fix it", timeout=60)

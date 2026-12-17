@@ -115,6 +115,9 @@ def stop(reg: Registration | None = None, wait: float = 45.0) -> bool:
     reg = reg or read_registration()
     if reg is None:
         return False
+    if not ours(reg):  # a stale file: its pid may be any process now, so it is never signalled
+        registration_path().unlink(missing_ok=True)
+        return False
     try:
         os.kill(reg.pid, 15)
     except OSError:
@@ -122,6 +125,20 @@ def stop(reg: Registration | None = None, wait: float = 45.0) -> bool:
     registration_path().unlink(missing_ok=True)
     wait_gone(reg.pid, wait)
     return True
+
+
+def ours(reg: Registration) -> bool:
+    """The registered pid is still that server: it answers and says so, or (busy, not answering) its command line
+    is an OpenTrain server's. A server that died leaves its file behind, and the pid gets reused."""
+    health = probe(reg, timeout=3.0)
+    if health is not None:
+        return health.get("pid") == reg.pid
+    try:
+        cmd = subprocess.run(["ps", "-p", str(reg.pid), "-o", "command="], capture_output=True, text=True,
+                             timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "opentrain.server" in cmd or "opentrain serve" in cmd
 
 
 def wait_gone(pid: int, timeout: float) -> bool:
