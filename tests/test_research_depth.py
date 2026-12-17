@@ -7,7 +7,7 @@ import pytest
 
 from opentrain.recipes import design as D
 from opentrain.recipes import research as R
-from tests.test_recipe_design import RECIPE
+from test_recipe_design import RECIPE
 
 # ------------------------------------------------------------------ filing takes what was written
 
