@@ -218,6 +218,7 @@ def _data_recipe(v: Any, kind: str) -> dict[str, Any]:
 _OPTION_KEYS = ("option", "name", "title", "alternative", "choice", "approach", "method", "model", "what", "idea")
 _WHY_KEYS = ("why_not", "whynot", "why", "reason", "because", "rejected_because", "why_rejected", "tradeoff",
              "cons", "note", "notes", "verdict")
+_LABEL_KEYS = ("shown", "evidence", "expected", "evidence_kind")
 
 
 def _as_list(v: Any) -> list[Any]:
@@ -236,6 +237,8 @@ def _alternative(a: Any) -> dict[str, str]:
     if not isinstance(a, dict):
         return {"option": _flat(a), "why_not": ""}
     vals = {str(k).lower().replace("-", "_").replace(" ", "_"): v for k, v in a.items() if v not in (None, "")}
+    for k in _LABEL_KEYS:  # shown or expected is decided at filing from what was opened: the agent's own label goes
+        vals.pop(k, None)
     opt = next((k for k in _OPTION_KEYS if k in vals), None)
     why = next((k for k in _WHY_KEYS if k in vals and k != opt), None)
     rest = [f"{k}: {_flat(v)}" for k, v in vals.items() if k not in (opt, why)]

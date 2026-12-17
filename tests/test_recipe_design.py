@@ -1019,7 +1019,7 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_i
                                  "alternatives": [{"option": "a 4B decision model", "why_not": "slower, I expect"},
                                                   {"option": "d1", "why_not": "gated: https://huggingface.co/org/d1"},
                                                   {"option": "9B", "why_not": "no better in 2501.00001"},
-                                                  {"option": "2B", "why_not": "too weak in 2501.00002"}]}).output
+                                                  {"option": "2B", "why_not": "too weak in 2501.00002", "shown": "shown"}]}).output
     assert out.index("**Read \u201cdecision model\u201d as:** a model that scores options in one pass") < out.index("**Trains:**")
     assert out.index("**You asked for:** a decision model. This recipe builds it as the main experiment.") \
         < out.index("**Trains:**")
@@ -1028,6 +1028,7 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_i
     assert "gated: https://huggingface.co/org/d1 (shown by a source)" in out
     assert "no better in 2501.00001 (expected, not shown by a source)" in out  # searched, never opened
     assert "too weak in 2501.00002 (shown by a source)" in out  # a bare arXiv number it read counts
+    assert "shown: shown" not in out  # the agent's own label is not kept: the code decides
 
 
 def test_the_explorer_maps_the_approaches_before_the_recipe_agent_picks(tmp_path, monkeypatch):
