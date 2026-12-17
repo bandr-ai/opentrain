@@ -46,6 +46,73 @@ def ngrams(text: str, n: int = N) -> set[tuple[str, ...]]:
     return {tuple(w[i:i + n]) for i in range(len(w) - n + 1)}
 
 
+def own_ngrams(text: str, template: set[tuple[str, ...]], n: int = N) -> set[tuple[str, ...]]:
+    """The text's n-grams that touch no template word: a word inside any template n-gram (``boilerplate``) is the
+    template's, so an n-gram that runs from the end of a shared instruction into the request ("... the label
+    only. Message: how do I") is not the row's own text either. What is left is what a copy would repeat."""
+    w = _words(text)
+    if not template:
+        return {tuple(w[i:i + n]) for i in range(len(w) - n + 1)}
+    shared = [False] * len(w)
+    for i in range(len(w) - n + 1):
+        if tuple(w[i:i + n]) in template:
+            for j in range(i, i + n):
+                shared[j] = True
+    out, run = set(), 0  # run: how many words in a row, ending at i, are the text's own
+    for i in range(len(w)):
+        run = 0 if shared[i] else run + 1
+        if run >= n:
+            out.add(tuple(w[i - n + 1:i + 1]))
+    return out
+
+
+SHORT_COPY = 5
+"""Fewest words of a short prompt's own text (too few for an n-gram) that, found in a training row, count as a copy
+of it. Fewer would match phrases ("how do I top up") rather than copies."""
+
+
+def own_run(text: str, template: set[tuple[str, ...]], n: int = N) -> list[str]:
+    """The longest run of the text's words that touches no template n-gram: a short prompt's own request, the part a
+    copy wrapped in another instruction (or pasted into a few-shot prompt) would still repeat word for word."""
+    w = _words(text)
+    shared = [False] * len(w)
+    for i in range(len(w) - n + 1):
+        if template and tuple(w[i:i + n]) in template:
+            for j in range(i, i + n):
+                shared[j] = True
+    best, start = (0, 0), None
+    for i in range(len(w) + 1):
+        if i < len(w) and not shared[i]:
+            start = i if start is None else start
+        elif start is not None:
+            best = max(best, (i - start, -start))
+            start = None
+    size, at = best
+    return w[-at:-at + size] if size and at else w[:size]
+
+
+class Copies:
+    """Which of some short own-texts (``own_run``) appear word for word in which texts: indexed by their first
+    three words, so a training set is read once, a word at a time, however many short prompts there are."""
+
+    def __init__(self, runs: dict[int, list[str]]):
+        self.index: dict[tuple[str, ...], list[tuple[int, list[str]]]] = {}
+        for i, run in runs.items():
+            if len(run) >= SHORT_COPY:
+                self.index.setdefault(tuple(run[:3]), []).append((i, run))
+
+    def found(self, text: str) -> set[int]:
+        if not self.index:
+            return set()
+        w = _words(text)
+        out = set()
+        for p in range(len(w) - 2):
+            for i, run in self.index.get((w[p], w[p + 1], w[p + 2]), ()):
+                if w[p:p + len(run)] == run:
+                    out.add(i)
+        return out
+
+
 BOILERPLATE_SHARE = 0.2
 """An n-gram found in at least this share of a dataset's rows is its template (a shared instruction, a format
 line), not content: overlap on it says nothing about one row leaking into another."""

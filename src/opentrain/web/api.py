@@ -480,11 +480,13 @@ def _data_used(manifest: dict[str, Any]) -> dict[str, Any]:
 
     src = manifest.get("sources") if isinstance(manifest.get("sources"), dict) else {}
     steps = [s for s in manifest.get("recipe_steps") or [] if isinstance(s, dict) and s.get("dropped")]
+    warned = [str(w)[:300] for w in manifest.get("warnings") or [] if isinstance(w, str)][:10]
     return {"examples": _num(manifest.get("examples")),
             "sources": {k: int(v) for k, v in src.items() if isinstance(v, int)},
             "recipe": preset_of(manifest.get("recipe_hash")),
             "steps": [{"step": str(s.get("step")), "dropped": int(s["dropped"]), "why": str(s.get("why") or "")[:160]}
-                      for s in steps]}
+                      for s in steps],
+            **({"warnings": warned} if warned else {})}
 
 
 def _run_training_data(state: Path, run_id: str | None) -> dict[str, Any]:

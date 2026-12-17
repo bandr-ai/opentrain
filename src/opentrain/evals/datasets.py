@@ -256,7 +256,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     elif limit:
         rows = rows[: int(limit)]  # held-out: the same first rows for every model, so they compare
     if not rows:
-        raise DatasetError(f"{dataset} has no {split} rows to evaluate")
+        raise DatasetError(no_rows_said(state, dataset, split))
     spec, held_sha, inference = conf["grader"], conf["heldout_sha"], conf["inference"]
     from opentrain.kernel.complete import thinking_mismatch
 
@@ -602,6 +602,36 @@ def latest(state: Path, dataset: str, target: str, path: str | None = None,
     return next(r for r in held if n(r) == most)
 
 
+def with_heldout(state: Path, exclude: str | None = None) -> list[tuple[str, int]]:
+    """The project's datasets that have held-out rows, with how many: where a model can be measured."""
+    ds = Datasets(state)
+    out = []
+    for n in ds.names():
+        if n == exclude:
+            continue
+        try:
+            k = len(ds.heldout_ids(n))
+        except Exception:  # noqa: BLE001 - a dataset that cannot be read is not one to suggest
+            continue
+        if k:
+            out.append((n, k))
+    return out
+
+
+def no_rows_said(state: Path, dataset: str, split: str) -> str:
+    """Why an eval found nothing to score, and the ways on from here: the datasets that do have held-out rows,
+    or giving this one some. A dead end names its exits."""
+    if split != "heldout":
+        return f"{dataset} has no {split} rows to evaluate"
+    elsewhere = with_heldout(state, dataset)
+    there = "; ".join(f"{n} ({k} held-out rows)" for n, k in elsewhere[:5])
+    return (f"{dataset} has no held-out rows: every row is for training. "
+            + (f"Evaluate on a dataset that has them: {there} (dataset_eval with that name; dataset_promote "
+               f"with on=<that name> gates on it). " if elsewhere else "")
+            + "Or import evaluation rows of your own as their own dataset with heldout=1, or evaluate on "
+              "training rows with split=train (a look, not the gate's evidence).")
+
+
 def _same_grader(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
     strip = lambda g: {k: v for k, v in (g or {"type": "judge"}).items() if k != "source"}  # noqa: E731
     return strip(a) == strip(b)
@@ -619,36 +649,51 @@ def _missing(scan: Scan, target: str, role: str) -> str:
             "yet (re-evaluate it after any of those changed)")
 
 
-def contamination(state: Path, dataset: str, training_file: Path) -> list[dict[str, Any]]:
+def contamination(state: Path, dataset: str, training_file: Path, extra_text: str = "") -> list[dict[str, Any]]:
     """Held-out rows whose prompt or reference appears (13-gram overlap >= 50%) in the training file, and
-    short held-out prompts (too few words for 13-grams) that some training prompt equals, normalized."""
-    from opentrain.kernel.integrity import OVERLAP, boilerplate, ngrams
+    held-out prompts that some training prompt equals, normalized, whatever their length. The n-grams come from
+    each row's messages as text (``messages_text``), not its JSON. ``extra_text``: more that the model learned
+    from beside the file (a prompt version's own system prompt, with its few-shot examples)."""
+    from opentrain.data.datasets import messages_text
+    from opentrain.kernel.integrity import OVERLAP, Copies, boilerplate, ngrams, own_ngrams, own_run
 
-    if not training_file.exists():
+    if not training_file.exists() and not extra_text:
         return []
-    text = training_file.read_text(errors="replace")
+    text = training_file.read_text(errors="replace") if training_file.exists() else ""
     held_rows = Datasets(state).heldout_rows(dataset)
-    train = ngrams(text)
-    prompts, train_prompts = set(), []
+    train = ngrams(extra_text) if extra_text else set()
+    prompts, train_prompts, text_lines = set(), [], [extra_text] if extra_text else []
     for line in text.splitlines():
         try:
             msgs = json.loads(line).get("messages") or []
         except (ValueError, AttributeError):
             continue
+        text_lines.append(messages_text(msgs))
+        train |= ngrams(text_lines[-1])
         train_prompts.append(prompt_text({"messages": msgs}))
         prompts.add(norm_text(train_prompts[-1]))
         prompts.update(norm_text(m.get("content") or "") for m in msgs if m.get("role") == "user")
     # an instruction most prompts share is not a leak: learned from prompts only, ignored only in held-out prompts
-    template = boilerplate([*train_prompts, *(prompt_text(r) for r in held_rows)])
-    out = []
-    for r in held_rows:
+    # each side's own instruction too: an evaluation set wrapped in a prompt the training rows never use
+    held_prompts = [prompt_text(r) for r in held_rows]
+    template = boilerplate([*train_prompts, *held_prompts]) | boilerplate(held_prompts)
+    out, short = [], {}
+    pasted = norm_text(extra_text)  # a system prompt holding whole rows as examples: found as text in it
+    for k, r in enumerate(held_rows):
         for label, text in (("prompt", prompt_text(r)), ("reference", reference_of(r) or "")):
-            full = ngrams(text)
-            g = full - template if label == "prompt" else full
+            g = own_ngrams(text, template) if label == "prompt" else ngrams(text)
             if len(g) >= 3 and train and len(g & train) / len(g) >= OVERLAP:
                 out.append({"id": r["id"], "what": label})
-            elif label == "prompt" and len(full) < 3 and norm_text(text) and norm_text(text) in prompts:
+            elif label == "prompt" and norm_text(text) and (norm_text(text) in prompts or norm_text(text) in pasted):
                 out.append({"id": r["id"], "what": label})
+            elif label == "prompt" and len(g) < 3:  # too short for n-grams: its own words, found in a row
+                short[k] = own_run(text, template)
+    copies = Copies(short)
+    if copies.index:
+        hit: set[int] = set()
+        for line in text_lines:
+            hit |= copies.found(line)
+        out += [{"id": held_rows[k]["id"], "what": "prompt"} for k in sorted(hit)]
     return out
 
 
