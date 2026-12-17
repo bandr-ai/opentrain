@@ -686,7 +686,12 @@ def test_the_gate_says_when_training_met_no_prompt_bar_and_when_it_was_a_pick(tm
     d = gate_and_promote(tmp_path, two, "base")
     assert d["versions_tried"] == 2 and "independent confirmation" in d["confirmation"]
     assert "heldout=1" in d["confirmation"]
-    prompt = reg.add_prompt("scripted/m", "A", base_model="m", dataset="d", how="hand").version
+    three = reg.update(reg.add(run_id=None, base_model="m", backend="fake", checkpoint="fake://c").version, dataset="d")
+    _model(monkeypatch, lambda n: n < 10)
+    evals.run(tmp_path, tmp_path, "d", three.version)
+    d = gate_and_promote(tmp_path, three, "base")
+    assert not d["promote"] and d["versions_tried"] == 3 and "confirmation" not in d  # a refusal is not a pick
+    prompt =reg.add_prompt("scripted/m", "A", base_model="m", dataset="d", how="hand").version
     _model(monkeypatch, lambda n: n < 20)
     evals.run(tmp_path, tmp_path, "d", prompt)
     d = gate_and_promote(tmp_path, reg.get(two.version), "base")

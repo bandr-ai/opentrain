@@ -1631,7 +1631,7 @@ def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = 
                            "note": f"no prompt-only version is scored on {v.dataset}, so this was not compared with "
                                    "a fixed prompt: make one (prompt_version with the best system prompt you have), "
                                    f"dataset_eval it on {v.dataset}, and gate again to know training was worth it"}
-    if d.get("versions_tried", 0) > 1:  # a pick among several looks at the same sealed rows is not a confirmation
+    if d["promote"] and d.get("versions_tried", 0) > 1:  # a pick among several looks at the same sealed rows is not a confirmation
         d["confirmation"] = (f"{v.version} is one of {d['versions_tried']} versions scored on these held-out rows in "
                              "this chat; the chance bar is split that many ways, but the rows also steered the "
                              "choice. For an independent confirmation, evaluate it and the baseline once on rows "
