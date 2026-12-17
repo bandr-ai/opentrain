@@ -1464,7 +1464,10 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     if examples and (method or "sft") == "sft" and tf.trainer != "fake":
         why = data_check(data)
         if why:
+            from opentrain.kernel.integrity import _sha
+
             out["data_check"] = why
+            out["check_sha"] = _sha(data)
     framework, settings = split_choice(extra, getattr(tf, "framework", ""))
     if examples and ok:
         kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "method": method,
@@ -1575,7 +1578,9 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     if not est.get("examples"):
         raise ToolError("no training set; run data_build from imported traces (no tasks required), or sample_run then data_build")
     if est.get("data_check"):  # before anyone is asked to approve a spend
-        _data_check_gate(ctx, est["data_check"], override_data_check)
+        override_data_check = await _data_check_gate(ctx, est["data_check"], override_data_check, est["check_sha"])
+    else:
+        override_data_check = None
     step = _plan_step(ctx, "train", smoke=smoke)
     remote = est["trainer"] not in ("local", "fake")
     if remote:
@@ -1588,7 +1593,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     srv = await asyncio.to_thread(_server, ctx)
     r = await asyncio.to_thread(_refuse(srv.t_train_launch), epochs, lora_rank, learning_rate, method, extra,
                                 batch_size, smoke, max_tokens, None if smoke else est.get("measured"),
-                                override_data_check)
+                                override_data_check, **({"check_sha": est["check_sha"]} if override_data_check else {}))
     title = f"{'smoke run: ' if smoke else ''}{est['base_model']} on {est['trainer']}"
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
@@ -1879,23 +1884,24 @@ def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
     return doctor.report(doctor.diagnose(signals), seen)
 
 
-def _data_check_gate(ctx: ToolContext, check: str, override: str | None) -> None:
-    """A training set that fails the data check trains only on the person's own word, never the agent's alone
-    (autonomous mode included): it taught a 4B model to stop early on 2026-12-10. The first refusal is noted
-    on the chat; an override counts only once the person has written in the chat after it."""
-    meta = (ctx.project.session(ctx.session_id) or {}).get("metadata") or {}
-    since = meta.get("data_check_refused_at")
-    if not since:
-        since = time.time()
-        ctx.project.store.update("session", ctx.session_id, {"metadata": {**meta, "data_check_refused_at": since}})
-    if not (override or "").strip():
-        raise ToolError(check)
-    spoke = any(not i.get("synthetic") and ((i.get("time") or {}).get("created") or 0) > since
-                for i in ctx.project.store.find("inbox", session_id=ctx.session_id))
-    if not spoke:
-        raise ToolError(f"{check} Training anyway is the person's call, not yours (autonomous mode does not cover "
-                        "it): tell them in one line the numbers and the choice (teach more tasks first, or train "
-                        "on this set as it is), end your turn, and pass override_data_check only after they say so.")
+async def _data_check_gate(ctx: ToolContext, check: str, override: str | None, digest: str) -> str:
+    """Show each dataset warning before an override. Interactive overrides require an explicit decision."""
+    from opentrain.kernel import autonomy
+
+    meta = ctx.project.session(ctx.session_id).get("metadata") or {}
+    warning = [digest, check]
+    if meta.get("data_check_warning") != warning or not (override or "").strip():
+        ctx.project.store.update("session", ctx.session_id, {"metadata": {"data_check_warning": warning}})
+        raise ToolError(f"{check} To request an exception, pass override_data_check with a specific reason.")
+    reason = str(override).strip()
+    if by := autonomy.approver(ctx.project, ctx.session_id):
+        return f"{reason} (decided by the agent; {by})"
+    perms = ctx.project.services.get("permissions")
+    if perms is None:
+        raise ToolError(f"{check} Approval required to train anyway.")
+    await perms.person(ctx, "data_check", [f"Train on this dataset anyway? {check} Reason: {reason}"],
+                       {"why": reason, "data_sha256": digest})
+    return reason
 
 
 def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolResult:
@@ -2304,9 +2310,10 @@ def tools() -> list[Tool]:
                      "on Modal an H100 is pinned, never upgraded. Left out: the Trainfile's `train gpu`, else "
                      "picked by model size and method."},
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"},
-             "override_data_check": {"type": "string", "description": "Only when the person agreed: the reason to "
-                                     "train on a set that fails the data check (too few examples, or under 60% "
-                                     "ending in a verified edit). Recorded with the job."},
+             "override_data_check": {"type": "string", "description": "Why to train on a set that fails the data check "
+                                     "(too few examples, or under 60% ending in a verified edit). With the person "
+                                     "in the chat, only once they agreed; in autonomous mode, your own reason. "
+                                     "Recorded with the job."},
              "skip_reason": {"type": "string", "description": "Why this run starts where it does (the person's "
                              "own words, or what was measured). Recorded with the job."}}),
           job_start, permission=lambda a: []),

@@ -216,6 +216,18 @@ class Permissions:
             return  # the user approved the step this belongs to
         if covered.get("why"):
             metadata = {**metadata, "why": covered["why"]}
+        await self._card(ctx, action, need, metadata, always)
+
+    async def person(self, ctx: Any, action: str, resources: list[str], metadata: dict[str, Any]) -> None:
+        """A card only the person answers: no rule, saved approval, plan or autonomous mode stands in for it.
+        Raises PermissionRejected when they say no, or when nobody is here to say yes."""
+        if _unattended(self.project, ctx.session_id):
+            raise PermissionRejected("Not run: this needs the person's own yes and nobody is here to give it. Stop "
+                                     "here and say what you would do; they can approve it in the app")
+        await self._card(ctx, action, list(resources), {**metadata, "person_only": True}, [])
+
+    async def _card(self, ctx: Any, action: str, need: list[str], metadata: dict[str, Any],
+                    always: list[str] | None) -> None:
         req = self.store.create("permission", {
             "session_id": ctx.session_id, "message_id": ctx.message_id, "call_id": ctx.call_id,
             "agent": ctx.agent.name, "action": action, "resources": need, "metadata": metadata,
