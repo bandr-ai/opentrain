@@ -456,9 +456,11 @@ def person_messages(ctx, chat: str) -> list[str]:
     return out
 
 
-HEARD_MESSAGES, HEARD_CHARS = 10, 800
-"""The brief shows the person's first message and their latest ones, up to this many, each clipped to this many
-characters. A `said:` quote is checked against every message in full."""
+HEARD_CHARS, HEARD_BUDGET, HEARD_SHORT = 2000, 12_000, 40
+"""The brief shows every message the person wrote, each clipped to ``HEARD_CHARS``, up to ``HEARD_BUDGET``
+characters in all; past it, messages between the first and the latest are left out, short ones (``HEARD_SHORT``:
+"ok", "go on") and older ones first, and the brief says which. A `said:` quote is checked against every message in
+full."""
 
 
 def _heard(messages: list[str]) -> list[str]:
@@ -466,15 +468,25 @@ def _heard(messages: list[str]) -> list[str]:
     if not messages:
         return ["The person's own words: none in this chat. Nothing in this brief is their choice, so nothing can "
                 "be cited as said:."]
-    shown = list(enumerate(messages, 1))
-    if len(shown) > HEARD_MESSAGES:
-        shown = [shown[0], *shown[-(HEARD_MESSAGES - 1):]]
+    shown = {n: t if len(t) <= HEARD_CHARS else t[:HEARD_CHARS] + "…" for n, t in enumerate(messages, 1)}
+    size = sum(map(len, shown.values()))
+    for n in sorted(list(shown)[1:-1], key=lambda n: (len(shown[n]) > HEARD_SHORT, n)):
+        if size <= HEARD_BUDGET:
+            break
+        size -= len(shown.pop(n))
     out = ["The person's own words, oldest first. Only these back a said: source, and only for a choice they "
            "made: a question asks, a \"don't\" rules out, a later message overrides an earlier one, and a choice "
            "keeps the scope they gave it."]
-    for n, text in shown:
-        clipped = text if len(text) <= HEARD_CHARS else text[:HEARD_CHARS] + "…"
-        out.append(f"{n}. " + " ".join(clipped.split()))
+    gap: list[int] = []
+    for n in range(1, len(messages) + 1):
+        if n not in shown:
+            gap.append(n)
+            continue
+        if gap:
+            out.append(f"(message {gap[0]} not shown)" if len(gap) == 1 else
+                       f"(messages {gap[0]}–{gap[-1]} not shown)")
+            gap = []
+        out.append(f"{n}. " + " ".join(shown[n].split()))
     return out
 
 

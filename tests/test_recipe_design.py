@@ -808,17 +808,26 @@ def test_an_older_client_with_only_a_goal_plans_from_it_and_nothing_in_it_is_the
         "sources[0] said:SFT on Qwen3.5-4B is not in any message the person wrote"]
 
 
-def test_the_brief_shows_the_first_and_latest_messages_each_clipped(tmp_path):
+def test_the_brief_shows_every_message_and_says_which_it_leaves_out(tmp_path):
+    """#173 review: the brief kept the first and the last nine, so "only our data" in message 2 was gone after 11
+    short messages, unsaid. Every message fits now; past the budget, the middle's short and older ones go first."""
     from opentrain.kernel.tools import recipe_design as RD
 
     ctx = _chat(tmp_path)
-    for i in range(RD.HEARD_MESSAGES + 3):
-        _said(ctx, f"message {i} " + "x" * RD.HEARD_CHARS)
+    _said(ctx, "a support reply model")
+    _said(ctx, "only our data, no public datasets")
+    for i in range(9):
+        _said(ctx, f"ok continue {i}")
     text, _ = RD.brief(ctx, "a goal")
-    shown = [line for line in text.splitlines() if line[:1].isdigit() and ". message" in line]
-    assert len(shown) == RD.HEARD_MESSAGES and shown[0].startswith("1. message 0 ")
-    assert shown[-1].startswith(f"{RD.HEARD_MESSAGES + 3}. message {RD.HEARD_MESSAGES + 2} ")
-    assert all(line.endswith("…") for line in shown)
+    assert "2. only our data, no public datasets" in text and "11. ok continue 8" in text and "not shown" not in text
+
+    ctx = _chat(tmp_path / "long")
+    for i in range(8):  # six clipped to HEARD_CHARS: just past the budget
+        _said(ctx, "ok" if i in (2, 5) else f"message {i} " + "x" * RD.HEARD_CHARS)
+    lines = [line for line in RD.brief(ctx, "a goal")[0].splitlines() if "message" in line[:12]]
+    assert [line[:16] for line in lines] == ["1. message 0 xxx", "(messages 2–3 no", "4. message 3 xxx",
+                                             "5. message 4 xxx", "(message 6 not s", "7. message 6 xxx",
+                                             "8. message 7 xxx"]
 
 
 def test_a_message_that_repeats_a_sealed_task_never_reaches_the_recipe_agent(tmp_path, monkeypatch):
