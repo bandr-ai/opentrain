@@ -31,7 +31,8 @@ def _sealed_texts(ctx) -> list[str]:
 
 
 FRAMEWORK_AGENT = "framework"
-READERS = (RECIPE_AGENT, FRAMEWORK_AGENT)
+EXPLORE_AGENT = "explore"
+READERS = (RECIPE_AGENT, FRAMEWORK_AGENT, EXPLORE_AGENT)
 """The subagents whose reads are counted (none twice), and whose filed sources must be things they read."""
 
 
@@ -63,7 +64,7 @@ def _update_meta(ctx, change) -> Any:
 
 
 def note_links(ctx, out: Any, args: dict[str, Any] | None = None, kind: str | None = None,
-               cites: list[str] | None = None) -> None:
+               cites: list[str] | None = None, opened: bool = False) -> None:
     """Remember, on the recipe agent's session, every link a read returned or opened, and which kinds of search
     ran (``data``, ``papers``): `recipe file` accepts a source only when the design saw it. ``cites``: the
     ``run:`` and ``measured:`` sources `recipe library` showed."""
@@ -76,7 +77,9 @@ def note_links(ctx, out: Any, args: dict[str, Any] | None = None, kind: str | No
         links = list(dict.fromkeys([*(seen.get("links") or []), *found]))[-MAX_LINKS:]
         kinds = sorted({*(seen.get("kinds") or []), *([kind] if kind else [])})
         known = list(dict.fromkeys([*(seen.get("cites") or []), *(cites or [])]))[-500:]
-        meta["recipe_seen"] = {"links": links, "kinds": kinds, **({"cites": known} if known else {})}
+        read = list(dict.fromkeys([*(seen.get("opened") or []), *(R.links_in({}, args) if opened else [])]))[-MAX_LINKS:]
+        meta["recipe_seen"] = {"links": links, "kinds": kinds, **({"cites": known} if known else {}),
+                               **({"opened": read} if read else {})}
 
     _update_meta(ctx, add)
 
@@ -100,7 +103,7 @@ def noting(fn, kind: str | None = None):
         @functools.wraps(fn)
         def run(ctx, *a, **kw):
             out = fn(ctx, *a, **kw)
-            note_links(ctx, out, kw, kind)
+            note_links(ctx, out, kw, kind, opened=fn.__name__ == "dataset_peek")
             return out
     return run
 
@@ -139,7 +142,7 @@ def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
         return budget.note()
 
     note = _update_meta(ctx, count)
-    note_links(ctx, out, args, "papers" if tool == "research_search" else None)
+    note_links(ctx, out, args, "papers" if tool == "research_search" else None, opened=tool != "research_search")
     if note and isinstance(out, dict):
         out = {**out, "budget": note}
     return out

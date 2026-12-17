@@ -1004,3 +1004,43 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_i
     out = RD.recipe_file(ctx, **{**RECIPE, "meant": [{"term": "none", "means": "not this"}, meant], "base_model": "Qwen/Qwen3.5-9B", "model_why": {
         "why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}).output
     assert out.index("**Read \u201cdecision model\u201d as:** a model that scores options in one pass") < out.index("**Trains:**")
+
+
+def test_the_explorer_maps_the_approaches_before_the_recipe_agent_picks(tmp_path, monkeypatch):
+    """The recipe agent formed its answer in the first second and dismissed the rest in a line. An explorer that
+    cannot pick maps the approaches first, each with a link it opened; the recipe agent gets the map and picks."""
+    import asyncio
+
+    from opentrain.kernel.tool import ToolError, ToolResult
+    from opentrain.kernel.tools import general
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.research import note_links
+
+    monkeypatch.setenv("OPENTRAIN_EXPLORE", "on")
+    ctx = _chat(tmp_path)
+    _said(ctx, "i want a small fast decision model for my research agent")
+    a = {"approach": "decision model", "how": "scores each option in one pass", "evidence": [
+        "https://huggingface.co/org/d1"], "measured": "matched rerank APIs"}
+    b = {"approach": "generative selector", "how": "SFT to write the ids", "evidence": ["https://arxiv.org/abs/2501.00001"]}
+    briefs = []
+
+    async def subagent(c, agent, text, **kw):
+        briefs.append((agent, text))
+        if agent == "explore":
+            c.agent = type("A", (), {"name": "explore"})()
+            with pytest.raises(ToolError, match="at least two"):
+                RD.explore_file(c, approaches=[a])
+            with pytest.raises(ToolError, match="a link you opened"):
+                RD.explore_file(c, approaches=[a, b])
+            note_links(c, {}, {"url": "https://huggingface.co/org/d1"}, opened=True)
+            note_links(c, {}, {"paper": "2501.00001"}, opened=True)
+            RD.explore_file(c, approaches=[a, b], unsettled="latency on a laptop")
+        return ToolResult("notes", title="", metadata={})
+
+    monkeypatch.setattr(general, "_subagent", subagent)
+    asyncio.run(RD.recipe_design(ctx, goal="a reranker", asked_for=["i want a small fast decision model"]))
+    (who1, explore_brief), (who2, recipe_brief) = briefs
+    assert who1 == "explore" and who2 == "recipe"
+    assert "Goal summary" not in explore_brief and "i want a small fast decision model" in explore_brief
+    assert "- decision model: scores each option in one pass Measured: matched rerank APIs." in recipe_brief
+    assert "Unsettled: latency on a laptop" in recipe_brief

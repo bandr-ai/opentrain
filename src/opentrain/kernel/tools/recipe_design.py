@@ -227,6 +227,13 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
     return {"data": data, "method": method, "context": context}
 
 
+def explore_on() -> bool:
+    """The explorer maps the approaches before the recipe agent picks (``OPENTRAIN_EXPLORE=off`` skips it)."""
+    import os
+
+    return os.environ.get("OPENTRAIN_EXPLORE", "on").lower() not in ("off", "0", "false")
+
+
 ASKED_WORDS = 40   # one sentence of theirs at most: it leaves this machine as a query
 TERM_WAIT = 30.0
 TERM_MODELS = 4    # models listed per term: enough to see what the term names today
@@ -367,7 +374,19 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     lines, terms = await meaning(asked)
     from opentrain.recipes.recipe import write_meta
 
-    write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}}, keys=("recipe_terms",))
+    write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}, "recipe_map": {}},
+               keys=("recipe_terms", "recipe_map"))
+    if explore_on():
+        from opentrain.kernel.tools.research import EXPLORE_AGENT
+
+        heard = person_words(ctx)
+        ex = ["Explore brief", *_heard(heard), *([""] + lines if lines else []),
+              f"Task kind: {_kind(ctx)}."]
+        if here := project_data(ctx):
+            ex.append("Their data here: " + "; ".join(f"{k} ({v})" for k, v in here.items()) + ".")
+        ex.append("Their project folder is open to read, glob and grep; never put what is in it in a query.")
+        await _subagent(ctx, EXPLORE_AGENT, "\n".join(ex), description="recipe: explore")
+        lines = [*lines, *([""] if lines else []), *_map_lines(_meta(ctx, chat).get("recipe_map") or {})]
     text, _facts = brief(ctx, goal, tried, observations, lines)
     if R.leaks([text], _sealed_texts(ctx)):  # the whole brief, as the recipe agent would read it
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
@@ -415,6 +434,62 @@ def recipe_library(ctx, goal: str | None = None, kind: str | None = None) -> Any
     return out
 
 
+def explore_file(ctx, approaches: Any = None, unsettled: str = "", only_one: str = "") -> ToolResult:
+    """The explorer's map: every approach with links it opened. Checked here, so the recipe agent picks from a
+    field that was explored, not from what the first search returned."""
+    from opentrain.kernel.tools.research import EXPLORE_AGENT, seen_by
+    from opentrain.recipes.research import link_key
+
+    if getattr(getattr(ctx, "agent", None), "name", "") != EXPLORE_AGENT:
+        raise ToolError("only the explorer files a map")
+    chat = _chat(ctx)
+    rows = [a for a in approaches or [] if isinstance(a, dict)]
+    opened = set(seen_by(ctx).get("opened") or [])
+    terms = ((_meta(ctx, chat).get("recipe_terms") or {}).get("terms")) or {}
+    problems: list[str] = []
+    if len(rows) < 2 and not only_one.strip():
+        problems.append("map at least two distinct approaches, or say in only_one why only one exists, with its link")
+    for i, a in enumerate(rows):
+        name = " ".join(str(a.get("approach") or "").split())
+        links = [str(u) for u in a.get("evidence") or [] if isinstance(u, str)]
+        if not name or not str(a.get("how") or "").strip():
+            problems.append(f"approaches[{i}] needs approach (its name) and how (how it works and is trained)")
+        if not any(link_key(u) in opened for u in links):
+            problems.append(f"approaches[{i}] \"{name or '?'}\": evidence needs a link you opened (`research paper`, "
+                            "`research page`, `data peek`); a search result is a lead, not evidence")
+    if terms:
+        term_links = {link_key(u) for us in terms.values() for u in us}
+        if not any(link_key(u) in term_links for a in rows for u in a.get("evidence") or [] if isinstance(u, str)):
+            problems.append("the terms in their words (" + ", ".join(f'"{x}"' for x in terms) + ") name an approach "
+                            "today: map it, its evidence one of that term's models you opened")
+    if problems:
+        raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
+    mapped = [{"approach": " ".join(str(a["approach"]).split()), "how": str(a.get("how") or "").strip(),
+               "evidence": [str(u) for u in a.get("evidence") or []], "measured": str(a.get("measured") or "").strip(),
+               "fit": str(a.get("fit") or "").strip()} for a in rows]
+    from opentrain.recipes.recipe import write_meta
+
+    write_meta(ctx.project, chat, {"recipe_map": {"at": time.time(), "approaches": mapped,
+                                                  "unsettled": unsettled.strip(), "only_one": only_one.strip()}},
+               keys=("recipe_map",))
+    return ToolResult(f"Map filed: {len(mapped)} approaches. Reply in two lines: the approaches, and what is unsettled.",
+                      title=f"map: {len(mapped)} approaches")
+
+
+def _map_lines(m: dict[str, Any]) -> list[str]:
+    """The explorer's map, for the recipe agent's brief: pick from it, the rest are the alternatives."""
+    if not m.get("approaches"):
+        return []
+    out = ["The explorer's map of approaches (each link opened; cite them as sources). Pick the method from "
+           "these; the others go in `alternatives`, each why_not from its evidence:"]
+    for a in m["approaches"]:
+        out.append(f"- {a['approach']}: {a['how']}" + (f" Measured: {a['measured']}." if a.get("measured") else "")
+                   + (f" Fit: {a['fit']}." if a.get("fit") else "") + " Evidence: " + ", ".join(a["evidence"]))
+    if m.get("unsettled"):
+        out.append(f"Unsettled: {m['unsettled']}")
+    return out
+
+
 def unmeant(ctx, r: D.Recipe, chat: str) -> list[str]:
     """When the person's words hold a term models are tagged with, the recipe says what it took the term to mean,
     from one of that term's models the design opened or a search returned: the agent's own reading is not enough."""
@@ -438,7 +513,9 @@ def unmeant(ctx, r: D.Recipe, chat: str) -> list[str]:
     url = r.meant["url"].rstrip("/")
     if url not in {u.rstrip("/") for u in links}:
         return [f"meant.url is one of the models the brief lists for \"{r.meant['term']}\": {', '.join(links)}"]
-    if link_key(url) not in seen:
+    explored = {link_key(u) for a in (_meta(ctx, chat).get("recipe_map") or {}).get("approaches") or []
+                for u in a.get("evidence") or []}
+    if link_key(url) not in seen | explored:
         return [f"meant.url {url} was not opened in this design: open it (`model search`, `research page`) first"]
     return []
 
@@ -782,6 +859,8 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
     cites = [str(c) for c in seen_meta.get("cites") or []]
     heard, approved = person_messages(ctx, chat), person_approvals(ctx, chat)
     given = set().union(*map(_links, heard))
+    given |= {link_key(u) for a in (_meta(ctx, chat).get("recipe_map") or {}).get("approaches") or []
+              for u in a.get("evidence") or []}  # the explorer opened them for this design
     saved = {x.get("id") for x in L.saved()}
     here = project_data(ctx)
     out = []
@@ -930,6 +1009,11 @@ def tools() -> list[Tool]:
           S({"asked_for": {"type": "array", "items": {"type": "string"}}, "goal": {"type": "string"},
              "observations": {"type": "string"}, "tried": {"type": "string"}}, ["asked_for"]), recipe_design,
           title=lambda a: "recipe: " + (a.get("goal") or "design")[:60]),
+        T("explore_file", "File the map of approaches (explorer only): `approaches` [{approach, how, evidence: "
+          "[links you opened], measured, fit}], at least two distinct ones (or `only_one`: why only one exists, with "
+          "its link), the terms in their words mapped; `unsettled`: what you could not settle.",
+          S({"approaches": arr, "unsettled": {"type": "string"}, "only_one": {"type": "string"}}, ["approaches"]),
+          explore_file, title=lambda a: f"map: {len(a.get('approaches') or [])} approaches"),
         T("recipe_library", "The recipes that already exist for a goal: OpenTrain's measured runs, past runs on this "
           "machine with their gain, and the closest saved recipes with how they did. Candidates to compare with "
           "what you find, and sources (library:<id>, run:<name>) when one fits.",

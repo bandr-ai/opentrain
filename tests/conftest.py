@@ -60,6 +60,7 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("OPENTRAIN_HOME", str(tmp_path_factory.mktemp("opentrain-home")))
     monkeypatch.setenv("OPENTRAIN_SEARXNG", "off")  # no test starts a Docker container
     monkeypatch.setenv("OPENTRAIN_CLAUDE_WEB", "off")  # nor runs Claude Code's web search
+    monkeypatch.setenv("OPENTRAIN_EXPLORE", "off")  # `recipe design` goes straight to the recipe agent unless a test maps
 
 
 @pytest.fixture(autouse=True)
