@@ -198,7 +198,6 @@ function AutoPill({ state, setOn, setMinutes }: {
           <div className="ar-head">
             <AutoMark live={running && left! > 0} />
             <b>Autoresearch</b>
-            <span className="ar-tag">Set the clock. It cooks.</span>
             <button type="button" role="switch" aria-checked="true" className="ar-switch" title="Turn Autoresearch off"
               onClick={() => { setOn(false); setOpen(false); }}><span /></button>
           </div>
@@ -215,11 +214,6 @@ function AutoPill({ state, setOn, setMinutes }: {
               {typed && <span>min</span>}
             </label>
           </div>
-          <p className="ar-foot">
-            {!minutes ? <>When the work is done, it writes you a report.</>
-              : running ? <>At <b>{clock(ends!)}</b> it stops the GPUs and writes you a report.</>
-              : <>Starts with your next message. After <b>{short(minutes)}</b> it stops the GPUs and writes you a report.</>}
-          </p>
         </div>
       )}
     </div>
