@@ -546,6 +546,13 @@ class Jobs:
                     if j["framework"] in specs.names():
                         specs.passed_smoke(j["framework"], job_id, str(j.get("title") or ""))
         self.store.update("job", job_id, patch)
+        if st["state"] in TERMINAL and j.get("kind") == "train":  # what this model's pace was, for the next quote
+            try:
+                from opentrain.recipes import measured
+
+                measured.record({**j, **patch})
+            except (OSError, ValueError, TypeError) as exc:
+                log.warning("could not keep %s's measurement: %s", job_id, exc)
         if st["state"] in TERMINAL:
             v = st.get("version")
             if j.get("smoke"):  # a smoke run is a check, not a version to score

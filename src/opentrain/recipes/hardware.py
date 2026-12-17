@@ -51,7 +51,7 @@ LONG_RUN_MIN = 30
 
 def options(base_model: str, method: str, seconds: float, *, measured_on: str | None = None,
             sec_per_step: float | None = None, steps: int | None = None, teacher: str | None = None,
-            gpus: list[str] | None = None, setup_s: float = 0.0) -> list[dict[str, Any]]:
+            gpus: list[str] | None = None, setup_s: float = 0.0, basis: str | None = None) -> list[dict[str, Any]]:
     """For each GPU Modal offers this run: ``{gpu, minutes, usd, startup_min, basis}``, cheapest first.
 
     ``seconds``: the trainer's estimate of the run's steps on its first-choice GPU; ``setup_s``: loading before
@@ -64,7 +64,7 @@ def options(base_model: str, method: str, seconds: float, *, measured_on: str | 
     if sec_per_step and steps:
         run_s, basis = sec_per_step * steps, f"measured {sec_per_step} s/step on {base}"
     else:
-        run_s, basis = seconds, "the trainer's throughput estimate"
+        run_s, basis = seconds, basis or "the trainer's throughput estimate"
     out = []
     for g in gpus:
         s = run_s * SPEED.get(base, 1.0) / SPEED.get(g, 1.0) + setup_s + STARTUP_MIN.get(g, 3) * 60

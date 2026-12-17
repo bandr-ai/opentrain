@@ -1591,6 +1591,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                                                 **({"estimate_minutes": r["estimate_minutes"]}
                                                    if r.get("estimate_minutes") else {}),
                                                 **({"framework": fw_name} if fw_name else {}),
+                                                **({"shape": r["shape"]} if r.get("shape") else {}),
                                                 **({"skip_reason": skip_reason.strip()[:300]}
                                                    if (skip_reason or "").strip() else {})})
     _jobs(ctx).append_log(job["id"], rendering_note(est["base_model"], method or "sft", extra))
