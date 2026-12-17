@@ -7,8 +7,9 @@ needs no key and costs nothing.
 It is always on. The server starts it when it starts (``warm``), and a search waits for it (``address(wait=...)``)
 instead of going on without it: before 2026-12-17 the first searches of a process skipped it, and most searches
 found nothing. ``ENGINES`` are the engines asked: measured from this machine on 2026-12-17, Google refused
-SearXNG outright (its IP is flagged, the newest image too), Brave and Bing rate-limit it after a burst, and Yandex
-answered 15 of 15 queries in a burst; 360search and quark answer with unrelated pages, DuckDuckGo cannot be reached. Brave's links come
+SearXNG outright (its IP is flagged, the newest image too), Brave rate-limits it after a burst, and Yandex
+answered 15 of 15 queries in a burst. Bing answers with pages unrelated to the query (SearXNG sends it no market
+for US English: searxng#6944), as do 360search and quark; DuckDuckGo cannot be reached from some networks. Brave's links come
 back as its own redirect pages (``http:///go/v1/...``); ``research._unbrave`` reads the real link from them.
 
 When Docker is installed but not running, OpenTrain opens Docker Desktop (or OrbStack) on a Mac and waits for it.
@@ -47,7 +48,7 @@ LOCAL = f"http://127.0.0.1:{PORT}"
 RETRY = 60.0  # after a failed start, wait this long before trying Docker again
 WAIT = 240.0
 """How long a search waits for the local SearXNG to answer: its first start downloads ~380 MB."""
-ENGINES = os.environ.get("OPENTRAIN_SEARXNG_ENGINES") or "yandex,mwmbl,brave,bing,naver,google cse"
+ENGINES = os.environ.get("OPENTRAIN_SEARXNG_ENGINES") or "yandex,mwmbl,brave,naver,google cse"
 """The engines a search asks (the rest of SearXNG's defaults timed out or were refused from here: see above)."""
 APPS = ("Docker", "OrbStack")
 """The Mac apps that run Docker, opened when Docker is installed but not running."""

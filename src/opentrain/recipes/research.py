@@ -41,7 +41,7 @@ from typing import Any
 
 UA = "opentrain-research/1.0 (+https://github.com/bandr-ai/opentrain)"
 PAPERS = ("arxiv", "hf", "openalex", "openreview", "s2")
-PRACTICE = ("github", "hn", "web", "x", "reddit", "blogs")
+PRACTICE = ("github", "hn", "web", "x", "reddit", "blogs", "bluesky")
 SOURCES = PAPERS + PRACTICE
 DEFAULT = tuple(x for x in SOURCES if x != "arxiv")
 """What a search asks when no sources are named. arXiv's own search matches words, not meaning, and blocks a machine
@@ -547,11 +547,12 @@ def _searxng_get(url: str, get: Callable) -> Any:
         return d
 
 
-def _searxng(base: str, q: str, n: int, get: Callable = _local_json, page: Callable = _get) -> list[dict]:
+def _searxng(base: str, q: str, n: int, get: Callable = _local_json, page: Callable = _get,
+             engines: str | None = None) -> list[dict]:
     from . import searxng
 
     local = base.rstrip("/") == searxng.LOCAL
-    engines = f"&engines={_q(searxng.ENGINES)}" if local else ""
+    engines = f"&engines={_q(engines or searxng.ENGINES)}" if local or engines else ""
     url = f"{base.rstrip('/')}/search?q={_q(q)}{engines}&format=json"
     d = _searxng_get(url, get) if local and get is _local_json else get(url)
     rows = [{"title": _clip(_strip(r.get("title")), 160), "url": r.get("url"),
@@ -635,7 +636,7 @@ def _claude_web(q: str, n: int, domains: tuple[str, ...] = ()) -> list[dict]:
 
 THIN = 3
 """Fewer web results than this and Claude Code's web search is asked too (about $0.01 a search): from this machine
-on 2026-12-17 Google refused SearXNG outright and Brave and Bing rate-limited it, so the free engines alone can come
+on 2026-12-17 Google refused SearXNG outright, Brave rate-limited it and Bing answered with unrelated pages, so the free engines alone can come
 back with one or two rows."""
 
 
@@ -745,15 +746,95 @@ def _site(q: str, n: int, get: Callable, hosts: tuple[str, ...], path: str) -> l
     return Rows(rows[:n], notes)
 
 
+NITTER = os.environ.get("OPENTRAIN_NITTER") or "https://ruf.st"
+"""A Nitter instance (a free X front end) whose search answers logged-out callers. On 2026-12-17 it was the one
+instance the Nitter status tracker listed as up; its search matches one or two words best."""
+_NITTER_GAP, _NITTER_COOL = 2.0, 120.0
+_nitter_lock = threading.Lock()
+_nitter_at = {"last": 0.0, "blocked_until": 0.0}
+_ITEM = re.compile(r"<item>(.*?)</item>", re.S)
+
+
+def _tag(item: str, name: str) -> str:
+    m = re.search(rf"<{name}>(.*?)</{name}>", item, re.S)
+    v = m.group(1).strip() if m else ""
+    return html.unescape(v[9:-3] if v.startswith("<![CDATA[") else v)
+
+
+def _nitter(q: str, n: int, get: Callable = _get) -> list[dict]:
+    """X posts from ``NITTER``'s search feed, 2 s apart (it rate-limits bursts; a 429 skips it for two minutes):
+    the query's two key words, then its one key word when those find nothing."""
+    out: list[dict] = []
+    for words in dict.fromkeys(w for w in (_phrase(q), _keywords(q, 1)) if w):
+        with _nitter_lock:
+            if time.time() < _nitter_at["blocked_until"]:
+                raise RuntimeError("the Nitter instance asked to slow down; skipped for two minutes")
+            time.sleep(max(0.0, _nitter_at["last"] + _NITTER_GAP - time.time()))
+            try:
+                feed = get(f"{NITTER.rstrip('/')}/search/rss?f=tweets&q={_q(words)}", timeout=20).decode(errors="replace")
+            except Exception as exc:
+                if re.search(r"\b429\b", str(exc)):
+                    _nitter_at["blocked_until"] = time.time() + _NITTER_COOL
+                raise
+            finally:
+                _nitter_at["last"] = time.time()
+        for item in _ITEM.findall(feed):
+            m = re.search(r"/([^/]+)/status/(\d+)", _tag(item, "link"))
+            if not m:
+                continue
+            when = _tag(item, "pubDate")
+            try:
+                when = time.strftime("%Y-%m-%d", time.strptime(when[5:16], "%d %b %Y"))
+            except ValueError:
+                when = None
+            text = _strip(_tag(item, "description")) or _tag(item, "title")
+            out.append({"title": _clip(f"@{m.group(1)}: {text}", 160), "url": f"https://x.com/{m.group(1)}/status/{m.group(2)}",
+                        "snippet": _clip(text, 220), "updated": when})
+        if out:
+            break
+    return _relevant(out, q)[:n]
+
+
 def _x(q: str, n: int, get: Callable = _get) -> list[dict]:
-    """X posts on the query. X has no keyless search, so: the web's ``site:x.com`` results that are posts (not
-    profiles), and Claude Code's web search when those are few."""
-    return _site(q, n, get, ("x.com", "twitter.com"), r"/status/\d+")
+    """X posts on the query. X has no keyless search of its own: a Nitter instance's search (``_nitter``), then the
+    web's ``site:x.com`` posts (not profiles) and Claude Code's web search when those are few."""
+    notes: list[str] = []
+    try:
+        rows = _nitter(q, n, get)
+    except Exception as exc:  # noqa: BLE001 - the web's X posts next
+        rows, notes = [], [f"nitter: {_clip(str(exc), 80)}"]
+    if len(rows) >= min(THIN, n):
+        return Rows(rows, notes)
+    seen = {r["url"] for r in rows}
+    web = _site(q, n, get, ("x.com", "twitter.com"), r"/status/\d+")
+    rows = [*rows, *(r for r in web if r["url"] not in seen)]
+    return Rows(rows[:n], notes + list(getattr(web, "notes", [])))
+
+
+def _bluesky(q: str, n: int, get: Callable = _get) -> list[dict]:
+    """Bluesky posts on the query, from its public search API (keyless). Many ML researchers post there; some
+    accounts are bots announcing model uploads, so the posts with replies or reposts come first."""
+    d = json.loads(get(f"https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q={_q(_keywords(q, 4))}&limit={min(max(n * 2, 10), 50)}",
+                       timeout=20))
+    out = []
+    for p in d.get("posts") or []:
+        who, rec = (p.get("author") or {}).get("handle") or "", p.get("record") or {}
+        rkey = str(p.get("uri") or "").rsplit("/", 1)[-1]
+        if not who or not rkey:
+            continue
+        out.append({"title": _clip(f"@{who}: {rec.get('text') or ''}", 160),
+                    "url": f"https://bsky.app/profile/{who}/post/{rkey}", "snippet": _clip(rec.get("text"), 220),
+                    "points": p.get("likeCount"), "comments": p.get("replyCount"),
+                    "updated": (rec.get("createdAt") or "")[:10] or None,
+                    "_talk": (p.get("replyCount") or 0) + (p.get("repostCount") or 0)})
+    out = _relevant(out, q)
+    out.sort(key=lambda r: -r.pop("_talk"))
+    return out[:n]
 
 
 _ARCTIC = "https://arctic-shift.photon-reddit.com/api"
 REDDIT_SUBS = ("MachineLearning", "LocalLLaMA", "learnmachinelearning")
-"""The subreddits searched for practice. Arctic Shift (a free public archive of Reddit, current to the day) searches
+"""The subreddits searched in the archive. Arctic Shift (a free public archive of Reddit, current to the day) searches
 titles within one subreddit at a time; Reddit itself refuses logged-out search since 2026, and Claude Code's web
 search finds nothing on reddit.com."""
 _ARCTIC_GAP, _ARCTIC_COOL = 1.5, 60.0
@@ -762,8 +843,8 @@ _arctic_at = {"last": 0.0, "blocked_until": 0.0}
 
 
 def _arctic_get(url: str, get: Callable = _get) -> Any:
-    """One Arctic Shift call at a time, 1.5 s apart. A 429 (rate limit) skips it for a minute; a 422 is its own
-    query timing out (a long window over a big subreddit), raised for the caller to narrow."""
+    """One Arctic Shift call at a time, 1.5 s apart. A 429 (rate limit) skips it for a minute; a 422 is its server
+    dropping a slow query (its maintainer: not a limit, ask something lighter), raised for the caller."""
     with _arctic_lock:
         if time.time() < _arctic_at["blocked_until"]:
             raise RuntimeError("Arctic Shift (the Reddit archive) asked to slow down; skipped for a minute")
@@ -789,36 +870,103 @@ def _phrase(q: str) -> str:
     return _keywords(q, 2)
 
 
-def _reddit(q: str, n: int, get: Callable = _get) -> list[dict]:
-    """Reddit posts on the query, from Arctic Shift's title search over ``REDDIT_SUBS`` (the last six months, the
-    last two when that times out; most upvoted first); the web's reddit threads when the archive finds nothing."""
+def _about(text: str, q: str) -> bool:
+    """Whether the text has every word of the query's core phrase (``_phrase``: "decision model"), in any form."""
+    need = {_stem(w) for w in re.findall(r"[a-z0-9]+", _phrase(q).lower())}
+    return need <= {_stem(w) for w in re.findall(r"[a-z0-9]+", (text or "").lower())}
+
+
+_SLUG = re.compile(r"/r/([^/]+)/comments/([a-z0-9]+)(?:/([^/?#]+))?", re.I)
+
+
+def _reddit_web(q: str, n: int) -> list[dict]:
+    """Reddit posts from the local SearXNG's Yandex, which honours ``site:reddit.com`` (the other engines either
+    refuse or ignore it). Yandex gives no title for them, so the post's address names it; its index runs months
+    behind."""
+    from . import searxng
+
+    base = searxng.address(wait=searxng.WAIT)
+    if not base:
+        raise RuntimeError(searxng.status())
+    found = _searxng(base, f"site:reddit.com {_keywords(q, 5)}", n * 2, engines="yandex")
+    out, seen = [], set()
+    for r in found:
+        m = _SLUG.search(urllib.parse.urlparse(r.get("url") or "").path)
+        if not m or m.group(2).lower() in seen:
+            continue
+        seen.add(m.group(2).lower())
+        title = (m.group(3) or "").replace("_", " ").strip() or r.get("title") or ""
+        out.append({"title": _clip(f"r/{m.group(1)}: {title}", 160),
+                    "url": f"https://www.reddit.com/r/{m.group(1)}/comments/{m.group(2)}/{m.group(3) or ''}",
+                    "snippet": r.get("snippet") or "", "thread": f"reddit:{m.group(2).lower()}"})
+    return Rows([r for r in out if _about(r["title"], q)][:n], getattr(found, "notes", None))
+
+
+def _arctic_rows(posts: list[dict], sub: str) -> list[dict]:
+    return [{"title": _clip(p.get("title"), 160), "points": p.get("score"),
+             "url": f"https://www.reddit.com/r/{p.get('subreddit') or sub}/comments/{p.get('id')}/",
+             "snippet": _clip(_strip(p.get("selftext") or ""), 200), "comments": p.get("num_comments"),
+             "updated": time.strftime("%Y-%m-%d", time.gmtime(p["created_utc"]))
+             if isinstance(p.get("created_utc"), (int, float)) else None,
+             "thread": f"reddit:{str(p.get('id')).lower()}"} for p in posts]
+
+
+def _reddit_archive(q: str, n: int, get: Callable = _get) -> list[dict]:
+    """Recent Reddit posts from Arctic Shift over ``REDDIT_SUBS``: its title search over the last six months; when
+    that times out (a 422: its server dropped the query, common when it is busy), the subreddit's newest hundred
+    posts with the query's core phrase in the title."""
     title = _phrase(q)
     rows, errors = [], []
+    fields = "&fields=id,title,subreddit,score,num_comments,created_utc,selftext"
+    after = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 180 * 86400))
     for sub in REDDIT_SUBS if title else ():
-        d = None
-        for days in (180, 60):
-            after = time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))
-            url = (f"{_ARCTIC}/posts/search?subreddit={sub}&title={_q(title)}&after={after}&limit={n}"
-                   "&fields=id,title,subreddit,score,num_comments,created_utc,selftext")
-            try:
-                d = _arctic_get(url, get) or {}
-                break
-            except Exception as exc:  # noqa: BLE001 - a narrower window, the other subreddits, then the web
-                if not re.search(r"\b422\b", str(exc)) or days == 60:
-                    errors.append(f"r/{sub}: {_clip(str(exc), 80)}")
-                    break
-        for p in (d or {}).get("data") or []:
-            rows.append({"title": _clip(p.get("title"), 160), "points": p.get("score"),
-                         "url": f"https://www.reddit.com/r/{p.get('subreddit') or sub}/comments/{p.get('id')}/",
-                         "snippet": _clip(_strip(p.get("selftext") or ""), 200), "comments": p.get("num_comments"),
-                         "updated": time.strftime("%Y-%m-%d", time.gmtime(p["created_utc"]))
-                         if isinstance(p.get("created_utc"), (int, float)) else None,
-                         "thread": f"reddit:{str(p.get('id')).lower()}"})
-    if rows:
-        rows.sort(key=lambda r: -((r.get("points") or 0) + 2 * (r.get("comments") or 0)))
-        return Rows(rows[:n], errors)
-    web = _site(q, n, get, ("reddit.com",), r"/comments/")
-    return Rows(web, errors + list(getattr(web, "notes", [])))
+        try:
+            d = _arctic_get(f"{_ARCTIC}/posts/search?subreddit={sub}&title={_q(title)}&after={after}&limit={n}{fields}", get)
+            rows += _arctic_rows((d or {}).get("data") or [], sub)
+            continue
+        except Exception as exc:  # noqa: BLE001 - the newest posts, filtered here
+            if not re.search(r"\b422\b", str(exc)):
+                errors.append(f"r/{sub}: {_clip(str(exc), 80)}")
+                continue
+        try:
+            d = _arctic_get(f"{_ARCTIC}/posts/search?subreddit={sub}&limit=100{fields}", get)
+        except Exception as exc:  # noqa: BLE001 - the other subreddits, then the web
+            errors.append(f"r/{sub}: {_clip(str(exc), 80)}")
+            continue
+        rows += _arctic_rows([p for p in (d or {}).get("data") or [] if _about(p.get("title"), q)], sub)
+    rows.sort(key=lambda r: -((r.get("points") or 0) + 2 * (r.get("comments") or 0)))
+    return Rows(rows[:n], errors)
+
+
+def _reddit(q: str, n: int, get: Callable = _get) -> list[dict]:
+    """Reddit posts on the query: the archive's recent posts (``_reddit_archive``, most upvoted first) and Yandex's
+    reddit threads (``_reddit_web``), both asked at once; Claude Code's web search for reddit.com when both find
+    nothing."""
+    notes: list[str] = []
+
+    def ask(name: str, f: Callable[[], list[dict]]) -> list[dict]:
+        try:
+            got = f()
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"{name}: {_clip(str(exc), 80)}")
+            return []
+        notes.extend(f"{name}: {x}" for x in getattr(got, "notes", None) or [])
+        return list(got)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        archive, web = pool.map(lambda a: ask(*a), [("arctic shift", lambda: _reddit_archive(q, n, get)),
+                                                     ("yandex", lambda: _reddit_web(q, n))])
+    rows, seen = [], set()
+    for r in archive + web:
+        if r.get("thread") not in seen:
+            seen.add(r.get("thread"))
+            rows.append(r)
+    if not rows:
+        rows = ask("claude code web search", lambda: _on(_claude_web(q, n * 2, ("reddit.com",)), n, "reddit.com",
+                                                          path=r"/comments/"))
+    if not rows and notes:
+        raise RuntimeError("; ".join(notes))
+    return Rows(rows[:n], notes)
 
 
 def _blogs(q: str, n: int, get: Callable = _get) -> list[dict]:
@@ -840,7 +988,8 @@ def _blogs(q: str, n: int, get: Callable = _get) -> list[dict]:
 
 FETCH: dict[str, Callable[[str, int], list[dict]]] = {
     "arxiv": _arxiv, "hf": _hf, "openalex": _openalex, "openreview": _openreview, "s2": _s2,
-    "github": _github, "hn": _hn, "web": _web, "x": _x, "reddit": _reddit, "blogs": _blogs}
+    "github": _github, "hn": _hn, "web": _web, "x": _x, "reddit": _reddit, "blogs": _blogs,
+    "bluesky": _bluesky}
 
 
 # ---------------------------------------------------------------- read a page a search found
@@ -867,7 +1016,7 @@ def _reddit_thread(post: str, get: Callable = _json) -> str:
 
 def _tweet(user: str, status: str, get: Callable = _json) -> str:
     """X refuses logged-out readers; FxTwitter, a free public embed service, serves a post as JSON: its whole thread
-    and top replies (``/2/conversation``), else the post alone."""
+    and top replies (``/2/conversation``), else the post alone; X's own embed service when FxTwitter is down."""
     try:
         c = get(f"https://api.fxtwitter.com/2/conversation/{status}") or {}
     except Exception:  # noqa: BLE001 - the post alone still reads
@@ -881,9 +1030,17 @@ def _tweet(user: str, status: str, get: Callable = _json) -> str:
                 + ("\n\nTop replies:\n" + "\n".join(
                     f"[{r.get('likes')}] @{(r.get('author') or {}).get('screen_name')}: {' '.join((r.get('text') or '').split())}"
                     for r in replies) if replies else ""))
-    t = (get(f"https://api.fxtwitter.com/{user}/status/{status}") or {}).get("tweet") or {}
+    try:
+        t = (get(f"https://api.fxtwitter.com/{user}/status/{status}") or {}).get("tweet") or {}
+    except Exception:  # noqa: BLE001 - X's own embed service next
+        t = {}
     if not t:
-        raise RuntimeError("the post is gone or private")
+        e = get(f"https://cdn.syndication.twimg.com/tweet-result?id={status}&token=a") or {}
+        if not e.get("text"):
+            raise RuntimeError("the post is gone or private")
+        t = {"text": e.get("text"), "created_at": e.get("created_at"), "likes": e.get("favorite_count"),
+             "author": {"screen_name": (e.get("user") or {}).get("screen_name")},
+             "quote": {"text": (e.get("quoted_tweet") or {}).get("text")}}
     quote = (t.get("quote") or {}).get("text")
     return (f"@{(t.get('author') or {}).get('screen_name') or user} · {t.get('created_at')} · {t.get('likes')} likes\n"
             f"{t.get('text') or ''}" + (f"\n\nQuoting: {quote}" if quote else ""))

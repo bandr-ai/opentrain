@@ -122,13 +122,18 @@ def test_claude_web_reads_the_links_its_web_search_returned(monkeypatch):
 
 def test_x_and_reddit_keep_only_their_own_sites(monkeypatch):
     rows = R.Rows([{"title": "a", "url": "https://x.com/lab/status/1", "snippet": ""},
-                   {"title": "b", "url": "https://stackoverflow.com/a/1", "snippet": ""},
-                   {"title": "c", "url": "https://old.reddit.com/r/ml/comments/1/", "snippet": ""}], ["note"])
+                   {"title": "b", "url": "https://stackoverflow.com/a/1", "snippet": ""}], ["note"])
     monkeypatch.setattr(R, "_open_web", lambda q, n, get=None: rows)
-    monkeypatch.setattr(R, "_arctic_get", lambda url, get=None: (_ for _ in ()).throw(RuntimeError("busy")))
-    assert [r["url"] for r in R._x("q", 5)] == ["https://x.com/lab/status/1"]
-    got = R._reddit("decision model", 5)  # the archive is busy: the web's reddit rows
-    assert [r["url"] for r in got] == ["https://old.reddit.com/r/ml/comments/1/"] and "note" in got.notes
+    monkeypatch.setattr(R, "_nitter", lambda q, n, get=None: [])
+    monkeypatch.setattr(R, "_claude_web", lambda q, n, domains=(): [
+        {"title": "c", "url": "https://old.reddit.com/r/ml/comments/1/", "snippet": ""},
+        {"title": "d", "url": "https://www.reddit.com/r/ml/", "snippet": ""}])
+    assert [r["url"] for r in R._x("q", 5)][0] == "https://x.com/lab/status/1"
+    monkeypatch.setattr(R, "_reddit_archive", lambda q, n, get=None: (_ for _ in ()).throw(RuntimeError("busy")))
+    monkeypatch.setattr(R, "_reddit_web", lambda q, n: [])
+    got = R._reddit("decision model", 5)  # the archive is busy, Yandex found none: Claude Code's reddit posts
+    assert [r["url"] for r in got] == ["https://old.reddit.com/r/ml/comments/1/"]
+    assert any("busy" in x for x in got.notes)
 
 
 def test_reddit_is_searched_in_the_archive_by_title_across_ml_subreddits(monkeypatch):
@@ -141,11 +146,90 @@ def test_reddit_is_searched_in_the_archive_by_title_across_ml_subreddits(monkeyp
                           "score": len(asked), "num_comments": 1, "created_utc": 1795897498, "selftext": "body"}]}
 
     monkeypatch.setattr(R, "_arctic_get", arctic)
-    monkeypatch.setattr(R, "_open_web", lambda *a, **k: pytest.fail("asked the web"))
+    monkeypatch.setattr(R, "_reddit_web", lambda q, n: [])
     rows = R._reddit("decision model fine-tune", 5)
     assert len(asked) == len(R.REDDIT_SUBS) and all("title=decision%20model" in u for u in asked)  # the phrase, not "decision fine-tune"
     assert rows[0]["url"] == f"https://www.reddit.com/r/{R.REDDIT_SUBS[-1]}/comments/a3/"  # most upvoted first
     assert rows[0]["thread"] == "reddit:a3" and rows[0]["updated"].startswith("2026-")
+
+
+def test_a_busy_archive_falls_back_to_its_newest_posts_filtered_by_title(monkeypatch):
+    def arctic(url, get=None):
+        if "title=" in url:
+            raise RuntimeError("HTTP Error 422: Timeout. Maybe slow down a bit")
+        return {"data": [{"id": "k1", "title": "Fine-tuning a decision model on pairs", "score": 9, "created_utc": 1795897498},
+                         {"id": "k2", "title": "My cat", "score": 99, "created_utc": 1795897498}]}
+
+    monkeypatch.setattr(R, "_arctic_get", arctic)
+    rows = R._reddit_archive("decision model fine-tune", 5)
+    assert {r["thread"] for r in rows} == {"reddit:k1"} and not rows.notes
+
+
+def test_reddit_threads_from_yandex_are_named_by_their_address(monkeypatch):
+    from opentrain.recipes import searxng
+
+    asked = []
+
+    def sx(base, q, n, get=None, page=None, engines=None):
+        asked.append((q, engines))
+        return R.Rows([{"title": "Link to reddit.com", "snippet": "",
+                        "url": "https://www.reddit.com/r/LocalLLaMA/comments/1abc/grpo_on_a_decision_model/"},
+                       {"title": "Link", "snippet": "", "url": "https://www.reddit.com/r/LocalLLaMA/"},
+                       {"title": "Link", "snippet": "", "url": "https://old.reddit.com/r/LocalLLaMA/comments/1ABC/"}])
+
+    monkeypatch.setattr(searxng, "address", lambda **k: searxng.LOCAL)
+    monkeypatch.setattr(R, "_searxng", sx)
+    rows = R._reddit_web("a decision model with grpo", 5)
+    assert asked == [("site:reddit.com decision model grpo", "yandex")]
+    assert [r["title"] for r in rows] == ["r/LocalLLaMA: grpo on a decision model"]  # the post once, no subreddit page
+    assert rows[0]["thread"] == "reddit:1abc"
+
+
+def test_x_is_searched_on_nitter_two_words_then_one(monkeypatch):
+    monkeypatch.setattr(R, "_nitter_at", {"last": 0.0, "blocked_until": 0.0})
+    monkeypatch.setattr(R, "_NITTER_GAP", 0.0)
+    asked = []
+    feed = (b"<rss><channel><item><title>t</title><description><![CDATA[<p>GRPO on a 4B model works</p>]]></description>"
+            b"<pubDate>Tue, 15 Dec 2026 10:00:00 GMT</pubDate><link>https://ruf.st/lab/status/77#m</link></item>"
+            b"<item><title>off</title><description>lunch</description><link>https://ruf.st/a/status/78#m</link></item>"
+            b"</channel></rss>")
+
+    def get(url, timeout=20):
+        asked.append(url)
+        return b"<rss></rss>" if len(asked) == 1 else feed
+
+    rows = R._nitter("grpo training for small models", 5, get)
+    assert "q=grpo%20training" in asked[0] and asked[1].endswith("q=grpo")
+    assert [(r["url"], r["updated"]) for r in rows] == [("https://x.com/lab/status/77", "2026-12-15")]
+    monkeypatch.setattr(R, "_open_web", lambda *a, **k: pytest.fail("asked the web"))
+    monkeypatch.setattr(R, "_nitter", lambda q, n, get=None: [dict(rows[0], url=f"https://x.com/a/status/{i}") for i in range(3)])
+    assert len(R._x("grpo", 3)) == 3  # enough from Nitter: the web is not asked
+
+
+def test_bluesky_posts_with_talk_come_first():
+    import json
+
+    page = {"posts": [
+        {"uri": "at://did:plc:1/app.bsky.feed.post/aaa", "author": {"handle": "bot.bsky.social"},
+         "record": {"text": "New decision model upload", "createdAt": "2026-12-10T00:00:00Z"}, "likeCount": 0},
+        {"uri": "at://did:plc:2/app.bsky.feed.post/bbb", "author": {"handle": "lab.bsky.social"},
+         "record": {"text": "What we learned training a decision model", "createdAt": "2026-12-11T00:00:00Z"},
+         "replyCount": 4, "repostCount": 2, "likeCount": 30},
+        {"uri": "at://did:plc:3/app.bsky.feed.post/ccc", "author": {"handle": "c.bsky.social"},
+         "record": {"text": "lunch"}}]}
+    rows = R._bluesky("decision model", 5, get=lambda url, timeout=20: json.dumps(page).encode())
+    assert [r["url"] for r in rows] == ["https://bsky.app/profile/lab.bsky.social/post/bbb",
+                                        "https://bsky.app/profile/bot.bsky.social/post/aaa"]
+    assert "bluesky" in R.PRACTICE and "_talk" not in rows[0]
+
+
+def test_an_x_post_reads_from_xs_embed_service_when_fxtwitter_is_down():
+    def get(url):
+        if "fxtwitter" in url:
+            raise RuntimeError("503")
+        return {"text": "Main post", "favorite_count": 3, "created_at": "d", "user": {"screen_name": "lab"}}
+
+    assert R._tweet("lab", "9", get).startswith("@lab · d · 3 likes\nMain post")
 
 
 def test_blogs_come_from_substack_newest_first():
@@ -271,6 +355,8 @@ def test_x_keeps_posts_not_profiles_and_ddg_is_skipped_after_a_timeout(monkeypat
     rows = R.Rows([{"title": "Qwen", "url": "https://x.com/Alibaba_Qwen", "snippet": ""},
                    {"title": "post", "url": "https://x.com/lab/status/12", "snippet": ""}])
     monkeypatch.setattr(R, "_open_web", lambda q, n, get=None: rows)
+    monkeypatch.setattr(R, "_nitter", lambda q, n, get=None: [])
+    monkeypatch.setattr(R, "_claude_web", lambda q, n, domains=(): [])
     assert [r["url"] for r in R._x("qwen", 5)] == ["https://x.com/lab/status/12"]
     monkeypatch.setattr(R, "_ddg_at", {"down_until": 0.0})
 
