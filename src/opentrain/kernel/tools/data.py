@@ -1078,9 +1078,12 @@ async def dataset_peek(ctx: ToolContext, hf: str | None = None, config: str | No
                        query: str | None = None, where: str | None = None, stats: bool = True,
                        kaggle: str | None = None) -> Any:
     from opentrain.data.datasets import peek_hf, peek_kaggle
+    from opentrain.kernel.tools.research import leaves
 
     if bool(hf) == bool(kaggle):
         raise ToolError("give one dataset: hf=<owner/name> or kaggle=<owner/name>")
+    if why := leaves(ctx, [x for x in (query, where) if x]):
+        raise ToolError(why)
     if kaggle:
         return await asyncio.to_thread(_err(peek_kaggle), kaggle)
 

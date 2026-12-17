@@ -446,9 +446,12 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
     """Any base model on the Hugging Face Hub, each with its size and how it trains on this chat's trainer (as it
     is, a smoke run first, or the route: another trainer, a framework). Originals only unless ``finetunes``."""
     from opentrain.kernel import trainfile
+    from opentrain.kernel.tools.research import leaves
     from opentrain.recipes import models
     from opentrain.recipes.support import support
 
+    if why := leaves(ctx, [x for x in (query, author) if x]):
+        raise ToolError(why)
     trainer = trainer or trainfile.for_chat(ctx.project, ctx.session_id).trainer
     failed: list[str] = []
     try:
