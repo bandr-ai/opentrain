@@ -54,8 +54,8 @@ class Cadence:
 
 
 def margin(cap_s: float) -> float:
-    """How long before a hard limit to save and stop: 10 minutes, or 5% of a long limit."""
-    return max(600.0, 0.05 * cap_s)
+    """How long before a hard limit to save and stop: 10 minutes or 5%, capped at a fifth of short runs."""
+    return min(0.2 * cap_s, max(600.0, 0.05 * cap_s))
 
 
 class Deadline:

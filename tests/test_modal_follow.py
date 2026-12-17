@@ -317,3 +317,45 @@ def test_remote_deadline_uses_the_highest_total_gpu_rate():
     assert int(modal_backend._budget_seconds(1.0, gpus)) == int(1 / modal_backend.rate("H100:2"))
     with pytest.raises(modal_backend.ModalError):
         modal_backend._budget_seconds(0, gpus)
+
+
+def test_short_budget_leaves_time_for_training():
+    from opentrain.recipes.backends.checkpoints import Deadline
+
+    d = Deadline(300, started=0, now=lambda: 5)
+    assert not d.reached() and 0 < d.left() < 300
+
+
+def test_spawned_modes_share_the_deadline_and_event_writes_do_not_leave_holes(monkeypatch):
+    import json
+
+    from opentrain.recipes.frameworks import external
+
+    for mode in ("train", "framework"):
+        monkeypatch.setenv("OT_MODAL_MODE", mode)
+        monkeypatch.setenv("OT_FW", json.dumps(external("trl").image()))
+        monkeypatch.setenv("OT_BUDGET_SECONDS", "300")
+        monkeypatch.setenv("OT_VLLM", modal_backend.SERVE_VLLM)
+        app = modal_backend.load_app()
+        assert app.TRAIN_TIMEOUT_S == app.LOOP_TIMEOUT_S == 300
+        assert hasattr(app.train, "spawn")
+        if mode == "train":
+            assert hasattr(app.train_loop, "spawn")
+
+    class Offline(dict):
+        offline = True
+
+        def __setitem__(self, k, v):
+            if self.offline:
+                raise ConnectionError()
+            super().__setitem__(k, v)
+
+    db = Offline()
+    monkeypatch.setattr(app.modal.Dict, "from_name", lambda *a, **kw: db)
+    monkeypatch.setattr(app.time, "sleep", lambda seconds: None)
+    log = app.EventLog("job")
+    log({"event": "started"})
+    db.offline = False
+    last = log(EVENTS[-1])
+    assert db["job/n"] == 1 and db["job/0"] == last
+    assert last["remote_at"] >= last["remote_start"]

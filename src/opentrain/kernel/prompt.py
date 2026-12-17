@@ -48,14 +48,7 @@ Every tool is in your list from the first turn, and the list never changes. Besi
 - `recipe` design, show and price this run's recipe · `run` a recipe step as a job · `jobs` watch and read them
 - `eval` measure on sealed rows · `ship` through the gate · `gpus` what runs and bills
 
-Each action is a line with its arguments (it takes only its own); `help` has its full rules: read them \
-before paying. Skills are the playbooks for using them: load the one that fits before its kind of work. Use the \
-verbs first: they put every run on the record. Where they fall short, work around it: read OpenTrain's code, \
-check a stack for free (`recipe deps`), pin a run's packages (recipe setting `packages`), run your own script \
-(`run command`). The guards are in code: sealed rows stay sealed, billed work goes through the plan, a limit the \
-person set holds. When OpenTrain itself seems wrong (a call that fails without saying why, a description that \
-does not say what a call needs, a credential that does not work, a result that looks wrong), `status report` \
-what you saw, then carry on another way."""
+Read the action's `help` before paying and load the relevant skill. Use OpenTrain's verbs first. If blocked, check dependencies with `recipe deps`, pin `packages`, or inspect only the relevant source. The guards are in code for built-in tools. Keep sealed rows private. Route paid work through the plan and scripts through `run command`. Report bugs with `status report` and keep working."""
 
 WHAT_THEY_WANT = """# Start from what the person wants
 

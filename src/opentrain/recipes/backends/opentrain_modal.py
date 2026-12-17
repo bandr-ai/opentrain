@@ -5,7 +5,7 @@ at the top; the training and serving libraries are imported inside the functions
 It is configured by environment variables that ``modal_backend`` sets before importing it (and,
 for serving, bakes into the image so the container defines the same function):
 
-* training (the default mode): ``OT_TRAIN_GPU`` picks the GPU. ``train`` is a generator: it yields
+* training (the default mode): ``OT_TRAIN_GPU`` picks the GPU. ``train`` publishes
   ``started``, then one ``step`` event per logged step (with the loss), a ``checkpoint`` event per
   resumable save (under ``/vol/adapters/<job>/checkpoints``, committed to the volume), then ``done`` with the
   adapter's path on the ``opentrain`` volume, or ``error`` (naming the last save, if any). Near the
@@ -14,8 +14,8 @@ for serving, bakes into the image so the container defines the same function):
   ``app.run(detach=True)`` and stops the app when it is done or cancelled; if the caller loses its
   connection, the job goes on and the caller follows it through ``EventLog``.
 * another framework (``OT_MODAL_MODE=framework``): ``OT_FW`` (JSON, from ``frameworks.remote``) names the
-  pinned image, the runner script and the files shipped next to it; ``OT_FW_GPU`` the GPUs. ``train`` yields
-  the same events as above, plus ``out`` lines (the framework's own output, not kept in ``EventLog``).
+  pinned image, the runner script and the files shipped next to it; ``OT_FW_GPU`` the GPUs. ``train`` records
+  the same events as above, including selected log lines from the framework.
 * serving (``OT_MODAL_MODE=serve``): one app per base model, ``opentrain-serve-<base>``, serving
   the base model as ``base`` and every adapter in ``OT_SERVE_ADAPTERS`` (``{name: rank}``) under its
   name, behind ``--api-key`` (the key comes in a secret). The command is ``models.serve_command``'s, built by
