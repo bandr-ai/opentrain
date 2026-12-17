@@ -1577,35 +1577,39 @@ body { letter-spacing: -0.005em; }
 /* The plan adapts to its pane, including the narrow sidebar on wide screens. */
 .plan-card { border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
 header.plan-card { container-type: inline-size; overflow-wrap: anywhere; }
-.plan-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; padding: 14px 16px; }
-.plan-card .plan-title { flex: 1 1 240px; min-width: 0; margin: 0; color: var(--text); font: 600 16px/1.3 var(--sans); letter-spacing: -.015em; text-transform: none; display: block; }
-.plan-nums { font: 500 12px/1.5 var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; }
-.plan-body { border-top: 1px solid var(--line); padding: 16px; display: grid; gap: 16px; font: 13.5px/1.5 var(--sans); color: var(--text); }
+header.plan-card .plan-top:first-child { display: grid; gap: 10px; padding: 18px 18px 16px; }
+.plan-card .plan-title { min-width: 0; margin: 0; color: var(--text); font: 600 18px/1.3 var(--sans); letter-spacing: -.02em; text-transform: none; display: block; text-wrap: balance; }
+.plan-nums { font: 400 13px/1.4 var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; }
+.plan-nums:has(> span:first-child:not(.plan-auto)) { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.plan-nums b { margin-left: 3px; color: var(--text); font-weight: 550; }
+.plan-body { border-top: 1px solid var(--line); padding: 18px; display: grid; gap: 18px; font: 14px/1.5 var(--sans); color: var(--text); }
 .plan-body :is(p, dl, dd, ul, h3) { margin: 0; }
-.plan-body h3 { font: 600 13px/1.4 var(--sans); color: var(--text); margin-bottom: 5px; letter-spacing: normal; text-transform: none; }
-.plan-goal { border-left: 3px solid var(--accent); padding-left: 12px; }
-.plan-goal p { font-size: 14px; }
-.plan-facts { display: grid; gap: 10px; }
-.plan-facts > div { display: grid; grid-template-columns: 94px minmax(0,1fr); gap: 10px; }
-.plan-facts dt { color: var(--muted); font-weight: 500; }
+.plan-body h3 { font: 600 14px/1.4 var(--sans); color: var(--text); margin-bottom: 5px; letter-spacing: normal; text-transform: none; }
+.plan-facts { display: grid; gap: 14px; }
+.plan-facts > div { display: grid; grid-template-columns: 114px minmax(0,1fr); gap: 14px; }
+.plan-facts dt { display: flex; align-items: center; align-self: start; gap: 8px; color: var(--muted); font: 500 13px/21px var(--sans); }
+.plan-facts dd { text-wrap: pretty; }
+.plan-facts .plan-target dt { font-weight: 600; color: var(--text); }
+.plan-target svg { color: var(--accent); }
 .plan-review { border-top: 1px solid var(--line); padding-top: 14px; }
 .plan-review h3 span { margin-left: 4px; padding: 1px 6px; border-radius: 12px; font-size: 12px; background: var(--sunken); color: var(--muted); }
 .plan-review ul { padding: 0; list-style: none; }
 .plan-review li + li { border-top: 1px solid var(--line); }
 .plan-assume, .plan-review li > p { padding: 10px 0; }
 .plan-assume { display: flex; align-items: baseline; width: 100%; gap: 14px; justify-content: space-between; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
-.plan-assume strong { flex: none; font-size: 12px; font-weight: 500; color: var(--accent); }
-.plan-assume:is(:hover,:focus-visible) strong { text-decoration: underline; text-underline-offset: 3px; }
+.plan-assume strong { flex: none; font-size: 12px; font-weight: 500; color: var(--muted); }
+.plan-assume:is(:hover,:focus-visible) strong { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 .plan-assume:is(:hover,:focus-visible) { background: var(--hover); }
 .plan-more { border-top: 1px solid var(--line); padding-top: 12px; }
-.plan-review + .plan-more { margin-top: -16px; }
+.plan-review + .plan-more { margin-top: -18px; }
 .plan-more > summary { cursor: pointer; color: var(--muted); font-weight: 500; }
 .plan-more p { margin-top: 10px; }
 .plan-recipe { font-size: 12px; color: var(--muted); }
 .plan-recipe code { white-space: normal; overflow-wrap: anywhere; }
 @container (max-width: 400px) {
-  .plan-facts > div { grid-template-columns: 1fr; gap: 2px; }
-  .plan-facts dt { font-size: 12px; }
+  .plan-facts > div { grid-template-columns: 1fr; gap: 3px; }
+  .plan-facts dd { padding-left: 24px; }
+  .plan-body { padding: 16px; }
   .plan-assume { gap: 8px; }
 }
 
