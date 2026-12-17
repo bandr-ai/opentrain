@@ -2,7 +2,7 @@ import { KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState 
 import { api } from "../api";
 import { store, stored, useApp } from "../App";
 import { toastError } from "../ui";
-import { ModelPicker } from "./ModelPicker";
+import { concreteModel, ModelPicker, useFavourites } from "./ModelPicker";
 
 // The box you type into, slash commands, and a way for any page to fill it (starters, buttons).
 
@@ -236,6 +236,13 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
   placeholder?: string; commands: Command[];
 }) {
   const { models, defaultModel } = useApp();
+  const [favs] = useFavourites();
+  // the chat runs on a named model, never on "default": an empty or default choice becomes one, and that is what is sent
+  useEffect(() => {
+    if (!models.length) return;
+    const named = concreteModel(model || defaultModel, models, favs);
+    if (named && named !== model) setModel(named);
+  }, [model, defaultModel, models, favs, setModel]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [pick, setPick] = useState(0);
@@ -346,11 +353,11 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
         <textarea id="composer" ref={ta} value={text} rows={1} placeholder={placeholder}
           onChange={(e) => { setText(e.target.value); setPick(0); }} onKeyDown={onKey} />
         <div className="composer-bar">
-          <ModelPicker variant="quiet" value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on" />
           {setAutonomous && setAutoMinutes && <AutoPill state={auto ?? { on: !!autonomous, minutes: autoMinutes ?? null, until: autoUntil }}
             setOn={setAutonomous} setMinutes={setAutoMinutes} />}
           <span className="grow" />
           <div className="send-actions">
+          <ModelPicker variant="quiet" named value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on" />
           {onStop && <button type="button" className="btn sm ghost" onClick={onStop} title="Stop the current turn">Stop</button>}
           <button type="button" className="btn primary sm" onClick={() => submitText(text)} disabled={!text.trim() || sending}
             title={redirect ? "Stop the current turn and send this instead" : waiting ? "Send your answer" : "Send"}>

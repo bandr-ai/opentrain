@@ -16,6 +16,7 @@ from opentrain.server.app import ApiError, body_of, ok, person_only, project_of
 
 routes = web.RouteTableDef()
 MAX_UPLOAD = 30 * 1024 * 1024
+HF_MAX_ROWS = 50_000
 
 
 def _guard(fn, *a, **kw):
@@ -100,12 +101,15 @@ async def import_hf(request: web.Request):
     b = await body_of(request)
     if not b.get("hf"):
         raise ApiError(400, "hf (a dataset id like openai/gsm8k) is required")
-    limit = max(1, min(int(b.get("limit") or 2000), 50_000))
+    asked = max(1, int(b.get("limit") or 2000))
+    limit = min(asked, HF_MAX_ROWS)  # rows are read into memory here: bigger sets go through the agent's import
     raws, src = await _run(read_hf, b["hf"], split=b.get("split") or None, config=b.get("config") or None, limit=limit)
     r = await _run(_datasets(request).add, request.match_info["name"], raws, description=b.get("description"),
                    source=src, input_key=b.get("input_key") or None, output_key=b.get("output_key") or None,
                    system=b.get("system") or None, heldout=_heldout(request))
-    return ok({**r, "columns_seen": sorted(raws[0].keys())[:30] if raws else []}, 201)
+    # said, never silent: the person asked for more rows than one import reads
+    return ok({**r, "columns_seen": sorted(raws[0].keys())[:30] if raws else [],
+               **({"limited_to": limit} if asked > limit else {})}, 201)
 
 
 @routes.post("/api/dataset/{name}/rows")
