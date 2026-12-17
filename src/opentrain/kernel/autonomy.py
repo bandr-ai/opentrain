@@ -48,8 +48,12 @@ TURNED_ON = ("Autonomous mode is now on for this chat: the person will not appro
 
 KEEP_GOING = "About {left} of your time is left. Keep going: carry on, or improve the result toward the goal."
 REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are off. Write the final report from what "
-          "you already have: what was done, the best result and where it is, what was stopped unfinished, and what "
-          "you would do next with more time.")
+          "you already have, as exactly these four lines and nothing before them:\n"
+          "**Best:** the best result, how much it improved on the start, and where it is\n"
+          "**Stopped:** what was stopped unfinished (or nothing)\n"
+          "**Spent:** {spent}\n"
+          "**Next:** the one thing you would do next with more time\n"
+          "You may add a few short lines after them.")
 OUT_OF_TIME = "Not run: the time limit is up and the work is being stopped. Write your final report instead."
 TIMED_IDLE = 3  # replies in a row with no tool call before a timed run ends early: it has nothing left to try
 
@@ -149,6 +153,8 @@ def set_mode(project: Any, sid: str, on: bool, minutes: Any = _KEEP) -> dict[str
 
     root = root_session(project, sid)
     meta: dict[str, Any] = {"autonomous": bool(on)}
+    if on:
+        meta["auto_cut"] = None  # a run cut off at its time limit can be started again
     if minutes is not _KEEP:
         m = float(minutes or 0)
         if m < 0:

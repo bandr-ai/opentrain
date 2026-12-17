@@ -429,7 +429,9 @@ class Runner:
         self.store.update("session", sid, {"metadata": {"auto_reporting": True, "idle_turns": 0}})
         said = f" and cancelled {len(stopped)} running job{'s' if len(stopped) != 1 else ''} ({', '.join(stopped)})" \
             if stopped else ""
-        self.prompt(sid, autonomy.REPORT.format(stopped=said), delivery="queue", synthetic=True)
+        cost = float(self.project.session(sid).get("cost") or 0)
+        self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat"), delivery="queue",
+                    synthetic=True)
         return {"stopped_jobs": stopped}
 
     def _timed_continue(self, sid: str) -> None:
@@ -680,8 +682,12 @@ class Runner:
                 if items:
                     self._deliver(items)
                 await self._turn(sid, person=bool(left) or any(not i.get("synthetic") for i in items))
-                if (self.project.session(sid).get("metadata") or {}).get("auto_reporting"):
+                meta = self.project.session(sid).get("metadata") or {}
+                if meta.get("auto_reporting"):
                     self.store.update("session", sid, {"metadata": {"auto_reporting": None}})  # the report is written
+                    last = self.store.find("message", session_id=sid, newest_first=True, limit=1)
+                    if last and last[0].get("role") == "assistant":  # shown as the run's report card
+                        self.store.update("message", last[0]["id"], {"auto_report": {"minutes": meta.get("auto_minutes")}})
         except asyncio.CancelledError:
             hub = self.project.services.get("hub")
             stopping = getattr(hub, "stop_event", None)

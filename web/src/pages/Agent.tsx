@@ -7,7 +7,7 @@ import { useResource } from "../useResource";
 import { artifactIdOf, PendingDecision } from "./Artifacts";
 import { PermissionAsk, ProposalCard, QuestionAsk } from "./Asks";
 import { AgentHello } from "./AgentHello";
-import { Composer, send, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
+import { AutoStrip, Composer, send, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
 import { JobCard, MessageView } from "./Transcript";
 import { Working } from "./Working";
 
@@ -146,6 +146,8 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
   const chatMinutes = (session?.metadata?.auto_minutes as number | undefined) ?? null;
   const autoMinutes = sid ? chatMinutes : minutesDefault;
   const autoUntil = sid ? (session?.metadata?.auto_until as number | undefined) ?? null : null;
+  const auto = sid ? { on: autonomous, minutes: autoMinutes, until: autoUntil, cut: !!session?.metadata?.auto_cut,
+    reporting: !!session?.metadata?.auto_reporting } : undefined;
   const postAuto = (body: { on: boolean; minutes?: number | null }) => {
     if (!sid) return;
     patchSession((s) => ({ ...s, metadata: { ...(s.metadata || {}), autonomous: body.on,
@@ -217,9 +219,11 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
         {questions.map((q) => <QuestionAsk key={q.id} q={q} onDone={reloadAsks} />)}
         {isBusy && state !== "waiting" && <Working messages={messages} />}
         {stopped?.sid === sid && !isBusy && <StopNote subagents={stopped.subagents} running={sessionJobs.filter((j) => j.kind !== "subagent")} />}
+        {auto && autoMinutes && autoUntil && (auto.on || auto.reporting)
+          ? <AutoStrip minutes={autoMinutes} until={autoUntil} reporting={auto.reporting} /> : null}
         <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} commands={commands}
           autonomous={autonomous} setAutonomous={setAutonomous}
-          autoMinutes={autoMinutes} autoUntil={autoUntil} setAutoMinutes={setAutoMinutes}
+          autoMinutes={autoMinutes} autoUntil={autoUntil} setAutoMinutes={setAutoMinutes} auto={auto}
           redirect={isBusy && state !== "waiting"} waiting={state === "waiting"}
           onStop={sid && isBusy ? () => { void stop(sid); } : undefined}
           placeholder={state === "waiting" ? "Type your answer…" : isBusy ? "Redirect the current turn…" : sid ? "Reply…" : "what should the model get better at?"} />
