@@ -1,5 +1,5 @@
-import { KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { ClipboardEvent, KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { api, withDir } from "../api";
 import { store, stored, useApp } from "../App";
 import { toastError } from "../ui";
 import { concreteModel, ModelPicker, useFavourites } from "./ModelPicker";
@@ -16,9 +16,11 @@ export function useCommands() {
   return cmds;
 }
 
-export async function send(sid: string, text: string, commands: Command[]) {
+export async function send(sid: string, text: string, commands: Command[], images: string[] = []) {
   const m = text.match(/^\/(\S+)\s*([\s\S]*)$/);
-  if (m && commands.some((c) => c.name === m[1])) {
+  if (images.length) {
+    await api.post(`/api/session/${sid}/prompt`, { text, images, interrupt: true });
+  } else if (m && commands.some((c) => c.name === m[1])) {
     await api.post(`/api/session/${sid}/command`, { name: m[1], arguments: m[2] });
   } else {
     await api.post(`/api/session/${sid}/prompt`, { text, interrupt: true });
@@ -34,6 +36,34 @@ let fillTarget: Fill | null = null;
  *  offering to add it below the draft or keep the draft as it is. Sending one never clears their draft. */
 export function fillComposer(text: string, submit = false) {
   fillTarget?.(text, submit);
+}
+
+// ------------------------------------------------------------------ images (pasted, dropped, picked)
+
+export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const MAX_IMAGE = 5 * 1024 * 1024;
+export const isImage = (f: File) => IMAGE_TYPES.includes(f.type);
+
+let attachTarget: ((files: File[]) => void) | null = null;
+/** Attach images to the chat box on screen (a drop anywhere on the page lands here). False when there is none. */
+export function attachToComposer(files: File[]): boolean {
+  if (!attachTarget) return false;
+  attachTarget(files);
+  return true;
+}
+
+type Attached = { key: string; name: string; preview: string; path?: string; error?: string };
+
+const asBase64 = (f: File) => new Promise<string>((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
+  r.onerror = () => reject(r.error || new Error("could not read the image"));
+  r.readAsDataURL(f);
+});
+
+/** An attached image's address on the server, for showing it. */
+export function attachmentUrl(path: string) {
+  return withDir(`/api/attachment?path=${encodeURIComponent(path)}`);
 }
 
 // ------------------------------------------------------------------ autonomous mode
@@ -224,7 +254,7 @@ function AutoPill({ state, setOn, setMinutes }: {
 
 export function Composer({ onSend, model, setModel, redirect, waiting, onStop, placeholder, commands, autonomous,
   setAutonomous, autoMinutes, autoUntil, setAutoMinutes, auto }: {
-  onSend: (t: string) => Promise<void> | void; model: string; setModel: (m: string) => void;
+  onSend: (t: string, images: string[]) => Promise<void> | void; model: string; setModel: (m: string) => void;
   /** Autonomous mode for this chat (or the next one): shown as a switch when `setAutonomous` is given. */
   autonomous?: boolean; setAutonomous?: (on: boolean) => void;
   /** How long autonomous mode works (minutes; null: until done), and when a running one ends (epoch seconds). */
@@ -248,6 +278,40 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
   const [pick, setPick] = useState(0);
   // a starter offered over the person's own draft, waiting on "Insert starter" or "Keep draft"
   const [offer, setOffer] = useState<string | null>(null);
+  const [images, setImages] = useState<Attached[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
+  const uploading = images.some((i) => !i.path && !i.error);
+  const ready = images.filter((i) => i.path).map((i) => i.path!);
+  const addImages = (files: File[]) => {
+    for (const f of files) {
+      const key = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const name = f.name || "pasted image";
+      if (!isImage(f)) { toastError(new Error(`${name} is not an image: PNG, JPEG, GIF or WebP can be attached`)); continue; }
+      if (f.size > MAX_IMAGE) { toastError(new Error(`${name} is larger than 5 MB`)); continue; }
+      setImages((cur) => [...cur, { key, name, preview: URL.createObjectURL(f) }]);
+      asBase64(f)
+        .then((data) => api.post<{ path: string }>("/api/attachment", { data }))
+        .then((r) => setImages((cur) => cur.map((i) => i.key === key ? { ...i, path: r.path } : i)))
+        .catch((e) => setImages((cur) => cur.map((i) => i.key === key ? { ...i, error: e instanceof Error ? e.message : String(e) } : i)));
+    }
+  };
+  const removeImage = (key: string) => setImages((cur) => {
+    const gone = cur.find((i) => i.key === key);
+    if (gone) URL.revokeObjectURL(gone.preview);
+    return cur.filter((i) => i.key !== key);
+  });
+  const addRef = useRef(addImages);
+  addRef.current = addImages;
+  useEffect(() => {
+    attachTarget = (files) => { addRef.current(files); ta.current?.focus(); };
+    return () => { attachTarget = null; };
+  }, []);
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = [...e.clipboardData.files].filter(isImage);
+    if (!files.length) return; // text pastes as text
+    e.preventDefault();
+    addImages(files);
+  };
   const ta = useRef<HTMLTextAreaElement>(null);
   const draft = useRef(text);
   draft.current = text;
@@ -270,11 +334,16 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
   /** `own`: the text is the draft in the box (cleared once sent); a button's text leaves the draft alone. */
   const submitText = async (raw: string, own = true) => {
     const t = raw.trim();
-    if (!t || sending) return;
+    const pics = own ? ready : [];
+    if ((!t && !pics.length) || sending || (own && uploading)) return;
     setSending(true);
     try {
-      await onSend(t);
-      if (own) { setText(""); filled.current = null; setOffer(null); }
+      await onSend(t, pics);
+      if (own) {
+        setText(""); filled.current = null; setOffer(null);
+        images.forEach((i) => URL.revokeObjectURL(i.preview));
+        setImages([]);
+      }
     } catch (e) {
       toastError(e);
     } finally {
@@ -348,18 +417,38 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
           </span>
         </div>
       )}
+      {/* an image dropped anywhere on the page lands here (the page's DropZone hands it over) */}
       <div className="composer">
         <span className="prompt-mark">&gt;</span>
+        {images.length > 0 && (
+          <div className="composer-images" aria-label="Attached images">
+            {images.map((i) => (
+              <figure key={i.key} className={i.error ? "bad" : i.path ? "" : "loading"} title={i.error || i.name}>
+                <a href={i.preview} target="_blank" rel="noreferrer" title={`Open ${i.name}`}><img src={i.preview} alt={i.name} /></a>
+                {!i.path && !i.error && <span className="spinner" aria-label="Uploading" />}
+                <button type="button" aria-label={`Remove ${i.name}`} onClick={() => removeImage(i.key)}>×</button>
+              </figure>
+            ))}
+          </div>
+        )}
         <textarea id="composer" ref={ta} value={text} rows={1} placeholder={placeholder}
-          onChange={(e) => { setText(e.target.value); setPick(0); }} onKeyDown={onKey} />
+          onChange={(e) => { setText(e.target.value); setPick(0); }} onKeyDown={onKey} onPaste={onPaste} />
         <div className="composer-bar">
+          <button type="button" className="composer-attach" aria-label="Attach an image" title="Attach an image (or paste or drop one)"
+            onClick={() => picker.current?.click()}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2.5" /><circle cx="9" cy="10" r="1.8" /><path d="m21 16-5-5-9 9" />
+            </svg>
+          </button>
+          <input ref={picker} type="file" accept={IMAGE_TYPES.join(",")} multiple hidden
+            onChange={(e) => { addImages([...(e.target.files || [])]); e.target.value = ""; }} />
           {setAutonomous && setAutoMinutes && <AutoPill state={auto ?? { on: !!autonomous, minutes: autoMinutes ?? null, until: autoUntil }}
             setOn={setAutonomous} setMinutes={setAutoMinutes} />}
           <span className="grow" />
           <div className="send-actions">
           <ModelPicker variant="quiet" named value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on" />
           {onStop && <button type="button" className="btn sm ghost" onClick={onStop} title="Stop the current turn">Stop</button>}
-          <button type="button" className="btn primary sm" onClick={() => submitText(text)} disabled={!text.trim() || sending}
+          <button type="button" className="btn primary sm" onClick={() => submitText(text)} disabled={(!text.trim() && !ready.length) || sending || uploading}
             title={redirect ? "Stop the current turn and send this instead" : waiting ? "Send your answer" : "Send"}>
             {sending ? <span className="spinner" /> : null} {redirect ? "Send & redirect" : "Send"}
           </button>

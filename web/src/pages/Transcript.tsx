@@ -4,14 +4,36 @@ import { useEffect, useState } from "react";
 import { api, Job, Message, Part } from "../api";
 import { dur, Icon, Markdown, money, Monkey } from "../ui";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
-import { AutoMark, short } from "./Composer";
+import { attachmentUrl, AutoMark, short } from "./Composer";
 
 // The conversation as it reads: messages, the steps the agent took (folded once done), its jobs.
+
+/** The images a message attached (the server names each on a line of its own, then says how to open them), and the
+ *  words the person wrote without those lines. */
+function attachedImages(t: string): { words: string; images: string[] } {
+  const images: string[] = [];
+  const words = t.split("\n").filter((ln) => {
+    const m = ln.match(/^\[Image attached: (.+)\]$/);
+    if (m) { images.push(m[1]); return false; }
+    return !(images.length && /^\(The person attached (this image|these images)/.test(ln));
+  }).join("\n").trim();
+  return { words, images };
+}
 
 export function MessageView({ m, jobById, live = false }: { m: Message; jobById: Record<string, Job>; live?: boolean }) {
   const text = (ps: Part[]) => ps.filter((p) => p.type === "text").map((p) => p.text || "").join("\n");
   if (m.hidden) return null;
-  if (m.role === "user") return <div className="msg-user" aria-label="You wrote"><div>{text(m.parts)}</div></div>;
+  if (m.role === "user") {
+    const { words, images } = attachedImages(text(m.parts));
+    return (
+      <div className="msg-user" aria-label="You wrote"><div>
+        {images.length > 0 && <div className="msg-images">{images.map((p) => (
+          <a key={p} href={attachmentUrl(p)} target="_blank" rel="noreferrer"><img src={attachmentUrl(p)} alt="Attached image" loading="lazy" /></a>
+        ))}</div>}
+        {words}
+      </div></div>
+    );
+  }
   if (m.role === "synthetic") {
     return <SynthLine text={text(m.parts)} />;
   }

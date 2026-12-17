@@ -1379,8 +1379,9 @@ def neutral(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
                                     "input": asked["input"]})
                     state = t.get("state")
                     output = t.get("output") if state == "completed" else f"Error: {t.get('error') or state}"
+                    image = ((t.get("metadata") or {}).get("image") or {}).get("path") if state == "completed" else None
                     results.append({"type": "tool_result", "id": t["call_id"], "output": output or "",
-                                    "is_error": state != "completed"})
+                                    "is_error": state != "completed", **({"image": image} if image else {})})
             if not content:
                 continue
             native = m.get("native")

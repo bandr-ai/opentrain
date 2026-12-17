@@ -15,12 +15,12 @@ export function Dock({ models, about, setAbout, placeholder }: {
   const [autonomous, setAutonomous] = useAutonomousDefault();
   const [autoMinutes, setAutoMinutes] = useAutoMinutesDefault();
 
-  const start = async (text: string) => {
+  const start = async (text: string, images: string[] = []) => {
     const metadata = { ...(about ? { about } : {}), ...(autonomous ? { autonomous: true, ...(autoMinutes ? { auto_minutes: autoMinutes } : {}) } : {}) };
     const s = await api.post<Session>("/api/session", {
       ...(model ? { model } : {}), ...(Object.keys(metadata).length ? { metadata } : {}),
     });
-    await send(s.id, text, commands);
+    await send(s.id, text, commands, images);
     reloadSessions();
     go("c", s.id);
   };

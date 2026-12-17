@@ -189,3 +189,99 @@ export function ClimbDither() {
     </div>
   );
 }
+
+/* A model's own hill, for its card on home: one peak per version from the base on, each as high as its pass rate,
+   drawn as lit greyscale ridges the shader dithers (like the hero's hill), with the trail between the peaks and the
+   flag on the version in use drawn crisp over it. A version that did worse is a real dip. It holds still; while its
+   card is hovered the trail draws itself up to the flag. Past the first few cards on a page (each shader is a WebGL
+   canvas, and a browser keeps only so many) the same ridges are drawn as plain SVG. */
+const MW = 300, MH = 126, FOOT = MH - 2, SKY = 26;
+
+type Step = { name: string; passed: number; tasks: number };
+
+function peaks(steps: Step[]) {
+  const n = Math.max(1, steps.length);
+  const edge = n === 2 ? 78 : 56, span = MW - 2 * edge;
+  return steps.map((s, k) => {
+    const rate = s.tasks ? s.passed / s.tasks : 0;
+    const x = n === 1 ? MW / 2 : edge + (span * k) / (n - 1);
+    return { ...s, x, y: FOOT - 8 - rate * (FOOT - 8 - SKY), rate };
+  });
+}
+
+/** A peak's outline: a smooth bump on the ground line, as wide as the gap to its neighbours allows. */
+function bump(x: number, y: number, half: number) {
+  const l = x - half, r = x + half;
+  return `M${l.toFixed(1)} ${FOOT} C${(l + half * 0.55).toFixed(1)} ${FOOT} ${(x - half * 0.35).toFixed(1)} ${y.toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)}`
+    + ` C${(x + half * 0.35).toFixed(1)} ${y.toFixed(1)} ${(r - half * 0.55).toFixed(1)} ${FOOT} ${r.toFixed(1)} ${FOOT} Z`;
+  // (a peak's sides are steep near the top and flatten into the ground, like the hero's ridges)
+}
+
+function ridges(ps: ReturnType<typeof peaks>) {
+  const half = ps.length > 1 ? Math.min(104, Math.max(44, (ps[1].x - ps[0].x) * 0.85)) : 104;
+  return ps.map((p, k) => ({ d: bump(p.x, p.y, half), top: p.y, lit: Math.round(110 + ((k + 1) / ps.length) * 145) }));
+}
+
+function hillImage(ps: ReturnType<typeof peaks>) {
+  const s = 3;
+  const rs = ridges(ps);
+  const grads = rs.map((r, k) => `<linearGradient id="m${k}" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="${r.top.toFixed(1)}" y2="${(r.top + 44).toFixed(1)}">`
+    + `<stop offset="0" stop-color="rgb(${r.lit},${r.lit},${r.lit})"/><stop offset="1" stop-color="#000"/></linearGradient>`).join("");
+  const fills = rs.map((r, k) => `<path d="${r.d}" fill="url(#m${k})"/>`).join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${MW * s}" height="${MH * s}" viewBox="0 0 ${MW} ${MH}">`
+    + `<defs>${grads}</defs><rect width="${MW}" height="${MH}" fill="#000"/>${fills}</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+export function ModelHill({ steps, flag, shader, label }: { steps: Step[]; flag?: string | null; shader: boolean; label: string }) {
+  const { back, dim } = useInk();
+  const s = getComputedStyle(document.documentElement);
+  const v = (k: string, d: string) => s.getPropertyValue(k).trim() || d;
+  const ps = peaks(steps.length ? steps : [{ name: "base", passed: 0, tasks: 0 }]);
+  const img = hillImage(ps);
+  const top = ps.find((p) => p.name === flag) || ps[ps.length - 1];
+  const trail = ps.map((p, k) => `${k ? "L" : "M"}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
+  const id = `mh-${label.replace(/[^a-z0-9]/gi, "")}`;
+  return (
+    <span className="model-hill" role="img" aria-label={label}>
+      {shader
+        ? <ImageDithering className="model-hill-px" image={img} colorBack={v("--sunken", back)} colorFront={v("--muted", dim)}
+            colorHighlight={v("--text", "#ece9e4")} type="4x4" size={2} colorSteps={2} fit="contain" speed={0} />
+        : <svg className="model-hill-px" viewBox={`0 0 ${MW} ${MH}`} preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+            <defs>{ridges(ps).map((r, k) => (
+              <linearGradient key={k} id={`${id}-g${k}`} gradientUnits="userSpaceOnUse" x1="0" x2="0" y1={r.top} y2={r.top + 44}>
+                <stop offset="0" stopColor="var(--muted)" stopOpacity={0.25 + 0.5 * (r.lit - 110) / 145} />
+                <stop offset="1" stopColor="var(--muted)" stopOpacity="0" />
+              </linearGradient>))}</defs>
+            {ridges(ps).map((r, k) => <path key={k} d={r.d} fill={`url(#${id}-g${k})`} />)}
+          </svg>}
+      <svg className="model-hill-trail" viewBox={`0 0 ${MW} ${MH}`} preserveAspectRatio="xMidYMid meet" fill="none" aria-hidden="true">
+        <mask id={`${id}-reveal`} maskUnits="userSpaceOnUse" x="-20" y="-20" width={MW + 40} height={MH + 40}>
+          <path d={trail} pathLength={1} className="model-hill-reveal" />
+        </mask>
+        <path d={trail} className="rv-trail" mask={`url(#${id}-reveal)`} />
+        {ps.map((p) => <circle key={p.name} cx={p.x} cy={p.y} r={p === top ? 3.4 : 2.6}
+          className={p === top ? "model-hill-dot is-top" : "model-hill-dot"} />)}
+        <g className="rv-flag model-hill-flag" transform={`translate(${top.x.toFixed(1)} ${(top.y - 3).toFixed(1)})`}>
+          <path d="M0 0V-19" className="rv-flag-pole" />
+          <path d="M0 -19L12 -14.5L0 -10Z" className="rv-flag-cloth" />
+        </g>
+      </svg>
+    </span>
+  );
+}
+
+/** Sealed tasks nothing has been scored on yet: the hill is still to climb, so it is only a dashed outline over the
+ *  ground, with no trail and no flag. */
+export function BaseCamp() {
+  const d = bump(MW / 2, SKY + 14, 120);
+  return (
+    <span className="model-hill" aria-hidden="true">
+      <svg className="model-hill-px" viewBox={`0 0 ${MW} ${MH}`} preserveAspectRatio="xMidYMid meet" fill="none">
+        <path d={`M0 ${FOOT}H${MW}`} className="base-camp-ground" />
+        <path d={d} className="base-camp-peak" />
+        <circle cx={MW / 2 - 120} cy={FOOT} r="3" className="model-hill-dot" />
+      </svg>
+    </span>
+  );
+}
