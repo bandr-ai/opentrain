@@ -178,6 +178,30 @@ def test_a_call_the_shutdown_cut_off_after_it_began_is_not_run_again(tmp_path):
     assert asyncio.run(after.once(waiting, again)).output == "started"
 
 
+def test_a_call_resumed_under_a_new_id_is_told_it_was_interrupted_once(tmp_path):
+    """A resumed Claude Code session re-issues the call cut by a restart under a new tool-use id: it is told the
+    original was interrupted instead of run; sent again after that, it runs."""
+    import asyncio
+
+    from opentrain.kernel.loop import Repeats
+    from opentrain.kernel.store import Store
+    from opentrain.kernel.tool import ToolResult
+
+    args, ran = {"steps": 4}, []
+    same = Repeats.key("ses", "job_start", args, "")
+    Store(tmp_path).create("repeat", {"id": Repeats.key("ses", "job_start", args, "toolu_A"), "made": 0.0,
+                                      "same": same})  # in flight when the server stopped
+    after = Repeats(Store(tmp_path))
+
+    async def launch():
+        ran.append(1)
+        return ToolResult("started")
+
+    told = asyncio.run(after.once(Repeats.key("ses", "job_start", args, "toolu_B"), launch, same))
+    assert "in progress when the server restarted" in told.output and told.metadata["error"] and ran == []
+    assert asyncio.run(after.once(Repeats.key("ses", "job_start", args, "toolu_C"), launch, same)).output == "started"
+
+
 def test_every_operation_is_costly_read_or_a_cheap_write():
     """A new operation must be sorted, or a costly one would run twice on a replay (``Repeats`` checks ``COSTLY``)."""
     from opentrain.ot import CHEAP_WRITES, COSTLY, HELP, READS, VERBS

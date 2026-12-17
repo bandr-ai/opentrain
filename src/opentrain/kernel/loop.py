@@ -92,6 +92,9 @@ REPEAT_WINDOW = 120.0
 
 RESTARTED_CALL = ("This same call was in progress when the server restarted, so it may have started work. Check `jobs` "
                   "(and `gpus`) before calling it again; nothing ran now.")
+RESTARTED_SAME = ("A call with this operation and these arguments was in progress when the server restarted ({ago} s "
+                  "ago, made {made} s ago), so it may have started work; nothing ran now. Check `jobs` (and `gpus`) "
+                  "and its results before running it again: sent again, it runs.")
 
 
 class Repeats:
@@ -108,7 +111,9 @@ class Repeats:
     Calls are kept in the project store (``repeat`` rows: when made and ended, and the result), so a call replayed
     on reconnect after a server restart does not run twice either. One still in flight when the server stopped is
     marked interrupted on startup, and the same call again is told so instead of run; so is one the server's
-    shutdown cut off once its tool had begun (``stopping``, ``begin``), rather than being forgotten as failed."""
+    shutdown cut off once its tool had begun (``stopping``, ``begin``), rather than being forgotten as failed. A
+    resumed CLI session re-issues such a call under a new id: the first call with its operation and arguments
+    (``same``) is told it was interrupted, and a call after that runs."""
 
     def __init__(self, store: Any, window: float = REPEAT_WINDOW,
                  stopping: Callable[[], bool] = lambda: False) -> None:
@@ -130,7 +135,8 @@ class Repeats:
         parts = [sid, "id", call_id] if call_id else [sid, name, json.dumps(args, sort_keys=True, default=str)]
         return "repeat_" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
 
-    async def once(self, key: str | None, call: Any) -> ToolResult:
+    async def once(self, key: str | None, call: Any, same: str | None = None) -> ToolResult:
+        """``same``: the key of the call's chat, operation and arguments without its id."""
         if key is None:
             return await call()
         now = _now()
@@ -145,9 +151,14 @@ class Repeats:
             if row.get("interrupted"):
                 return ToolResult(RESTARTED_CALL, title="not run again", metadata={"error": True})
             return self._again(now - row["made"], row["output"], row.get("title"), row.get("metadata") or {})
+        if same and (cut := next((r for r in self.store.find("repeat")
+                                  if r.get("same") == same and r.get("interrupted") and not r.get("told")), None)):
+            self.store.update("repeat", cut["id"], {"told": True})
+            return ToolResult(RESTARTED_SAME.format(ago=round(now - cut["ended"]), made=round(now - cut["made"])),
+                              title="not run again", metadata={"error": True})
         fut = asyncio.get_running_loop().create_future()
         self.running[key] = (now, fut)
-        self.store.create("repeat", {"id": key, "made": now})
+        self.store.create("repeat", {"id": key, "made": now, "same": same})
         try:
             res = await call()
         except BaseException as exc:
@@ -957,7 +968,8 @@ class Runner:
         made again through the bridge runs once (``Repeats``, ``repeat_id``)."""
         op, op_args = self._resolve(name, args)[:2]
         key = Repeats.key(sid, op, op_args, repeat_id)
-        return await self.repeats.once(key, lambda: self._external_tool_call(sid, name, args, call_id, key))
+        return await self.repeats.once(key, lambda: self._external_tool_call(sid, name, args, call_id, key),
+                                       Repeats.key(sid, op, op_args, ""))
 
     async def _external_tool_call(self, sid: str, name: str, args: dict[str, Any], call_id: str,
                                   key: str | None) -> ToolResult:
@@ -1012,7 +1024,8 @@ class Runner:
         runs once (``Repeats``)."""
         op, op_args = self._resolve(name, args)[:2]
         key = Repeats.key("outside", op, op_args, repeat_id)
-        return await self.repeats.once(key, lambda: self._outside_call(name, args, key))
+        return await self.repeats.once(key, lambda: self._outside_call(name, args, key),
+                                       Repeats.key("outside", op, op_args, ""))
 
     async def _outside_call(self, name: str, args: dict[str, Any], key: str | None) -> ToolResult:
         sid = self.outside_session()
