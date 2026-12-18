@@ -76,6 +76,39 @@ def test_a_traceback_cut_to_its_tail_still_counts_as_a_crash():
     assert failures.crash_in_log(["Training complete. Error: 0.1"]) is None
 
 
+IGNORED_AT_SHUTDOWN = [
+    "Exception ignored in: <function _MultiProcessingDataLoaderIter.__del__ at 0x7f2a1c3b5e40>",
+    "Traceback (most recent call last):",
+    '  File "/usr/lib/python3.11/site-packages/torch/utils/data/dataloader.py", line 1479, in __del__',
+    "    self._shutdown_workers()",
+    "AttributeError: '_MultiProcessingDataLoaderIter' object has no attribute '_workers_status'",
+]
+
+
+def test_an_error_python_printed_and_ignored_at_shutdown_is_not_a_crash():
+    assert failures.crash_in_log(["step 100/100", "saved adapter to out/", *IGNORED_AT_SHUTDOWN]) is None
+    atexit = ["Error in atexit._run_exitfuncs:", "Traceback (most recent call last):",
+              '  File "/x/wandb/sdk/wandb_run.py", line 2310, in _atexit_cleanup', "    self._on_finish()",
+              "ValueError: I/O operation on closed file", "During handling of the above exception, another "
+              "exception occurred:", "Traceback (most recent call last):", '  File "/x/a.py", line 1, in f',
+              "OSError: broken pipe"]
+    assert failures.crash_in_log(["done", *atexit]) is None
+    assert failures.crash_in_log(["done", "Exception ignored in: <object repr() failed>",
+                                  "TypeError: 'NoneType' object is not callable"]) is None
+    # a real crash still fails, before or after the ignored one
+    crash = ["Traceback (most recent call last):", '  File "/root/train.py", line 88, in <module>', "    main()",
+             "ValueError: bad shape"]
+    assert failures.crash_in_log(["step 3", *crash, *IGNORED_AT_SHUTDOWN]) == "ValueError: bad shape"
+    assert failures.crash_in_log(["step 3", *IGNORED_AT_SHUTDOWN, *crash]) == "ValueError: bad shape"
+
+
+def test_a_run_that_exits_0_with_an_ignored_shutdown_error_succeeds(env):
+    script = env.dir / "noise.txt"
+    script.write_text("\n".join(["step 10/10", *IGNORED_AT_SHUTDOWN]) + "\n")
+    jid = _run(env, title="train", command=f"cat {script}")
+    assert _wait(env, jid)["state"] == "succeeded"
+
+
 # ------------------------------------------------------------------ why it failed
 
 def test_a_step_counter_is_not_an_http_status_and_a_crash_beats_a_later_line():
