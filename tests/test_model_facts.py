@@ -301,3 +301,97 @@ def test_max_new_tokens_comes_from_measured_answer_lengths_and_rank_and_lr_stay_
     assert lens == [250] * 5 and whose == "Qwen/Qwen3-4B's own answers on gsm"
     lens, whose = answer_lengths(state, "other", "Qwen/Qwen3-4B", ["a" * 40])
     assert lens == [10] and whose == "the reference answers of other"
+
+
+# ------------------------------------------------------------------ how evals decode
+
+
+def test_greedy_stays_for_plain_evals_and_a_thinking_dataset_samples_as_the_model_advises(tmp_path, monkeypatch):
+    from opentrain.data import datasets as dsm
+    from opentrain.evals import datasets as evals
+    from opentrain.kernel import complete as cm
+    from opentrain.recipes.backends import batch_gen
+    from opentrain.recipes.backends import modal_backend as mb
+
+    def hub(url, timeout=15):
+        if url.endswith("generation_config.json"):
+            return {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "do_sample": True}
+        raise OSError("offline")
+
+    monkeypatch.setattr(models, "_fetch", hub)
+    assert models.sampling_for("Qwen/Qwen3-8B", "sampled") == {
+        "params": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "seed": models.EVAL_SEED},
+        "basis": "Qwen/Qwen3-8B's generation_config.json"}
+    assert models.sampling_for("Qwen/Qwen3-8B", None)["params"] == {"temperature": 0}
+    assert models.sampling_for(None, "sampled")["params"] == {"temperature": 0}  # an API model decodes its own way
+    monkeypatch.setattr(models, "_fetch", lambda url, timeout=15: (_ for _ in ()).throw(OSError("offline")))
+    s = models.sampling_for("acme/unread-4b", "sampled")
+    assert s["params"]["temperature"] == models.ASSUMED_SAMPLING["temperature"] and s["basis"].startswith("assumed")
+    # settings that compare: an old greedy eval still compares with a new greedy one; a sampled one does not
+    assert evals.settings({"thinking": False, "max_tokens": 64}) == evals.settings({"max_tokens": 64,
+                                                                                    "decoding": "greedy"})
+    assert evals.settings({"thinking": True, "decoding": "sampled"}) != evals.settings({"thinking": True})
+    assert "decoding sampled" in evals._describe(evals.settings({"thinking": True, "decoding": "sampled"}))
+    # a batched eval sends the dataset's decoding and records it
+    sent = {}
+
+    def generate(spec, convs, *, timeout_s):
+        sent.update(spec)
+        yield {"event": "app", "app_id": "ap-1", "gpus": ["L40S"]}
+        yield {"event": "loaded", "seconds": 1}
+        yield {"event": "rows", "start": 0, "seconds": 1.0,
+               "answers": [{"text": "ok", "input_tokens": 1, "output_tokens": 1} for _ in convs]}
+        yield {"event": "done", "seconds": 2}
+
+    monkeypatch.setattr(mb, "batch_generate", generate)
+    ds = dsm.Datasets(tmp_path)
+    ds.add("d", [{"prompt": f"say {i}", "completion": "ok"} for i in range(3)], heldout=1.0)
+    ds.update_meta("d", grader={"type": "exact"}, inference={"thinking": True, "max_tokens": 512,
+                                                              "decoding": "sampled"})
+    rec = evals.run(tmp_path, tmp_path, "d", "modal/Qwen/Qwen3-8B")
+    assert sent["sampling"]["seed"] == models.EVAL_SEED and sent["sampling"]["temperature"] > 0
+    assert rec["decoding"]["params"] == sent["sampling"] and rec["inference"]["decoding"] == "sampled"
+    assert batch_gen.sampling_kwargs(sent) == {**sent["sampling"], "max_tokens": 512}
+    assert batch_gen.sampling_kwargs({"max_tokens": 8}) == {"temperature": 0.0, "max_tokens": 8}
+    # a request to a server carries the same fields
+    bodies = []
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": "hi"}}]}).encode()
+
+    monkeypatch.setattr(cm.urllib.request, "urlopen", lambda req, timeout: bodies.append(json.loads(req.data)) or Resp())
+    from opentrain.evals.registry import Registry
+
+    v = Registry(tmp_path).add(run_id=None, base_model="b", backend="local", checkpoint="x",
+                               serving={"base_url": "http://127.0.0.1:9/v1", "model": "m"})
+    cm.complete(v.version, [{"role": "user", "content": "hi"}], state=tmp_path, sampling={"temperature": 0.7, "seed": 0})
+    cm.complete(v.version, [{"role": "user", "content": "hi"}], state=tmp_path)
+    assert bodies[0]["temperature"] == 0.7 and bodies[0]["seed"] == 0 and bodies[1]["temperature"] == 0
+    assert cm.open_base(v.version, tmp_path) == "b" and cm.open_base("modal/Qwen/Qwen3-8B") == "Qwen/Qwen3-8B"
+    assert cm.open_base("anthropic/claude-x") is None
+
+
+def test_turning_thinking_on_samples_by_default_and_decoding_can_be_set(live):
+    c = live.client(live.proj)
+    rows = "".join(json.dumps({"question": f"item {i}", "answer": f"yes-{i}"}) + "\n" for i in range(40))
+    c.post("/api/dataset/t/upload", {"filename": "t.jsonl", "content": rows})
+
+    def edit(**inference):
+        r = c.post("/api/outside/call", {"name": "dataset_edit", "input": {"name": "t", "inference": inference}})
+        return r["is_error"], r["output"]
+
+    err, out = edit(thinking=True)
+    assert not err and json.loads(out)["inference"]["decoding"] == "sampled"
+    err, out = edit(thinking=False)
+    assert not err and "decoding" not in json.loads(out)["inference"]  # greedy: no key, as before
+    err, out = edit(thinking=True, decoding={"temperature": 0.7, "top_p": 0.8})
+    assert not err and json.loads(out)["inference"]["decoding"] == {"temperature": 0.7, "top_p": 0.8}
+    err, out = edit(thinking=True, decoding="beam")
+    assert err and "inference.decoding" in out

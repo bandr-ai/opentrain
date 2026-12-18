@@ -33,8 +33,9 @@ def llm_kwargs(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def sampling_kwargs(spec: dict[str, Any]) -> dict[str, Any]:
-    """Greedy, up to the dataset's ``max_tokens``: what every eval request asks a server for."""
-    return {"temperature": 0.0, "max_tokens": int(spec["max_tokens"])}
+    """Up to the dataset's ``max_tokens``, decoded as every eval request asks a server: greedy, or the dataset's
+    sampling (``spec["sampling"]``: ``models.sampling_for``'s, with its seed)."""
+    return {**(spec.get("sampling") or {"temperature": 0.0}), "max_tokens": int(spec["max_tokens"])}
 
 
 def chat_kwargs(spec: dict[str, Any]) -> dict[str, Any]:

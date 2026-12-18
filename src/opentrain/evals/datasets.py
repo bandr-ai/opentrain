@@ -270,6 +270,11 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     if split == "heldout":
         _seal(state, directory, dataset, spec, inference)
     max_tokens = int(inference.get("max_tokens") or 2048)
+    from opentrain.kernel.complete import open_base
+    from opentrain.recipes.models import sampling_for
+
+    # greedy unless the dataset samples (thinking models loop under greedy decoding): recorded with the eval
+    decoding = sampling_for(open_base(target, state), inference.get("decoding"))
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     lock = threading.Lock()
     st: dict[str, Any] = {"done": 0, "streak": 0, "answered": None, "over": False, "gpu_usd": 0.0}
@@ -315,7 +320,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
 
     def ask(row: dict[str, Any]) -> Completion:
         return complete(target, prompt_of(with_system(row, conf["system"])), state=state, max_tokens=max_tokens,
-                        thinking=inference.get("thinking"), probe=False)
+                        thinking=inference.get("thinking"), probe=False, sampling=decoding["params"])
 
     def why_stop(deadline: float, stall: float | None) -> str | None:
         """Why the eval must stop now, or None: a cancel, a server down, the deadline, no answer for too long."""
@@ -352,7 +357,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                 convs = [with_prompt(p, c) for c in convs]
             deadline = t0 + deadline_seconds(len(rows), BATCH_ROWS, max_tokens)
             futs, why = _batched(target, plan, rows, convs, inference, pool, one, st, meter,
-                                 deadline=deadline, why_stop=why_stop)
+                                 deadline=deadline, why_stop=why_stop, sampling=decoding["params"])
         else:
             deadline = t0 + deadline_seconds(len(rows), workers, max_tokens)
             try:
@@ -399,7 +404,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                            "comes from one version of the grader")
     record = {"id": eid, "dataset": dataset, "target": target, "split": split, "grader": spec, "time": time.time(),
               **({"session_id": session_id} if session_id else {}),  # the chat it ran in: the gate's tries
-              "inference": settings(inference),
+              "inference": settings(inference), "decoding": decoding,
               "answered": "one batch on Modal" if plan else f"{workers} requests at a time",
               "summary": summary, **({"heldout_sha": held_sha} if held_sha else {}),
               # the grader's code as well as its spec: a reward file edited in place makes these verdicts stale
@@ -421,7 +426,8 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
 def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], convs: list[list[dict[str, str]]],
              inference: dict[str, Any], pool: ThreadPoolExecutor, one: Callable[..., dict[str, Any]],
              st: dict[str, Any], meter: Meter | None, *, deadline: float,
-             why_stop: Callable[[float, float | None], str | None]) -> tuple[list[Any], str | None]:
+             why_stop: Callable[[float, float | None], str | None],
+             sampling: dict[str, Any] | None = None) -> tuple[list[Any], str | None]:
     """Answer every row in one batch on Modal (``modal_backend.batch_generate``) and hand each part of answers to
     ``one`` to be graded here as it arrives. Returns the rows' futures and why it stopped early (None: every row
     was answered). Only prompts go to Modal; references and grading stay here. The GPU's time is recorded as
@@ -432,7 +438,8 @@ def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], conv
     look_up(plan["base"])  # its own context, read once from the Hub: vLLM refuses a longer one
     base, max_tokens = plan["base"], int(inference.get("max_tokens") or 2048)
     spec = {"base": base, "adapter": plan["adapter"], "max_tokens": max_tokens, "max_model_len": serve_context(base),
-            "chat_template_kwargs": template_kwargs(base, inference.get("thinking")), "chunk": BATCH_ROWS}
+            "chat_template_kwargs": template_kwargs(base, inference.get("thinking")), "chunk": BATCH_ROWS,
+            **({"sampling": sampling} if sampling else {})}
     rid = None
     if meter is not None:
         rid = meter.ledger.reserve(mb.eval_estimate(base, len(rows), max_tokens), f"{meter.what} (Modal GPU)",
@@ -548,13 +555,20 @@ def list_evals(state: Path, dataset: str | None = None, target: str | None = Non
 
 
 def settings(inference: dict[str, Any] | None) -> dict[str, Any]:
-    """How a model answered: the same for every model an eval compares (older evals recorded none: the defaults)."""
+    """How a model answered: the same for every model an eval compares (older evals recorded none: the defaults).
+    ``decoding`` only when it is not greedy (``sampled``: the model's own sampling settings with a fixed seed, or a
+    dict of them), so evals from before it was recorded, all greedy, still compare."""
     inference = inference or {}
-    return {"max_tokens": int(inference.get("max_tokens") or 2048), "thinking": bool(inference.get("thinking"))}
+    out = {"max_tokens": int(inference.get("max_tokens") or 2048), "thinking": bool(inference.get("thinking"))}
+    if inference.get("decoding") not in (None, "", "greedy"):
+        out["decoding"] = inference["decoding"]
+    return out
 
 
 def _describe(s: dict[str, Any]) -> str:
-    return f"max_tokens {s['max_tokens']}, thinking {'on' if s['thinking'] else 'off'}"
+    d = s.get("decoding")
+    return (f"max_tokens {s['max_tokens']}, thinking {'on' if s['thinking'] else 'off'}"
+            + (f", decoding {d if isinstance(d, str) else json.dumps(d, sort_keys=True)}" if d else ""))
 
 
 class Scan:

@@ -399,7 +399,18 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
         asked = int(inference.get("max_tokens") or (THINKING_MAX_TOKENS if thinking else 2048))
         if not 1 <= asked <= 32768:
             raise ToolError(f"inference.max_tokens must be from 1 to 32768; got {asked}")
-        clean = {"thinking": thinking, "max_tokens": asked}
+        # greedy decoding loops a thinking model (its card advises sampling), so with thinking on evals sample by
+        # default; a dataset already scored keeps how it decoded unless asked otherwise
+        was = (_err(ds.meta)(name).get("inference") or {}).get("decoding") if _evaluated(ctx, name) else None
+        decoding = inference.get("decoding", was if _evaluated(ctx, name) else "sampled" if thinking else "greedy")
+        if not (decoding in (None, "greedy", "sampled") or (
+                isinstance(decoding, dict) and decoding and set(decoding) <= {"temperature", "top_p", "top_k", "min_p",
+                                                                              "seed"}
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in decoding.values()))):
+            raise ToolError("inference.decoding is greedy, sampled, or {temperature, top_p, top_k, min_p, seed}; got "
+                            f"{decoding!r}")
+        clean = {"thinking": thinking, "max_tokens": asked,
+                 **({"decoding": decoding} if decoding not in (None, "greedy") else {})}
         if _evaluated(ctx, name) and settings(clean) != settings(_err(ds.meta)(name).get("inference")):
             raise ToolError(frozen_message(name, "inference settings", sealed_scoring(ctx.project.state, name)))
         _err(ds.update_meta)(name, inference=clean)
@@ -2022,8 +2033,10 @@ def tools() -> list[Tool]:
           "number|judge|command|python, rubric, pattern, model, command, path, threshold}; python: a .py file "
           "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL; command: prints a 0-1 score, "
           "or set exit_code: true; a grader that passes an empty or wrong answer is refused. remove_ids: rows to "
-          "remove; label: reference answers ({row_id: answer}); `inference` ({thinking: bool, max_tokens}): how "
-          "every model answers this dataset in evals, the same for the base and each trained version. delete: true removes "
+          "remove; label: reference answers ({row_id: answer}); `inference` ({thinking: bool, max_tokens, decoding}): how "
+          "every model answers this dataset in evals, the same for the base and each trained version; decoding is "
+          "greedy, sampled (the model's own generation_config sampling, fixed seed; the default with thinking on) "
+          "or {temperature, top_p, top_k, min_p, seed}. delete: true removes "
           "a dataset made by mistake (one with no held-out eval on record).",
           S({"name": {"type": "string"}, "description": {"type": "string"}, "system": {"type": "string"},
              "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}}, "inference": obj,

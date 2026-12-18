@@ -759,6 +759,51 @@ def search_cards(query: str, limit: int = 10) -> list[dict[str, Any]]:
     return out
 
 
+SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p", "repetition_penalty")
+ASSUMED_SAMPLING = {"temperature": 0.6, "top_p": 0.95}
+"""Sampling for a model whose generation_config.json could not be read: what thinking models' cards advise (Qwen3,
+DeepSeek-R1), said as assumed wherever it is used."""
+EVAL_SEED = 0
+"""The seed every sampled eval answer is drawn with, so a rerun draws the same answers."""
+
+
+def generation_sampling(model_id: str) -> tuple[dict[str, Any], str]:
+    """The model's own sampling settings (its generation_config.json on the Hub: temperature, top_p, top_k, min_p,
+    repetition_penalty), cached under the OpenTrain home, and where they came from. Unreadable: ``ASSUMED_SAMPLING``,
+    and said so."""
+    base = model_id.split(":")[0].strip().strip("/")
+    path = _cache(base, "generation")
+    try:
+        got = json.loads(path.read_text())
+    except (OSError, ValueError):
+        try:
+            cfg = _fetch(f"{HF}/{urllib.parse.quote(base, safe='/')}/resolve/main/generation_config.json")
+        except (urllib.error.HTTPError, OSError, ValueError):
+            cfg = None
+        got = None if not isinstance(cfg, dict) else {k: cfg[k] for k in SAMPLING_KEYS
+                                                       if isinstance(cfg.get(k), (int, float))}
+        if got is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(got))
+    if got and got.get("temperature"):
+        return got, f"{base}'s generation_config.json"
+    return dict(ASSUMED_SAMPLING), f"assumed: no sampling settings read from {base}'s generation_config.json"
+
+
+def sampling_for(model_id: str | None, decoding: Any) -> dict[str, Any]:
+    """How an eval decodes (``inference.decoding``): ``{"params": request fields, "basis": why}``. Greedy (the default,
+    and every model OpenTrain does not serve: the provider decodes its own way) is temperature 0. ``sampled``: the
+    model's own sampling settings (``generation_sampling``) with ``EVAL_SEED``. A dict: those settings, as given."""
+    if not model_id:
+        return {"params": {"temperature": 0}, "basis": "greedy, or the provider's own decoding where it sets one"}
+    if isinstance(decoding, dict):
+        return {"params": {"seed": EVAL_SEED, **decoding}, "basis": "the dataset's inference.decoding"}
+    if decoding != "sampled":
+        return {"params": {"temperature": 0}, "basis": "greedy"}
+    params, basis = generation_sampling(model_id)
+    return {"params": {**params, "seed": EVAL_SEED}, "basis": basis}
+
+
 def cached(model_id: str) -> dict[str, Any] | None:
     """What ``resolve`` read about a model before, without asking the Hub."""
     try:
