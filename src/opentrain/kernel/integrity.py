@@ -131,6 +131,44 @@ def boilerplate(texts: list[str], n: int = N) -> set[tuple[str, ...]]:
     return {g for g, c in counts.items() if c >= floor}
 
 
+def reference_template(refs: list[str]) -> set[tuple[str, ...]]:
+    """The answer format held-out references share ("The answer is", a fixed closing line), learned from the
+    held-out references alone: a training answer cannot add to it, so however often one is copied it is never
+    taken for the format. Subtracted from each reference before it is compared (``own_ngrams``)."""
+    return boilerplate([r for r in refs if r])
+
+
+def shed(touched: dict[int, dict[Any, list[int]]], sizes: dict[int, int] | list[int],
+         overlap: float = OVERLAP, drop: set[int] | None = None) -> set[int]:
+    """The training rows to take out so no held-out text stays covered ``overlap`` or more. ``touched``: for each
+    held-out text, each of its parts (an n-gram, a word) that training repeats, and the rows that repeat it;
+    ``sizes``: how many parts each text has. Of the rows covering a text over the bar, the ones that repeat most
+    of it go first, until it is under; a row that only shares a phrase or two with it stays. ``drop``: rows
+    already out, which cover nothing."""
+    drop = set(drop or ())
+    for i, parts in touched.items():
+        size = sizes[i]
+        if not size:
+            continue
+        rows_of = {u: {n for n in ns if n not in drop} for u, ns in parts.items()}
+        covered = sum(1 for ns in rows_of.values() if ns)
+        if covered < overlap * size:
+            continue
+        by_row: dict[int, list[Any]] = {}
+        for u, ns in rows_of.items():
+            for n in ns:
+                by_row.setdefault(n, []).append(u)
+        left = {u: len(ns) for u, ns in rows_of.items()}
+        for n in sorted(by_row, key=lambda n: (-len(by_row[n]), n)):
+            if covered < overlap * size:
+                break
+            drop.add(n)
+            for u in by_row[n]:
+                left[u] -= 1
+                covered -= left[u] == 0
+    return drop
+
+
 def contaminated(state: Path, training_file: Path) -> list[dict[str, Any]]:
     """Held-out tasks whose instruction or reference solution appears in the training file, read a line (a row) at
     a time, keeping only the held-out tasks' n-grams."""

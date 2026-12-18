@@ -304,11 +304,12 @@ def near_dedup(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
 
 def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list[Row]:
     """The held-out check the training file must pass (``evals.datasets.contamination``), row by row: a
-    held-out prompt or reference whose 13-grams are covered 50% or more by training rows takes every row that
-    shares one of them out; a held-out prompt takes out rows whose prompt equals it, normalized, whatever its length.
-    The n-grams come from each row's messages as text (``messages_text``), not its JSON."""
+    held-out prompt or reference whose 13-grams are covered 50% or more by training rows loses the rows that
+    repeat most of it until it is under (``shed``), so a row that shares one phrase with it stays; a held-out
+    prompt takes out rows whose prompt equals it, normalized, whatever its length. The n-grams come from each
+    row's messages as text (``messages_text``), not its JSON."""
     from opentrain.data.datasets import messages_text, norm_text, prompt_text
-    from opentrain.kernel.integrity import OVERLAP, Copies, boilerplate, ngrams, own_ngrams, own_run
+    from opentrain.kernel.integrity import Copies, boilerplate, ngrams, own_ngrams, own_run, reference_template, shed
 
     lines = [messages_text(ex.get("messages")) for _, ex in rows]
     # an instruction most prompts share is not a leak; learned from prompts only, so a copied answer, however
@@ -316,11 +317,12 @@ def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list
     # each side's own instruction too: an evaluation set wrapped in a prompt the training rows never use
     template = boilerplate([*(prompt_text(ex) for _, ex in rows), *(p for p, _ in heldout)]) \
         | boilerplate([p for p, _ in heldout])
+    answers = reference_template([r or "" for _, r in heldout])  # the references' own format, from them alone
     held: list[tuple[set, str]] = []
     runs: dict[int, list[str]] = {}
     for k, (prompt, ref) in enumerate(heldout):
         for label, text in (("prompt", prompt), ("reference", ref or "")):
-            g = own_ngrams(text, template) if label == "prompt" else ngrams(text)
+            g = own_ngrams(text, template if label == "prompt" else answers)
             if len(g) >= 3:
                 held.append((g, ""))
             elif label == "prompt":  # too short for n-grams: its own words, found in a row (the gate's check too)
@@ -344,10 +346,7 @@ def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list
                                                                   if m.get("role") == "user"}
         if any(t in short for t in texts) or copies.found(lines[n]):
             equal.add(n)
-    drop = set(equal)
-    for i, grams in touched.items():
-        if len(grams) / len(held[i][0]) >= OVERLAP:
-            drop.update(n for ns in grams.values() for n in ns)
+    drop = shed(touched, [len(g) for g, _ in held], drop=equal)
     return [r for n, r in enumerate(rows) if n not in drop]
 
 

@@ -655,7 +655,7 @@ def contamination(state: Path, dataset: str, training_file: Path, extra_text: st
     each row's messages as text (``messages_text``), not its JSON. ``extra_text``: more that the model learned
     from beside the file (a prompt version's own system prompt, with its few-shot examples)."""
     from opentrain.data.datasets import messages_text
-    from opentrain.kernel.integrity import OVERLAP, Copies, boilerplate, ngrams, own_ngrams, own_run
+    from opentrain.kernel.integrity import OVERLAP, Copies, boilerplate, ngrams, own_ngrams, own_run, reference_template
 
     if not training_file.exists() and not extra_text:
         return []
@@ -677,11 +677,13 @@ def contamination(state: Path, dataset: str, training_file: Path, extra_text: st
     # each side's own instruction too: an evaluation set wrapped in a prompt the training rows never use
     held_prompts = [prompt_text(r) for r in held_rows]
     template = boilerplate([*train_prompts, *held_prompts]) | boilerplate(held_prompts)
+    # the references' own format, learned from the held-out references alone, so no training answer adds to it
+    answers = reference_template([reference_of(r) or "" for r in held_rows])
     out, short = [], {}
     pasted = norm_text(extra_text)  # a system prompt holding whole rows as examples: found as text in it
     for k, r in enumerate(held_rows):
         for label, text in (("prompt", prompt_text(r)), ("reference", reference_of(r) or "")):
-            g = own_ngrams(text, template) if label == "prompt" else ngrams(text)
+            g = own_ngrams(text, template if label == "prompt" else answers)
             if len(g) >= 3 and train and len(g & train) / len(g) >= OVERLAP:
                 out.append({"id": r["id"], "what": label})
             elif label == "prompt" and norm_text(text) and (norm_text(text) in prompts or norm_text(text) in pasted):

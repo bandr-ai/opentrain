@@ -122,6 +122,31 @@ def test_a_held_out_answer_copied_into_many_training_rows_is_still_a_leak(tmp_pa
     assert evals.contamination(tmp_path, "r", tmp_path / "train.jsonl") == []
 
 
+def test_an_answer_format_the_references_share_is_not_contamination(tmp_path):
+    """Every reference opened with the same long format line, so every training answer written in that format
+    covered most of each held-out reference and the whole training set was dropped. The format is learned from
+    the held-out references alone and subtracted, in the recipe step and the gate's check alike."""
+    fmt = "Let me work through this carefully. " + words(777, 30) + " so the final answer is"
+    ds = dsm.Datasets(tmp_path)
+    ds.add("f", [{"prompt": words(i), "completion": f"{fmt} {words(1000 + i, 6)}"} for i in range(30)], heldout=0.4)
+    n_train = len(ds.rows("f"))
+    m, msgs = build(ds, tmp_path, "f")
+    step = next(s for s in m["recipe_steps"] if s["step"] == "decontaminate")
+    assert step["dropped"] == 0 and len(msgs) == n_train
+    assert evals.contamination(tmp_path, "f", tmp_path / "train.jsonl") == []
+
+
+def test_a_row_sharing_one_phrase_with_a_held_out_reference_stays_and_its_copy_goes():
+    ref = words(9, 40)
+    phrase = " ".join(ref.split()[10:23])  # one 13-word run of the reference, nothing more
+    rows = [row("first question", ref, rid="copy"), row("second question", f"as they say, {phrase}.", rid="phrase"),
+            row("third question", "unrelated", rid="other")]
+    kept, report = apply(DataRecipe.parse({"filters": ["decontaminate"]}, "dataset"), rows,
+                         {"name": "qa", "heldout": [("a held-out question nobody asked", ref)]})
+    assert [ex["id"] for _, ex in kept] == ["phrase", "other"]
+    assert report["steps"][1]["dropped"] == 1
+
+
 def test_a_held_out_prompt_copied_into_many_training_rows_is_not_learned_as_the_template(tmp_path):
     """Ten training copies of one held-out prompt once made it common enough to read as boilerplate, so the
     check subtracted it and passed. Each distinct text now counts once."""
