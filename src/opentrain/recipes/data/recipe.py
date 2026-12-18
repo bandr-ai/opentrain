@@ -350,27 +350,82 @@ def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list
     return [r for n, r in enumerate(rows) if n not in drop]
 
 
-def decontaminate(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
-    """No example whose request repeats a sealed task's instruction (6-word overlap), whatever its source. For
-    a dataset's rows: none that overlaps a held-out row (the 13-gram check), reported as a count only. The
-    words every generated task shares are left out of the match (``_own_part``)."""
-    from opentrain.recipes.research import _shingles
+SEALED_N = 8
+"""Words in a run a training request must repeat of a sealed task's own text to count towards a copy: shorter
+runs ("traceback most recent call last file") are phrases any error output shares."""
 
+
+def decontaminate(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
+    """No example whose requests repeat half or more of a sealed task's own words, whatever its source. For a
+    dataset's rows: none that overlaps a held-out row (the 13-gram check), reported as a count only. The
+    words every generated task shares, and runs most requests on either side share, are left out of the match
+    (``_own_part``, ``_sealed_template``)."""
     if "heldout" in ctx:
         return _decontaminate_rows(rows, ctx["heldout"]), "overlaps a held-out row (13-gram check)"
     sealed = ctx.get("sealed_texts") or []
     if not sealed:
         return rows, "repeats a sealed task"
-    sealed = [_own_part(t) for t in sealed]
-    common = _common_grams(sealed)
-    grams = [g for g in (_shingles(t) - common for t in sealed) if g]
+    return _decontaminate_sealed(rows, sealed), (f"repeats half or more of a sealed task's own words "
+                                                  f"({SEALED_N}-word runs)")
 
-    def repeats(ex: dict) -> bool:
-        q = set().union(*(_shingles(_own_part(_user({"messages": [m]})[:4000])) for m in ex.get("messages", [])
-                          if m.get("role") == "user"))
-        return any(q & g for g in grams)
 
-    return [(s, ex) for s, ex in rows if not repeats(ex)], "repeats a sealed task"
+def _decontaminate_sealed(rows: list[Row], sealed_texts: list[str]) -> list[Row]:
+    """The dataset path's coverage rule on coding requests: a sealed task's own words (its text without what most
+    requests share) that training requests repeat, in runs of ``SEALED_N`` words or more, are counted; at half or
+    more, the requests that repeat most of it are taken out until it is under (``shed``). A sealed task too short
+    for a run is taken out only by a request that holds its own words whole (``Copies``)."""
+    from opentrain.kernel.integrity import OVERLAP, SHORT_COPY, Copies, _words, ngrams, own_run, shed
+
+    n = SEALED_N
+    sealed = [_own_part(t) for t in sealed_texts]
+    asks = ["\n".join(_own_part(_user({"messages": [m]})[:4000]) for m in ex.get("messages") or []
+                      if m.get("role") == "user") for _, ex in rows]
+    template = _sealed_template(sealed, asks)
+    index: dict[tuple[str, ...], list[tuple[int, int]]] = {}  # an own n-gram -> (sealed task, where it starts)
+    sizes: dict[int, int] = {}
+    short: dict[int, list[str]] = {}
+    for i, text in enumerate(sealed):
+        w = _words(text)
+        shared = [False] * len(w)
+        for p in range(len(w) - n + 1):
+            if tuple(w[p:p + n]) in template:
+                shared[p:p + n] = [True] * n
+        own = {p for p in range(len(w) - n + 1) if not any(shared[p:p + n])}
+        words_own = {q for p in own for q in range(p, p + n)}
+        if words_own:
+            sizes[i] = len(words_own)
+            for p in own:
+                index.setdefault(tuple(w[p:p + n]), []).append((i, p))
+        elif len(run := own_run(text, template, n)) >= SHORT_COPY:
+            short[i] = run
+    touched: dict[int, dict[int, list[int]]] = {}  # sealed task -> its own word -> requests that repeat it
+    copies, equal = Copies(short), set()
+    for r, ask in enumerate(asks):
+        for g in ngrams(ask, n) if index else ():
+            for i, p in index.get(g, ()):
+                for q in range(p, p + n):
+                    touched.setdefault(i, {}).setdefault(q, []).append(r)
+        if copies.found(ask):
+            equal.add(r)
+    drop = shed(touched, sizes, OVERLAP, drop=equal)
+    return [row for r, row in enumerate(rows) if r not in drop]
+
+
+def _sealed_template(sealed: list[str], asks: list[str]) -> set[tuple[str, ...]]:
+    """Runs of ``SEALED_N`` words that are a template, not one task: in a fifth or more of the distinct requests
+    on both sides together (``boilerplate``), of the sealed tasks alone, or in half or more of three or more
+    sealed tasks (a few tasks from one generator)."""
+    from opentrain.kernel.integrity import _words, boilerplate
+
+    out = boilerplate([*sealed, *asks], SEALED_N) | boilerplate(sealed, SEALED_N)
+    if len(sealed) >= 3:
+        counts: dict[tuple[str, ...], int] = {}
+        for t in sealed:
+            w = _words(t)
+            for g in {tuple(w[p:p + SEALED_N]) for p in range(len(w) - SEALED_N + 1)}:
+                counts[g] = counts.get(g, 0) + 1
+        out |= {g for g, c in counts.items() if c * 2 >= len(sealed)}
+    return out
 
 
 def _own_part(text: str) -> str:
