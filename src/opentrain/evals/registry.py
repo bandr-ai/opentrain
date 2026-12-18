@@ -237,6 +237,22 @@ def _hf_id(text: str) -> bool:
     return bool(re.fullmatch(r"[\w.-]+/[\w.-]+", text or ""))
 
 
+def check_outside(source: str, kind: str = "auto") -> str:
+    """``source`` and ``kind`` as ``resolve_outside`` takes them, checked without looking anything up (so before
+    the weights exist); the source, stripped."""
+    src = (source or "").strip()
+    if kind not in ("auto", "model", "adapter"):
+        raise RegistryError("kind is auto, model or adapter")
+    if src.startswith(("/vol/", "/adapters/", "modal-volume://")):
+        if kind == "model":
+            raise RegistryError("a whole model on the Modal volume cannot be registered yet; push it to Hugging Face "
+                                "(a private repo works with HF_TOKEN) and register that")
+    elif not _hf_id(re.sub(r"^(hf://|https?://huggingface\.co/)", "", src).strip("/")):
+        raise RegistryError(f"{source!r} is neither a Hugging Face repo (org/name) nor a path on the opentrain "
+                            "Modal volume (/vol/adapters/<name>)")
+    return src
+
+
 def resolve_outside(source: str, base_model: str | None = None, kind: str = "auto") -> dict[str, Any]:
     """Check that weights made outside OpenTrain are there and say what they are, before they become a version.
 
@@ -246,16 +262,11 @@ def resolve_outside(source: str, base_model: str | None = None, kind: str = "aut
     ``adapter_config.json`` names. ``kind``: ``auto``, ``model`` or ``adapter``.
     Returns ``{checkpoint, base_model, rank, origin}`` for ``Registry.add_outside``."""
 
-    src = (source or "").strip()
-    if kind not in ("auto", "model", "adapter"):
-        raise RegistryError("kind is auto, model or adapter")
+    src = check_outside(source, kind)
     now = datetime.now(UTC).isoformat()
     volume = src.startswith(("/vol/", "/adapters/", "modal-volume://"))
     if volume:
         rel = re.sub(r"^(modal-volume://|/vol/|/)", "", src).strip("/")
-        if kind == "model":
-            raise RegistryError("a whole model on the Modal volume cannot be registered yet; push it to Hugging Face "
-                                "(a private repo works with HF_TOKEN) and register that")
         raw = _volume_file(f"{rel}/adapter_config.json")
         if raw is None:
             raise RegistryError(f"no LoRA adapter at {rel} on the opentrain Modal volume (no adapter_config.json "
@@ -267,9 +278,6 @@ def resolve_outside(source: str, base_model: str | None = None, kind: str = "aut
         found_kind = "adapter"
     else:
         repo = re.sub(r"^(hf://|https?://huggingface\.co/)", "", src).strip("/")
-        if not _hf_id(repo):
-            raise RegistryError(f"{source!r} is neither a Hugging Face repo (org/name) nor a path on the opentrain "
-                                "Modal volume (/vol/adapters/<name>)")
         info = _hf_json(f"{HF}/api/models/{repo}")
         files = {f.get("rfilename") for f in info.get("siblings") or []}
         revision = info.get("sha")

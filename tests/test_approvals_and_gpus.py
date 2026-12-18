@@ -185,6 +185,51 @@ def test_a_command_jobs_modal_app_is_attributed_listed_flagged_and_stoppable(mon
     assert gpus.stop(it)[0] and stopped == ["ap-agent"] and "ap-agent" not in gpus.registry()
 
 
+def test_two_jobs_running_at_once_each_claim_only_the_apps_their_own_output_names(monkeypatch, tmp_path):
+    project, sid = _project(tmp_path)
+    a, b = (project.store.create("job", {"session_id": sid, "kind": "command", "title": t, "state": "running"})
+            for t in ("a", "b"))
+    listing = [[USERS_APP]]
+    monkeypatch.setattr(gpus, "_modal_apps", lambda *x: listing[-1])
+    told: dict[str, list[str]] = {"a": [], "b": []}
+    wa = gpus.ModalWatch(a["id"], str(project.state), 3.95, told["a"].append).start()
+    wb = gpus.ModalWatch(b["id"], str(project.state), 3.95, told["b"].append).start()
+    stray = {"app_id": "ap-stray1", "description": "a-teammates-app", "state": "ephemeral", "tasks": "1"}
+    deployed = {"app_id": "ap-dep001", "description": "b-server", "state": "deployed", "tasks": "1"}
+    mine = {**AGENT_APP, "app_id": "ap-agent1"}
+    listing.append([USERS_APP, mine, stray, deployed])
+    wb.line("✓ App deployed! View Deployment: https://modal.com/apps/me/main/deployed/b-server")
+    assert wa.check(force=True) == []  # b's app is not a's, and nobody's output names the stray one
+    wa.line("View run at https://modal.com/apps/me/main/ap-agent1")
+    assert wa.check(force=True) == ["ap-agent1"]
+    assert wb.check(force=True) == ["ap-dep001"]
+    assert gpus.registry()["ap-agent1"]["job_id"] == a["id"] and gpus.registry()["ap-dep001"]["job_id"] == b["id"]
+    assert "ap-stray1" not in gpus.registry()
+    assert sum("a-teammates-app" in ln and "not billed to this job" in ln for ln in told["a"]) == 1  # said once
+    wb.finish()
+    assert wa.check(force=True) == []  # it could have been b's: still not put down to a once b has ended
+    alone = {"app_id": "ap-alone1", "description": "later", "state": "ephemeral", "tasks": "1"}
+    listing.append([*listing[-1], alone])
+    assert wa.check(force=True) == ["ap-alone1"]  # started while a ran alone: a's, as before
+    wa.finish()
+
+
+def test_an_app_modal_lists_as_stopping_counts_as_stopped(monkeypatch, tmp_path):
+    """`modal app list` says "stopping..." (with the dots) while an app winds down."""
+    assert gpus.modal_stopped("stopping...") and gpus.modal_stopped("stopped") and gpus.modal_stopped("Stopped")
+    assert not gpus.modal_stopped("ephemeral (detached)") and not gpus.modal_stopped(None)
+    project, sid = _project(tmp_path)
+    job = project.store.create("job", {"session_id": sid, "kind": "command", "title": "launch", "state": "running"})
+    listing = [[]]
+    monkeypatch.setattr(gpus, "_modal_apps", lambda *a: listing[-1])
+    lines: list[str] = []
+    watch = gpus.ModalWatch(job["id"], str(project.state), 3.95, lines.append).start()
+    listing.append([{**AGENT_APP, "state": "stopping..."}])
+    assert watch.finish() == [] and not any("still up" in ln for ln in lines)
+    assert "ap-agent" not in gpus.registry()  # already on its way down: nothing to track
+    assert gpus.modal_gone("ap-agent", timeout=0, environment="") is True
+
+
 def test_a_command_job_records_the_apps_it_started(live, monkeypatch):
     """job_command lists the Modal apps before the command and after it, and notes on the job what appeared."""
     from test_job_command import _call, _job_id, _wait

@@ -108,7 +108,8 @@ def test_kaggle_reads_the_largest_table_in_the_zip(tmp_path, monkeypatch):
     monkeypatch.setenv("KAGGLE_API_TOKEN", "t")
     rows, src = read_kaggle("someone/sums", cache=tmp_path, limit=10)
     assert urls == ["https://www.kaggle.com/api/v1/datasets/download/someone/sums"]
-    assert len(rows) == 10 and rows[0] == {"question": "what is 0+1", "answer": "1"} and src["file"] == "train.csv"
+    assert len(rows) == 10 and src["file"] == "train.csv" and src["rows_total"] == 50
+    assert all(r["answer"] == str(int(r["question"].split()[2].split("+")[0]) + 1) for r in rows)
     assert read_kaggle("someone/sums", file="small.csv", cache=tmp_path)[1]["file"] == "small.csv"
     with pytest.raises(DatasetError):
         read_kaggle("not a dataset id", cache=tmp_path)
@@ -172,7 +173,8 @@ def test_qwen3_8b_distils_from_14b():
     from opentrain.recipes.defaults import teacher_for
 
     assert teacher_for("Qwen/Qwen3-8B") == "Qwen/Qwen3-14B"
-    assert loop_gpu("Qwen/Qwen3-8B", "opd", "Qwen/Qwen3-14B")[0] == "H200"
+    gpus = loop_gpu("Qwen/Qwen3-8B", "opd", "Qwen/Qwen3-14B")
+    assert "H200" in gpus and "H100" not in gpus  # the two and the sampler need a 141 GB GPU
 
 
 def test_the_web_app_signs_in_to_runpod(live, monkeypatch):

@@ -252,7 +252,7 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
                          input_template: str | None = None, output_template: str | None = None,
                          heldout: float | None = None) -> Any:
     from opentrain.data import sources
-    from opentrain.data.datasets import DatasetError, apply_template, read_hf, read_kaggle
+    from opentrain.data.datasets import DatasetError, apply_template, read_hf, read_kaggle, spread
 
     if sum(map(bool, (path, hf, kaggle))) != 1:
         raise ToolError("give exactly one of path (a file, folder or archive here, a URL, or s3:// / gs://), hf (a "
@@ -265,7 +265,8 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
     cache = ctx.project.state / "tmp" / "sources"
     if path and sources.is_remote(path):
         await ctx.ask("download", [path], metadata={"url": path})
-        raws, source = await asyncio.to_thread(_err(sources.read), path, cache, file=file, limit=remote_limit)
+        raws, source = await asyncio.to_thread(_err(sources.read), path, cache, file=file, limit=remote_limit,
+                                               spread=True)
     elif path:
         p = Path(path).expanduser()
         p = p if p.is_absolute() else ctx.project.directory / p
@@ -283,8 +284,8 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
         await ctx.ask("download", [f"huggingface.co/datasets/{hf}"], metadata={"dataset": hf})
         raws, source = await asyncio.to_thread(_err(read_hf), hf, split=split, config=config, limit=remote_limit)
     total = len(raws)
-    if limit and len(raws) > int(limit):
-        raws = raws[: int(limit)]
+    if limit and len(raws) > int(limit):  # spread across the file, not its head (often sorted by label or source)
+        raws = spread(raws, int(limit), seed=str(path))[0]
     if input_template or output_template:
         try:
             raws = [apply_template(r, input_template, output_template) for r in raws]
@@ -300,10 +301,13 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
                                   "first held-out eval"}
     sample_cols = sorted(raws[0].keys())[:20] if raws and isinstance(raws[0], dict) else []
     out = {**r, "columns_seen": sample_cols}
-    if (hf or kaggle) and total >= remote_limit:
+    if source.get("rows_total"):
+        out["note"] = (f"sampled {total} of the source's {source['rows_total']} rows, spread across it (the same rows "
+                       "each time it is imported); pass limit to take more (up to 50,000)")
+    elif (hf or kaggle) and total >= remote_limit:
         out["note"] = f"took the first {remote_limit} rows of the source; pass limit to take more (up to 50,000)"
     elif path and limit and total > int(limit):
-        out["note"] = f"took {limit} of the file's {total} rows"
+        out["note"] = f"sampled {limit} of the file's {total} rows, spread across it"
     dup = int(r.get("duplicates") or 0)
     if dup and dup >= int(r.get("added_train") or 0) + int(r.get("added_heldout") or 0):
         out["warning"] = (f"{dup} rows were dropped as duplicates: they share a prompt with a row already kept. If "
@@ -399,7 +403,18 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
         asked = int(inference.get("max_tokens") or (THINKING_MAX_TOKENS if thinking else 2048))
         if not 1 <= asked <= 32768:
             raise ToolError(f"inference.max_tokens must be from 1 to 32768; got {asked}")
-        clean = {"thinking": thinking, "max_tokens": asked}
+        # greedy decoding loops a thinking model (its card advises sampling), so with thinking on evals sample by
+        # default; a dataset already scored keeps how it decoded unless asked otherwise
+        was = (_err(ds.meta)(name).get("inference") or {}).get("decoding") if _evaluated(ctx, name) else None
+        decoding = inference.get("decoding", was if _evaluated(ctx, name) else "sampled" if thinking else "greedy")
+        if not (decoding in (None, "greedy", "sampled") or (
+                isinstance(decoding, dict) and decoding and set(decoding) <= {"temperature", "top_p", "top_k", "min_p",
+                                                                              "seed"}
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in decoding.values()))):
+            raise ToolError("inference.decoding is greedy, sampled, or {temperature, top_p, top_k, min_p, seed}; got "
+                            f"{decoding!r}")
+        clean = {"thinking": thinking, "max_tokens": asked,
+                 **({"decoding": decoding} if decoding not in (None, "greedy") else {})}
         if _evaluated(ctx, name) and settings(clean) != settings(_err(ds.meta)(name).get("inference")):
             raise ToolError(frozen_message(name, "inference settings", sealed_scoring(ctx.project.state, name)))
         _err(ds.update_meta)(name, inference=clean)
@@ -784,8 +799,9 @@ def refuse_custom(t: dict[str, Any], method: str | None, what: str) -> None:
     if t.get("method") == "custom" and not method:
         raise ToolError(f"Not started: this chat's recipe {t.get('variant') or t.get('design') or t.get('name') or ''} "
                         "is custom: it runs its own script, not a built-in method (see `recipe show`, its `how`). Run "
-                        "it with `run command`, or pass method (sft, rejection, rl, opd, prompt) to train a built-in "
-                        f"one on {what} instead.")
+                        "it with `run command` or as the custom rung of `run ladder`, or pass method (sft, rejection, "
+                        f"rl, opd, prompt) to train a built-in one on {what} instead (a difference from the design, "
+                        "shown on the plan).")
 
 
 def refuse_unimported(ctx: ToolContext, name: str) -> None:
@@ -948,7 +964,7 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
 
 def prompt_model(tf: Any) -> str | None:
     """How the Trainfile's base model is called for inference, when it can be: the ``prompt`` step needs it."""
-    if tf.trainer in ("modal", "runpod", "tinker"):
+    if tf.trainer in ("modal", "runpod", "tinker") and tf.base_model:
         return f"{tf.trainer}/{tf.base_model}"
     return None
 
@@ -982,11 +998,13 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
         from opentrain.recipes.models import size_b
 
         past = priors(kind, size_b(tf.base_model))  # every project's measured runs of similar work
+        lengths, whose = answer_lengths(ctx.project.state, name, tf.base_model, refs)
 
         def make(m: str | None) -> dict[str, Any]:
             reflect = s.get("reflection_model") or (_engine_model(ctx) if pm and m in (None, "prompt") else None)
             return recipe(kind, len(rows), tf.base_model, labelled=sum(1 for x in refs if x), method=m,
-                          grader=grader, trainer=tf.trainer, prompt_model=pm, reflection_model=reflect, priors=past)
+                          grader=grader, trainer=tf.trainer, prompt_model=pm, reflection_model=reflect, priors=past,
+                          answer_tokens=lengths, answers_from=whose)
 
         r = make(method)
         if method is None and r["method"] == "prompt" and len(r["plan"]) > 1 and prompt_done(ctx.project.state, name):
@@ -995,6 +1013,24 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
         return with_inference(r, ds.meta(name).get("inference"), tf.base_model, name, settings)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
+
+
+def answer_lengths(state: Path, name: str, base: str, refs: list[Any]) -> tuple[list[int], str | None]:
+    """How long answers to ``name`` run, in tokens, and whose they are: the base model's own answers in its latest
+    eval on the dataset (what it actually writes, often longer than a reference), else the reference answers (about
+    four characters a token). ``([], None)`` when there are neither."""
+    from opentrain.evals.datasets import _records
+    from opentrain.kernel.complete import is_version
+
+    for rec in _records(state, name):
+        target = str(rec.get("target") or "")
+        if is_version(target) or not (target == base or target.endswith("/" + base)):
+            continue
+        got = [int(r["tokens"]) for r in rec.get("rows") or [] if not r.get("error") and (r.get("tokens") or 0) > 0]
+        if got:
+            return got, f"{base}'s own answers on {name}"
+    got = [max(1, len(str(x)) // 4) for x in refs if x]
+    return got, (f"the reference answers of {name}" if got else None)
 
 
 IMITATES = ("sft",)
@@ -1247,6 +1283,12 @@ def filed_design(ctx: ToolContext) -> dict[str, Any] | None:
     return (meta.get("recipe_design") or {}).get("recipe") or None
 
 
+def designed_method(ctx: ToolContext) -> tuple[str | None, str]:
+    """The filed design's method and, for a custom one, its ``how``: (None, "") with nothing filed."""
+    pub = filed_design(ctx) or {}
+    return (pub.get("training") or {}).get("method") or None, str(pub.get("how") or "")
+
+
 def run_credit(ctx: ToolContext, method: str, call: dict[str, Any] | None = None) -> tuple[str | None, dict[str, Any]]:
     """The recipe a run starting now is scored as, from what it actually trains with: the chat's recipe (its
     method, settings and data recipe) and the call's own overrides, compared with the design. None without one."""
@@ -1290,6 +1332,67 @@ def differs_from_design(ctx: ToolContext, method: str, base_model: str | None, r
     if "data_recipe" in changes:
         out.append(f"data recipe: {json.dumps(pub.get('data_recipe') or 'the default', default=str)[:160]} in the "
                    f"design, {json.dumps(data or 'the default', default=str)[:160]} in the run")
+    return out
+
+
+def plan_differs(ctx: ToolContext, steps: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """How a plan about to be set differs from the recipe this chat filed, ``{part, design, plan}`` each: the
+    method its steps train with (a train step's ``method``, else the chat's recipe; a ladder step's ``rungs``; a
+    command step that ``implements`` the method runs the design's own), the base model, the data recipe, and
+    designed datasets or parts left out. Empty with nothing filed. A record for the plan, never a refusal."""
+    from opentrain.recipes.recipe import get as chat_recipe
+
+    pub = filed_design(ctx)
+    if not pub:
+        return []
+    designed = (pub.get("training") or {}).get("method")
+    r = chat_recipe(ctx.project, ctx.session_id)
+    chat_method, data = (r.get("training") or {}).get("method"), r.get("data") or {}
+    methods: list[str] = []
+    unnamed = False
+    for s in (s for s in steps or [] if isinstance(s, dict)):
+        kind = s.get("kind")
+        if kind == "train":
+            methods.append(str(s.get("method") or chat_method or "sft"))
+        elif kind == "prompt":
+            methods.append("prompt")
+        elif kind == "ladder":
+            rungs = s.get("rungs")
+            rungs = [rungs] if isinstance(rungs, str) else rungs if isinstance(rungs, list) else []
+            methods += ["prompt" if x in ("prompt", "gepa") else str(x) for x in rungs]
+            unnamed = unnamed or not rungs
+        elif kind == "command":
+            parts = s.get("implements")
+            if "method" in ([parts] if isinstance(parts, str) else parts or []):
+                methods.append(str(designed))
+    out = []
+    trains = methods or unnamed
+    if designed and trains and designed not in methods:
+        said = ", ".join(dict.fromkeys(methods))
+        if unnamed:
+            said = (f"{said}; " if said else "") + "a ladder step whose rungs are not named"
+        out.append({"part": "method", "design": designed, "plan": said})
+    elif designed and not trains and any(isinstance(s, dict) and s.get("kind") == "command" for s in steps or []):
+        out.append({"part": "method", "design": designed, "plan": "no step says it runs it (a command step's "
+                    "implements)"})
+    try:
+        base = _tf(ctx).base_model
+    except Exception:  # noqa: BLE001 - no Trainfile yet: nothing to compare
+        base = None
+    if pub.get("base_model") and base and pub["base_model"] != base:
+        out.append({"part": "base model", "design": pub["base_model"], "plan": base})
+    kind = pub.get("kind")
+    if _norm_data(data.get("recipe"), kind) != _norm_data(pub.get("data_recipe"), kind):
+        out.append({"part": "data recipe", "design": json.dumps(pub.get("data_recipe") or "the default",
+                                                                default=str)[:200],
+                    "plan": json.dumps(data.get("recipe") or "the default", default=str)[:200]})
+    named = [d["name"] for d in pub.get("datasets") or [] if isinstance(d, dict) and d.get("name")]
+    listed = " ".join(str(x) for x in data.get("datasets") or [])
+    if data.get("datasets") is not None and (gone := [n for n in named if n not in listed]):
+        out.append({"part": "datasets", "design": ", ".join(named), "plan": "left out: " + ", ".join(gone)})
+    if left := data.get("leave_out"):
+        out.append({"part": "left out", "design": "kept in the design",
+                    "plan": (left if isinstance(left, str) else json.dumps(left, default=str))[:200]})
     return out
 
 
@@ -1581,9 +1684,20 @@ def prompt_version(ctx: ToolContext, model: str, system: str | None = None, path
         system = p.read_text(errors="replace")[:20000]
     if dataset:
         _err(_ds(ctx).meta)(dataset)
+    reg = Registry(ctx.project.state)
     try:
-        v = Registry(ctx.project.state).add_prompt(model, system or "", base_model=_tf(ctx).base_model,
-                                                   dataset=dataset, how="file" if path else "hand")
+        inner = reg.get(model)
+    except RegistryError:
+        inner = None
+    # the model it wraps: the chat's, else a version's own base, else a target's own id (modal/<base>)
+    base = _tf(ctx).base_model or (inner.base_model if inner else None) or \
+        (model.split("/", 1)[-1] if model != "base" else None)
+    if not base:
+        from opentrain.kernel.trainfile import NO_BASE_MODEL
+
+        raise ToolError(f"'base' names the chat's base model, and {NO_BASE_MODEL}")
+    try:
+        v = reg.add_prompt(model, system or "", base_model=base, dataset=dataset, how="file" if path else "hand")
     except RegistryError as exc:
         raise ToolError(str(exc)) from None
     nxt = (f"dataset_eval {dataset} with model {v.version}" if dataset else f"eval_request {v.version}")
@@ -1647,10 +1761,11 @@ def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
     """What version ``v`` learned from, to check evaluation rows against: ``files``, the frozen training sets of
     its own job and of every job it resumed from, and of the trained version a prompt version wraps; ``text``,
     the system prompts of the prompt versions on the way (few-shot examples are learned from too); ``outside``,
-    the version whose weights came from outside OpenTrain, whose data is not known here. None when a version was
-    trained here but what it learned from cannot be found."""
+    the version whose weights came from outside OpenTrain, whose data is not known here; ``declared``, such a
+    version whose training files were declared when it was registered (``origin.data``, in ``files``). None when a
+    version was trained here, or declared its data, but what it learned from cannot be found."""
     from opentrain.evals.registry import Registry, RegistryError
-    from opentrain.kernel.integrity import _snapshot
+    from opentrain.kernel.integrity import _sha, _snapshot
 
     reg, files, texts, seen = Registry(state), [], [], set()
     while v is not None and v.version not in seen:
@@ -1664,7 +1779,13 @@ def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
                 break
             continue
         if v.origin and v.origin.get("kind") != "rl_update":
-            return {"files": files, "text": "\n".join(texts), "outside": v.version}
+            declared = v.origin.get("data") or {}
+            if not declared:
+                return {"files": files, "text": "\n".join(texts), "outside": v.version}
+            frozen = Path(declared.get("snapshot") or "")
+            if not frozen.is_file() or _sha(frozen) != declared.get("sha256"):
+                return None
+            return {"files": [*files, frozen], "text": "\n".join(texts), "outside": None, "declared": v.version}
         launches = _launches(state, v.run_id)
         job = v.training_job_id or (v.checkpoint.removeprefix("modal://") if (v.checkpoint or "").startswith(
             "modal://") else None)
@@ -1688,12 +1809,13 @@ def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
     return {"files": files, "text": "\n".join(texts), "outside": None}
 
 
-def judged_elsewhere(state: Path, v: Any, on: str) -> tuple[str | None, str]:
+def judged_elsewhere(state: Path, v: Any, on: str, seen: dict[str, Any] | None = None) -> tuple[str | None, str]:
     """(why ``on``'s held-out rows are not honest evidence for ``v``, or None when they are; a note to show with
     the verdict). They must exist, and none may appear in what ``v`` learned from (``trained_on``): the 13-gram
     and equal-prompt check a dataset's own held-out rows get at build time (``evals.datasets.contamination``).
-    Weights from outside OpenTrain are judged as on any dataset, with the unknown said. Held-out rows are
-    counted, never named."""
+    Weights from outside OpenTrain are checked against the training files declared when they were registered, or
+    judged as on any dataset with the unknown said. Held-out rows are counted, never named. ``seen``: what
+    ``trained_on`` found, when already read."""
     from opentrain.data.datasets import Datasets
     from opentrain.evals.datasets import contamination
 
@@ -1702,7 +1824,7 @@ def judged_elsewhere(state: Path, v: Any, on: str) -> tuple[str | None, str]:
         return f"there is no dataset {on!r}", ""
     if not ds.heldout_ids(on):
         return f"{on} has no held-out rows to judge by", ""
-    seen = trained_on(state, v)
+    seen = seen or trained_on(state, v)
     if seen is None:
         return (f"the training set behind {v.version} cannot be found, so {on}'s rows cannot be checked against it. "
                 f"Train it again in this project (its data is then kept with the job), or give {v.dataset} held-out "
@@ -1714,7 +1836,9 @@ def judged_elsewhere(state: Path, v: Any, on: str) -> tuple[str | None, str]:
         return (f"{len(leaks)} of {on}'s held-out rows appear in what {v.version} learned from (its training data "
                 "or a system prompt), so a score there says how well it remembers, not how well it does"), ""
     note = (f"{seen['outside']} was trained outside OpenTrain, so whether it saw {on}'s rows is not known here"
-            if seen["outside"] else "")
+            if seen["outside"] else
+            f"{seen['declared']} was trained outside OpenTrain; {on}'s rows were checked against the training files "
+            "declared when it was registered" if seen.get("declared") else "")
     return None, note
 
 
@@ -1735,8 +1859,11 @@ def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = 
     cur = reg.current()
     judged = on or v.dataset
     caveat = ""
-    if judged != v.dataset:
-        why, caveat = judged_elsewhere(state, v, judged)
+    # its own dataset was checked when its training set was built here; outside weights were built elsewhere
+    seen = trained_on(state, v) if judged == v.dataset else None
+    if judged != v.dataset or (seen and (seen["outside"] or seen.get("declared"))) \
+            or (seen is None and (v.origin or {}).get("data")):
+        why, caveat = judged_elsewhere(state, v, judged, seen)
         if why:
             d = {"promote": False, "reasons": [why], "judged_on": judged}
             reg.record_gate(v.version, "rejected: " + why, d)
@@ -1750,8 +1877,8 @@ def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = 
     d = decide(state, judged, v.version, base, rule=rule, scan=scan)
     if judged != v.dataset:
         d["judged_on"] = judged
-        if caveat:
-            d["caveat"] = caveat
+    if caveat:
+        d["caveat"] = caveat
     if live and live != base:  # a weaker baseline named by hand never lets a version past what is live
         b2 = decide(state, judged, v.version, live, rule=rule, scan=scan)
         d["live"] = {"version": live, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
@@ -2002,8 +2129,10 @@ def tools() -> list[Tool]:
           "number|judge|command|python, rubric, pattern, model, command, path, threshold}; python: a .py file "
           "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL; command: prints a 0-1 score, "
           "or set exit_code: true; a grader that passes an empty or wrong answer is refused. remove_ids: rows to "
-          "remove; label: reference answers ({row_id: answer}); `inference` ({thinking: bool, max_tokens}): how "
-          "every model answers this dataset in evals, the same for the base and each trained version. delete: true removes "
+          "remove; label: reference answers ({row_id: answer}); `inference` ({thinking: bool, max_tokens, decoding}): how "
+          "every model answers this dataset in evals, the same for the base and each trained version; decoding is "
+          "greedy, sampled (the model's own generation_config sampling, fixed seed; the default with thinking on) "
+          "or {temperature, top_p, top_k, min_p, seed}. delete: true removes "
           "a dataset made by mistake (one with no held-out eval on record).",
           S({"name": {"type": "string"}, "description": {"type": "string"}, "system": {"type": "string"},
              "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}}, "inference": obj,

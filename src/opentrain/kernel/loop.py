@@ -276,10 +276,12 @@ class Runner:
 
     def prompt(self, sid: str, text: str, *, delivery: str = "steer", agent: str | None = None,
                model: str | None = None, synthetic: bool = False, files: list[str] | None = None,
-               hidden: bool = False, said: str | None = None, approved: list[str] | None = None) -> dict[str, Any]:
+               hidden: bool = False, said: str | None = None, approved: list[str] | None = None,
+               job_news: bool = False) -> dict[str, Any]:
         """``said``: what of ``text`` the person typed, when not all of it (a decision's pick and note, a command line; ""
         for a button's own words), kept on the message: only what they typed is ever quoted as theirs. ``approved``:
-        the plan steps the person approved with this message, kept on it the same way."""
+        the plan steps the person approved with this message, kept on it the same way. ``job_news``: a job ended
+        (or a ladder's rung did): its turn always runs, past the no-progress limit."""
         self.project.session(sid)
         if delivery not in ("steer", "queue"):
             raise ValueError("delivery must be steer or queue")
@@ -290,7 +292,8 @@ class Runner:
                                            "synthetic": synthetic, "files": files or [], "time": {"created": _now()},
                                            **({"said": said} if said is not None else {}),
                                            **({"approved": approved} if approved else {}),
-                                           **({"hidden": True} if hidden and synthetic else {})})
+                                           **({"hidden": True} if hidden and synthetic else {}),
+                                           **({"job_news": True} if job_news else {})})
         if not synthetic and delivery == "steer" and self._waiting_on_person(sid):
             # The turn is blocked on a proposal, question or permission, so a steering message would
             # sit in the inbox until someone clicks. The message is the answer: show it now and hand
@@ -470,8 +473,12 @@ class Runner:
         said = f" and cancelled {len(stopped)} running job{'s' if len(stopped) != 1 else ''} ({', '.join(stopped)})" \
             if stopped else ""
         cost = float(self.project.session(sid).get("cost") or 0)
-        self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat"), delivery="queue",
-                    synthetic=True, hidden=True)
+        try:
+            differs = autonomy.differs_line(self.project, sid)
+        except Exception:  # noqa: BLE001 - the report is asked for whatever the plan says
+            differs = ""
+        self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat") + differs,
+                    delivery="queue", synthetic=True, hidden=True)
         return {"stopped_jobs": stopped}
 
     def _timed_continue(self, sid: str) -> None:
@@ -496,14 +503,16 @@ class Runner:
         return False
 
     def _plan_done(self, sid: str) -> bool:
-        """An approved plan with every step run or dropped, and nothing of the chat still running."""
+        """An approved plan with every step run or dropped, and nothing of the chat still running. A step that
+        ended without its outcome being seen (``verified`` False) is not run yet: its output needs a look."""
         try:
             from opentrain.kernel.plan import show
 
             plan = show(self.project, sid)
             if not plan or not plan.get("approved") or not plan.get("steps"):
                 return False
-            if any(s.get("state") in ("ready", "planned", "running") for s in plan["steps"] if not s.get("skipped")):
+            if any(s.get("state") in ("ready", "planned", "running") or s.get("verified") is False
+                   for s in plan["steps"] if not s.get("skipped")):
                 return False
             jobs = self.project.services.get("jobs")
             return not (jobs is not None and jobs.list(sid, active=True))
@@ -736,7 +745,8 @@ class Runner:
                     break
                 if items:
                     self._deliver(items)
-                await self._turn(sid, person=bool(left) or any(not i.get("synthetic") for i in items))
+                await self._turn(sid, person=bool(left) or any(not i.get("synthetic") for i in items),
+                                 job_news=any(i.get("job_news") for i in items))
                 meta = self.project.session(sid).get("metadata") or {}
                 if meta.get("auto_reporting"):
                     self.store.update("session", sid, {"metadata": {"auto_reporting": None}})  # the report is written
@@ -804,11 +814,13 @@ class Runner:
             return m
         return agent.model or config.load(self.project.directory).get("model") or default_model()
 
-    async def _turn(self, sid: str, person: bool = False) -> None:
-        """One turn. ``person``: the person wrote what started it (else a job's result or a reminder did)."""
+    async def _turn(self, sid: str, person: bool = False, job_news: bool = False) -> None:
+        """One turn. ``person``: the person wrote what started it (else a job's result or a reminder did).
+        ``job_news``: a job's result is among what started it: a job that ended is progress, so the turn runs
+        even at the no-progress limit and starts the count again (the limit is for reminders and warnings)."""
         if person:
             self.store.update("session", sid, {"metadata": {"idle_turns": 0}})
-        elif (idle := idle_limit.idle_turns(self.project, sid)) >= idle_limit.IDLE_TURNS:
+        elif not job_news and (idle := idle_limit.idle_turns(self.project, sid)) >= idle_limit.IDLE_TURNS:
             self._note_once(sid, idle_limit.stalled_note(idle))
             return
         before = self._progress_mark(sid)
@@ -816,13 +828,14 @@ class Runner:
             await self._run_turn(sid)
         finally:
             if not person:
-                idle = 0 if self._progress_mark(sid) != before else idle_limit.idle_turns(self.project, sid) + 1
+                moved = job_news or self._progress_mark(sid) != before
+                idle = 0 if moved else idle_limit.idle_turns(self.project, sid) + 1
                 self.store.update("session", sid, {"metadata": {"idle_turns": idle}})
 
     def _progress_mark(self, sid: str) -> tuple:
-        """What a turn that made progress changes: the chat's jobs (evals included), its completed calls that
-        change state (files, the plan, data and graders, recipes, versions put live or registered, comparisons,
-        stops) and its plan's steps."""
+        """What a turn that made progress changes: the chat's jobs (evals included) and their states (one that
+        ends is progress), its completed calls that change state (files, the plan, data and graders, recipes,
+        versions put live or registered, comparisons, stops) and its plan's steps."""
         jobs = self.project.services.get("jobs")
         tools = getattr(self.project.services.get("tools"), "tools", {})
 
@@ -841,7 +854,8 @@ class Runner:
             plan_mark = json.dumps([plan.get("goal"), bool(plan.get("approved")), steps], default=str)
         except Exception:  # noqa: BLE001 - no plan to read is no plan change
             plan_mark = ""
-        return len(jobs.list(sid)) if jobs is not None else 0, written, plan_mark
+        states = sorted((j.get("id") or "", j.get("state") or "") for j in jobs.list(sid)) if jobs is not None else []
+        return states, written, plan_mark
 
     async def _run_turn(self, sid: str) -> None:
         from opentrain.kernel.engines import get as get_provider

@@ -185,7 +185,7 @@ def _job_gpus(spec: TrainSpec) -> list[str]:
     g = spec.extra.get("gpu")
     if g:
         return list(g) if isinstance(g, (list, tuple)) else [g]
-    return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
+    return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"), spec.max_tokens)
 
 
 def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "SECURE")) -> dict[str, Any]:
@@ -200,9 +200,10 @@ def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "S
         env["HF_TOKEN"] = os.environ["HF_TOKEN"]
     refusals = []
     for gpu in gpus:
-        for gid in GPU_IDS.get(gpu, [gpu]):
+        kind, count = gpu.split(":")[0], int(gpu.split(":")[1]) if ":" in gpu else 1  # H200:2: two on one pod
+        for gid in GPU_IDS.get(kind, [kind]):
             for cloud in clouds:
-                body = {"name": name[:60], "image": IMAGE, "gpu": {"id": gid, "count": 1}, "cloud": cloud,
+                body = {"name": name[:60], "image": IMAGE, "gpu": {"id": gid, "count": count}, "cloud": cloud,
                         "disk": 80, "ports": ["8000/http"], "env": env, "entrypoint": ["/bin/bash", "-c"],
                         "cmd": ["echo \"$OT_BOOT\" | base64 -d > /opt/ot_agent.py && exec python3 /opt/ot_agent.py"]}
                 for attempt in range(3):
@@ -213,7 +214,7 @@ def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "S
                 if code in (200, 201) and out and out.get("id"):
                     log(f"pod {out['id']} created: {gid} ({cloud.lower()} cloud), ${out.get('cost', '?')}/h")
                     return {"id": out["id"], "gpu": gpu, "gpu_id": gid, "cloud": cloud,
-                            "hourly": float(out.get("cost") or HOURLY.get(gpu, 2.0)),
+                            "hourly": float(out.get("cost") or HOURLY.get(kind, 2.0) * count),
                             "url": f"https://{out['id']}-8000.proxy.runpod.net"}
                 if code == 402:
                     raise RunPodError("RunPod says the account balance is too low to start a pod")
@@ -243,13 +244,15 @@ POD_WORK = "/work"
 """The agent's work folder on the pod (``runpod_agent.WORK``): adapters are under ``adapters/<name>``."""
 
 
-def _serve_body(base: str, adapters: dict[str, int]) -> dict[str, Any]:
+def _serve_body(base: str, adapters: dict[str, int], gpu: str | None = None) -> dict[str, Any]:
     """What ``/serve`` takes: the ``vllm serve`` command (``models.serve_command``, the one Modal and a local
-    server run) behind the agent's proxy, eager (a pod restarts vLLM for each new adapter)."""
+    server run) behind the agent's proxy, eager (a pod restarts vLLM for each new adapter); split over the pod's
+    GPUs when it has several (``gpu``: ``H200:2``)."""
+    from opentrain.recipes.backends.modal_backend import gpu_count
     from opentrain.recipes.models import serve_command
 
     cmd = serve_command(base, adapters={n: (f"{POD_WORK}/adapters/{n}", r) for n, r in adapters.items()},
-                        host="127.0.0.1", port=8001, eager=True)
+                        host="127.0.0.1", port=8001, eager=True, tensor_parallel=gpu_count(gpu))
     return {"base": base, "adapters": adapters, "cmd": cmd}
 
 
@@ -529,7 +532,9 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
 
 def _endpoint(base: str, adapter: str | None, rank: int, gpu: str | list[str] | None = None) -> Endpoint:
     from opentrain.recipes.backends.modal_backend import serve_gpu
+    from opentrain.recipes.models import look_up
 
+    look_up(base)  # its context and size, read once from the Hub: the command and the GPUs follow them
     gpus = serve_gpu(base, gpu)
     serving_key()
     with _lock:
@@ -565,7 +570,7 @@ def _endpoint(base: str, adapter: str | None, rank: int, gpu: str | list[str] | 
                 if not src.is_file():
                     raise RunPodError(f"the adapter for {name} is not on this machine ({src})")
                 _agent(cur["url"], "POST", f"/adapter?name={name}", src.read_bytes(), timeout=95)
-        _agent(cur["url"], "POST", "/serve", _serve_body(base, want))
+        _agent(cur["url"], "POST", "/serve", _serve_body(base, want, cur.get("gpu")))
         _remember(base, cur, want)
         return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=SERVE_KEY_ENV,
                             extra=_extra(base))

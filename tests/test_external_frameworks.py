@@ -91,6 +91,13 @@ def test_the_dry_run_says_what_would_run_and_starts_nothing():
     assert external("own") is None and external("tinker") is None
 
 
+def test_a_chosen_gpu_reaches_modal_as_its_name():
+    # job_start's gpu= and the chat's train gpu arrive as a list (``_with_train_gpu``); text is parsed the same way
+    assert external("trl").gpus(_spec(gpu=["H100"])) == ["H100"]
+    assert external("trl").gpus(_spec(gpu="H100 or H200")) == ["H100", "H200"]
+    assert external("skyrl").gpus(_spec(framework="skyrl", gpu=["H200"], gpus=2)) == ["H200:2"]
+
+
 def test_every_pin_is_a_version():
     for name in ("trl", "unsloth", "art", "skyrl"):
         fw = external(name)

@@ -142,6 +142,22 @@ def test_gate_quality_tolerates_a_regression_only_when_fixes_outweigh_it():
     assert not gate.decide(cur, small, "quality", rule=Rule(min_gain=0.3)).promote  # +20 points under a 30-point bar
 
 
+def test_a_baseline_near_the_top_can_still_be_beaten_by_a_gain_its_headroom_allows():
+    """From 92% five points means fixing most of what is left, so no version could ever promote: the default size
+    is a quarter of what the baseline has left to gain when that is less. A size the promote line names holds."""
+    from opentrain.evals.rule import parse
+
+    cur = [S(f"t{i}", i >= 16) for i in range(200)]  # 92%
+    cand = [S(f"t{i}", i >= 8) for i in range(200)]  # 96%: 8 fixed, none lost
+    d = gate.decide(cur, cand, "quality")
+    assert d.promote and d.summary["min_gain"] == pytest.approx(0.02)
+    assert "a gain of at least 2 points (a quarter of the 8 points above the baseline's 92%)" in d.summary["bar"]
+    held = gate.decide(cur, cand, "quality", rule=parse("beats current, gain of at least 5 points"))
+    assert not held.promote and "gain under 5 points" in held.explain()
+    low = [S(f"t{i}", i >= 100) for i in range(200)]  # 50%: five points, as before
+    assert gate.decide(low, [S(f"t{i}", i >= 92) for i in range(200)], "quality").summary["min_gain"] == 0.05
+
+
 def test_gate_first_version():
     assert gate.decide(None, [S("a", True, 5), S("b", False)], "speed").promote
     assert not gate.decide(None, [S("a", False)], "speed").promote

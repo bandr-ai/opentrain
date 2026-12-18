@@ -41,6 +41,22 @@ def test_contamination_is_found(tmp_path):
     assert hits and hits[0]["task_id"] == "h1" and hits[0]["what"] == "instruction"
 
 
+def test_a_generated_tasks_shared_opening_is_not_taken_for_a_leak(tmp_path):
+    from opentrain.data.synth import INSTRUCTION_HEAD
+
+    state = state_dir(tmp_path)
+    own = "tests/test_cart.py::test_total fails with AssertionError: expected 42 but the cart summed 40 after a discount"
+    held_task(state, instruction=f"{INSTRUCTION_HEAD}\n\nThe failure:\n{own}")
+    other = "tests/test_auth.py::test_login fails with KeyError: session when the cookie has expired overnight"
+    train = tmp_path / "train.jsonl"
+    train.write_text(json.dumps({"messages": [{"role": "user", "content": f"{INSTRUCTION_HEAD}\n\nThe failure:\n{other}"}]})
+                     + "\n")
+    assert integrity.contaminated(state, train) == []  # another generated task shares only the opening line
+    train.write_text(json.dumps({"messages": [{"role": "user", "content": f"Please fix this. {own}"}]}) + "\n")
+    hits = integrity.contaminated(state, train)  # the task's own words, reworded around, are still a leak
+    assert hits and hits[0]["what"] == "instruction"
+
+
 def test_provenance_flags(tmp_path, monkeypatch):
     state = state_dir(tmp_path)
     held_task(state)
@@ -63,6 +79,7 @@ def test_provenance_flags(tmp_path, monkeypatch):
 def test_propose_refuses_a_flagged_version(live):
     state = state_dir(live.proj)
     held_task(state)
+    (live.proj / "Trainfile").write_text("base model  Qwen/Qwen3-8B\n")
     v = Registry(state).add(run_id=None, base_model="someone/else", backend="fake", checkpoint="ck")
     c = live.client(live.proj)
     ScriptedProvider.register("prov", [[{"tool": "version_propose", "input": {"version": v.version}}], ["ok"]])

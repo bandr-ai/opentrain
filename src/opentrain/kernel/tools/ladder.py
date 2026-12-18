@@ -5,12 +5,17 @@ that starts each rung as the ordinary job it would be on its own (``prompt_versi
 ``dataset_train``, ``dataset_eval``: their spend, checks and records), scores it on the dev slice and
 decides with the rules in ``opentrain.recipes.ladder``. The chat is woken once per rung with the table, not
 once per job; only the winner is scored on the held-out rows, and the gate stays ``ship promote``.
+
+A ``custom`` rung (the chat's filed design is a method OpenTrain has no built-in for) runs the design's own script
+as a ``run command`` job: it gets the training rows without the dev slice, and the weights it writes are registered
+as a version (``ship register``) and scored on the same dev slice as every other rung.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, fields
@@ -47,6 +52,9 @@ def _estimates(ctx: ToolContext, name: str, climb: list[str], pm: str, gepa: dic
     for rung in climb:
         if rung == "prompt":
             out[rung] = ev
+        elif rung == CUSTOM:
+            usd = (settings.get(CUSTOM) or {}).get("cost_usd")
+            out[rung] = D._plus(float(usd), ev) if isinstance(usd, (int, float)) else None
         elif rung == "gepa":
             x = {**D.recipe_for(ctx, name, "prompt", gepa)["extra"], **gepa}
             out[rung] = D._plus(estimate(int(x["budget"]), int(x["minibatch"]), x["model"],
@@ -70,6 +78,42 @@ def _train_settings(s: dict[str, Any] | None) -> dict[str, Any]:
 
 
 ON_NO_GAIN = ("stop", "continue")
+CUSTOM = "custom"
+COMMAND_ARGS = ("workdir", "cost_usd", "usd_per_hour", "cost_source", "expected_minutes", "timeout_minutes",
+                "progress_regex", "progress_files", "total", "log_path", "cancel_command", "cost_command")
+"""What ``settings.custom`` passes on to the command job (``run command``) besides its command."""
+
+
+COMMAND_CHECKED = ("workdir", "cost_usd", "usd_per_hour", "progress_regex", "log_path", "cancel_command",
+                   "cost_command", "expected_minutes")
+"""The command job's settings ``command_checks`` reads."""
+
+
+def _custom_settings(ctx: ToolContext, s: dict[str, Any] | None, how: str) -> dict[str, Any]:
+    """The custom rung's ``{command, weights, ...}``: what runs the design's ``how``, and where its weights land;
+    checked whole, as its command job and its registration will check them."""
+    from opentrain.evals.registry import RegistryError, check_outside
+    from opentrain.kernel.tools.command import command_checks, paid_launch
+
+    s = dict(s or {})
+    said = f" The design says how: {how[:300]}" if how else ""
+    if not str(s.get("command") or "").strip() or not str(s.get("weights") or "").strip():
+        raise ToolError("the custom rung runs the filed design's own script: give settings.custom {command: what runs "
+                        "it, weights: the Hugging Face repo or /vol/adapters/<name> it writes, registered as a version "
+                        "and scored on the dev slice; optional workdir, cost_usd, expected_minutes, kind, "
+                        "base_model}." + said)
+    if (launch := paid_launch(s["command"])) and not (s.get("cost_usd") and s.get("expected_minutes")):
+        raise ToolError(f"settings.custom: `{launch}` starts work a provider bills: give cost_usd and "
+                        "expected_minutes with it, as `run command` needs")
+    if bad := sorted(set(s) - {"command", "weights", "kind", "base_model", *COMMAND_ARGS}):
+        raise ToolError(f"settings.custom takes command, weights, kind, base_model and {', '.join(COMMAND_ARGS)}; "
+                        f"not {', '.join(bad)}")
+    try:  # all the command job and the registration would refuse, said now, before any rung spends
+        command_checks(ctx, s["command"], **{k: s.get(k) for k in COMMAND_CHECKED})
+        check_outside(s["weights"], s.get("kind") or "auto")
+    except (ToolError, RegistryError) as exc:
+        raise ToolError(f"settings.custom: {exc}") from None
+    return s
 
 
 async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = None, why: str = "",
@@ -85,6 +129,10 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
 
     tf = D._tf(ctx)
     pm = model or D.prompt_model(tf)
+    if not pm and not tf.base_model:
+        from opentrain.kernel.trainfile import NO_BASE_MODEL
+
+        raise ToolError(NO_BASE_MODEL)
     if not pm:
         raise ToolError(f"the ladder starts from the base model with a prompt, so it needs the base callable for "
                         f"inference: pass model (e.g. modal/{tf.base_model}); trainer {tf.trainer} does not serve it")
@@ -94,8 +142,9 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
         raise ToolError(f"settings is per rung ({', '.join(L.ORDER)}): {', '.join(bad)} is not one")
     rows = D._err(D._ds(ctx).rows)(name)
     plan = D.recipe_for(ctx, name, "sft", {"model": pm})["plan"]
+    designed, how = D.designed_method(ctx)
     try:
-        climb = L.rungs(plan, rungs)
+        climb = L.rungs(plan, rungs, custom=designed == CUSTOM)
         dev = L.dev_slice([r["id"] for r in rows], dev_rows)
     except L.LadderError as exc:
         raise ToolError(str(exc)) from None
@@ -103,9 +152,12 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
         raise ToolError(f"say why these rungs ({', '.join(climb)}) suit {name} and its base model: it is "
                         "recorded with the climb and shown to the person")
     training = [r for r in climb if r not in L.PROMPT]
-    if training:  # what would fail anyway is said before any spend; only training reads the data recipe's mix
+    built = [r for r in training if r != CUSTOM]  # a custom script reads its own data, not the data recipe's mix
+    if CUSTOM in climb:
+        settings[CUSTOM] = _custom_settings(ctx, settings.get(CUSTOM), how)
+    if built:  # what would fail anyway is said before any spend; only training reads the data recipe's mix
         D.refuse_unimported(ctx, name)
-    for rung in training:  # a rung that would teach the model to skip its thinking: the agent chooses first
+    for rung in built:  # a rung that would teach the model to skip its thinking: the agent chooses first
         D.refuse_thinking_conflict(D.recipe_for(ctx, name, rung))
     if training:  # the designed recipe's sources are its reason to start where it does
         t = D.chat_training(ctx)
@@ -118,8 +170,8 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
     total = round(sum(v or 0.0 for v in ests.values()), 2)
     priced = ", ".join(f"{k} ${v:.2f}" if v is not None else f"{k} not priced" for k, v in ests.items())
     step = _plan_step(ctx, "ladder")
-    goal = goal if goal is not None else L.goal_from((shown.get("brief") or {}).get("done"))
-    if training and tf.trainer not in ("local", "fake"):
+    goal = goal if goal is not None else L.goal_from(shown.get("brief"))
+    if built and tf.trainer not in ("local", "fake"):
         await ctx.ask("upload", [tf.trainer], metadata={"what": f"training rows of {name}", "trainer": tf.trainer},
                       always=[tf.trainer])
     await ctx.ask("spend", [f"about ${total:.2f} on a recipe ladder on {name}"],
@@ -130,12 +182,15 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
     climber = _Climb(_Rung(**{**{f.name: getattr(ctx, f.name) for f in fields(ctx)}, "abort": asyncio.Event()}),
                      asyncio.get_running_loop(), name=name, pm=pm, hand=hand, gepa=gepa, climb=climb, dev=dev,
                      ests=ests, estimate=total, goal=goal, settings=settings, skip_reason=skip_reason,
-                     on_no_gain=on_no_gain, kind=D.recipe_for(ctx, name, "sft")["kind"])
+                     on_no_gain=on_no_gain, kind=D.recipe_for(ctx, name, "sft")["kind"],
+                     designed=designed if designed in training else None, how=how,
+                     unclimbed=designed if designed and designed not in climb else None)
     job = ctx.project.services["jobs"].start_local(ctx.session_id, "ladder", f"recipe ladder on {name}", climber.run,
                                                    summarize=climber.summary)
     ctx.project.store.update("job", job["id"], {"dataset": name, "method": "ladder", "dev_ids": dev, "estimate_usd": total,
                                                 "goal": goal, "estimates": ests, "planned": climb, "why": why.strip(),
-                                                "on_no_gain": on_no_gain})
+                                                "on_no_gain": on_no_gain,
+                                                **({"designed": designed} if designed else {})})
     _plan_link(ctx, step, job)
     return ToolResult(
         f"Started job {job['id']}: the recipe ladder on {name}, rungs {', '.join(climb)} (estimates: {priced}; about "
@@ -144,6 +199,10 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
         f"{len(dev)} training rows kept out of every rung's training"
         + ("" if dev_rows else f" (the default size, a quarter of the rows within {L.DEV_ROWS[0]}-{L.DEV_ROWS[1]}: "
            "pass dev_rows to size it yourself)")
+        + (f". The filed design's rung {designed} runs even when a rung before it stops the climb"
+           if designed in training[1:] else "")
+        + (f". The filed design's method {designed} is not a rung of this climb" if designed and designed not in climb
+           else "")
         + ". You are woken once per rung with the table; "
         "the ladder starts each rung itself, so start none of them yourself. End your turn.",
         title=f"ladder on {name}", metadata={"job_id": job["id"]})
@@ -201,6 +260,8 @@ class _Climb:
                 v = self.pm
             elif rung == "prompt":
                 v = D.prompt_version(self.ctx, self.pm, system=self.hand, dataset=self.name)["version"]
+            elif rung == CUSTOM:
+                v = self.custom(ids, row)
             else:
                 s = self.settings.get(rung) or {}
                 if rung == "gepa":
@@ -232,17 +293,45 @@ class _Climb:
         row["minutes"] = round((time.time() - t0) / 60, 1)
         return row
 
+    def custom(self, ids: list[str], row: dict[str, Any]) -> str:
+        """The filed design's own script as a command job, given the training rows without the dev slice, cleaned
+        as a built-in rung's are (``_clean_rows``; ``OPENTRAIN_LADDER_TRAIN``, JSONL; the dev ids in
+        ``OPENTRAIN_LADDER_DEV``); the weights it wrote become a version, its training file declared with it so the
+        gate checks the held-out rows against what it read."""
+        from opentrain.kernel.tools.command import job_command
+        from opentrain.kernel.tools.train import version_register
+
+        s = self.settings[CUSTOM]
+        where = self.ctx.project.state / "ladder" / self.job.job_id
+        where.mkdir(parents=True, exist_ok=True)
+        dev = set(self.dev)
+        rows, row["note"] = _clean_rows(self.ctx, self.name, dev)
+        (where / "train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        (where / "dev_ids.json").write_text(json.dumps(sorted(dev)))
+        env = {"OPENTRAIN_LADDER_TRAIN": str(where / "train.jsonl"),
+               "OPENTRAIN_LADDER_DEV": str(where / "dev_ids.json")}
+
+        async def start() -> Any:
+            return job_command(self.ctx, title=f"custom rung on {self.name}"[:120], command=s["command"], env=env,
+                               **{k: s[k] for k in COMMAND_ARGS if s.get(k) is not None})
+
+        ids.append(self.call(start).metadata["job_id"])
+        self.wait(ids[-1])
+        return version_register(self.ctx, s["weights"], base_model=s.get("base_model"), kind=s.get("kind") or "auto",
+                                dataset=self.name, data=[str(where / "train.jsonl")])["version"]
+
     # ------------------------------------------------------------------ deciding
 
     def judge(self, row: dict[str, Any], bar: dict[str, Any]) -> tuple[bool, bool]:
         """Decide ``row`` against the best so far; (new best, stop). Records it in the recipe ledger."""
+        from opentrain.kernel.tools.data import _tf
         from opentrain.recipes import ladder as L
         from opentrain.recipes.ledger import paired
 
         if row.get("error"):
             row["decision"] = f"failed: {row['error']}"
             return False, row["rung"] not in L.PROMPT
-        row["vs"], row["bar"] = paired(row["scores"], bar["scores"]), bar["version"]
+        row["vs"], row["bar"] = paired(row["scores"], bar["scores"], rule=_tf(self.ctx).gate), bar["version"]
         row["decision"], new, stop = L.judge(row["rung"], row["score"], row["vs"], bar["version"], self.goal,
                                              self.on_no_gain)
         self.ledger(row, bar)
@@ -305,7 +394,10 @@ class _Climb:
         if winner:
             stopped = f"{winner['rung']} meets the goal {self.goal:g}"
         training = [r for r in self.climb if r not in L.PROMPT]
+        to_design = False  # a rung stopped the climb before the filed design's own rung: that one still runs
         for i, rung in enumerate([] if stopped else training):
+            if to_design and rung != self.designed:
+                continue
             self.report(f"{', '.join(r['rung'] for r in self.rows if r.get('version'))} scored; starting {rung}"
                         if i == 0 else f"starting {rung}")
             job.progress((i + 1) / (len(training) + 1), f"{rung} on {self.name}")
@@ -317,8 +409,12 @@ class _Climb:
             if self.goal is not None and row.get("score") is not None and row["score"] >= self.goal:
                 winner, stopped = row, f"{rung} meets the goal {self.goal:g}"
                 break
-            if stop:
-                stopped = row["decision"]
+            if stop and not to_design and self.designed in training[i + 1:]:
+                row["decision"] += f"; {self.designed}, the filed design's rung, still runs"
+                to_design = True
+                continue
+            if stop or to_design:
+                stopped = row["decision"] if stop else f"{rung}, the filed design's rung, ran after the climb stopped"
                 break
         winner = winner or (best if best is not base else None)
         out = {"dataset": self.name, "base": self.pm, "goal": self.goal, "stopped": stopped or "every rung ran",
@@ -353,6 +449,8 @@ class _Climb:
         lines = [f"Recipe ladder on {self.name}: {res['stopped']}. ${res['cost_usd']:.2f} spent (estimated "
                  f"${self.estimate:.2f}).",
                  table(res["rungs"])]
+        if self.unclimbed:
+            lines.append(f"The filed design's method {self.unclimbed} was not a rung of this climb.")
         w, h = res.get("winner"), res.get("heldout") or {}
         undecided = [r["rung"] for r in res["rungs"] if str(r.get("decision") or "").startswith("undecided")]
         if not w and undecided:
@@ -373,6 +471,24 @@ class _Climb:
         return "\n".join(lines)
 
 
+def _clean_rows(ctx: ToolContext, name: str, dev: set[str]) -> tuple[list[dict[str, Any]], str]:
+    """The custom rung's training rows: the dataset's without the dev slice, through the exact-duplicate and
+    held-out overlap steps every built-in rung's data recipe runs (``recipes.data.recipe``: ``dedup``,
+    ``decontaminate``), and what they dropped, in words for the table."""
+    from opentrain.data.datasets import prompt_text, reference_of
+    from opentrain.kernel.tools import data as D
+    from opentrain.recipes.data.recipe import DataRecipe, apply
+
+    ds = D._ds(ctx)
+    held = [(prompt_text(r), reference_of(r) or "") for r in ds.heldout_rows(name)]
+    rows = [(name, r) for r in ds.rows(name) if r["id"] not in dev]
+    kept, report = apply(DataRecipe.parse({"filters": ["dedup", "decontaminate"]}, "dataset"), rows,
+                         {"name": name, "heldout": held})
+    gone = {s["step"]: s.get("dropped", 0) for s in report["steps"]}
+    return [r for _, r in kept], (f"trained on {len(kept)} rows: dropped {gone['dedup']} exact duplicates and "
+                                  f"{gone['decontaminate']} overlapping held-out rows")
+
+
 def _base_model(ctx: ToolContext) -> str:
     from opentrain.kernel.tools.data import _tf
 
@@ -380,33 +496,37 @@ def _base_model(ctx: ToolContext) -> str:
 
 
 def tools() -> list[Tool]:
+    from opentrain.recipes.ladder import ORDER as L_ORDER
+
     S = schema
     return [Tool(
         "dataset_ladder", "Job: climb the rungs you planned on a dataset, measured. You choose the rungs and their "
         "order (rungs) and say why they suit this data and base model (why): the base model with a "
         "hand-written system prompt (prompt), GEPA on that prompt (gepa), sft, then opd, rejection and rl where the "
-        "recipe has them. The prompt rungs, when asked for, run first and together as the bar; the training rungs "
-        "run in your order. Each rung is an ordinary job scored on a dev slice of training rows kept out of every "
-        "rung's training (never the held-out rows; size it with dev_rows). The climb stops when a rung meets the "
-        "goal; a training rung that does not beat the best so far stops it too unless on_no_gain is continue. Only "
-        "the winner is scored on the held-out rows. Needs an approved plan step of kind ladder, its estimate every "
-        "rung's price added up. You are woken once per rung.",
+        "recipe has them, and custom when the chat's filed design is custom (its own script: settings.custom {command, "
+        "weights, workdir?, cost_usd?, expected_minutes?, kind?, base_model?}, run as a command job given the training "
+        "rows without the dev slice in OPENTRAIN_LADDER_TRAIN, the weights it writes registered as a version). The "
+        "prompt rungs, when asked for, run first and together as the bar; the training rungs run in your order. Each "
+        "rung is an ordinary job scored on a dev slice of training rows kept out of every rung's training (never the "
+        "held-out rows; size it with dev_rows). The climb stops when a rung meets the goal; a training rung that "
+        "does not beat the best so far stops it too unless on_no_gain is continue, but the filed design's own rung "
+        "still runs. Only the winner is scored on the held-out rows. Needs an approved plan step of kind ladder, its "
+        "estimate every rung's price added up. You are woken once per rung.",
         S({"name": {"type": "string"},
            "model": {"type": "string", "description": "how the base model is called (default modal/<base> on Modal)"},
            "system": {"type": "string", "description": "the hand-written prompt: rung prompt, and GEPA's seed"},
-           "rungs": {"type": "array", "items": {"type": "string", "enum": ["prompt", "gepa", "sft", "opd",
-                                                                          "rejection", "rl"]},
+           "rungs": {"type": "array", "items": {"type": "string", "enum": list(L_ORDER)},
                      "description": "the rungs to climb, training rungs in the order to run them"},
            "why": {"type": "string", "description": "why these rungs, in this order, suit this dataset and base "
                    "model"},
            "on_no_gain": {"type": "string", "enum": list(ON_NO_GAIN), "description": "a training rung that adds "
                           "nothing: stop the climb (default) or continue to the next"},
-           "goal": {"type": "number", "description": "mean dev score that is good enough (default: from the plan's "
-                    "done line)"},
+           "goal": {"type": "number", "description": "mean dev score that is good enough (default: the plan "
+                    "brief's target score, if it set one)"},
            "dev_rows": {"type": "integer", "description": "training rows in the dev slice (default a quarter, 30-100; "
                         "fewer rows decide less)"},
            "settings": {"type": "object", "description": "per rung overrides, e.g. {\"gepa\": {\"budget\": 80}, "
-                        "\"sft\": {\"epochs\": 1}}"},
+                        "\"sft\": {\"epochs\": 1}}; the custom rung's command and weights"},
            "skip_reason": {"type": "string", "description": "why rungs below the first one you ask for are skipped "
                            "(the person's words, or what was measured); recorded with each run"}},
           ["name", "rungs", "why"]),

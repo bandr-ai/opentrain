@@ -159,7 +159,8 @@ const BRIEF_ROWS = [
 function Brief({ plan, rest, pending }: { plan: Plan; rest: string; pending: boolean }) {
   const rows = BRIEF_ROWS.filter(([k]) => plan.brief?.[k]);
   const assumptions = plan.assumes || [];
-  if (!rows.length && !assumptions.length && !plan.change && !rest && !plan.recipe) return null;
+  const differs = plan.differs?.items || [];
+  if (!rows.length && !assumptions.length && !differs.length && !plan.change && !rest && !plan.recipe) return null;
   return (
     <div className="plan-body">
       {rows.length > 0 && <dl className="plan-facts">
@@ -175,6 +176,10 @@ function Brief({ plan, rest, pending }: { plan: Plan; rest: string; pending: boo
         ))}
       </dl>}
       {plan.change && <div><h3>What changed</h3><p>{plan.change}</p></div>}
+      {differs.length > 0 && <div className="plan-differs"><h3>Differs from the recipe design</h3>
+        <ul>{differs.map((d) => <li key={d.part}><b>{d.part}</b>: {d.design} in the design, {d.plan} in the plan</li>)}</ul>
+        <p className="small muted">{plan.differs!.why ? `Why: ${plan.differs!.why}` : "No reason given"}</p>
+      </div>}
       {assumptions.length > 0 && <section className="plan-review">
         <h3>{pending ? "Review before approving" : "Assumptions"} <span>{assumptions.length}</span></h3>
         <ul>{assumptions.map((a, i) => <li key={i}>
@@ -286,6 +291,7 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
           : <span className="pstep-mark" title={STATE_LABEL[state] || state}>{MARK[st] || n}</span>}
         <span className="pstep-n">{n}</span>
         <span className="pstep-label">{s.label}
+          {s.implements && s.implements.length > 0 && <small className="plan-parallel">Runs the design's {s.implements.join(", ")}</small>}
           {parallel && state !== "skipped" && <small className="plan-parallel">Planned in parallel · {s.parallel_group}</small>}
         </span>
         <span className={`pstep-nums${over ? " over" : ""}`} title={costText(s, running, finished)}>{[cost, time].filter(Boolean).join(" · ") || STATE_LABEL[state]}</span>

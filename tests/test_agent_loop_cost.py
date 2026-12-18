@@ -190,6 +190,45 @@ def test_turns_without_the_person_that_change_nothing_stop_after_a_run(live, mon
     assert len(prov.requests) == 4  # the person writing starts it again
 
 
+def test_a_jobs_result_always_gets_its_turn_and_counts_as_progress(live, monkeypatch):
+    monkeypatch.setattr(idle, "IDLE_TURNS", 2)
+    c = live.client(live.proj)
+    p = _echo(live)
+    prov = ScriptedProvider.register("cost_idle_jobs", [])  # answers "done" and calls nothing
+    sid = c.post("/api/session", {"model": "scripted/cost_idle_jobs"})["id"]
+    _run(c, sid, "start")
+    r = p.services["runner"]
+
+    async def wake(text, **kw):
+        r.prompt(sid, text, synthetic=True, delivery="queue", **kw)
+        await asyncio.sleep(0.05)
+        await r.wait_idle(sid, 20)
+
+    for i in range(3):  # reminders that change nothing: at the limit the chat waits
+        _on_loop(r, wake(f"reminder {i}"))
+    assert len(prov.requests) == 3
+    _on_loop(r, wake("Job job_x (command: train) succeeded.", job_news=True))
+    assert len(prov.requests) == 4  # the job's result is read, not skipped at the limit
+    assert idle.idle_turns(p, sid) == 0  # and it starts the count again
+    _on_loop(r, wake("reminder 3"))
+    assert len(prov.requests) == 5
+
+
+def test_a_job_that_changes_state_during_a_turn_is_progress(tmp_path):
+    from types import SimpleNamespace
+
+    from opentrain.kernel.loop import Runner
+    from opentrain.kernel.project import Project
+
+    project = Project(tmp_path, state=tmp_path / "state")
+    sid = project.create_session()["id"]
+    job = project.store.create("job", {"session_id": sid, "kind": "command", "title": "t", "state": "running"})
+    project.services["jobs"] = SimpleNamespace(list=lambda s: project.store.find("job", session_id=s))
+    mark = Runner._progress_mark(SimpleNamespace(project=project, store=project.store), sid)
+    project.store.update("job", job["id"], {"state": "succeeded"})
+    assert Runner._progress_mark(SimpleNamespace(project=project, store=project.store), sid) != mark
+
+
 # ---------------------------------------------------------------- outside engines
 
 

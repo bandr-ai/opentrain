@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from opentrain.evals.rule import CHANCE, MIN_GAIN
+from opentrain.evals.rule import CHANCE, Rule
 from opentrain.kernel.state import read_jsonl, write_jsonl
 
 MIN_USD = 0.01
@@ -37,17 +37,22 @@ def _path(state: Path) -> Path:
     return state / "recipes" / "ledger.jsonl"
 
 
-def paired(candidate: dict[str, float], baseline: dict[str, float], chance: float = CHANCE) -> dict[str, Any]:
+def paired(candidate: dict[str, float], baseline: dict[str, float], chance: float = CHANCE,
+           rule: Rule | None = None) -> dict[str, Any]:
     """Mean score difference over the rows (or tasks) both were scored on, by the gate's paired test
     (``stats.paired_test``): ``ci`` its interval (two-sided at ``level``), ``p`` the one-sided chance of a gain this
-    size, ``better`` whether ``p`` clears ``chance``, ``decided`` False when the rows cannot tell a gain of 5 points
-    from none (better beyond chance, or ruled out: anything else is undecided and teaches nothing)."""
+    size, ``better`` whether ``p`` clears ``chance``, ``decided`` False when the rows cannot tell a gain the gate
+    would promote from none (better beyond chance, or ruled out: anything else is undecided and teaches nothing).
+    The gain the gate would promote is its size floor for this baseline (``rule.Rule.floor`` of ``rule``, else the
+    default gate's: 5 points, less near the top)."""
     from opentrain.evals.harness.decisions.stats import paired_test
 
     common = sorted(set(candidate) & set(baseline))
-    t = paired_test([float(candidate[i]) for i in common], [float(baseline[i]) for i in common], chance=chance)
+    base = [float(baseline[i]) for i in common]
+    t = paired_test([float(candidate[i]) for i in common], base, chance=chance)
+    need = (rule or Rule()).floor(sum(base) / len(base) if base else None)
     return {"rows": len(common), "delta": t["gain"], "ci": list(t["interval"]), "level": t["level"], "p": t["p"],
-            "better": t["better"], "decided": t["better"] or t["interval"][1] < MIN_GAIN}
+            "better": t["better"], "decided": t["better"] or t["interval"][1] < need}
 
 
 def _home_path() -> Path:

@@ -30,7 +30,32 @@ def full_name(state: Path, name: str) -> str:
     from opentrain.kernel.trainfile import for_project
 
     tf = for_project(repo_of(state))
-    return f"base:{tf.base_model}" if name == "base" else f"frontier:{tf.runtime}"
+    return _base(state, tf.base_model) if name == "base" else f"frontier:{tf.runtime}"
+
+
+def _base(state: Path, named: str | None) -> str:
+    """``base``: the model the newest version was trained from (each version keeps it), else the Trainfile's
+    ``base model``, else the base scored last; the first of these with saved scores, else the first. Never a
+    model nothing here names."""
+    import json
+
+    from opentrain.evals.registry import Registry
+
+    reg = state / "models" / "registry.json"
+    trained = [v.base_model for v in reversed(Registry(state).versions())] if reg.is_file() else []
+    names = [f"base:{m}" for m in dict.fromkeys([*trained, named]) if m]
+    folder = state / "heldout" / "scores"
+    for p in sorted(folder.glob("base_*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            got = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(got, dict) and str(got.get("name") or "").startswith("base:"):
+            names.append(got["name"])
+    for n in names:
+        if (folder / f"{file_stem(n)}.json").is_file():
+            return n
+    return names[0] if names else "base"
 
 
 def path(state: Path, name: str) -> Path:

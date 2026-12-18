@@ -178,6 +178,17 @@ def lora_targets(spec: dict[str, Any]):
     return gpu_train.lora_targets(spec.get("extra") or {})
 
 
+def lora_switches(spec: dict[str, Any]) -> dict[str, bool]:
+    """Attention/MLP switches for ``extra.lora_target`` (``gpu_train.lora_switches``), for a loop that takes switches."""
+    import gpu_train
+
+    value = (spec.get("extra") or {}).get("lora_target")
+    out = gpu_train.lora_switches(value)
+    if out is None:
+        raise ValueError(f"lora_target {value!r}: give all, attention or a list of attention/MLP module names")
+    return out
+
+
 def durable(trainer: Any, spec: dict[str, Any], out: str) -> tuple[tuple[int, str] | None, list[int]]:
     """Make an HF trainer's run resumable, as OpenTrain's own loop is (``checkpoints``): it saves next to the
     adapter on the volume (``<out>/checkpoints``) every few steps or minutes, keeps the newest few, and saves and

@@ -267,11 +267,16 @@ def normalize_batch(batch):
 
 
 def lora_layers(extra: dict[str, Any]) -> dict[str, bool]:
-    """Tinker's switches for ``extra.lora_target``: "attention" trains the attention projections only (MLP,
-    experts and the output layer as they were); otherwise Tinker's default, every layer."""
-    if extra.get("lora_target") == "attention":
-        return {"train_mlp": False, "train_attn": True, "train_unembed": False}
-    return {}
+    """Tinker's switches for ``extra.lora_target`` (``gpu_train.lora_switches``): "attention" trains the attention
+    projections only (MLP, experts and the output layer as they were); a list of modules, the nearest switches;
+    otherwise Tinker's default, every layer. A value no switch covers is refused, not trained as every layer."""
+    from opentrain.recipes.backends.gpu_train import lora_switches
+
+    out = lora_switches(extra.get("lora_target"))
+    if out is None:
+        raise ValueError(f"lora_target {extra.get('lora_target')!r}: Tinker trains by switches (attention, MLP, the "
+                         "output layer); give all, attention or a list of attention/MLP module names")
+    return out
 
 
 class StateSaves:
@@ -345,7 +350,7 @@ def _clients(spec, log, resume: str | None = None):
     training = service.create_lora_training_client(base_model=spec.base_model, rank=spec.lora_rank,
                                                    **layers).result()
     log(f"training client ready: {spec.base_model}, LoRA rank {spec.lora_rank}"
-        + (" (attention layers only)" if layers else ""))
+        + (" (" + ", ".join(f"{k} {v}" for k, v in layers.items()) + ")" if layers else ""))
     try:
         log(f"console: {training.get_console_url()}")
     except Exception:  # noqa: BLE001 - a missing console link must not stop training

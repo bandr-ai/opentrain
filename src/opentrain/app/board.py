@@ -181,7 +181,7 @@ def board(state: Path, directory: Path, *, dataset: str | None = None, jobs: lis
     return {
         "project": {"name": directory.name, "directory": str(directory)},
         "goal": objective, "trainfile": tf_path.exists(),
-        "policy": {"trainer": tf.trainer, "base_model": tf.base_model},
+        "policy": {"trainer": tf.trainer, "base_model": tf.base_model or "the chat's model"},
         "spend": spend,
         "datasets": summaries, "dataset": name, "focus": focus,
         "coding": coding if coding is not None else _coding_counts(state),

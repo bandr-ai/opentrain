@@ -131,18 +131,154 @@ def boilerplate(texts: list[str], n: int = N) -> set[tuple[str, ...]]:
     return {g for g, c in counts.items() if c >= floor}
 
 
+def template_of(held: list[str], train: list[str], n: int = N) -> set[tuple[str, ...]]:
+    """The template held-out texts are matched without: what ``boilerplate`` finds in the held-out texts alone, and
+    what it finds in both sides together that two or more distinct held-out texts also have. Text only the training
+    side repeats is never the template, however many training rows wrap one held-out item in their own words: that
+    is what a copy repeats. An instruction many held-out items share (a generator's sentence every task carries) is
+    the template still."""
+    counts: dict[tuple[str, ...], int] = {}
+    for w in {tuple(_words(t)) for t in held}:
+        for g in {w[i:i + n] for i in range(len(w) - n + 1)}:
+            counts[g] = counts.get(g, 0) + 1
+    return boilerplate(held, n) | {g for g in boilerplate([*train, *held], n) if counts.get(g, 0) >= 2}
+
+
+def reference_template(refs: list[str]) -> set[tuple[str, ...]]:
+    """The answer format held-out references share ("The answer is", a fixed closing line), learned from the
+    held-out references alone: a training answer cannot add to it, so however often one is copied it is never
+    taken for the format. Subtracted from each reference before it is compared (``own_ngrams``)."""
+    return boilerplate([r for r in refs if r])
+
+
+def train_side(msgs: list[dict[str, Any]] | None) -> tuple[str, str, set[str]]:
+    """A training row as the held-out check reads it: every turn's text (``messages_text``, not its JSON), its
+    prompt, and its prompts normalized (whole, and each user turn), which a held-out prompt may equal."""
+    from opentrain.data.datasets import _text, messages_text, norm_text, prompt_text
+
+    msgs = msgs or []
+    prompt = prompt_text({"messages": msgs})
+    said = {norm_text(prompt)} | {norm_text(_text(m.get("content"))) for m in msgs if m.get("role") == "user"}
+    return messages_text(msgs), prompt, said
+
+
+class HeldoutCheck:
+    """The held-out side of the one overlap measure, for one set of training prompts: what the gate checks a
+    training file by (``leaks``, run by ``evals.datasets.contamination``) and the ``decontaminate`` step sheds to.
+    ``grams``: each held-out prompt's and reference's own n-grams, three or more (``own_ngrams``: the prompts'
+    template, learned with these training prompts by ``template_of``, and the references' shared format left out);
+    ``prompts``: each held-out prompt normalized, which no training prompt may equal; ``copies``: the own words of
+    held-out prompts too short for n-grams (``own_run``), which no training row may hold."""
+
+    def __init__(self, heldout: list[tuple[str, str]], train_prompts: list[str]):
+        from opentrain.data.datasets import norm_text
+
+        template = template_of([p for p, _ in heldout], train_prompts)
+        answers = reference_template([r or "" for _, r in heldout])
+        self.grams: dict[tuple[int, str], set[tuple[str, ...]]] = {}
+        self.prompts: dict[str, int] = {}
+        short: dict[int, list[str]] = {}
+        for k, (prompt, ref) in enumerate(heldout):
+            for label, text in (("prompt", prompt), ("reference", ref or "")):
+                g = own_ngrams(text, template if label == "prompt" else answers)
+                if len(g) >= 3:
+                    self.grams[(k, label)] = g
+                elif label == "prompt":
+                    short[k] = own_run(text, template)
+            if norm_text(prompt):
+                self.prompts.setdefault(norm_text(prompt), k)
+        self.copies = Copies(short)
+
+
+def leaks(heldout: list[tuple[str, str]], rows: list[list[dict[str, Any]]], extra_text: str = "") -> list[tuple[int, str]]:
+    """(held-out row, ``prompt`` or ``reference``) that training ``rows`` (each a row's messages) repeat: own n-grams
+    covered ``OVERLAP`` or more, a prompt a training prompt equals, normalized, or a short prompt's own words found
+    in a row. ``extra_text``: more the model learned from (a system prompt with its few-shot examples), searched as
+    text too. Training rows are read one at a time, keeping only the held-out n-grams."""
+    from opentrain.data.datasets import norm_text
+
+    sides = [train_side(m) for m in rows]
+    check = HeldoutCheck(heldout, [p for _, p, _ in sides])
+    every = set().union(*check.grams.values()) if check.grams else set()
+    found = ngrams(extra_text) & every if extra_text else set()
+    prompts: set[str] = set()
+    for text, _, said in sides:
+        found |= ngrams(text) & every
+        prompts |= said
+    pasted = norm_text(extra_text)
+    out, equal = [], set()
+    for k, (prompt, _) in enumerate(heldout):
+        for label in ("prompt", "reference"):
+            g = check.grams.get((k, label))
+            if g and found and len(g & found) / len(g) >= OVERLAP:
+                out.append((k, label))
+            elif label == "prompt" and (n := norm_text(prompt)) and (n in prompts or n in pasted):
+                out.append((k, label))
+                equal.add(k)
+    if check.copies.index:
+        hit: set[int] = set()
+        for text in [extra_text, *(t for t, _, _ in sides)]:
+            hit |= check.copies.found(text)
+        out += [(k, "prompt") for k in sorted(hit - equal)]
+    return out
+
+
+def shed(touched: dict[int, dict[Any, list[int]]], sizes: dict[int, int] | list[int],
+         overlap: float = OVERLAP, drop: set[int] | None = None) -> set[int]:
+    """The training rows to take out so no held-out text stays covered ``overlap`` or more. ``touched``: for each
+    held-out text, each of its parts (an n-gram, a word) that training repeats, and the rows that repeat it;
+    ``sizes``: how many parts each text has. Of the rows covering a text over the bar, the ones that repeat most
+    of it go first, until it is under; a row that only shares a phrase or two with it stays. ``drop``: rows
+    already out, which cover nothing."""
+    drop = set(drop or ())
+    for i, parts in touched.items():
+        size = sizes[i]
+        if not size:
+            continue
+        rows_of = {u: {n for n in ns if n not in drop} for u, ns in parts.items()}
+        covered = sum(1 for ns in rows_of.values() if ns)
+        if covered < overlap * size:
+            continue
+        by_row: dict[int, list[Any]] = {}
+        for u, ns in rows_of.items():
+            for n in ns:
+                by_row.setdefault(n, []).append(u)
+        left = {u: len(ns) for u, ns in rows_of.items()}
+        for n in sorted(by_row, key=lambda n: (-len(by_row[n]), n)):
+            if covered < overlap * size:
+                break
+            drop.add(n)
+            for u in by_row[n]:
+                left[u] -= 1
+                covered -= left[u] == 0
+    return drop
+
+
 def contaminated(state: Path, training_file: Path) -> list[dict[str, Any]]:
     """Held-out tasks whose instruction or reference solution appears in the training file, read a line (a row) at
-    a time, keeping only the held-out tasks' n-grams."""
+    a time, keeping only the held-out tasks' n-grams. An instruction is matched by its own part: without the
+    words every generated task carries (its fixed opening line, "The failure:") and what the held-out instructions
+    themselves share (``boilerplate``), the measure the data recipe's decontaminate step sheds to. A training
+    task repeats those by construction, so they say nothing about a leak."""
+    from opentrain.data.synth import INSTRUCTION_HEAD
     from opentrain.data.tasks import HeldoutStore
 
     held = HeldoutStore(state)
-    texts = []  # (task, instruction or solution, its n-grams)
+    found_files = []  # (task, instruction or solution, its text)
     for tid in held.ids():
         folder = held.folder(tid)
         for label, f in (("instruction", folder / "instruction.md"), ("solution", folder / "solution" / "solution.patch")):
-            if f.exists() and len(grams := ngrams(f.read_text(errors="replace"))) >= 3:
-                texts.append((tid, label, grams))
+            if f.exists():
+                text = f.read_text(errors="replace")
+                if label == "instruction":
+                    text = text.replace(INSTRUCTION_HEAD, " ").replace("The failure:", " ")
+                found_files.append((tid, label, text))
+    template = boilerplate([t for _, label, t in found_files if label == "instruction"])
+    texts = []  # (task, instruction or solution, its n-grams)
+    for tid, label, text in found_files:
+        grams = own_ngrams(text, template) if label == "instruction" else ngrams(text)
+        if len(grams) >= 3:
+            texts.append((tid, label, grams))
     if not texts:
         return []
     every, found = set().union(*(g for _, _, g in texts)), set()
@@ -157,7 +293,7 @@ def contaminated(state: Path, training_file: Path) -> list[dict[str, Any]]:
     return out
 
 
-def provenance(project_state: Path, version: str, base_model: str, event_store: Any = None) -> list[str]:
+def provenance(project_state: Path, version: str, base_model: str | None, event_store: Any = None) -> list[str]:
     """Reasons ``version`` must not be promoted; empty when it is clean."""
     from opentrain.data.tasks import HeldoutStore
     from opentrain.evals.registry import Registry
@@ -174,7 +310,7 @@ def provenance(project_state: Path, version: str, base_model: str, event_store: 
                      + noise_hint(len(held_ids), 0.5, 0.0, "sealed tasks",
                                   "grow the sealed set (mine or generate more tasks), then score both again",
                                   floor=min_heldout()))
-    if v.base_model != base_model:
+    if base_model and v.base_model != base_model:  # None: nothing chosen to compare with
         flags.append(f"base model {v.base_model!r} is not the Trainfile's {base_model!r}")
     if v.run_id:
         try:
