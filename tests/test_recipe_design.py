@@ -1080,3 +1080,22 @@ def test_a_shipped_recipe_is_found_by_the_terms_in_the_persons_words():
     assert "79.1%" in jev["result"]
     assert not any(r["id"] == "jev-decision-model"
                    for r in L.existing("transcribe speech with technical words", "speech", "")["saved"])
+
+
+def test_a_dataset_a_researcher_peeked_counts_as_opened_and_backs_a_finding(tmp_path, monkeypatch):
+    """`data peek` is async; the wrapper that records reads marked a peek as opened only for sync tools, so a
+    researcher's finding from a peeked dataset was refused and told to open it with `data peek`."""
+    import asyncio
+
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools import data
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.research import RESEARCHER_AGENT, noting
+
+    monkeypatch.setattr("opentrain.data.datasets.peek_hf", lambda *a, **kw: {"rows": []})
+    ctx = _chat(tmp_path, agent=RESEARCHER_AGENT)
+    finding = [{"finding": "4k labelled tickets", "url": "https://huggingface.co/datasets/example/support"}]
+    with pytest.raises(ToolError, match="was not opened"):
+        RD.findings_file(ctx, findings=finding)
+    asyncio.run(noting(data.dataset_peek)(ctx, hf="example/support"))
+    assert "Filed 1 findings" in RD.findings_file(ctx, findings=finding).output

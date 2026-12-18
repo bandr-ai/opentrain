@@ -95,17 +95,18 @@ def noting(fn, kind: str | None = None):
     import functools
     import inspect
 
+    opened = fn.__name__ == "dataset_peek"  # a peek opens the dataset; a search only lists leads
     if inspect.iscoroutinefunction(fn):
         @functools.wraps(fn)
         async def run(ctx, *a, **kw):
             out = await fn(ctx, *a, **kw)
-            note_links(ctx, out, kw, kind)
+            note_links(ctx, out, kw, kind, opened=opened)
             return out
     else:
         @functools.wraps(fn)
         def run(ctx, *a, **kw):
             out = fn(ctx, *a, **kw)
-            note_links(ctx, out, kw, kind, opened=fn.__name__ == "dataset_peek")
+            note_links(ctx, out, kw, kind, opened=opened)
             return out
     return run
 
