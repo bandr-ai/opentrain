@@ -93,7 +93,7 @@ def test_a_qwen35_like_model_gets_the_guides_lora_and_the_qlora_warning(runner, 
             "extra": {"load_in_4bit": True}}
     model, tok, how = run.load(spec, {})
     lora = made["lora"]
-    assert lora["target_modules"] == list(run.DOCS_TARGETS)  # q,k,v,o,gate,up,down: not linear_attn, not vision
+    assert lora["target_modules"] == "all-linear"  # the recipe's default, as on our own loop: linear_attn too
     assert (lora["r"], lora["lora_alpha"], lora["lora_dropout"], lora["bias"]) == (16, 32, 0.0, "none")
     assert lora["use_gradient_checkpointing"] == "unsloth"
     assert made["loads"][-1]["load_in_4bit"] is True  # run as asked, never refused

@@ -690,7 +690,7 @@ def test_unsloth_sft_is_16bit_lora_unpacked_on_adamw_with_unsloth_imported_first
     assert "fast_inference" not in load and load["max_seq_length"] == 1024
     # Unsloth's LoRA guide: every attention and MLP projection, alpha 2r, no dropout or bias, its own checkpointing
     assert made["lora"]["r"] == 8 and made["lora"]["lora_alpha"] == 16
-    assert made["lora"]["target_modules"] == list(unsloth_run.DOCS_TARGETS)
+    assert made["lora"]["target_modules"] == "all-linear"
     assert made["lora"]["lora_dropout"] == 0.0 and made["lora"]["bias"] == "none"
     assert made["lora"]["use_gradient_checkpointing"] == "unsloth" and made["args"].gradient_checkpointing is False
     assert "finetune_vision_layers" not in made["lora"]  # SFT trains the adapter where OpenTrain's own does
@@ -716,7 +716,7 @@ def test_unsloth_rl_is_trls_grpo_sampling_on_unsloths_vllm_engine(runners, monke
     unsloth_run.run(spec, ROWS, str(tmp_path / "out"))
     load, a = made["load"], made["args"]
     assert load["fast_inference"] is True and load["max_lora_rank"] == 16  # one copy of the weights
-    assert made["lora"]["target_modules"] == list(unsloth_run.DOCS_TARGETS)  # the guide's projections
+    assert made["lora"]["target_modules"] == "all-linear"  # the recipe default, as on every loop
     assert (a.num_generations, a.per_device_train_batch_size, a.gradient_accumulation_steps) == (4, 4, 2)
     assert a.scale_rewards == "none" and a.loss_type == "dapo" and a.beta == 0.0  # the same GRPO as TRL's runner
     assert a.optim == "adamw_torch_fused" and made["model"] == "peft-model"

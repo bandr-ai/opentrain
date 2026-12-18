@@ -61,17 +61,14 @@ def _model_type(model) -> str | None:
 
 
 def targets(spec: dict[str, Any], model) -> Any:
-    """LoRA's target modules: the recipe's lora_target when it names one, else the projections Unsloth's guide trains
-    (``DOCS_TARGETS``) that this model has; a model with none of those names trains every linear layer."""
+    """LoRA's target modules: the recipe's lora_target, whose default is every linear layer, as on every other
+    loop: the layers are the recipe's choice, so switching framework never changes what is trained. Unsloth's
+    guides list q/k/v/o/gate/up/down (``DOCS_TARGETS``), which on a hybrid model such as Qwen3.5 leaves out the
+    attention of its linear-attention layers; a recipe that wants the guide's list names it."""
     extra = spec.get("extra") or {}
     if extra.get("lora_target") not in (None, ""):
         return common.lora_targets(spec)
-    try:
-        have = {n.rsplit(".", 1)[-1] for n, _ in model.named_modules()}
-    except Exception:  # noqa: BLE001 - a model that does not list its modules: the guide's list as it is
-        return list(DOCS_TARGETS)
-    found = [t for t in DOCS_TARGETS if t in have]
-    return found or "all-linear"
+    return "all-linear"
 
 
 def _from_pretrained(kw: dict[str, Any]):
