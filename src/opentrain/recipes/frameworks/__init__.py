@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from importlib import import_module
+from pathlib import Path
 from typing import Any
 
 from opentrain.kernel.plugs import RECIPE_OPTIONS, Capabilities, TrainSpec
@@ -100,7 +101,59 @@ def default_for(spec: TrainSpec, trainer: str, rows: list[dict[str, Any]] | None
         check(replace(spec, framework=pick), trainer)
     except ValueError as exc:
         return native, f"own loop: {pick} does not run this job as asked ({exc})"
-    return pick, f"{pick} (default): it runs {spec.method} on {trainer} with the recipe's settings"
+    sooner, how = _sooner(spec, rows, jobs, pick, native)
+    if not sooner:
+        return native, f"own loop: {how}"
+    return pick, f"{pick} (default): it runs {spec.method} on {trainer} with the recipe's settings; {how}"
+
+
+START_EXTRA_S = {"unsloth": 230.0}
+"""Seconds a framework spends before its first step beyond the own loop's (Unsloth compiles its kernels): measured on
+Qwen3.5-4B SFT on an H100 (292 s against 65 s). A rule of thumb; this project's own jobs replace it (``_measured``)."""
+
+SPEEDUP = {"unsloth": 1.5}
+"""Training speed against the own loop once both run, from the framework's docs (Unsloth: ~1.5x for LoRA; one
+measured smoke run gave 3x). A rule of thumb; this project's own jobs replace it."""
+
+
+def _measured(jobs: list[dict[str, Any]] | None, spec: TrainSpec, framework: str) -> tuple[float, float] | None:
+    """``(seconds before the first step, tokens per second)`` from this project's newest finished job of this
+    framework, model and method that logged its clock; None when it has none."""
+    for j in reversed(jobs or []):
+        s, clock = j.get("spec") or {}, ((j.get("runtime") or {}).get("clock") or {})
+        if (j.get("framework") or "own") != framework or s.get("base_model") != spec.base_model \
+                or (s.get("method") or "sft") != spec.method or not clock.get("first") or not clock.get("last"):
+            continue
+        (t0, _, n0), (t1, _, n1) = clock["first"], clock["last"]
+        if t1 > t0 and n1 > n0:
+            return float(t0), (n1 - n0) / (t1 - t0)
+    return None
+
+
+def _sooner(spec: TrainSpec, rows: list[dict[str, Any]] | None, jobs: list[dict[str, Any]] | None,
+            pick: str, native: str) -> tuple[bool, str]:
+    """Whether ``pick`` finishes this job before the own loop: its extra start against the training time it saves.
+    Both from this project's jobs when it has run each (the newest of each), else the rules of thumb above. No rows
+    to size the job: the own loop, whose start is short."""
+    from opentrain.recipes.backends.modal_backend import _rows, breakdown, sft_tokens
+
+    if rows is None and spec.data and Path(spec.data).is_file():
+        rows = _rows(Path(spec.data))
+    if not rows:
+        return False, "no data to size the job, and the own loop starts sooner"
+
+    mine, theirs = _measured(jobs, spec, native), _measured(jobs, spec, pick)
+    if mine and theirs:
+        tokens = sft_tokens(rows, spec.max_tokens)[0] * max(1, int(spec.epochs or 1))
+        own_s, pick_s = mine[0] + tokens / mine[1], theirs[0] + tokens / theirs[1]
+        src = "measured in this project"
+    else:
+        b = breakdown(spec, rows)
+        work = float(b["train_s"] + b["sample_s"])
+        own_s, pick_s = work, START_EXTRA_S.get(pick, 0.0) + work / SPEEDUP.get(pick, 1.0)
+        src = "rule of thumb until this project has run both"
+    return pick_s < own_s, (f"about {pick_s / 60:.1f} min with {pick} against {own_s / 60:.1f} min with the own "
+                            f"loop, {src}")
 
 
 def resolved(spec: TrainSpec, trainer: str, rows: list[dict[str, Any]] | None = None,

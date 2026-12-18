@@ -21,7 +21,11 @@ ROWS = [{"messages": [{"role": "user", "content": "1+1"}, {"role": "assistant", 
         {"messages": [{"role": "user", "content": "2+2"}, {"role": "assistant", "content": "4"}]}]
 
 
-def _data(tmp_path: Path, rows=ROWS) -> Path:
+BIG = [{"messages": [{"role": "user", "content": "word " * 800}, {"role": "assistant", "content": "ok " * 200}]}] * 3000
+"""A job long enough that Unsloth's faster steps outweigh its longer start."""
+
+
+def _data(tmp_path: Path, rows=BIG) -> Path:
     p = tmp_path / "train.jsonl"
     p.write_text("\n".join(json.dumps(r) for r in rows))
     return p
@@ -432,3 +436,20 @@ def test_one_row_too_long_is_left_out_and_said_not_a_failed_run(runner, capsys):
     out = common.answer_only({"base_model": "m", "max_tokens": 100}, rows, TraceTok())
     assert len(out) == 1  # the short row trains
     assert "too long for any 100-token window" in capsys.readouterr().out  # said, not a failed run
+
+
+def test_the_default_is_whichever_finishes_this_job_sooner(tmp_path):
+    (tmp_path / "s").mkdir()
+    short = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=_data(tmp_path / "s", ROWS), max_tokens=2048)
+    name, why = frameworks.default_for(short, "modal")
+    assert name == "own" and "rule of thumb" in why  # a short job: Unsloth's compile outweighs its faster steps
+    assert frameworks.default_for(_spec(tmp_path), "modal")[0] == "unsloth"  # a long one: its steps win
+    # this project's own clocks replace the rule: an Unsloth that measured slower than the own loop loses
+    def job(fw, first, tps):
+        return {"framework": fw, "spec": {"base_model": "Qwen/Qwen3.5-4B", "method": "sft"},
+                "runtime": {"clock": {"first": [first, 1, 0], "last": [first + 100, 5, int(100 * tps)]}}}
+    slow = [job("own", 60, 9000), job("unsloth", 290, 3000)]
+    name, why = frameworks.default_for(_spec(tmp_path), "modal", jobs=slow)
+    assert name == "own" and "measured in this project" in why
+    fast = [job("own", 60, 3000), job("unsloth", 290, 12000)]
+    assert frameworks.default_for(_spec(tmp_path), "modal", jobs=fast)[0] == "unsloth"
