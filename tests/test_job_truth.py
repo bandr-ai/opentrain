@@ -197,7 +197,8 @@ def test_an_alert_says_where_a_run_under_the_persons_limit_stops():
     job = {"estimate_usd": 2.0, "backend_job": "b", "estimate_minutes": 10, "time": {"started": 0.0}}
     said = {w["kind"]: w["text"] for w in failures.warnings(job, status, now=45 * 60)}
     for kind in ("over_estimate_3x", "over_time_4x"):
-        assert "keeps running" in said[kind] and "$12.00 this chat had left under the person's spend limit" in said[kind]
+        assert "keeps running" in said[kind] and "reaches the person's spend limit" in said[kind]
+        assert "at most the $12.00 this chat had left" in said[kind]
     assert "until they say stop or it reaches that limit" in said["over_time_4x"]
 
 

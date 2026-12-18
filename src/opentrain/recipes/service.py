@@ -533,6 +533,15 @@ class RunService:
         except Exception as exc:  # noqa: BLE001 - nothing started: nothing was spent, then report
             self.ledger.release(rid)  # nothing started: nothing was spent
             raise ToolError(f"could not start training: {exc}") from None
+        if self.tf.trainer == "modal":
+            # the run's chat and reservation: its spend guard checks the chat's live total against the person's
+            # limit, so runs going at once never pass it together (modal_backend._at_limit)
+            from opentrain.recipes.backends import JobStore
+
+            try:
+                JobStore(self.state).update(job_id, spend={"run_id": self.run.run_id, "reservation": rid})
+            except (KeyError, OSError):
+                pass  # a backend that keeps no job file here
         from opentrain.recipes.frameworks import framework_of
         from opentrain.recipes.models import thinking_for
 

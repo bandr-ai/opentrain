@@ -438,11 +438,12 @@ def over_time(expected_minutes: Any, seconds: float, stops_at: Any = None) -> li
 
 def _until(stops_at: Any) -> str:
     """How long a job past its estimate keeps running: until the person stops it, or, for a run that stops itself
-    under their spend limit, until it has cost what the chat had left under it when it started (``stops_at``;
-    None: no limit)."""
+    under their spend limit, until the chat's work reaches it: at most what the chat had left under it when the run
+    started (``stops_at``; None: no limit), less when the chat's other running work spends it first."""
     if not isinstance(stops_at, (int, float)):
         return ""
-    return f" until it has cost the ${stops_at:.2f} this chat had left under the person's spend limit, then saves and stops"
+    return (f" until this chat's work reaches the person's spend limit (at most the ${stops_at:.2f} this chat had left "
+            "under it when the run started, less if its other running work spends it), then saves and stops")
 
 
 def over_estimate(est: Any, cost: Any, stops_at: Any = None) -> list[dict[str, str]]:
