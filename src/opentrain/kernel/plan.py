@@ -209,7 +209,8 @@ BRIEF_KEYS = ("for", "data", "limits", "done")
 def _brief(brief: Any, old: Any) -> dict[str, Any]:
     """The spec as four short rows; a missing row is left out, and a plan set again without one keeps the last.
     ``target``: the score ``done`` names, as a number and the metric it is on ({score: 0.8, metric: "exact
-    match"}), what a recipe ladder stops at; never read from the words of ``done``."""
+    match"}), what a recipe ladder stops at; never read from the words of ``done``. A brief set again keeps the
+    rows and target it leaves out (the stored plan merges it, ``store.merge``); ``target: null`` clears the target."""
     if not brief:
         return old or {}
     if not isinstance(brief, dict):
@@ -218,6 +219,8 @@ def _brief(brief: Any, old: Any) -> dict[str, Any]:
                            if str(brief.get(k) or "").strip()}
     if brief.get("target") is not None:
         out["target"] = _target(brief["target"])
+    elif "target" in brief and isinstance(old, dict) and old.get("target"):
+        out["target"] = None  # the merge removes a key set to None
     return out
 
 
@@ -723,6 +726,10 @@ def unverified(job: dict[str, Any] | None) -> bool:
     return isinstance(r, dict) and isinstance(r.get("remote"), dict) and r["remote"].get("verified") is False
 
 
+UNVERIFIED = ("ended without its outcome being seen, so it is not a step done: read its own output (its job's "
+              "result says where) and say what it shows; run the step again if it did not do its work")
+
+
 def show(project: Any, sid: str) -> dict[str, Any] | None:
     """The plan with each step's live state, cost and result, read from its job."""
     rec = _record(project, sid)
@@ -747,7 +754,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
         steps.append({**s, "state": state, "cost_usd": cost, **({"sends": SENDS[s["kind"]]} if s["kind"] in SENDS else {}), "cost_source": (job or {}).get("cost_source") or
                       ("estimate" if cost else None), "result": result,
                       "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended"),
-                      **({"verified": False} if unverified(job) else {}),
+                      **({"verified": False, "check": UNVERIFIED} if unverified(job) else {}),
                       **{k: job[k] for k in ("rungs", "skip_reason") if (job or {}).get(k)}})
     for st in steps:  # each planned step's cost over all its runs (its own and its reruns'), beside its estimate
         if not st.get("of"):

@@ -199,6 +199,9 @@ def test_the_guard_stops_the_app_on_cancel_and_at_the_limit_between_events(monke
         def cancel_requested(self, jid):
             return self.cancel
 
+        def load(self, jid):
+            return {}  # no record of its chat: the room it started with
+
         def log(self, jid, line):
             pass
 
@@ -210,6 +213,44 @@ def test_the_guard_stops_the_app_on_cancel_and_at_the_limit_between_events(monke
     st = {"started": time.time() - 30, "per_s": 1.0, "pre_usd": 0.0}
     modal_backend._guard(Store(False), "j2", st, 5.0, threading.Event())
     assert stops == ["j2"] and released == ["j2"] and "spend limit" in st["limit_failure"]
+
+
+def test_two_runs_at_once_never_take_the_chat_past_the_persons_limit(monkeypatch, tmp_path):
+    import threading
+    import time
+
+    from opentrain.kernel.spend import Ledger, set_limit
+    from opentrain.kernel.state import ensure
+    from opentrain.recipes.backends import JobStore
+
+    released, stops, said = [], [], []
+    monkeypatch.setattr(modal_backend, "GUARD_S", 0.01)
+    monkeypatch.setattr(modal_backend, "release", lambda st, store, jid: released.append(jid) or st.update(released=True))
+    monkeypatch.setattr(modal_backend, "request_stop", lambda jid: stops.append(jid) or True)
+    state = ensure(tmp_path)
+    store, ledger = JobStore(state), Ledger(state)
+    monkeypatch.setattr(store, "log", lambda jid, line: said.append(line))
+    set_limit(state, "r", 10)
+    a, room_a = ledger.reserve_budget(4, "A", "r")
+    b, room_b = ledger.reserve_budget(4, "B", "r")
+    assert (room_a, room_b) == (10, 6)
+    for jid, rid in (("A", a), ("B", b)):
+        store.save({"job_id": jid, "state": "running", "spend": {"run_id": "r", "reservation": rid}})
+    # B has cost $2; A has run past its $4 estimate to $7: $9 in all, under the limit, so neither stops
+    assert modal_backend._at_limit(store, "B", {}, 2.0, room_b) is None
+    assert modal_backend._at_limit(store, "A", {}, 7.0, room_a) is None
+    # A at $8 (its own room was $10): with B's $2 the chat is at the person's $10, so A stops, adapter kept
+    st = {"started": time.time() - 8, "per_s": 1.0, "pre_usd": 0.0}
+    modal_backend._guard(store, "A", st, room_a, threading.Event())
+    assert stops == ["A"] and released == ["A"] and "$10.00 spend limit" in st["limit_failure"]
+    assert any("spend limit the person set" in line for line in said)
+    # A settles at what it cost; B at $2 more is now the one at the limit
+    ledger.settle(a, 8.0)
+    assert modal_backend._at_limit(store, "B", {}, 1.9, room_b) is None
+    assert modal_backend._at_limit(store, "B", {}, 2.0, room_b) == (10.0, 10.0)
+    # no limit: nothing stops for money
+    set_limit(state, "r", None)
+    assert modal_backend._at_limit(store, "B", {}, 50.0, room_b) is None
 
 
 def test_a_job_may_spend_what_the_chat_has_left_under_the_limit_not_its_own_estimate(tmp_path):
@@ -233,7 +274,7 @@ def test_a_modal_launch_under_a_limit_stops_at_the_chats_room_and_says_so(tmp_pa
     from opentrain.kernel.spend import set_limit
     from opentrain.kernel.state import ensure
     from opentrain.recipes import service
-    from opentrain.recipes.backends import caps
+    from opentrain.recipes.backends import JobStore, caps
 
     launched = []
 
@@ -246,6 +287,7 @@ def test_a_modal_launch_under_a_limit_stops_at_the_chats_room_and_says_so(tmp_pa
 
         def launch(self, spec):
             launched.append(spec)
+            JobStore(state).save({"job_id": f"j{len(launched)}", "state": "queued"})
             return f"j{len(launched)}"
 
         def status(self, job_id):
@@ -268,3 +310,5 @@ def test_a_modal_launch_under_a_limit_stops_at_the_chats_room_and_says_so(tmp_pa
     assert launched[-1].extra["spend_limit_usd"] == 16.0
     assert srv.t_train_status("j2")["spend_limit_usd"] == 16.0
     assert "spend_limit_usd" not in srv.t_train_status("j1")
+    # each run's guard knows its chat and reservation: it checks the chat's live total, not just its room
+    assert JobStore(state).load("j2")["spend"]["run_id"] == srv.run.run_id

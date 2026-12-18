@@ -1684,9 +1684,20 @@ def prompt_version(ctx: ToolContext, model: str, system: str | None = None, path
         system = p.read_text(errors="replace")[:20000]
     if dataset:
         _err(_ds(ctx).meta)(dataset)
+    reg = Registry(ctx.project.state)
     try:
-        v = Registry(ctx.project.state).add_prompt(model, system or "", base_model=_tf(ctx).base_model,
-                                                   dataset=dataset, how="file" if path else "hand")
+        inner = reg.get(model)
+    except RegistryError:
+        inner = None
+    # the model it wraps: the chat's, else a version's own base, else a target's own id (modal/<base>)
+    base = _tf(ctx).base_model or (inner.base_model if inner else None) or \
+        (model.split("/", 1)[-1] if model != "base" else None)
+    if not base:
+        from opentrain.kernel.trainfile import NO_BASE_MODEL
+
+        raise ToolError(f"'base' names the chat's base model, and {NO_BASE_MODEL}")
+    try:
+        v = reg.add_prompt(model, system or "", base_model=base, dataset=dataset, how="file" if path else "hand")
     except RegistryError as exc:
         raise ToolError(str(exc)) from None
     nxt = (f"dataset_eval {dataset} with model {v.version}" if dataset else f"eval_request {v.version}")

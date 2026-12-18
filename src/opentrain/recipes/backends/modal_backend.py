@@ -547,9 +547,35 @@ def _app_log(app_id: str) -> str:
 GUARD_S = 10
 
 
+def _at_limit(store: JobStore, jid: str, st: dict[str, Any], cost: float, room: float | None) -> tuple[float, float] | None:
+    """``(the chat's total, the person's limit)`` once this run, at ``cost`` so far, takes its chat to the limit;
+    None before, and with no limit. Every running job of the chat counts at what it has cost so far
+    (``spend.live_total``), so runs going at once never pass the limit together; read again each GUARD_S, so a
+    limit the person changes applies. A job with no record of its chat falls back to the ``room`` it started with."""
+    if time.time() - st.get("limit_read", 0.0) >= GUARD_S or "limit" not in st:
+        spend = store.load(jid).get("spend") or {}
+        if spend.get("run_id") and spend.get("reservation"):
+            from opentrain.kernel.spend import live_total
+
+            seen = live_total(store.root.parent, spend["run_id"], spend["reservation"], cost)
+            st["limit"], st["others"] = (None, 0.0) if seen is None else (seen[1], seen[0] - cost)
+        else:
+            st["limit"], st["others"] = room, 0.0
+        st["limit_read"] = time.time()
+    if st["limit"] is None or cost + st["others"] < st["limit"] - 1e-9:
+        return None
+    return round(cost + st["others"], 4), st["limit"]
+
+
+def _limit_note(total: float, cap: float, cost: float) -> str:
+    return (f"this chat reached the ${cap:.2f} spend limit the person set (${total:.2f} across its work, this run "
+            f"${cost:.2f}); stopping at the next step and keeping the adapter")
+
+
 def _guard(store: JobStore, jid: str, st: dict[str, Any], cap: float | None, done: threading.Event) -> None:
     """Between the run's own events (an image build, a model download, a long RL round): a cancel stops the app
-    within seconds, and so does the person's spend limit, priced by the GPU's clock rather than by the next event."""
+    within seconds, and so does the person's spend limit, priced by the GPU's clock rather than by the next event.
+    ``cap``: the room the run started with, used only when the job has no record of its chat (``_at_limit``)."""
     while not done.wait(GUARD_S):
         if st.get("released"):
             return
@@ -558,17 +584,17 @@ def _guard(store: JobStore, jid: str, st: dict[str, Any], cap: float | None, don
             st["cancelled_by_guard"] = True
             release(st, store, jid)
             return
-        if cap is None or not st.get("started"):
+        if not st.get("started"):
             continue
         cost = (time.time() - st["started"]) * st["per_s"] + st["pre_usd"]
-        if cost >= cap and not st.get("at_limit"):
+        reached = _at_limit(store, jid, st, cost, cap)
+        if reached and not st.get("at_limit"):
             st["at_limit"] = True
-            store.log(jid, f"reached the ${cap:.2f} left under the person's spend limit (${cost:.2f}); "
-                           "stopping at the next step and keeping the adapter")
+            store.log(jid, _limit_note(*reached, cost))
             request_stop(jid)
-        elif cost >= cap:
+        elif reached:
             # no step came to stop at: the limit is a guarantee, so the GPU stops now
-            st["limit_failure"] = f"stopped at the person's ${cap:.2f} spend limit before a step could save"
+            st["limit_failure"] = f"stopped at the person's ${reached[1]:.2f} spend limit before a step could save"
             store.log(jid, st["limit_failure"])
             release(st, store, jid)
             return
@@ -694,11 +720,11 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             store.log(jid, "runs with " + ", ".join(f"{k} {v}" for k, v in (ev.get("settings") or {}).items()
                                                      if k != "trials" and v is not None))
         cap = spec.extra.get("spend_limit_usd")
-        if cap is not None and cost >= float(cap) and not st.get("at_limit"):
+        reached = _at_limit(store, jid, st, cost, None if cap is None else float(cap)) if st["started"] else None
+        if reached and not st.get("at_limit"):
             # the limit the person set is a guarantee: stop at the next step and keep the adapter
             st["at_limit"] = True
-            store.log(jid, f"reached the ${float(cap):.2f} this chat had left under the person's spend limit "
-                           f"(${cost:.2f}); stopping at the next step and keeping the adapter")
+            store.log(jid, _limit_note(*reached, cost))
             if not request_stop(jid):
                 release(st, store, jid)
         if ev["event"] == "step":
@@ -734,7 +760,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             capped = cap_note(ev.get("step") or 0)
             if budget and int(budget) == timeout:  # the person's limit set the time cap, not the hang limit
                 capped += f" (the time the ${float(cap):.2f} left under the person's spend limit buys)"
-            early = "stopped early when asked, adapter kept · " if ev.get("stopped_early") else \
+            early = ("stopped at the person's spend limit, adapter kept · " if st.get("at_limit") else
+                     "stopped early when asked, adapter kept · ") if ev.get("stopped_early") else \
                 f"{capped} · " if ev.get("stopped_at_cap") else ""
             store.update(jid, state="succeeded", progress=1.0, checkpoint=f"modal://{jid}", cost_usd=cost,
                          adapter_rank=spec.lora_rank, stopped_early=bool(ev.get("stopped_early")),

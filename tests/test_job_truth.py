@@ -197,7 +197,8 @@ def test_an_alert_says_where_a_run_under_the_persons_limit_stops():
     job = {"estimate_usd": 2.0, "backend_job": "b", "estimate_minutes": 10, "time": {"started": 0.0}}
     said = {w["kind"]: w["text"] for w in failures.warnings(job, status, now=45 * 60)}
     for kind in ("over_estimate_3x", "over_time_4x"):
-        assert "keeps running" in said[kind] and "$12.00 this chat had left under the person's spend limit" in said[kind]
+        assert "keeps running" in said[kind] and "reaches the person's spend limit" in said[kind]
+        assert "at most the $12.00 this chat had left" in said[kind]
     assert "until they say stop or it reaches that limit" in said["over_time_4x"]
 
 
@@ -263,9 +264,22 @@ def test_detached_work_that_stops_on_the_provider_ends_the_job_without_claiming_
     assert not stopped.exists()  # it stopped by itself: nothing to stop
     step = next(s for s in plan.show(env.project, env.ctx.session_id)["steps"] if s.get("job_id") == jid)
     assert step["verified"] is False  # it ended; whether it worked was not seen, so it is not a step done well
+    assert "read its own output" in step["check"]
     from opentrain.kernel.turn_state import turn_state
 
     assert "0 of 4 steps done (1 more ended unverified)" in turn_state(env.project, env.ctx.session_id)
+
+
+def test_a_plan_whose_last_step_ended_unverified_is_not_finished(monkeypatch):
+    from opentrain.kernel.loop import Runner
+
+    shown = {"approved": True, "steps": [{"id": "s1", "state": "succeeded"},
+                                         {"id": "s2", "state": "succeeded", "verified": False}]}
+    monkeypatch.setattr(plan, "show", lambda project, sid: shown)
+    runner = SimpleNamespace(project=SimpleNamespace(services={}))
+    assert Runner._plan_done(runner, "ses") is False  # its output needs a look first
+    shown["steps"][1].pop("verified")
+    assert Runner._plan_done(runner, "ses") is True
 
 
 def _modal_lists(monkeypatch, rows):

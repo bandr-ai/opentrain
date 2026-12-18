@@ -923,7 +923,11 @@ def recipe_fit(ctx, framework: str | None = None, trainer: str | None = None, ba
     tf = trainfile.for_chat(ctx.project, _chat(ctx))
     t = get(ctx.project, _chat(ctx)).get("training") or {}
     training = {"method": t.get("method") or r.method, "settings": t.get("settings") or r.settings}
-    return fit(training, base_model or tf.base_model or r.base_model, trainer or tf.trainer, kind=r.kind,
+    model = base_model or tf.base_model or r.base_model
+    if not model:  # nothing to fit the recipe to yet: said, not a crash
+        return {"model": None, "trainer": trainer or tf.trainer, "ok": False,
+                "said": trainfile.NO_BASE_MODEL[0].upper() + trainfile.NO_BASE_MODEL[1:]}
+    return fit(training, model, trainer or tf.trainer, kind=r.kind,
                framework=framework or getattr(tf, "framework", "") or "")
 
 

@@ -215,6 +215,10 @@ def test_the_brief_records_a_score_to_reach_as_a_number_and_its_metric(tmp_path)
     for bad in ({"score": 80, "metric": "exact match"}, {"score": 0.3}, {"score": "30%", "metric": "time"}, 0.8):
         with pytest.raises(plan.PlanError, match="relative aim"):
             plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "cut handling time 30%", "target": bad})
+    # set again with a brief that leaves the target out: the target stays; target null clears it
+    shown = plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "80% exact match, tickets from May too"})
+    assert shown["brief"]["target"] == {"score": 0.8, "metric": "exact match"}
+    assert "target" not in plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "x", "target": None})["brief"]
 
 
 def test_a_base_rescore_after_a_failure_is_that_step_again_not_the_final_score(tmp_path):

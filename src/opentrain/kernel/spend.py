@@ -11,8 +11,8 @@ calls jobs make (sampling, evals, judges, labelling, a teacher on an API model; 
 carries the chat's run, so spend is shown per chat and for the whole project. The agent's own model (the one
 you chat with) is not on this ledger.
 
-A chat limit rejects new reservations above the limit, and a Modal training run stops (adapter kept) once it has
-used what the chat had left under the limit when it started. Nothing else stops work for money: a run past its
+A chat limit rejects new reservations above the limit, and a Modal training run stops (adapter kept) once the
+chat's work, every running job at what it has cost so far (``live_total``), reaches the limit. Nothing else stops work for money: a run past its
 estimate is reported and keeps going. Settlements always reflect incurred costs.
 """
 
@@ -246,6 +246,30 @@ def _write_limit(state: Path, run_id: str, usd: float | None) -> None:
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(cur))
     tmp.replace(p)
+
+
+def live_total(state: Path, run_id: str, rid: str, usd: float) -> tuple[float, float] | None:
+    """A running job's check against the person's limit, by what the chat's work has cost so far rather than
+    what was left when the job started: records ``usd``, what the job holding reservation ``rid`` has cost, and
+    returns ``(the chat's total, the limit)``. Settled work counts at what it cost, each running job that
+    reports here at what it has cost so far, other running work at its estimate. None with no limit."""
+    cap = limit(state, run_id)
+    if cap is None:
+        return None
+    ledger = Ledger(state)
+    path = state / "runs" / "live.json"
+    with ledger._locked():
+        try:
+            live = json.loads(path.read_text())
+        except (OSError, ValueError):
+            live = {}
+        states = ledger._states()
+        live = {k: v for k, v in {**live, rid: round(float(usd), 6)}.items() if states.get(k, {}).get("open")}
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(live))
+        tmp.replace(path)
+        total = sum(live.get(k, s["amount"]) if s["open"] else s["amount"] for k, s in ledger._states(run_id).items())
+    return round(total, 4), cap
 
 
 def room(state: Path, run_id: str | None) -> float | None:
