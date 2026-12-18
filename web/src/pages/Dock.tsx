@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type ModelCard, type Session } from "../api";
 import { go, useApp } from "../App";
-import { Composer, fillComposer, send, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
+import { Composer, fillComposer, send, SentFile, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
 
 // The chat bar, pinned to the bottom of the Models, Tasks and Recipes pages. A chat started here can be about
 // one model: the chat remembers it (in its metadata), so the model's page lists it.
@@ -15,12 +15,12 @@ export function Dock({ models, about, setAbout, placeholder }: {
   const [autonomous, setAutonomous] = useAutonomousDefault();
   const [autoMinutes, setAutoMinutes] = useAutoMinutesDefault();
 
-  const start = async (text: string, images: string[] = []) => {
+  const start = async (text: string, files: SentFile[] = []) => {
     const metadata = { ...(about ? { about } : {}), ...(autonomous ? { autonomous: true, ...(autoMinutes ? { auto_minutes: autoMinutes } : {}) } : {}) };
     const s = await api.post<Session>("/api/session", {
       ...(model ? { model } : {}), ...(Object.keys(metadata).length ? { metadata } : {}),
     });
-    await send(s.id, text, commands, images);
+    await send(s.id, text, commands, files);
     reloadSessions();
     go("c", s.id);
   };

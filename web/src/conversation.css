@@ -144,6 +144,18 @@
 .composer-attach { flex:none; display:grid; place-items:center; width:28px; height:28px; padding:0; border:1px solid transparent; border-radius:999px;
   background:none; color:var(--muted); cursor:pointer; }
 .composer-attach:hover { color:var(--text); background:color-mix(in srgb, var(--text) 6%, transparent); border-color:var(--line); }
+.composer-file { position:relative; display:flex; align-items:center; gap:8px; max-width:240px; height:64px; padding:0 30px 0 10px;
+  border-radius:8px; border:1px solid var(--line); background:var(--sunken); }
+.composer-file.loading { opacity:.7; }
+.composer-file.bad { border-color:var(--bad); }
+.composer-file .file-glyph { flex:none; color:var(--muted); }
+.composer-file-t { display:flex; flex-direction:column; min-width:0; }
+.composer-file-n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.composer-file .spinner { position:absolute; right:8px; bottom:8px; }
+.msg-files { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
+.msg-file { display:inline-flex; align-items:center; gap:6px; padding:4px 10px 4px 6px; border-radius:8px; border:1px solid var(--line);
+  color:inherit; text-decoration:none; background:var(--sunken); }
+.msg-file:hover { border-color:var(--muted); }
 .msg-images { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
 .msg-images img { display:block; max-width:220px; max-height:160px; border-radius:8px; border:1px solid var(--line); object-fit:cover; }
 

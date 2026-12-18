@@ -4,31 +4,37 @@ import { useEffect, useState } from "react";
 import { api, Job, Message, Part } from "../api";
 import { dur, Icon, Markdown, money, Monkey } from "../ui";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
-import { attachmentUrl, AutoMark, short } from "./Composer";
+import { attachmentUrl, AutoMark, FileGlyph, short } from "./Composer";
 
 // The conversation as it reads: messages, the steps the agent took (folded once done), its jobs.
 
-/** The images a message attached (the server names each on a line of its own, then says how to open them), and the
- *  words the person wrote without those lines. */
-function attachedImages(t: string): { words: string; images: string[] } {
+/** The images and other files a message attached (the server names each on a line of its own, then says how to
+ *  open them), and the words the person wrote without those lines. */
+function attachedFiles(t: string): { words: string; images: string[]; files: { path: string; name: string }[] } {
   const images: string[] = [];
+  const files: { path: string; name: string }[] = [];
   const words = t.split("\n").filter((ln) => {
     const m = ln.match(/^\[Image attached: (.+)\]$/);
     if (m) { images.push(m[1]); return false; }
-    return !(images.length && /^\(The person attached (this image|these images)/.test(ln));
+    const f = ln.match(/^\[File attached: ([^()]+?)(?: \((.+)\))?\]$/);
+    if (f) { files.push({ path: f[1], name: f[2] || f[1].split("/").pop() || f[1] }); return false; }
+    return !((images.length || files.length) && /^\(The person attached (this image|these images|this file|these files)/.test(ln));
   }).join("\n").trim();
-  return { words, images };
+  return { words, images, files };
 }
 
 export function MessageView({ m, jobById, live = false }: { m: Message; jobById: Record<string, Job>; live?: boolean }) {
   const text = (ps: Part[]) => ps.filter((p) => p.type === "text").map((p) => p.text || "").join("\n");
   if (m.hidden) return null;
   if (m.role === "user") {
-    const { words, images } = attachedImages(text(m.parts));
+    const { words, images, files } = attachedFiles(text(m.parts));
     return (
       <div className="msg-user" aria-label="You wrote"><div>
         {images.length > 0 && <div className="msg-images">{images.map((p) => (
           <a key={p} href={attachmentUrl(p)} target="_blank" rel="noreferrer"><img src={attachmentUrl(p)} alt="Attached image" loading="lazy" /></a>
+        ))}</div>}
+        {files.length > 0 && <div className="msg-files">{files.map((f) => (
+          <a key={f.path} className="msg-file" href={attachmentUrl(f.path)} title={`Download ${f.name}`}><FileGlyph /> {f.name}</a>
         ))}</div>}
         {words}
       </div></div>

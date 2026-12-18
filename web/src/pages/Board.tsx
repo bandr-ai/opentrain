@@ -447,7 +447,7 @@ const DATA_FILE = /\.(jsonl|json|csv|tsv|ndjson)$/i;
 
 export function DropZone() {
   const { setDataset } = useApp();
-  // what is being dragged over the page: images go to the chat, a data file becomes a dataset
+  // what is being dragged over the page: a data file becomes a dataset, any other file goes to the chat
   const [over, setOver] = useState<"image" | "data" | null>(null);
   const [file, setFile] = useState<File | null>(null);
   useEffect(() => {
@@ -467,6 +467,8 @@ export function DropZone() {
       setOver(null);
       if (document.querySelector(".modal")) return; // a dialog handles its own drops
       const files = [...(e.dataTransfer?.files || [])];
+      // dropped on the chat box itself: every file goes to the chat, a data file too
+      if (e.target instanceof Element && e.target.closest(".composer") && attachToComposer(files)) return;
       const pics = files.filter(isImage);
       if (pics.length) {
         if (!attachToComposer(pics)) toast("Open a chat to attach an image", true);
@@ -475,7 +477,7 @@ export function DropZone() {
       const f = files[0];
       if (!f) return;
       if (DATA_FILE.test(f.name)) setFile(f);
-      else toast(`${f.name} can't become a dataset: drop a .jsonl, .json, .csv or .tsv file, or an image to attach it to the chat`, true);
+      else if (!attachToComposer(files)) toast(`Open a chat to attach ${f.name}, or drop a .jsonl, .json, .csv or .tsv file to make a dataset`, true);
     };
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragleave", leave);
@@ -491,7 +493,7 @@ export function DropZone() {
   return (
     <>
       {over && !document.querySelector(".modal") && <div className="dropping"><div>
-        {over === "image" ? "Drop to attach to the chat" : "Drop a data file to make a dataset"}</div></div>}
+        {over === "image" ? "Drop to attach to the chat" : "Drop a data file to make a dataset, or onto the chat box to attach it"}</div></div>}
       {file && <NewDataset file={file} onClose={() => setFile(null)} onCreated={(n) => { setFile(null); setDataset(n); go("s", "data"); }} />}
     </>
   );
