@@ -49,7 +49,8 @@ There is no fixed list; these are the problems that have wasted real money:
 - **Filters that eat the data.** A step dropping most rows, or leaving too few to train on.
 - **Wrong labels.** Read 10 to 20 training rows (`data sample`, `data show`) and answer each yourself before
   you look at the reference. Count how many you agree with ("17 of 20 agree") and quote one disagreement.
-  `data grade` checks your answer with the dataset's grader; it is free for local graders, a judge costs a call.
+  `data grade` checks your answer with the dataset's grader when that is free (no model call); a grader that
+  calls a model is refused here: list it as can't tell, with what it would cost.
 
 Check what applies; skip what does not, and say what you could not measure. Never read, quote or describe a
 sealed eval row or task: counts and lengths only. A number needs a source; a guess is "can't tell".

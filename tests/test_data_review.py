@@ -246,3 +246,148 @@ def test_a_running_review_never_holds_back_the_push_to_carry_on_with_the_plan():
     assert Runner._working(me, "ses_a") == []
     jobs.list = lambda sid, active=False: [{"id": "j2", "kind": "train"}, {"id": "j1", "data_review": "rv1"}]
     assert [j["id"] for j in Runner._working(me, "ses_a")] == ["j2"]
+
+
+# ------------------------------------------------------------------ after the independent review
+
+
+def _real(tmp_path):
+    from opentrain.kernel.project import Project
+
+    p = Project(tmp_path)
+    sid = p.store.create("session", {"title": "run"})["id"]
+    return p, sid
+
+
+def test_a_failed_review_never_counts_as_the_chats_last_failed_job(tmp_path):
+    from opentrain.kernel.loop import Runner
+
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "sft", TRAIN)
+    plan.approve(p, "ses_a")
+    listed = [{"id": "j9", "state": "failed", "kind": "subagent", "data_review": "rv"},
+              {"id": "j1", "state": "succeeded", "kind": "eval"}]
+    p.services["jobs"] = SimpleNamespace(list=lambda sid, active=False: [] if active else listed)
+    me = SimpleNamespace(project=p)
+    me._working = lambda sid: Runner._working(me, sid)
+    me._last_job_failed = Runner._last_job_failed
+    assert Runner._plan_unfinished(me, "ses_a", pages=[]) is True
+    listed[0].pop("data_review")  # the same failure from any other job: the person decides first
+    assert Runner._plan_unfinished(me, "ses_a", pages=[]) is False
+
+
+def test_reviews_cut_by_restarts_never_make_a_job_refused_and_the_plan_says_so(tmp_path):
+    from opentrain.kernel.jobs import Jobs
+    from opentrain.kernel.tool import ToolError
+
+    p, sid = _real(tmp_path)
+    for _ in range(3):
+        p.store.create("job", {"session_id": sid, "kind": "subagent", "title": review.TITLE, "state": "failed",
+                               "error": "the server restarted during the job", "data_review": "rv",
+                               "time": {"created": 1.0}})
+    me = SimpleNamespace(store=p.store, project=p, REPEAT_FAILURES=2, REFUSALS_TO_STOP=3, _refusals={})
+    Jobs._refuse_repeat(me, sid, "subagent", review.TITLE)  # not refused
+    for j in p.store.find("job", session_id=sid):
+        p.store.update("job", j["id"], {"data_review": None})
+    try:
+        Jobs._refuse_repeat(me, sid, "subagent", review.TITLE)
+    except ToolError:
+        pass
+    else:
+        raise AssertionError("the same failures from another job are refused")
+
+    plan.set_plan(p, sid, "sft", TRAIN)
+    review._put(p, sid, {"state": "running", "token": "rv1"})
+    review.cut_by_restart(p, {"data_review": "rv1"})
+    got = plan.show(p, sid)["data_review"]
+    assert got["state"] == "failed" and "restarted" in got["why"]
+
+
+def test_the_reviewer_never_makes_a_paid_grading_call(tmp_path, monkeypatch):
+    import pytest
+
+    from opentrain.data.datasets import Datasets
+    from opentrain.evals import graders
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.data import dataset_grade
+    from opentrain.kernel.tools.review import measure_dataset
+
+    p = _project(tmp_path)
+    ds = Datasets(p.state)
+    ds.add("judged", _rows(10), heldout=0.0)  # a new dataset is graded by a judge
+    calls = []
+    monkeypatch.setattr(graders, "grade", lambda *a, **k: calls.append(a) or (_ for _ in ()).throw(AssertionError))
+    ctx = SimpleNamespace(project=p, session_id="ses_a", agent=SimpleNamespace(name="review"))
+    with pytest.raises(ToolError, match="costs a call: not run in review"):
+        dataset_grade(ctx, "judged", "city1", row_id="r1")
+    m = measure_dataset(ctx, "judged")
+    assert "not run" in m["controls"] and not calls
+
+
+def test_a_dry_run_never_counts_grading_steps_it_could_not_run_as_drops(tmp_path, monkeypatch):
+    from opentrain.data.datasets import Datasets
+    from opentrain.kernel.tools import data as data_tools
+    from opentrain.kernel.tools.review import measure_dataset
+    from opentrain.recipes.data.recipe import DataRecipe
+
+    p = _project(tmp_path)
+    Datasets(p.state).add("judged", _rows(10), heldout=0.0)
+    monkeypatch.setattr(data_tools, "data_recipe_for", lambda ctx: (
+        DataRecipe.parse({"filters": ["dedup", "grader"]}, "dataset"), "declared"))
+    ctx = SimpleNamespace(project=p, session_id="ses_a", agent=SimpleNamespace(name="review"))
+    dry = measure_dataset(ctx, "judged")["data_recipe_dry_run"]
+    assert dry["examples_out"] == 10 and dry["dropped"] == [] and "grader" in dry["not_graded"][0]
+
+
+def test_grading_in_measure_stops_at_its_time_budget_and_says_so(tmp_path, monkeypatch):
+    from opentrain.data.datasets import Datasets
+    from opentrain.kernel.tools import review as rt
+
+    p = _project(tmp_path)
+    ds = Datasets(p.state)
+    ds.add("qa", _rows(10), heldout=0.0)
+    ds.update_meta("qa", grader={"type": "exact"})
+    monkeypatch.setattr(rt, "GRADE_SECONDS", 0.0)
+    m = rt.measure_dataset(SimpleNamespace(project=p, session_id="ses_a", agent=None), "qa", sample=10_000)
+    assert m["controls"]["rows"] == 10 and "grading budget ran out" in m["not_graded"]
+
+
+def test_the_fingerprint_follows_the_base_model_and_settings_not_a_reworded_line(tmp_path):
+    from opentrain.recipes import recipe as rc
+
+    p, sid = _real(tmp_path)
+    plan.set_plan(p, sid, "sft", TRAIN, brief={"data": "the qa rows"})
+    fp = review.fingerprint(p, sid, plan._record(p, sid))
+    plan.set_plan(p, sid, "sft", TRAIN, brief={"data": "all the question rows we imported"})
+    assert review.fingerprint(p, sid, plan._record(p, sid)) == fp
+    p.store.update("session", sid, {"metadata": {"model": {"base_model": "org/other-model"}}})
+    fp2 = review.fingerprint(p, sid, plan._record(p, sid))
+    assert fp2 != fp
+    rc.write_meta(p, sid, {"recipes": {"training": {"method": "sft", "settings": {"max_tokens": 2048}}}})
+    assert review.fingerprint(p, sid, plan._record(p, sid)) != fp2
+
+
+def test_two_plans_set_at_once_start_one_review_and_a_filed_verdict_is_never_written_over(tmp_path):
+    import threading
+
+    p, sid = _real(tmp_path)
+    started = []
+    p.services["agents"] = SimpleNamespace(find=lambda name: SimpleNamespace(model=None))
+    p.services["jobs"] = SimpleNamespace(
+        start_local=lambda *a, **k: (time.sleep(0.2), started.append(a))[1] or p.store.create(
+            "job", {"session_id": sid, "kind": "subagent", "state": "running"}),
+        cancel=lambda *a, **k: None)
+    plan.set_plan(p, sid, "sft", TRAIN)
+    said = []
+    threads = [threading.Thread(target=lambda: said.append(review.on_plan(p, sid))) for _ in range(2)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(started) == 1 and sum("Same data" in s for s in said) == 1
+    rv = plan._record(p, sid)["review"]
+    assert rv["state"] == "running" and rv.get("job_id")
+
+    reviewer = rv["session_id"]
+    review.file(p, reviewer, "ready", ["0 of 40 stubs pass"])
+    assert not review.fail(p, sid, rv["token"], "late timeout")  # the verdict stays
+    assert not review._patch(p, sid, rv["token"], {"state": "running"}, running=True)
+    assert plan._record(p, sid)["review"]["verdict"] == "ready"

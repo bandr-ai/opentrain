@@ -14,7 +14,12 @@ from opentrain.kernel.tool import Tool, ToolContext, ToolError, schema
 STUBS = ("", "I don't know.", "TODO")
 """Answers that know nothing: a grader that passes one of them passes a stub."""
 SAMPLE = 40
+MAX_SAMPLE = 200
 """Rows graded at most per control: enough to see a rate, cheap with any local grader."""
+GRADING_STEPS = ("grader", "teacher", "rejection")
+"""Data recipe steps that grade answers: in a dry run they need the dataset's grader to be free to run."""
+GRADE_SECONDS = 60.0
+"""Time all of ``data measure``'s grading may take on one dataset; what it did not reach is said."""
 CHARS_PER_TOKEN = 4
 """Lengths are counted in characters and shown as about a quarter as many tokens: no tokenizer is loaded."""
 
@@ -126,8 +131,8 @@ def measure_dataset(ctx: ToolContext, name: str, max_tokens: int | None = None, 
         keys = {" ".join(p.lower().split()) for p, _ in pairs}
         out["near_copies_of_eval_rows"] = len(rows) - len(kept)
         out["same_prompt_as_an_eval_row"] = sum(" ".join(prompt_text(r).lower().split()) in keys for r in rows)
-    one = _grader(ctx, spec)
-    picked = labelled[:max(1, int(sample))]
+    one = _bounded(_grader(ctx, spec), GRADE_SECONDS)
+    picked = labelled[:max(1, min(int(sample), MAX_SAMPLE))]
     if one is None:
         out["controls"] = (f"not run: the {spec.get('type')} grader calls a model, so each grade costs; grade a few "
                            "answers by hand with data grade if it matters")
@@ -144,11 +149,35 @@ def measure_dataset(ctx: ToolContext, name: str, max_tokens: int | None = None, 
                                                        for i, r in enumerate(picked) if refs[(i + 1) % len(refs)] != refs[i]])
         out["controls"] = ctrl
     out["recorded_scores_on_training_rows"] = _base_scores(ctx, name) or "none recorded"
-    out["data_recipe_dry_run"] = _dry_build(ctx, name, spec)
+    out["data_recipe_dry_run"] = _dry_build(ctx, name, spec, one)
+    if one is not None and one.skipped:
+        out["not_graded"] = (f"{one.skipped} grades not run: the {GRADE_SECONDS:g} s grading budget ran out "
+                             "(counted as no verdict above)")
     return out
 
 
-def _dry_build(ctx: ToolContext, name: str, spec: dict[str, Any]) -> Any:
+class _bounded:
+    """A grader that stops grading once ``seconds`` have gone by: each grade after that is skipped (None) and
+    counted, so a slow script grader cannot hold the review."""
+
+    def __new__(cls, one: Any, seconds: float):
+        if one is None:
+            return None
+        return super().__new__(cls)
+
+    def __init__(self, one: Any, seconds: float) -> None:
+        import time
+
+        self.one, self.until, self.skipped, self._time = one, time.monotonic() + seconds, 0, time.monotonic
+
+    def __call__(self, row: dict[str, Any], answer: str, reference: str | None) -> bool | None:
+        if self._time() > self.until:
+            self.skipped += 1
+            return None
+        return self.one(row, answer, reference)
+
+
+def _dry_build(ctx: ToolContext, name: str, spec: dict[str, Any], one: Any = None) -> Any:
     """What the run's data recipe would drop, step by step, built into a scratch file (nothing the run uses)."""
     from opentrain.data.datasets import Datasets
     from opentrain.kernel.tools.data import data_recipe_for
@@ -157,15 +186,22 @@ def _dry_build(ctx: ToolContext, name: str, spec: dict[str, Any]) -> Any:
         recipe, origin = data_recipe_for(ctx)
     except ToolError as exc:
         return f"not built: {exc}"
-    one = _grader(ctx, spec)
+    import dataclasses
+
+    skipped: list[str] = []
+    if one is None or one.skipped:  # a paid grader (or no time left): grading steps are left out, never counted as drops
+        skipped = [f for f in recipe.filters if f.split(":")[0] in GRADING_STEPS]
+        recipe = dataclasses.replace(recipe, filters=[f for f in recipe.filters if f not in skipped])
     with tempfile.TemporaryDirectory() as d:
         try:
             m = Datasets(ctx.project.state).training_file(
                 name, Path(d) / "train.jsonl", recipe, directory=ctx.project.directory,
-                grade=(lambda row, answer, ref: one(row, answer, ref)) if one else (lambda *a: None))
+                grade=(lambda row, answer, ref: one(row, answer, ref)) if one else None)
         except Exception as exc:  # noqa: BLE001 - a dry run that cannot build says why
             return f"not built: {exc}"
-    return {"recipe_from": origin, "rows_in": sum((m.get("sources") or {}).values()) if isinstance(m.get("sources"), dict) else None,
+    return {"recipe_from": origin,
+            **({"not_graded": [f"{f}: not graded in the dry run (its grader calls a model, or the grading time ran out)" for f in skipped]}
+               if skipped else {}), "rows_in": sum((m.get("sources") or {}).values()) if isinstance(m.get("sources"), dict) else None,
             "examples_out": m.get("examples"),
             "dropped": [{"step": s["step"], "dropped": s["dropped"], "why": s.get("why")}
                         for s in m.get("recipe_steps") or [] if s.get("dropped")],

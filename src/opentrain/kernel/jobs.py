@@ -271,7 +271,8 @@ class Jobs:
         from opentrain.kernel.tool import ToolError
 
         same = [j for j in self.store.find("job", session_id=session_id, newest_first=True)
-                if j.get("kind") == kind and j.get("title") == title][:self.REPEAT_FAILURES]
+                if j.get("kind") == kind and j.get("title") == title
+                and not j.get("data_review")][:self.REPEAT_FAILURES]  # a data review is OpenTrain's, never a retry
         if len(same) < self.REPEAT_FAILURES or any(j.get("state") != "failed" for j in same):
             return
         if len({(j.get("error") or "")[:300] for j in same}) != 1:

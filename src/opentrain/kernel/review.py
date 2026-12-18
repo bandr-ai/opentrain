@@ -56,15 +56,15 @@ def training_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _file_sig(p: Path) -> list[Any]:
     try:
         st = p.stat()
-        return [st.st_size, int(st.st_mtime)]
+        return [st.st_size, st.st_mtime_ns]
     except OSError:
         return []
 
 
 def data_signature(project: Any, root: str, rec: dict[str, Any]) -> dict[str, Any]:
     """What the review looked at, as plain values: the datasets and tasks here (sizes and change times, never
-    their content), how answers are graded, the data recipe, the plan's data line and the method. Changing any
-    of these changes the data a training step would get; changing a price or a label does not."""
+    their content), how answers are graded, the data recipe, the method and its settings, and the base model.
+    Changing any of these changes what a training step would get; a price, a label or a reworded line does not."""
     from opentrain.data.datasets import Datasets
     from opentrain.data.tasks import HeldoutStore, Store
     from opentrain.recipes.recipe import declared_data, get
@@ -87,8 +87,12 @@ def data_signature(project: Any, root: str, rec: dict[str, Any]) -> dict[str, An
         training = get(project, root).get("training") or {}
     except Exception:  # noqa: BLE001
         training = {}
+    from opentrain.kernel.trainfile import chat_choice
+
+    # the plan's own words about the data are left out: rewording them must not start a new review
     return {"datasets": sets, "tasks": tasks, "data_recipe": declared_data(project, root),
-            "data": (rec.get("brief") or {}).get("data") or "", "method": training.get("method"),
+            "method": training.get("method"), "settings": training.get("settings") or {},
+            "base_model": chat_choice(project, root).get("base_model") or "",
             "traces": _file_sig(state / "traces" / "examples.jsonl")}
 
 
@@ -120,13 +124,21 @@ def _put(project: Any, root: str, review: dict[str, Any], token: str | None = No
         return True
 
 
+def _patch(project: Any, root: str, token: str, fields: dict[str, Any], running: bool = False) -> bool:
+    """Add ``fields`` to the plan's review, read and written under one lock, only while that review is still the
+    plan's (``token``) and, with ``running``, still running: a filed verdict is never written over."""
+    from opentrain.kernel.store import lock_for
+
+    with lock_for(f"review:{root}"):
+        old = (_plan(project, root) or {}).get("review") or {}
+        if old.get("token") != token or (running and old.get("state") != "running"):
+            return False
+        return _put(project, root, {**old, **fields}, token)
+
+
 def settle(project: Any, root: str, token: str, **fields: Any) -> bool:
     """End a running review with ``fields`` (a verdict, or ``state=failed`` and ``why``), unless it ended."""
-    rec = _plan(project, root) or {}
-    old = rec.get("review") or {}
-    if old.get("token") != token or old.get("state") != "running":
-        return False
-    return _put(project, root, {**old, **fields, "ended": time.time()}, token)
+    return _patch(project, root, token, {**fields, "ended": time.time()}, running=True)
 
 
 def fail(project: Any, root: str, token: str, why: str) -> bool:
@@ -180,34 +192,41 @@ def on_plan(project: Any, sid: str) -> str | None:
     Returns a line for the builder's tool result, or None (no training step, or reviews are off). Never
     raises: a review that cannot start is recorded as one that could not run."""
     from opentrain.kernel.plan import root_session
+    from opentrain.kernel.store import lock_for
 
     try:
         root = root_session(project, sid)
-        rec = _plan(project, root)
-        if rec is None or not training_steps(rec.get("steps") or []):
-            return None
-        limit = minutes(project)
-        if limit <= 0:
-            return None
-        fp = fingerprint(project, root, rec)
-        old = rec.get("review") or {}
-        if old.get("fingerprint") == fp and old.get("state") in ("running", "done"):
-            return ("Same data as the last review, so it was not reviewed again. " + for_builder(old))
-        if old.get("state") == "running" and old.get("job_id"):  # the data changed under it: it is replaced
-            try:
-                project.services["jobs"].cancel(old["job_id"], by="a new data review", quiet=True)
-            except Exception:  # noqa: BLE001 - the old review writes nothing once replaced
-                pass
-        return start(project, root, rec, fp, limit)
+        with lock_for(f"review-start:{root}"):  # two plans set at once start one review
+            return _on_plan(project, root)
     except Exception as exc:  # noqa: BLE001 - a review is never a reason a plan fails
         log.exception("data review did not start")
         try:
-            root = root_session(project, sid)
-            _put(project, root, {"state": "failed", "why": f"{type(exc).__name__}: {exc}"[:240],
-                                 "at": time.time(), "token": f"err{time.time_ns()}"})
+            _put(project, root_session(project, sid), {"state": "failed", "at": time.time(),
+                                                        "why": f"{type(exc).__name__}: {exc}"[:240],
+                                                        "token": f"err{time.time_ns()}"})
         except Exception:  # noqa: BLE001
             pass
         return f"Review could not run: {type(exc).__name__}: {exc}. Nothing is blocked."
+
+
+def _on_plan(project: Any, root: str) -> str | None:
+    """Under the start lock: the same data keeps its review; changed data replaces a running one."""
+    rec = _plan(project, root)
+    if rec is None or not training_steps(rec.get("steps") or []):
+        return None
+    limit = minutes(project)
+    if limit <= 0:
+        return None
+    fp = fingerprint(project, root, rec)
+    old = rec.get("review") or {}
+    if old.get("fingerprint") == fp and old.get("state") in ("running", "done"):
+        return ("Same data as the last review, so it was not reviewed again. " + for_builder(old))
+    if old.get("state") == "running" and old.get("job_id"):  # the data changed under it: it is replaced
+        try:
+            project.services["jobs"].cancel(old["job_id"], by="a new data review", quiet=True)
+        except Exception:  # noqa: BLE001 - the old review writes nothing once replaced
+            pass
+    return start(project, root, rec, fp, limit)
 
 
 def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float) -> str:
@@ -230,9 +249,7 @@ def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float) -
     job = project.services["jobs"].start_local(root, "subagent", TITLE, work,
                                                summarize=lambda r: for_builder(r if isinstance(r, dict) else None))
     project.store.update("job", job["id"], {"subagent_session": child["id"], "data_review": token})
-    rec_now = _plan(project, root) or {}
-    if (rec_now.get("review") or {}).get("token") == token:
-        _put(project, root, {**rec_now["review"], "job_id": job["id"]}, token)
+    _patch(project, root, token, {"job_id": job["id"]})
     return (f"A data review started by itself (job {job['id']}): a separate agent checks the training data with "
             "free checks. Nothing waits for it; its verdict reaches you as a reminder and shows on the plan beside "
             "the training step.")

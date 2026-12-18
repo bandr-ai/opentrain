@@ -552,7 +552,8 @@ class Runner:
             jobs = self.project.services.get("jobs")
             if self._working(sid):
                 return False
-            if jobs is not None and not after_failure and self._last_job_failed(jobs.list(sid)):
+            if jobs is not None and not after_failure and self._last_job_failed(
+                    [j for j in jobs.list(sid) if not j.get("data_review")]):
                 return False  # after a failure the person decides what changes; a push to carry on makes loops
             from opentrain.app import artifacts
 

@@ -849,6 +849,13 @@ def dataset_grade(ctx: ToolContext, name: str, answer: str, row_id: str | None =
 
     ds = _ds(ctx)
     spec = _err(ds.meta)(name).get("grader") or {"type": "judge"}
+    from opentrain.data.datasets import LOCAL_GRADERS
+    from opentrain.kernel.review import AGENT as REVIEWER
+
+    if getattr(getattr(ctx, "agent", None), "name", "") == REVIEWER and spec.get("type") not in LOCAL_GRADERS:
+        # the data review is free by design: a grader that calls a model is a measurement it reports, not runs
+        raise ToolError(f"the {spec.get('type')} grader costs a call: not run in review. Report it as can't tell "
+                        "and name what grading would cost.")
     if row_id:
         row = next((r for r in ds.rows(name) if r["id"] == row_id), None)
         if row is None:

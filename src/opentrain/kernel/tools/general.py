@@ -546,7 +546,7 @@ it is needed."""
 
 def _running_siblings(ctx: ToolContext) -> list[str]:
     jobs = ctx.project.services["jobs"].list(ctx.session_id, active=True)
-    return [j.get("title") or "" for j in jobs if j.get("kind") == "subagent"]
+    return [j.get("title") or "" for j in jobs if j.get("kind") == "subagent" and not j.get("data_review")]
 
 
 async def _subagent_tool(ctx: ToolContext, agent: str, prompt: str, description: str = "",
