@@ -58,7 +58,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                "lint": "tasks_lint", "rewrite": "tasks_rewrite", "repo_env": "repo_env",
                "attempt": "attempt_show", "teach": "tasks_teach"}),
     "recipe": ("This run's recipe: what it trains on, how, and how to tell it worked. `design` researches one with "
-               "its sources (advice you plan the ladder with); `show`, `export`, `set`, `defaults` (the tested "
+               "its sources (the plan this chat trains from; a step that differs from it says how and why); `show`, `export`, `set`, `defaults` (the tested "
                "starting points and price for a dataset), `estimate`, and which model trains where",
                {"design": "recipe_design", "show": "recipe_show", "export": "recipe_export", "set": "recipe_set",
                 "defaults": "dataset_recipe", "estimate": "train_estimate", "trainer": "trainer_set", "models": "model_search",

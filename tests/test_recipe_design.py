@@ -1080,3 +1080,21 @@ def test_a_shipped_recipe_is_found_by_the_terms_in_the_persons_words():
     assert "79.1%" in jev["result"]
     assert not any(r["id"] == "jev-decision-model"
                    for r in L.existing("transcribe speech with technical words", "speech", "")["saved"])
+
+
+def test_the_handoff_says_a_custom_method_runs_as_a_script_not_through_run_dataset():
+    from opentrain.kernel.tools.recipe_design import _runs_with
+
+    assert _runs_with("sft").startswith("`run dataset` trains")
+    for method in ("custom", "dpo", None):  # run dataset refuses these: saying it trains them sent designs to SFT
+        said = _runs_with(method)
+        assert "`run command`" in said and "only the built-in methods" in said
+
+
+def test_the_prompt_ranks_no_method_and_holds_no_verbs_first_rule():
+    from opentrain.kernel import prompt
+    from opentrain.ot import VERBS
+
+    for line in ("simplest first", "verbs first", "only when the person asks"):
+        assert line not in prompt.DEFAULT, line
+    assert "advice you plan the ladder with" not in VERBS["recipe"][0]

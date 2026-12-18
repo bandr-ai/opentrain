@@ -641,10 +641,21 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                                            if str(d.get("url", "")).startswith("project:")
                                            and local_path(ctx, d["url"][8:])
                                            and d["url"][8:] not in project_data(ctx)]) else "")
-                   + ". Then plan from it: the chat's data and training recipe are set from it, and `run dataset` "
-                     "trains with its method and settings."}
+                   + ". Then plan from it: the chat's data and training recipe are set from it, and "
+                   + _runs_with((filed["recipe"].get("training") or {}).get("method"))}
     return ToolResult(json.dumps(out, indent=1, default=str), title="recipe: designed",
                       metadata={**(res.metadata or {}), "artifact": filed["page"]})
+
+
+def _runs_with(method: Any) -> str:
+    """What runs the filed recipe's method: `run dataset` for a built-in one, the design's own script otherwise (it
+    refuses a custom method, so saying it trains everything sent custom designs back to SFT)."""
+    from opentrain.recipes.defaults import METHODS
+
+    if method in METHODS:
+        return "`run dataset` trains with its method and settings."
+    return (f"its method ({method or 'custom'}) is not a built-in one: it runs as a script with `run command`, built "
+            "from the recipe's `how` and `data_steps`; `run dataset` runs only the built-in methods.")
 
 
 def recipe_library(ctx, goal: str | None = None, kind: str | None = None) -> Any:
