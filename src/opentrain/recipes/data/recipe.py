@@ -9,8 +9,9 @@ training tasks; ``traces``: the person's own sessions; ``public``: public trajec
 
     {"filters": ["dedup", "near_dedup:0.9", "decontaminate", "format", "teacher"], "mix": {"qa": 0.7, "faq": 0.3}}
 
-Filters run in order; the mix then samples each source to its weight (never above what a source has). The
-manifest records counts after every step (with a few of the dropped training ids) and a hash of the recipe,
+Filters run in order; the mix then samples each source to its weight (never above what a source has, so the
+source with the fewest rows for its weight sets the size, and the report says which). ``upsample: true`` repeats
+that source's rows instead (with replacement) up to the size the largest source sets. The manifest records counts after every step (with a few of the dropped training ids) and a hash of the recipe,
 so two runs can be compared by what their data actually was, and one change at a time. Held-out rows only
 ever appear as counts.
 
@@ -82,6 +83,9 @@ class DataRecipe:
     filters: list[str] = field(default_factory=lambda: list(DEFAULT_FILTERS))
     mix: dict[str, float] | None = None
     seed: int = 0
+    upsample: bool = False
+    """Whether the mix repeats the rows of a source short for its weight (with replacement) to the size the
+    largest source sets, instead of cutting every other source to match the shortest."""
     traces: dict[str, Any] = field(default_factory=dict)
     """Which of the person's trace examples come in, by quality score (``traces.quality``): ``min_score``
     (default 0.5) and ``top`` (keep only the best N). Examples the person chose in the Data tab always come in.
@@ -129,13 +133,20 @@ class DataRecipe:
         mix = d.get("mix")
         if mix is not None:
             mix = _mix(mix, kind)
-        return cls(filters=[str(f) for f in filters], mix=mix, seed=int(d.get("seed", 0)), traces=traces)
+        upsample = d.get("upsample", False)
+        if not isinstance(upsample, bool):
+            raise ValueError("upsample is true (repeat a short source's rows to fill its weight) or false (the "
+                             "default: cut the other sources to match it)")
+        return cls(filters=[str(f) for f in filters], mix=mix, seed=int(d.get("seed", 0)), upsample=upsample,
+                   traces=traces)
 
     def to_dict(self) -> dict[str, Any]:
         """The recipe as declared and hashed."""
         body: dict[str, Any] = {"filters": self.filters, "mix": self.mix, "seed": self.seed}
         if self.traces:  # only when set, so recipes written before this field keep their hash
             body["traces"] = self.traces
+        if self.upsample:  # the same
+            body["upsample"] = True
         return body
 
     def hash(self) -> str:
@@ -741,6 +752,14 @@ def warnings_of(steps: list[dict[str, Any]], total_in: int) -> list[str]:
     they got, and labels a step took out whole. Advice, never a refusal."""
     out = []
     for s in steps:
+        if s.get("step") == "mix" and s.get("capped_by"):
+            got, kept, by = s["weighted_in"], s["weighted_kept"], s["capped_by"]
+            if got - kept >= MOST_FLOOR and (got - kept) / got >= MOST:
+                out.append(f"mix kept {kept} of {got} rows; source {by['source']} capped it: its {by['rows']} rows "
+                           f"at weight {by['weight']:g} set the size, so every other source was cut to match. Give "
+                           f"{by['source']} more rows, lower the other weights, or set upsample: true to repeat "
+                           f"{by['source']}'s rows instead")
+            continue
         if s.get("step") in ("in", "mix") or not s.get("dropped"):
             continue
         got = s["dropped"] + sum((s.get("kept") or {}).values()) - int(s.get("added") or 0)
@@ -881,18 +900,32 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
         rng = random.Random(recipe.seed)
         have = count(rows)
         weights = {s: w for s, w in recipe.mix.items() if w > 0}
-        total = min((have.get(s, 0) / w for s, w in weights.items() if have.get(s, 0)), default=0)
+        sizes = {s: have[s] / w for s, w in weights.items() if have.get(s, 0)}
+        total = (max if recipe.upsample else min)(sizes.values(), default=0)
         by: dict[str, list[Row]] = {}
         for r in rows:
             by.setdefault(r[0], []).append(r)
         out: list[Row] = []
+        repeated: dict[str, int] = {}
         for s, items in by.items():
-            take = len(items) if s not in weights else min(len(items), round(total * weights[s]))
+            take = len(items) if s not in weights else round(total * weights[s])
             if s in recipe.mix and recipe.mix[s] == 0:
                 take = 0
-            out += rng.sample(items, take)
+            if take <= len(items):
+                out += rng.sample(items, take)
+            else:  # upsample: every row once, then rows drawn again at random
+                out += items + rng.choices(items, k=take - len(items))
+                repeated[s] = take - len(items)
         before, rows = rows, out
-        steps.append(step("mix", before, rows, f"weights {recipe.mix}"))
+        mixed = step("mix", before, rows, f"weights {recipe.mix}" + (", short sources repeated" if repeated else ""))
+        if repeated:
+            mixed["repeated"] = repeated
+        elif len(sizes) > 1:  # which source set the size, and how much of the weighted rows it left
+            short = min(sizes, key=lambda s: (sizes[s], s))
+            mixed.update(capped_by={"source": short, "rows": have[short], "weight": weights[short]},
+                         weighted_in=sum(have[s] for s in sizes),
+                         weighted_kept=sum(1 for s, _ in rows if s in sizes))
+        steps.append(mixed)
     deco = next((s for s in steps if s["step"] == "decontaminate"), None)
     overlap = {"ran": deco is not None and bool(ctx.get("heldout") or ctx.get("sealed_texts")),
                "dropped": (deco or {}).get("dropped", 0), "method": (deco or {}).get("why")}

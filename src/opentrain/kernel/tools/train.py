@@ -2378,7 +2378,9 @@ def tools() -> list[Tool]:
           "why, the size you aim for; training: name, method, base model, the settings that matter and why. `data.recipe` is the data "
           "recipe's steps, which training then uses: {preset} (a dataset: clean, graded, teacher_checked) or "
           "{filters: [dedup, near_dedup:0.9, decontaminate, format, min_chars:N, max_chars:N, grader, teacher, "
-          "rejection:<train eval ids>], mix: {dataset: weight; traces: the person's agent sessions}, seed}. "
+          "rejection:<train eval ids>], mix: {dataset: weight; traces: the person's agent sessions}, upsample, seed}. "
+          "The source with the fewest rows for its weight sets the mix's size (the result says which); upsample: "
+          "true repeats its rows instead of cutting the others. "
           "Changing the method, settings or data recipe of a designed recipe makes a variant of it (scored on its "
           "own; the Live page shows it). Each chat is one run with "
           "its own recipes; set them when you choose them and again when you change them. What run dataset, data_build and "
@@ -2397,13 +2399,14 @@ def tools() -> list[Tool]:
           f"recipe: {{preset}} names a proven data recipe ({', '.join(PRESETS)}; the "
           "Recipes page lists them), and any other key given changes that part of it; or spell one out: "
           "{filters: [dedup, decontaminate, drop_tool_loops, max_turns:N, max_chars:N, edits_only], "
-          "mix: {attempts: w, traces: w, public: w}, traces: {min_score, top}, seed}; default filters dedup, "
+          "mix: {attempts: w, traces: w, public: w}, upsample, traces: {min_score, top}, seed}; default filters dedup, "
           "decontaminate, drop_tool_loops, max_turns:80. The result says what each step dropped and why, and the "
           "recipe's hash: change one thing between runs and compare.",
           S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]},
              "recipe": {"type": "object", "properties": {"preset": {"type": "string", "enum": list(PRESETS)},
                                                          "filters": {"type": "array", "items": {"type": "string"}},
                                                          "mix": {"type": "object"}, "seed": {"type": "integer"},
+                                                         "upsample": {"type": "boolean"},
                                                          "traces": {"type": "object", "properties": {
                                                              "min_score": {"type": "number"},
                                                              "top": {"type": "integer"}}}}}}),

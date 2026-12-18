@@ -41,6 +41,25 @@ def test_the_mix_samples_each_source_to_its_weight():
     assert report["out"] == {"traces": 40, "public": 10}  # traces cap the total: 40 / 0.8 = 50
 
 
+def test_a_mix_one_source_caps_says_which_and_can_repeat_that_source_instead():
+    rows = [("attempts", ex(f"a{i}")) for i in range(5)] + [("traces", ex(f"t{i}")) for i in range(200)]
+    mix = {"attempts": 0.5, "traces": 0.5}
+    kept, report = apply(DataRecipe.parse({"filters": [], "mix": mix}), rows)
+    assert report["out"] == {"attempts": 5, "traces": 5}
+    said = next(w for w in report["warnings"] if w.startswith("mix"))
+    assert "mix kept 10 of 205 rows; source attempts capped it" in said and "upsample: true" in said
+    up = DataRecipe.parse({"filters": [], "mix": mix, "upsample": True})
+    kept, report = apply(up, rows)
+    assert report["out"] == {"attempts": 200, "traces": 200}
+    assert len({id(ex) for s, ex in kept if s == "attempts"}) == 5  # every attempt in, then drawn again
+    mixed = report["steps"][-1]
+    assert mixed["repeated"] == {"attempts": 195} and not any(w.startswith("mix") for w in report.get("warnings", []))
+    assert up.hash() != DataRecipe.parse({"filters": [], "mix": mix}).hash()
+    assert "upsample" not in DataRecipe.parse({"filters": [], "mix": mix}).to_dict()  # older hashes kept
+    with pytest.raises(ValueError, match="upsample is true"):
+        DataRecipe.parse({"upsample": "yes"})
+
+
 def test_a_bad_recipe_is_refused_with_what_is_allowed():
     with pytest.raises(ValueError, match="unknown filter"):
         DataRecipe.parse({"filters": ["shuffle"]})
