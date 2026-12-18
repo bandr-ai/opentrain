@@ -103,3 +103,76 @@ def test_outside_a_chat_a_paid_step_asks_for_a_base_model(tmp_path):
 
     with pytest.raises(Exception, match="no base model is chosen"):
         need_model(Ctx())
+
+
+def _chat(tmp_path, monkeypatch):
+    """A fresh project with no model anywhere (no `base model` line, nothing picked in the chat)."""
+    from types import SimpleNamespace
+
+    from opentrain.kernel.jobs import Jobs
+    from opentrain.kernel.project import Project
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    state = _project(tmp_path)
+    project = Project(state.parent, state=state)
+    project.services["jobs"] = Jobs(project)
+    project.services["runner"] = SimpleNamespace(prompt=lambda *a, **k: None)
+    sid = project.create_session()["id"]
+    return project, SimpleNamespace(project=project, session_id=sid, agent=SimpleNamespace(name="train"),
+                                    message_id="", call_id="c")
+
+
+def test_with_no_model_chosen_every_read_answers_without_crashing(tmp_path, monkeypatch):
+    import asyncio
+    import inspect
+
+    from opentrain.app.board import board
+    from opentrain.app.report import collect
+    from opentrain.kernel.tool import ToolError as KernelToolError
+    from opentrain.kernel.tools import coding, data, ladder, recipe_design, train
+    from opentrain.ot import READS
+    from opentrain.web import api
+
+    project, ctx = _chat(tmp_path, monkeypatch)
+    tools = {t.name: t for m in (data, train, coding, recipe_design, ladder) for t in m.tools()}
+    online = {"research_search", "paper_read", "page_read", "dataset_search", "dataset_peek", "job_wait"}
+    called = []
+    for name in sorted(READS - online):
+        t = tools.get(name)
+        if t is None or (t.schema or {}).get("required"):
+            continue
+        try:
+            out = t.execute(ctx)
+            if inspect.iscoroutine(out):
+                asyncio.run(out)
+        except KernelToolError:
+            pass  # a refusal says what is missing (no recipe yet, no traces yet): an answer, not a crash
+        called.append(name)
+    assert {"status", "plan_show", "train_estimate", "evals", "versions", "backends"} <= set(called)
+    assert board(project.state, project.directory)["policy"]["base_model"] == "the chat's model"
+    assert collect(project.directory)["base_model"] is None
+    api.home(project.state)
+    api.models(project.state)
+    project.info()
+
+
+def test_with_no_model_anywhere_the_recipe_fit_says_so(tmp_path, monkeypatch):
+    from opentrain.kernel.tools import recipe_design
+
+    project, ctx = _chat(tmp_path, monkeypatch)
+    monkeypatch.setattr(recipe_design, "_current", lambda ctx: {"recipe": {}})
+    monkeypatch.setattr(recipe_design.D, "check", lambda payload: type("R", (), {
+        "method": "sft", "settings": {}, "base_model": None, "kind": "dataset"})())
+    out = recipe_design.recipe_fit(ctx)
+    assert out["model"] is None and not out["ok"] and "No base model is chosen" in out["said"]
+
+
+def test_a_prompt_version_with_no_model_chosen_names_the_model_it_wraps(tmp_path, monkeypatch):
+    from opentrain.kernel.tool import ToolError as KernelToolError
+    from opentrain.kernel.tools.data import prompt_version
+
+    project, ctx = _chat(tmp_path, monkeypatch)
+    out = prompt_version(ctx, "modal/Qwen/Qwen3-1.7B", system="Be brief.")
+    assert Registry(project.state).get(out["version"]).base_model == "Qwen/Qwen3-1.7B"
+    with pytest.raises(KernelToolError, match="no base model is chosen"):
+        prompt_version(ctx, "base", system="Be brief.")
