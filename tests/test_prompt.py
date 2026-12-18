@@ -101,8 +101,9 @@ def test_the_recipe_gets_the_persons_words_and_the_agents_plan_as_an_idea():
     recipe kept that plan as the person's."""
     text = " ".join(prompt.DEFAULT.split())
     assert "`recipe design` with the goal and what they said" not in text
+    assert "preliminary recipe estimate" not in text  # a price waits for the recipe like training does
     for rule in ("`recipe design` with the goal and what you checked, no plan. It researches",
-                 "give a preliminary recipe estimate", "No paid plan (an eval excepted) before it files",
+                 "No price, paid plan (an eval excepted) or training data built",
                  'A choice they left open goes in `assumes` with its tradeoff ("Assumed 9B; 4B costs half and runs 2× '
                  'faster; say 4B to switch")', "undoing it would waste data generation or training",
                  "the options mean substantially different work", "nothing you can check settles it"):
