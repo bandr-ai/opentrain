@@ -288,3 +288,12 @@ def test_a_step_keeps_the_agents_own_words_and_unread_fields_are_named(tmp_path)
     assert labels[:2] == ["RL update 1 (from the probe)", "RL round 2: sample the new version"]
     assert "SFT" not in labels[2] and "keep-what-passes" not in plan.KINDS["sample_version"]
     assert shown["ignored"].startswith("step fields not read, so not on the plan: cost (")
+
+
+def test_the_final_report_asks_whether_the_plans_own_goal_was_met(tmp_path):
+    from opentrain.kernel import autonomy
+
+    p = _project(tmp_path)
+    assert autonomy.targets(p, "ses_a").startswith("the goal you worked toward: met, missed or not measured")
+    plan.set_plan(p, "ses_a", "r", [{"kind": "train", "estimate_usd": 1}], brief={"done": "90% on the held-out rows"})
+    assert autonomy.targets(p, "ses_a").startswith("the plan's goal (90% on the held-out rows): met, missed")
