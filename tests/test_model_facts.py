@@ -265,3 +265,39 @@ def test_a_gpu_count_can_be_chosen_and_reaches_the_server_and_the_pod(monkeypatc
     monkeypatch.setattr(rb, "_api", lambda method, path, body: sent.append(body) or (200, {"id": "p1", "cost": 7.0}))
     pod = rb.create_pod("x", ["H200:2"], log=lambda *_: None)
     assert sent[0]["gpu"]["count"] == 2 and pod["gpu"] == "H200:2"
+
+
+# ------------------------------------------------------------------ how long the sampling methods sample
+
+
+def test_max_new_tokens_comes_from_measured_answer_lengths_and_rank_and_lr_stay_by_kind(tmp_path):
+    from opentrain.kernel.tools.data import answer_lengths
+    from opentrain.recipes.defaults import gen_tokens, recipe
+
+    # a number grader with bare references is an "extract" task: rank and learning rate by kind, as before
+    kw = {"grader": {"type": "number"}, "method": "rl"}
+    plain = recipe("extract", 200, "Qwen/Qwen3-4B", **kw)
+    assert plain["extra"]["max_new_tokens"] == 96 and "by task kind" in plain["starting_points"]["extra"]
+    # the base model writes working before its number: its own answers size the samples, not the task kind
+    worked = recipe("extract", 200, "Qwen/Qwen3-4B", answer_tokens=[180] * 90 + [300] * 10,
+                    answers_from="Qwen/Qwen3-4B's own answers on gsm", **kw)
+    assert worked["extra"]["max_new_tokens"] == 480  # 1.5 x 300, rounded up to 32
+    assert (worked["lora_rank"], worked["learning_rate"]) == (plain["lora_rank"], plain["learning_rate"])
+    assert "own answers" in worked["starting_points"]["extra"]
+    # references only: twice their length, at least 64
+    assert gen_tokens("extract", [3, 4, 5])[0] == 64
+    assert gen_tokens("answer", [200] * 20, "the reference answers of x")[0] == 416
+
+    # the base model's latest eval on the dataset wins over references; a trained version's never counts
+    state = tmp_path / "state"
+    evals = state / "evals"
+    evals.mkdir(parents=True)
+    rows = [{"id": str(i), "tokens": 250} for i in range(5)] + [{"id": "x", "tokens": 0, "error": "timeout"}]
+    (evals / "eval_20261201000000_a.json").write_text(json.dumps(
+        {"id": "e1", "dataset": "gsm", "target": "modal/Qwen/Qwen3-4B", "split": "heldout", "rows": rows}))
+    (evals / "eval_20261202000000_b.json").write_text(json.dumps(
+        {"id": "e2", "dataset": "gsm", "target": "v3", "split": "heldout", "rows": [{"id": "1", "tokens": 9}]}))
+    lens, whose = answer_lengths(state, "gsm", "Qwen/Qwen3-4B", ["72", "18"])
+    assert lens == [250] * 5 and whose == "Qwen/Qwen3-4B's own answers on gsm"
+    lens, whose = answer_lengths(state, "other", "Qwen/Qwen3-4B", ["a" * 40])
+    assert lens == [10] and whose == "the reference answers of other"

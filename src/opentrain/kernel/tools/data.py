@@ -982,11 +982,13 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
         from opentrain.recipes.models import size_b
 
         past = priors(kind, size_b(tf.base_model))  # every project's measured runs of similar work
+        lengths, whose = answer_lengths(ctx.project.state, name, tf.base_model, refs)
 
         def make(m: str | None) -> dict[str, Any]:
             reflect = s.get("reflection_model") or (_engine_model(ctx) if pm and m in (None, "prompt") else None)
             return recipe(kind, len(rows), tf.base_model, labelled=sum(1 for x in refs if x), method=m,
-                          grader=grader, trainer=tf.trainer, prompt_model=pm, reflection_model=reflect, priors=past)
+                          grader=grader, trainer=tf.trainer, prompt_model=pm, reflection_model=reflect, priors=past,
+                          answer_tokens=lengths, answers_from=whose)
 
         r = make(method)
         if method is None and r["method"] == "prompt" and len(r["plan"]) > 1 and prompt_done(ctx.project.state, name):
@@ -995,6 +997,24 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
         return with_inference(r, ds.meta(name).get("inference"), tf.base_model, name, settings)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
+
+
+def answer_lengths(state: Path, name: str, base: str, refs: list[Any]) -> tuple[list[int], str | None]:
+    """How long answers to ``name`` run, in tokens, and whose they are: the base model's own answers in its latest
+    eval on the dataset (what it actually writes, often longer than a reference), else the reference answers (about
+    four characters a token). ``([], None)`` when there are neither."""
+    from opentrain.evals.datasets import _records
+    from opentrain.kernel.complete import is_version
+
+    for rec in _records(state, name):
+        target = str(rec.get("target") or "")
+        if is_version(target) or not (target == base or target.endswith("/" + base)):
+            continue
+        got = [int(r["tokens"]) for r in rec.get("rows") or [] if not r.get("error") and (r.get("tokens") or 0) > 0]
+        if got:
+            return got, f"{base}'s own answers on {name}"
+    got = [max(1, len(str(x)) // 4) for x in refs if x]
+    return got, (f"the reference answers of {name}" if got else None)
 
 
 IMITATES = ("sft",)
