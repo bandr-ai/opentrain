@@ -270,7 +270,9 @@ def test_when_the_time_is_up_the_work_is_cut_off_and_reported(live, monkeypatch)
     assert asyncio.run_coroutine_threadsafe(runner.sweep_deadlines(), runner.loop).result(20) == []
     # the report comes in a fixed shape, and its message is marked as the run's report card
     assert any("**Best:**" in t and "**Targets:**" in t and "**Spent:** $" in t for t in said)
-    assert msgs[-1].get("auto_report") == {"minutes": 60}
+    assert any("**Scores:** UNVERIFIED: no frozen test" in t for t in said)  # filled from the eval record
+    card = msgs[-1].get("auto_report")
+    assert card["minutes"] == 60 and card["scores"]["verified"] is False and card["scores"]["tests"] == []
     # turned on again, the run starts over and can be cut off again
     again = c.post(f"/api/session/{s['id']}/autonomous", {"on": True, "minutes": 30})["session"]["metadata"]
     assert again["autonomous"] and "auto_cut" not in again

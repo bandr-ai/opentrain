@@ -48,14 +48,27 @@ TURNED_ON = ("Autonomous mode is now on for this chat: the person will not appro
 
 KEEP_GOING = "About {left} of your time is left. Keep going: carry on, or improve the result toward the goal."
 REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are off. Write the final report from what "
-          "you already have, as exactly these five lines and nothing before them:\n"
+          "you already have, as exactly these six lines and nothing before them:\n"
           "**Best:** the best result, how much it improved on the start, and where it is\n"
+          "**Scores:** {scores}\n"
           "**Targets:** {targets}\n"
           "**Stopped:** what was stopped unfinished (or nothing)\n"
           "**Spent:** {spent}\n"
           "**Next:** the one thing you would do next with more time\n"
           "You may add a few short lines after them.")
 OUT_OF_TIME = "Not run: the time limit is up and the work is being stopped. Write your final report instead."
+def scores(project: Any, sid: str) -> str:
+    """The final report's scores line, filled from the eval record (``evals.frozen.report_line``), copied as given:
+    a number the agent writes elsewhere is a note, and missing evidence reads UNVERIFIED."""
+    try:
+        from opentrain.evals.frozen import report_line
+
+        line = report_line(project.state, sid)
+    except Exception:  # noqa: BLE001 - the report is written without it
+        line = "UNVERIFIED: the eval record could not be read"
+    return f"{line} (copy this line as given: it comes from the eval record)"
+
+
 def targets(project: Any, sid: str) -> str:
     """The final report's targets line: the plan's own "done" (what good enough is), met, missed or not measured,
     so a run that stopped short of it never reads as finished."""

@@ -225,7 +225,7 @@ def admit(state: Path, directory: Path, dataset: str, split: str = "heldout") ->
     # How every model answers this dataset, recorded with each eval: the base and a trained version get
     # the same settings, so a change in score or tokens is the model's, not the settings'.
     return {"inference": settings(meta.get("inference")), "grader": spec, "grader_fp": fingerprint(spec, directory),
-            "system": meta.get("system"), "heldout_sha": ds.heldout_hash(dataset) if split == "heldout" else None}
+            "system": meta.get("system"), "heldout_sha": ds.heldout_hash(dataset) if split != "train" else None}
 
 
 def run(state: Path, directory: Path, dataset: str, target: str, *, split: str = "heldout", limit: int | None = None,
@@ -249,7 +249,16 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         raise DatasetError(f"{dataset} changed after this eval was admitted (its {', '.join(changed)}); start it "
                            "again so it runs on the dataset as it is now")
     conf = admitted or now
-    rows = ds.heldout_rows(dataset) if split == "heldout" else ds.rows(dataset)
+    rows = ds.heldout_rows(dataset) if split != "train" else ds.rows(dataset)
+    test = None
+    if split in ("practice", "final"):  # a frozen test's slice (``evals.frozen``): its rows, its hash checked
+        from opentrain.evals import frozen
+
+        test = frozen.check_unchanged(state, directory, dataset)
+        want = set(frozen.slice_ids(state, dataset, split))
+        rows = [r for r in rows if r["id"] in want]
+    sealed = split in ("heldout", "final")  # practice answers are the agent's to read; final ones stay sealed
+    stored = "heldout" if split == "final" else split  # the gate reads a final eval as a held-out one
     if ids:
         want = set(ids)
         rows = [r for r in rows if r["id"] in want]
@@ -274,7 +283,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     if batched and plan is None:
         raise DatasetError(f"{target} cannot be answered in one batch: that is for open models on Modal (modal/<id>, "
                            "a version trained there or registered with `ship register`); leave batched unset")
-    if split == "heldout":
+    if split != "train":
         _seal(state, directory, dataset, spec, inference)
     max_tokens = int(inference.get("max_tokens") or 2048)
     from opentrain.kernel.complete import open_base
@@ -300,7 +309,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                 st["streak"], st["answered"] = 0, time.time()
             out.update(seconds=round(c.seconds, 3), tokens=c.output_tokens, cost=c.cost, answer=c.text)
             g: Grade = grade(spec, prompt_text(row), c.text, reference_of(row), directory=directory,
-                             default_model=judge_model, heldout_state=state if split == "heldout" else None)
+                             default_model=judge_model, heldout_state=state if sealed else None)
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=c.cost + g.cost)
             if split == "train":  # the reference this verdict was graded against, so a later edit makes it stale
                 out["ref"] = reference_hash(row)
@@ -409,7 +418,9 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         # the grader's code changed while rows were graded: which code gave which verdict is unknown, so none is saved
         raise DatasetError(f"{dataset}'s grader code changed while this eval ran; start it again so every verdict "
                            "comes from one version of the grader")
-    record = {"id": eid, "dataset": dataset, "target": target, "split": split, "grader": spec, "time": time.time(),
+    record = {"id": eid, "dataset": dataset, "target": target, "split": stored, "grader": spec, "time": time.time(),
+              **({"slice": split, "test": test["id"]} if test else {}),
+              **({"untrained": not is_version(target)} if test else {}),
               **({"session_id": session_id} if session_id else {}),  # the chat it ran in: the gate's tries
               "inference": settings(inference), "decoding": decoding,
               "answered": "one batch on Modal" if plan else f"{workers} requests at a time",
@@ -418,16 +429,22 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
               **({"grader_fingerprint": conf["grader_fp"]} if split == "train" else {}),  # the code that graded
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "seconds", "tokens", "error")}
                        | ({"ref": r["ref"]} if "ref" in r else {})
-                       | ({"reason": r.get("reason")} if split != "heldout" else {}) for r in results]}
+                       | ({"reason": r.get("reason")} if not sealed else {}) for r in results]}
+    save(state, record, results, sealed=sealed)
+    return record
+
+
+def save(state: Path, record: dict[str, Any], results: list[dict[str, Any]], *, sealed: bool) -> None:
+    """Write an eval's record (ids and numbers) and its answers: sealed ones where only OpenTrain reads them."""
+    eid = record["id"]
     _dir(state).mkdir(parents=True, exist_ok=True)
     (_dir(state) / f"{eid}.json").write_text(json.dumps(record, indent=1))
-    answers_dir = _sealed(state) if split == "heldout" else _dir(state) / "answers"
+    answers_dir = _sealed(state) if sealed else _dir(state) / "answers"
     answers_dir.mkdir(parents=True, exist_ok=True)
     with open(answers_dir / f"{eid}.jsonl", "w") as f:
         for r in results:
             f.write(json.dumps({"id": r["id"], "answer": r.get("answer"), "reason": r.get("reason"),
                                 "error": r.get("error")}, ensure_ascii=False) + "\n")
-    return record
 
 
 def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], convs: list[list[dict[str, str]]],
