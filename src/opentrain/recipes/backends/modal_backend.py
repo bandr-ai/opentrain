@@ -115,7 +115,7 @@ SETUP_S = {"sft": 180, "loop": 360}
 tokenizer loading, and for the sampling methods vLLM starting next to the policy."""
 PAD = 1.1
 """The estimate counted while the job runs is the run's time plus 10%; the job reports the real cost when
-it ends."""
+it ends. Only accounting: the run is never stopped at it."""
 
 
 def breakdown(spec: TrainSpec, rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -558,10 +558,13 @@ def _watch_startup(store: JobStore, jid: str, st: dict[str, Any], done: threadin
 
 
 def _budget_seconds(cap: float | None, gpus: list[str]) -> str:
-    """Bound each remote invocation at the highest requested rate, including multi-GPU allocations."""
+    """Modal's time limit for a run that may spend ``cap`` (what the chat had left under the person's limit;
+    None: no limit, only the hang limit applies). Modal fixes it before it picks the GPU, so it is the time
+    ``cap`` buys on the cheapest listed GPU: the longest the run could go before reaching it. A dearer GPU
+    reaches ``cap`` sooner, and the spend guard (``_guard``), which prices the GPU the run got, stops it there."""
     if cap is None:
         return ""
-    seconds = int(float(cap) / rate(gpus))
+    seconds = int(float(cap) / min(rate(g) for g in gpus))
     if seconds < 1:
         raise ModalError("training budget cannot cover a second on the selected GPU")
     return str(seconds)
@@ -605,6 +608,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
     store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}"
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
     st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None, "pre_usd": 0.0}
+    # the function's time limit: the hang limit, or the person's limit when that buys less time (_budget_seconds)
+    timeout = getattr(mod, "LOOP_TIMEOUT_S" if fw or fn is not mod.train else "TRAIN_TIMEOUT_S", None)
 
     def handle(ev: dict[str, Any]) -> bool:
         """Record one event; True when the job is over (done). An error event raises."""
@@ -677,8 +682,11 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 store.update(jid, rounds=ev["rounds"])
             from opentrain.recipes.backends.checkpoints import cap_note
 
+            capped = cap_note(ev.get("step") or 0)
+            if budget and int(budget) == timeout:  # the person's limit set the time cap, not the hang limit
+                capped += f" (the time the ${float(cap):.2f} left under the person's spend limit buys)"
             early = "stopped early when asked, adapter kept · " if ev.get("stopped_early") else \
-                f"{cap_note(ev.get('step') or 0)} · " if ev.get("stopped_at_cap") else ""
+                f"{capped} · " if ev.get("stopped_at_cap") else ""
             store.update(jid, state="succeeded", progress=1.0, checkpoint=f"modal://{jid}", cost_usd=cost,
                          adapter_rank=spec.lora_rank, stopped_early=bool(ev.get("stopped_early")),
                          detail=f"{early}done in {round(ev['seconds'] / 60, 1)} min on {gpu} · ${cost:.2f}")
@@ -712,10 +720,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 threading.Thread(target=_guard, args=(store, jid, st, None if cap is None else float(cap), watch),
                                  daemon=True).start()
                 try:
-                    if budget:
-                        store.log(jid, f"Modal runtime limit {budget}s at the highest requested GPU rate; "
-                                       "skipping the optional paid kernel build")
-                    elif not fw:
+                    if not fw:
                         st["pre_usd"] = _kernels_ready(store, jid, mod, spec)
                     if hasattr(fn, "spawn"):
                         # spawned, then followed through its event log: the run goes on when this machine

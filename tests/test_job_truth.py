@@ -156,6 +156,18 @@ def test_an_overrun_is_named_by_the_highest_multiple_passed():
     assert failures.over_estimate(None, 100.0) == [] and failures.over_estimate(0, 100.0) == []
 
 
+def test_an_alert_says_where_a_run_under_the_persons_limit_stops():
+    free = failures.over_estimate(2.0, 6.5)[0]["text"]
+    assert "keeps running." in free and "limit" not in free  # no limit: only the person stops it
+    # a training run under the person's limit goes past its own estimate, up to what the chat had left
+    status = {"cost_usd": 6.5, "spend_limit_usd": 12.0}
+    job = {"estimate_usd": 2.0, "backend_job": "b", "estimate_minutes": 10, "time": {"started": 0.0}}
+    said = {w["kind"]: w["text"] for w in failures.warnings(job, status, now=45 * 60)}
+    for kind in ("over_estimate_3x", "over_time_4x"):
+        assert "keeps running" in said[kind] and "$12.00 this chat had left under the person's spend limit" in said[kind]
+    assert "until they say stop or it reaches that limit" in said["over_time_4x"]
+
+
 def test_a_metered_job_past_its_estimate_warns_and_runs_to_the_end(env):
     # 10 cents a second; estimate $0.05: it passes 1.5x and 3x of it and is never stopped for money
     jid = _run(env, title="sft", command="for i in $(seq 1 30); do echo step $i/30; sleep 0.1; done",

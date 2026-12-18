@@ -176,10 +176,10 @@ def test_the_server_checks_a_model_once_per_image(tmp_path):
     assert "no optional kernel packages" in fastpath.said({"model_type": "llama", "packages": [], "built": {}})
 
 
-def _job(monkeypatch, tmp_path, extra=None, report=None):
+def _job(monkeypatch, tmp_path, extra=None, report=None, done=None, loaded=None):
     events = [{"event": "started", "gpu": "NVIDIA L4", "versions": {}},
               {"event": "step", "step": 1, "total": 1, "loss": 0.5, "seconds": 1},
-              {"event": "done", "adapter": "/vol/adapters/j", "seconds": 2}]
+              {"event": "done", "adapter": "/vol/adapters/j", "seconds": 2, **(done or {})}]
     checks = []
 
     def ready(model, refresh):
@@ -192,7 +192,7 @@ def _job(monkeypatch, tmp_path, extra=None, report=None):
                                 train=gen, train_loop=gen, TORCH="2.14.0", TRANSFORMERS="5.22.2",
                                 kernels_ready=types.SimpleNamespace(remote=ready))
     monkeypatch.setitem(sys.modules, "modal", types.SimpleNamespace(enable_output=contextlib.nullcontext))
-    monkeypatch.setattr(modal_backend, "load_app", lambda **env: mod)
+    monkeypatch.setattr(modal_backend, "load_app", lambda **env: (loaded if loaded is not None else {}).update(env) or mod)
     monkeypatch.setattr(modal_backend, "stop_app", lambda a: (True, "stopped"))
     tmp_path.mkdir(parents=True, exist_ok=True)
     data = tmp_path / "d.jsonl"
@@ -227,6 +227,19 @@ def test_the_agent_can_turn_it_off_or_rebuild_at_the_newest(monkeypatch, tmp_pat
     store, job, checks = _job(monkeypatch, tmp_path / "b", extra={"kernels": "refresh"})
     modal_backend.run(store, job)
     assert checks == [("org/hybrid-1B", True)]
+
+
+def test_a_run_under_a_spend_limit_still_builds_its_kernels_and_may_use_the_whole_room(monkeypatch, tmp_path):
+    loaded = {}
+    store, job, checks = _job(monkeypatch, tmp_path, extra={"spend_limit_usd": 5.0}, loaded=loaded,
+                              done={"stopped_at_cap": True, "step": 1})
+    gpus = modal_backend.job_gpus(modal_backend.spec_from_dict(job["spec"]))
+    budget = int(5.0 / min(modal_backend.rate(g) for g in gpus))
+    modal_backend.load_app().TRAIN_TIMEOUT_S = budget  # the limit buys less time than the hang limit
+    modal_backend.run(store, job)
+    assert checks == [("org/hybrid-1B", False)]  # the fast kernels are built whether or not a limit is set
+    assert loaded["OT_BUDGET_SECONDS"] == str(budget)
+    assert "$5.00 left under the person's spend limit" in store.load("j")["detail"]
 
 
 def test_a_failed_check_never_stops_the_run(monkeypatch, tmp_path):

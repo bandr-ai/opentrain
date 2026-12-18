@@ -11,7 +11,9 @@ calls jobs make (sampling, evals, judges, labelling, a teacher on an API model; 
 carries the chat's run, so spend is shown per chat and for the whole project. The agent's own model (the one
 you chat with) is not on this ledger.
 
-A chat limit rejects new reservations above the limit. Settlements always reflect incurred costs.
+A chat limit rejects new reservations above the limit, and a Modal training run stops (adapter kept) once it has
+used what the chat had left under the limit when it started. Nothing else stops work for money: a run past its
+estimate is reported and keeps going. Settlements always reflect incurred costs.
 """
 
 from __future__ import annotations
@@ -99,24 +101,27 @@ class Ledger:
         return self.reserve_budget(usd, what, run_id, kind)[0]
 
     def reserve_budget(self, usd: float, what: str, run_id: str | None, kind: str = GPU) -> tuple[str, float | None]:
-        """Atomically assign only this reservation to the job, leaving other jobs their own allocations."""
+        """``reserve``, and in the same step the dollars this chat has left under the person's limit before this
+        reservation (the limit less what else is spent or running): what the work may cost before it stops.
+        None with no limit. Its own estimate is never its stop: a run that costs more than it was expected to
+        goes on until this room is used."""
         if not math.isfinite(usd) or usd < 0:
             raise ValueError("an estimate must be finite and nonnegative")
-        budget = None
+        left = None
         from opentrain.kernel.progress import current_job
 
         rid = uuid.uuid4().hex[:12]
         job = current_job()
         with self._locked():
             if run_id and (cap := limit(self.path.parent.parent, run_id)) is not None:
-                budget = usd
                 spent = sum(st["amount"] for st in self._states(run_id).values())
                 if spent + usd > cap + 1e-9:
                     raise LimitReached(cap, spent, usd, what)
+                left = round(cap - spent, 4)
             self._append({"op": "reserve", "id": rid, "usd": usd, "what": what, "run_id": run_id,
                           **({"kind": kind} if kind != GPU else {}),
                           **({"job": job} if job else {}), "at": datetime.now(UTC).isoformat()})
-        return rid, budget
+        return rid, left
 
     def settle(self, rid: str, usd: float) -> None:
         with self._locked():  # eval threads settle while another writes: never append mid-read
