@@ -726,6 +726,10 @@ def unverified(job: dict[str, Any] | None) -> bool:
     return isinstance(r, dict) and isinstance(r.get("remote"), dict) and r["remote"].get("verified") is False
 
 
+UNVERIFIED = ("ended without its outcome being seen, so it is not a step done: read its own output (its job's "
+              "result says where) and say what it shows; run the step again if it did not do its work")
+
+
 def show(project: Any, sid: str) -> dict[str, Any] | None:
     """The plan with each step's live state, cost and result, read from its job."""
     rec = _record(project, sid)
@@ -750,7 +754,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
         steps.append({**s, "state": state, "cost_usd": cost, **({"sends": SENDS[s["kind"]]} if s["kind"] in SENDS else {}), "cost_source": (job or {}).get("cost_source") or
                       ("estimate" if cost else None), "result": result,
                       "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended"),
-                      **({"verified": False} if unverified(job) else {}),
+                      **({"verified": False, "check": UNVERIFIED} if unverified(job) else {}),
                       **{k: job[k] for k in ("rungs", "skip_reason") if (job or {}).get(k)}})
     for st in steps:  # each planned step's cost over all its runs (its own and its reruns'), beside its estimate
         if not st.get("of"):

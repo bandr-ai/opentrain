@@ -503,14 +503,16 @@ class Runner:
         return False
 
     def _plan_done(self, sid: str) -> bool:
-        """An approved plan with every step run or dropped, and nothing of the chat still running."""
+        """An approved plan with every step run or dropped, and nothing of the chat still running. A step that
+        ended without its outcome being seen (``verified`` False) is not run yet: its output needs a look."""
         try:
             from opentrain.kernel.plan import show
 
             plan = show(self.project, sid)
             if not plan or not plan.get("approved") or not plan.get("steps"):
                 return False
-            if any(s.get("state") in ("ready", "planned", "running") for s in plan["steps"] if not s.get("skipped")):
+            if any(s.get("state") in ("ready", "planned", "running") or s.get("verified") is False
+                   for s in plan["steps"] if not s.get("skipped")):
                 return False
             jobs = self.project.services.get("jobs")
             return not (jobs is not None and jobs.list(sid, active=True))
