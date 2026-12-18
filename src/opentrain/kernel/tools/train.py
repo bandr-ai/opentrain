@@ -1923,6 +1923,7 @@ def job_status(ctx: ToolContext, job_id: str) -> Any:
 
     out = {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
                                  "estimate_minutes", "version", "error", "result", "time")}
+    out.update({k: j[k] for k in ("outputs", "predictions", "lineage") if j.get(k)})  # what it wrote, from what
     rt = j.get("runtime") or {}
     if j.get("observed") or rt:  # what the run measured about itself: pace, time left, GPU use, memory
         out["observed"] = {**(j.get("observed") or {}), **{k: rt[k] for k in ("settings", "notices", "versions")
@@ -2620,7 +2621,13 @@ def tools() -> list[Tool]:
           "glob of files it writes, with `total`. log_path: a file it writes its log to, shown live. cost_command: when "
           "the bill can be read (a gateway's usage, the provider's CLI), the real cost replaces the estimate. The "
           "command runs with known crashes turned off (FlashInfer's sampler, hub kernels); a Modal image your script "
-          "builds does not inherit that, so give it `.env(...)` with the same settings.",
+          "builds does not inherit that, so give it `.env(...)` with the same settings. Any model kind on a GPU: "
+          "give gpu (and image, pip, apt as it needs) and the command is your entry point run on Modal; OpenTrain "
+          "writes the Modal app, prices it, and you write only the script. Every job gets an output folder, $OT_OUT "
+          "(on Modal a volume folder; its small files come back here at the end). Write predictions there as "
+          "predictions.jsonl, one {\"id\", \"prediction\"} object a line per input item, for OpenTrain to score. "
+          "Several jobs run at once; each one's end reaches you. Name its inputs and parent so the result traces "
+          "back to its data and code.",
           S({"title": {"type": "string", "description": "a few words, shown in Live and Runs"},
              "command": {"type": "string"}, "workdir": {"type": "string"},
              "cost_usd": {"type": "number", "description": "what you expect it to cost in all: the estimate the "
@@ -2639,7 +2646,21 @@ def tools() -> list[Tool]:
                             "checked when it ends (there, and of the recipe's base model)"},
              "cost_command": {"type": "string", "description": "a command printing the dollars this work has cost "
                               "so far, read from whoever bills it (a gateway's usage API, the provider's CLI). "
-                              "Checked every minute and at the end; its number replaces the estimate"}},
+                              "Checked every minute and at the end; its number replaces the estimate"},
+             "gpu": {"type": "string", "description": "run the command on this Modal GPU (T4, L4, A10, L40S, "
+                     "A100-40GB, A100-80GB, H100, H200, B200; H100:2 for two). usd_per_hour is its price, and "
+                     "cost_usd defaults to it times expected_minutes"},
+             "image": {"type": "string", "description": "on Modal: a registry image to start from (default Debian "
+                       "slim with Python 3.12)"},
+             "pip": {"type": "array", "items": {"type": "string"}, "description": "on Modal: packages to install"},
+             "apt": {"type": "array", "items": {"type": "string"}, "description": "on Modal: system packages"},
+             "python": {"type": "string", "description": "on Modal: Python to add to an image that has none"},
+             "inputs": {"type": "array", "items": {"type": "string"}, "description": "the data it reads: local "
+                        "paths (hashed for its record; on Modal, ones outside workdir are at /root/inputs/<name>) or "
+                        "ids such as a Hugging Face dataset"},
+             "parent": {"type": "string", "description": "the checkpoint it starts from ($OT_PARENT)"},
+             "secrets": {"type": "array", "items": {"type": "string"}, "description": "on Modal: names of "
+                         "environment variables to pass into the container (HF_TOKEN always is)"}},
             ["title"]), _job_command),
         T("job_stop", "Stop a job. A training job ends at its next step and keeps what it trained as a version, where "
           "its trainer can (else it is cancelled); keep: false cancels it outright and leaves no version.",
