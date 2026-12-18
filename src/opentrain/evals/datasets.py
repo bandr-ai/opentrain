@@ -46,7 +46,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
 
-from opentrain.data.datasets import DatasetError, Datasets, norm_text, prompt_of, prompt_text, reference_of, with_system
+from opentrain.data.datasets import DatasetError, Datasets, prompt_of, prompt_text, reference_of, with_system
 from opentrain.evals.graders import DEFAULT_JUDGE, Grade, GraderError, fingerprint, grade, is_script
 from opentrain.kernel.complete import (
     THINK_OPEN,
@@ -674,48 +674,22 @@ def contamination(state: Path, dataset: str, training_file: Path, extra_text: st
     """Held-out rows whose prompt or reference appears (13-gram overlap >= 50%) in the training file, and
     held-out prompts that some training prompt equals, normalized, whatever their length. The n-grams come from
     each row's messages as text (``messages_text``), not its JSON. ``extra_text``: more that the model learned
-    from beside the file (a prompt version's own system prompt, with its few-shot examples)."""
-    from opentrain.data.datasets import messages_text
-    from opentrain.kernel.integrity import OVERLAP, Copies, ngrams, own_ngrams, own_run, reference_template, template_of
+    from beside the file (a prompt version's own system prompt, with its few-shot examples). The measure is
+    ``integrity.leaks``, the one the ``decontaminate`` step sheds to."""
+    from opentrain.kernel.integrity import leaks
 
     if not training_file.exists() and not extra_text:
         return []
-    text = training_file.read_text(errors="replace") if training_file.exists() else ""
+    rows = []
+    with training_file.open(errors="replace") if training_file.exists() else open(os.devnull) as lines:
+        for line in lines:
+            try:
+                rows.append(json.loads(line).get("messages") or [])
+            except (ValueError, AttributeError):
+                continue
     held_rows = Datasets(state).heldout_rows(dataset)
-    train = ngrams(extra_text) if extra_text else set()
-    prompts, train_prompts, text_lines = set(), [], [extra_text] if extra_text else []
-    for line in text.splitlines():
-        try:
-            msgs = json.loads(line).get("messages") or []
-        except (ValueError, AttributeError):
-            continue
-        text_lines.append(messages_text(msgs))
-        train |= ngrams(text_lines[-1])
-        train_prompts.append(prompt_text({"messages": msgs}))
-        prompts.add(norm_text(train_prompts[-1]))
-        prompts.update(norm_text(m.get("content") or "") for m in msgs if m.get("role") == "user")
-    # an instruction most prompts share is not a leak: learned from prompts only, ignored only in held-out prompts
-    template = template_of([prompt_text(r) for r in held_rows], train_prompts)
-    # the references' own format, learned from the held-out references alone, so no training answer adds to it
-    answers = reference_template([reference_of(r) or "" for r in held_rows])
-    out, short = [], {}
-    pasted = norm_text(extra_text)  # a system prompt holding whole rows as examples: found as text in it
-    for k, r in enumerate(held_rows):
-        for label, text in (("prompt", prompt_text(r)), ("reference", reference_of(r) or "")):
-            g = own_ngrams(text, template if label == "prompt" else answers)
-            if len(g) >= 3 and train and len(g & train) / len(g) >= OVERLAP:
-                out.append({"id": r["id"], "what": label})
-            elif label == "prompt" and norm_text(text) and (norm_text(text) in prompts or norm_text(text) in pasted):
-                out.append({"id": r["id"], "what": label})
-            elif label == "prompt" and len(g) < 3:  # too short for n-grams: its own words, found in a row
-                short[k] = own_run(text, template)
-    copies = Copies(short)
-    if copies.index:
-        hit: set[int] = set()
-        for line in text_lines:
-            hit |= copies.found(line)
-        out += [{"id": held_rows[k]["id"], "what": "prompt"} for k in sorted(hit)]
-    return out
+    return [{"id": held_rows[k]["id"], "what": what}
+            for k, what in leaks([(prompt_text(r), reference_of(r) or "") for r in held_rows], rows, extra_text)]
 
 
 def path_of(rec: dict[str, Any]) -> str | None:

@@ -314,49 +314,37 @@ def near_dedup(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[l
 
 
 def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list[Row]:
-    """The held-out check the training file must pass (``evals.datasets.contamination``), row by row: a
-    held-out prompt or reference whose 13-grams are covered 50% or more by training rows loses the rows that
-    repeat most of it until it is under (``shed``), so a row that shares one phrase with it stays; a held-out
-    prompt takes out rows whose prompt equals it, normalized, whatever its length. The n-grams come from each
-    row's messages as text (``messages_text``), not its JSON."""
-    from opentrain.data.datasets import messages_text, norm_text, prompt_text
-    from opentrain.kernel.integrity import Copies, ngrams, own_ngrams, own_run, reference_template, shed, template_of
+    """The held-out check the training file must pass (``evals.datasets.contamination``), row by row, by its own
+    measure (``integrity.HeldoutCheck``): a held-out prompt or reference whose 13-grams are covered 50% or more by
+    training rows loses the rows that repeat most of it until it is under (``shed``), so a row that shares one
+    phrase with it stays; a held-out prompt takes out rows whose prompt equals it, normalized, whatever its length,
+    and a short one rows that hold its own words. The gate learns the prompts' template from the rows the file
+    holds, so it is learned again from the rows left until a pass drops nothing: what this step keeps, the gate's
+    check passes."""
+    from opentrain.kernel.integrity import HeldoutCheck, ngrams, shed, train_side
 
-    lines = [messages_text(ex.get("messages")) for _, ex in rows]
-    # an instruction most prompts share is not a leak; learned from prompts only, so a copied answer, however
-    # often it repeats, is never mistaken for one, and it is ignored only in held-out prompts
-    template = template_of([p for p, _ in heldout], [prompt_text(ex) for _, ex in rows])
-    answers = reference_template([r or "" for _, r in heldout])  # the references' own format, from them alone
-    held: list[tuple[set, str]] = []
-    runs: dict[int, list[str]] = {}
-    for k, (prompt, ref) in enumerate(heldout):
-        for label, text in (("prompt", prompt), ("reference", ref or "")):
-            g = own_ngrams(text, template if label == "prompt" else answers)
-            if len(g) >= 3:
-                held.append((g, ""))
-            elif label == "prompt":  # too short for n-grams: its own words, found in a row (the gate's check too)
-                runs[k] = own_run(text, template)
-            if label == "prompt" and norm_text(text):
-                held.append((set(), norm_text(text)))
-    copies = Copies(runs)
-    index: dict[tuple, list[int]] = {}
-    for i, (g, _) in enumerate(held):
-        for x in g:
-            index.setdefault(x, []).append(i)
-    short = {t: i for i, (_, t) in enumerate(held) if t}
-    touched: dict[int, dict[tuple, list[int]]] = {}  # held-out text -> its grams found in training -> rows
-    equal: set[int] = set()
-    for n, (_, ex) in enumerate(rows):
-        for x in ngrams(lines[n]):
-            for i in index.get(x, ()):
-                touched.setdefault(i, {}).setdefault(x, []).append(n)
-        msgs = ex.get("messages") or []
-        texts = {norm_text(prompt_text({"messages": msgs}))} | {norm_text(_user({"messages": [m]})) for m in msgs
-                                                                  if m.get("role") == "user"}
-        if any(t in short for t in texts) or copies.found(lines[n]):
-            equal.add(n)
-    drop = shed(touched, [len(g) for g, _ in held], drop=equal)
-    return [r for n, r in enumerate(rows) if n not in drop]
+    sides = [train_side(ex.get("messages")) for _, ex in rows]
+    keep = list(range(len(rows)))
+    while True:
+        check = HeldoutCheck(heldout, [sides[n][1] for n in keep])
+        held = list(check.grams.values())
+        index: dict[tuple, list[int]] = {}
+        for i, g in enumerate(held):
+            for x in g:
+                index.setdefault(x, []).append(i)
+        touched: dict[int, dict[tuple, list[int]]] = {}  # held-out text -> its grams found in training -> rows
+        equal: set[int] = set()
+        for r, n in enumerate(keep):
+            text, _, said = sides[n]
+            for x in ngrams(text) if index else ():
+                for i in index.get(x, ()):
+                    touched.setdefault(i, {}).setdefault(x, []).append(r)
+            if not said.isdisjoint(check.prompts) or check.copies.found(text):
+                equal.add(r)
+        drop = shed(touched, [len(g) for g in held], drop=equal)
+        if not drop:
+            return [rows[n] for n in keep]
+        keep = [n for r, n in enumerate(keep) if r not in drop]
 
 
 SEALED_N = 8
@@ -886,11 +874,14 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
         snapshots[src] = {"rows": len(hs), "id": hashlib.sha256("\n".join(sorted(hs)).encode()).hexdigest()[:16]}
 
     steps = [{"step": "in", "kept": count(rows)}]
+    cleaned = None  # the rows as the held-out decontaminate step left them
     for f in recipe.filters:
         name, _, arg = f.partition(":")
         before, seen = rows, look(rows)
         rows, why = FILTERS[name](rows, arg or None, ctx)
         steps.append(step(f, before, rows, why, seen))
+        if name == "decontaminate" and ctx.get("heldout"):
+            cleaned = [id(ex) for _, ex in rows]
     if ctx.get("require"):
         name, keep, why = ctx["require"]
         before, rows = rows, [r for r in rows if keep(r[1])]
@@ -925,9 +916,16 @@ def apply(recipe: DataRecipe, rows: list[Row], ctx: dict[str, Any] | None = None
                          weighted_in=sum(have[s] for s in sizes),
                          weighted_kept=sum(1 for s, _ in rows if s in sizes))
         steps.append(mixed)
-    deco = next((s for s in steps if s["step"] == "decontaminate"), None)
-    overlap = {"ran": deco is not None and bool(ctx.get("heldout") or ctx.get("sealed_texts")),
-               "dropped": (deco or {}).get("dropped", 0), "method": (deco or {}).get("why")}
+    if cleaned is not None and [id(ex) for _, ex in rows] != cleaned:
+        # later steps and the mix changed the rows, and with them the template the gate learns from the file:
+        # checked again on what goes in, so the decontaminated set passes the gate's check
+        before, rows = rows, _decontaminate_rows(rows, ctx["heldout"])
+        if len(rows) < len(before):
+            steps.append(step("decontaminate", before, rows, "overlaps a held-out row in the rows the later steps "
+                              "and the mix left (13-gram check)"))
+    decos = [s for s in steps if s["step"] == "decontaminate"]
+    overlap = {"ran": bool(decos) and bool(ctx.get("heldout") or ctx.get("sealed_texts")),
+               "dropped": sum(s.get("dropped", 0) for s in decos), "method": decos[0]["why"] if decos else None}
     warned = warnings_of(steps, sum(steps[0]["kept"].values()))
     return rows, {"recipe": recipe.to_dict(), "recipe_hash": recipe.hash(), "steps": steps, "out": count(rows),
                   **({"warnings": warned} if warned else {}),

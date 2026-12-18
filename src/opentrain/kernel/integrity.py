@@ -151,6 +151,78 @@ def reference_template(refs: list[str]) -> set[tuple[str, ...]]:
     return boilerplate([r for r in refs if r])
 
 
+def train_side(msgs: list[dict[str, Any]] | None) -> tuple[str, str, set[str]]:
+    """A training row as the held-out check reads it: every turn's text (``messages_text``, not its JSON), its
+    prompt, and its prompts normalized (whole, and each user turn), which a held-out prompt may equal."""
+    from opentrain.data.datasets import _text, messages_text, norm_text, prompt_text
+
+    msgs = msgs or []
+    prompt = prompt_text({"messages": msgs})
+    said = {norm_text(prompt)} | {norm_text(_text(m.get("content"))) for m in msgs if m.get("role") == "user"}
+    return messages_text(msgs), prompt, said
+
+
+class HeldoutCheck:
+    """The held-out side of the one overlap measure, for one set of training prompts: what the gate checks a
+    training file by (``leaks``, run by ``evals.datasets.contamination``) and the ``decontaminate`` step sheds to.
+    ``grams``: each held-out prompt's and reference's own n-grams, three or more (``own_ngrams``: the prompts'
+    template, learned with these training prompts by ``template_of``, and the references' shared format left out);
+    ``prompts``: each held-out prompt normalized, which no training prompt may equal; ``copies``: the own words of
+    held-out prompts too short for n-grams (``own_run``), which no training row may hold."""
+
+    def __init__(self, heldout: list[tuple[str, str]], train_prompts: list[str]):
+        from opentrain.data.datasets import norm_text
+
+        template = template_of([p for p, _ in heldout], train_prompts)
+        answers = reference_template([r or "" for _, r in heldout])
+        self.grams: dict[tuple[int, str], set[tuple[str, ...]]] = {}
+        self.prompts: dict[str, int] = {}
+        short: dict[int, list[str]] = {}
+        for k, (prompt, ref) in enumerate(heldout):
+            for label, text in (("prompt", prompt), ("reference", ref or "")):
+                g = own_ngrams(text, template if label == "prompt" else answers)
+                if len(g) >= 3:
+                    self.grams[(k, label)] = g
+                elif label == "prompt":
+                    short[k] = own_run(text, template)
+            if norm_text(prompt):
+                self.prompts.setdefault(norm_text(prompt), k)
+        self.copies = Copies(short)
+
+
+def leaks(heldout: list[tuple[str, str]], rows: list[list[dict[str, Any]]], extra_text: str = "") -> list[tuple[int, str]]:
+    """(held-out row, ``prompt`` or ``reference``) that training ``rows`` (each a row's messages) repeat: own n-grams
+    covered ``OVERLAP`` or more, a prompt a training prompt equals, normalized, or a short prompt's own words found
+    in a row. ``extra_text``: more the model learned from (a system prompt with its few-shot examples), searched as
+    text too. Training rows are read one at a time, keeping only the held-out n-grams."""
+    from opentrain.data.datasets import norm_text
+
+    sides = [train_side(m) for m in rows]
+    check = HeldoutCheck(heldout, [p for _, p, _ in sides])
+    every = set().union(*check.grams.values()) if check.grams else set()
+    found = ngrams(extra_text) & every if extra_text else set()
+    prompts: set[str] = set()
+    for text, _, said in sides:
+        found |= ngrams(text) & every
+        prompts |= said
+    pasted = norm_text(extra_text)
+    out, equal = [], set()
+    for k, (prompt, _) in enumerate(heldout):
+        for label in ("prompt", "reference"):
+            g = check.grams.get((k, label))
+            if g and found and len(g & found) / len(g) >= OVERLAP:
+                out.append((k, label))
+            elif label == "prompt" and (n := norm_text(prompt)) and (n in prompts or n in pasted):
+                out.append((k, label))
+                equal.add(k)
+    if check.copies.index:
+        hit: set[int] = set()
+        for text in [extra_text, *(t for t, _, _ in sides)]:
+            hit |= check.copies.found(text)
+        out += [(k, "prompt") for k in sorted(hit - equal)]
+    return out
+
+
 def shed(touched: dict[int, dict[Any, list[int]]], sizes: dict[int, int] | list[int],
          overlap: float = OVERLAP, drop: set[int] | None = None) -> set[int]:
     """The training rows to take out so no held-out text stays covered ``overlap`` or more. ``touched``: for each

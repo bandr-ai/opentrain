@@ -183,6 +183,42 @@ def test_training_rows_wrapping_one_held_out_prompt_in_their_own_words_are_leaks
     assert step["dropped"] == 6 and not any(prompt in json.dumps(x) for x in msgs)
 
 
+def test_a_build_decontamination_calls_clean_passes_the_gates_own_check(tmp_path):
+    """The step learned the prompts' template from every row it got, the gate from the rows the file holds: an
+    instruction in two held-out prompts and three training rows was template to the step and, once it dropped the
+    one copy, not to the gate, which then found both held-out prompts covered. The step sheds to the gate's measure,
+    learned again from the rows left, and checks again after the mix."""
+    ds = dsm.Datasets(tmp_path)
+    instruction = words(900, 30)
+    ds.add("g", [{"prompt": f"{instruction} {words(i, 14)}", "completion": f"answer {i}"} for i in range(2)]
+           + [{"prompt": words(50 + i), "completion": "z"} for i in range(3)], heldout=1.0)
+    copy = dsm.prompt_text(ds.heldout_rows("g")[0]) + " thanks"
+    ds.add("g", [{"prompt": copy, "completion": "y"}]
+           + [{"prompt": f"{instruction} {words(200 + i, 14)}", "completion": "y"} for i in range(2)]
+           + [{"prompt": words(300 + i), "completion": "y"} for i in range(10)], heldout=0.0)
+    m, msgs = build(ds, tmp_path, "g")
+    assert m["overlap_check"]["dropped"] == 3 and len(msgs) == 10
+    assert evals.contamination(tmp_path, "g", tmp_path / "train.jsonl") == []
+
+
+def test_rows_the_mix_leaves_are_checked_again_by_the_gates_measure():
+    """Three training rows carried an instruction two held-out prompts share: template before the mix, but the mix
+    kept one of them, and in what was left the instruction was no longer template, so it covered both held-out
+    prompts. The rows the mix leaves are checked again."""
+    from opentrain.kernel.integrity import leaks
+
+    instruction = words(900, 30)
+    heldout = [(f"{instruction} {words(i, 14)}", "") for i in range(2)] + [(words(50 + i), "") for i in range(3)]
+    rows = [("a", {"id": f"a{i}", "messages": row(words(300 + i))[1]["messages"]}) for i in range(10)]
+    rows += [("b", {"id": f"b{i}", "messages": row(f"{instruction} {words(200 + i, 14)}")[1]["messages"]})
+             for i in range(3)]
+    recipe = DataRecipe.parse({"filters": ["decontaminate"], "mix": {"a": 0.9, "b": 0.1}}, "dataset")
+    kept, report = apply(recipe, rows, {"name": "a", "heldout": heldout})
+    assert [s["step"] for s in report["steps"]] == ["in", "decontaminate", "mix", "decontaminate"]
+    assert report["steps"][1]["dropped"] == 0 and report["overlap_check"]["dropped"] == 1
+    assert leaks(heldout, [ex["messages"] for _, ex in kept]) == []
+
+
 def test_a_short_held_out_prompt_takes_out_its_training_twin(tmp_path):
     ds = dsm.Datasets(tmp_path)
     ds.add("s", [{"prompt": f"capital of country {i}?", "completion": "x"} for i in range(20)], heldout=0.5)
