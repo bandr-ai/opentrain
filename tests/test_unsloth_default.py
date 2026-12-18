@@ -420,3 +420,15 @@ def test_local_without_unsloth_hardware_says_so_with_the_cloud_alternative(tmp_p
     assert a["cloud"]["framework"] == "unsloth" and a["cloud"]["gpu"] == "L40S"
     assert "~12 min on L40S, ~$0.41" in a["cloud"]["note"]
     assert "NVIDIA" in a["unsloth_runs_on"] and "AMD" in a["unsloth_runs_on"]
+
+
+def test_one_row_too_long_is_left_out_and_said_not_a_failed_run(runner, capsys):
+    unsloth_run, _ = runner
+    import common
+    from test_external_frameworks import TraceTok
+
+    rows = [{"messages": [{"role": "user", "content": u}, {"role": "assistant", "content": "ok"}]}
+            for u in ("hi", "x" * 500)]
+    out = common.answer_only({"base_model": "m", "max_tokens": 100}, rows, TraceTok())
+    assert len(out) == 1  # the short row trains
+    assert "too long for any 100-token window" in capsys.readouterr().out  # said, not a failed run

@@ -185,7 +185,9 @@ def answer_only(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=None
 
         tokenizer = AutoTokenizer.from_pretrained(spec["base_model"])
     data = [sft_row(r) for r in rows]
-    out = [ex for x in data for ex in gpu_train.trace_tokens(tokenizer, x, int(spec["max_tokens"]))]
+    # A turn too long for any window is left out whole and said, as our own loop does (``gpu_train.windowed``):
+    # one long row must not stop a run whose GPU is already paid for.
+    out = gpu_train.windowed(tokenizer, data, int(spec["max_tokens"]), log)
     seen = sum(len(ex["labels"]) for ex in out)
     learned = sum(1 for ex in out for t in ex["labels"] if t != -100)
     if not learned:
