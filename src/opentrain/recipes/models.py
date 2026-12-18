@@ -213,9 +213,33 @@ def version_thinking(version: Any) -> bool | None:
     return thinking_for(getattr(version, "base_model", "") or "", s.get("thinking"))
 
 
+SERVE_CONTEXT = 32768
+"""The longest context a server allows by default (``--max-model-len``): agent traces are long."""
+
+
 def serve_context(model_id: str) -> int:
-    m = BY_ID.get(model_id)
-    return m.context if m else 32768
+    """``--max-model-len`` for a model: the catalog's, else ``SERVE_CONTEXT`` or the model's own maximum when that
+    is shorter (what the Hub's config.json says, as ``resolve`` read it): vLLM refuses to start past it (Llama-2
+    4k, Gemma-2 8k). A model never read from the Hub gets ``SERVE_CONTEXT``. The ``serve_max_model_len`` setting
+    overrides both."""
+    base = model_id.split(":")[0]
+    m = BY_ID.get(base)
+    if m:
+        return m.context
+    own = (cached(base) or {}).get("context")
+    return min(SERVE_CONTEXT, int(own)) if isinstance(own, int) and own > 0 else SERVE_CONTEXT
+
+
+def look_up(model_id: str) -> dict[str, Any]:
+    """What the Hub says about a model (``resolve``), or what was cached, or {} when the Hub cannot answer: for a
+    step about to use the facts (a deploy, an eval) that must not fail because the Hub is down."""
+    base = model_id.split(":")[0]
+    if base in BY_ID:
+        return {}
+    try:
+        return resolve(base)
+    except (OSError, ValueError):
+        return cached(base) or {}
 
 
 def version_tuple(v: str) -> tuple[int, ...]:

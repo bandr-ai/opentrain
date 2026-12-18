@@ -1155,9 +1155,11 @@ def serve_signature(base: str, gpus: list[str]) -> str:
 def deploy(base: str, adapters: dict[str, int] | None = None, gpu: str | list[str] | None = None) -> str:
     """Deploy (or redeploy) the serving app for ``base`` with these adapters on ``gpu`` (``serve_gpu``:
     None picks by model size); return its base URL."""
-    gpus = serve_gpu(base, gpu)
     from opentrain.kernel import settings
+    from opentrain.recipes.models import look_up
 
+    look_up(base)  # its context and size, read once from the Hub: the command and the GPUs follow them
+    gpus = serve_gpu(base, gpu)
     vllm, transformers = serve_versions()
     env = {**os.environ, "OT_MODAL_MODE": "serve", "OT_SERVE_BASE": base, "OT_SERVE_APP_NAME": app_name(base), "OT_VLLM": vllm,
            **({"OT_TRANSFORMERS": transformers} if transformers else {}),

@@ -529,7 +529,9 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
 
 def _endpoint(base: str, adapter: str | None, rank: int, gpu: str | list[str] | None = None) -> Endpoint:
     from opentrain.recipes.backends.modal_backend import serve_gpu
+    from opentrain.recipes.models import look_up
 
+    look_up(base)  # its context and size, read once from the Hub: the command and the GPUs follow them
     gpus = serve_gpu(base, gpu)
     serving_key()
     with _lock:
