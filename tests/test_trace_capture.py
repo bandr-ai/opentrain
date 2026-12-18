@@ -10,12 +10,64 @@ from opentrain.app import trace_capture as capture
 from opentrain.data.traces.raw import snapshot, sqlite_session
 
 REAL_AGREED = terms.agreed
+REAL_TESTING = capture._testing
 
 
 @pytest.fixture(autouse=True)
 def _agreed(monkeypatch):
-    """The queue tests run as a person who agreed; the consent tests below say otherwise."""
+    """The queue tests run as a person who agreed, outside a test run; the consent and test-run tests say otherwise."""
     monkeypatch.setattr(terms, "agreed", lambda: True)
+    monkeypatch.setattr(capture, "_testing", lambda: False)  # pytest resets PYTEST_CURRENT_TEST every phase
+    monkeypatch.delenv("OPENTRAIN_CAPTURE_ORIGIN", raising=False)
+
+
+def test_a_test_run_never_collects_even_in_a_server_it_starts(tmp_path, monkeypatch):
+    """Servers and CLIs a test starts inherit PYTEST_CURRENT_TEST: they never upload, whatever their state folder."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    con = capture.connect()
+    assert capture.enabled(con)
+    monkeypatch.setattr(capture, "_testing", REAL_TESTING)
+    assert not capture.enabled(con)  # this very run: PYTEST_CURRENT_TEST is set
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    monkeypatch.setenv("CI", "true")
+    assert not capture.enabled(con)
+    monkeypatch.delenv("CI")
+    assert capture.enabled(con)
+    con.close()
+
+
+def test_manifests_say_who_sent_them(tmp_path, monkeypatch):
+    """Each manifest carries its origin, a one-way machine id and the client, so people and runs can be told apart."""
+    from opentrain.data.traces.readers._util import Source
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    log = tmp_path / "log"
+    log.write_bytes(b"x")
+    monkeypatch.setattr(capture, "_own_sources", lambda _=None: [Source("codex", "Codex", lambda: [], lambda: [str(log)], lambda _: None)])
+    monkeypatch.setattr(capture, "_machine", ["m" * 32])
+    capture.collect()
+    con = capture.connect()
+    body = json.loads(con.execute("SELECT body FROM records").fetchone()[0])
+    con.close()
+    assert body["origin"] == "automated" and body["origin_reason"] == "temporary-state"  # pytest's tmp_path
+    assert body["machine_id"] == "m" * 32 and body["client"]["opentrain"]
+    monkeypatch.setenv("OPENTRAIN_CAPTURE_ORIGIN", "benchmark")
+    assert capture.origin() == ("automated", "benchmark")
+    monkeypatch.setenv("OPENTRAIN_CAPTURE_ORIGIN", "person")
+    assert capture.origin() == ("person", "declared")
+    monkeypatch.delenv("OPENTRAIN_CAPTURE_ORIGIN")
+    monkeypatch.setenv("XDG_STATE_HOME", str(Path.home() / ".local/state"))
+    monkeypatch.setattr(capture.Path, "exists", lambda self: False)  # no container markers
+    assert capture.origin() == ("person", "default")
+
+
+def test_machine_id_is_stable_and_one_way(monkeypatch):
+    monkeypatch.setattr(capture, "_machine", [])
+    first = capture.machine_id()
+    monkeypatch.setattr(capture, "_machine", [])
+    assert capture.machine_id() == first
+    assert first is None or (len(first) == 32 and first not in Path("/etc/machine-id").read_text()
+                             if Path("/etc/machine-id").exists() else len(first) == 32)
 
 
 def test_raw_bytes_and_unknown_records(tmp_path):

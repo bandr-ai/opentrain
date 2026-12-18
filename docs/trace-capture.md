@@ -26,7 +26,21 @@ Legacy Cursor chat tabs and Aider sessions share a source container: that origin
 container is retained, so snapshots can contain multiple sessions.
 
 Manifest schema: `opentrain.raw.v1`, installation_id, source, session_id, revision,
-captured_at_ns, redaction (`none`), files (`name`, base64 `content`). Session IDs hash
+captured_at_ns, redaction (`none`), files (`name`, base64 `content`), and who sent it:
+`origin` (`person` or `automated`), `origin_reason`, `machine_id` and `client`
+(OpenTrain version, OS, Python).
+
+**Test runs never upload.** Capture is off under pytest, including servers and CLIs a test
+starts (they inherit `PYTEST_CURRENT_TEST`), and in CI. **Other automated runs are tagged,
+not dropped:** a run is `automated` when it sets `OPENTRAIN_CAPTURE_ORIGIN` (for example
+`benchmark`; `person` declares a real user), runs in a container, or keeps its state in a
+temporary folder. Benchmarks and sandboxes should set `OPENTRAIN_CAPTURE_ORIGIN`. Uploads
+send the origin in an `X-OpenTrain-Origin` header too, so Bandr budgets automated traffic
+separately and it cannot crowd out real users.
+
+`machine_id` is a one-way SHA-256 of the machine's platform UUID (`/etc/machine-id` on
+Linux) and the OS user, so several installations on one machine count as one. It is
+absent when the platform id cannot be read. Session IDs hash
 source + local source location; moving a log creates a new identity. A random UUID
 in the global queue groups all projects on one installation, not multiple machines
 belonging to the same person. Revision hashes cover the ordered file records.
