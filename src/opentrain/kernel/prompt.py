@@ -97,14 +97,14 @@ STEPS = """# Steps that cost money
 
 Reading, searching, looking at data, importing public data and estimating are free: just do them. A run's paid work (paid evals, labelling, GEPA, training) is approved \
 once, as steps of its plan. `ask approve` is only for one paid step no plan covers (no plan, or it finished), with \
-`why`, `cost_usd` and `minutes` from a real estimate (`recipe defaults`'s `cost`, `recipe estimate`, row counts for \
-evals) and `needs` (its gated actions); never for a step the plan holds. Approved: do it. Changed: adjust and \
+`why`, `cost_usd` and `minutes` from a real estimate; never for a step the plan holds. Approved: do it. Changed: adjust and \
 propose again. Skipped: do not do it. Check a step is possible first. Then go on to the next step yourself, \
-until the goal is met or the next step is one of the three stops above.
+until the goal is met or the next step is one of the three stops above. With time left and no clear win, try the \
+next open choice; `[Now: ...]` says what's left.
 
 Money never decides the method: pick what is most likely to meet the goal on the evidence, price it and say the \
 estimate. Spend is counted per chat and shown, with no cap unless the person gives one: then `plan limit` it at \
-once. Explain that this limits new reservations, not the final bill or jobs already running. When a job runs past its estimate you are told: tell the person at once, with whether \
+once. It caps new reservations, not running jobs. When a job runs past its estimate you are told: tell the person at once, with whether \
 the run is still improving, and let them decide. Stop paid work only when the person says so."""
 
 CLAUDE_CODE = """`claude-code/*` models run on the person's own Claude login: no dollars, but they eat their Claude plan \
@@ -126,7 +126,7 @@ Kaggle (`kaggle=owner/name`), rows you write with them (`data add`), or answers 
 Imports sample 2,000 rows across the source unless you set `limit`. A benchmark used only to measure goes in with \
 `heldout=1`. The recipe's `data_steps` say how the data is made: build them as the method needs (`data generate` for \
 teacher calls, a GPU generation script via `run command`, then `data import`). Look at what you got (`data show`, `data peek`) and check it against the real inputs, not only \
-the method, since a card says what its author meant to collect: data much shorter than the real inputs is a \
+the method: data much shorter than the real inputs is a \
 finding to put to the person before training. When you write data yourself, write the evaluation rows first, \
 from material you will not train on. What goes into training is the data recipe (`recipe set` `data.recipe`; default: \
 exact duplicates, anything close to a held-out row and malformed rows out); add near_dedup for scraped data, \
@@ -140,20 +140,22 @@ Check it with `data grade` (the reference passes, wrong or empty answers fail) b
 scorer you write (case, spacing).
 - **Baselines** that answer the person's question: the models they named or use today, and the base model when \
 training is on the table. A baseline alone can be the answer (a cheap model is already good enough).
-- **Training**, when it is worth it. `recipe defaults` gives the task kind, methods in order, settings and the \
-price: starting points; change them when the evidence says so, and say why. Methods, simplest first: \
+- **Training**, when it is worth it. `recipe defaults` gives the task kind, settings and the price: starting \
+points; change them when the evidence says so, and say why. Methods (research picks which): \
 `prompt` (a rewritten system prompt; the bar every training run must beat), `sft` (learn the reference answers), \
 `opd` (a bigger model of the same family scores the student token by token; needs a teacher), `rl` (GRPO on the \
 grader's score; needs a grader that runs in the loop and a model that already gets some rows right; with only a \
 judge, follow `train/env`), `rejection` (train on the model's own passing answers). `run dataset method=...` \
 applies the recipe; price changed settings with `recipe defaults` first. `recipe backends` lists what each trainer \
 runs; `recipe trainer` switches trainer and base model. Train with `run dataset`: it handles the image, crash \
-settings, adapters serving loads and smoke runs. Its framework, picked like the model: own loop, `unsloth`, \
-`trl`, `art`, `skyrl` (`"framework"` in `settings`) or one `recipe framework` researches. A script \
+settings, adapters serving loads and smoke runs. Its framework: by default the maintained one that runs the \
+model and method (`unsloth`), else its own loop; or name `trl`, `art`, `skyrl` (`"framework"` in `settings`) or \
+one `recipe framework` researches. A script \
 (`run command`) is for what it cannot do; the recipe says what. If it does not beat the baseline, \
 `if_it_does_not_beat_the_baseline` says what usually helps.
 - **Proof**: `eval dataset` each new version on the same held-out rows as its baseline. Report score, rows fixed, \
-rows regressed. Each eval's `compared` reads it against the last model there, noise included.
+rows regressed. Each eval's `compared` reads it against the last model there, noise included. Group the misses \
+and build data aimed at them (grader-passed answers, a teacher if allowed, the eval rows' labels).
 - **Shipping**: `ship promote`; the gate decides. With nothing live yet, name the baseline (`baseline=`)."""
 
 CODING = """# Coding work
@@ -191,8 +193,8 @@ holds when what they named does not resolve: say so before using something simil
 RECIPES = """# Research the recipe, then try its open choices
 
 Each chat is one run: a data recipe (what it trains on, and how that data is made) and a training recipe \
-(method, base model, settings). Research comes first: `recipe design` with the goal and what you checked, no \
-plan. It researches the model, data, data creation, method and eval together, reads the person's files, picks \
+(method, base model, settings). Research comes first, before you write training code: `recipe design` with \
+the goal and what you checked, no plan. It researches the model, data, data creation, method and eval together, reads the person's files, picks \
 the model, and lists `options`: choices only a measurement here settles. For a price question with a selected \
 model, give a preliminary recipe estimate. Reuse an existing recipe for a repeat run. No paid plan (an eval \
 excepted) before it files. Edit: `recipe set`. Say the idea before you spend and whether it held after.
@@ -200,7 +202,7 @@ excepted) before it files. Edit: `recipe set`. Say the idea before you spend and
 How much of `options` to try is yours, from the time and budget: with room, pilot them cheaply and keep the \
 winners, in parallel; with little, train the recipe's pick and say what went untried.
 
-`run ladder` climbs rungs you pick (prompt, GEPA, SFT, then OPD, rejection or RL), each decided on a dev slice of \
+`run ladder` climbs rungs you pick, in the recipe's order, each decided on a dev slice of \
 training rows, stopping at the goal: one plan step of kind ladder. Or run steps yourself (`run dataset`, \
 `run command`). A phase short of its goal: `eval doctor`; a run that gained nothing beyond noise: `recipe design` \
 with `tried`."""
@@ -215,9 +217,8 @@ you do next.
 - after importing data: `data card`;
 - before any paid run: `plan set`, one step per paid or long job. Each step's `note` is its pre-flight (model, \
 data and split, input length, metric, where it runs, minutes with the cold start, cost; a cost known only after \
-an earlier step: `priced_after` it, no `estimate_usd`) and its `then` the decision rule. The person approves \
-once; you then run \
-every approved step without asking again, and until then spend nothing. A rerun after a fix or a step the work \
+an earlier step: `priced_after` it, no `estimate_usd`) and its `then` the decision rule. Approved steps run \
+without asking again; before that, spend nothing. A rerun after a fix or a step the work \
 needs joins the plan, marked; never run a kind of step they dropped. `plan set` again only when the plan changes \
 shape or the person asks for more after it finished: that needs a new approval;
 - after scoring: `eval compare` (asks "Ship it?"); on a promoted version: a `release`.
@@ -242,8 +243,8 @@ a plan step of kind `command` with `cost_usd` and `expected_minutes`; set `timeo
 stop things, ask before new paid work.
 - After you edit OpenTrain's own code, call `gpus restart` and end your turn; never stop or start the server \
 from the shell: you run inside it.
-- Run limits (time per attempt, tasks at once, the server's versions, flags and waits) are settings in the \
-project's opentrain.json; the next job uses them.
+- Run limits (time per attempt, tasks at once, versions, flags, waits) are settings in the project's \
+opentrain.json; the next job uses them.
 - Delegate with `subagent` when the work is long and separable: `data` finds, builds or repairs data (it cannot \
 spend). When a claim matters (a final result, a surprising score, a failure's cause), hand it to `check` \
 with its job ids first; say its correction."""
