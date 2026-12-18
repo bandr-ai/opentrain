@@ -47,7 +47,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
              {"search": "dataset_search", "peek": "dataset_peek", "import": "dataset_import",
               "public_traces": "coding_data_import", "list": "datasets", "show": "dataset_show", "sample": "data_sample",
               "add": "dataset_add", "edit": "dataset_edit", "label": "dataset_label", "generate": "dataset_generate",
-              "grade": "dataset_grade", "measure": "data_measure", "review_file": "review_file",
+              "grade": "dataset_grade", "check": "data_check", "measure": "data_measure", "review_file": "review_file",
               "card": "data_card"}),
     "traces": ("The person's own coding-agent logs on this machine (Claude Code, Codex, Cursor, ...): find and "
                "import them, score them as training examples, and name what goes wrong (moments, themes)",
@@ -77,9 +77,10 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
              "`charts`: choose which of a run's charts the person sees, and on what x axis",
              {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop",
               "charts": "job_charts"}),
-    "eval": ("Measure: score on sealed rows or tasks, past results, the before/after page, one prompt, the "
-             "person's own eval, and why the latest run went the way it did",
-             {"dataset": "dataset_eval", "version": "eval_request", "results": "evals",
+    "eval": ("Measure: freeze a test, score on sealed rows or tasks, past results, the before/after page, one "
+             "prompt, the person's own eval, and why the latest run went the way it did",
+             {"dataset": "dataset_eval", "freeze": "test_freeze", "tests": "tests_show", "version": "eval_request",
+              "results": "evals",
               "compare": "eval_comparison", "try": "model_try", "personal": "personal_eval",
               "doctor": "run_doctor"}),
     "ship": ("Ship through the gate, which decides; versions, what serving answers with, export, and the record "
@@ -96,7 +97,7 @@ DEFAULTS = {"status": "show", "traces": "list", "jobs": "list", "gpus": "list"}
 COSTLY: frozenset[str] = frozenset({
     # start work on a trainer, a GPU or a teacher
     "dataset_ladder", "dataset_train", "data_build", "job_start", "sample_run", "rl_update", "prompt_version",
-    "job_command", "dataset_eval", "eval_request", "model_try", "personal_eval", "dataset_label", "dataset_generate",
+    "job_command", "dataset_eval", "data_check", "test_freeze", "eval_request", "model_try", "personal_eval", "dataset_label", "dataset_generate",
     "dataset_grade",
     "traces_score", "tasks_mine", "tasks_from_history", "tasks_generate", "tasks_prove", "tasks_teach",
     "recipe_design", "framework_design", "subagent",
@@ -116,7 +117,7 @@ READS: frozenset[str] = frozenset({
     "dataset_search", "dataset_peek", "datasets", "dataset_show", "data_sample", "data_measure", "traces", "trace_show", "moments", "themes",
     "tasks_list", "task_show", "attempt_show", "recipe_show", "dataset_recipe", "train_estimate", "model_search",
     "backends", "students", "recipe_library", "chat_read", "frameworks_list", "jobs", "job_status", "job_logs",
-    "job_wait", "evals", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
+    "job_wait", "evals", "tests_show", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
 } | {f"{v}_help" for v in VERBS})
 """Operations that only read. For an agent outside OpenTrain a tool is listed read-only only if every action it
 shows is one of these: a verb that also writes (``data`` shows and labels) is listed as writing."""

@@ -209,6 +209,17 @@ def _now() -> float:
     return time.time()
 
 
+def _recorded_scores(project: Any, sid: str) -> dict[str, Any] | None:
+    """The report card's scores, from the eval record rather than the report's prose (``evals.frozen.report``)."""
+    try:
+        from opentrain.evals.frozen import report, report_line
+
+        return {**report(project.state, sid), "line": report_line(project.state, sid)}
+    except Exception:  # noqa: BLE001 - the card shows without them
+        log.exception("recorded scores for %s", sid)
+        return None
+
+
 class Runner:
     def __init__(self, project: Project, loop: asyncio.AbstractEventLoop | None = None):
         self.project = project
@@ -544,7 +555,8 @@ class Runner:
         except Exception:  # noqa: BLE001
             log.exception("work list not read for the report")
         self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat",
-                                                targets=autonomy.targets(self.project, sid)) + differs,
+                                                targets=autonomy.targets(self.project, sid),
+                                                scores=autonomy.scores(self.project, sid)) + differs,
                     delivery="queue", synthetic=True, hidden=True)
         return {"stopped_jobs": stopped}
 
@@ -825,7 +837,8 @@ class Runner:
                     self.store.update("session", sid, {"metadata": {"auto_reporting": None}})  # the report is written
                     last = self.store.find("message", session_id=sid, newest_first=True, limit=1)
                     if last and last[0].get("role") == "assistant":  # shown as the run's report card
-                        self.store.update("message", last[0]["id"], {"auto_report": {"minutes": meta.get("auto_minutes")}})
+                        self.store.update("message", last[0]["id"], {"auto_report": {
+                            "minutes": meta.get("auto_minutes"), "scores": _recorded_scores(self.project, sid)}})
         except asyncio.CancelledError:
             hub = self.project.services.get("hub")
             stopping = self._server_stopping()

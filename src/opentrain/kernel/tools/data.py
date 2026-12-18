@@ -31,12 +31,13 @@ def _ds(ctx: ToolContext):
 
 def _err(fn):
     from opentrain.data.datasets import DatasetError
+    from opentrain.evals.frozen import FrozenError
     from opentrain.evals.graders import GraderError
 
     def wrapped(*a, **kw):
         try:
             return fn(*a, **kw)
-        except (DatasetError, GraderError) as exc:
+        except (DatasetError, GraderError, FrozenError) as exc:
             raise ToolError(str(exc)) from None
     return wrapped
 
@@ -759,21 +760,35 @@ def _heldout_slot_free(ctx: ToolContext, name: str, model: str) -> None:
 
 
 def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = None,
-                 split: str | None = None, ids: list[str] | None = None, batched: bool | None = None) -> ToolResult:
+                 split: str | None = None, ids: list[str] | None = None, batched: bool | None = None,
+                 predictions: str | None = None, command: str | None = None, base: list[str] | None = None,
+                 base_command: str | None = None, untrained: bool | None = None) -> ToolResult:
+    from opentrain.evals import frozen
     from opentrain.evals.datasets import admit, run
 
     sub = bool((ctx.project.session(ctx.session_id) or {}).get("parent_id"))
-    if sub and split == "heldout":
+    if sub and split in ("heldout", "final"):
         # a held-out eval pins the judge and takes one of the few slots the gate reads: the chat's own agent
         # decides when to spend them, not a subagent checking the data it built
-        raise ToolError("a subagent evaluates on training rows only (split=train); the held-out evals, which the "
-                        "gate reads, are the chat's own agent's to run")
-    split = split or ("train" if sub else "heldout")
-    if split not in ("heldout", "train"):
-        raise ToolError("split is heldout or train")
-    if ids and split != "train":
-        raise ToolError("ids pick training rows, so they need split=train; held-out rows stay sealed and are "
-                        "scored as a whole set")
+        raise ToolError("a subagent evaluates on training rows or the practice slice; held-out and final evals "
+                        "are the chat's own agent's to run")
+    test = frozen.test_of(ctx.project.state, name)
+    split = split or ("train" if sub else "practice" if test else "heldout")
+    if split not in ("heldout", "train", "practice", "final"):
+        raise ToolError("split is heldout, train, practice or final")
+    if test and split == "heldout":
+        raise ToolError(f"{name} is frozen as {test['id']}, so its held-out rows are split: split=practice returns "
+                        "scores with answers, split=final scores your pick and the base once")
+    if split in ("practice", "final") and not test:
+        raise ToolError(f"{name} has no practice or final slice yet: `eval freeze name={name}` checks the grader "
+                        "and splits its held-out rows into the two")
+    if ids and split not in ("train", "practice"):
+        raise ToolError("ids pick training or practice rows (split=train or practice); held-out and final rows "
+                        "are scored as a whole set")
+    if split == "final":
+        return _final(ctx, name, model, test, base, command, base_command, batched)
+    if predictions or command:
+        return _predicted(ctx, name, model, split, predictions, command, bool(untrained))
     meta = _err(_ds(ctx).meta)(name)
     _model_ok(ctx, model)
     state, directory, judge = ctx.project.state, ctx.project.directory, _engine_model(ctx)
@@ -789,13 +804,14 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
     from opentrain.kernel.complete import is_version
 
     n = len(ids) if ids else (limit or (len(_ds(ctx).heldout_ids(name)) if split == "heldout" else
+                                        len(test["practice"]) if split == "practice" else
                                         len(_err(_ds(ctx).rows)(name))))
     mt = int((now or {}).get("max_tokens") or 2048)
     usd = usd_estimate(state, model, n, mt)
     if (meta.get("grader") or {"type": "judge"}).get("type") == "judge":
         usd = _plus(usd, usd_estimate(state, (meta.get("grader") or {}).get("model") or judge, n, 300, 2000))
     # which planned step: the untrained model (a provider/model) or a trained or prompt version, by structure
-    step = _paid_step(ctx, "eval", usd, f"{model} answers {n} {'held-out' if split == 'heldout' else 'training'} "
+    step = _paid_step(ctx, "eval", usd, f"{model} answers {n} {'held-out' if split == 'heldout' else split} "
                       f"rows of {name}, graded", about="version" if is_version(model) else "base",
                       planned=split == "heldout")
 
@@ -825,7 +841,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
         check = _scorer_check(ctx, name, meta.get("grader") or {"type": "judge"})
         if check:
             out["scorer_check"] = check
-        if split == "train":  # held-out results are aggregate only: which rows fail is part of the seal
+        if split in ("train", "practice"):  # held-out results are aggregate only: which rows fail is sealed
             out["failed_ids"] = [r["id"] for r in rec["rows"] if r["passed"] is False][:40]
         return out
 
@@ -850,6 +866,228 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
     return ToolResult(f"Started job {job['id']} (evaluating {model} on {name}, {split}). You will get a system "
                       "reminder with the score when it ends. Do not poll.", title=f"eval {model}",
                       metadata={"job_id": job["id"]})
+
+
+BASE_COMMAND = "base (base_command)"
+
+
+def _final(ctx: ToolContext, name: str, pick: str, test: dict[str, Any], base: list[str] | None,
+           command: str | None, base_command: str | None, batched: bool | None) -> ToolResult:
+    """The final slice, once: the base(s) and the pick in one job, each recorded; the pick's score is the result."""
+    import time as _time
+
+    from opentrain.evals import frozen
+    from opentrain.evals.datasets import admit, compare_paired, get, run
+    from opentrain.kernel.complete import is_version
+    from opentrain.kernel.jobs import TERMINAL
+
+    state, directory, judge = ctx.project.state, ctx.project.directory, _engine_model(ctx)
+    bases = list(dict.fromkeys(base or [s["model"] for s in frozen.base_screen(state, name)]))
+    if base_command:
+        bases.append(BASE_COMMAND)
+    if not bases:
+        raise ToolError("the final slice scores your pick and the base together: name the base (base=[model], or "
+                        "base_command); by default it is the untrained models already scored on practice")
+    if pick in bases:
+        raise ToolError(f"{pick} is both the pick and a base; name the base model(s) separately")
+    for m in [b for b in bases if b != BASE_COMMAND] + ([] if command else [pick]):
+        _model_ok(ctx, m)
+    jobs = ctx.project.services["jobs"]
+
+    def alive(jid: str) -> bool:
+        try:
+            return jobs.get(jid).get("status") not in TERMINAL
+        except KeyError:
+            return False
+
+    claim = _err(frozen.claim_final)(state, name, pick, bases, alive)
+    n = len(test["final"])
+    mt = int((_ds(ctx).meta(name).get("inference") or {}).get("max_tokens") or 2048)
+    usd: float | None = 0.0
+    for m in [b for b in bases if b != BASE_COMMAND and b not in claim["evals"]] + ([] if command else [pick]):
+        usd = _plus(usd, usd_estimate(state, m, n, mt))
+    step = _paid_step(ctx, "eval", usd, f"final slice of {name} ({n} rows): {pick} and {', '.join(bases)}",
+                      about="version" if is_version(pick) else "base")
+    meter = _meter(ctx, f"final slice of {name}")
+    admitted = _err(admit)(state, directory, name, "final")
+
+    def score(job: JobContext, target: str, cmd: str | None) -> dict[str, Any]:
+        if cmd:
+            answers, sha = frozen.predict(state, directory, name, "final", cmd)
+            return frozen.score_predictions(state, directory, name, answers, which="final", label=target,
+                                            untrained=target != pick, source={"command": sha}, judge_model=judge,
+                                            meter=meter, session_id=ctx.session_id)
+        return run(state, directory, name, target, split="final", judge_model=judge, admitted=admitted, meter=meter,
+                   batched=batched, cancelled=lambda: job.cancel_event.is_set(), session_id=ctx.session_id)
+
+    def work(job: JobContext) -> Any:
+        evals = dict(claim["evals"])
+        order = [*bases, pick]
+        try:
+            for i, target in enumerate(order):
+                if target in evals:
+                    continue
+                job.progress(i / len(order), f"scoring {target} on the final slice")
+                cmd = base_command if target == BASE_COMMAND else command if target == pick else None
+                rec = score(job, target, cmd)
+                evals[target] = rec["id"]
+                frozen.note_final(state, name, evals={target: rec["id"]})
+        finally:
+            frozen.note_final(state, name, job=None, **({"scored": _time.time()} if pick in evals else {}))
+        recs = {t: get(state, e) for t, e in evals.items()}
+        keys = ("mean_score", "pass_rate", "passed", "graded", "errors")
+        return {"test": test["id"], "dataset": name, "pick": pick,
+                "final": {t: {"eval": r["id"], **{k: r["summary"].get(k) for k in keys}} for t, r in recs.items()},
+                "compared": [compare_paired(recs[pick], recs[b], label=b) for b in bases]}
+
+    def summary(r: Any) -> str:
+        said = "; ".join(f"{t}{' (pick)' if t == r['pick'] else ''} {s['mean_score']:.3f} "
+                         f"({s['passed']}/{s['graded']} passed, eval {s['eval']})" for t, s in r["final"].items())
+        return f"Final slice of {r['test']} ({r['dataset']}), scored once: {said}. " + " ".join(r["compared"])
+
+    job = jobs.start_local(ctx.session_id, "eval", f"final slice of {name}: {pick}", work, summarize=summary)
+    frozen.note_final(state, name, job=job["id"])
+    ctx.project.store.update("job", job["id"], {"dataset": name, "target": pick, "split": "final",
+                                                "settings": admitted["inference"], "eval_hash": admitted.get("heldout_sha")})
+    _plan_link(ctx, step, job)
+    return ToolResult(f"Started job {job['id']} (the final slice of {name}: {', '.join(bases)} and your pick {pick}). "
+                      "You will get a system reminder with the scores when it ends. Do not poll.",
+                      title=f"final {pick}", metadata={"job_id": job["id"]})
+
+
+def _predicted(ctx: ToolContext, name: str, label: str, split: str, predictions: str | None, command: str | None,
+               untrained: bool) -> ToolResult:
+    """A predictions file (or a command that writes one) graded with the dataset's grader on practice or training
+    rows: for a model OpenTrain does not answer itself (any output type)."""
+    from opentrain.evals import frozen
+    from opentrain.kernel.tools.paths import guard
+
+    state, directory, judge = ctx.project.state, ctx.project.directory, _engine_model(ctx)
+    if split not in ("practice", "train"):
+        raise ToolError("a predictions file is scored on split=practice or train; the final slice takes a command "
+                        "(command=) that runs on its inputs, or a model")
+    if command and split != "practice":
+        raise ToolError("command runs on a frozen test's slice inputs: use split=practice, or pass predictions=")
+    path = None
+    if predictions:
+        path = Path(predictions).expanduser()
+        path = path if path.is_absolute() else directory / path
+        guard(ctx.project, path)
+        if not path.is_file():
+            raise ToolError(f"no predictions file {predictions}")
+    meter = _meter(ctx, f"score predictions {label} on {name}")
+    spec = _err(_ds(ctx).meta)(name).get("grader") or {"type": "judge"}
+    rows = len(frozen.slice_ids(state, name, "practice")) if split == "practice" else len(_ds(ctx).rows(name))
+    usd = usd_estimate(state, spec.get("model") or judge, rows, 300, 2000) if spec.get("type") == "judge" else 0.0
+    step = _paid_step(ctx, "eval", usd, f"grade {label}'s predictions on {name} ({split})", planned=False)
+
+    def work(job: JobContext) -> Any:
+        import hashlib
+
+        if path is not None:
+            answers = frozen.read_predictions(path)
+            source = {"predictions": path.name, "sha": hashlib.sha256(path.read_bytes()).hexdigest()[:12]}
+        else:
+            answers, sha = frozen.predict(state, directory, name, "practice", command or "")
+            source = {"command": sha}
+        rec = frozen.score_predictions(state, directory, name, answers, which=split, label=label,
+                                       untrained=untrained, source=source, judge_model=judge, meter=meter,
+                                       session_id=ctx.session_id)
+        return {"eval": rec["id"], "model": label, "dataset": name, "split": split, **rec["summary"],
+                "failed_ids": [r["id"] for r in rec["rows"] if r["passed"] is False][:40]}
+
+    def summary(r: Any) -> str:
+        return (f"{r['model']} on {r['dataset']} ({r['split']}, predictions): mean score {r['mean_score']:.3f}, "
+                f"{r['passed']}/{r['graded']} passed, {r['missing']} rows had no prediction (counted wrong), "
+                f"{r['extra_ids']} ids not in the set. Eval id {r['eval']}; `eval results eval_id=` shows each row.")
+
+    job = ctx.project.services["jobs"].start_local(ctx.session_id, "eval", f"score {label} on {name}", work,
+                                                   summarize=summary)
+    _plan_link(ctx, step, job)
+    return ToolResult(f"Started job {job['id']} (grading {label}'s predictions on {name}, {split}). You will get a "
+                      "system reminder with the score when it ends.", title=f"eval {label}",
+                      metadata={"job_id": job["id"]})
+
+
+def test_freeze(ctx: ToolContext, name: str, final_share: float = 0.5, known: list[dict[str, Any]] | None = None,
+                replaces: str | None = None) -> Any:
+    """Check the grader on known answers, then freeze the dataset's held-out rows as a test with a hash."""
+    from opentrain.evals import frozen
+
+    sub = bool((ctx.project.session(ctx.session_id) or {}).get("parent_id"))
+    if sub:
+        raise ToolError("freezing a test is the chat's own agent's call")
+    meter = _meter(ctx, f"setup check of {name}'s grader")
+    out = _err(frozen.freeze)(ctx.project.state, ctx.project.directory, name, final_share=final_share, known=known,
+                              replaces=replaces, judge_model=_engine_model(ctx), meter=meter,
+                              session_id=ctx.session_id)
+    out["next"] = (f"screen the untrained base model(s) on practice: `eval dataset name={name} model=<base> "
+                   "split=practice` (scores, answers and mistakes come back; they also go to `recipe design`). "
+                   "Compare candidates on practice; when you have your pick, `split=final` scores it and the base once")
+    return out
+
+
+def tests_show(ctx: ToolContext, name: str | None = None, offset: int = 0, limit: int = 20) -> Any:
+    """Frozen tests; with name, that test and its practice rows (the final rows are never shown)."""
+    from opentrain.data.datasets import prompt_text, reference_of
+    from opentrain.evals import frozen
+
+    state = ctx.project.state
+    if not name:
+        return {"tests": [frozen.public(t) for t in frozen.tests(state)], "base_screen": frozen.base_screen(state)}
+    t = frozen.test_of(state, name)
+    if t is None:
+        raise ToolError(f"{name} is not frozen (`eval freeze name={name}`)")
+    rows = frozen.practice_rows(state, name, int(offset), max(1, min(int(limit), 100)))
+    return {**frozen.public(t), "final": frozen.final_of(state, name) and
+            {k: v for k, v in (frozen.final_of(state, name) or {}).items() if k != "job"},
+            "base_screen": frozen.base_screen(state, name),
+            "practice": [{"id": r["id"], "prompt": prompt_text(r)[:3000], "reference": (reference_of(r) or "")[:1500]}
+                         for r in rows]}
+
+
+def data_check(ctx: ToolContext, name: str | None = None, path: str | None = None, n: int = 20,
+               model: str | None = None) -> ToolResult:
+    """Job: a separate model call samples rows of a training set and judges whether each answer is correct."""
+    from opentrain.evals import datacheck
+    from opentrain.kernel.tools.paths import guard
+
+    if bool(name) == bool(path):
+        raise ToolError("give name (a dataset's training rows) or path (a JSONL training file)")
+    file = None
+    if path:
+        file = Path(path).expanduser()
+        file = file if file.is_absolute() else ctx.project.directory / file
+        guard(ctx.project, file)
+        if not file.is_file():
+            raise ToolError(f"no file {path}")
+    else:
+        _err(_ds(ctx).meta)(name)
+    checker = model or _engine_model(ctx)
+    _model_ok(ctx, checker)
+    n = max(1, min(int(n), 200))
+    state = ctx.project.state
+    usd = usd_estimate(state, checker, n, 200, 2000)
+    step = _paid_step(ctx, "eval", usd, f"{checker} checks {n} sampled rows of {name or path}", planned=False)
+    meter = _meter(ctx, f"data check of {name or path}")
+
+    def work(job: JobContext) -> Any:
+        rows, source = datacheck.rows_of(state, name, file)
+        rec = datacheck.run(state, rows, source=source, n=n, model=checker, meter=meter, session_id=ctx.session_id,
+                            cancelled=lambda: job.cancel_event.is_set())
+        return {k: rec[k] for k in ("id", "source", "model", "of_rows", "checked", "correct", "wrong", "unsure",
+                                    "errors", "wrong_ids", "cost_usd")}
+
+    def summary(r: Any) -> str:
+        return (f"Data check {r['id']} of {r['source']} by {r['model']}: of {r['checked']} sampled rows (of "
+                f"{r['of_rows']}), {r['correct']} correct, {r['wrong']} wrong, {r['unsure']} unsure, {r['errors']} "
+                f"errored. Wrong: {', '.join(r['wrong_ids'][:10]) or 'none'}. Recorded; the report shows it.")
+
+    job = ctx.project.services["jobs"].start_local(ctx.session_id, "check", f"data check of {name or path}", work,
+                                                   summarize=summary)
+    _plan_link(ctx, step, job)
+    return ToolResult(f"Started job {job['id']} (checking {n} sampled rows of {name or path}). You will get a system "
+                      "reminder with the result.", title="data check", metadata={"job_id": job["id"]})
 
 
 def evals_list(ctx: ToolContext, dataset: str | None = None, eval_id: str | None = None) -> Any:
@@ -2367,15 +2605,47 @@ def tools() -> list[Tool]:
           "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss. "
           "An open model on Modal (modal/<id>, a version trained there or registered with ship register) answers "
           "every row in one batch on a Modal GPU (vLLM loaded once); batched=false sends rows to its server one "
-          "request each instead. A server that stops answering fails the job at k/n rows instead of hanging.",
+          "request each instead. A server that stops answering fails the job at k/n rows instead of hanging. "
+          "On a frozen test (`eval freeze`): split=practice (the default) returns each row's score and answer; "
+          "split=final scores your pick (model) and the base once, and that is the reported result. A model "
+          "OpenTrain does not answer: predictions= a JSONL of {id, answer} (any JSON answer; a missing row counts "
+          "wrong), or command= that reads $OPENTRAIN_INPUTS and writes $OPENTRAIN_PREDICTIONS (on final it runs "
+          "sandboxed, offline, its output not shown); model is then its name, untrained=true for a base.",
           S({"name": {"type": "string"}, "model": {"type": "string"}, "limit": {"type": "integer"},
-             "split": {"type": "string", "enum": ["heldout", "train"]},
-             "ids": {"type": "array", "items": {"type": "string"}}, "batched": {"type": "boolean"}},
+             "split": {"type": "string", "enum": ["heldout", "train", "practice", "final"]},
+             "ids": {"type": "array", "items": {"type": "string"}}, "batched": {"type": "boolean"},
+             "predictions": {"type": "string", "description": "a JSONL file of {id, answer}"},
+             "command": {"type": "string", "description": "writes predictions for the slice's inputs"},
+             "base": {"type": "array", "items": {"type": "string"},
+                      "description": "final: the base model(s) (default: the untrained ones scored on practice)"},
+             "base_command": {"type": "string", "description": "final: a command that predicts as the base"},
+             "untrained": {"type": "boolean", "description": "predictions: from an untrained model (base screen)"}},
             ["name", "model"]),
           dataset_eval, permission=lambda a: []),  # a paid held-out eval is a plan step; its spend is checked inside
+        T("test_freeze", "Freeze a dataset's held-out rows and grader as the test before training: a setup check, a "
+          "hash, a practice and a final slice. The check: references pass, empty and wrong answers fail. "
+          "known: examples whose verdict you know ({answer, expect: right|wrong, prompt or row_id, reference}), "
+          "needed when rows have no reference; a grader you or a model wrote is fine once it passes. After the "
+          "freeze the test does not change: a new test is a new dataset frozen with replaces=<test id>, recorded "
+          "on both. Training with no frozen test is allowed; its scores show as UNVERIFIED in the report.",
+          S({"name": {"type": "string"}, "final_share": {"type": "number", "description": "share of test rows for "
+                                                                                           "the final (default 0.5)"},
+             "known": {"type": "array", "items": obj}, "replaces": {"type": "string"}}, ["name"]),
+          test_freeze, changes_state=True),
+        T("tests_show", "Frozen tests, each with its base screen; with name, the test and its practice rows to read "
+          "(final rows are never shown).",
+          S({"name": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}), tests_show,
+          verbatim=True),
         T("evals", "Past evals (a dataset's, or one eval's per-row scores and answers on split=train; a held-out "
           "eval shows its summary only).",
           S({"dataset": {"type": "string"}, "eval_id": {"type": "string"}}), evals_list, verbatim=True),
+        T("data_check", "Job: a separate model call samples rows of a training set (a dataset, or a JSONL file "
+          "of yours) and judges whether each answer or label is correct for its input. The result is recorded "
+          "and shown in the report; it decides nothing: train either way.",
+          S({"name": {"type": "string"}, "path": {"type": "string"},
+             "n": {"type": "integer", "description": "rows sampled (default 20, at most 200)"},
+             "model": {"type": "string", "description": "the checker (default: the chat's judge model)"}}),
+          data_check, permission=lambda a: []),
         T("dataset_grade", "Grade an answer you give with the dataset's grader, against a training row "
           "(row_id) or a prompt and reference. Check a grader or a reward on controls before spending: the "
           "reference should pass; an empty, off-task or stuffed answer should not.",

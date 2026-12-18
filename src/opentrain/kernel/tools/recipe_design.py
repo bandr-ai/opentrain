@@ -200,6 +200,16 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "",
     if left:
         lines.append("Next to try, left from earlier recipes here (inconclusive, not run or deferred; worth "
                      "another look): " + "; ".join(f"{e['title']} ({e['status']})" for e in left[:10]))
+    try:
+        from opentrain.evals.frozen import screen_lines
+
+        screen = screen_lines(ctx.project.state)
+    except Exception:  # noqa: BLE001 - the brief is written without it
+        screen = []
+    if screen:
+        facts["base_screen"] = screen
+        lines += ["Base screen (OpenTrain's record: untrained models scored on the frozen test's practice slice; "
+                  "aim the data at these mistakes):", *screen]
     known = what_is_known(goal, kind, base)
     facts["known"] = known
     lines += ["", "Known already (decide from this what to search; nothing here is a reason to skip a part "

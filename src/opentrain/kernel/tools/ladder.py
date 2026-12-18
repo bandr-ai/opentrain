@@ -429,12 +429,16 @@ class _Climb:
     def heldout(self, version: str) -> dict[str, Any]:
         """The winner (and the base, if it has none yet) on the sealed held-out rows, and what the gate would say."""
         from opentrain.evals.datasets import decide, latest
+        from opentrain.evals.frozen import test_of
         from opentrain.kernel.tools import data as D
 
         state = self.ctx.project.state
         targets = [version] + ([self.pm] if latest(state, self.name, self.pm) is None else [])
         try:
-            ids = [D.dataset_eval(self.ctx, self.name, t).metadata["job_id"] for t in targets]
+            if test_of(state, self.name):  # a frozen test: the winner and the base on its final slice, once
+                ids = [D.dataset_eval(self.ctx, self.name, version, split="final", base=[self.pm]).metadata["job_id"]]
+            else:
+                ids = [D.dataset_eval(self.ctx, self.name, t).metadata["job_id"] for t in targets]
             for i in ids:
                 self.wait(i)
         except (RuntimeError, ToolError) as exc:
