@@ -139,15 +139,21 @@ def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
 
 
 def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: str = "", change: str = "",
-             brief: dict[str, Any] | None = None, assumes: list[str] | None = None) -> Any:
+             brief: dict[str, Any] | None = None, assumes: list[str] | None = None, differs_why: str = "") -> Any:
     from opentrain.kernel import autonomy
     from opentrain.kernel.plan import PlanError, set_plan
+    from opentrain.kernel.tools.data import plan_differs
 
     if (early := needs_recipe_first(ctx, [str(s.get("kind") or "") for s in steps or [] if isinstance(s, dict)])):
         raise ToolError(early)
     try:
+        differs = plan_differs(ctx, steps)
+    except Exception as e:  # noqa: BLE001 - a record beside the plan: never a reason it cannot be set
+        logging.getLogger("opentrain").warning("plan design comparison failed: %s", e)
+        differs = []
+    try:
         out = set_plan(ctx.project, ctx.session_id, recipe, steps, goal=goal, change=change, brief=brief,
-                       assumes=assumes)
+                       assumes=assumes, differs=differs, differs_why=differs_why)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
     by = autonomy.approver(ctx.project, ctx.session_id)
@@ -2304,7 +2310,9 @@ def tools() -> list[Tool]:
           permission=lambda a: [("download", f"task dataset {a['dataset']}")], changes_state=True),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order; the "
           "person approves it once. Each step is {id?, kind: sample_base|sample_version|eval|train|prompt|ladder|teach|rewrite|command|serve|sample_frontier, "
-          "label (a few words), note?, estimate_usd, minutes, then?, needs?, about?, priced_after?, approves?}. "
+          "label (a few words), note?, estimate_usd, minutes, then?, needs?, about?, priced_after?, approves?, "
+          "method? (train steps: what it trains with, default the chat's recipe), rungs? (ladder steps), "
+          "implements? (command steps: which parts of the filed design it runs: method, data, eval)}. "
           "`about` (eval steps): base (the untrained model) or version (a trained or prompt version); left out, an "
           "eval before any training step is the base and one after it a version. `priced_after`: the step whose "
           "result prices this one (leave estimate_usd out): when it comes due, the person is asked once with the "
@@ -2325,7 +2333,10 @@ def tools() -> list[Tool]:
           "{for: what will call the model and on what, data: what it learns from (source, typical and longest "
           "length), limits: what it must fit and why, done: good enough, in terms they could check by hand, target: "
           "{score: 0-1, metric} when done names a score to reach (what a recipe ladder stops at)}; "
-          "`assumes`: up to 5 short lines you took for granted (each one a click for the person to correct); `change`: on a revised plan, what changed and why, in a line. The person sees "
+          "`assumes`: up to 5 short lines you took for granted (each one a click for the person to correct); `change`: "
+          "on a revised plan, what changed and why, in a line. Where the chat filed a recipe design, the plan shows "
+          "how its steps differ from it (`differs` in the result: method, base model, data recipe, designed parts "
+          "left out); `differs_why`: the reason, in a line, shown beside them. The person sees "
           "it live beside the chat, can drop steps, and approves it once; until then nothing paid runs, and a "
           "dropped step cannot run. Setting it again replaces it and needs a new approval. Free steps (import, "
           "mining, building data) are not part of it.",
@@ -2334,7 +2345,7 @@ def tools() -> list[Tool]:
                  **{k: {"type": "string"} for k in ("for", "data", "limits", "done")},
                  "target": {"type": "object", "properties": {"score": {"type": "number"},
                                                              "metric": {"type": "string"}}}}},
-             "assumes": {"type": "array", "items": {"type": "string"}},
+             "assumes": {"type": "array", "items": {"type": "string"}}, "differs_why": {"type": "string"},
              "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set,
              changes_state=True),
         T("plan_approve", "Approve the plan for the person when their reply to it means go ahead, in any words "

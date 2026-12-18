@@ -645,8 +645,11 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                                            if str(d.get("url", "")).startswith("project:")
                                            and local_path(ctx, d["url"][8:])
                                            and d["url"][8:] not in project_data(ctx)]) else "")
-                   + ". Then plan from it: the chat's data and training recipe are set from it, and `run dataset` "
-                     "trains with its method and settings."}
+                   + ". Then plan from it: the chat's data and training recipe are set from it, and "
+                   + ("its method is custom: its own script runs with `run command` (as its `how` says), or as the "
+                      "custom rung of `run ladder`, scored on the same dev slice as the other rungs."
+                      if (filed["recipe"].get("training") or {}).get("method") == D.CUSTOM else
+                      "`run dataset` trains with its method and settings.")}
     return ToolResult(json.dumps(out, indent=1, default=str), title="recipe: designed",
                       metadata={**(res.metadata or {}), "artifact": filed["page"]})
 

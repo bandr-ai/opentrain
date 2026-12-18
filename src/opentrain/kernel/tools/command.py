@@ -244,7 +244,10 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 progress_regex: str | None = None, progress_files: str | None = None, total: int | None = None,
                 attach_pid: int | None = None, log_path: str | None = None, cancel_command: str | None = None,
                 cost_command: str | None = None, kind: str = "command",
-                timeout_minutes: float | None = None, expected_minutes: float | None = None) -> ToolResult:
+                timeout_minutes: float | None = None, expected_minutes: float | None = None,
+                env: dict[str, str] | None = None) -> ToolResult:
+    """``env``: more environment for the command (a ladder's custom rung: where its rows are); not an argument the
+    agent sees."""
     from opentrain.kernel.jobs import fingerprint
     from opentrain.kernel.tools.general import resolve
     from opentrain.kernel.tools.paths import guard
@@ -336,7 +339,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                                         cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         stdin=subprocess.DEVNULL, start_new_session=True,
                                         env={**SAFE_ENV, **os.environ, "OPENTRAIN_AGENT": ctx.agent.name,
-                                             "OPENTRAIN_JOB": job.job_id})
+                                             "OPENTRAIN_JOB": job.job_id, **(env or {})})
                 job.note(pid=proc.pid)
 
                 def pump() -> None:
