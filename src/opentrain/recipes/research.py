@@ -1459,9 +1459,10 @@ def read(paper: str, sections: list[str] | None = None, max_chars: int = 5000,
             continue
         start = max(0, min(int(offset or 0), len(t)))
         end = start + min(max_chars, budget)
-        picked.append({"section": h, "text": t[start:end], "offset": start, "length": len(t),
+        text = t[start:end]
+        picked.append({"section": h, "text": text, "offset": start, "length": len(t),
                        "clipped": len(t) > end, **({"next_offset": end} if len(t) > end else {})})
-        budget -= end - start
+        budget -= len(text)  # what it returned: short sections leave room for more
     if not picked:  # none of the names matched a heading: the abstract and the outline to ask again from
         return {"arxiv": aid, "title": title, "sections": None, "abstract": _clip(abstract, 2000), "code": code or None,
                 "outline": [h for h, t in secs if t][:40],

@@ -78,6 +78,18 @@ def test_a_long_section_reads_on_with_its_tables_by_row_and_its_formulas_kept():
     assert first["text"].startswith("Setup.\nwords words")
 
 
+def test_short_sections_are_charged_what_they_return_so_more_of_them_fit():
+    page = "<title>A paper</title>" + "".join(
+        f'<h2 class="ltx_title ltx_title_section">{i} Part</h2><p>{"x" * 300}</p>' for i in range(1, 6))
+    got = R.read("2501.00001", ["part"], get=lambda url, timeout=30: page.encode(), max_chars=500)
+    # five 300-character sections fit the 1,500 characters a read returns (3x max_chars); none is left unread
+    assert len(got["sections"]) == 5 and "unread" not in got
+    long = "<title>A paper</title>" + "".join(
+        f'<h2 class="ltx_title ltx_title_section">{i} Part</h2><p>{"x" * 900}</p>' for i in range(1, 6))
+    got = R.read("2501.00001", ["part"], get=lambda url, timeout=30: long.encode(), max_chars=500)
+    assert len(got["sections"]) == 3 and got["unread"] == ["4 Part", "5 Part"]
+
+
 def test_paper_read_passes_its_offset_on(monkeypatch):
     from opentrain.kernel.tools import research as KR
 
