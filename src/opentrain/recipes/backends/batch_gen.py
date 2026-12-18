@@ -24,6 +24,8 @@ def llm_kwargs(spec: dict[str, Any]) -> dict[str, Any]:
     generation defaults), with room for the one adapter."""
     out: dict[str, Any] = {"model": spec["base"], "max_model_len": int(spec["max_model_len"]),
                            "generation_config": "vllm", "seed": 0}
+    if int(spec.get("tensor_parallel") or 1) > 1:  # a model one GPU does not hold (``modal_backend.serve_fit``)
+        out["tensor_parallel_size"] = int(spec["tensor_parallel"])
     if spec.get("adapter"):
         top = int(spec["adapter"].get("rank") or 32)
         out.update(enable_lora=True, max_loras=1, max_lora_rank=next((r for r in LORA_RANKS if r >= top), LORA_RANKS[-1]))

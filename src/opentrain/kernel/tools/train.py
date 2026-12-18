@@ -633,8 +633,18 @@ def _resolve_model(model: str, trainer: str) -> str | None:
             else "no chat template: it is a base model, not an instruct one" if m.get("chat_template") is False
             else None,
             "gated: /connect huggingface and accept its terms" if m.get("gated") else None,
-            serving_note(model)]
+            serving_note(model), _serve_fit_note(model)]
     return ", ".join(b for b in bits if b)
+
+
+def _serve_fit_note(model: str) -> str:
+    """What serving the model takes and where it fits (``modal_backend.serve_fit``), or why nothing does."""
+    from opentrain.recipes.backends import modal_backend
+
+    try:
+        return modal_backend.serve_fit(model)["note"]
+    except modal_backend.ModalError as exc:
+        return str(exc)
 
 
 def backends(ctx: ToolContext) -> Any:

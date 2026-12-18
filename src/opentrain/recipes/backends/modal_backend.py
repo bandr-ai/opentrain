@@ -277,23 +277,51 @@ def _work_line(spec: TrainSpec, b: dict[str, Any]) -> str:
     return out + (f", teacher ~{b['teacher_s'] / 60:.0f} min" if b["teacher_s"] else "")
 
 
+SERVE_GPUS = ("L40S", "A100-80GB", "H100", "H200", "B200")
+"""GPUs a model is served on by default, smallest first. The L4 and A10 stay selectable by name: agent evals on an L4
+wrote ~3x slower and timed out."""
+
+
+def serve_fit(model: str, max_len: int | None = None) -> dict[str, Any]:
+    """Where ``model`` serves (``hardware.serve_memory``: its weights as served, the KV cache for its context, CUDA's
+    share): the smallest GPUs that hold it, up to three in order of preference; past one GPU, the fewest GPUs of a
+    kind that hold it together (``H200:2``: vLLM's tensor parallelism splits the weights and the cache). ``note``
+    says what it needs, and what was assumed (a size nothing gives is taken as 8B). ``ModalError`` past 8 GPUs."""
+    from opentrain.kernel import settings
+    from opentrain.recipes import hardware
+    from opentrain.recipes.models import serve_context
+
+    ctx = int(max_len or settings.get("serve_max_model_len") or serve_context(model))
+    need = hardware.serve_memory(model, ctx)
+    said = (f"~{need['need_gb']:.0f} GB: {need['weights_gb']:.0f} GB of weights and {need['kv_gb']:.1f} GB of KV "
+            f"cache for a {ctx}-token context" + "".join(f"; {a}" for a in need["assumed"]))
+    for n in (1, 2, 4, 8):
+        fits = [g for g in SERVE_GPUS if hardware.serve_fits(g, n, need)]
+        if fits:
+            gpus = [g if n == 1 else f"{g}:{n}" for g in fits[:3]]
+            where = f"one {fits[0]}" if n == 1 else f"{n} GPUs together ({gpus[0]}, vLLM tensor parallel)"
+            return {"gpus": gpus, "count": n, "need_gb": round(need["need_gb"], 1), "context": ctx,
+                    "assumed": need["assumed"], "note": f"serving {model} needs {said}: {where}"}
+    raise ModalError(f"serving {model} needs {said}: more than 8 GPUs hold. Serve it from a provider that hosts it, "
+                     "or a quantized build of it")
+
+
 def serve_gpu(model: str, choice: str | list[str] | None = None) -> list[str]:
     """The GPUs that serve ``model``, in order of preference: ``choice`` when given (the Trainfile's
-    ``serve gpu``: a list, or text like ``L40S or H100``), else picked by size. Up to 4B: the L40S first,
-    for fast token output per dollar (agent evals on an L4 wrote ~3x slower and timed out); the L4 stays
-    selectable by name."""
+    ``serve gpu``: a list, or text like ``L40S or H100``, ``H100:2``), else the ones that hold it (``serve_fit``)."""
     if choice:
         if isinstance(choice, str):
             from opentrain.kernel.trainfile import gpu_list
 
             return gpu_list(choice)
         return list(choice)
-    p = params_b(model) or 8
-    if p <= 4:
-        return ["L40S", "A100-80GB", "H100"]
-    if p <= 14:
-        return ["L40S", "A100-80GB", "H100"]
-    return ["H200", "H100"]
+    return serve_fit(model)["gpus"]
+
+
+def gpu_count(gpus: str | list[str] | None) -> int:
+    """How many GPUs one container gets (``H200:2`` -> 2): the first choice's, which every fallback shares."""
+    g = str((gpus[0] if gpus else "") if isinstance(gpus, list) else (gpus or ""))
+    return int(g.split(":")[1]) if ":" in g else 1
 
 
 def rate(gpu: str | list[str]) -> float:
@@ -1140,16 +1168,17 @@ def serving_key() -> str:
     return serving_key_for(KEY_ENV, KEY_ID)
 
 
-def modal_serve_command(base: str, adapters: dict[str, int] | None = None) -> list[str]:
+def modal_serve_command(base: str, adapters: dict[str, int] | None = None, gpus: list[str] | None = None) -> list[str]:
     """The server's ``vllm serve`` command on Modal (the API key is added in the container, from its secret).
     It names no adapter: every adapter on the volume loads by name on its first request, so the server is the
     base model on its GPUs and nothing else, and a newly trained model never redeploys it. ``adapters`` is kept
-    for callers and records only. ``OT_SERVE_EAGER=1`` skips CUDA graphs: it starts faster and generates far
-    slower."""
+    for callers and records only. ``gpus``: where it runs (``serve_gpu``'s by default); several in one container
+    (``H200:2``) serve it with tensor parallelism. ``OT_SERVE_EAGER=1`` skips CUDA graphs: it starts faster and
+    generates far slower."""
     from opentrain.kernel import settings
 
     cmd = serve_command(base, runtime_adapters=True, eager=os.environ.get("OT_SERVE_EAGER") == "1",
-                        max_len=settings.get("serve_max_model_len"))
+                        max_len=settings.get("serve_max_model_len"), tensor_parallel=gpu_count(gpus or serve_gpu(base)))
     return cmd + [str(a) for a in settings.get("serve_extra_args") or []]
 
 
@@ -1168,7 +1197,7 @@ def serve_signature(base: str, gpus: list[str]) -> str:
 
     from opentrain.kernel import settings
 
-    doc = {"cmd": modal_serve_command(base), "versions": serve_versions(), "gpus": gpus,
+    doc = {"cmd": modal_serve_command(base, gpus=gpus), "versions": serve_versions(), "gpus": gpus,
            "scaledown": settings.get("serve_scaledown_seconds")}
     return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -1187,10 +1216,11 @@ def deploy(base: str, adapters: dict[str, int] | None = None, gpu: str | list[st
            "OT_SERVE_SCALEDOWN": str(settings.get("serve_scaledown_seconds")),
            "OT_SERVE_ADAPTERS": "{}", "OT_SERVE_GPU": json.dumps(gpus),  # adapters load at runtime: same image
            "OPENTRAIN_SERVE_KEY": serving_key(),
-           "OT_SERVE_CMD_B64": base64.b64encode(json.dumps(modal_serve_command(base, adapters)).encode()).decode()}
+           "OT_SERVE_CMD_B64": base64.b64encode(json.dumps(modal_serve_command(base, adapters, gpus)).encode()).decode()}
     from opentrain.kernel.progress import say
 
-    say(f"deploying the {base} server on Modal ({' or '.join(gpus)}); the first time builds its image")
+    fit = "" if gpu else f" ({serve_fit(base)['note']})"
+    say(f"deploying the {base} server on Modal ({' or '.join(gpus)}){fit}; the first time builds its image")
     p = subprocess.run([sys.executable, "-m", "modal", "deploy", str(APP_FILE)], env=env, capture_output=True,
                        text=True, timeout=1800)
     if p.returncode != 0:
@@ -1690,6 +1720,8 @@ def batch_generate(spec: dict[str, Any], conversations: list[list[dict[str, str]
     from opentrain.serve.gpus import forget, remember
 
     gpus = eval_gpus(spec["base"])
+    if gpu_count(gpus) > 1:  # loaded as the server would be: split over the GPUs it needs
+        spec = {**spec, "tensor_parallel": gpu_count(gpus)}
     limit = min(24 * 3600, -(-int(timeout_s) // 1800) * 1800)  # whole half hours: the image carries it, keep few
     mod = load_app(OT_MODAL_MODE="eval", OT_EVAL_GPU=json.dumps(gpus), OT_EVAL_TIMEOUT_S=str(limit))
     with mod.app.run():

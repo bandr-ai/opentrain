@@ -40,7 +40,7 @@ def test_set_writes_it_explained_and_removes_it(tmp_path):
 def test_serve_gpu_default_and_override():
     assert mb.serve_gpu(SMALL) == ["L40S", "A100-80GB", "H100"]
     assert mb.serve_gpu("Qwen/Qwen3-8B") == ["L40S", "A100-80GB", "H100"]
-    assert mb.serve_gpu("Qwen/Qwen3-32B") == ["H200", "H100"]
+    assert mb.serve_gpu("Qwen/Qwen3-32B") == ["H200", "B200"]  # 64 GB of weights and its KV cache pass 80 GB
     assert mb.serve_gpu(SMALL, ["L4"]) == ["L4"]
     assert mb.serve_gpu(SMALL, "B200 or H100") == ["B200", "H100"]
 

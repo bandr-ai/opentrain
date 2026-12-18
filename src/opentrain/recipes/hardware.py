@@ -50,7 +50,8 @@ MEMORY_GB = {"T4": 16, "L4": 24, "A10": 24, "L40S": 48, "A100-40GB": 40, "A100-8
 ASSUMED_B = 8.0
 """The size assumed for a model whose size nothing gives (not the catalog, the Hub or its name), and said so."""
 KV_PER_B = 16_000
-"""KV-cache bytes per token per billion parameters when the model's shape is unknown (Llama-3-8B: 128 KB a token)."""
+"""KV-cache bytes per token per billion parameters when the model's shape is unknown, up to 8B (Llama-3-8B: 128 KB a
+token); past it the cache grows with the square root of size (Qwen3-32B 256 KB, Llama-3-70B 320 KB)."""
 LOGIT_BYTES = 1_200_000
 """Bytes per trained token for the output logits and their gradient in float32, for a ~150k vocabulary."""
 ACT_PER_B = 37_000
@@ -73,7 +74,8 @@ def model_memory(model_id: str) -> dict[str, Any]:
     seen = {} if get(base) else (cached(base) or {})
     weights = seen.get("weights_gb") or p * 2
     shape = [seen.get(k) for k in ("layers", "kv_heads", "head_dim")]
-    kv = 2 * shape[0] * shape[1] * shape[2] * 2 if all(isinstance(x, int) and x > 0 for x in shape) else KV_PER_B * p
+    kv = (2 * shape[0] * shape[1] * shape[2] * 2 if all(isinstance(x, int) and x > 0 for x in shape)
+          else KV_PER_B * p if p <= 8 else KV_PER_B * 8 * (p / 8) ** 0.5)
     return {"params_b": p, "weights_gb": float(weights), "kv_per_token": float(kv), "assumed": assumed}
 
 

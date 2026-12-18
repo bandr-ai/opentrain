@@ -355,12 +355,14 @@ RUNTIME_MAX_RANK = 64
 
 def serve_command(model_id: str, *, adapters: dict[str, tuple[str, int]] | None = None, host: str = "0.0.0.0",
                   port: int = 8000, max_len: int | None = None, eager: bool = False,
-                  served_name: str = "base", runtime_adapters: bool = False) -> list[str]:
+                  served_name: str = "base", runtime_adapters: bool = False, tensor_parallel: int = 1) -> list[str]:
     """The ``vllm serve`` command every self-hosted server runs (Modal, RunPod, this machine), so a model is
     served the same way wherever it runs: its tool-call and reasoning parsers with thinking off by default
     (``vllm_tool_args``), its context, vLLM's generation defaults rather than the model's, and each adapter
     ``{name: (path, rank)}`` under its name, ``--max-lora-rank`` rounded up to a size vLLM accepts. The API
     key is not part of it: each place adds ``--api-key`` from its own secret.
+
+    ``tensor_parallel``: GPUs the server splits the model over.
 
     ``runtime_adapters``: no adapter is named at start; the server loads any adapter by name on its first request
     (vLLM's filesystem resolver, set up by ``opentrain_modal._runtime_adapter_env``), so a newly trained model never needs a new server."""
@@ -369,6 +371,8 @@ def serve_command(model_id: str, *, adapters: dict[str, tuple[str, int]] | None 
            "--enable-prefix-caching"]  # asked by name: vLLM leaves it off for some hybrid models (Qwen3.5)
     if eager:  # skips CUDA graphs: starts faster, generates slower
         cmd.append("--enforce-eager")
+    if tensor_parallel > 1:  # a model that one GPU does not hold, split over several (``modal_backend.serve_fit``)
+        cmd += ["--tensor-parallel-size", str(tensor_parallel)]
     cmd += vllm_tool_args(model_id)
     if runtime_adapters:
         cmd += ["--enable-lora", "--max-loras", str(RUNTIME_MAX_LORAS), "--max-lora-rank", str(RUNTIME_MAX_RANK)]

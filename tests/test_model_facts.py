@@ -213,3 +213,55 @@ def test_a_model_of_unknown_size_is_placed_as_8b_and_the_quote_says_so(tmp_path)
     q = mb.quote(TrainSpec(base_model="acme/mystery", data=_sft_rows(tmp_path / "d.jsonl", n=20)))
     assert q["assumed"] == ["size unknown, assumed 8B"] and "size unknown, assumed 8B" in q["note"]
     assert "gpu=" in q["note"]
+
+
+# ------------------------------------------------------------------ the GPUs a model serves on
+
+
+def test_serving_gpus_come_from_what_the_model_holds_in_memory_and_split_over_several_when_one_is_not_enough():
+    from opentrain.recipes.backends import batch_gen
+    from opentrain.recipes.backends import modal_backend as mb
+
+    assert mb.serve_gpu("Qwen/Qwen2.5-1.5B-Instruct") == ["L40S", "A100-80GB", "H100"]  # smallest that holds it first
+    # the Hub's own bytes and shape: a 32B in bf16 with its KV cache passes 80 GB, so H200 first
+    _hub("acme/big-32b", params_b=32.8, weights_gb=65.5, layers=64, kv_heads=8, head_dim=128, context=40960)
+    fit = mb.serve_fit("acme/big-32b")
+    assert fit["gpus"][0] == "H200" and "H100" not in fit["gpus"] and f"{65.5:.0f} GB of weights" in fit["note"]
+    # the same model quantized to 4 bits fits one L40S
+    _hub("acme/big-32b-awq", params_b=32.8, weights_gb=19.0, layers=64, kv_heads=8, head_dim=128, context=40960)
+    assert mb.serve_gpu("acme/big-32b-awq")[0] == "L40S"
+    # a model no one GPU holds is split, never sent to OOM
+    _hub("acme/huge-235b", params_b=235.0, weights_gb=470.0, layers=94, kv_heads=4, head_dim=128, context=40960)
+    fit = mb.serve_fit("acme/huge-235b")
+    assert fit["count"] == 4 and all(g.endswith(":4") for g in fit["gpus"]) and "4 GPUs together" in fit["note"]
+    cmd = mb.modal_serve_command("acme/huge-235b")
+    assert cmd[cmd.index("--tensor-parallel-size") + 1] == "4"
+    assert "--tensor-parallel-size" not in mb.modal_serve_command("Qwen/Qwen2.5-1.5B-Instruct")
+    assert batch_gen.llm_kwargs({"base": "b", "max_model_len": 8, "tensor_parallel": 4})["tensor_parallel_size"] == 4
+    assert "tensor_parallel_size" not in batch_gen.llm_kwargs({"base": "b", "max_model_len": 8})
+    # a size nothing gives: placed as 8B, and said so
+    assert "size unknown, assumed 8B" in mb.serve_fit("acme/unsized")["note"]
+
+
+def test_a_gpu_count_can_be_chosen_and_reaches_the_server_and_the_pod(monkeypatch):
+    import pytest
+
+    from opentrain.kernel import trainfile
+    from opentrain.recipes.backends import modal_backend as mb
+    from opentrain.recipes.backends import runpod_backend as rb
+
+    assert trainfile.gpu_list("H100:2 or H200:2") == ["H100:2", "H200:2"]
+    assert trainfile.gpu_list("h100:1") == ["H100"]
+    with pytest.raises(trainfile.TrainfileError):
+        trainfile.gpu_list("H100:3")
+    assert mb.serve_gpu("Qwen/Qwen3.5-4B", "H100:2") == ["H100:2"] and mb.gpu_count(["H100:2"]) == 2
+    cmd = mb.modal_serve_command("Qwen/Qwen3.5-4B", gpus=["H100:2"])
+    assert cmd[cmd.index("--tensor-parallel-size") + 1] == "2"
+    body = rb._serve_body("Qwen/Qwen3.5-4B", {}, "H100:2")["cmd"]
+    assert body[body.index("--tensor-parallel-size") + 1] == "2"
+    sent = []
+    monkeypatch.setattr(rb, "serving_key", lambda: "k")
+    monkeypatch.setattr(rb, "api_key", lambda: "rk")
+    monkeypatch.setattr(rb, "_api", lambda method, path, body: sent.append(body) or (200, {"id": "p1", "cost": 7.0}))
+    pod = rb.create_pod("x", ["H200:2"], log=lambda *_: None)
+    assert sent[0]["gpu"]["count"] == 2 and pod["gpu"] == "H200:2"
