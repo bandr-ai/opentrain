@@ -72,7 +72,10 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
         return out
     sup = support(base_model, trainer, method if method != "prompt" else "sft", look=look)
     out["model"] = {**sup.public(), "said": sup.said()}
-    fw = framework or F.NATIVE.get(trainer, "own")
+    named = next((str(v).strip().lower() for k, v in settings.items()
+                  if str(k).lower() == "framework" and isinstance(v, str) and v.strip()), "")
+    settings = {k: v for k, v in settings.items() if str(k).lower() != "framework"}  # the choice, not a setting
+    fw = framework or named or F.NATIVE.get(trainer, "own")
     try:
         cap = F.capabilities(fw, trainer)
     except ValueError:

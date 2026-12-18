@@ -388,8 +388,7 @@ class Runner:
         left = autonomy.time_left(self.project, sid) or 0.0
         if left <= 0:
             return False  # the cutoff (``_watch_deadlines``) stops the work and asks for the final report
-        jobs = self.project.services.get("jobs")
-        if (jobs is not None and jobs.list(sid, active=True)) or self._waiting_on_person(sid):
+        if self._working(sid) or self._waiting_on_person(sid):
             return False  # a job's result (or the person's own yes) wakes the chat again
         turn.idle = turn.idle + 1 if self._declined(turn) else 0
         if turn.idle >= autonomy.TIMED_IDLE:
@@ -515,8 +514,7 @@ class Runner:
             if any(s.get("state") in ("ready", "planned", "running") or s.get("verified") is False
                    for s in plan["steps"] if not s.get("skipped")):
                 return False
-            jobs = self.project.services.get("jobs")
-            return not (jobs is not None and jobs.list(sid, active=True))
+            return not self._working(sid)
         except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
             return False
 
@@ -542,6 +540,12 @@ class Runner:
                 return False
         return False
 
+    def _working(self, sid: str) -> list[dict[str, Any]]:
+        """The chat's jobs that are running, but a data review (``kernel.review``): nothing waits for one, so it
+        never holds back a push to carry on."""
+        jobs = self.project.services.get("jobs")
+        return [j for j in jobs.list(sid, active=True) if not j.get("data_review")] if jobs is not None else []
+
     def _plan_unfinished(self, sid: str, after_failure: bool = False,
                          pages: list[dict[str, Any]] | None = None) -> bool:
         """An approved plan with steps not yet run, nothing of the chat running, and no page of the chat waiting
@@ -556,9 +560,10 @@ class Runner:
             if not any(s.get("state") in ("ready", "planned") for s in plan["steps"] if not s.get("skipped")):
                 return False
             jobs = self.project.services.get("jobs")
-            if jobs is not None and jobs.list(sid, active=True):
+            if self._working(sid):
                 return False
-            if jobs is not None and not after_failure and self._last_job_failed(jobs.list(sid)):
+            if jobs is not None and not after_failure and self._last_job_failed(
+                    [j for j in jobs.list(sid) if not j.get("data_review")]):
                 return False  # after a failure the person decides what changes; a push to carry on makes loops
             from opentrain.app import artifacts
 

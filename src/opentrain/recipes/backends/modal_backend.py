@@ -591,6 +591,7 @@ def _guard(store: JobStore, jid: str, st: dict[str, Any], cap: float | None, don
         reached = _at_limit(store, jid, st, cost, cap)
         if reached and not st.get("at_limit"):
             st["at_limit"] = True
+            st["stop_note"] = _limit_note(*reached, cost).split("; stopping")[0]
             store.log(jid, _limit_note(*reached, cost))
             request_stop(jid)
         elif reached:
@@ -599,6 +600,23 @@ def _guard(store: JobStore, jid: str, st: dict[str, Any], cap: float | None, don
             store.log(jid, st["limit_failure"])
             release(st, store, jid)
             return
+
+
+def partial_run(ev: dict[str, Any], st: dict[str, Any]) -> dict[str, Any] | None:
+    """How a run that saved its adapter fell short of its planned steps, else None, from what the run itself
+    recorded: the steps it did against the steps it planned, any ``stopped_*`` flag its trainer sent, and the last
+    thing it logged about stopping as the reason. Said in the job's state and on its version, so a part-trained
+    adapter is never reported as a finished run."""
+    step = int(ev.get("step") or st.get("last_step") or 0)
+    total = int(ev.get("total") or st.get("total_steps") or 0)
+    stopped = any(k.startswith("stopped") and v for k, v in ev.items())
+    if not stopped and not (step and total and step < total):
+        return None
+    why = str(st.get("stop_note") or st.get("last_note") or "").strip() or None
+    at = f"step {step}/{total}" if step and total else f"step {step}" if step else "an early step"
+    return {"step": step or None, "of": total or None, "why": why,
+            "progress": round(step / total, 4) if step and total else 1.0,
+            "note": f"stopped at {at}" + (f" ({why})" if why else "")}
 
 
 def _remote_failure(exc: BaseException) -> bool:
@@ -725,6 +743,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         if reached and not st.get("at_limit"):
             # the limit the person set is a guarantee: stop at the next step and keep the adapter
             st["at_limit"] = True
+            st["stop_note"] = _limit_note(*reached, cost).split("; stopping")[0]
             store.log(jid, _limit_note(*reached, cost))
             if not request_stop(jid):
                 release(st, store, jid)
@@ -735,12 +754,14 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 f" · kl {ev['kl']:.3f}" if "kl" in ev else "")
             from opentrain.recipes.backends.algorithm import metrics_of
 
+            st["last_step"], st["total_steps"] = ev["step"], ev["total"]
             store.update(jid, progress=round(ev["step"] / total, 4), loss=ev["loss"], cost_usd=cost,
                          detail=f"step {ev['step']}/{total} · loss {ev['loss']:.3f}{shown} · {gpu}", **extra,
                          metrics=metrics_of(ev))
             store.log(jid, f"step {ev['step']}/{total} loss {ev['loss']:.4f}"
                            + "".join(f" {k}={v}" for k, v in extra.items()) + (f" ({ev['note']})" if ev.get("note") else ""))
         elif ev["event"] == "log":
+            st["last_note"] = ev["note"]
             store.log(jid, ev["note"])
             store.update(jid, detail=f"{ev['note']} · {gpu}", cost_usd=cost)
         elif ev["event"] == "checkpoint":  # a resumable save on the volume: what a failed run can go on from
@@ -758,14 +779,15 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 store.update(jid, rounds=ev["rounds"])
             from opentrain.recipes.backends.checkpoints import cap_note
 
+            part = partial_run(ev, st)
             capped = cap_note(ev.get("step") or 0)
             if budget and int(budget) == timeout:  # the person's limit set the time cap, not the hang limit
                 capped += f" (the time the ${float(cap):.2f} left under the person's spend limit buys)"
-            early = ("stopped at the person's spend limit, adapter kept · " if st.get("at_limit") else
-                     "stopped early when asked, adapter kept · ") if ev.get("stopped_early") else \
-                f"{capped} · " if ev.get("stopped_at_cap") else ""
-            store.update(jid, state="succeeded", progress=1.0, checkpoint=f"modal://{jid}", cost_usd=cost,
+            early = f"{capped} · " if ev.get("stopped_at_cap") else f"{part['note']}, adapter kept · " if part else ""
+            store.update(jid, state="succeeded", progress=part["progress"] if part else 1.0,
+                         checkpoint=f"modal://{jid}", cost_usd=cost,
                          adapter_rank=spec.lora_rank, stopped_early=bool(ev.get("stopped_early")),
+                         **({"partial": {k: part[k] for k in ("step", "of", "why")}} if part else {}),
                          detail=f"{early}done in {round(ev['seconds'] / 60, 1)} min on {gpu} · ${cost:.2f}")
             return True
         return False

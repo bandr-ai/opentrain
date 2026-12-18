@@ -175,6 +175,14 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
         out = {**(show(ctx.project, ctx.session_id) or out),
                "note": f"This plan was approved automatically ({by}). Do not wait for the person; run its first "
                        "step now and carry on to the end."}
+    from opentrain.kernel import review
+
+    said = review.on_plan(ctx.project, ctx.session_id)  # a training step: a separate look at its data, never a wait
+    if said and isinstance(out, dict):
+        from opentrain.kernel.plan import show
+
+        out = {**(show(ctx.project, ctx.session_id) or out), **{k: out[k] for k in ("note", "ignored") if k in out},
+               "data_review": said}
     return out
 
 
@@ -263,6 +271,22 @@ def _started(job: dict[str, Any], what: str, ctx: ToolContext | None = None) -> 
     return ToolResult(f"Started job {job['id']} ({what}). It runs on the server; you will get a system reminder "
                       "when it ends. Do not poll; continue with other work or end your turn." + also,
                       title=what, metadata={"job_id": job["id"]})
+
+
+def scope_note(asked: int, cuts: list[tuple[int, str]], what: str) -> str:
+    """What OpenTrain left out of what was asked, with the numbers: "Taking 40 of 60 tasks: 20 past limit=40."
+    Empty when nothing was left out, so the agent is never told less than was done."""
+    cuts = [(n, why) for n, why in cuts if n > 0]
+    if not cuts:
+        return ""
+    kept = asked - sum(n for n, _ in cuts)
+    return (f"Taking {max(0, kept)} of {asked} {what}s: " + "; ".join(f"{n} {why}" for n, why in cuts) + ".")
+
+
+def _also(result: ToolResult, note: str) -> ToolResult:
+    if note:
+        result.output += " " + note
+    return result
 
 
 def _sft_ready_alongside(ctx: ToolContext) -> str:
@@ -697,12 +721,17 @@ def backends(ctx: ToolContext) -> Any:
     return out
 
 
-UNTESTED = ("trl", "unsloth", "art", "skyrl", "river")
-"""Frameworks whose loops have only run in tests with fakes, never on a real GPU: the agent is told so."""
-
-
 def _marked(cap: dict[str, Any]) -> dict[str, Any]:
-    return {**cap, "tested": "untested on a real GPU"} if cap.get("framework") in UNTESTED else cap
+    """A framework with the runs it has measured on this machine (``measured.json``): what is known, from records,
+    never a fixed list of which ones are trusted."""
+    from opentrain.recipes import measured
+    from opentrain.recipes.frameworks import NATIVE
+
+    fw = cap.get("framework") or ""
+    native = fw == NATIVE.get(str(cap.get("trainer") or ""), "")
+    n = sum(1 for r in measured.load() if ((r.get("shape") or {}).get("framework") or "") in ((fw, "") if native
+                                                                                                else (fw,)))
+    return {**cap, "measured_runs": n}
 
 
 def record_query(ctx: ToolContext, run_id: str | None = None, last: int = 5) -> Any:
@@ -890,6 +919,18 @@ def tasks_import(ctx: ToolContext, dataset: str, match: str | None = None, limit
         raise ToolError("public tasks are proved and run in their own published containers: Docker here (start it), "
                         f"or a cloud environment you have connected ({', '.join(e for e in harbor.ENVIRONMENTS if e != 'docker')})")
     picked = hub.spread(fit, max(1, min(int(limit), 500)))
+    read = len(folders) + len(unconverted)
+    scope = " ".join(x for x in [
+        (f"Read {read} rows of {dataset}" + (f" (rows={rows} asked; at most 2000 are read a call)" if int(rows) > 2000
+                                             else f", the rows={n} cap: it may have more, pass rows to read more"
+                                             if read >= n else "") + "."
+         if source in ("huggingface", "rows") else ""),
+        scope_note(read if source in ("huggingface", "rows") else len(folders),
+                   [(len(unconverted), "rows that did not become tasks"
+                     + (f" (e.g. {unconverted[0]['row']}: {unconverted[0]['why'][:80]})" if unconverted else "")),
+                    (len(folders) - len(fit), "did not match" + (f" {match!r}" if match else " the names given")),
+                    (len(fit) - len(picked), f"past limit={limit}" + (" (at most 500 a call)" if int(limit) > 500
+                                                                     else ""))], "task")] if x)
 
     def work(job: JobContext) -> Any:
         staged = state / "tmp" / "hub" / f"import-{job.job_id}"
@@ -919,13 +960,13 @@ def tasks_import(ctx: ToolContext, dataset: str, match: str | None = None, limit
         bad = [t for t in r["tasks"] if not t["kept"]]
         return (f"{r['kept']} of {r['tried']} public tasks from {dataset} proved in {r['where']} and added as training "
                 "tasks (never sealed)." + (f" Not kept: {'; '.join(t['task'] + ': ' + t['why'][:80] for t in bad[:3])}."
-                                           if bad else "")
+                                           if bad else "") + (f" {scope}" if scope else "")
                 + " Sample them (`run sample` with their task_ids, where docker or a cloud environment) to find the "
                   "ones the model solves sometimes.")
 
     job = _jobs(ctx).start_local(ctx.session_id, "prove", f"import {len(picked)} public tasks from {dataset}", work,
                                  summarize=summary)
-    return _started(job, "importing public tasks", ctx)
+    return _also(_started(job, "importing public tasks", ctx), scope)
 
 
 def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str = "auto", limit: int = 40) -> ToolResult:
@@ -941,7 +982,14 @@ def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str 
         where = "docker" if shutil.which("docker") and shutil.which("uvx") else "local"
 
     store = Store(ctx.project.state)
-    ids = [i for i in (task_ids or store.ids()) if i in store][: max(1, min(int(limit), 200))]
+    asked = list(dict.fromkeys(task_ids or store.ids()))
+    known = [i for i in asked if i in store]
+    cap = max(1, min(int(limit), 200))
+    ids = known[:cap]
+    scope = scope_note(len(asked), [(len(asked) - len(known), "not training tasks here: "
+                                     + ", ".join([i for i in asked if i not in store][:5])),
+                                    (len(known) - len(ids), f"past limit={limit}"
+                                     + (" (at most 200 a call)" if int(limit) > 200 else ""))], "task")
     if not ids:
         raise ToolError("no training tasks to prove; mine some first (tasks_mine, tasks_from_history)")
     if where != "local" and where not in harbor.ENVIRONMENTS:
@@ -973,10 +1021,11 @@ def tasks_prove(ctx: ToolContext, task_ids: list[str] | None = None, where: str 
         why = "; ".join(f"{t['task_id']}: " + ("doing nothing passes" if t["noop"] else "reference fails"
                         if t["reference"] is False else (t["detail"][:80] or "did not run")) for t in bad[:4])
         return (f"{r['proved']} of {len(r['tasks'])} tasks proved in {r['where']}." + (f" Not proved: {why}." if bad else "")
+                + (f" {scope}" if scope else "")
                 + " Proved tasks run the same on any Harbor environment (Docker, Modal, Daytona, E2B).")
 
     job = _jobs(ctx).start_local(ctx.session_id, "prove", f"prove {len(ids)} task(s) in {where}", work, summarize=summary)
-    return _started(job, "proving tasks", ctx)
+    return _also(_started(job, "proving tasks", ctx), scope)
 
 
 def _prove_local(store: Any, ids: list[str], job: JobContext) -> dict[str, Any]:
@@ -1316,7 +1365,8 @@ def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: l
             teach_mod.check_training(state, list(task_ids))
     except teach_mod.TeacherError as exc:
         raise ToolError(str(exc)) from None
-    k, limit = int(k), max(0, min(int(limit), 500))
+    k, asked_limit, limit = int(k), int(limit), max(0, min(int(limit), 500))
+    scope = ""
     if task_ids:
         cand, train_ids = [], list(dict.fromkeys(task_ids))
     else:  # newest first; tasks this teacher already decided are not paid for twice
@@ -1334,6 +1384,9 @@ def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: l
                        and not teach_mod.checked(state, t.task_id, who)),
                       key=lambda t: t.created_at or "", reverse=True)
         train_ids = [t.task_id for t in pool][:limit]
+        scope = scope_note(len(pool), [(len(pool) - len(train_ids), f"past limit={asked_limit}"
+                                        + (" (at most 500 a call)" if asked_limit > 500 else ""))],
+                           "untaught training task")
     attempts = (len(train_ids) + len(cand)) * k
     if who.kind == "claude-local":  # the person's own Claude Code, on a copy of each task on this machine
         where = "local"
@@ -1347,7 +1400,8 @@ def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: l
     secs = teach_mod.agent_seconds(state, train_ids + cand)
     est = teach_mod.estimate(who, attempts, concurrent, seconds=secs, state=state)
     plan_out = {"teacher": who.model, "k": k, "training_tasks": len(train_ids), "eval_candidates": len(cand),
-                "attempts": attempts, "estimate_usd": est["usd"], "estimate": est["basis"], "where": where}
+                "attempts": attempts, "estimate_usd": est["usd"], "estimate": est["basis"], "where": where,
+                **({"left_out": scope} if scope else {})}
     if unset:
         sub = teach_mod.estimate(teach_mod.parse("claude-code"), attempts)
         return {**plan_out, "teacher": None, "estimate": f"with an Anthropic API key: {est['basis']}. With a Claude "
@@ -1434,7 +1488,7 @@ def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: l
         srv.ledger.release(rid)
         raise
     _plan_link(ctx, step, job)
-    return _started(job, f"teacher {who.model}, {attempts} attempts (about ${est['usd']:.2f})", ctx)
+    return _also(_started(job, f"teacher {who.model}, {attempts} attempts (about ${est['usd']:.2f})", ctx), scope)
 
 
 def attempt_show(ctx: ToolContext, task_id: str, index: int | None = None) -> Any:
@@ -2228,7 +2282,7 @@ def tools() -> list[Tool]:
         T("backends", "Trainer backends: whether each can run here, which methods its loop runs, and whether it "
                       "trains the base model. Also which recipe settings each applies per method, and other "
                       "frameworks that run there (TRL, Unsloth, ART, SkyRL on modal: pick one with settings "
-                      "{\"framework\": name}; these and River are untested on a real GPU).", S(),
+                      "{\"framework\": name}), each with the runs it has measured on this machine.", S(),
           backends),
         T("record_query", "Past runs: triggers, data, recipes, spend, scores, gate decisions.",
           S({"run_id": {"type": "string"}, "last": {"type": "integer"}}), record_query),
@@ -2364,7 +2418,8 @@ def tools() -> list[Tool]:
           "left out); `differs_why`: the reason, in a line, shown beside them. The person sees "
           "it live beside the chat, can drop steps, and approves it once; until then nothing paid runs, and a "
           "dropped step cannot run. Setting it again replaces it and needs a new approval. Free steps (import, "
-          "mining, building data) are not part of it.",
+          "mining, building data) are not part of it. A plan with a training step also starts a review of its data by a "
+          "separate agent (free checks; it blocks nothing): its verdict shows on the plan and reaches you as a reminder.",
           S({"recipe": {"type": "string"}, "goal": {"type": "string"}, "change": {"type": "string"},
              "brief": {"type": "object", "properties": {
                  **{k: {"type": "string"} for k in ("for", "data", "limits", "done")},
@@ -2534,6 +2589,8 @@ def tools() -> list[Tool]:
              "cost_source": {"type": "string", "description": "who bills it (modal, litellm, openai…)"},
              "progress_regex": {"type": "string"}, "progress_files": {"type": "string"}, "total": {"type": "integer"},
              "attach_pid": {"type": "integer"}, "log_path": {"type": "string"}, "cancel_command": {"type": "string"},
+             "output_dir": {"type": "string", "description": "where a training script saves its weights or adapter: "
+                            "checked when it ends (there, and of the recipe's base model)"},
              "cost_command": {"type": "string", "description": "a command printing the dollars this work has cost "
                               "so far, read from whoever bills it (a gateway's usage API, the provider's CLI). "
                               "Checked every minute and at the end; its number replaces the estimate"}},

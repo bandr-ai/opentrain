@@ -75,7 +75,8 @@ What the tools are for:
 - data: datasets, dataset_show; dataset_search / dataset_peek (Hugging Face, Kaggle);
   dataset_import (a file, hf= or kaggle=; templates reshape columns; heldout=1 for an eval-only
   benchmark); dataset_add (rows you write: heldout=1 for eval rows you write first, 0 for
-  training rows after them); dataset_label (distil answers from a teacher).
+  training rows after them); dataset_label (distil answers from a teacher); dataset_generate
+  (synthetic rows or styled answers from a teacher, by instructions you write from a method you found).
 - grading: dataset_edit grader= (exact, contains, regex, json, number, judge, command, or python:
   the user's reward(prompt, answer, reference), which also drives RL); dataset_grade checks it on
   answers you write.
@@ -88,9 +89,10 @@ What the tools are for:
   (Hugging Face and Kaggle datasets, papers, blogs, past runs here; a few minutes) and files one
   recipe (datasets, data recipe, method, settings, the model, eval, each with its source) that
   dataset_train and job_start then train with. recipe_show shows it; recipe_set changes it (a
-  change is scored as a variant of it). Training, prices (dataset_recipe, train_estimate), training
-  data a teacher writes or a build makes (dataset_label, data_build) and every paid plan step but an
-  eval wait for it: they refuse until a recipe is filed.
+  change is scored as a variant of it); its options are the choices worth piloting when time
+  allows. Training, prices (dataset_recipe, train_estimate), training data a teacher writes or a
+  build makes (dataset_label, data_build) and every paid plan step but an eval wait for it: they
+  refuse until a recipe is filed.
 - training: trainer_set (where and what), dataset_recipe (task kind, a plan of methods sft / opd /
   rl / rejection, settings, and the price), dataset_train, then dataset_eval the new version and
   dataset_promote (the gate decides).

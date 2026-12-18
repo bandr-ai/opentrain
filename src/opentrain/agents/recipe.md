@@ -107,7 +107,10 @@ The tools, in any order:
 
 Then pick one recipe: what is most likely to meet the goal with the data and the model in the brief, on the
 evidence. Put what you considered and did not pick, and why, in `alternatives`: they show as "Also considered".
-File it with `recipe file`.
+Where the evidence leaves a choice that only a measurement on their task can settle (which base model, which data
+build or teacher style, which method, which framework), put two or three runnable candidates in `options`, your
+pick first: the train agent pilots them when time allows and otherwise trains your pick. File it with
+`recipe file`.
 
 # The recipe
 
@@ -126,11 +129,28 @@ It is the recipe that runs, not a description of one.
   default: never write "default" as a value. Design what the evidence says, even what OpenTrain does not run
   today (freezing layers, full fine-tuning): training reads the recipe and says which settings apply on the
   chat's trainer, and finds a way to run the rest.
-- `data_steps`: custom recipes only, what their own script does to the data, in words.
+- **How the data is made is researched like the method.** Found data is one source; created data is often the
+  larger gain. Find the best way people create training data for this kind of task now: open the papers and
+  repositories that did it and read how (the generator and its size, prompts and seeds, filtering and checking,
+  how much, what compute, what it gained over the alternatives). It can be anything the evidence favours: a
+  frontier teacher by API or on the person's Claude login, an open model run on GPUs (batched generation with
+  vLLM on their Modal), the student's own samples kept by a grader, a published generation pipeline, the
+  person's documents turned into tasks, or no generation at all. Put the method in `data_steps`, each step with
+  its source, and what is still open (which generator, which style, how much) in `options`.
+- `data_steps`: how the training data is made and prepared, in words, in order: what the train agent builds
+  before training (with `data generate`, a script on a GPU through `run command`, or `data import`).
 - `sources`: what backs each choice, `{claim, url}`: a link you opened or a search returned in this design,
   a link the person gave, `said:<their words>`, `approved:<step words>`, `project:<name>`, `library:<id>`, a
   `run:` or `measured:` exactly as `recipe library` lists it, or `default:<what>` for an OpenTrain default,
   which shows as one.
+- `framework` (in `settings`): the training framework when the evidence favours one for this model and method
+  (`own`, `unsloth`, `trl`, `art`, `skyrl`, `tinker`, `river`, `fireworks`, or a researched one): the run trains
+  with it or says why it cannot. Prefer the newest release; speed and memory are reasons, cite them. These run
+  through `run dataset`, which handles the GPU image, adapters the serving engine loads and smoke runs; a script
+  of the agent's own is for what none of them can do, and the recipe says what that is.
+- `options`: `{choice, values, why, compare}` for each choice a measurement settles (see above). `compare` says
+  the cheap check that tells them apart (the base models' scores with the best prompt on dev rows, a short run
+  on each data build, measured steps per second).
 - `eval`: held-out data and the score that says it worked.
 - `alternatives`: what you considered and did not pick, and why.
 - `suggest_model`: optional, `{model, why, url}`: another model the evidence favours.

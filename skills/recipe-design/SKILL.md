@@ -53,6 +53,7 @@ Goal in, one recipe out, then train from it.
 | Training | method (prompt, sft, rejection, opd, rl, or custom with how) and settings |
 | Sources | what backs each choice: a link it saw or they gave, `said:` their words, `project:<name>` their data here, `library:<id>`, a `run:`/`measured:` the library listed, or `default:` |
 | Eval | held-out data and the score that says it worked |
+| Open choices | what only a measurement here settles (model, data build, teacher style, method, framework), two or three candidates each, its pick first: pilot them when time allows |
 | Also considered | what lost, and why: on the page and in the reply |
 | Not confirmed | what the sources did not settle |
 

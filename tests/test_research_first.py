@@ -227,6 +227,8 @@ def test_training_data_a_teacher_or_a_build_makes_waits_for_the_recipe(tmp_path)
         data.dataset_label(ctx, "d")
     with pytest.raises(ToolError, match="building the training set comes after the recipe"):
         data_build(ctx)
+    with pytest.raises(ToolError, match="generating training rows with a teacher comes after the recipe"):
+        data.dataset_generate(ctx, "d", "write questions about the product")
 
 
 def test_naming_a_design_in_recipe_set_does_not_open_the_gate(tmp_path):

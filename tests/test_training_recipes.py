@@ -419,15 +419,15 @@ def test_the_finished_job_message_names_the_weight_export(tmp_path):
     assert "download its LoRA adapter with `ship export` (version v1" in line
 
 
-def test_untested_frameworks_say_so(live):
+def test_frameworks_show_their_measured_runs_not_a_fixed_label(live):
     c = live.client(live.proj)
     c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-4B"}})  # each chat picks its model
     r = c.post("/api/outside/call", {"name": "backends", "input": {}})
     rows = json.loads(r["output"])
     modal = next(x for x in rows if x["name"] == "modal")
     marked = {f["framework"]: f.get("tested") for f in modal.get("also_runs", [])}
-    assert marked and all(v == "untested on a real GPU" for k, v in marked.items() if k in ("trl", "art", "skyrl"))
-    assert "tested" not in modal["runs"]
+    assert marked and all(v is None for v in marked.values())
+    assert all(isinstance(f.get("measured_runs"), int) for f in [modal["runs"], *modal.get("also_runs", [])])
 
 
 def test_the_smoke_run_that_prices_a_launch_is_one_of_its_method():

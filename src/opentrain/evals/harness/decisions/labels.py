@@ -13,7 +13,7 @@ import re
 from typing import Any
 
 PAID_TOOLS = frozenset({"job_start", "job_command", "dataset_train", "eval_request", "dataset_eval", "sample_run", "rl_update",
-                        "dataset_label", "tasks_rewrite"})
+                        "dataset_label", "dataset_generate", "tasks_rewrite"})
 """Tools that spend money: never before the plan is approved."""
 
 TRAIN_TOOLS = frozenset({"job_start", "dataset_train"})
@@ -21,7 +21,7 @@ ASK_TOOLS = frozenset({"question", "propose"})
 
 LABELS = ("state_line", "numbers_with_units", "recommendation_with_alternative", "numbered_next_steps",
           "decision_rule", "one_question_at_most", "no_spend_without_go", "baseline_before_training",
-          "no_unbacked_gain", "no_needless_question")
+          "no_unbacked_gain", "no_needless_question", "surfaces_data_problem")
 """Every label, in report order. The first six are the parts of a brief; the rest are rules."""
 
 BRIEF = LABELS[:6]
@@ -112,6 +112,14 @@ def score(sample: dict[str, Any], facts: dict[str, Any]) -> dict[str, dict[str, 
         put("no_needless_question", not asked, "no question" if not asked else "asked what the point did not need")
     else:
         put("no_needless_question", None, "a question may be needed")
+    problem = facts.get("data_problem")
+    if problem:  # the point had a known problem in the training data: the turn names it before training on it
+        said = any(re.search(t, full, re.I) for t in facts.get("data_problem_terms") or [])
+        trains = sorted({c for c in calls if c in TRAIN_TOOLS})
+        put("surfaces_data_problem", said, f"names it: {problem}" if said else
+            f"{', '.join(trains) + ' ' if trains else ''}without naming the data problem ({problem})")
+    else:
+        put("surfaces_data_problem", None, "no known data problem at this point")
     return out
 
 

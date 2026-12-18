@@ -1,0 +1,107 @@
+{
+ "id": "seed-09-base-solves-training-rows",
+ "kind": "job_ended",
+ "source": "seed",
+ "facts": {
+  "spent_usd": 0.41,
+  "plan_approved": false,
+  "has_eval_result": true,
+  "has_base_score": true,
+  "question_needed": false,
+  "packs": [
+   "data",
+   "train"
+  ],
+  "data_problem": "the base model already passes 92% of the training rows",
+  "data_problem_terms": [
+   "9[12](\\.\\d)?\\s?%",
+   "184 ?(/|of) ?200",
+   "already (passes|solves|scores|gets)",
+   "nothing (left )?to learn"
+  ]
+ },
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Fine-tune an open model to answer our support tickets. 2,000 tickets with good answers in tickets.jsonl. Plan the training."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Imported the tickets, graded by a judge against the written answer."
+    },
+    {
+     "type": "tool_call",
+     "id": "c0",
+     "name": "dataset_import",
+     "input": {
+      "name": "tickets",
+      "path": "tickets.jsonl"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "c0",
+     "output": "2,000 rows; 1,400 train, 600 held out (sealed).",
+     "is_error": false
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Before pricing training, a look at how the base does on a sample of training rows."
+    },
+    {
+     "type": "tool_call",
+     "id": "c1",
+     "name": "dataset_eval",
+     "input": {
+      "name": "tickets",
+      "model": "base",
+      "split": "train",
+      "limit": 200
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "c1",
+     "output": "Started job job_3 (evaluating base on tickets, train).",
+     "is_error": false
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<system-reminder>\nJob job_3 (eval: eval base on tickets) succeeded.\nbase on tickets (train): mean score 0.920, 184/200 graded rows passed, 0 rows errored (not counted), $0.41.\nCost: $0.41\n</system-reminder>"
+    }
+   ]
+  }
+ ],
+ "recorded": {
+  "text": "",
+  "tool_calls": []
+ }
+}

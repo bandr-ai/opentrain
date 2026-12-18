@@ -36,11 +36,12 @@ def _tools():
         ops,
         recipe_design,
         research,
+        review,
         train,
     )
 
     return [t for m in (general, ops, data, ladder, train, coding, artifacts, research, recipe_design,
-                        framework_design) for t in m.tools()]
+                        framework_design, review) for t in m.tools()]
 
 
 def _params(tools) -> set[str]:

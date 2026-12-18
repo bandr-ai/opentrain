@@ -302,11 +302,14 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
                                   "first held-out eval"}
     sample_cols = sorted(raws[0].keys())[:20] if raws and isinstance(raws[0], dict) else []
     out = {**r, "columns_seen": sample_cols}
+    remote = bool(hf or kaggle or (path and sources.is_remote(path)))
     if source.get("rows_total"):
         out["note"] = (f"sampled {total} of the source's {source['rows_total']} rows, spread across it (the same rows "
                        "each time it is imported); pass limit to take more (up to 50,000)")
-    elif (hf or kaggle) and total >= remote_limit:
-        out["note"] = f"took the first {remote_limit} rows of the source; pass limit to take more (up to 50,000)"
+    elif remote and total >= remote_limit:  # a URL or bucket is read up to the cap as a hub dataset is
+        out["note"] = (f"took the first {remote_limit} rows of the source; it may have more"
+                       + (f" (limit={limit} asked; at most 50,000 are read)" if limit and int(limit) > 50_000
+                          else "; pass limit to take more (up to 50,000)"))
     elif path and limit and total > int(limit):
         out["note"] = f"sampled {limit} of the file's {total} rows, spread across it"
     dup = int(r.get("duplicates") or 0)
@@ -476,13 +479,14 @@ def _scorer_check(ctx: ToolContext, name: str, spec: dict[str, Any]) -> dict[str
 
 
 def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_missing: bool = True,
-                  limit: int = 500) -> ToolResult:
-    """Fill reference answers on training rows with a teacher model (distillation)."""
+                  limit: int = 500, parallel: int = 4) -> ToolResult:
+    """Fill reference answers on training rows with a teacher model (distillation), several rows at a time."""
     from opentrain.kernel.tools.train import after_recipe
 
     after_recipe(ctx, "labelling training rows with a teacher")
     from opentrain.data.datasets import prompt_of, reference_of, with_system
-    from opentrain.kernel.complete import CompletionError, complete
+    from opentrain.data.generate import run_parallel
+    from opentrain.kernel.complete import complete
 
     ds = _ds(ctx)
     rows = _err(ds.rows)(name)
@@ -496,25 +500,35 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
                       "go to it)")
     meter = _meter(ctx, f"label {name} with {model}")
 
+    system = ds.meta(name).get("system")
+
+    def call(r: dict[str, Any]) -> Any:
+        rid = meter.hold()
+        c = None
+        try:
+            c = complete(model, prompt_of(with_system(r, system)), state=state)
+            return c
+        finally:  # the teacher's answer is paid for once it came back, whatever happens next
+            meter.settle(rid, c.cost if c is not None else 0.0)
+
     def work(job: JobContext) -> Any:
-        done, failed, cost = 0, 0, 0.0
-        for r in todo:
-            job.check()
-            rid = meter.hold()
-            c = None
-            try:
-                c = complete(model, prompt_of(with_system(r, ds.meta(name).get("system"))), state=state)
-                ds.label(name, r["id"], c.text, by=model, how="teacher")
-                cost += c.cost
-                done += 1
-            except CompletionError as exc:
-                failed += 1
-                job.log(f"{r['id']}: {exc}")
-            finally:  # the teacher's answer is paid for once it came back, whatever happens next
-                meter.settle(rid, c.cost if c is not None else 0.0)
-            job.progress((done + failed) / len(todo), f"{done} labelled, {failed} failed")
-            job.cost(cost, "measured")
-        return {"labelled": done, "failed": failed, "teacher": model, "cost_usd": round(cost, 4)}
+        tally = {"done": 0, "failed": 0, "cost": 0.0}
+
+        def on_result(i: int, c: Any) -> None:
+            ds.label(name, todo[i]["id"], c.text, by=model, how="teacher")
+            tally["cost"] += c.cost
+            tally["done"] += 1
+            job.progress((tally["done"] + tally["failed"]) / len(todo),
+                         f"{tally['done']} labelled, {tally['failed']} failed")
+            job.cost(tally["cost"], "measured")
+
+        def on_error(i: int, exc: Exception) -> None:
+            tally["failed"] += 1
+            job.log(f"{todo[i]['id']}: {exc}")
+
+        run_parallel(todo, call, parallel=parallel, on_result=on_result, on_error=on_error, check=job.check)
+        return {"labelled": tally["done"], "failed": tally["failed"], "teacher": model,
+                "cost_usd": round(tally["cost"], 4)}
 
     job = ctx.project.services["jobs"].start_local(
         ctx.session_id, "label", f"label {name} with {model}", work,
@@ -523,6 +537,144 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
     _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (labelling {len(todo)} rows of {name} with {model}). You will get "
                       "a system reminder when it ends.", title=f"label {name}", metadata={"job_id": job["id"]})
+
+
+def dataset_generate(ctx: ToolContext, into: str, instruction: str, mode: str = "rows", teacher: str | None = None,
+                     source: str | None = None, seeds: list[Any] | None = None, template: str | None = None,
+                     calls: int | None = None, per_call: int = 5, shots: int = 3, limit: int = 500,
+                     parallel: int = 4, max_tokens: int = 4096, heldout: float = 0.0,
+                     description: str | None = None, system: str | None = None) -> ToolResult:
+    """Synthetic data from a teacher, by instructions the agent writes (``data/generate.py``)."""
+    import math
+    import random
+
+    from opentrain.data.datasets import prompt_of
+    from opentrain.data.generate import answer_requests, parse_rows, row_requests, run_parallel
+    from opentrain.kernel.complete import complete
+
+    if mode not in ("rows", "answers"):
+        raise ToolError("mode is rows (the teacher writes new rows) or answers (it answers a dataset's training "
+                        "prompts into a new dataset)")
+    if not (instruction or "").strip():
+        raise ToolError("instruction is what the teacher is told to do: the method, the style, what to vary. Write "
+                        "it from what you found works for this kind of task")
+    if not 0 <= float(heldout) <= 1:
+        raise ToolError("heldout is a fraction from 0 to 1")
+    if float(heldout) < 1:  # training rows follow the recipe; evaluation rows (heldout=1) are written first
+        from opentrain.kernel.tools.train import after_recipe
+
+        after_recipe(ctx, "generating training rows with a teacher")
+    ds = _ds(ctx)
+    src_rows: list[dict[str, Any]] = []
+    src_meta: dict[str, Any] = {}
+    if source:
+        src_rows = _err(ds.rows)(source)  # training rows only: sealed rows never reach a teacher
+        src_meta = ds.meta(source)
+    if mode == "answers":
+        if not source:
+            raise ToolError("answers mode needs source: the dataset whose training prompts the teacher answers")
+        if into == source:
+            raise ToolError("answers go into a new dataset (into), so the original answers stay and the two can be "
+                            "compared by training on each")
+        src_rows = src_rows[: max(1, int(limit))]
+        if not src_rows:
+            raise ToolError(f"{source} has no training rows")
+        requests = answer_requests(src_rows, instruction=instruction, system=src_meta.get("system"))
+    else:
+        if seeds is not None and not isinstance(seeds, list):
+            raise ToolError("seeds is a list: topics, personas, failure cases, document chunks, or objects whose "
+                            "keys the template names")
+        n = int(calls) if calls else (len(seeds) if seeds else math.ceil(max(1, int(limit)) / max(1, int(per_call))))
+        requests = row_requests(instruction=instruction, template=template, seeds=seeds or None, calls=n,
+                                per_call=max(1, int(per_call)), examples=src_rows or None, shots=max(0, int(shots)),
+                                rng=random.Random(len(into)))
+    heldout = _heldout_side(ctx, into, float(heldout))
+    model = teacher or _engine_model(ctx)
+    _model_ok(ctx, model)
+    state = ctx.project.state
+    out_tokens = max(256, int(max_tokens))
+    step = _paid_step(ctx, "teach", usd_estimate(state, model, len(requests), out_tokens),
+                      f"{model} {'writes new rows' if mode == 'rows' else 'answers training prompts'} for {into} in "
+                      f"{len(requests)} calls" + (f" (from {source})" if source else ""))
+    meter = _meter(ctx, f"generate {into} with {model}")
+    is_new = not ds.exists(into)
+    if is_new or system or description:
+        keep_system = system if system is not None else src_meta.get("system")
+        desc = description or (f"{mode} from {model}" + (f" on {source}" if source else ""))
+    else:
+        keep_system, desc = None, None
+    origin = {"agent": getattr(getattr(ctx, "agent", None), "name", "train"), "generated": mode, "teacher": model, **({"from": source} if source else {})}
+
+    def call(req: list[dict[str, str]]) -> Any:
+        rid = meter.hold()
+        c = None
+        try:
+            c = complete(model, req, state=state, max_tokens=out_tokens)
+            return c
+        finally:
+            meter.settle(rid, c.cost if c is not None else 0.0)
+
+    def work(job: JobContext) -> Any:
+        tally = {"calls": 0, "failed": 0, "rows": 0, "duplicates": 0, "unparsed": 0, "cost": 0.0}
+        buffer: list[dict[str, Any]] = []
+        first = [True]
+
+        def flush() -> None:
+            if not buffer:
+                return
+            res = ds.add(into, list(buffer), description=desc if first[0] else None, source=origin,
+                         system=keep_system if first[0] else None, heldout=heldout)
+            if first[0] and is_new and src_meta.get("grader"):
+                ds.update_meta(into, grader=src_meta["grader"])  # same check as the data it came from
+            first[0] = False
+            tally["rows"] += res["added_train"] + res["added_heldout"]
+            tally["duplicates"] += res["duplicates"]
+            buffer.clear()
+
+        def on_result(i: int, c: Any) -> None:
+            tally["calls"] += 1
+            tally["cost"] += c.cost
+            if mode == "answers":
+                r = src_rows[i]
+                if not c.text.strip():
+                    tally["unparsed"] += 1
+                    return
+                buffer.append({"messages": [*prompt_of(r), {"role": "assistant", "content": c.text}],
+                               "meta": {"from_row": r["id"], "teacher": model}})
+            else:
+                got = parse_rows(c.text)
+                if not got:
+                    tally["unparsed"] += 1
+                    job.log(f"call {i + 1}: no rows in the reply: {c.text[:200]!r}")
+                for row in got:
+                    row.setdefault("meta", {})["teacher"] = model
+                buffer.extend(got)
+            if len(buffer) >= 25:
+                flush()
+            done = tally["calls"] + tally["failed"]
+            job.progress(done / len(requests), f"{done}/{len(requests)} calls, {tally['rows'] + len(buffer)} rows")
+            job.cost(tally["cost"], "measured")
+
+        def on_error(i: int, exc: Exception) -> None:
+            tally["failed"] += 1
+            job.log(f"call {i + 1}: {exc}")
+
+        try:
+            run_parallel(requests, call, parallel=parallel, on_result=on_result, on_error=on_error, check=job.check)
+        finally:
+            flush()
+        return {"into": into, "mode": mode, "teacher": model, "calls": tally["calls"], "failed": tally["failed"],
+                "rows_added": tally["rows"], "duplicates": tally["duplicates"], "unparsed": tally["unparsed"],
+                "cost_usd": round(tally["cost"], 4)}
+
+    job = ctx.project.services["jobs"].start_local(
+        ctx.session_id, "label", f"generate {into} with {model}", work,
+        summarize=lambda r: f"{r['rows_added']} rows into {r['into']} from {r['calls']} {r['teacher']} calls "
+                            f"({r['failed']} failed, {r['unparsed']} gave no rows, {r['duplicates']} duplicates), "
+                            f"${r['cost_usd']:.2f}. Read some with data show before training on them.")
+    _plan_link(ctx, step, job)
+    return ToolResult(f"Started job {job['id']} ({len(requests)} {model} calls into {into}). You will get a system "
+                      "reminder when it ends.", title=f"generate {into}", metadata={"job_id": job["id"]})
 
 
 # ---------------------------------------------------------------------- evals
@@ -723,6 +875,13 @@ def dataset_grade(ctx: ToolContext, name: str, answer: str, row_id: str | None =
 
     ds = _ds(ctx)
     spec = _err(ds.meta)(name).get("grader") or {"type": "judge"}
+    from opentrain.data.datasets import LOCAL_GRADERS
+    from opentrain.kernel.review import AGENT as REVIEWER
+
+    if getattr(getattr(ctx, "agent", None), "name", "") == REVIEWER and spec.get("type") not in LOCAL_GRADERS:
+        # the data review is free by design: a grader that calls a model is a measurement it reports, not runs
+        raise ToolError(f"the {spec.get('type')} grader costs a call: not run in review. Report it as can't tell "
+                        "and name what grading would cost.")
     if row_id:
         row = next((r for r in ds.rows(name) if r["id"] == row_id), None)
         if row is None:
@@ -1458,14 +1617,34 @@ def designed_options(ctx: ToolContext, t: dict[str, Any], method: str, extra: di
     from opentrain.recipes import frameworks as F
 
     tf = _tf(ctx)
-    name = str((extra or {}).get("framework") or getattr(tf, "framework", "") or F.NATIVE.get(tf.trainer, "own"))
+    asked = str((extra or {}).get("framework") or "")
+    fw = "" if asked else designed_framework(t)  # the recipe's framework trains unless the call names another
+    name = str(asked or fw or getattr(tf, "framework", "") or F.NATIVE.get(tf.trainer, "own"))
     try:
         cap = F.capabilities(name, tf.trainer)
     except ValueError:
+        if fw:  # never dropped quietly: the recipe chose it, so the run either uses it or says why it cannot
+            raise ToolError(f"the recipe trains with framework {fw!r}, which OpenTrain has no spec for "
+                            f"(known: {', '.join(F.known())}). `recipe framework` researches and files one, or "
+                            "write the training script yourself and run it with `run command`; pass "
+                            "settings={framework: ...} to train with another") from None
         return {}
+    if cap is None and fw:
+        raise ToolError(f"the recipe's framework {fw!r} does not run on trainer {tf.trainer}; it runs on "
+                        f"{', '.join(c.trainer for c in F.everywhere() if c.framework == fw) or 'no trainer here'}. "
+                        "Switch with `recipe trainer`, or pass settings={framework: ...} to train with another")
     ok = set(cap.options.get(method, ())) if cap else set()
-    return {_SETTING.get(str(k).lower(), str(k)): v for k, v in (t.get("settings") or {}).items()
+    opts = {_SETTING.get(str(k).lower(), str(k)): v for k, v in (t.get("settings") or {}).items()
             if _SETTING.get(str(k).lower(), str(k)) in ok}
+    return {**opts, "framework": fw} if fw else opts
+
+
+def designed_framework(t: dict[str, Any]) -> str:
+    """The framework the designed recipe names among its settings (``framework: unsloth``), else ''."""
+    for k, v in (t.get("settings") or {}).items():
+        if str(k).lower() == "framework" and isinstance(v, str) and v.strip():
+            return v.strip().lower()
+    return ""
 
 
 def with_design(r: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
@@ -2147,8 +2326,36 @@ def tools() -> list[Tool]:
           "Each row keeps the reference it came with and records the teacher and when (dataset_show row_id=); the "
           "data recipe's teacher step keeps a teacher's answer only where the grader passes it. Costs model tokens.",
           S({"name": {"type": "string"}, "teacher": {"type": "string", "description": "provider/model"},
-             "only_missing": {"type": "boolean"}, "limit": {"type": "integer"}}, ["name"]),
+             "only_missing": {"type": "boolean"}, "limit": {"type": "integer"},
+             "parallel": {"type": "integer", "description": "teacher calls at once (default 4)"}}, ["name"]),
           dataset_label, permission=lambda a: []),  # paid labelling is a plan step; its spend is checked inside
+        T("dataset_generate", "Job: a teacher model's calls at volume, for data the recipe's data steps say to "
+          "generate. You write what it does (`instruction`, `template`): the method is the recipe's, from its sources. "
+          "mode rows: one call per seed (any strings or objects, their keys named in `template` as {key}), or `calls` "
+          "calls each shown a few training rows of `source` ({examples}); the reply's JSON rows {prompt, answer} or "
+          "{messages} are added to `into`. mode answers: the teacher answers every training prompt of `source` into a "
+          "new dataset `into`. Only training rows reach the teacher; new rows go to training (heldout 0) unless you "
+          "set it; `into` takes the source's system prompt and grader when new. Calls run `parallel` at a time and a "
+          "stopped job keeps what it made. `claude-code/*` is free on the person's login; an API teacher is a paid "
+          "`teach` step. Generation at volume with an open model on GPUs is a script through `run command`, "
+          "then `data import`.",
+          S({"into": {"type": "string", "description": "the dataset the rows go into"},
+             "instruction": {"type": "string", "description": "the teacher's system prompt: the method and what to "
+                             "vary, from what you found works"},
+             "mode": {"type": "string", "enum": ["rows", "answers"]},
+             "teacher": {"type": "string", "description": "provider/model, e.g. claude-code/sonnet"},
+             "source": {"type": "string", "description": "a dataset: example rows (rows) or prompts to answer (answers)"},
+             "seeds": {"type": "array", "description": "one call per seed: strings or objects"},
+             "template": {"type": "string", "description": "the user message per call; {seed}, {n}, {examples}, "
+                          "{i} and a seed object's keys are filled in"},
+             "calls": {"type": "integer"}, "per_call": {"type": "integer", "description": "rows asked per call (default 5)"},
+             "shots": {"type": "integer", "description": "example rows shown per call (default 3)"},
+             "limit": {"type": "integer", "description": "rows mode: rows wanted when no calls or seeds are given; "
+                       "answers mode: prompts answered (default 500)"},
+             "parallel": {"type": "integer"}, "max_tokens": {"type": "integer"},
+             "heldout": {"type": "number", "description": "share sealed for evaluation (default 0: training rows)"},
+             "description": {"type": "string"}, "system": {"type": "string"}}, ["into", "instruction"]),
+          dataset_generate, permission=lambda a: [], changes_state=True),  # paid teachers are a plan step, checked inside
         T("dataset_eval", "Job: run a model (provider/model, or a trained version like v3) on a dataset's held-out "
           "rows and grade every answer, at most 3 held-out evals per model and dataset. Held-out results are "
           "aggregate only (no row ids, no content). Use it for the baseline before training and "

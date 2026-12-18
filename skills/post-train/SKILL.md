@@ -1,6 +1,6 @@
 ---
 name: train/post-train
-description: The method for any post-training run, coding agents first. Own the loop, measure before training, one change per run, read every run. Which method when (SFT on good traces with a public warm start, keep-what-passes, on-policy distillation, multi-turn GRPO), roughly how many verified tasks each needs, and how to tell a real gain, a weak run and a broken one apart. Load before planning, launching or judging any training run.
+description: The method for any post-training run, coding agents first. Own the loop, measure before training, try the open choices when there is time, read every run. Which method when (SFT on good traces with a public warm start, keep-what-passes, on-policy distillation, multi-turn GRPO), roughly how many verified tasks each needs, and how to tell a real gain, a weak run and a broken one apart. Load before planning, launching or judging any training run.
 ---
 
 # train/post-train
@@ -27,8 +27,11 @@ skill result printed. `read` the one the moment needs; each cites its sources:
   enough, say so and stop. A gain is only ever measured against this number, on the same tasks.
 - **Smoke before scale.** Three tasks, one attempt each, cents: the model serves, the box builds, the
   tests grade, the attempts edit files. Most failed runs fail here, cheaply.
-- **One change per run.** Data, method, a setting, or the student: one, written with `recipe set` before
-  the run, with what should move and how you will know. Two changes at once teach nothing.
+- **Know what each run tests.** Before it starts, write what should move and how you will know (`recipe set`).
+  A run that changes one thing says what that thing did; when time allows, run the candidates for an open
+  choice side by side (each its own run, same eval, same dev rows) rather than one after another. A run that
+  changes several things at once can still be the right bet when time is short: say that it cannot tell which
+  change helped.
 - **Watch every run.** After launch: did it start, are the first steps sane (loss falling, not NaN, the
   example count and settings you meant)? After it ends: `eval doctor`, then read two or three attempts
   (`tasks attempt`). Numbers say whether to look; trajectories say why (skill train/trajectory-audit).
@@ -59,8 +62,9 @@ What this means here:
   rungs), and at a training rung that adds nothing unless you pass `on_no_gain: continue` (SFT that adds
   nothing does not always mean RL will not). Only the winner is scored on held-out rows. Money never picks
   the method: the recipe's method, chosen on the evidence, is where the climb starts.
-- **`recipe design` comes first and sets the climb.** Its method is where the climb starts, its settings
-  that rung's starting points, its sources part of your `why`.
+- **`recipe design` comes first and sets the climb.** Its method is where the climb starts, its
+  settings that rung's starting points, its `options` the candidates worth piloting, its sources part of your
+  `why`.
 - **How it runs here is training's question.** The recipe is designed from the evidence, whatever OpenTrain runs
   today; `recipe fit` reads it against the chat's model and trainer: its `constraints` (each way the run would
   differ: the model, the method, a setting) and its `options` (every action, with the constraints it solves).
@@ -74,7 +78,7 @@ What this means here:
 - **Models.** Any Hugging Face model can be the base: `recipe models` searches the Hub, originals from the labs
   by default (a lab's Base and Instruct releases). Community fine-tunes only when the evidence favours one.
 - **The recipe's numbers are starting points.** `recipe defaults` gives each with the rule of thumb behind it
-  (its starting points); change them when the data says so, one at a time, and say why.
+  (its starting points); change them when the data says so, and say why.
 - **Rung 1 is the default first run.** `run build` takes the person's sessions and verified passes.
   A public share (`data public_traces`, weighted by the recipe's mix.public) is your decision per person: more when their own
   good examples are few or the personal eval gap is large, settled by an ablation on the sealed personal eval. Review source
@@ -125,7 +129,7 @@ Starting points; `references/recipes.md` has where each comes from and how to mo
 LoRA on all linear layers, rank 32; learning rate about 1e-4 at batch 8 for 4B to 27B students (the
 Tinker-calibrated rate scaled to our batch); 2 epochs (1 above a few thousand examples, never more
 than 3 on agent traces); max 16,384 tokens per example, raised toward the student's context when
-traces are long. Change one per run.
+traces are long.
 
 ## Reading results
 
@@ -143,7 +147,7 @@ traces are long. Change one per run.
 
 `eval doctor` first; it names the most likely cause with evidence and one next change. Broken (setup,
 format, budget (tokens, turns or steps), infrastructure, flaky verifier) means fix and re-run the same step; spend nothing new.
-Weak (noise, overfit, data) means change one thing. `references/debug.md` maps every finding to what
+Weak (noise, overfit, data) means change what the evidence points at. `references/debug.md` maps every finding to what
 it looks like and the fix. Only a weak run that is not noise goes back to `recipe design` with `tried`, which reads what others did.
 
 ## Never

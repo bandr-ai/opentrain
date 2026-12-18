@@ -90,8 +90,8 @@ def test_the_facts_are_worked_out_once_per_chat(tmp_path, monkeypatch):
 
 def test_rules_for_the_agents_own_code_and_the_turn_state():
     text = prompt.DEFAULT
-    for rule in ("renamed or removed", "disk is gone when the job ends", "Do not compile flash-attention",
-                 "No placeholders", "`[Now: ...]`", "a forecast, not a limit",
+    for rule in ("renamed or removed", "disk is gone when the job ends", "building flash-attention in a job",
+                 "Every value in what you run is real", "`[Now: ...]`", "a forecast, not a limit",
                  "check it against the real inputs", "`status report`"):
         assert rule in text, rule
 

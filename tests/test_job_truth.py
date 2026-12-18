@@ -276,7 +276,7 @@ def test_a_plan_whose_last_step_ended_unverified_is_not_finished(monkeypatch):
     shown = {"approved": True, "steps": [{"id": "s1", "state": "succeeded"},
                                          {"id": "s2", "state": "succeeded", "verified": False}]}
     monkeypatch.setattr(plan, "show", lambda project, sid: shown)
-    runner = SimpleNamespace(project=SimpleNamespace(services={}))
+    runner = SimpleNamespace(project=SimpleNamespace(services={}), _working=lambda sid: False)
     assert Runner._plan_done(runner, "ses") is False  # its output needs a look first
     shown["steps"][1].pop("verified")
     assert Runner._plan_done(runner, "ses") is True

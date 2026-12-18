@@ -1,4 +1,4 @@
-"""Designing the training recipe: goal in, one recipe out, before the first training run.
+"""Designing the training recipe: goal in, one recipe out (with the open choices worth piloting), before the first training run.
 
 ``recipe_design`` hands a brief to the recipe agent, which works in its own session: it finds datasets
 (``dataset_search``, ``dataset_peek``) and what papers and practice measured (``research_search``,
@@ -1349,8 +1349,9 @@ def tools() -> list[Tool]:
           "`data_recipe` is the data builder's own recipe {filters, mix} and `training` {method: "
           "prompt|sft|rejection|opd|rl|custom, settings, why} is what `run dataset` trains with. Also: goal, kind, "
           "base_model (the chat's model when it has one), datasets [{name, url, size, use}], how (custom: how it "
-          "runs) and data_steps [str] (what is done to the data in words: a custom recipe's script runs them, "
-          "otherwise they are notes), sources [{claim, url}], eval, starts_from (the existing recipe it reuses), "
+          "runs) and data_steps [str] (how the training data is made and prepared, in order, each from a source: the "
+          "train agent builds them before training), options [{choice, values, why, compare}] (choices only a "
+          "measurement settles, its pick first), sources [{claim, url}], eval, starts_from (the existing recipe it reuses), "
           "alternatives [{option, why_not}] (shown as 'Also considered', each marked shown when its why_not links "
           "a source opened here, else expected), "
           "asked_for {what, main, instead, url} (when `meant` names their term: the kind their words name, whether "
@@ -1366,6 +1367,7 @@ def tools() -> list[Tool]:
           "at once. No length limits: write each field as short as it can be and as long as it needs.",
           S({"goal": {"type": "string"}, "kind": {"type": "string"}, "base_model": {"type": "string"},
              "datasets": arr, "data_recipe": obj, "data_steps": strs, "training": obj, "how": {"type": "string"},
+             "options": {"type": "array", "items": obj},
              "sources": arr,
              "eval": {"type": "string"}, "starts_from": {"type": "string"}, "alternatives": arr,
              "gaps": {"type": "string"}, "suggest_model": obj, "model_why": obj, "meant": {"type": ["object", "array"]},

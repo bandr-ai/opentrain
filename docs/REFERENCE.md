@@ -226,6 +226,7 @@ the GPU while it ran; at real traffic, with many requests batched, it is far low
 | `data` (subagent) | import, write and clean dataset rows, propose graders; mine and repair coding tasks |
 | `recipe` (subagent) | searches datasets and papers for a goal, compares them with the recipes that already exist, and files one recipe with its sources; started by `recipe design` |
 | `check` (subagent) | checks one claim or result (a score, a diagnosis, a cost) against the logs and records before you hear it; read-only |
+| `review` (subagent) | starts by itself when a plan has a training step: looks at the training data with free checks (`data measure`: base scores on training rows, whether the reference or a stub answer passes the grader, rows the token limit cuts, near-copies of eval rows, rows each filter drops; it labels a few rows itself) and puts ready / not ready / can't tell on the plan. It blocks nothing; `review.minutes` in `opentrain.jsonc` sets its time (default 15, 0 turns it off) |
 
 Agents are Markdown files with front matter (description, mode, model, steps, permissions). Add
 or override them in `~/.config/opentrain/agents/` or `.opentrain/agents/`.

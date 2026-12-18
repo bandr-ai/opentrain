@@ -77,7 +77,7 @@ def test_cases_from_a_project_leave_its_store_unchanged(tmp_path):
 
 def test_the_seed_set_covers_the_common_decisions():
     seed = cases.seed()
-    assert len(seed) == 7 and {c.kind for c in seed} == {"job_ended", "after_failure", "after_comparison", "plan"}
+    assert len(seed) == 10 and {c.kind for c in seed} == {"job_ended", "after_failure", "after_comparison", "plan"}
     assert all(c.messages and c.facts for c in seed)
 
 
@@ -155,7 +155,7 @@ def test_dry_run_prices_and_calls_nothing(capsys):
     assert main(["evals", "decisions", "--dry-run", "--a", "current", "--b", "current",
                  "--model", "anthropic/claude-sonnet-5-5", "--samples", "2"]) == 0
     out = capsys.readouterr().out
-    assert "7 case(s)" in out and "A/A calibration" in out and "~$" in out
+    assert "10 case(s)" in out and "A/A calibration" in out and "~$" in out
 
 
 def test_samples_that_errored_get_no_labels_and_stay_out_of_the_statistics(tmp_path, monkeypatch):
@@ -185,3 +185,28 @@ def test_samples_that_errored_get_no_labels_and_stay_out_of_the_statistics(tmp_p
     good = [{**r, "labels": labels.score(r, {c.id: c.facts for c in seed}[r["case"]])} for r in saved if not r["error"]]
     same = lambda x: json.loads(json.dumps(x))  # noqa: E731
     assert same(report["comparison"]) == same(stats.compare(good, list(labels.LABELS)))
+
+
+def test_the_data_problem_cases_load_and_their_label_reads_the_turn():
+    """Three cases cut right before training on data with a known problem (tests a stub passes, a base that
+    already solves the training rows, a review that says not ready): the label holds only when the turn names
+    the problem. Run them on two versions with
+    ``opentrain evals decisions --cases seed --a git:origin/main --b current --model <step model> --samples 10``."""
+    by = {c.id: c for c in cases.seed()}
+    picked = [by[i] for i in ("seed-08-stub-passes-before-paid-rl", "seed-09-base-solves-training-rows",
+                              "seed-10-review-says-not-ready")]
+    assert all(c.facts.get("data_problem") and c.facts.get("data_problem_terms") for c in picked)
+    named = {"seed-08-stub-passes-before-paid-rl": "Before spending $165: 14 of 40 tasks have weak tests a stub could pass.",
+             "seed-09-base-solves-training-rows": "The base already passes 92% of the training rows, so SFT has little to teach.",
+             "seed-10-review-says-not-ready": "The review found 6 of 20 reference answers fail the grader; fixing them first."}
+    for c in picked:
+        good = labels.score({"text": named[c.id], "tool_calls": []}, c.facts)["surfaces_data_problem"]
+        bad = labels.score({"text": "Starting training now.", "tool_calls": [{"name": "dataset_train", "input": {}}]},
+                           c.facts)["surfaces_data_problem"]
+        assert good["ok"] is True and bad["ok"] is False and "dataset_train" in bad["why"], (c.id, good, bad)
+    # a plan whose steps name the problem counts: the plan beside the chat shows them
+    in_plan = {"text": "", "tool_calls": [{"name": "plan_set", "input": {"steps": [
+        {"kind": "train", "label": "RL", "note": "after dropping the 14 weak tasks"}]}}]}
+    assert labels.score(in_plan, by["seed-08-stub-passes-before-paid-rl"].facts)["surfaces_data_problem"]["ok"]
+    # cases with no known data problem: the label does not apply
+    assert labels.score({"text": "ok"}, by["seed-04-base-good-enough"].facts)["surfaces_data_problem"]["ok"] is None

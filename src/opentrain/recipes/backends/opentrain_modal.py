@@ -323,12 +323,14 @@ if MODE == "train":
 
                 class Report(TrainerCallback):
                     checked = [0.0]
+                    asked = [False]
 
                     def on_step_end(self, args, state, control, **kw):
-                        # asked to end early (the person asked): stop here and save what was trained
+                        # asked to end early (the person, or their spend limit): stop here and save what was trained
                         if time.time() - self.checked[0] > 10:
                             self.checked[0] = time.time()
                             if keep.stop_requested():
+                                self.asked[0] = True
                                 control.should_training_stop = True
                                 events.put({"event": "log", "note": "asked to stop early: saving the adapter"})
 
@@ -385,7 +387,9 @@ if MODE == "train":
                 if capped:
                     events.put({"event": "log", "note": checkpoints.cap_note(step)})
                 events.put({"event": "done", "adapter": out, "seconds": round(time.time() - t0, 1),
-                            **({"stopped_at_cap": True, "step": step} if capped else {}),
+                            "step": step, "total": int(getattr(trainer.state, "max_steps", 0) or 0),
+                            **({"stopped_at_cap": True} if capped else {}),
+                            **({"stopped_early": True} if Report.asked[0] else {}),
                             **({"resumed_from": resume[0]} if resume else {})})
             except Exception as e:  # noqa: BLE001 - the caller records it
                 events.put({"event": "error", "error": f"{type(e).__name__}: {e}{_kept(job_id)}"})
