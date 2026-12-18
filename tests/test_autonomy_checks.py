@@ -256,7 +256,7 @@ def test_a_modal_launch_under_a_limit_stops_at_the_chats_room_and_says_so(tmp_pa
     monkeypatch.setattr(service, "data_check", lambda data, override=None: None)
     monkeypatch.setattr(caps, "fits", lambda trainer, spec: (None, None))
     state = ensure(tmp_path)
-    srv = service.RunService(state, "trainer", None, trainfile.parse("trainer  modal"))
+    srv = service.RunService(state, "trainer", None, trainfile.parse("trainer  modal\nbase model  Qwen/Qwen3.5-2B"))
     data, manifest = training_set(state, srv.run.run_id)
     data.parent.mkdir(parents=True, exist_ok=True)
     data.write_text('{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}\n')
