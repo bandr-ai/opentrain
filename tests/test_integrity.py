@@ -63,6 +63,7 @@ def test_provenance_flags(tmp_path, monkeypatch):
 def test_propose_refuses_a_flagged_version(live):
     state = state_dir(live.proj)
     held_task(state)
+    (live.proj / "Trainfile").write_text("base model  Qwen/Qwen3-8B\n")
     v = Registry(state).add(run_id=None, base_model="someone/else", backend="fake", checkpoint="ck")
     c = live.client(live.proj)
     ScriptedProvider.register("prov", [[{"tool": "version_propose", "input": {"version": v.version}}], ["ok"]])

@@ -343,7 +343,7 @@ def test_a_launch_estimated_past_its_limit_starts_and_says_so(tmp_path, monkeypa
 
     monkeypatch.setenv("OPENTRAIN_FAKE_BACKEND", "1")
     state = ensure(tmp_path)
-    srv = RunService(state, "trainer", None, trainfile.parse("trainer  fake"))
+    srv = RunService(state, "trainer", None, trainfile.parse("trainer  fake\nbase model  Qwen/Qwen3-8B"))
     data, manifest = training_set(state, srv.run.run_id)
     data.parent.mkdir(parents=True, exist_ok=True)
     data.write_text('{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}\n')

@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         # the job log, line by line: what the scoring code says (the model server's own log while it starts, a
         # crash), never task content, crosses back on its own prefix; nothing else of this process's stderr does
         with (reporting(log_line), observing(observer)):
-            srv = Server(state, "evaluator", a.run, _trainfile(state, a.trainer, a.base_model, a.serve_gpu))
+            srv = Server(state, "evaluator", a.run, _trainfile(state, a.trainer, a.base_model, a.serve_gpu, a.version))
             out = srv.t_eval_request(a.version)
     except ToolError as exc:
         observer({"event": "settled"})
@@ -60,9 +60,11 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _trainfile(state: Path, trainer: str | None, base_model: str | None, serve_gpu: str | None = None):
+def _trainfile(state: Path, trainer: str | None, base_model: str | None, serve_gpu: str | None = None,
+               version: str | None = None):
     """The project's rules with the chat's trainer, base model and serving GPU: the model scored is the one the chat
-    trains, on the GPU it picked, so Before and After are served alike."""
+    trains, on the GPU it picked, so Before and After are served alike. With no base model named anywhere, the one
+    ``version`` was trained from."""
     from dataclasses import replace
 
     from opentrain.kernel.home import repo_of
@@ -70,15 +72,26 @@ def _trainfile(state: Path, trainer: str | None, base_model: str | None, serve_g
     from opentrain.recipes.service import ToolError
 
     tf = for_project(repo_of(state))
-    tf = replace(tf, trainer=trainer or tf.trainer, base_model=base_model or tf.base_model)
+    tf = replace(tf, trainer=trainer or tf.trainer, base_model=base_model or tf.base_model or _trained_from(state, version))
     if serve_gpu:
         from opentrain.kernel.trainfile import AUTO_GPU
 
         tf = replace(tf, serve_gpu=None if serve_gpu.lower() in AUTO_GPU else serve_gpu)
-    if not tf.allows(tf.base_model):
+    if tf.base_model and not tf.allows(tf.base_model):
         raise ToolError(f"base model {tf.base_model!r} is not one of the allowed models in the Trainfile "
                         f"({', '.join(tf.allowed_models)}). Pick an allowed one with `recipe trainer`.")
     return tf
+
+
+def _trained_from(state: Path, version: str | None) -> str | None:
+    from opentrain.evals.registry import Registry, RegistryError
+
+    if not version or version == "base" or not (state / "models" / "registry.json").is_file():
+        return None
+    try:
+        return Registry(state).get(version).base_model
+    except RegistryError:
+        return None
 
 
 if __name__ == "__main__":

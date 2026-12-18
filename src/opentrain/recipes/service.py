@@ -23,7 +23,7 @@ from opentrain.kernel.home import repo_of
 from opentrain.kernel.plugs import TrainSpec
 from opentrain.kernel.record import RunRecord
 from opentrain.kernel.spend import Ledger
-from opentrain.kernel.trainfile import Trainfile, for_project
+from opentrain.kernel.trainfile import NO_BASE_MODEL, Trainfile, for_project
 
 
 class ToolError(Exception):
@@ -176,6 +176,11 @@ def _with_hints(spec: TrainSpec, breakdown: dict[str, Any]) -> TrainSpec:
         per_row = breakdown["trained_tokens"] / max(1, spec.epochs) / breakdown["examples"]
     found = measured.hints(spec.base_model, "sft", spec.batch_size, per_row, measured.shape(spec))
     return replace(spec, extra={**spec.extra, "runtime_hint": found}) if found else spec
+
+
+def _smoke(launched: dict[str, Any]) -> bool:
+    """Whether a launched job was a smoke run (launches before the flag was kept say it in the job's name)."""
+    return bool(launched.get("smoke")) or str((launched.get("spec") or {}).get("name") or "").endswith("-smoke")
 
 
 class RunService:
@@ -457,8 +462,9 @@ class RunService:
         if smoke:  # the real run cut short: same GPU, batch and sequence length, a few steps
             data, kw = _smoke_cut(data, kw)
             name += "-smoke"
-        spec = TrainSpec(base_model=self.tf.base_model, data=data, name=name, framework=framework,
-                         max_tokens=training_token_cap(self.tf.base_model, self.tf.trainer, max_tokens, data=manifest_data),
+        base = self._base_model()
+        spec = TrainSpec(base_model=base, data=data, name=name, framework=framework,
+                         max_tokens=training_token_cap(base, self.tf.trainer, max_tokens, data=manifest_data),
                          **kw)
         recipe = _recipe(spec)
         if check_sha and snapshot["data_sha256"] != check_sha:
@@ -502,7 +508,7 @@ class RunService:
                      # the one thinking setting it is trained with: its version is scored and served with it
                      thinking=thinking_for(spec.base_model, spec.extra.get("thinking")),
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot,
-                     recipe=recipe)
+                     recipe=recipe, **({"smoke": True} if smoke else {}))
         from opentrain.recipes.measured import shape
 
         return {"job_id": job_id, "estimate_usd": est, **({"estimate": note} if note else {}),
@@ -582,10 +588,12 @@ class RunService:
             self.ledger.settle(launched["reservation"], st.cost_usd)
             self.run.add("spend", usd=st.cost_usd, what=f"training job {job_id}")
             self.run.add("job", job_id=job_id, backend=launched["backend"], state=st.state)
-            if st.state == "succeeded" and st.checkpoint:
-                rank = int((launched.get("spec") or {}).get("lora_rank") or 32)
+            if st.state == "succeeded" and st.checkpoint and not _smoke(launched):  # a smoke run checks, it is no version
+                spec = launched.get("spec") or {}
+                rank = int(spec.get("lora_rank") or 32)
                 thinking = launched.get("thinking")  # None: the model does not think (or a job from before)
-                v = Registry(self.state).add(run_id=self.run.run_id, base_model=self.tf.base_model,
+                # the model this job trained, as its launch recorded it: the poller has no chat, so not self.tf's
+                v = Registry(self.state).add(run_id=self.run.run_id, base_model=spec.get("base_model") or self._base_model(),
                                              backend=launched["backend"], checkpoint=st.checkpoint, training_job_id=job_id,
                                              serving={"lora_rank": rank,
                                                       **({"thinking": thinking} if thinking is not None else {})})
@@ -646,12 +654,18 @@ class RunService:
         # served on the GPU this run's Trainfile names (the chat's pick in a scoring process), as the base was
         return specialist_runner(version, state=self.state, gpus=serve_gpu(version.base_model, self.tf.serve_gpus))
 
+    def _base_model(self) -> str:
+        """The base model this run trains and scores; refuses, saying how to pick one, when none is chosen."""
+        if not self.tf.base_model:
+            raise ToolError(NO_BASE_MODEL[0].upper() + NO_BASE_MODEL[1:])
+        return self.tf.base_model
+
     def _base_runner(self):
         """The untrained student (the Trainfile's base model) on its trainer's serving, as a coding agent."""
         from opentrain.evals.runtime import DirectRunner
         from opentrain.serve.serving import ServingError
 
-        base, trainer = self.tf.base_model, self.tf.trainer
+        base, trainer = self._base_model(), self.tf.trainer
         try:
             if trainer in ("modal", "runpod"):
                 from opentrain.recipes.backends.modal_backend import serve_gpu
@@ -832,7 +846,7 @@ class RunService:
         if not reg.current() and name.startswith("frontier:"):
             # Nothing is live: the bar is the base model's saved score. Claude or Codex is never run on the
             # sealed tasks to make one (it would eat the person's plan limits); the base is scored once, in the plan.
-            name = f"base:{self.tf.base_model}"
+            name = f"base:{reg.get(version).base_model}"  # the model this version was trained from
             base = ev.scores_for(name)
             if base is None or {s.task_id for s in base} != set(HeldoutStore(self.state).ids()):
                 raise ToolError("the base model has no score on the current sealed tasks: eval_request base "
