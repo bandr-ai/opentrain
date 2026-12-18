@@ -136,9 +136,12 @@ def _lines(path: Path) -> Iterator[dict[str, Any]]:
         yield from json_lines(fh, f"{path.name} ")
 
 
-def _with_library(module: str, package: str, code: str, path: Path, limit: int) -> list[dict[str, Any]]:
+def _with_library(module: str, package: str, code: str, path: Path, limit: int,
+                  seed: str | None = None) -> tuple[list[dict[str, Any]], int]:
     """Read with a library OpenTrain does not install by default: here when it is installed, else in a
-    throwaway ``uv`` environment that has it (as Harbor is run)."""
+    throwaway ``uv`` environment that has it (as Harbor is run). Up to ``limit`` rows and how many the table has:
+    its first rows, or with ``seed`` rows spread across it (``READER``), drawn where the table is read, so only
+    those rows are ever held or sent back."""
     try:
         __import__(module)
     except ImportError:
@@ -146,46 +149,90 @@ def _with_library(module: str, package: str, code: str, path: Path, limit: int) 
             raise DatasetError(f"reading {path.name} needs {package}: pip install {package} "
                                "(or opentrain-cli[data])") from None
         r = subprocess.run(["uv", "run", "-q", "--no-project", "--with", package, "python", "-I", "-c",  # noqa: S603
-                            code, str(path), str(limit)], capture_output=True, text=True, timeout=1800)
+                            code, str(path), str(limit), json.dumps(seed)], capture_output=True, text=True,
+                           timeout=1800)
         if r.returncode:
             raise DatasetError(f"could not read {path.name}: {r.stderr.strip()[-300:]}") from None
-        return [json.loads(ln) for ln in r.stdout.splitlines() if ln.strip()]
+        return _parsed(r.stdout)
     ns: dict[str, Any] = {"__name__": "opentrain_reader"}
     exec(code, ns)  # noqa: S102 - our own reader, defined below
-    return list(ns["rows"](str(path), limit))
+    return ns["table"](str(path), limit, seed)
 
 
-PARQUET = '''
-import json, sys
-def rows(path, limit):
-    import pyarrow.parquet as pq
-    n = 0
-    for batch in pq.ParquetFile(path).iter_batches(batch_size=512):
-        for r in batch.to_pylist():
-            if n >= limit:
-                return
-            n += 1
-            yield r
+def _parsed(out: str) -> tuple[list[dict[str, Any]], int]:
+    """A reader's output: how many rows the table has, then one row a line."""
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    return [json.loads(ln) for ln in lines[1:]], int(json.loads(lines[0])) if lines else 0
+
+
+READER = '''
+import json, random, sys
+def spread(rows, n, seed):
+    """n of rows drawn evenly at random across all of them (seeded), kept in their order, and how many there were;
+    read once, holding only n (a reservoir: data.datasets.spread)."""
+    rng, keep, total = random.Random(seed), [], 0
+    for i, r in enumerate(rows):
+        total = i + 1
+        if i < n:
+            keep.append((i, r))
+        elif (j := rng.randrange(i + 1)) < n:
+            keep[j] = (i, r)
+    return [r for _, r in sorted(keep, key=lambda x: x[0])], total
+def first(rows, n):
+    out = []
+    for r in rows:
+        if len(out) >= n:
+            break
+        out.append(r)
+    return out, len(out)
+'''
+"""What both table readers share: the seeded spread (the same draw as ``datasets.spread``) and the first rows."""
+
+MAIN = '''
 if __name__ == "__main__":
-    for r in rows(sys.argv[1], int(sys.argv[2])):
+    rows, total = table(sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3]))
+    print(json.dumps(total))
+    for r in rows:
         print(json.dumps(r, default=str))
 '''
 
-EXCEL = '''
-import json, sys
-def rows(path, limit):
+PARQUET = READER + '''
+def table(path, limit, seed):
+    """Rows of a Parquet file. Spread: the row count is in its metadata, so the rows are picked first and only the
+    row groups holding them are read."""
+    import pyarrow.parquet as pq
+    f = pq.ParquetFile(path)
+    total = f.metadata.num_rows
+    if seed is None or total <= limit:
+        return first((r for b in f.iter_batches(batch_size=512) for r in b.to_pylist()), limit if seed is None
+                     else total)[0], total
+    picked = sorted(random.Random(seed).sample(range(total), limit))
+    out, start, k = [], 0, 0
+    for g in range(f.num_row_groups):
+        size = f.metadata.row_group(g).num_rows
+        mine = []
+        while k < len(picked) and picked[k] < start + size:
+            mine.append(picked[k] - start)
+            k += 1
+        if mine:
+            out += f.read_row_group(g).take(mine).to_pylist()
+        start += size
+    return out, total
+''' + MAIN
+
+EXCEL = READER + '''
+def table(path, limit, seed):
     import openpyxl
     ws = openpyxl.load_workbook(path, read_only=True, data_only=True).worksheets[0]
     it = ws.iter_rows(values_only=True)
     head = [str(h) if h is not None else f"column_{i}" for i, h in enumerate(next(it, ()))]
-    for n, r in enumerate(it):
-        if n >= limit:
-            return
-        yield {h: v for h, v in zip(head, r)}
-if __name__ == "__main__":
-    for r in rows(sys.argv[1], int(sys.argv[2])):
-        print(json.dumps(r, default=str))
-'''
+    rows = ({h: v for h, v in zip(head, r)} for r in it)
+    return first(rows, limit) if seed is None else spread(rows, limit, seed)
+''' + MAIN
+
+LIBRARIES = {".parquet": ("pyarrow", "pyarrow", PARQUET), ".pq": ("pyarrow", "pyarrow", PARQUET),
+             ".xlsx": ("openpyxl", "openpyxl", EXCEL), ".xls": ("openpyxl", "openpyxl", EXCEL)}
+"""Table formats read with a library: (module, package, reader)."""
 
 
 def read_table(path: Path, limit: int) -> list[dict[str, Any]]:
@@ -195,10 +242,8 @@ def read_table(path: Path, limit: int) -> list[dict[str, Any]]:
 
 def _table(path: Path, limit: int) -> Iterator[Any]:
     kind = _suffix(path.name)
-    if kind in (".parquet", ".pq"):
-        yield from _with_library("pyarrow", "pyarrow", PARQUET, path, limit)
-    elif kind in (".xlsx", ".xls"):
-        yield from _with_library("openpyxl", "openpyxl", EXCEL, path, limit)
+    if kind in LIBRARIES:
+        yield from _with_library(*LIBRARIES[kind], path, limit)[0]
     elif kind in (".csv", ".tsv"):
         with _open_text(path) as fh:
             yield from csv_rows(fh, tsv=kind == ".tsv")
@@ -262,12 +307,15 @@ def read(where: str, cache: Path, *, file: str | None = None, limit: int = 2000,
          spread: bool = False) -> tuple[list[dict[str, Any]], dict]:
     """Up to ``limit`` rows from ``where`` (see :func:`locate`), and where they came from: its first rows, or with
     ``spread`` rows drawn across the whole table (seeded by ``where``, so reading it again gives the same rows;
-    the table is read once through) and, when it held more, ``rows_total``. A table sorted by label or source
+    the table is read once through, holding only the rows drawn; a Parquet file reads only the row groups that hold
+    them) and, when it held more, ``rows_total``. A table sorted by label or source
     starts with one kind of row, so an import spreads."""
     table = pick(locate(where, cache), file)
     limit = max(1, int(limit))
     total = 0
-    if spread:
+    if spread and (lib := LIBRARIES.get(_suffix(table.name))):  # drawn where the library reads, never all rows
+        rows, total = _with_library(*lib, table, limit, seed=f"{where}:{table.name}")
+    elif spread:
         rows, total = spread_rows(_table(table, 10**12), limit, seed=f"{where}:{table.name}")
     else:
         rows = read_table(table, limit)

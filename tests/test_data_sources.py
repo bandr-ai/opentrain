@@ -86,6 +86,90 @@ def test_a_table_format_needing_a_missing_library_says_how_to_get_it(tmp_path, m
         sources.read(str(tmp_path / "t.parquet"), tmp_path)
 
 
+def _reader(code):
+    ns = {"__name__": "opentrain_reader"}
+    exec(code, ns)  # noqa: S102 - the readers sources.py runs
+    return ns
+
+
+def test_the_library_readers_draw_the_same_spread_as_the_streaming_path():
+    from opentrain.data.datasets import spread
+
+    for n, k, seed in ((1000, 50, "a.parquet:a"), (30, 50, "x"), (500, 7, "y")):
+        assert _reader(sources.READER)["spread"](iter(range(n)), k, seed) == spread(iter(range(n)), k, seed)
+
+
+class _Parquet:
+    """pyarrow.parquet as the reader uses it: metadata row counts, row groups read one at a time."""
+
+    groups = [list(range(s, s + 1000)) for s in range(0, 100_000, 1000)]
+    read: list[int] = []
+
+    class ParquetFile:
+        def __init__(self, path):
+            g = _Parquet.groups
+            self.num_row_groups = len(g)
+            self.metadata = type("M", (), {"num_rows": sum(map(len, g)),
+                                           "row_group": lambda self, i: type("G", (), {"num_rows": len(g[i])})()})()
+
+        def read_row_group(self, i):
+            _Parquet.read.append(i)
+            rows = [{"n": n} for n in _Parquet.groups[i]]
+            return type("T", (), {"take": lambda self, idx: type("L", (), {
+                "to_pylist": lambda self: [rows[j] for j in idx]})()})()
+
+        def iter_batches(self, batch_size):
+            raise AssertionError("a spread read never reads every batch")
+
+
+def test_a_big_parquet_is_spread_from_its_metadata_reading_only_the_row_groups_drawn(monkeypatch):
+    """A multi-million-row Parquet file was read whole and every row sent back over the pipe, then sampled. The
+    rows are drawn from its metadata row count, where the library reads, and only their row groups are read."""
+    import sys
+    import types
+
+    pa = types.ModuleType("pyarrow")
+    pa.parquet = _Parquet
+    monkeypatch.setitem(sys.modules, "pyarrow", pa)
+    monkeypatch.setitem(sys.modules, "pyarrow.parquet", _Parquet)
+    table = _reader(sources.PARQUET)["table"]
+    _Parquet.read = []
+    rows, total = table("big.parquet", 30, "where:big.parquet")
+    got = [r["n"] for r in rows]
+    assert total == 100_000 and len(got) == 30 and got == sorted(got) and len(set(got)) == 30
+    assert len(_Parquet.read) <= 30 and got[0] < 20_000 and got[-1] > 80_000  # across the table, not its head
+    assert table("big.parquet", 30, "where:big.parquet")[0] == rows  # the same seed, the same rows
+    assert table("big.parquet", 30, "another")[0] != rows
+
+
+def test_the_reader_subprocess_sends_back_only_the_rows_drawn():
+    """What ``uv run`` prints when the library is not installed here: the table's row count, then the drawn rows,
+    parsed into the same rows the in-process reader returns."""
+    import subprocess
+    import sys
+
+    code = sources.READER + ("def table(path, limit, seed):\n"
+                             "    return spread(({'n': n} for n in range(int(path))), limit, seed)\n") + sources.MAIN
+    r = subprocess.run([sys.executable, "-I", "-c", code, "50000", "20", json.dumps("s")], capture_output=True,
+                       text=True, check=True)
+    assert len(r.stdout.splitlines()) == 21
+    assert sources._parsed(r.stdout) == _reader(code)["table"]("50000", 20, "s")
+    assert sources._parsed(r.stdout)[1] == 50000
+
+
+def test_a_spread_import_of_a_library_table_asks_the_reader_for_only_the_rows_it_keeps(tmp_path, monkeypatch):
+    (tmp_path / "t.xlsx").write_bytes(b"PK\x03\x04")
+    asked = []
+
+    def reader(module, package, code, path, limit, seed=None):
+        asked.append((package, limit, seed))
+        return [{"n": 1}], 5000
+
+    monkeypatch.setattr(sources, "_with_library", reader)
+    rows, src = sources.read(str(tmp_path / "t.xlsx"), tmp_path, limit=100, spread=True)
+    assert asked == [("openpyxl", 100, f"{tmp_path / 't.xlsx'}:t.xlsx")] and src["rows_total"] == 5000
+
+
 def test_a_url_is_streamed_to_disk_once(tmp_path):
     body = "".join(json.dumps(r) + "\n" for r in _rows(12)).encode()
     hits = []
