@@ -129,12 +129,16 @@ It is the recipe that runs, not a description of one.
   default: never write "default" as a value. Design what the evidence says, even what OpenTrain does not run
   today (freezing layers, full fine-tuning): training reads the recipe and says which settings apply on the
   chat's trainer, and finds a way to run the rest.
-- **Data is built, not only found.** When public and their own data are thin, messy or shaped wrong, research how
-  data for this kind of task is generated now (teacher answers in a style the student can learn, prompts from
-  seeds or personas, data aimed at where the base model fails, the model's own passing answers) and say which in
-  `data_steps` or `options`: the train agent runs it with `data generate` (any teacher, instructions it writes from
-  what you cite). Real data stays in the mix when there is any.
-- `data_steps`: custom recipes only, what their own script does to the data, in words.
+- **How the data is made is researched like the method.** Found data is one source; created data is often the
+  larger gain. Find the best way people create training data for this kind of task now: open the papers and
+  repositories that did it and read how (the generator and its size, prompts and seeds, filtering and checking,
+  how much, what compute, what it gained over the alternatives). It can be anything the evidence favours: a
+  frontier teacher by API or on the person's Claude login, an open model run on GPUs (batched generation with
+  vLLM on their Modal), the student's own samples kept by a grader, a published generation pipeline, the
+  person's documents turned into tasks, or no generation at all. Put the method in `data_steps`, each step with
+  its source, and what is still open (which generator, which style, how much) in `options`.
+- `data_steps`: how the training data is made and prepared, in words, in order: what the train agent builds
+  before training (with `data generate`, a script on a GPU through `run command`, or `data import`).
 - `sources`: what backs each choice, `{claim, url}`: a link you opened or a search returned in this design,
   a link the person gave, `said:<their words>`, `approved:<step words>`, `project:<name>`, `library:<id>`, a
   `run:` or `measured:` exactly as `recipe library` lists it, or `default:<what>` for an OpenTrain default,

@@ -55,7 +55,7 @@ def test_a_mix_in_words_is_share_1_and_the_words_are_kept_as_a_note():
     r = D.check(sft)
     assert r.data_recipe["mix"] == {"a": 1}
     assert r.data_steps == ["a: 20000 queries from v1.1, 1000 held out"]
-    assert "Data notes (not run by OpenTrain)" in D.render(r)
+    assert "How the data is made" in D.render(r)
 
 
 def test_no_field_has_a_length_limit_and_the_card_folds_long_text():

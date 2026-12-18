@@ -1,58 +1,29 @@
 ---
 name: data/synthesize
-description: Build training data with a teacher model for any task (chat, extraction, reasoning, tool calls, writing, a language, a domain), when public and the person's own data are thin, messy or shaped wrong. Find the current methods for this kind of task, write them as instructions for `data generate`, check small batches, and keep what a measurement says is better. No fixed recipe.
+description: Creating training data, for any task, when found data is thin, messy or shaped wrong. How the data is made is a researched choice (the recipe's data steps), not a fixed pipeline; this says what matters and the ways it can run.
 ---
 
 # data/synthesize
 
-Synthetic data is how most of a post-training gain is made today, and the methods move fast. This is a way of
-working, not a recipe: what to generate is decided for this task, from what you read now and what you measure.
+How to make the data is decided by research, like the method: `recipe design` reads how people created data for
+this kind of task and writes it into the recipe's `data_steps` and `options`, with sources. This skill is what to
+keep in mind while you build it. No step order is required.
 
-## 1. Know what the student must learn
+**What decides the method.** What the student fails at today (score the base on training rows and read the
+failures), what the person's real inputs look like, and what the papers for this task measured. A method that
+gained on another task is a lead to read, not a default.
 
-From the goal and the real inputs (`data sample`, the person's files): what the model receives, what a good
-answer looks like, and how it is checked (the grader). Score the base model on a few dozen training rows
-(`eval dataset split=train`) and read its failures: they say what the data has to teach, which often is not what
-the task's name suggests (a format, a length, a refusal, a domain fact, a step it skips).
+**Where it can run.** Whatever the method needs:
 
-## 2. Find the methods for this kind of task
+- a teacher's calls on prompts or seeds: `data generate` (any `provider/model`; `claude-code/*` is free on the
+  person's login), with instructions written from the method you read;
+- an open model generating at volume on the person's GPUs: a script with vLLM (or the method's own code) through
+  `run command`, its output imported with `data import`;
+- the student's own answers kept by the grader (rejection sampling), or a published generation pipeline run as
+  its repository says;
+- documents or the person's material turned into tasks (`data/tasks`).
 
-`research search` for how data is built for tasks like this one, recent first, and open what you find (method and
-ablations, not the abstract). Families to know, never to apply by rote:
-
-- **Answers from a stronger teacher** on real prompts (distillation). The style matters as much as the teacher:
-  answers the student can learn (length, structure, reasoning shown or not) can beat "better" answers it cannot.
-- **New prompts from seeds**: personas, topics, documents, the person's real inputs, a taxonomy of the task;
-  evolving prompts harder or broader; self-instruct from a few examples.
-- **Aimed at failures**: generate where the student fails (the failures from step 1), not uniformly.
-- **The student's own answers, filtered** by the grader or a judge (rejection sampling), when it already gets
-  some right.
-- **Checked data**: a verifier, tests, a judge or a teacher's agreement filters what is kept.
-- Whatever the current papers for this task do that none of the above say.
-
-Keep real data in the mix when there is any: pure synthetic data drifts from the real inputs.
-
-## 3. Generate small, look, then scale
-
-`data generate` runs a method: `instruction` is the method in words (who the teacher is, what to vary, what to
-avoid, the output form), `seeds` or `source` examples give the spread, `mode answers` re-answers existing prompts
-in a style. Start with a batch of 20 to 50, `data show` it, and read it as the student would see it: real inputs?
-varied? right answers? not copied from the examples? Fix the instruction and go again. A teacher on
-`claude-code/*` costs nothing but the person's plan limits; an API teacher is a priced plan step.
-
-Write evaluation rows from material you will not generate from, before generating (see `data/tasks`), and never
-show a teacher a held-out row.
-
-## 4. Compare options when there is time, else pick
-
-When two or three methods or styles are plausible and the time allows, build each into its own dataset
-(`into=<name>-<option>`), train a short, cheap run on each with the same settings, and score them on the same
-training-split dev rows; keep the winner and say the numbers. When time is short, pick the one the evidence
-favours, say why, and move on. Either way, record what you tried in the recipe (`recipe set`), so the next run
-starts from it.
-
-## 5. Build the training set
-
-The data recipe filters what goes in (`recipe set` `data.recipe`): dedup, near_dedup:0.9 for generated
-rows, decontaminate always, grader or teacher to keep only rows that pass the check. `run dataset` says what
-each filter dropped; a filter that drops most rows is a finding about the generator, not the filter.
+**What keeps it honest.** Evaluation rows come from material no generator sees, written before generating.
+Real data stays in the mix when there is any. Read what came back before training on it. A filter that drops most
+rows is a finding about the generator. When two methods are plausible and there is time, build both and let a
+short run on each decide; record what was tried in the recipe (`recipe set`).

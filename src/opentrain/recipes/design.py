@@ -61,8 +61,9 @@ class Recipe:
     base_model: str
     datasets: list[Dataset]
     data_steps: list[str]
-    """What is done to the data, in words: a custom recipe's own script runs them; with a built-in method they are
-    notes beside ``data_recipe`` (shown as such)."""
+    """How the training data is made and prepared, in words, in order: found, generated (a teacher, an open model
+    on GPUs, the student's own samples) or both. The train agent builds them before training, by whatever the
+    method needs; ``data_recipe`` then filters what goes in."""
     method: str
     settings: dict[str, Any]
     why: str
@@ -569,7 +570,7 @@ def render(r: Recipe) -> str:
     if r.method != CUSTOM:
         lines += ["", "## Data recipe", "", _data(r.data_recipe)]
     if r.data_steps:
-        head = "## Data steps (its own script)" if r.method == CUSTOM else "## Data notes (not run by OpenTrain)"
+        head = "## Data steps (its own script)" if r.method == CUSTOM else "## How the data is made"
         lines += ["", head, ""] + [f"{i + 1}. {s}" for i, s in enumerate(r.data_steps)]
     lines += ["", "## Training", "", f"**{r.method}**, {_settings(r.settings)}", "", r.why]
     if r.how:

@@ -27,14 +27,16 @@ def test_a_recipe_keeps_its_open_choices_and_shows_them():
 
 
 def test_a_run_cut_short_is_never_a_finished_run():
+    """Decided from what the run recorded (steps done against planned, its trainer's stop flags, what it logged),
+    with no fixed list of reasons."""
     from opentrain.recipes.backends.modal_backend import partial_run
 
     assert partial_run({"step": 200}, {"total_steps": 200}) is None  # finished
-    cap = partial_run({"step": 80}, {"total_steps": 200, "at_limit": True})
-    assert cap["why"] == "the spend limit" and cap["progress"] == 0.4 and "step 80/200" in cap["note"]
-    assert partial_run({"step": 50, "total": 200, "stopped_at_cap": True}, {})["why"] == "the time cap"
-    assert partial_run({"stopped_early": True}, {"last_step": 10, "total_steps": 40})["why"] == "a stop request"
-    assert partial_run({"step": 30}, {"total_steps": 40})["why"] == "an early end"
+    cap = partial_run({"step": 80}, {"total_steps": 200, "stop_note": "reached the $3.00 left under the limit"})
+    assert cap["progress"] == 0.4 and cap["note"] == "stopped at step 80/200 (reached the $3.00 left under the limit)"
+    flagged = partial_run({"step": 50, "stopped_at_cap": True}, {"last_note": "stopped at the time cap"})
+    assert flagged["why"] == "stopped at the time cap" and flagged["of"] is None
+    assert partial_run({"step": 30}, {"total_steps": 40})["why"] is None  # short, with nothing said about why
 
 
 BASE = "Qwen/Qwen3.5-9B"
@@ -81,9 +83,9 @@ def test_a_version_is_the_model_its_job_trained_with_the_prompt_it_learned_under
 
 
 def test_a_partial_run_says_so_and_its_version_is_marked(tmp_path, monkeypatch):
-    part = {"step": 80, "of": 200, "why": "the spend limit"}
+    part = {"step": 80, "of": 200, "why": "reached the spend limit"}
     out, v = _status(tmp_path, monkeypatch, {"spec": {"lora_rank": "16", "base_model": BASE}}, {"partial": part})
-    assert out["partial"] == part and out["detail"].startswith("PARTIAL: stopped at step 80/200 by the spend limit")
+    assert out["partial"] == part and out["detail"].startswith("PARTIAL: stopped at step 80/200 (reached the spend limit)")
     assert v.serving["partial"] == part
 
 

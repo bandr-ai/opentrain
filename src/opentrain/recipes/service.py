@@ -587,8 +587,10 @@ class RunService:
                 part = None
             if part:
                 out["partial"] = part
-                out["detail"] = (f"PARTIAL: stopped at step {part.get('step')}/{part.get('of')} by {part.get('why')}; "
-                                 f"the adapter trained so far is kept and becomes a version marked partial. "
+                at = f"step {part.get('step')}/{part.get('of')}" if part.get("step") and part.get("of") else \
+                    f"step {part.get('step')}" if part.get("step") else "an early step"
+                out["detail"] = (f"PARTIAL: stopped at {at}" + (f" ({part['why']})" if part.get("why") else "")
+                                 + "; the adapter trained so far is kept and becomes a version marked partial. "
                                  + str(st.detail or ""))
         why = self._note(job_id, "cancel")
         if why and st.done:

@@ -514,8 +514,8 @@ def _guard(store: JobStore, jid: str, st: dict[str, Any], cap: float | None, don
         cost = (time.time() - st["started"]) * st["per_s"] + st["pre_usd"]
         if cost >= cap and not st.get("at_limit"):
             st["at_limit"] = True
-            store.log(jid, f"reached the ${cap:.2f} left under the person's spend limit (${cost:.2f}); "
-                           "stopping at the next step and keeping the adapter")
+            st["stop_note"] = f"reached the ${cap:.2f} left under the person's spend limit (${cost:.2f})"
+            store.log(jid, st["stop_note"] + "; stopping at the next step and keeping the adapter")
             request_stop(jid)
         elif cost >= cap:
             # no step came to stop at: the limit is a guarantee, so the GPU stops now
@@ -526,20 +526,20 @@ def _guard(store: JobStore, jid: str, st: dict[str, Any], cap: float | None, don
 
 
 def partial_run(ev: dict[str, Any], st: dict[str, Any]) -> dict[str, Any] | None:
-    """How a run that saved its adapter fell short of its planned steps, else None: cut off by the person's spend
-    limit, the time cap or a stop request, or simply ending before its last step. Said in the job's state and on
-    its version, so a part-trained adapter is never reported as a finished run."""
+    """How a run that saved its adapter fell short of its planned steps, else None, from what the run itself
+    recorded: the steps it did against the steps it planned, any ``stopped_*`` flag its trainer sent, and the last
+    thing it logged about stopping as the reason. Said in the job's state and on its version, so a part-trained
+    adapter is never reported as a finished run."""
     step = int(ev.get("step") or st.get("last_step") or 0)
     total = int(ev.get("total") or st.get("total_steps") or 0)
-    why = "the spend limit" if st.get("at_limit") else "the time cap" if ev.get("stopped_at_cap") else \
-        "a stop request" if ev.get("stopped_early") else None
-    if why is None and not (step and total and step < total):
+    stopped = any(k.startswith("stopped") and v for k, v in ev.items())
+    if not stopped and not (step and total and step < total):
         return None
-    why = why or "an early end"
+    why = str(st.get("stop_note") or st.get("last_note") or "").strip() or None
     at = f"step {step}/{total}" if step and total else f"step {step}" if step else "an early step"
     return {"step": step or None, "of": total or None, "why": why,
             "progress": round(step / total, 4) if step and total else 1.0,
-            "note": f"stopped at {at} by {why}"}
+            "note": f"stopped at {at}" + (f" ({why})" if why else "")}
 
 
 def _remote_failure(exc: BaseException) -> bool:
@@ -660,8 +660,9 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         if cap is not None and cost >= float(cap) and not st.get("at_limit"):
             # the limit the person set is a guarantee: stop at the next step and keep the adapter
             st["at_limit"] = True
-            store.log(jid, f"reached the ${float(cap):.2f} this chat had left under the person's spend limit "
-                           f"(${cost:.2f}); stopping at the next step and keeping the adapter")
+            st["stop_note"] = (f"reached the ${float(cap):.2f} this chat had left under the person's spend limit "
+                               f"(${cost:.2f})")
+            store.log(jid, st["stop_note"] + "; stopping at the next step and keeping the adapter")
             if not request_stop(jid):
                 release(st, store, jid)
         if ev["event"] == "step":
@@ -678,6 +679,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             store.log(jid, f"step {ev['step']}/{total} loss {ev['loss']:.4f}"
                            + "".join(f" {k}={v}" for k, v in extra.items()) + (f" ({ev['note']})" if ev.get("note") else ""))
         elif ev["event"] == "log":
+            st["last_note"] = ev["note"]
             store.log(jid, ev["note"])
             store.update(jid, detail=f"{ev['note']} · {gpu}", cost_usd=cost)
         elif ev["event"] == "checkpoint":  # a resumable save on the volume: what a failed run can go on from

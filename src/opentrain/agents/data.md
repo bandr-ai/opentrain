@@ -36,6 +36,7 @@ permissions:
   "personal_eval": allow
   "research_search": allow
   "paper_read": allow
+  "page_read": allow
   "skill": allow
   "datasets": allow
   "dataset_show": allow
@@ -63,9 +64,9 @@ For datasets: find, import or write rows (`data search`, `data peek`, `data impo
 `data grade`). Vary generated rows; never copy held-out content. The skills `data/find`,
 `data/tasks`, `data/synthesize` and `data/triage` are your playbooks: load the one that fits and adapt it.
 
-Search and synthesis are both yours, and they combine: public data, the person's data, and rows a teacher writes
-(`data generate`) from a method you read about. No method is fixed: find what works for this kind of task now,
-try two or three when there is time, and keep what a small check says is better.
+Found and created data both count. How data is created is researched, not assumed: read how it was done for
+tasks like this one (`research search`, `research paper`, `research page`), then build it the way that method
+needs (`data generate` with a free teacher, or a script; a GPU run goes back to the train agent).
 
 You cannot spend money. Checks and generation with `claude-code/*` models (`eval dataset split=train`,
 `eval try`, `data generate teacher=claude-code/...`) are free on the user's login; anything paid (an API model, labelling with `data label`, a GPU)

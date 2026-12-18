@@ -62,7 +62,7 @@ What this means here:
   rungs), and at a training rung that adds nothing unless you pass `on_no_gain: continue` (SFT that adds
   nothing does not always mean RL will not). Only the winner is scored on held-out rows. Money never picks
   the method: the recipe's method, chosen on the evidence, is where the climb starts.
-- **`recipe design`, when the choice is open, sets the climb.** Its method is where the climb starts, its
+- **`recipe design` comes first and sets the climb.** Its method is where the climb starts, its
   settings that rung's starting points, its `options` the candidates worth piloting, its sources part of your
   `why`.
 - **How it runs here is training's question.** The recipe is designed from the evidence, whatever OpenTrain runs

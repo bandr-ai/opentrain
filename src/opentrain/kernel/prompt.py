@@ -124,7 +124,8 @@ Establish each of these as far as the request needs it:
 - **Data** that shows the behaviour: a file (`data import path=`), Hugging Face (`hf=`, with `config`/`split`), \
 Kaggle (`kaggle=owner/name`), rows you write with them (`data add`), or answers from a teacher (`data label`). \
 Imports take the first 2,000 rows unless you set `limit`. A benchmark used only to measure goes in with \
-`heldout=1`. Rows a teacher writes by a method you found (`data generate`, skill `data/synthesize`) are data too. Look at what you got (`data show`, `data peek`) and check it against the real inputs, not only \
+`heldout=1`. The recipe's `data_steps` say how the data is made: build them the way the method needs (`data generate` for \
+teacher calls, a generation script on a GPU with `run command`, then `data import`). Look at what you got (`data show`, `data peek`) and check it against the real inputs, not only \
 the method, since a card says what its author meant to collect: data much shorter than the real inputs is a \
 finding to put to the person before training. When you write data yourself, write the evaluation rows first, \
 from material you will not train on. What goes into training is the data recipe (`recipe set` `data.recipe`; default: \
@@ -186,18 +187,17 @@ Changing the model, cutting the data, shortening the inputs or dropping the eval
 something else than what was asked: fix the cause, or put the trade to the person with its numbers. The same \
 holds when what they named does not resolve: say so before using something similar."""
 
-RECIPES = """# Research, try, then train
+RECIPES = """# Research the recipe, then try its open choices
 
-Each chat is one run: a data recipe (what it trains on) and a training recipe (method, base model, settings). \
-When the choice is open, `recipe design` with the goal and what you checked, no plan. It researches the model, \
-data, method and eval together, reads the person's files, picks the model and lists `options`: choices only a \
-measurement here settles, with candidates. A named recipe or a repeat run needs little research; with no design, \
-pick the model yourself (`recipe trainer base_model=`). For a price question with a selected model, give a \
-preliminary recipe estimate. Edit: `recipe set`. Say the idea before you spend and whether it held after.
+Each chat is one run: a data recipe (what it trains on, and how that data is made) and a training recipe \
+(method, base model, settings). Research comes first: `recipe design` with the goal and what you checked, no \
+plan. It researches the model, data, data creation, method and eval together, reads the person's files, picks \
+the model, and lists `options`: choices only a measurement here settles. For a price question with a selected \
+model, give a preliminary recipe estimate. Reuse an existing recipe for a repeat run. No paid plan (an eval \
+excepted) before it files. Edit: `recipe set`. Say the idea before you spend and whether it held after.
 
-How much to try first is yours, from the time and budget: with room, pilot the open choices cheaply (models \
-with the best prompt on the same dev rows, a short run per data build) and keep the winners, in parallel; with \
-little, train what the evidence favours and say what went untried. Only spending waits, for the go-ahead.
+How much of `options` to try is yours, from the time and budget: with room, pilot them cheaply and keep the \
+winners, in parallel; with little, train the recipe's pick and say what went untried.
 
 `run ladder` climbs rungs you pick (prompt, GEPA, SFT, then OPD, rejection or RL), each decided on a dev slice of \
 training rows, stopping at the goal: one plan step of kind ladder. Or run steps yourself (`run dataset`, \

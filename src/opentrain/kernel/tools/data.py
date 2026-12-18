@@ -2182,19 +2182,16 @@ def tools() -> list[Tool]:
              "only_missing": {"type": "boolean"}, "limit": {"type": "integer"},
              "parallel": {"type": "integer", "description": "teacher calls at once (default 4)"}}, ["name"]),
           dataset_label, permission=lambda a: []),  # paid labelling is a plan step; its spend is checked inside
-        T("dataset_generate", "Job: synthetic data for any task from a teacher model, by instructions you write. "
-          "OpenTrain holds no fixed recipe for what to generate: read what works for this kind of task now "
-          "(`research search`: personas, evolving instructions, data aimed at where the student fails, answers "
-          "matched to what the student can learn, ...) and write it as `instruction`. mode rows: one call per seed "
-          "(a topic, persona, failure case, document chunk, or an object whose keys `template` names as {key}), or "
-          "`calls` calls each shown a few different training rows of `source` as examples ({examples}); the teacher "
-          "returns JSON lines {prompt, answer} or {messages}, parsed and added to `into`. mode answers: the teacher "
-          "answers every training prompt of `source` under `instruction` (a style, a length, a format) into a new "
-          "dataset `into`, so styles or teachers sit side by side and can be compared by a small training run on "
-          "each. Only training rows reach the teacher; new rows go to training (heldout 0) unless you set it. "
-          "`into` takes the source's system prompt and grader when new. Calls run `parallel` at a time; a stopped "
-          "job keeps what it made. A claude-code/* teacher is free on the person's login; an API teacher is a "
-          "paid `teach` step. Read a sample of what came back (`data show`) before training on it.",
+        T("dataset_generate", "Job: a teacher model's calls at volume, for data the recipe's data steps say to "
+          "generate. You write what it does (`instruction`, `template`): the method is the recipe's, from its sources. "
+          "mode rows: one call per seed (any strings or objects, their keys named in `template` as {key}), or `calls` "
+          "calls each shown a few training rows of `source` ({examples}); the reply's JSON rows {prompt, answer} or "
+          "{messages} are added to `into`. mode answers: the teacher answers every training prompt of `source` into a "
+          "new dataset `into`. Only training rows reach the teacher; new rows go to training (heldout 0) unless you "
+          "set it; `into` takes the source's system prompt and grader when new. Calls run `parallel` at a time and a "
+          "stopped job keeps what it made. `claude-code/*` is free on the person's login; an API teacher is a paid "
+          "`teach` step. Generation at volume with an open model on GPUs is a script through `run command`, "
+          "then `data import`.",
           S({"into": {"type": "string", "description": "the dataset the rows go into"},
              "instruction": {"type": "string", "description": "the teacher's system prompt: the method and what to "
                              "vary, from what you found works"},

@@ -274,3 +274,17 @@ def test_parallel_group_records_intent_without_starting_jobs(tmp_path):
     assert all(s["state"] == "planned" for s in shown["steps"])
     with pytest.raises(plan.PlanError, match="parallel_group"):
         plan.set_plan(p, "ses_a", "parallel", [dict(steps[0], parallel_group=True)])
+
+
+def test_a_step_keeps_the_agents_own_words_and_unread_fields_are_named(tmp_path):
+    # an RL plan written with `title` showed "train on a cluster (SFT or another method)" on every step
+    p = _project(tmp_path)
+    shown = plan.set_plan(p, "ses_a", "rl", [
+        {"kind": "train", "title": "RL update 1 (from the probe)", "estimate_usd": 12},
+        {"kind": "sample_version", "label": "RL round 2: sample the new version", "estimate_usd": 70, "cost": 1},
+        {"kind": "train", "estimate_usd": 0},
+    ])
+    labels = [s["label"] for s in shown["steps"]]
+    assert labels[:2] == ["RL update 1 (from the probe)", "RL round 2: sample the new version"]
+    assert "SFT" not in labels[2] and "keep-what-passes" not in plan.KINDS["sample_version"]
+    assert shown["ignored"].startswith("step fields not read, so not on the plan: cost (")

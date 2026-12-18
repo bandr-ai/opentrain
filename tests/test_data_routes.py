@@ -188,7 +188,7 @@ def test_an_outside_agent_gets_the_tools_and_the_rules(live):
     content = "".join(json.dumps({"question": f"q{i}", "answer": "yes"}) + "\n" for i in range(30))
     c.post("/api/dataset/oa/upload", {"filename": "oa.jsonl", "content": content})
     r = c.post("/api/outside/call", {"name": "recipe", "input": {"action": "defaults", "name": "oa"}})
-    assert r["is_error"] and "no base model chosen" in r["output"]  # a model to post-train comes first
+    assert r["is_error"] and "no recipe yet" in r["output"]  # the recipe picks what to post-train
     c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-8B"}})  # each chat picks its model
     r = c.post("/api/outside/call", {"name": "recipe", "input": {"action": "defaults", "name": "oa"}})
     assert not r["is_error"] and "\"plan\"" in r["output"]

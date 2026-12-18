@@ -42,16 +42,33 @@ def _server(ctx: ToolContext, role: str = "trainer"):
 
 
 def need_model(ctx: ToolContext) -> Any:
-    """This chat's Trainfile, refusing (to the agent) until the chat has a base model: one `recipe design` picked, or
-    one the agent or the person chose with `recipe trainer base_model=`. A designed recipe is advice, never a gate:
-    the agent decides how much research the time it has allows."""
+    """This chat's Trainfile, refusing (to the agent) until the chat has a designed recipe and the model it picked:
+    research comes first, then prices, plans and training. Only the agent hears the refusal."""
     from opentrain.kernel import trainfile
 
     sid = getattr(ctx, "session_id", None)
     tf = trainfile.for_chat(ctx.project, sid)
-    if not tf.chosen:
+    if not tf.chosen or (sid and not has_recipe(ctx.project, sid)):
         raise ToolError(trainfile.NOT_CHOSEN)
     return tf
+
+
+NOT_RECIPE_FIRST = ("eval",)
+"""The one paid step kind that does not wait for the recipe: an eval only measures a model. Everything else
+(training, data a model or teacher writes, a command or script, a server) comes after the recipe, which picks the
+model, the data and the method; a command is in that list because a script can train."""
+
+
+def needs_recipe_first(ctx: ToolContext, kinds: list[str]) -> str | None:
+    """Why these steps cannot be planned or proposed yet (the chat has no designed recipe), else None."""
+    early = sorted({k for k in kinds if k and k not in NOT_RECIPE_FIRST})
+    sid = getattr(ctx, "session_id", None)
+    if not early or not sid or has_recipe(ctx.project, sid):
+        return None
+    from opentrain.kernel import trainfile
+
+    return f"Not planned: {', '.join(early)} {'comes' if len(early) == 1 else 'come'} after the recipe. " + \
+        trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + "."
 
 
 def has_recipe(project: Any, session_id: str) -> bool:
@@ -124,6 +141,8 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
     from opentrain.kernel import autonomy
     from opentrain.kernel.plan import PlanError, set_plan
 
+    if (early := needs_recipe_first(ctx, [str(s.get("kind") or "") for s in steps or [] if isinstance(s, dict)])):
+        raise ToolError(early)
     try:
         out = set_plan(ctx.project, ctx.session_id, recipe, steps, goal=goal, change=change, brief=brief,
                        assumes=assumes)
@@ -645,12 +664,17 @@ def backends(ctx: ToolContext) -> Any:
     return out
 
 
-UNTESTED = ("trl", "unsloth", "art", "skyrl", "river")
-"""Frameworks whose loops have only run in tests with fakes, never on a real GPU: the agent is told so."""
-
-
 def _marked(cap: dict[str, Any]) -> dict[str, Any]:
-    return {**cap, "tested": "untested on a real GPU"} if cap.get("framework") in UNTESTED else cap
+    """A framework with the runs it has measured on this machine (``measured.json``): what is known, from records,
+    never a fixed list of which ones are trusted."""
+    from opentrain.recipes import measured
+    from opentrain.recipes.frameworks import NATIVE
+
+    fw = cap.get("framework") or ""
+    native = fw == NATIVE.get(str(cap.get("trainer") or ""), "")
+    n = sum(1 for r in measured.load() if ((r.get("shape") or {}).get("framework") or "") in ((fw, "") if native
+                                                                                                else (fw,)))
+    return {**cap, "measured_runs": n}
 
 
 def record_query(ctx: ToolContext, run_id: str | None = None, last: int = 5) -> Any:
@@ -1579,7 +1603,7 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
         out["note"] = "no training set yet: data_build from imported traces (no tasks required), or sample_run then data_build"
     if not has_recipe(ctx.project, ctx.session_id):
         out["provisional"] = True
-        out["basis_note"] = "Estimate for the selected model and default settings; a designed recipe may change them."
+        out["basis_note"] = "Preliminary estimate for the selected model. File a recipe before launching."
     return out
 
 
@@ -2169,7 +2193,7 @@ def tools() -> list[Tool]:
         T("backends", "Trainer backends: whether each can run here, which methods its loop runs, and whether it "
                       "trains the base model. Also which recipe settings each applies per method, and other "
                       "frameworks that run there (TRL, Unsloth, ART, SkyRL on modal: pick one with settings "
-                      "{\"framework\": name}; these and River are untested on a real GPU).", S(),
+                      "{\"framework\": name}), each with the runs it has measured on this machine.", S(),
           backends),
         T("record_query", "Past runs: triggers, data, recipes, spend, scores, gate decisions.",
           S({"run_id": {"type": "string"}, "last": {"type": "integer"}}), record_query),

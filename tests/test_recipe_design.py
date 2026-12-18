@@ -130,7 +130,7 @@ def test_a_redesign_is_another_recipe_and_never_inherits_a_result():
 def test_built_in_methods_keep_data_steps_as_notes_and_run_the_data_recipe():
     sft = {**RECIPE, "how": "", "training": {"method": "sft", "why": "x"}}
     r = D.check(sft)  # words are not run, and not refused: they show as notes
-    assert r.data_steps and "## Data notes (not run by OpenTrain)" in D.render(r)
+    assert r.data_steps and "## How the data is made" in D.render(r)
     r = D.check({**sft, "data_steps": [], "data_recipe": {"filters": ["dedup", "min_chars:20"], "mix": {"a": 1}}})
     assert r.data_recipe["filters"] == ["dedup", "min_chars:20"] and "min_chars:20" in D.render(r)
     with pytest.raises(D.RecipeError, match="data_recipe"):
