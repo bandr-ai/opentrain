@@ -256,16 +256,29 @@ def shed(touched: dict[int, dict[Any, list[int]]], sizes: dict[int, int] | list[
 
 def contaminated(state: Path, training_file: Path) -> list[dict[str, Any]]:
     """Held-out tasks whose instruction or reference solution appears in the training file, read a line (a row) at
-    a time, keeping only the held-out tasks' n-grams."""
+    a time, keeping only the held-out tasks' n-grams. An instruction is matched by its own part: without the
+    words every generated task carries (its fixed opening line, "The failure:") and what the held-out instructions
+    themselves share (``boilerplate``), the measure the data recipe's decontaminate step sheds to. A training
+    task repeats those by construction, so they say nothing about a leak."""
+    from opentrain.data.synth import INSTRUCTION_HEAD
     from opentrain.data.tasks import HeldoutStore
 
     held = HeldoutStore(state)
-    texts = []  # (task, instruction or solution, its n-grams)
+    found_files = []  # (task, instruction or solution, its text)
     for tid in held.ids():
         folder = held.folder(tid)
         for label, f in (("instruction", folder / "instruction.md"), ("solution", folder / "solution" / "solution.patch")):
-            if f.exists() and len(grams := ngrams(f.read_text(errors="replace"))) >= 3:
-                texts.append((tid, label, grams))
+            if f.exists():
+                text = f.read_text(errors="replace")
+                if label == "instruction":
+                    text = text.replace(INSTRUCTION_HEAD, " ").replace("The failure:", " ")
+                found_files.append((tid, label, text))
+    template = boilerplate([t for _, label, t in found_files if label == "instruction"])
+    texts = []  # (task, instruction or solution, its n-grams)
+    for tid, label, text in found_files:
+        grams = own_ngrams(text, template) if label == "instruction" else ngrams(text)
+        if len(grams) >= 3:
+            texts.append((tid, label, grams))
     if not texts:
         return []
     every, found = set().union(*(g for _, _, g in texts)), set()
