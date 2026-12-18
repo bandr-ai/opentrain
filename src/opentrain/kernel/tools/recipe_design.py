@@ -424,13 +424,8 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
         return dict((ctx.project.session(sid) or {}).get("metadata") or {}).get(key) if sid else None
 
     first = await first_search(ctx, asked, terms)
-    known = [r for r in L.existing(" ".join(asked), _kind(ctx), "").get("saved") or [] if r.get("how")][:2]
-    shelf = (["Recipes OpenTrain already has that may fit (a lead: check that its inputs, outputs, data and budget "
-              "transfer; it never replaces researching):"]
-             + [f"- library:{r['id']}: {r['goal']} How: {r['how']} Result: {r['result']} Code: {r.get('source')}"
-                for r in known]) if known else []
     common = [*_heard(person_words(ctx)), *([""] + terms_lines if terms_lines else []),
-              *([""] + first if first else []), *([""] + shelf if shelf else []), f"Task kind: {_kind(ctx)}."]
+              *([""] + first if first else []), f"Task kind: {_kind(ctx)}."]
     lead = await _subagent(ctx, LEAD_AGENT, "\n".join(["Research lead brief", *common]),
                            description="recipe: research plan")
     lead_sid = (lead.metadata or {}).get("session_id")
@@ -499,7 +494,7 @@ conversational chat instruct small-model fast safetensors gguf transformers pyto
 
 
 def _dictionary() -> frozenset[str]:
-    """The machine's word list, when it has one: a single word outside it ("grpo", "qlora") may be a term."""
+    """The machine's word list, when it has one: a single word outside it ("qlora", "orpo") may be a term."""
     import functools
 
     @functools.cache
@@ -523,8 +518,8 @@ def _plain(w: str, known: frozenset[str]) -> bool:
 
 
 def candidates(asked: list[str]) -> list[str]:
-    """The phrases in the person's words that could be a term: every run of 2 or 3 words between stopwords ("spam
-    filter"), and a single word no dictionary has ("qlora"). No model chooses them: the code takes every one."""
+    """The phrases in the person's words that could be a term: every run of 2 or 3 words between stopwords ("decision
+    model"), and a single word no dictionary has ("qlora"). No model chooses them: the code takes every one."""
     out: list[str] = []
     known = _dictionary()
     for text in asked:
@@ -574,7 +569,7 @@ def _asked(ctx, asked_for: Any) -> list[str]:
         return []
     if not asked:
         raise ToolError("asked_for: copy, word for word from their messages, what they asked for: the sentence "
-                        "that says what they want and their own name for it (\"a small spam filter for my inbox\")")
+                        "that says what they want and their own name for it (\"a cheap invoice tagger\")")
     bad = [a for a in asked if not quoted(heard, a)]
     if bad:
         raise ToolError(f"asked_for must be the person's own words, copied exactly from their messages; not "
@@ -1305,7 +1300,7 @@ def tools() -> list[Tool]:
           "for its method's rung) and a page on the Live tab. "
           "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "
           "`asked_for`: what they asked for, copied word for word from their messages: the sentence that says "
-          "what they want, and their own name for it (\"a small spam filter for my inbox\"), 1 to 3 quotes; they are "
+          "what they want, and their own name for it (\"a cheap invoice tagger\"), 1 to 3 quotes; they are "
           "searched as written before the design starts. Never a project, company or person's name. "
           "`goal`: what the model should do, in a line (defaults to the chat's goal), keeping their name for the "
           "thing. Never a plan of your own: it researches first. `observations`: what you checked, each "
