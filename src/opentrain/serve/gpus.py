@@ -164,6 +164,12 @@ def _mark(rid: str, **info: Any) -> None:
             _write(d)
 
 
+def modal_stopped(state: Any) -> bool:
+    """Whether a state from ``modal app list`` means the app is stopped or on its way there: Modal prints
+    "stopped" and "stopping..." (with the dots, so a check for exactly "stopping" never matches)."""
+    return str(state or "").strip().lower().startswith("stop")
+
+
 class ModalWatch:
     """The Modal apps a command job starts, whatever the agent named them: the workspace's app list (a free
     call) is read before the command runs, and every app that appears while it runs is put down to the job,
@@ -201,7 +207,7 @@ class ModalWatch:
                 continue  # another job's command started it
             self.claimed.append(aid)
             new.append(aid)
-            if a.get("state") not in ("stopped", "stopping"):
+            if not modal_stopped(a.get("state")):
                 remember("modal", "command", aid, name=name, job_id=self.job_id, state_dir=self.state_dir,
                          usd_per_hour=self.usd_per_hour)
             self.log(f"Modal app {name or aid} [{aid}] was started by this job: `opentrain gpus` lists it, and its "
@@ -214,7 +220,7 @@ class ModalWatch:
         if not self.claimed:
             return []
         apps = {a.get("app_id"): a for a in _modal_apps() or []}
-        up = [aid for aid in self.claimed if aid in apps and apps[aid].get("state") not in ("stopped", "stopping")]
+        up = [aid for aid in self.claimed if aid in apps and not modal_stopped(apps[aid].get("state"))]
         for aid in self.claimed:
             _mark(aid, ended=time.time())
         if up:
@@ -316,7 +322,7 @@ def modal_gone(app_id: str, timeout: float = 30.0, environment: str | None = Non
         if apps is None:
             return None
         app = next((a for a in apps if a.get("app_id") == app_id or a.get("description") == app_id), None)
-        if app is None or app.get("state") in ("stopped", "stopping"):
+        if app is None or modal_stopped(app.get("state")):
             return True
         if time.time() >= deadline:
             return False
@@ -541,7 +547,7 @@ def _modal_items(apps: list[dict[str, Any]], reg: dict[str, dict[str, Any]]) -> 
     for a in apps:
         name = a.get("description") or ""
         entry = reg.get(a.get("app_id", ""), {})
-        if a.get("state") in ("stopped", "stopping"):
+        if modal_stopped(a.get("state")):
             continue
         if not name.startswith("opentrain-") and not entry:
             continue  # not OpenTrain's, and no job of OpenTrain's started it: none of its business

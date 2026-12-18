@@ -185,6 +185,22 @@ def test_a_command_jobs_modal_app_is_attributed_listed_flagged_and_stoppable(mon
     assert gpus.stop(it)[0] and stopped == ["ap-agent"] and "ap-agent" not in gpus.registry()
 
 
+def test_an_app_modal_lists_as_stopping_counts_as_stopped(monkeypatch, tmp_path):
+    """`modal app list` says "stopping..." (with the dots) while an app winds down."""
+    assert gpus.modal_stopped("stopping...") and gpus.modal_stopped("stopped") and gpus.modal_stopped("Stopped")
+    assert not gpus.modal_stopped("ephemeral (detached)") and not gpus.modal_stopped(None)
+    project, sid = _project(tmp_path)
+    job = project.store.create("job", {"session_id": sid, "kind": "command", "title": "launch", "state": "running"})
+    listing = [[]]
+    monkeypatch.setattr(gpus, "_modal_apps", lambda *a: listing[-1])
+    lines: list[str] = []
+    watch = gpus.ModalWatch(job["id"], str(project.state), 3.95, lines.append).start()
+    listing.append([{**AGENT_APP, "state": "stopping..."}])
+    assert watch.finish() == [] and not any("still up" in ln for ln in lines)
+    assert "ap-agent" not in gpus.registry()  # already on its way down: nothing to track
+    assert gpus.modal_gone("ap-agent", timeout=0, environment="") is True
+
+
 def test_a_command_job_records_the_apps_it_started(live, monkeypatch):
     """job_command lists the Modal apps before the command and after it, and notes on the job what appeared."""
     from test_job_command import _call, _job_id, _wait
