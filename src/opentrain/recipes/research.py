@@ -39,6 +39,8 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
 
+from opentrain import jsonl
+
 UA = "opentrain-research/1.0 (+https://github.com/bandr-ai/opentrain)"
 PAPERS = ("arxiv", "hf", "openalex", "openreview", "s2")
 PRACTICE = ("github", "hn", "web", "x", "reddit", "blogs", "bluesky")
@@ -618,7 +620,7 @@ def _claude_web(q: str, n: int, domains: tuple[str, ...] = ()) -> list[dict]:
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("Claude Code's web search timed out") from exc
     out: list[dict] = []
-    for line in r.stdout.splitlines():
+    for line in jsonl.lines(r.stdout):
         try:
             ev = json.loads(line)
         except ValueError:
@@ -860,8 +862,8 @@ def _arctic_get(url: str, get: Callable = _get) -> Any:
 
 
 def _phrase(q: str) -> str:
-    """The query's first two neighbouring words that carry it ("fine-tune a small decision model": "decision
-    model"), for a title search that needs every word; else its two key words."""
+    """The query's first two neighbouring words that carry it ("fine-tune a small invoice tagger": "invoice
+    tagger"), for a title search that needs every word; else its two key words."""
     toks = re.findall(r"[\w-]+", q)
     keep = [w.lower() not in _STOP and len(w) > 2 for w in toks]
     for a in range(len(toks) - 1):
@@ -871,7 +873,7 @@ def _phrase(q: str) -> str:
 
 
 def _about(text: str, q: str) -> bool:
-    """Whether the text has every word of the query's core phrase (``_phrase``: "decision model"), in any form."""
+    """Whether the text has every word of the query's core phrase (``_phrase``: "invoice tagger"), in any form."""
     need = {_stem(w) for w in re.findall(r"[a-z0-9]+", _phrase(q).lower())}
     return need <= {_stem(w) for w in re.findall(r"[a-z0-9]+", (text or "").lower())}
 

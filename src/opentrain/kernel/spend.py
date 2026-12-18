@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.kernel.tool import ToolError
 
 GPU, API = "gpu", "api"
@@ -43,7 +44,7 @@ class Ledger:
         if not self.path.exists():
             return []
         text = self.path.read_text()
-        lines = text.splitlines()
+        lines = jsonl.lines(text)
         if lines and not text.endswith("\n"):  # a line another writer is still appending: not there yet
             lines.pop()
         return [json.loads(x) for x in lines if x.strip()]

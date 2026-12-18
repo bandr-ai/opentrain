@@ -65,9 +65,18 @@ class Running:
 
 
 def _path() -> Path:
+    """The registry of GPUs this OpenTrain started. A home of its own (``OPENTRAIN_HOME``: a benchmark, a test
+    run, a second install) keeps its own, so its server never prunes or lists another install's GPUs; the
+    default home keeps the machine-wide file it always had."""
     from opentrain.server.service import data_home
 
-    return Path(os.environ.get("OPENTRAIN_GPUS_FILE") or data_home() / "gpus.json")
+    if os.environ.get("OPENTRAIN_GPUS_FILE"):
+        return Path(os.environ["OPENTRAIN_GPUS_FILE"])
+    if os.environ.get("OPENTRAIN_HOME"):
+        from opentrain.kernel.home import home
+
+        return home() / "gpus.json"
+    return data_home() / "gpus.json"
 
 
 @contextlib.contextmanager

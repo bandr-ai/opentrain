@@ -55,6 +55,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.data.tasks import HeldoutStore, Store
 
 DEFAULT_CLAUDE = "anthropic/claude-sonnet-5-5"
@@ -564,7 +565,7 @@ def local_attempt(task: Any, folder: Path, teacher: Teacher, trial_dir: Path, ca
             if stopped:
                 return None  # the job was stopped: this attempt says nothing about the task
             events = []
-            for line in (out or "").splitlines():
+            for line in jsonl.lines(out or ""):
                 try:
                     e = json.loads(line)
                 except ValueError:

@@ -477,7 +477,8 @@ class Runner:
             differs = autonomy.differs_line(self.project, sid)
         except Exception:  # noqa: BLE001 - the report is asked for whatever the plan says
             differs = ""
-        self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat") + differs,
+        self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat",
+                                                targets=autonomy.targets(self.project, sid)) + differs,
                     delivery="queue", synthetic=True, hidden=True)
         return {"stopped_jobs": stopped}
 

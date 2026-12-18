@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.data.datasets import KAGGLE_FILETYPES
 from opentrain.kernel.jobs import JobContext
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
@@ -217,7 +218,7 @@ def data_sample(ctx: ToolContext, name: str | None = None, n: int = 6) -> Any:
         path = training_set(ctx.project.state, tf_run_id(ctx))[0]
         if not path.is_file():
             raise ToolError("this chat has no training set yet; name a dataset (`data list`)")
-        rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        rows = jsonl.loads(path.read_text())
         where = "this chat's training set"
     n = max(1, min(int(n), 12))
     picked = sorted({round(i * (len(rows) - 1) / max(1, n - 1)) for i in range(n)}) if len(rows) > n \
@@ -477,6 +478,9 @@ def _scorer_check(ctx: ToolContext, name: str, spec: dict[str, Any]) -> dict[str
 def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_missing: bool = True,
                   limit: int = 500) -> ToolResult:
     """Fill reference answers on training rows with a teacher model (distillation)."""
+    from opentrain.kernel.tools.train import after_recipe
+
+    after_recipe(ctx, "labelling training rows with a teacher")
     from opentrain.data.datasets import prompt_of, reference_of, with_system
     from opentrain.kernel.complete import CompletionError, complete
 

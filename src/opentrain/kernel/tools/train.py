@@ -73,6 +73,18 @@ def needs_recipe_first(ctx: ToolContext, kinds: list[str]) -> str | None:
         trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + "."
 
 
+def after_recipe(ctx: ToolContext, what: str) -> None:
+    """Refuses (to the agent) building training data before the recipe: how the training set is made (which rows,
+    which teacher, which filters) is the recipe's decision, so data built first could not follow it. Importing,
+    reading and writing rows (evaluation rows first) stay open: research reads them."""
+    sid = getattr(ctx, "session_id", None)
+    if sid and not has_recipe(ctx.project, sid):
+        from opentrain.kernel import trainfile
+
+        raise ToolError(f"Not started: {what} comes after the recipe, which decides how the training data is made. "
+                        + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ".")
+
+
 def has_recipe(project: Any, session_id: str) -> bool:
     """The chat (a subagent counts as its parent) has a recipe filed by `recipe design`: the one gate before
     anything that trains or is priced."""
@@ -1464,6 +1476,7 @@ def attempt_show(ctx: ToolContext, task_id: str, index: int | None = None) -> An
 
 def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str = "auto",
                recipe: dict[str, Any] | None = None) -> Any:
+    after_recipe(ctx, "building the training set")
     from opentrain.recipes.recipe import declared_data, used
 
     if recipe is None:  # the data recipe this run declared with recipe set, when it fits coding data
@@ -1493,15 +1506,21 @@ def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: d
 
     if not data and not training:
         raise ToolError("give the data recipe, the training recipe, or both")
+    # which design a recipe came from is written only by `recipe design` (it is what opens training and prices):
+    # a `design` given here is dropped, so research cannot be skipped by naming one
+    data = {k: v for k, v in (data or {}).items() if k != "design"} or None
+    training = {k: v for k, v in (training or {}).items() if k != "design"} or None
+    if not data and not training:
+        raise ToolError("design is set by `recipe design` only; give the data recipe, the training recipe, or both")
     if data and data.get("recipe") is not None:  # the steps themselves: checked now, used by run dataset/build
         from opentrain.recipes.data.recipe import DataRecipe
 
         try:
             dr = DataRecipe.parse(data["recipe"], "dataset")
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:  # a wrong shape is said back, never a raw error
             try:
                 dr = DataRecipe.parse(data["recipe"])
-            except ValueError:
+            except (ValueError, TypeError):
                 raise ToolError(f"data.recipe: {exc}") from None
         data = {**data, "recipe": dr.to_dict(), "recipe_hash": dr.hash()}
     before = get(ctx.project, ctx.session_id)
@@ -1561,10 +1580,7 @@ def _with_train_gpu(ctx: ToolContext, extra: dict[str, Any] | None, gpu: str | N
 def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                    method: str | None = None, extra: dict[str, Any] | None = None,
                    max_tokens: int | None = None, gpu: str | None = None) -> Any:
-    from opentrain.kernel import trainfile
-
-    if not trainfile.for_chat(ctx.project, ctx.session_id).chosen:
-        raise ToolError(trainfile.NOT_CHOSEN)
+    need_model(ctx)  # a price comes from the recipe: the model, data and method it picks
     extra = _with_train_gpu(ctx, extra, gpu)
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.kernel.spend import chat_summary
@@ -1617,9 +1633,6 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
         out["trainer_runs"] = runs.public()
     elif not examples:
         out["note"] = "no training set yet: data_build from imported traces (no tasks required), or sample_run then data_build"
-    if not has_recipe(ctx.project, ctx.session_id):
-        out["provisional"] = True
-        out["basis_note"] = "Preliminary estimate for the selected model. File a recipe before launching."
     return out
 
 

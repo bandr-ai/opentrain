@@ -34,6 +34,8 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
+
 NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 PROMPT_KEYS = ("prompt", "input", "question", "instruction", "query", "text", "source", "problem", "user",
                "message", "ticket", "email", "content", "sentence", "document", "request", "body")
@@ -273,7 +275,7 @@ def parse_bytes(data: bytes, filename: str) -> list[dict[str, Any]]:
                 if isinstance(obj.get(k), list):
                     return obj[k]
             return [obj]
-    return list(json_lines(text.splitlines()))
+    return list(json_lines(jsonl.lines(text)))
 
 
 def csv_rows(fh: Iterable[str], *, tsv: bool = False) -> Iterator[dict[str, Any]]:
@@ -1206,11 +1208,11 @@ def _side(row_id: str, seed: int) -> float:
 
 
 def _count(p: Path) -> int:
-    return sum(1 for ln in p.read_text().splitlines() if ln.strip()) if p.exists() else 0
+    return sum(1 for ln in jsonl.lines(p.read_text()) if ln.strip()) if p.exists() else 0
 
 
 def _read(p: Path) -> list[dict[str, Any]]:
-    return [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()] if p.exists() else []
+    return jsonl.read(p)
 
 
 def _append(p: Path, rows: list[dict[str, Any]]) -> None:

@@ -15,6 +15,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.data.tasks import HeldoutStore, Store
 from opentrain.evals import gate as gate_mod
 from opentrain.evals.evaluator import EvalCapReached, Evaluator, summarise
@@ -75,7 +76,7 @@ def data_check(data: Path, override: str | None = None) -> str | None:
 
     if _manifest(data).get("format") != "openai-chat-tools":
         return None
-    rows = [json.loads(ln) for ln in data.read_text().splitlines() if ln.strip()] if data.exists() else []
+    rows = jsonl.read(data)
     return check(report(rows), override)
 
 
@@ -140,7 +141,7 @@ def _smoke_cut(data: Path, kw: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
     method = kw.get("method") or "sft"
     if method in ("rl", "opd"):
         return data, {**kw, "extra": {**(kw.get("extra") or {}), "steps": SMOKE_STEPS}}
-    rows = [ln for ln in data.read_text().splitlines() if ln.strip()]
+    rows = [ln for ln in jsonl.lines(data.read_text()) if ln.strip()]
     keep = sorted(rows, key=len, reverse=True)[: int(kw.get("batch_size") or TrainSpec.batch_size) * SMOKE_STEPS]
     out = data.with_name("smoke.jsonl")
     out.write_text("\n".join(keep) + "\n")

@@ -178,3 +178,12 @@ def test_a_request_quoting_a_small_part_of_a_sealed_task_stays():
     kept, _ = apply(DataRecipe.parse({"filters": ["decontaminate"]}), [("traces", ex(quote))],
                     {"sealed_texts": sealed})
     assert len(kept) == 1
+
+
+def test_a_recipe_written_as_a_name_or_a_list_parses_and_any_other_shape_is_said_back():
+    # `recipe set data={recipe: "dedup"}` reached the agent as "'str' object has no attribute 'get'"
+    assert DataRecipe.parse("clean", "dataset").filters == DataRecipe.parse({"preset": "clean"}, "dataset").filters
+    assert DataRecipe.parse("dedup", "dataset").filters == ["dedup"]
+    assert DataRecipe.parse(["dedup", "format"], "dataset").filters == ["dedup", "format"]
+    with pytest.raises(ValueError, match="a data recipe is"):
+        DataRecipe.parse(3, "dataset")

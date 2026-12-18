@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
+
 VERSION = re.compile(r"^(?:version:)?(v\d+)$")
 
 
@@ -481,7 +483,7 @@ def _claude_code(model: str, messages, timeout, t0) -> Completion:
         raise Timeout(f"claude did not answer within {timeout:.0f}s") from None
     out: dict[str, Any] = {}
     billing = "api"
-    for line in p.stdout.splitlines():
+    for line in jsonl.lines(p.stdout):
         try:
             ev = json.loads(line)
         except ValueError:

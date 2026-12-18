@@ -37,7 +37,8 @@ Goal in, one recipe out, then train from it.
 3. It files one recipe. Every source must be something the design opened or a search returned, what the
    person said, a saved recipe or measured run, or a default marked as one. The recipe is on the Live tab,
    saved in the recipe library, and set as this chat's data and training recipe (`recipe show`): `run dataset`
-   trains with its method and settings, and builds the data with its data recipe.
+   trains a built-in method with its settings and builds the data with its data recipe; any other method runs
+   as a script with `run command`, from the recipe's `how`.
 4. Reply with the recommended recipe in two lines (what it trains on and how) and what else it considered, in
    a line; the person says if they want another. Plan the run from it. When the run is scored, its gain is
    recorded against the recipe, so the next design compares with real numbers. `recipe export` writes it into
