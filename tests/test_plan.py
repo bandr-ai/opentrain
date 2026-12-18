@@ -207,6 +207,16 @@ def test_plan_brief_rows_and_assumptions_round_trip(tmp_path):
         plan.set_plan(p, "ses_a", "r", STEPS, assumes=["a"] * 6)
 
 
+def test_the_brief_records_a_score_to_reach_as_a_number_and_its_metric(tmp_path):
+    p = _project(tmp_path)
+    shown = plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "80% exact match on real tickets",
+                                                          "target": {"score": 0.8, "metric": " exact  match "}})
+    assert shown["brief"]["target"] == {"score": 0.8, "metric": "exact match"}
+    for bad in ({"score": 80, "metric": "exact match"}, {"score": 0.3}, {"score": "30%", "metric": "time"}, 0.8):
+        with pytest.raises(plan.PlanError, match="relative aim"):
+            plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "cut handling time 30%", "target": bad})
+
+
 def test_a_base_rescore_after_a_failure_is_that_step_again_not_the_final_score(tmp_path):
     p = _project(tmp_path)
     plan.set_plan(p, "ses_a", "r", [{"kind": "eval", "label": "Score the base", "estimate_usd": 1.0},

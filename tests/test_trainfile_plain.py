@@ -138,6 +138,10 @@ def test_the_gate_bar_is_set_in_plain_words_on_the_promote_line():
     assert rule("beats current, gain of at least 2 points").min_gain == 0.02
     assert rule("beats current by 3 points").min_gain == 0.03
     assert rule("any gain beyond chance").min_gain == 0.0
+    # the default size shrinks near the top (a quarter of what is left); a size the line names does not
+    assert rule("").floor(0.5) == 0.05 and rule("").floor(0.92) == 0.02 and rule("").floor(None) == 0.05
+    assert rule("beats current, gain of at least 5 points").floor(0.96) == 0.05
+    assert rule("any gain").floor(0.5) == 0.0 and rule("").gained(0.011, 0.96) and not rule("").gained(0.04, 0.5)
     assert not rule("each version on its own").per_try
     assert rule("").bar(4) == 0.0125 and rule("each version on its own").bar(4) == 0.05
     assert "1 in 80" in rule("").describe(4) and "no row may regress" in rule("no row may regress").describe()

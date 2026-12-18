@@ -44,7 +44,7 @@ EXPLAIN = {
     "framework": "Whose training loop runs on the trainer: left out, the trainer's own; on modal also trl, art or skyrl.",
     "heldout": "Share of your tasks kept sealed: used only to score models, never trained on.",
     "eval cap": "How many times one chat may score a model on the sealed tasks (so nothing is tuned to them).",
-    "promote": "When a trained model may replace the current one. By default: higher on the sealed rows by at least 5 points, by more than chance gives 1 time in 20, lost rows weighed against fixed ones. Say 'no row may regress', 'chance 1 in 100' or 'gain of at least 2 points' to change it.",
+    "promote": "When a trained model may replace the current one. By default: higher on the sealed rows by at least 5 points (a quarter of the room left above a baseline past 80%), by more than chance gives 1 time in 20, lost rows weighed against fixed ones. Say 'no row may regress', 'chance 1 in 100' or 'gain of at least 2 points' to change it.",
     "data": "Whether your data may leave this machine.",
     "runtime": "What runs the coding agent during attempts: claude, codex or direct.",
     "provider": "For the direct runtime: an OpenAI-compatible URL or a named provider.",

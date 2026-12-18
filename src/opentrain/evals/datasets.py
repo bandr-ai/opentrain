@@ -15,7 +15,8 @@ judge errored) is ungraded: it keeps its error, has no score, and is left out of
 rate, counted on its own. A cancelled eval is not saved: its rows are not a result.
 
 The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded, by the bar the
-Trainfile's promote line sets (``opentrain.evals.rule``): by default a mean at least 5 points higher that
+Trainfile's promote line sets (``opentrain.evals.rule``): by default a mean at least 5 points higher (a quarter of
+what the baseline has left to gain, when that is less) that
 the paired test (exact for pass/fail rows: fixed against regressed) says chance gives at most 1 time in 20,
 split over the versions tried on these rows in this chat; regressions are weighed by that test unless the Trainfile says no
 row may regress. It needs enough graded rows to mean anything (``OPENTRAIN_MIN_HELDOUT``), both models answered
@@ -660,7 +661,7 @@ def contamination(state: Path, dataset: str, training_file: Path, extra_text: st
     each row's messages as text (``messages_text``), not its JSON. ``extra_text``: more that the model learned
     from beside the file (a prompt version's own system prompt, with its few-shot examples)."""
     from opentrain.data.datasets import messages_text
-    from opentrain.kernel.integrity import OVERLAP, Copies, boilerplate, ngrams, own_ngrams, own_run
+    from opentrain.kernel.integrity import OVERLAP, Copies, boilerplate, ngrams, own_ngrams, own_run, reference_template
 
     if not training_file.exists() and not extra_text:
         return []
@@ -682,11 +683,13 @@ def contamination(state: Path, dataset: str, training_file: Path, extra_text: st
     # each side's own instruction too: an evaluation set wrapped in a prompt the training rows never use
     held_prompts = [prompt_text(r) for r in held_rows]
     template = boilerplate([*train_prompts, *held_prompts]) | boilerplate(held_prompts)
+    # the references' own format, learned from the held-out references alone, so no training answer adds to it
+    answers = reference_template([reference_of(r) or "" for r in held_rows])
     out, short = [], {}
     pasted = norm_text(extra_text)  # a system prompt holding whole rows as examples: found as text in it
     for k, r in enumerate(held_rows):
         for label, text in (("prompt", prompt_text(r)), ("reference", reference_of(r) or "")):
-            g = own_ngrams(text, template) if label == "prompt" else ngrams(text)
+            g = own_ngrams(text, template if label == "prompt" else answers)
             if len(g) >= 3 and train and len(g & train) / len(g) >= OVERLAP:
                 out.append({"id": r["id"], "what": label})
             elif label == "prompt" and norm_text(text) and (norm_text(text) in prompts or norm_text(text) in pasted):
@@ -805,8 +808,9 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows
                        + (f"; {len(errored)} more errored on one side, fix that and re-evaluate" if errored else "")
                        + f"; {hint}")
     scores = f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f}"
-    if not rule.gained(c_mean - b_mean):
-        reasons.append(f"{scores}: a gain under {rule.min_gain:.2f}" if rule.min_gain > 0 else f"{scores}: no gain")
+    if not rule.gained(c_mean - b_mean, b_mean):
+        need = rule.floor(b_mean)
+        reasons.append(f"{scores}: a gain under {need:.2f}" if need > 0 else f"{scores}: no gain")
     elif not t["better"] and len(common) >= need:
         reasons.append(f"{scores} ({counts}), but {luck(t['p'])}, and the bar is {rule.needs(k)}: it may be noise "
                        f"(the gain's {t['level']:.0%} interval is {low:+.3f} to {high:+.3f}); {hint}")
@@ -819,7 +823,8 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows
             "gain_interval": [low, high], "interval_level": t["level"], "p": t["p"], "chance_bar": round(bar, 5),
             "test": "exact sign test on the rows that changed" if t["kind"] == "pass/fail"
                     else "sign-flip permutation test of the mean difference",
-            "versions_tried": len(tried), "bar": rule.describe(k), "verdict": verdict,
+            "versions_tried": len(tried), "bar": rule.describe(k, b_mean), "min_gain": rule.floor(b_mean),
+            "verdict": verdict,
             **({"paths": mixed} if mixed else {}),
             "settings": settings(cand.get("inference")),
             "fixed": fixed, "regressed": regressed, "candidate_eval": cand["id"], "baseline_eval": base["id"]}

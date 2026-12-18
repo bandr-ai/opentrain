@@ -101,6 +101,36 @@ def _freeze_training_data(state: Path, data: Path, manifest: Path, run_id: str) 
     return frozen, snap
 
 
+def _freeze_declared(state: Path, files: list[str]) -> dict[str, Any]:
+    """The training data outside weights were made from, as their registration declared it (``data``): every row
+    of each file read the way a dataset import reads it, frozen as one JSONL of messages under the state, so the
+    gate checks held-out rows against what was declared then, however the files change after."""
+    import hashlib
+
+    from opentrain.data.datasets import DatasetError, normalize, read_file
+
+    rows: list[str] = []
+    for f in files:
+        try:
+            raw = read_file(Path(f))
+        except (DatasetError, ValueError, OSError) as exc:
+            raise ToolError(f"data {f}: {exc}") from None
+        for n, r in enumerate(raw, 1):
+            try:
+                rows.append(json.dumps({"messages": normalize(r)["messages"]}))
+            except DatasetError as exc:
+                raise ToolError(f"data {f}, row {n}: {exc}. Give the training files as rows with messages, or "
+                                "prompt and answer columns") from None
+    if not rows:
+        raise ToolError(f"data {', '.join(files)} holds no rows")
+    body = "\n".join(rows) + "\n"
+    sha = hashlib.sha256(body.encode()).hexdigest()
+    frozen = state / "data" / "outside" / f"{sha[:16]}.jsonl"
+    frozen.parent.mkdir(parents=True, exist_ok=True)
+    frozen.write_text(body)
+    return {"files": [str(f) for f in files], "snapshot": str(frozen), "sha256": sha, "rows": len(rows)}
+
+
 def _smoke_cut(data: Path, kw: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
     """A smoke run's training set and settings: only its length shrinks. SFT and rejection keep the longest
     rows, enough for a few optimizer steps at the real batch size, one epoch (the longest rows are the ones that
@@ -807,9 +837,11 @@ class RunService:
         return probe
 
     def t_version_register(self, source: str, base_model: str | None = None, kind: str = "auto",
-                           dataset: str | None = None) -> Any:
+                           dataset: str | None = None, data: list[str] | None = None) -> Any:
         """Weights made outside OpenTrain as a version: checked to be there first, with where they came from
-        recorded, so `eval dataset` and the gate work on them like on a version trained here."""
+        recorded, so `eval dataset` and the gate work on them like on a version trained here. ``data``: the
+        files they were trained on (what a job_command script read), frozen with the version (``origin.data``):
+        the gate checks held-out rows against them. Without it the verdict says what was trained on is unknown."""
         from opentrain.evals.registry import RegistryError, resolve_outside
 
         if dataset:
@@ -819,16 +851,22 @@ class RunService:
                 Datasets(self.state).meta(dataset)
             except DatasetError as exc:
                 raise ToolError(str(exc)) from None
+        declared = _freeze_declared(self.state, list(data)) if data else None
         try:
             found = resolve_outside(source, base_model, kind)
         except RegistryError as exc:
             raise ToolError(str(exc)) from None
+        if declared:
+            found = {**found, "origin": {**found["origin"], "data": declared}}
         v = Registry(self.state).add_outside(found, dataset=dataset)
         self.run.add("checkpoint", version=v.version, checkpoint=v.checkpoint, origin=v.origin)
         what = "LoRA adapter" if found["origin"]["kind"] == "adapter" else "model"
         return {"version": v.version, "base_model": v.base_model, "checkpoint": v.checkpoint, "origin": v.origin,
                 "next": f"{what} registered as {v.version}: `eval dataset` with model {v.version} scores it on a "
-                        "dataset's held-out rows (in one batch on Modal); then the gate compares it like any version"}
+                        "dataset's held-out rows (in one batch on Modal); then the gate compares it like any version"
+                        + (f", after checking its held-out rows against the {declared['rows']} training rows declared"
+                           if declared else "; what it was trained on is not known here, so its verdict says so "
+                           "(data=[its training files] has the gate check them)")}
 
     def t_eval_request(self, version: str) -> Any:
         from opentrain.evals.personal import repo_scores

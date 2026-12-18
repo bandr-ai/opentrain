@@ -1651,10 +1651,11 @@ def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
     """What version ``v`` learned from, to check evaluation rows against: ``files``, the frozen training sets of
     its own job and of every job it resumed from, and of the trained version a prompt version wraps; ``text``,
     the system prompts of the prompt versions on the way (few-shot examples are learned from too); ``outside``,
-    the version whose weights came from outside OpenTrain, whose data is not known here. None when a version was
-    trained here but what it learned from cannot be found."""
+    the version whose weights came from outside OpenTrain, whose data is not known here; ``declared``, such a
+    version whose training files were declared when it was registered (``origin.data``, in ``files``). None when a
+    version was trained here, or declared its data, but what it learned from cannot be found."""
     from opentrain.evals.registry import Registry, RegistryError
-    from opentrain.kernel.integrity import _snapshot
+    from opentrain.kernel.integrity import _sha, _snapshot
 
     reg, files, texts, seen = Registry(state), [], [], set()
     while v is not None and v.version not in seen:
@@ -1668,7 +1669,13 @@ def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
                 break
             continue
         if v.origin and v.origin.get("kind") != "rl_update":
-            return {"files": files, "text": "\n".join(texts), "outside": v.version}
+            declared = v.origin.get("data") or {}
+            if not declared:
+                return {"files": files, "text": "\n".join(texts), "outside": v.version}
+            frozen = Path(declared.get("snapshot") or "")
+            if not frozen.is_file() or _sha(frozen) != declared.get("sha256"):
+                return None
+            return {"files": [*files, frozen], "text": "\n".join(texts), "outside": None, "declared": v.version}
         launches = _launches(state, v.run_id)
         job = v.training_job_id or (v.checkpoint.removeprefix("modal://") if (v.checkpoint or "").startswith(
             "modal://") else None)
@@ -1692,12 +1699,13 @@ def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
     return {"files": files, "text": "\n".join(texts), "outside": None}
 
 
-def judged_elsewhere(state: Path, v: Any, on: str) -> tuple[str | None, str]:
+def judged_elsewhere(state: Path, v: Any, on: str, seen: dict[str, Any] | None = None) -> tuple[str | None, str]:
     """(why ``on``'s held-out rows are not honest evidence for ``v``, or None when they are; a note to show with
     the verdict). They must exist, and none may appear in what ``v`` learned from (``trained_on``): the 13-gram
     and equal-prompt check a dataset's own held-out rows get at build time (``evals.datasets.contamination``).
-    Weights from outside OpenTrain are judged as on any dataset, with the unknown said. Held-out rows are
-    counted, never named."""
+    Weights from outside OpenTrain are checked against the training files declared when they were registered, or
+    judged as on any dataset with the unknown said. Held-out rows are counted, never named. ``seen``: what
+    ``trained_on`` found, when already read."""
     from opentrain.data.datasets import Datasets
     from opentrain.evals.datasets import contamination
 
@@ -1706,7 +1714,7 @@ def judged_elsewhere(state: Path, v: Any, on: str) -> tuple[str | None, str]:
         return f"there is no dataset {on!r}", ""
     if not ds.heldout_ids(on):
         return f"{on} has no held-out rows to judge by", ""
-    seen = trained_on(state, v)
+    seen = seen or trained_on(state, v)
     if seen is None:
         return (f"the training set behind {v.version} cannot be found, so {on}'s rows cannot be checked against it. "
                 f"Train it again in this project (its data is then kept with the job), or give {v.dataset} held-out "
@@ -1718,7 +1726,9 @@ def judged_elsewhere(state: Path, v: Any, on: str) -> tuple[str | None, str]:
         return (f"{len(leaks)} of {on}'s held-out rows appear in what {v.version} learned from (its training data "
                 "or a system prompt), so a score there says how well it remembers, not how well it does"), ""
     note = (f"{seen['outside']} was trained outside OpenTrain, so whether it saw {on}'s rows is not known here"
-            if seen["outside"] else "")
+            if seen["outside"] else
+            f"{seen['declared']} was trained outside OpenTrain; {on}'s rows were checked against the training files "
+            "declared when it was registered" if seen.get("declared") else "")
     return None, note
 
 
@@ -1739,8 +1749,11 @@ def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = 
     cur = reg.current()
     judged = on or v.dataset
     caveat = ""
-    if judged != v.dataset:
-        why, caveat = judged_elsewhere(state, v, judged)
+    # its own dataset was checked when its training set was built here; outside weights were built elsewhere
+    seen = trained_on(state, v) if judged == v.dataset else None
+    if judged != v.dataset or (seen and (seen["outside"] or seen.get("declared"))) \
+            or (seen is None and (v.origin or {}).get("data")):
+        why, caveat = judged_elsewhere(state, v, judged, seen)
         if why:
             d = {"promote": False, "reasons": [why], "judged_on": judged}
             reg.record_gate(v.version, "rejected: " + why, d)
@@ -1754,8 +1767,8 @@ def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = 
     d = decide(state, judged, v.version, base, rule=rule, scan=scan)
     if judged != v.dataset:
         d["judged_on"] = judged
-        if caveat:
-            d["caveat"] = caveat
+    if caveat:
+        d["caveat"] = caveat
     if live and live != base:  # a weaker baseline named by hand never lets a version past what is live
         b2 = decide(state, judged, v.version, live, rule=rule, scan=scan)
         d["live"] = {"version": live, "score": b2.get("baseline_score"), "beaten": b2["promote"]}

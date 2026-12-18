@@ -2077,8 +2077,13 @@ def version_propose(ctx: ToolContext, version: str) -> Any:
 
 
 def version_register(ctx: ToolContext, source: str, base_model: str | None = None, kind: str = "auto",
-                     dataset: str | None = None) -> Any:
-    return _refuse(_server(ctx).t_version_register)(source, base_model, kind, dataset)
+                     dataset: str | None = None, data: list[str] | None = None) -> Any:
+    from opentrain.kernel.tools.paths import guard, resolve
+
+    files = [resolve(ctx.project, f) for f in data or []]
+    for f in files:
+        guard(ctx.project, f)
+    return _refuse(_server(ctx).t_version_register)(source, base_model, kind, dataset, [str(f) for f in files])
 
 
 def versions(ctx: ToolContext) -> Any:
@@ -2318,13 +2323,17 @@ def tools() -> list[Tool]:
           "one short line (under 80 characters) that names the run; then what the person wants, folding in every "
           "correction so far; `brief`: the spec as four short lines the page shows as rows under the title: "
           "{for: what will call the model and on what, data: what it learns from (source, typical and longest "
-          "length), limits: what it must fit and why, done: good enough, in terms they could check by hand}; "
+          "length), limits: what it must fit and why, done: good enough, in terms they could check by hand, target: "
+          "{score: 0-1, metric} when done names a score to reach (what a recipe ladder stops at)}; "
           "`assumes`: up to 5 short lines you took for granted (each one a click for the person to correct); `change`: on a revised plan, what changed and why, in a line. The person sees "
           "it live beside the chat, can drop steps, and approves it once; until then nothing paid runs, and a "
           "dropped step cannot run. Setting it again replaces it and needs a new approval. Free steps (import, "
           "mining, building data) are not part of it.",
           S({"recipe": {"type": "string"}, "goal": {"type": "string"}, "change": {"type": "string"},
-             "brief": {"type": "object", "properties": {k: {"type": "string"} for k in ("for", "data", "limits", "done")}},
+             "brief": {"type": "object", "properties": {
+                 **{k: {"type": "string"} for k in ("for", "data", "limits", "done")},
+                 "target": {"type": "object", "properties": {"score": {"type": "number"},
+                                                             "metric": {"type": "string"}}}}},
              "assumes": {"type": "array", "items": {"type": "string"}},
              "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set,
              changes_state=True),
@@ -2383,7 +2392,9 @@ def tools() -> list[Tool]:
           "why, the size you aim for; training: name, method, base model, the settings that matter and why. `data.recipe` is the data "
           "recipe's steps, which training then uses: {preset} (a dataset: clean, graded, teacher_checked) or "
           "{filters: [dedup, near_dedup:0.9, decontaminate, format, min_chars:N, max_chars:N, grader, teacher, "
-          "rejection:<train eval ids>], mix: {dataset: weight; traces: the person's agent sessions}, seed}. "
+          "rejection:<train eval ids>], mix: {dataset: weight; traces: the person's agent sessions}, upsample, seed}. "
+          "The source with the fewest rows for its weight sets the mix's size (the result says which); upsample: "
+          "true repeats its rows instead of cutting the others. "
           "Changing the method, settings or data recipe of a designed recipe makes a variant of it (scored on its "
           "own; the Live page shows it). Each chat is one run with "
           "its own recipes; set them when you choose them and again when you change them. What run dataset, data_build and "
@@ -2402,13 +2413,14 @@ def tools() -> list[Tool]:
           f"recipe: {{preset}} names a proven data recipe ({', '.join(PRESETS)}; the "
           "Recipes page lists them), and any other key given changes that part of it; or spell one out: "
           "{filters: [dedup, decontaminate, drop_tool_loops, max_turns:N, max_chars:N, edits_only], "
-          "mix: {attempts: w, traces: w, public: w}, traces: {min_score, top}, seed}; default filters dedup, "
+          "mix: {attempts: w, traces: w, public: w}, upsample, traces: {min_score, top}, seed}; default filters dedup, "
           "decontaminate, drop_tool_loops, max_turns:80. The result says what each step dropped and why, and the "
           "recipe's hash: change one thing between runs and compare.",
           S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]},
              "recipe": {"type": "object", "properties": {"preset": {"type": "string", "enum": list(PRESETS)},
                                                          "filters": {"type": "array", "items": {"type": "string"}},
                                                          "mix": {"type": "object"}, "seed": {"type": "integer"},
+                                                         "upsample": {"type": "boolean"},
                                                          "traces": {"type": "object", "properties": {
                                                              "min_score": {"type": "number"},
                                                              "top": {"type": "integer"}}}}}}),
@@ -2507,9 +2519,13 @@ def tools() -> list[Tool]:
         T("version_register", "Make weights trained outside OpenTrain a version, so dataset evals and the gate work "
           "on them. source: a Hugging Face model (merged or not) or LoRA adapter (org/name), or a LoRA adapter on the "
           "opentrain Modal volume (/vol/adapters/<name>). Checks it is there and records where it came from; an "
-          "adapter needs its base_model unless its adapter_config.json names it. Spends nothing.",
+          "adapter needs its base_model unless its adapter_config.json names it. data: the files it was trained on "
+          "(what a job_command script read; rows with messages, or prompt and answer columns), kept with it so the "
+          "gate checks held-out rows against them; without it the verdict says its training data is unknown. "
+          "Spends nothing.",
           S({"source": {"type": "string"}, "base_model": {"type": "string"},
-             "kind": {"type": "string", "enum": ["auto", "model", "adapter"]}, "dataset": {"type": "string"}},
+             "kind": {"type": "string", "enum": ["auto", "model", "adapter"]}, "dataset": {"type": "string"},
+             "data": {"type": "array", "items": {"type": "string"}}},
             ["source"]), version_register, changes_state=True),
         T("version_use", "Change what opentrain serve answers with: a version, 'current' (follow the gate) or "
           "'previous' (roll back).", S({"version": {"type": "string"}}, ["version"]), version_use,
