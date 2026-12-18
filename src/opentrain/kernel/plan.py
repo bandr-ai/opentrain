@@ -209,7 +209,8 @@ BRIEF_KEYS = ("for", "data", "limits", "done")
 def _brief(brief: Any, old: Any) -> dict[str, Any]:
     """The spec as four short rows; a missing row is left out, and a plan set again without one keeps the last.
     ``target``: the score ``done`` names, as a number and the metric it is on ({score: 0.8, metric: "exact
-    match"}), what a recipe ladder stops at; never read from the words of ``done``."""
+    match"}), what a recipe ladder stops at; never read from the words of ``done``. A brief set again keeps the
+    rows and target it leaves out (the stored plan merges it, ``store.merge``); ``target: null`` clears the target."""
     if not brief:
         return old or {}
     if not isinstance(brief, dict):
@@ -218,6 +219,8 @@ def _brief(brief: Any, old: Any) -> dict[str, Any]:
                            if str(brief.get(k) or "").strip()}
     if brief.get("target") is not None:
         out["target"] = _target(brief["target"])
+    elif "target" in brief and isinstance(old, dict) and old.get("target"):
+        out["target"] = None  # the merge removes a key set to None
     return out
 
 
