@@ -201,14 +201,15 @@ def research_search(ctx, queries: list[str] | str, sources: list[str] | None = N
                      lambda: R.search(qs, sources, n, since_year))
 
 
-def paper_read(ctx, paper: str, sections: list[str] | None = None) -> Any:
+def paper_read(ctx, paper: str, sections: list[str] | None = None, offset: int = 0) -> Any:
     def read() -> Any:
         try:
-            return R.read(paper, sections)
+            return R.read(paper, sections, **({"offset": int(offset)} if offset else {}))
         except ValueError as exc:
             raise ToolError(str(exc)) from None
 
-    return _budgeted(ctx, "paper_read", {"paper": paper, "sections": sections}, read)
+    args = {"paper": paper, "sections": sections, **({"offset": int(offset)} if offset else {})}
+    return _budgeted(ctx, "paper_read", args, read)
 
 
 def page_read(ctx, url: str, find: str = "", offset: int = 0) -> Any:
@@ -278,8 +279,10 @@ def tools() -> list[Tool]:
         T("paper_read", "Read one paper cheaply. Without `sections`, its title, abstract, code links and outline "
           "(section names and sizes); then call again with `sections` (words from the outline: \"method\", "
           "\"ablation\", \"limitations\", \"4.2\") for only those. arXiv ids or URLs, Hugging Face paper URLs; "
-          "OpenReview forums when OpenReview allows it. Ask only for the sections you need.",
-          S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read, verbatim=True,
+          "OpenReview forums when OpenReview allows it. Ask only for the sections you need. A long section "
+          "says `next_offset`: read on with `offset`; `unread` names sections asked for that did not fit.",
+          S({"paper": {"type": "string"}, "sections": strs, "offset": {"type": "integer"}}, ["paper"]), paper_read,
+          verbatim=True,
           title=lambda a: str(a.get("paper") or "")),
         T("page_read", "Read one web page as text, 6,000 characters at a time. A model card, a dataset card, a "
           "repository's README or one of its files (a raw.githubusercontent.com link: training code and configs), "
