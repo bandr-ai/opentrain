@@ -75,21 +75,22 @@ What the tools are for:
 - data: datasets, dataset_show; dataset_search / dataset_peek (Hugging Face, Kaggle);
   dataset_import (a file, hf= or kaggle=; templates reshape columns; heldout=1 for an eval-only
   benchmark); dataset_add (rows you write: heldout=1 for eval rows you write first, 0 for
-  training rows after them); dataset_label (distil answers from a teacher).
+  training rows after them); dataset_label (distil answers from a teacher); dataset_generate
+  (synthetic rows or styled answers from a teacher, by instructions you write from a method you found).
 - grading: dataset_edit grader= (exact, contains, regex, json, number, judge, command, or python:
   the user's reward(prompt, answer, reference), which also drives RL); dataset_grade checks it on
   answers you write.
 - measuring: dataset_eval (held-out: the score that counts; split=train: a quick look you may read,
   with evals eval_id= for the answers); model_try for one prompt. modal/<hf id> and runpod/<hf id>
   run open models on the user's own GPU account.
-- the recipe, before the first training run: recipe_design with the goal and what you checked
+- the recipe, when the choice is open: recipe_design with the goal and what you checked
   (observations), never a plan of your own: it researches first. OpenTrain cannot see the user's
   messages to you, so the recipe agent treats all of it as your reading, not the user's choice. It researches the recipe
   (Hugging Face and Kaggle datasets, papers, blogs, past runs here; a few minutes) and files one
   recipe (datasets, data recipe, method, settings, the model, eval, each with its source) that
   dataset_train and job_start then train with. recipe_show shows it; recipe_set changes it (a
-  change is scored as a variant of it). Training, prices (dataset_recipe, train_estimate) and
-  every paid plan step but an eval wait for it: they refuse until a recipe is filed.
+  change is scored as a variant of it), and its options are the choices worth piloting when time
+  allows. Training and prices need only a base model: the recipe's, or trainer_set base_model=.
 - training: trainer_set (where and what), dataset_recipe (task kind, a plan of methods sft / opd /
   rl / rejection, settings, and the price), dataset_train, then dataset_eval the new version and
   dataset_promote (the gate decides).

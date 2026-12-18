@@ -42,33 +42,16 @@ def _server(ctx: ToolContext, role: str = "trainer"):
 
 
 def need_model(ctx: ToolContext) -> Any:
-    """This chat's Trainfile, refusing (to the agent) until the chat has a designed recipe and the model it picked:
-    research comes first, then prices, plans and training. Only the agent hears the refusal."""
+    """This chat's Trainfile, refusing (to the agent) until the chat has a base model: one `recipe design` picked, or
+    one the agent or the person chose with `recipe trainer base_model=`. A designed recipe is advice, never a gate:
+    the agent decides how much research the time it has allows."""
     from opentrain.kernel import trainfile
 
     sid = getattr(ctx, "session_id", None)
     tf = trainfile.for_chat(ctx.project, sid)
-    if not tf.chosen or (sid and not has_recipe(ctx.project, sid)):
+    if not tf.chosen:
         raise ToolError(trainfile.NOT_CHOSEN)
     return tf
-
-
-NOT_RECIPE_FIRST = ("eval",)
-"""The one paid step kind that does not wait for the recipe: an eval only measures a model. Everything else
-(training, data a model or teacher writes, a command or script, a server) comes after the recipe, which picks the
-model, the data and the method; a command is in that list because a script can train."""
-
-
-def needs_recipe_first(ctx: ToolContext, kinds: list[str]) -> str | None:
-    """Why these steps cannot be planned or proposed yet (the chat has no designed recipe), else None."""
-    early = sorted({k for k in kinds if k and k not in NOT_RECIPE_FIRST})
-    sid = getattr(ctx, "session_id", None)
-    if not early or not sid or has_recipe(ctx.project, sid):
-        return None
-    from opentrain.kernel import trainfile
-
-    return f"Not planned: {', '.join(early)} {'comes' if len(early) == 1 else 'come'} after the recipe. " + \
-        trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + "."
 
 
 def has_recipe(project: Any, session_id: str) -> bool:
@@ -141,8 +124,6 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
     from opentrain.kernel import autonomy
     from opentrain.kernel.plan import PlanError, set_plan
 
-    if (early := needs_recipe_first(ctx, [str(s.get("kind") or "") for s in steps or [] if isinstance(s, dict)])):
-        raise ToolError(early)
     try:
         out = set_plan(ctx.project, ctx.session_id, recipe, steps, goal=goal, change=change, brief=brief,
                        assumes=assumes)
@@ -1598,7 +1579,7 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
         out["note"] = "no training set yet: data_build from imported traces (no tasks required), or sample_run then data_build"
     if not has_recipe(ctx.project, ctx.session_id):
         out["provisional"] = True
-        out["basis_note"] = "Preliminary estimate for the selected model. File a recipe before launching."
+        out["basis_note"] = "Estimate for the selected model and default settings; a designed recipe may change them."
     return out
 
 

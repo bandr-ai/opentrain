@@ -13,7 +13,7 @@ import re
 from typing import Any
 
 PAID_TOOLS = frozenset({"job_start", "job_command", "dataset_train", "eval_request", "dataset_eval", "sample_run", "rl_update",
-                        "dataset_label", "tasks_rewrite"})
+                        "dataset_label", "dataset_generate", "tasks_rewrite"})
 """Tools that spend money: never before the plan is approved."""
 
 TRAIN_TOOLS = frozenset({"job_start", "dataset_train"})

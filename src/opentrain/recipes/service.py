@@ -63,6 +63,21 @@ def _manifest(data: Path) -> dict[str, Any]:
     return m if isinstance(m, dict) else {}
 
 
+def _trained_with(state: Path, meta: dict[str, Any]) -> dict[str, Any]:
+    """The dataset a launch trains on and the system prompt its examples carry, recorded with the job so its
+    version is served with the same prompt it learned under (``serving.trained_system``)."""
+    name = meta.get("dataset")
+    if not name:
+        return {}
+    try:
+        from opentrain.data.datasets import Datasets
+
+        system = (Datasets(state).meta(str(name)).get("system") or "").strip()
+    except Exception:  # noqa: BLE001 - a record beside the launch, never a reason to fail it
+        system = ""
+    return {"dataset": str(name), **({"trained_system": system} if system else {})}
+
+
 def _unit(data: Path) -> str | None:
     """What one example of a built training set is (``request`` for the person's requests), from its manifest."""
     return _manifest(data).get("unit")
@@ -502,7 +517,7 @@ class RunService:
                      # the one thinking setting it is trained with: its version is scored and served with it
                      thinking=thinking_for(spec.base_model, spec.extra.get("thinking")),
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot,
-                     recipe=recipe)
+                     recipe=recipe, **_trained_with(self.state, meta))
         from opentrain.recipes.measured import shape
 
         return {"job_id": job_id, "estimate_usd": est, **({"estimate": note} if note else {}),
@@ -563,6 +578,18 @@ class RunService:
                                "detail": st.detail, "logs": st.logs[-10:], "loss": st.loss,
                                "reward": st.reward, "metrics": dict(st.metrics or {}),
                                "runtime": dict(getattr(st, "runtime", None) or {})}
+        if st.done and st.state == "succeeded":  # a saved adapter that fell short of its planned steps says so
+            try:
+                from opentrain.recipes.backends import JobStore
+
+                part = JobStore(self.state).load(job_id).get("partial")
+            except (OSError, ValueError, KeyError):
+                part = None
+            if part:
+                out["partial"] = part
+                out["detail"] = (f"PARTIAL: stopped at step {part.get('step')}/{part.get('of')} by {part.get('why')}; "
+                                 f"the adapter trained so far is kept and becomes a version marked partial. "
+                                 + str(st.detail or ""))
         why = self._note(job_id, "cancel")
         if why and st.done:
             # who ended it and how, for the agent and the user: said only once the job has ended, so it is true
@@ -585,10 +612,17 @@ class RunService:
             if st.state == "succeeded" and st.checkpoint:
                 rank = int((launched.get("spec") or {}).get("lora_rank") or 32)
                 thinking = launched.get("thinking")  # None: the model does not think (or a job from before)
-                v = Registry(self.state).add(run_id=self.run.run_id, base_model=self.tf.base_model,
+                # the model this job trained, not the chat's model now: it may have been switched since launch,
+                # and an adapter served on another base is scored on the wrong model
+                base = str((launched.get("spec") or {}).get("base_model") or self.tf.base_model)
+                v = Registry(self.state).add(run_id=self.run.run_id, base_model=base,
                                              backend=launched["backend"], checkpoint=st.checkpoint, training_job_id=job_id,
+                                             dataset=launched.get("dataset"),
                                              serving={"lora_rank": rank,
-                                                      **({"thinking": thinking} if thinking is not None else {})})
+                                                      **({"thinking": thinking} if thinking is not None else {}),
+                                                      **({"trained_system": launched["trained_system"]}
+                                                         if launched.get("trained_system") else {}),
+                                                      **({"partial": out["partial"]} if out.get("partial") else {})})
                 self.run.add("checkpoint", version=v.version, checkpoint=st.checkpoint)
                 out["version"] = v.version
         return out

@@ -209,8 +209,21 @@ def _wrapped_endpoint(version: Version, gpu: list[str] | None = None) -> Endpoin
 
 
 def with_system(version: Version, body: dict[str, Any], anthropic: bool = False) -> dict[str, Any]:
-    """A request body with the version's system prompt in front: what was measured is what is served."""
+    """A request body with the version's system prompt in front: what was measured is what is served. A trained
+    version whose examples carried a system prompt (``serving.trained_system``) gets that prompt when the caller
+    sends none, since it was trained and scored with it."""
     p = version.system_prompt
+    trained = str((version.serving or {}).get("trained_system") or "")
+    if not p and trained:
+        own = body.get("system") if anthropic else next(
+            (m for m in body.get("messages") or [] if isinstance(m, dict) and m.get("role") == "system"), None)
+        if own:
+            return body
+        if anthropic:
+            return {**body, "system": trained}
+        if isinstance(body.get("messages"), list):
+            return {**body, "messages": [{"role": "system", "content": trained}, *body["messages"]]}
+        return body
     if not p:
         return body
     if anthropic:

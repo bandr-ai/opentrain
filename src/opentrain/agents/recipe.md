@@ -107,7 +107,10 @@ The tools, in any order:
 
 Then pick one recipe: what is most likely to meet the goal with the data and the model in the brief, on the
 evidence. Put what you considered and did not pick, and why, in `alternatives`: they show as "Also considered".
-File it with `recipe file`.
+Where the evidence leaves a choice that only a measurement on their task can settle (which base model, which data
+build or teacher style, which method, which framework), put two or three runnable candidates in `options`, your
+pick first: the train agent pilots them when time allows and otherwise trains your pick. File it with
+`recipe file`.
 
 # The recipe
 
@@ -126,11 +129,22 @@ It is the recipe that runs, not a description of one.
   default: never write "default" as a value. Design what the evidence says, even what OpenTrain does not run
   today (freezing layers, full fine-tuning): training reads the recipe and says which settings apply on the
   chat's trainer, and finds a way to run the rest.
+- **Data is built, not only found.** When public and their own data are thin, messy or shaped wrong, research how
+  data for this kind of task is generated now (teacher answers in a style the student can learn, prompts from
+  seeds or personas, data aimed at where the base model fails, the model's own passing answers) and say which in
+  `data_steps` or `options`: the train agent runs it with `data generate` (any teacher, instructions it writes from
+  what you cite). Real data stays in the mix when there is any.
 - `data_steps`: custom recipes only, what their own script does to the data, in words.
 - `sources`: what backs each choice, `{claim, url}`: a link you opened or a search returned in this design,
   a link the person gave, `said:<their words>`, `approved:<step words>`, `project:<name>`, `library:<id>`, a
   `run:` or `measured:` exactly as `recipe library` lists it, or `default:<what>` for an OpenTrain default,
   which shows as one.
+- `framework` (in `settings`): the training framework when the evidence favours one for this model and method
+  (`own`, `unsloth`, `trl`, `art`, `skyrl`, `tinker`, `river`, `fireworks`, or a researched one): the run trains
+  with it or says why it cannot. Prefer the newest release; speed and memory are reasons, cite them.
+- `options`: `{choice, values, why, compare}` for each choice a measurement settles (see above). `compare` says
+  the cheap check that tells them apart (the base models' scores with the best prompt on dev rows, a short run
+  on each data build, measured steps per second).
 - `eval`: held-out data and the score that says it worked.
 - `alternatives`: what you considered and did not pick, and why.
 - `suggest_model`: optional, `{model, why, url}`: another model the evidence favours.

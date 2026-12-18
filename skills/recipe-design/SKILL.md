@@ -9,8 +9,9 @@ Goal in, one recipe out, then train from it.
 
 ## When
 
-- **Before the first training run**, every time, and before any price or paid plan (an eval excepted):
-  those refuse until a recipe is filed. What the person said decides how much it researches.
+- **Before the first training run, when the choice is open.** Nothing refuses without it (a chat needs only a
+  base model to price or train), but a design is the cheapest way to find the model, data and method worth
+  trying. What the person said decides how much it researches; skip it when they gave the recipe or time is short.
 - **After a run that worked and did not gain beyond noise**: `eval doctor` first. Broken setup is fixed and
   run again; a gap within noise needs more held-out rows. Only then `recipe design` again, with `tried`
   saying what ran and the numbers.
@@ -52,6 +53,7 @@ Goal in, one recipe out, then train from it.
 | Training | method (prompt, sft, rejection, opd, rl, or custom with how) and settings |
 | Sources | what backs each choice: a link it saw or they gave, `said:` their words, `project:<name>` their data here, `library:<id>`, a `run:`/`measured:` the library listed, or `default:` |
 | Eval | held-out data and the score that says it worked |
+| Open choices | what only a measurement here settles (model, data build, teacher style, method, framework), two or three candidates each, its pick first: pilot them when time allows |
 | Also considered | what lost, and why: on the page and in the reply |
 | Not confirmed | what the sources did not settle |
 

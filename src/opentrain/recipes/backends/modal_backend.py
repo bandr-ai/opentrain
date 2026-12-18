@@ -525,6 +525,23 @@ def _guard(store: JobStore, jid: str, st: dict[str, Any], cap: float | None, don
             return
 
 
+def partial_run(ev: dict[str, Any], st: dict[str, Any]) -> dict[str, Any] | None:
+    """How a run that saved its adapter fell short of its planned steps, else None: cut off by the person's spend
+    limit, the time cap or a stop request, or simply ending before its last step. Said in the job's state and on
+    its version, so a part-trained adapter is never reported as a finished run."""
+    step = int(ev.get("step") or st.get("last_step") or 0)
+    total = int(ev.get("total") or st.get("total_steps") or 0)
+    why = "the spend limit" if st.get("at_limit") else "the time cap" if ev.get("stopped_at_cap") else \
+        "a stop request" if ev.get("stopped_early") else None
+    if why is None and not (step and total and step < total):
+        return None
+    why = why or "an early end"
+    at = f"step {step}/{total}" if step and total else f"step {step}" if step else "an early step"
+    return {"step": step or None, "of": total or None, "why": why,
+            "progress": round(step / total, 4) if step and total else 1.0,
+            "note": f"stopped at {at} by {why}"}
+
+
 def _remote_failure(exc: BaseException) -> bool:
     """A failure of the function on Modal (it timed out, crashed, was cancelled), not a dropped connection: no
     event will ever follow it."""
@@ -654,6 +671,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 f" · kl {ev['kl']:.3f}" if "kl" in ev else "")
             from opentrain.recipes.backends.algorithm import metrics_of
 
+            st["last_step"], st["total_steps"] = ev["step"], ev["total"]
             store.update(jid, progress=round(ev["step"] / total, 4), loss=ev["loss"], cost_usd=cost,
                          detail=f"step {ev['step']}/{total} · loss {ev['loss']:.3f}{shown} · {gpu}", **extra,
                          metrics=metrics_of(ev))
@@ -677,10 +695,13 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 store.update(jid, rounds=ev["rounds"])
             from opentrain.recipes.backends.checkpoints import cap_note
 
-            early = "stopped early when asked, adapter kept · " if ev.get("stopped_early") else \
+            part = partial_run(ev, st)
+            early = f"{part['note']}, adapter kept · " if part else \
                 f"{cap_note(ev.get('step') or 0)} · " if ev.get("stopped_at_cap") else ""
-            store.update(jid, state="succeeded", progress=1.0, checkpoint=f"modal://{jid}", cost_usd=cost,
+            store.update(jid, state="succeeded", progress=part["progress"] if part else 1.0,
+                         checkpoint=f"modal://{jid}", cost_usd=cost,
                          adapter_rank=spec.lora_rank, stopped_early=bool(ev.get("stopped_early")),
+                         **({"partial": {k: part[k] for k in ("step", "of", "why")}} if part else {}),
                          detail=f"{early}done in {round(ev['seconds'] / 60, 1)} min on {gpu} · ${cost:.2f}")
             return True
         return False

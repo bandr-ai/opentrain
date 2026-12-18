@@ -41,10 +41,11 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                   "engine": "web_search_engine", "plan": "research_plan", "review": "research_review",
                   "findings": "findings_file"}),
     "data": ("Datasets: find the best public data for a use case, bring it in, read and shape it, say how answers "
-             "are graded, label it with a teacher, and show the data card",
+             "are graded, label it or generate new rows with a teacher, and show the data card",
              {"search": "dataset_search", "peek": "dataset_peek", "import": "dataset_import",
               "public_traces": "coding_data_import", "list": "datasets", "show": "dataset_show", "sample": "data_sample",
-              "add": "dataset_add", "edit": "dataset_edit", "label": "dataset_label", "grade": "dataset_grade",
+              "add": "dataset_add", "edit": "dataset_edit", "label": "dataset_label", "generate": "dataset_generate",
+              "grade": "dataset_grade",
               "card": "data_card"}),
     "traces": ("The person's own coding-agent logs on this machine (Claude Code, Codex, Cursor, ...): find and "
                "import them, score them as training examples, and name what goes wrong (moments, themes)",
@@ -93,7 +94,8 @@ DEFAULTS = {"status": "show", "traces": "list", "jobs": "list", "gpus": "list"}
 COSTLY: frozenset[str] = frozenset({
     # start work on a trainer, a GPU or a teacher
     "dataset_ladder", "dataset_train", "data_build", "job_start", "sample_run", "rl_update", "prompt_version",
-    "job_command", "dataset_eval", "eval_request", "model_try", "personal_eval", "dataset_label", "dataset_grade",
+    "job_command", "dataset_eval", "eval_request", "model_try", "personal_eval", "dataset_label", "dataset_generate",
+    "dataset_grade",
     "traces_score", "tasks_mine", "tasks_from_history", "tasks_generate", "tasks_prove", "tasks_teach",
     "recipe_design", "framework_design", "subagent",
     # add, import or delete data

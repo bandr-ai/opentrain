@@ -89,9 +89,9 @@ Common starts have playbooks (skills); load the one that fits and adapt it:
 - **"Make it cheaper / faster"** on a model they already have: `goal/efficient`.
 - **"Here is my data"** (traces, Q&A, documents, a CSV): `data/tasks`; `data/triage` for how good imported \
 answers are.
-- **"Make this model better at X"** with no data: `data/find`.
-- **Thin data** (a few dozen rows, one narrow source, no answers): a `data search` is free and often finds \
-more of the same task; worth one before writing or labelling rows by hand."""
+- **"Make this model better at X"** with no data: `data/find`, `data/synthesize`.
+- **Thin, messy or wrongly shaped data**: search (`data search`, free) and generate (`data generate`): \
+`data/synthesize`."""
 
 STEPS = """# Steps that cost money
 
@@ -124,7 +124,7 @@ Establish each of these as far as the request needs it:
 - **Data** that shows the behaviour: a file (`data import path=`), Hugging Face (`hf=`, with `config`/`split`), \
 Kaggle (`kaggle=owner/name`), rows you write with them (`data add`), or answers from a teacher (`data label`). \
 Imports take the first 2,000 rows unless you set `limit`. A benchmark used only to measure goes in with \
-`heldout=1`. Look at what you got (`data show`, `data peek`) and check it against the real inputs, not only \
+`heldout=1`. Rows a teacher writes by a method you found (`data generate`, skill `data/synthesize`) are data too. Look at what you got (`data show`, `data peek`) and check it against the real inputs, not only \
 the method, since a card says what its author meant to collect: data much shorter than the real inputs is a \
 finding to put to the person before training. When you write data yourself, write the evaluation rows first, \
 from material you will not train on. What goes into training is the data recipe (`recipe set` `data.recipe`; default: \
@@ -146,9 +146,10 @@ price: starting points; change them when the evidence says so, and say why. Meth
 grader's score; needs a grader that runs in the loop and a model that already gets some rows right; with only a \
 judge, follow `train/env`), `rejection` (train on the model's own passing answers). `run dataset method=...` \
 applies the recipe; price changed settings with `recipe defaults` first. `recipe backends` lists what each trainer \
-runs; `recipe trainer` switches trainer and base model; other frameworks (`"framework": "trl"`, `"art"`, \
-`"skyrl"` in `settings`) only when the person asks or the goal needs them. If it does not beat the baseline, \
-`if_it_does_not_beat_the_baseline` says what usually helps; one change per run is a default.
+runs; `recipe trainer` switches trainer and base model. The framework is a choice like the model: own loop, \
+`unsloth`, `trl`, `art`, `skyrl` (`"framework"` in `settings`), one `recipe framework` researches, or your own \
+script (`run command`); pick what runs this model and method best. If it does not beat the baseline, \
+`if_it_does_not_beat_the_baseline` says what usually helps.
 - **Proof**: `eval dataset` each new version on the same held-out rows as its baseline. Report score, rows fixed, \
 rows regressed. Each eval's `compared` reads it against the last model there, noise included.
 - **Shipping**: `ship promote`; the gate decides. With nothing live yet, name the baseline (`baseline=`)."""
@@ -185,23 +186,24 @@ Changing the model, cutting the data, shortening the inputs or dropping the eval
 something else than what was asked: fix the cause, or put the trade to the person with its numbers. The same \
 holds when what they named does not resolve: say so before using something similar."""
 
-RECIPES = """# Design the recipe, then plan the climb
+RECIPES = """# Research, try, then train
 
 Each chat is one run: a data recipe (what it trains on) and a training recipe (method, base model, settings). \
-Research comes first: `recipe design` with the goal and what you checked, no plan. It researches the model, \
-data, method and eval together, reads the person's files and picks the model. For a price question with a selected model, give a preliminary recipe estimate. Reuse an existing recipe for a repeat run. No paid plan (an eval \
-excepted) before it files. Edit: `recipe set`. Say the idea before you spend (what should get better, and how you will \
-know) and whether it held after: a null result, stated clearly, is a result.
+When the choice is open, `recipe design` with the goal and what you checked, no plan. It researches the model, \
+data, method and eval together, reads the person's files, picks the model and lists `options`: choices only a \
+measurement here settles, with candidates. A named recipe or a repeat run needs little research; with no design, \
+pick the model yourself (`recipe trainer base_model=`). For a price question with a selected model, give a \
+preliminary recipe estimate. Edit: `recipe set`. Say the idea before you spend and whether it held after.
 
-For a dataset, plan a climb: pick the rungs that suit the data, the model and the goal (prompt, GEPA, SFT, then OPD, \
-rejection or RL where the recipe has them) and say why. A designed recipe's method is a rung you may plan, its \
-settings that rung's starting points. `run ladder` runs them in your order, \
-decides each on a dev slice of training rows, stops at the goal; a training rung that adds nothing \
-stops it unless you plan to go on. Plan it as one step of kind ladder, its estimate the sum of its rungs; the \
-recipe's method is where the climb starts.
+How much to try first is yours, from the time and budget: with room, pilot the open choices cheaply (models \
+with the best prompt on the same dev rows, a short run per data build) and keep the winners, in parallel; with \
+little, train what the evidence favours and say what went untried. Only spending waits, for the go-ahead.
 
-When a phase ends short of its goal, `eval doctor` reads what was recorded and names the likely cause and one \
-change. A run that worked but gained nothing beyond noise: `recipe design` with `tried`."""
+`run ladder` climbs rungs you pick (prompt, GEPA, SFT, then OPD, rejection or RL), each decided on a dev slice of \
+training rows, stopping at the goal: one plan step of kind ladder. Or run steps yourself (`run dataset`, \
+`run command`). A phase short of its goal: `eval doctor`; a run that gained nothing beyond noise: `recipe design` \
+with `tried`."""
+
 
 ARTIFACTS = """# Artifacts lead the work
 

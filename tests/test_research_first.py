@@ -1,4 +1,4 @@
-"""Research is a required step: nothing that trains, is priced or picks the model runs before `recipe design`
+"""Research is advice, not a gate: a chat with a base model can price, plan and train before `recipe design`
 files a recipe. The recipe agent sees the person's own files, and cites them before they are imported."""
 
 import asyncio
@@ -17,41 +17,33 @@ def _pick(ctx, model="Qwen/Qwen3.5-4B"):
     trainer_set(ctx, base_model=model)
 
 
-def test_a_model_without_a_recipe_still_waits_for_the_recipe(tmp_path):
+def test_a_chosen_model_trains_without_a_recipe(tmp_path):
+    """Research is advice: a chat needs a base model to price or train, not a filed recipe. The agent decides how
+    much research the time allows."""
     from opentrain.kernel.tools import recipe_design as RD
     from opentrain.kernel.tools.train import has_recipe, need_model
 
     ctx = _filing(tmp_path)
-    _pick(ctx)  # the agent set a model before any research
-    with pytest.raises(ToolError, match="no recipe yet: `recipe design` first"):
+    with pytest.raises(ToolError, match="no base model chosen"):
         need_model(ctx)
+    _pick(ctx)  # the agent set a model before any research
+    assert need_model(ctx).base_model == "Qwen/Qwen3.5-4B" and not has_recipe(ctx.project, ctx.session_id)
     RD.recipe_file(ctx, **{**RECIPE, "model_why": {"why": "the paper fine-tuned it",
                                                    "url": "https://arxiv.org/abs/2501.00001"}})
     assert has_recipe(ctx.project, ctx.session_id)
     assert need_model(ctx).base_model == "Qwen/Qwen3.5-4B"
 
 
-def test_every_paid_plan_step_but_an_eval_waits_for_the_recipe(tmp_path):
-    """A script can train too: a `command` step waits like `train` does, so no paid step skips research."""
-    from opentrain.kernel.plan import KINDS
-    from opentrain.kernel.tools.train import needs_recipe_first, plan_set
+def test_no_plan_step_waits_for_a_recipe(tmp_path):
+    """A script, a teacher or a training run can be planned before any recipe: the person's go-ahead on the plan
+    is what spending waits for, not research."""
+    from opentrain.kernel.tools.train import plan_set
 
     ctx = _chat(tmp_path, agent="train")
-    for kind in set(KINDS) - {"eval"}:
-        assert "after the recipe" in needs_recipe_first(ctx, [kind]), kind
-    assert needs_recipe_first(ctx, ["eval"]) is None
-    with pytest.raises(ToolError, match="Not planned: command comes after the recipe"):
+    try:
         plan_set(ctx, "r", [{"kind": "eval", "label": "base"}, {"kind": "command", "label": "their train.py"}])
-
-
-def test_propose_never_starts_training_before_the_recipe(tmp_path):
-    from opentrain.kernel.proposals import propose_tool
-
-    ctx = _chat(tmp_path, agent="train")
-    ctx.project.services["proposals"] = object()  # never reached: the refusal comes first
-    for kw in ({"kind": "train"}, {"stage": "train"}):
-        with pytest.raises(ToolError, match="Not proposed"):
-            asyncio.run(propose_tool(ctx, "Train it", cost_usd=1.0, **kw))
+    except ToolError as exc:
+        assert "after the recipe" not in str(exc)
 
 
 def test_the_recipe_agent_sees_the_persons_files_and_cites_a_folder_not_imported(tmp_path):
@@ -209,11 +201,10 @@ def test_a_project_path_in_the_mix_is_told_to_be_named(monkeypatch):
     assert out and "not its name" in out[0] and "'chats'" in out[0]
 
 
-def test_estimate_is_provisional_before_a_recipe_and_does_not_unlock_training(tmp_path):
+def test_estimate_before_a_recipe_is_marked_and_training_needs_only_the_model(tmp_path):
     from opentrain.kernel.tools.train import need_model, train_estimate
 
     ctx = _filing(tmp_path)
     _pick(ctx)
     assert train_estimate(ctx)["provisional"]
-    with pytest.raises(ToolError, match="no recipe"):
-        need_model(ctx)
+    assert need_model(ctx).base_model == "Qwen/Qwen3.5-4B"

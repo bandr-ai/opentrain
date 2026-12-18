@@ -1,4 +1,4 @@
-"""Designing the training recipe: goal in, one recipe out, before the first training run.
+"""Designing the training recipe: goal in, one recipe out (with the open choices worth piloting), when the choice is open.
 
 ``recipe_design`` hands a brief to the recipe agent, which works in its own session: it finds datasets
 (``dataset_search``, ``dataset_peek``) and what papers and practice measured (``research_search``,
