@@ -79,8 +79,14 @@ class External:
 
         extra = spec.extra or {}
         n = int(extra.get("gpus") or self.gpus_per_job)
-        if extra.get("gpu"):
-            one = [str(extra["gpu"])]
+        if extra.get("gpu"):  # the person's choice: text (``H100 or H200``) or the list ``_with_train_gpu`` stores
+            g = extra["gpu"]
+            if isinstance(g, str):
+                from opentrain.kernel.trainfile import gpu_list
+
+                one = gpu_list(g)
+            else:
+                one = [str(x) for x in g]
         elif n > 1:
             one = ["H100", "H200", "B200"]
         else:
