@@ -676,7 +676,7 @@ def contamination(state: Path, dataset: str, training_file: Path, extra_text: st
     each row's messages as text (``messages_text``), not its JSON. ``extra_text``: more that the model learned
     from beside the file (a prompt version's own system prompt, with its few-shot examples)."""
     from opentrain.data.datasets import messages_text
-    from opentrain.kernel.integrity import OVERLAP, Copies, boilerplate, ngrams, own_ngrams, own_run, reference_template
+    from opentrain.kernel.integrity import OVERLAP, Copies, ngrams, own_ngrams, own_run, reference_template, template_of
 
     if not training_file.exists() and not extra_text:
         return []
@@ -695,9 +695,7 @@ def contamination(state: Path, dataset: str, training_file: Path, extra_text: st
         prompts.add(norm_text(train_prompts[-1]))
         prompts.update(norm_text(m.get("content") or "") for m in msgs if m.get("role") == "user")
     # an instruction most prompts share is not a leak: learned from prompts only, ignored only in held-out prompts
-    # each side's own instruction too: an evaluation set wrapped in a prompt the training rows never use
-    held_prompts = [prompt_text(r) for r in held_rows]
-    template = boilerplate([*train_prompts, *held_prompts]) | boilerplate(held_prompts)
+    template = template_of([prompt_text(r) for r in held_rows], train_prompts)
     # the references' own format, learned from the held-out references alone, so no training answer adds to it
     answers = reference_template([reference_of(r) or "" for r in held_rows])
     out, short = [], {}

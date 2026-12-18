@@ -320,14 +320,12 @@ def _decontaminate_rows(rows: list[Row], heldout: list[tuple[str, str]]) -> list
     prompt takes out rows whose prompt equals it, normalized, whatever its length. The n-grams come from each
     row's messages as text (``messages_text``), not its JSON."""
     from opentrain.data.datasets import messages_text, norm_text, prompt_text
-    from opentrain.kernel.integrity import Copies, boilerplate, ngrams, own_ngrams, own_run, reference_template, shed
+    from opentrain.kernel.integrity import Copies, ngrams, own_ngrams, own_run, reference_template, shed, template_of
 
     lines = [messages_text(ex.get("messages")) for _, ex in rows]
     # an instruction most prompts share is not a leak; learned from prompts only, so a copied answer, however
     # often it repeats, is never mistaken for one, and it is ignored only in held-out prompts
-    # each side's own instruction too: an evaluation set wrapped in a prompt the training rows never use
-    template = boilerplate([*(prompt_text(ex) for _, ex in rows), *(p for p, _ in heldout)]) \
-        | boilerplate([p for p, _ in heldout])
+    template = template_of([p for p, _ in heldout], [prompt_text(ex) for _, ex in rows])
     answers = reference_template([r or "" for _, r in heldout])  # the references' own format, from them alone
     held: list[tuple[set, str]] = []
     runs: dict[int, list[str]] = {}
@@ -423,12 +421,13 @@ def _decontaminate_sealed(rows: list[Row], sealed_texts: list[str]) -> list[Row]
 
 
 def _sealed_template(sealed: list[str], asks: list[str]) -> set[tuple[str, ...]]:
-    """Runs of ``SEALED_N`` words that are a template, not one task: in a fifth or more of the distinct requests
-    on both sides together (``boilerplate``), of the sealed tasks alone, or in half or more of three or more
-    sealed tasks (a few tasks from one generator)."""
-    from opentrain.kernel.integrity import _words, boilerplate
+    """Runs of ``SEALED_N`` words that are a template, not one task: in a fifth or more of the distinct sealed tasks,
+    or of the requests on both sides together when two or more sealed tasks have them too (``template_of``: requests
+    that each wrap one sealed task never make its words a template), or in half or more of three or more sealed
+    tasks (a few tasks from one generator)."""
+    from opentrain.kernel.integrity import _words, template_of
 
-    out = boilerplate([*sealed, *asks], SEALED_N) | boilerplate(sealed, SEALED_N)
+    out = template_of(sealed, asks, SEALED_N)
     if len(sealed) >= 3:
         counts: dict[tuple[str, ...], int] = {}
         for t in sealed:

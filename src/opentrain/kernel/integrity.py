@@ -131,6 +131,19 @@ def boilerplate(texts: list[str], n: int = N) -> set[tuple[str, ...]]:
     return {g for g, c in counts.items() if c >= floor}
 
 
+def template_of(held: list[str], train: list[str], n: int = N) -> set[tuple[str, ...]]:
+    """The template held-out texts are matched without: what ``boilerplate`` finds in the held-out texts alone, and
+    what it finds in both sides together that two or more distinct held-out texts also have. Text only the training
+    side repeats is never the template, however many training rows wrap one held-out item in their own words: that
+    is what a copy repeats. An instruction many held-out items share (a generator's sentence every task carries) is
+    the template still."""
+    counts: dict[tuple[str, ...], int] = {}
+    for w in {tuple(_words(t)) for t in held}:
+        for g in {w[i:i + n] for i in range(len(w) - n + 1)}:
+            counts[g] = counts.get(g, 0) + 1
+    return boilerplate(held, n) | {g for g in boilerplate([*train, *held], n) if counts.get(g, 0) >= 2}
+
+
 def reference_template(refs: list[str]) -> set[tuple[str, ...]]:
     """The answer format held-out references share ("The answer is", a fixed closing line), learned from the
     held-out references alone: a training answer cannot add to it, so however often one is copied it is never

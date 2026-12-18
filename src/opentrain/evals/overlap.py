@@ -61,8 +61,15 @@ def overlap(prompts: list[str], training_file: Path, against: str | None = None)
                 held[g] = held.get(g, 0) + 1
     if not rows:
         return None
-    # the runs half or more of three or more training prompts share (``_common_grams``), among the ones asked about
-    template = _common_grams(prompts) | ({g for g, c in held.items() if c * 2 >= rows} if rows >= 3 else set())
+    # the runs half or more of three or more eval prompts share (``_common_grams``), or half or more of three or more
+    # training prompts when two or more eval prompts have them too: training rows wrapping one eval prompt never
+    # make its words a template (``integrity.template_of``)
+    shared: dict[str, int] = {}
+    for grams in {frozenset(a) for a in asked}:
+        for g in grams:
+            shared[g] = shared.get(g, 0) + 1
+    template = _common_grams(prompts) | ({g for g, c in held.items() if c * 2 >= rows and shared[g] >= 2}
+                                         if rows >= 3 else set())
     exact = near = 0
     for p, grams in zip(prompts, asked):
         if norm_text(p) in same:

@@ -166,6 +166,23 @@ def test_a_held_out_prompt_copied_into_many_training_rows_is_not_learned_as_the_
     assert not boilerplate([prompt] * 11 + [words(500 + i) for i in range(19)])
 
 
+def test_training_rows_wrapping_one_held_out_prompt_in_their_own_words_are_leaks(tmp_path):
+    """Six training rows each wrapping the same held-out prompt in different words once made it the template (in
+    five or more distinct prompts), so none was dropped and the gate passed them. Training-side text is a template
+    only when two or more held-out prompts have it too."""
+    ds = dsm.Datasets(tmp_path)
+    ds.add("w", [{"prompt": words(i), "completion": "x"} for i in range(20)], heldout=0.5)
+    prompt = dsm.prompt_text(ds.heldout_rows("w")[0])
+    wraps = ["Please answer: {}", "{} Thanks!", "Quick one.\n{}", "Context first. {} Be brief.", "Q: {}", "{} (again)"]
+    ds.add("w", [{"prompt": w.format(prompt), "completion": "y"} for w in wraps], heldout=0.0)
+    f = tmp_path / "leaky.jsonl"
+    f.write_text("".join(json.dumps({"messages": r["messages"]}) + "\n" for r in ds.rows("w")))
+    assert evals.contamination(tmp_path, "w", f)  # the gate sees them
+    m, msgs = build(ds, tmp_path, "w")
+    step = next(s for s in m["recipe_steps"] if s["step"] == "decontaminate")
+    assert step["dropped"] == 6 and not any(prompt in json.dumps(x) for x in msgs)
+
+
 def test_a_short_held_out_prompt_takes_out_its_training_twin(tmp_path):
     ds = dsm.Datasets(tmp_path)
     ds.add("s", [{"prompt": f"capital of country {i}?", "completion": "x"} for i in range(20)], heldout=0.5)
