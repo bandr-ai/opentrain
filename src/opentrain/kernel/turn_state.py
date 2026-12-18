@@ -27,6 +27,7 @@ def turn_state(project: Any, sid: str) -> str:
         parts.append(spend_text(project, sid))
     except Exception:  # noqa: BLE001 - the state line is a help, never a reason to fail a turn
         pass
+    parts += limits_left(project, sid)
     try:
         from opentrain.kernel import idle
 
@@ -61,7 +62,31 @@ def turn_state(project: Any, sid: str) -> str:
     return ", ".join(parts) + "]"
 
 
-SEEN_AS_USER = ("user", "synthetic", "compaction")
+def limits_left(project: Any, sid: str) -> list[str]:
+    """Time left of a timed run and money left under a spend limit the person set, only when there is one: with
+    no deadline and no limit nothing is said (there is no default cap)."""
+    out: list[str] = []
+    try:
+        from opentrain.kernel import autonomy
+
+        left = autonomy.time_left(project, sid)
+        if left is not None:
+            out.append("time up" if left <= 0 else f"{autonomy.say_left(left)} left of the time limit")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from opentrain.kernel.spend import chat_run_id, limit, room
+
+        run_id = chat_run_id(project, sid)
+        cap = limit(project.state, run_id)
+        if cap is not None:
+            out.append(f"${room(project.state, run_id) or 0:.2f} left of the ${cap:.2f} spend limit the person set")
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+SEEN_AS_USER =("user", "synthetic", "compaction")
 """Stored message roles the model reads as a user message."""
 
 

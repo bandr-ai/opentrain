@@ -300,8 +300,11 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
                                   "first held-out eval"}
     sample_cols = sorted(raws[0].keys())[:20] if raws and isinstance(raws[0], dict) else []
     out = {**r, "columns_seen": sample_cols}
-    if (hf or kaggle) and total >= remote_limit:
-        out["note"] = f"took the first {remote_limit} rows of the source; pass limit to take more (up to 50,000)"
+    remote = bool(hf or kaggle or (path and sources.is_remote(path)))
+    if remote and total >= remote_limit:  # a URL or bucket is read up to the cap as a hub dataset is
+        out["note"] = (f"took the first {remote_limit} rows of the source; it may have more"
+                       + (f" (limit={limit} asked; at most 50,000 are read)" if limit and int(limit) > 50_000
+                          else "; pass limit to take more (up to 50,000)"))
     elif path and limit and total > int(limit):
         out["note"] = f"took {limit} of the file's {total} rows"
     dup = int(r.get("duplicates") or 0)
