@@ -470,8 +470,12 @@ class Runner:
         said = f" and cancelled {len(stopped)} running job{'s' if len(stopped) != 1 else ''} ({', '.join(stopped)})" \
             if stopped else ""
         cost = float(self.project.session(sid).get("cost") or 0)
-        self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat"), delivery="queue",
-                    synthetic=True, hidden=True)
+        try:
+            differs = autonomy.differs_line(self.project, sid)
+        except Exception:  # noqa: BLE001 - the report is asked for whatever the plan says
+            differs = ""
+        self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat") + differs,
+                    delivery="queue", synthetic=True, hidden=True)
         return {"stopped_jobs": stopped}
 
     def _timed_continue(self, sid: str) -> None:

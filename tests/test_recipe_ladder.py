@@ -31,6 +31,11 @@ def test_the_agent_picks_the_rungs_and_their_order_from_what_the_recipe_has():
         L.rungs(["prompt", "sft"], None)
     with pytest.raises(L.LadderError, match="twice"):
         L.rungs(["prompt", "sft"], ["sft", "sft"])
+    # the filed design's own method is a rung only when the design is custom
+    assert L.available(["prompt", "sft"], custom=True) == ["prompt", "gepa", "sft", "custom"]
+    assert L.rungs(["sft"], ["custom", "sft"], custom=True) == ["custom", "sft"]
+    with pytest.raises(L.LadderError, match="custom is not a rung"):
+        L.rungs(["prompt", "sft"], ["custom"])
     nothing = {"better": False, "decided": True, "rows": 40, "ci": (-0.1, 0.02)}
     assert L.judge("sft", 0.5, nothing, "v1", None)[2] is True  # stops by default
     said, new, stop = L.judge("sft", 0.5, nothing, "v1", None, on_no_gain="continue")
@@ -122,7 +127,7 @@ def _climb(t, **inp):
     inp.setdefault("rungs", ["prompt", "gepa", "sft"])
     inp.setdefault("why", "few rows and a callable base: the prompt rungs first, then SFT")
     out = _call(t.c, "run", action="ladder", name="yn", model="fake/task", settings={"gepa": {"budget": 30,
-                "reflection_model": "fake/reflect"}}, **inp)
+                "reflection_model": "fake/reflect"}, **inp.pop("settings", {})}, **inp)
     jid = out.split("job ")[1].split(":")[0]
     job = json.loads(t.c.post("/api/outside/call", {"name": "job_wait", "input": {"job_id": jid,
                                                                                     "timeout": 120}})["output"])
@@ -255,3 +260,82 @@ def test_a_prompt_only_ladder_is_not_stopped_by_checks_only_training_needs(ladde
     r = ladder.c.post("/api/outside/call", {"name": "run", "input": {
         "action": "ladder", "name": "yn", "model": "fake/task", "rungs": ["prompt", "sft"], "why": "w"}})
     assert r["is_error"] and "not imported yet" in r["output"] and checked == ["yn"]
+
+
+def _file_design(t, method: str = "custom", how: str = "its own NeMo script on one A100") -> None:
+    """The chat's recipe as `recipe design` files it: the design itself, and the training recipe set from it."""
+    from opentrain.recipes.recipe import intend
+
+    pub = {"id": "d1", "kind": "dataset", "base_model": "Qwen/Qwen2.5-0.5B-Instruct", "how": how, "datasets": [],
+           "data_recipe": {}, "training": {"method": method, "settings": {}, "why": "the paper's own method"}}
+    t.project.store.update("session", t.sid, {"metadata": {"recipe_design": {"recipe": pub}}})
+    intend(t.project, t.sid, "training", {"name": "d1", "method": method, "design": "d1"}, replace=True)
+
+
+def test_a_custom_design_is_a_rung_run_as_its_own_command_and_scored_on_the_dev_slice(ladder, monkeypatch, tmp_path):
+    """A custom design runs as the ladder's custom rung: its command gets the training rows without the dev slice,
+    the weights it writes become a version scored on the same dev slice, and it runs even after a rung before it
+    stopped the climb."""
+    from opentrain.evals.registry import Registry
+    from opentrain.kernel.tools import data as D
+    from opentrain.kernel.tools import train as T
+
+    monkeypatch.setattr(complete_mod, "_provider", _provider("Be brief."))
+    _file_design(ladder)
+
+    async def broken(ctx, name, **kw):
+        raise RuntimeError("the trainer is down")
+
+    registered = []
+
+    def register(ctx, source, base_model=None, kind="auto", dataset=None):
+        registered.append((source, dataset))
+        return {"version": Registry(ctx.project.state).add(run_id=None, base_model="Qwen/Qwen2.5-0.5B-Instruct",
+                                                           backend="fake", checkpoint=source, dataset=dataset).version}
+
+    monkeypatch.setattr(D, "dataset_train", broken)
+    monkeypatch.setattr(T, "version_register", register)
+    ladder.plan("ladder", 2.0)
+    r = ladder.c.post("/api/outside/call", {"name": "dataset_ladder", "input": {
+        "name": "yn", "model": "fake/task", "rungs": ["sft", "custom"], "why": "w"}})
+    assert r["is_error"] and "settings.custom {command" in r["output"] and "NeMo script" in r["output"]
+    seen = tmp_path / "rows.jsonl"
+    res, jid = _climb(ladder, rungs=["sft", "custom"], why="SFT as the bar, then the designed method",
+                      settings={"custom": {"command": f'cp "$OPENTRAIN_LADDER_TRAIN" {seen}', "weights": "me/lora"}})
+    by = {r["rung"]: r for r in res["rungs"]}
+    assert by["sft"]["decision"].startswith("failed") and "custom, the filed design's rung, still runs" in \
+        by["sft"]["decision"]
+    assert by["custom"]["score"] == 1.0 and res["winner"]["rung"] == "custom" and registered == [("me/lora", "yn")]
+    dev = set(ladder.project.store.get("job", jid)["dev_ids"])
+    trained = {json.loads(line)["id"] for line in seen.read_text().splitlines()}
+    from opentrain.data.datasets import Datasets
+
+    rows = Datasets(ladder.project.state).rows("yn")
+    assert by["custom"]["rows"] == len(dev) and not trained & dev and len(trained) == len(rows) - len(dev)
+    cmd = next(j for j in ladder.project.store.find("job") if j.get("kind") == "command")
+    assert cmd["under"] == jid and cmd["id"] in by["custom"]["jobs"]
+    assert ladder.project.store.get("job", jid)["designed"] == "custom"
+
+
+def test_the_plan_records_how_it_differs_from_the_filed_design(ladder, monkeypatch):
+    """Set against a custom design, a plan that trains plain SFT shows the difference and the reason on the plan
+    the person approves; a ladder with the custom rung, or a command step that runs the method, does not."""
+    _file_design(ladder)
+    out = _call(ladder.c, "plan_set", recipe="d1", steps=[{"kind": "train", "label": "SFT", "method": "sft",
+                                                           "estimate_usd": 1.0}], differs_why="the script needs a GPU")
+    assert out["differs"] == {"items": [{"part": "method", "design": "custom", "plan": "sft"}],
+                              "why": "the script needs a GPU"}
+    assert not out["approved"]  # recorded, not refused
+    again = _call(ladder.c, "plan_set", recipe="d1", steps=[{"kind": "train", "label": "SFT", "method": "sft",
+                                                             "estimate_usd": 1.0}])
+    assert again["differs"]["why"] == "the script needs a GPU"  # the same difference keeps its reason
+    for steps in ([{"kind": "ladder", "label": "climb", "rungs": ["sft", "custom"], "estimate_usd": 1.0}],
+                  [{"kind": "command", "label": "its script", "implements": ["method"], "estimate_usd": 1.0}]):
+        assert "differs" not in _call(ladder.c, "plan_set", recipe="d1", steps=steps)
+    _call(ladder.c, "plan_set", recipe="d1", steps=[{"kind": "command", "label": "data prep", "implements": "data",
+                                                     "estimate_usd": 1.0}])
+    shown = _call(ladder.c, "plan_show")
+    assert shown["differs"]["items"][0]["part"] == "method" and shown["steps"][0]["implements"] == ["data"]
+    from opentrain.kernel.autonomy import differs_line
+
+    assert "method: custom in the design" in differs_line(ladder.project, ladder.sid)

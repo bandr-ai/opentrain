@@ -274,3 +274,15 @@ def test_parallel_group_records_intent_without_starting_jobs(tmp_path):
     assert all(s["state"] == "planned" for s in shown["steps"])
     with pytest.raises(plan.PlanError, match="parallel_group"):
         plan.set_plan(p, "ses_a", "parallel", [dict(steps[0], parallel_group=True)])
+
+
+def test_how_the_plan_differs_from_the_design_is_shown_and_kept_with_the_approval(tmp_path):
+    p = _project(tmp_path)
+    differs = [{"part": "method", "design": "custom", "plan": "sft"}]
+    shown = plan.set_plan(p, "ses_a", "own-model", [{**STEPS[2], "method": "sft"}], differs=differs,
+                          differs_why="the person asked for SFT first")
+    assert shown["differs"] == {"items": differs, "why": "the person asked for SFT first"}
+    assert shown["steps"][0]["method"] == "sft" and not shown["approved"]  # a record: nothing waits on it
+    approved = plan.approve(p, "ses_a")
+    assert approved["approvals"][-1]["differs"]["items"] == differs
+    assert "differs" not in plan.set_plan(p, "ses_a", "own-model", STEPS)  # the same as the design: nothing shown

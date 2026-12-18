@@ -2,10 +2,11 @@
 
 Rungs: ``prompt`` (a hand-written system prompt on the base model), ``gepa`` (GEPA rewrites it from graded
 answers), ``sft``, ``opd``, ``rejection`` and ``rl`` where the dataset's recipe has them (a same-family teacher,
-a grader that runs in the training loop). Which of them suit this person's data, model and goal is the
-agent's call, made with its reasons; the prompt rungs, when asked for, run first and together as the bar, and
-the training rungs run in the order given. ``run ladder`` (``kernel/tools/ladder.py``) runs each as an ordinary
-job; this module holds the rules that measure them.
+a grader that runs in the training loop), and ``custom`` when the chat's filed design is a method OpenTrain has
+no built-in for (its own script, run as a command, its weights scored like any rung's). Which of them suit this
+person's data, model and goal is the agent's call, made with its reasons; the prompt rungs, when asked for, run
+first and together as the bar, and the training rungs run in the order given. ``run ladder``
+(``kernel/tools/ladder.py``) runs each as an ordinary job; this module holds the rules that measure them.
 
 Every decision is made on a dev slice: training rows kept out of every rung's training (GEPA's and SFT's
 alike), scored against the best so far, row by row (the gate's paired test, ``stats.paired_test``: exact for
@@ -17,8 +18,8 @@ A rung's comparison ends one of three ways: better beyond chance (the new best),
 too small to tell; the climb goes on, and the table says so instead of "no gain"). The climb stops when a rung
 meets the goal. A training rung decided no better
 stops it too unless the plan said to go on (``on_no_gain: "continue"``: SFT that adds nothing does not always
-mean RL will not). The two prompt rungs are the bar, not a reason to stop: a prompt that does not help says
-nothing about training.
+mean RL will not), or the filed design's own rung is still to run. The two prompt rungs are the bar, not a
+reason to stop: a prompt that does not help says nothing about training.
 """
 
 from __future__ import annotations
@@ -27,8 +28,10 @@ import hashlib
 import re
 from typing import Any
 
-ORDER = ("prompt", "gepa", "sft", "opd", "rejection", "rl")
+ORDER = ("prompt", "gepa", "sft", "opd", "rejection", "rl", "custom")
 """Every rung, simplest first: how the rungs are listed, not the order they run in."""
+CUSTOM = "custom"
+"""The filed design's own method (``recipes.design.CUSTOM``): a rung only when the design is custom."""
 PROMPT = ("prompt", "gepa")
 DEV_ROWS = (30, 100)
 """The most and the usual fewest training rows a dev slice takes (a quarter of them in between): under 30
@@ -41,14 +44,15 @@ class LadderError(ValueError):
     pass
 
 
-def available(plan: list[str]) -> list[str]:
-    """The rungs a recipe ``plan`` has (``prompt`` in it: the base model can be called)."""
-    return [r for r in ORDER if r in plan or (r == "gepa" and "prompt" in plan)]
+def available(plan: list[str], custom: bool = False) -> list[str]:
+    """The rungs a recipe ``plan`` has (``prompt`` in it: the base model can be called), and ``custom`` when the
+    chat's filed design is custom (``custom``)."""
+    return [r for r in ORDER if r in plan or (r == "gepa" and "prompt" in plan) or (r == CUSTOM and custom)]
 
 
-def rungs(plan: list[str], asked: list[str] | None) -> list[str]:
+def rungs(plan: list[str], asked: list[str] | None, custom: bool = False) -> list[str]:
     """The rungs the agent asked for, in its order; each must be one the recipe has, and none twice."""
-    have = available(plan)
+    have = available(plan, custom)
     if not asked:
         raise LadderError(f"name the rungs to climb, in order, and why: this dataset has {', '.join(have)}. Which "
                           "suit it depends on its rows, the base model and the goal")

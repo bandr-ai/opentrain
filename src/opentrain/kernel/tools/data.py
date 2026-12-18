@@ -784,8 +784,9 @@ def refuse_custom(t: dict[str, Any], method: str | None, what: str) -> None:
     if t.get("method") == "custom" and not method:
         raise ToolError(f"Not started: this chat's recipe {t.get('variant') or t.get('design') or t.get('name') or ''} "
                         "is custom: it runs its own script, not a built-in method (see `recipe show`, its `how`). Run "
-                        "it with `run command`, or pass method (sft, rejection, rl, opd, prompt) to train a built-in "
-                        f"one on {what} instead.")
+                        "it with `run command` or as the custom rung of `run ladder`, or pass method (sft, rejection, "
+                        f"rl, opd, prompt) to train a built-in one on {what} instead (a difference from the design, "
+                        "shown on the plan).")
 
 
 def refuse_unimported(ctx: ToolContext, name: str) -> None:
@@ -1247,6 +1248,12 @@ def filed_design(ctx: ToolContext) -> dict[str, Any] | None:
     return (meta.get("recipe_design") or {}).get("recipe") or None
 
 
+def designed_method(ctx: ToolContext) -> tuple[str | None, str]:
+    """The filed design's method and, for a custom one, its ``how``: (None, "") with nothing filed."""
+    pub = filed_design(ctx) or {}
+    return (pub.get("training") or {}).get("method") or None, str(pub.get("how") or "")
+
+
 def run_credit(ctx: ToolContext, method: str, call: dict[str, Any] | None = None) -> tuple[str | None, dict[str, Any]]:
     """The recipe a run starting now is scored as, from what it actually trains with: the chat's recipe (its
     method, settings and data recipe) and the call's own overrides, compared with the design. None without one."""
@@ -1290,6 +1297,67 @@ def differs_from_design(ctx: ToolContext, method: str, base_model: str | None, r
     if "data_recipe" in changes:
         out.append(f"data recipe: {json.dumps(pub.get('data_recipe') or 'the default', default=str)[:160]} in the "
                    f"design, {json.dumps(data or 'the default', default=str)[:160]} in the run")
+    return out
+
+
+def plan_differs(ctx: ToolContext, steps: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """How a plan about to be set differs from the recipe this chat filed, ``{part, design, plan}`` each: the
+    method its steps train with (a train step's ``method``, else the chat's recipe; a ladder step's ``rungs``; a
+    command step that ``implements`` the method runs the design's own), the base model, the data recipe, and
+    designed datasets or parts left out. Empty with nothing filed. A record for the plan, never a refusal."""
+    from opentrain.recipes.recipe import get as chat_recipe
+
+    pub = filed_design(ctx)
+    if not pub:
+        return []
+    designed = (pub.get("training") or {}).get("method")
+    r = chat_recipe(ctx.project, ctx.session_id)
+    chat_method, data = (r.get("training") or {}).get("method"), r.get("data") or {}
+    methods: list[str] = []
+    unnamed = False
+    for s in (s for s in steps or [] if isinstance(s, dict)):
+        kind = s.get("kind")
+        if kind == "train":
+            methods.append(str(s.get("method") or chat_method or "sft"))
+        elif kind == "prompt":
+            methods.append("prompt")
+        elif kind == "ladder":
+            rungs = s.get("rungs")
+            rungs = [rungs] if isinstance(rungs, str) else rungs if isinstance(rungs, list) else []
+            methods += ["prompt" if x in ("prompt", "gepa") else str(x) for x in rungs]
+            unnamed = unnamed or not rungs
+        elif kind == "command":
+            parts = s.get("implements")
+            if "method" in ([parts] if isinstance(parts, str) else parts or []):
+                methods.append(str(designed))
+    out = []
+    trains = methods or unnamed
+    if designed and trains and designed not in methods:
+        said = ", ".join(dict.fromkeys(methods))
+        if unnamed:
+            said = (f"{said}; " if said else "") + "a ladder step whose rungs are not named"
+        out.append({"part": "method", "design": designed, "plan": said})
+    elif designed and not trains and any(isinstance(s, dict) and s.get("kind") == "command" for s in steps or []):
+        out.append({"part": "method", "design": designed, "plan": "no step says it runs it (a command step's "
+                    "implements)"})
+    try:
+        base = _tf(ctx).base_model
+    except Exception:  # noqa: BLE001 - no Trainfile yet: nothing to compare
+        base = None
+    if pub.get("base_model") and base and pub["base_model"] != base:
+        out.append({"part": "base model", "design": pub["base_model"], "plan": base})
+    kind = pub.get("kind")
+    if _norm_data(data.get("recipe"), kind) != _norm_data(pub.get("data_recipe"), kind):
+        out.append({"part": "data recipe", "design": json.dumps(pub.get("data_recipe") or "the default",
+                                                                default=str)[:200],
+                    "plan": json.dumps(data.get("recipe") or "the default", default=str)[:200]})
+    named = [d["name"] for d in pub.get("datasets") or [] if isinstance(d, dict) and d.get("name")]
+    listed = " ".join(str(x) for x in data.get("datasets") or [])
+    if data.get("datasets") is not None and (gone := [n for n in named if n not in listed]):
+        out.append({"part": "datasets", "design": ", ".join(named), "plan": "left out: " + ", ".join(gone)})
+    if left := data.get("leave_out"):
+        out.append({"part": "left out", "design": "kept in the design",
+                    "plan": (left if isinstance(left, str) else json.dumps(left, default=str))[:200]})
     return out
 
 
