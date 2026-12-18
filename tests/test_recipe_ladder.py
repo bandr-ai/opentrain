@@ -74,6 +74,27 @@ def test_the_goal_and_the_decisions():
     assert not hasattr(L, "fits")  # money never decides whether a rung runs
 
 
+def test_the_ladder_stops_only_where_the_gate_would_not_promote():
+    """The gate's floor is 5 points or a quarter of the headroom, whichever is less; the ladder ruled out a fixed 5,
+    so a gain the gate would promote near the top (2 points at a 92% baseline) stopped the climb as "no gain"."""
+    from opentrain.evals.rule import Rule
+    from opentrain.recipes.ledger import paired
+
+    ids = [f"r{i}" for i in range(100)]
+    base = {i: float(n < 92) for n, i in enumerate(ids)}
+    cand = {i: float(n < 94) for n, i in enumerate(ids)}  # two more rows right: +2 points
+    vs = paired(cand, base)
+    assert Rule().floor(0.92) == 0.02 and not vs["better"] and 0.02 <= vs["ci"][1] < 0.05
+    said, new, stop = L.judge("sft", 0.94, vs, "v1", None)
+    assert not vs["decided"] and not stop and said.startswith("undecided")
+    # at 50% the gate's floor is the full 5 points: a gain ruled out under it is decided, and stops the climb
+    half = {i: float(n % 2) for n, i in enumerate(ids)}
+    flat = paired(half, half)
+    assert flat["decided"] and L.judge("sft", 0.5, flat, "v1", None)[2]
+    # a promote line that named its own size is the bar the ladder decides by too
+    assert paired(cand, base, rule=Rule(min_gain=0.1, gain_set=True))["decided"]
+
+
 # ---------------------------------------------------------------------- the ladder on a live server
 
 

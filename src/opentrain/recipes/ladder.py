@@ -14,8 +14,9 @@ pass/fail rows). The sealed held-out rows are never read here; only the winner i
 usual: picked on dev, confirmed once on held-out, so the gate counts it as one try.
 
 A rung's comparison ends one of three ways: better beyond chance (the new best), no gain worth climbing for
-(the interval rules out a gain of ``rule.MIN_GAIN``: a training rung stops the climb), or undecided (the dev slice is
-too small to tell; the climb goes on, and the table says so instead of "no gain"). The climb stops when a rung
+(the interval rules out the gain the gate would promote, its size floor for that baseline, ``rule.Rule.floor``: a
+training rung stops the climb), or undecided (the dev slice is too small to tell; the climb goes on, and the table
+says so instead of "no gain"). The climb stops when a rung
 meets the goal. A training rung decided no better
 stops it too unless the plan said to go on (``on_no_gain: "continue"``: SFT that adds nothing does not always
 mean RL will not), or the filed design's own rung is still to run. The two prompt rungs are the bar, not a

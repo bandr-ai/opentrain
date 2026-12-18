@@ -324,13 +324,14 @@ class _Climb:
 
     def judge(self, row: dict[str, Any], bar: dict[str, Any]) -> tuple[bool, bool]:
         """Decide ``row`` against the best so far; (new best, stop). Records it in the recipe ledger."""
+        from opentrain.kernel.tools.data import _tf
         from opentrain.recipes import ladder as L
         from opentrain.recipes.ledger import paired
 
         if row.get("error"):
             row["decision"] = f"failed: {row['error']}"
             return False, row["rung"] not in L.PROMPT
-        row["vs"], row["bar"] = paired(row["scores"], bar["scores"]), bar["version"]
+        row["vs"], row["bar"] = paired(row["scores"], bar["scores"], rule=_tf(self.ctx).gate), bar["version"]
         row["decision"], new, stop = L.judge(row["rung"], row["score"], row["vs"], bar["version"], self.goal,
                                              self.on_no_gain)
         self.ledger(row, bar)
