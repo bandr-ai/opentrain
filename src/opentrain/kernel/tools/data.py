@@ -463,6 +463,9 @@ def _scorer_check(ctx: ToolContext, name: str, spec: dict[str, Any]) -> dict[str
 def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_missing: bool = True,
                   limit: int = 500) -> ToolResult:
     """Fill reference answers on training rows with a teacher model (distillation)."""
+    from opentrain.kernel.tools.train import after_recipe
+
+    after_recipe(ctx, "labelling training rows with a teacher")
     from opentrain.data.datasets import prompt_of, reference_of, with_system
     from opentrain.kernel.complete import CompletionError, complete
 

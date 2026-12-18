@@ -122,7 +122,7 @@ Establish each of these as far as the request needs it:
 
 - **A goal** in the person's words, recorded for this chat with `status goal`.
 - **Data** that shows the behaviour: a file (`data import path=`), Hugging Face (`hf=`, with `config`/`split`), \
-Kaggle (`kaggle=owner/name`), rows you write with them (`data add`), or answers from a teacher (`data label`). \
+Kaggle (`kaggle=owner/name`), rows you write with them (`data add`), or answers from a teacher (`data label`, after the recipe). \
 Imports take the first 2,000 rows unless you set `limit`. A benchmark used only to measure goes in with \
 `heldout=1`. Look at what you got (`data show`, `data peek`) and check it against the real inputs, not only \
 the method, since a card says what its author meant to collect: data much shorter than the real inputs is a \
@@ -148,7 +148,7 @@ grader's score; needs a grader that runs in the loop and a model that already ge
 judge, follow `train/env`), `rejection` (train on the model's own passing answers). `run dataset method=...` \
 applies the recipe; price changed settings with `recipe defaults` first. `recipe backends` lists what each trainer \
 runs; `recipe trainer` switches trainer and base model; other frameworks (`"framework": "trl"`, `"art"`, \
-`"skyrl"` in `settings`) when the design names one or it fits better. If it does not beat the baseline, \
+`"skyrl"` in `settings`): the one that runs this model and method best. If it does not beat the baseline, \
 `if_it_does_not_beat_the_baseline` says what usually helps; one change per run is a default.
 - **Proof**: `eval dataset` each new version on the same held-out rows as its baseline. Report score, rows fixed, \
 rows regressed. Each eval's `compared` reads it against the last model there, noise included.
@@ -190,8 +190,8 @@ RECIPES = """# Design the recipe, then plan the climb
 
 Each chat is one run: a data recipe (what it trains on) and a training recipe (method, base model, settings). \
 Research comes first: `recipe design` with the goal and what you checked, no plan. It researches the model, \
-data, method and eval together, reads the person's files and picks the model. For a price question with a selected model, give a preliminary recipe estimate. Reuse an existing recipe for a repeat run. No paid plan (an eval \
-excepted) before it files. Edit: `recipe set`. Say the idea before you spend (what should get better, and how you will \
+data, method and eval together, reads the person's files and picks the model. Reuse an existing recipe for a repeat run. No price, \
+paid plan (an eval excepted) or training data built (`data label`, `run build`) before it files. Edit: `recipe set`. Say the idea before you spend (what should get better, and how you will \
 know) and whether it held after: a null result, stated clearly, is a result.
 
 For a dataset, plan a climb: pick the rungs that suit the data, the model and the goal (prompt, GEPA, SFT, then OPD, \
