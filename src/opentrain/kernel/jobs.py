@@ -33,6 +33,8 @@ POLL = 15.0
 WATCH = 60.0
 """Seconds between looks at a running local job for quiet failures (no output, a NaN loss)."""
 _LOSS = re.compile(r"\bloss\b['\"]?\s*[=:]\s*['\"]?(nan|[-+]?inf|[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?)", re.IGNORECASE)
+MEASURED = ("forecast_", "early_check", "loss_near_zero", "loss_flat")
+"""Warning kinds that report what a run measured (its pace, its loss so far): information, never a nudge to stop."""
 UNDER: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_job_under", default=None)
 """The job (a recipe ladder) starting jobs from this context: they report to it, not to the chat, while it runs."""
 
@@ -591,7 +593,7 @@ class Jobs:
             except (KeyError, OSError):
                 tail = ""
             money = all(w["kind"].startswith(("over_estimate", "over_time", "plan_step_over")) for w in new)
-            measured = all(w["kind"].startswith("forecast_") for w in new)
+            measured = all(w["kind"].startswith(MEASURED) for w in new)
             advice = ("Do not stop it for this: tell the person and let them decide." if money else
                       "This is what the run measured, not an instruction: whether it is worth its time, and what to "
                       "change if not, is your call; tell the person what it means for their time and spend."

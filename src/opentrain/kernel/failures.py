@@ -220,6 +220,8 @@ def smoke_result(job: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
            "gpu": status.get("gpu") or rt.get("device"),
            **{k: seen[k] for k in ("tokens_per_s", "utilization") if seen.get(k) is not None}}
     out["passed"] = status.get("state") == "succeeded" and (sane or not losses)
+    if notes := teaches_little(losses, job.get("method")):  # a note beside the verdict, never a reason to fail
+        out["loss_note"] = "; ".join(w["text"] for w in notes)
     return out
 
 
@@ -229,7 +231,8 @@ def smoke_note(result: dict[str, Any]) -> str:
     loss = (f", loss {result['loss_first']:.3f} → {result['loss_last']:.3f}" if result.get("loss_last") is not None
             else "")
     verdict = "passed: the full run may go ahead" if result.get("passed") else "did not pass: fix this before the full run"
-    return f"Smoke run {verdict} ({sps}{mem}{loss})."
+    note = f" Note: {result['loss_note']}." if result.get("loss_note") else ""
+    return f"Smoke run {verdict} ({sps}{mem}{loss}).{note}"
 
 
 # ------------------------------------------------------------------ quiet failures while a job runs
@@ -250,6 +253,8 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
         head, tail = sum(curve[:5]) / 5, sum(curve[-5:]) / 5
         if math.isfinite(head) and tail > head * 1.2:
             out.append({"kind": "loss_rising", "text": f"loss rising: {head:.3f} at the start → {tail:.3f} lately"})
+    if not (isinstance(loss, (int, float)) and not math.isfinite(loss)) and not job.get("reward_curve"):
+        out += teaches_little(curve, job.get("method"))
     out += overruns(job, status.get("cost_usd") or job.get("cost_usd"))
     if not is_smoke(job):
         started = (job.get("time") or {}).get("started")
@@ -261,6 +266,48 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
     if isinstance(saved, (int, float)) and isinstance(every, (int, float)) and now - saved > 2 * every:
         out.append({"kind": "saves_stopped", "text": f"no save for {int((now - saved) // 60)} min (every "
                                                     f"{int(every // 60)} min expected)"})
+    return out
+
+
+NEAR_ZERO_LOSS = 0.1
+"""A next-token loss is the mean negative log-probability of each right token, so a loss L means the model already
+gives the right token about exp(-L) of its probability: below 0.1 that is over 90% before training, and the rows
+have little left to teach (the answer in the prompt, rows the base model already writes, a mask that leaves only
+easy tokens). The one fixed number here, derived from what the loss means rather than from any model or task."""
+FLAT_SHARE = 0.05
+"""A curve is flat when its start-to-end change is within its own step-to-step noise and under this share of
+where it started: what is left after the noise is too small to call learning."""
+FLAT_AFTER = 10
+"""Loss readings before a curve is judged flat (as for a rising loss): fewer cannot tell a trend from noise."""
+
+
+def teaches_little(losses: list[float], method: str | None = None) -> list[dict[str, str]]:
+    """Signs the training loss says the data teaches little: it starts near zero, or it stays flat (judged
+    against the curve's own noise, ``FLAT_SHARE``). A note for the agent, never a stop. Only for a next-token
+    loss: an RL method's loss, or any curve with a negative value, is not one, and nothing is said."""
+    if method not in (None, "", "sft") or not losses or any(not math.isfinite(x) or x < 0 for x in losses):
+        return []
+    out: list[dict[str, str]] = []
+    k = min(3, len(losses))
+    head = sum(losses[:k]) / k
+    if len(losses) >= 2 and head < NEAR_ZERO_LOSS:
+        out.append({"kind": "loss_near_zero",
+                    "text": f"training loss starts at {head:.3f}: if it is a next-token loss, the model already "
+                            f"gives the right tokens about {math.exp(-head):.0%} of their probability before "
+                            "training, so these rows teach little. Look at a few rows (is the answer in the prompt? "
+                            "does the base model already write them? are only easy tokens trained?)"})
+    if len(losses) >= FLAT_AFTER:
+        third = max(3, len(losses) // 3)
+        first, last = sum(losses[:third]) / third, sum(losses[-third:]) / third
+        steps = sorted(abs(b - a) for a, b in zip(losses, losses[1:]))
+        noise = steps[len(steps) // 2]
+        change = abs(first - last)
+        if first > 0 and change <= noise and change < FLAT_SHARE * first:
+            out.append({"kind": "loss_flat",
+                        "text": f"training loss is flat: {first:.3f} over its first {third} readings, {last:.3f} "
+                                f"over its last {third}, a change within its own step-to-step noise ({noise:.3f}) "
+                                f"and under {FLAT_SHARE:.0%} of the start. The data may teach little, or the "
+                                "learning rate or the loss mask leaves nothing to learn"})
     return out
 
 

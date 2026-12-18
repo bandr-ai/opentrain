@@ -41,14 +41,20 @@ def run_sft(store: JobStore, job: dict[str, Any]) -> None:
         store.log(jid, line)
 
     tokenizer = AutoTokenizer.from_pretrained(job["tokenizer"])
-    datums, lengths = [], []
+    datums, lengths, cut, cut_trained = [], [], 0, 0
     for row in read_examples(spec.data):
         tokens, weights = hf_supervised_tokens(tokenizer, hf_messages(row["messages"]), row.get("tools"))
+        if len(tokens) > spec.max_tokens:  # cut at max_tokens below: counted so the log says what was lost
+            cut += 1
+            cut_trained += int(sum(1 for x in weights[spec.max_tokens:] if x > 0))
         inp, target, w = datum_parts(tokens, weights, spec.max_tokens)
         datums.append(sdk.Datum(model_input=sdk.ModelInput.from_ints(inp),
                                 loss_fn_inputs={"target_tokens": target, "weights": w}))
         lengths.append(len(inp))
     log(f"{len(datums)} examples, {sum(lengths)} tokens per epoch ({job['tokenizer']})")
+    if cut:
+        log(f"{cut} of {len(datums)} examples are longer than max_tokens={spec.max_tokens} and were cut there: "
+            f"{cut_trained} trained (assistant) tokens past the cut are not trained on")
 
     service = sdk.FiretitanServiceClient(api_key=os.environ[KEY_ENV], base_url=TRAIN_URL)
     try:

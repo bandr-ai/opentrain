@@ -69,8 +69,17 @@ class _Progress:
         except re.error as exc:
             raise ToolError(f"progress_regex does not compile: {exc}") from None
         self.last = 0.0
+        self.run: Any = None  # a ScriptRun: steps, loss and memory read from the output (kernel/script_run.py)
+
+    def follow(self, own_progress: bool = False, usd_per_hour: float | None = None) -> _Progress:
+        from opentrain.kernel.script_run import ScriptRun
+
+        self.run = ScriptRun(self.job, own_progress=own_progress, usd_per_hour=usd_per_hour)
+        return self
 
     def line(self, text: str) -> None:
+        if self.run is not None:
+            self.run.line(text)
         m = METRIC.search(text)
         if m and self.job is not None:  # the script's own numbers, charted by name
             vals = {k: float(v) for k, v in re.findall(r"([A-Za-z_][\w.]{0,40})=(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)",
@@ -94,6 +103,8 @@ class _Progress:
             self.job.progress(nums[0] if nums[0] <= 1 else nums[0] / 100)
 
     def tick(self) -> None:
+        if self.run is not None:
+            self.run.flush()
         if not self.files or time.time() - self.last < 5:
             return
         self.last = time.time()
@@ -230,7 +241,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 progress_regex: str | None = None, progress_files: str | None = None, total: int | None = None,
                 attach_pid: int | None = None, log_path: str | None = None, cancel_command: str | None = None,
                 cost_command: str | None = None, kind: str = "command",
-                timeout_minutes: float | None = None, expected_minutes: float | None = None) -> ToolResult:
+                timeout_minutes: float | None = None, expected_minutes: float | None = None,
+                output_dir: str | None = None) -> ToolResult:
     from opentrain.kernel.jobs import fingerprint
     from opentrain.kernel.tools.general import resolve
     from opentrain.kernel.tools.paths import guard
@@ -268,8 +280,14 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     ledger, rid = _record(ctx, cost_usd, title)
     source = cost_source or ("estimate" if paid else None)
 
+    from opentrain.kernel.tools.data import filed_design
+
+    design_base = (filed_design(ctx) or {}).get("base_model")
+
     def work(job: JobContext) -> Any:
-        prog = _Progress(job, cwd, progress_regex, progress_files, total)
+        prog = _Progress(job, cwd, progress_regex, progress_files, total).follow(
+            own_progress=bool(progress_regex or progress_files), usd_per_hour=usd_per_hour)
+        job.note(output_dir=output_dir, design_base_model=design_base)
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=source if source not in (None, "estimate") else None,
                  estimate_usd=cost_usd, reservation=rid, began=time.time(), cancel_command=cancel_command,
@@ -402,14 +420,17 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 job.cost(spent, (cost_source or "billed") if billed else (source or "estimate"), final=True)
             if ledger is not None and rid:
                 ledger.settle(rid, spent)
+        prog.tick()
         if code:
-            raise RuntimeError(f"exit code {code}. Last log lines:\n" + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)))
+            raise RuntimeError(f"exit code {code}. Last log lines:\n" + "\n".join(_jobs(ctx).logs(job.job_id, TAIL))
+                               + "\n" + _report(_jobs(ctx).get(job.job_id), cwd, ctx.project))
         from opentrain.kernel.failures import crash_in_log
 
         crash = crash_in_log(_jobs(ctx).logs(job.job_id, 80))
         if crash:  # exit 0 is not success when the log ends in a crash (a script that swallows its own error)
             raise RuntimeError(f"exit code {code or 0}, but the log ends in a crash: {crash}. Last log lines:\n"
-                               + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)))
+                               + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)) + "\n"
+                               + _report(_jobs(ctx).get(job.job_id), cwd, ctx.project))
         return {"exit": code, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
                 **({"remote": {"app": remote[0], "state": remote[1]}} if remote else {})}
 
@@ -422,7 +443,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         else:
             head = (f"Exit code {r.get('exit')}" if r.get("exit") is not None else "The process ended") + \
                 f" after {r['seconds']:.0f}s"
-        return head + ". Last log lines:\n" + "\n".join(tail)
+        return (head + ". Last log lines:\n" + "\n".join(tail) + "\n"
+                + _report(_jobs(ctx).get(job["id"]), cwd, ctx.project))
 
     try:
         job = _jobs(ctx).start_local(ctx.session_id, kind or "command", title[:120], work, summarize=summary,
@@ -437,6 +459,16 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     if missing := unsafe_image(command, cwd):
         started.output += " " + missing
     return started
+
+
+def _report(j: dict[str, Any], cwd: Path, project: Any) -> str:
+    """The end-of-job report of a script job (kernel/script_run.py); a failed look loses only the report."""
+    from opentrain.kernel.script_run import report
+
+    try:
+        return report(j, cwd, project=project)
+    except Exception as exc:  # noqa: BLE001 - the job's result stands without it
+        return f"(the end-of-job report could not be made: {type(exc).__name__}: {exc})"
 
 
 def unsafe_image(command: str | None, cwd: Path) -> str | None:
@@ -474,7 +506,7 @@ def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> st
     def work(job: JobContext) -> Any:
         job.note(command=command, workdir=str(cwd), pid=pgid, log_path=log_path)
         job.log(f"following what this command left running in the background: {command[:300]}")
-        prog = _Progress(job, cwd, None, None, None)
+        prog = _Progress(job, cwd, None, None, None).follow()
         pos, t0 = 0, time.time()
         while _alive(pgid, True):
             if job.cancel_event.is_set():
@@ -482,14 +514,16 @@ def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> st
                 raise JobCancelled()
             if log_path:
                 pos = _tail_file(cwd / log_path, pos, job, prog, ctx.project)
+            prog.tick()
             time.sleep(2)
         if log_path:
             _tail_file(cwd / log_path, pos, job, prog, ctx.project)
+        prog.tick()
         return {"exit": None, "seconds": round(time.time() - t0, 1)}
 
     def summary(r: Any) -> str:
-        return f"The background processes ended after {r['seconds']:.0f}s. Last log lines:\n" + \
-            "\n".join(jobs.logs(job["id"], TAIL))
+        return (f"The background processes ended after {r['seconds']:.0f}s. Last log lines:\n"
+                + "\n".join(jobs.logs(job["id"], TAIL)) + "\n" + _report(jobs.get(job["id"]), cwd, ctx.project))
 
     job = jobs.start_local(ctx.session_id, "command", f"background: {command[:80]}", work, summarize=summary)
     return job["id"]
@@ -521,7 +555,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
 
     def work(job: JobContext) -> Any:
         job.log(f"the server restarted; following process {pid} again")
-        prog = _Progress(job, workdir, None, None, None)
+        prog = _Progress(job, workdir, None, None, None).follow(usd_per_hour=per_hour)
         pos = log_file.stat().st_size if log_file and log_file.exists() else 0  # lines before are in the log
         stop_meter = job.meter(per_hour / 3600) if per_hour else (lambda: None)
         try:
@@ -539,9 +573,11 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                     raise JobCancelled()
                 if log_file:
                     pos = _tail_file(log_file, pos, job, prog, project)
+                prog.tick()
                 time.sleep(2)
             if log_file:
                 _tail_file(log_file, pos, job, prog, project)
+            prog.tick()
         finally:
             stop_meter()
             spent = (round(per_hour * (time.time() - t0) / 3600, 4)
@@ -556,7 +592,8 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
 
     def summary(r: Any) -> str:
         return (f"The process ended after {r['seconds']:.0f}s (followed again after a server restart). "
-                "Last log lines:\n" + "\n".join(jobs.logs(j["id"], TAIL)))
+                "Last log lines:\n" + "\n".join(jobs.logs(j["id"], TAIL)) + "\n"
+                + _report(jobs.get(j["id"]), workdir, project))
 
     jobs.start_local(j.get("session_id"), "command", j.get("title") or "command", work, summarize=summary,
                      job_id=j["id"])
