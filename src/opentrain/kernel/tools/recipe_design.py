@@ -285,26 +285,30 @@ async def first_search(ctx, asked: list[str], terms: dict[str, list[str]], searc
     batches = first_queries(asked, terms)
     if not batches:
         return []
-    try:
-        got = await asyncio.wait_for(asyncio.gather(*[asyncio.to_thread(one, b) for b in batches],
-                                                    return_exceptions=True), FIRST_WAIT)
-    except Exception:  # noqa: BLE001 - too slow: the researchers search themselves
-        return []
+    tasks = [asyncio.create_task(asyncio.to_thread(one, b)) for b in batches]
+    await asyncio.wait(tasks, timeout=FIRST_WAIT)  # a slow batch does not throw away the ones that came back
+    late = [b for b, t in zip(batches, tasks) if not t.done()]
+    for t in tasks:
+        if not t.done():
+            t.cancel()
     seen: set[str] = set()
     rows = []
-    for g in got:
-        for r in g if isinstance(g, list) else []:
+    for t in tasks:
+        g = t.result() if t.done() and not t.cancelled() and t.exception() is None else []
+        for r in g:
             if r["url"] not in seen:
                 seen.add(r["url"])
                 rows.append(r)
+    slow = [f"The first search got no answer within {FIRST_WAIT:g} s for: {'; '.join(q for b in late for q in b)}."
+            ] if late else []
     if not rows:
-        return []
-    qs = "; ".join(q for b in batches for q in b)
+        return slow
+    qs = "; ".join(q for b in batches if b not in late for q in b)
     out = [f"What a first search found (queries: {qs}). Leads, not evidence; things newer than you know are "
            "probably real:"]
     out += [f"- {r['title'][:120]} ({r['url']})" + (f": {' '.join(r['text'].split())[:220]}" if r["text"] else "")
             for r in rows[:FIRST_RESULTS]]
-    return out
+    return out + slow
 
 
 def research_plan(ctx, questions: Any = None) -> ToolResult:
