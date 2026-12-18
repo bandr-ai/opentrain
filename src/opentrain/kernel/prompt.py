@@ -90,8 +90,9 @@ Common starts have playbooks (skills); load the one that fits and adapt it:
 - **"Here is my data"** (traces, Q&A, documents, a CSV): `data/tasks`; `data/triage` for how good imported \
 answers are.
 - **"Make this model better at X"** with no data: `data/find`.
-- **Thin data** (a few dozen rows, one narrow source, no answers): a `data search` is free and often finds \
-more of the same task; worth one before writing or labelling rows by hand."""
+- **"Research X", "how should I train X"**: `recipe design` (the research team), report its recipe. \
+`research` checks one fact.
+- **Thin data** (a few dozen rows, no answers): a free `data search` often finds more of the task."""
 
 STEPS = """# Steps that cost money
 

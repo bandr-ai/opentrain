@@ -236,3 +236,21 @@ def test_naming_a_design_in_recipe_set_does_not_open_the_gate(tmp_path):
     with pytest.raises(ToolError, match="design is set by `recipe design` only"):
         recipe_set(ctx, training={"design": "made-up"})
     assert not has_recipe(ctx.project, ctx.session_id)
+
+def test_research_asked_for_as_research_goes_to_the_team_not_to_the_agents_own_searches(tmp_path, monkeypatch):
+    """The main agent searching by itself in a chat with no recipe is told a recommendation comes from `recipe design`
+    (the lead, researchers and review); nothing is refused. Once a recipe is filed, or for the research team's own
+    reads, the note is not there."""
+    from opentrain.kernel import prompt
+    from opentrain.kernel.tools import research as T
+    from opentrain.kernel.tools import train
+
+    monkeypatch.setattr(T.R, "search", lambda *a, **k: {"results": []})
+    monkeypatch.setattr(T.R, "read_page", lambda url: ("a model card", "hf-raw-card"))
+    main = _chat(tmp_path, agent="train")
+    assert "recipe design" in T.research_search(main, ["speech model fine-tuning"])["research_team"]
+    assert "recipe design" in T.page_read(main, "https://huggingface.co/example/model")["research_team"]
+    assert "research_team" not in T.research_search(_chat(tmp_path, agent="researcher"), ["speech model"])
+    monkeypatch.setattr(train, "has_recipe", lambda project, sid: True)
+    assert "research_team" not in T.research_search(main, ["an error it has not seen"])
+    assert '"Research X", "how should I train X"**: `recipe design`' in prompt.DEFAULT

@@ -110,12 +110,30 @@ def noting(fn, kind: str | None = None):
     return run
 
 
+TEAM = ("a recommendation (which method, model, data or recipe) comes from `recipe design`: a lead plans the "
+        "questions, researchers read in parallel and a review checks each claim against a page they opened. This "
+        "read checks one fact.")
+"""Said with the main agent's own reads in a chat with no recipe yet, so research asked for as research goes to the
+team and not to one agent's searches."""
+
+
+def _routed(ctx, out: Any) -> Any:
+    """The main agent's read, with ``TEAM`` beside it while the chat has no recipe."""
+    from opentrain.kernel.tools import train
+
+    if is_reader(ctx) or not getattr(ctx, "session_id", None) or not isinstance(out, dict):
+        return out
+    if train.has_recipe(ctx.project, ctx.session_id):
+        return out
+    return {**out, "research_team": TEAM}
+
+
 def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
     """Run and count one of the recipe agent's reads (``R.Budget``: no limit, the same read twice refused). The main
     agent's own reads are not counted here. The read is counted before it runs (so reads in parallel each count,
     and the same read twice in one step is refused) and handed back if it fails."""
     if not is_reader(ctx) or not getattr(ctx, "session_id", None):
-        return read()
+        return _routed(ctx, read())
 
     def take(meta: dict[str, Any]) -> str | None:
         budget = R.Budget.load(meta)
