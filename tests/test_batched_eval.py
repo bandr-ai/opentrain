@@ -401,3 +401,24 @@ def test_the_register_tool_records_the_version_and_where_it_came_from(tmp_path, 
     assert any(e["kind"] == "checkpoint" and e["data"]["origin"]["revision"] == "abc123" for e in srv.run.events())
     with pytest.raises(ToolError, match="which base model"):
         srv.t_version_register("me/odd-lora")
+    assert "not known here" in out["next"] and "data" not in out["origin"]
+
+
+def test_registered_weights_keep_the_training_files_they_declare(tmp_path, monkeypatch, hub):
+    from opentrain.kernel.tools.data import trained_on
+    from opentrain.kernel.trainfile import Trainfile
+    from opentrain.recipes.service import RunService, ToolError
+
+    state = tmp_path / ".opentrain"
+    _data(state, 4)
+    f = tmp_path / "used.csv"
+    f.write_text("question,answer\nsay 1,ref-1\nsay 2,ref-2\n")
+    srv = RunService(state, "trainer", None, Trainfile())
+    out = srv.t_version_register("me/qwen-lora", dataset="d", data=[str(f)])
+    assert out["origin"]["data"]["rows"] == 2 and "2 training rows declared" in out["next"]
+    frozen = trained_on(state, Registry(state).get(out["version"]))["files"]
+    assert len(frozen) == 1 and "say 1" in frozen[0].read_text()
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text('{"neither": 1, "of": 2, "them": 3}\n')
+    with pytest.raises(ToolError, match="bad.jsonl, row 1"):
+        srv.t_version_register("me/qwen-lora", data=[str(bad)])

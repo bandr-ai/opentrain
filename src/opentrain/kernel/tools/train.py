@@ -2072,8 +2072,13 @@ def version_propose(ctx: ToolContext, version: str) -> Any:
 
 
 def version_register(ctx: ToolContext, source: str, base_model: str | None = None, kind: str = "auto",
-                     dataset: str | None = None) -> Any:
-    return _refuse(_server(ctx).t_version_register)(source, base_model, kind, dataset)
+                     dataset: str | None = None, data: list[str] | None = None) -> Any:
+    from opentrain.kernel.tools.paths import guard, resolve
+
+    files = [resolve(ctx.project, f) for f in data or []]
+    for f in files:
+        guard(ctx.project, f)
+    return _refuse(_server(ctx).t_version_register)(source, base_model, kind, dataset, [str(f) for f in files])
 
 
 def versions(ctx: ToolContext) -> Any:
@@ -2505,9 +2510,13 @@ def tools() -> list[Tool]:
         T("version_register", "Make weights trained outside OpenTrain a version, so dataset evals and the gate work "
           "on them. source: a Hugging Face model (merged or not) or LoRA adapter (org/name), or a LoRA adapter on the "
           "opentrain Modal volume (/vol/adapters/<name>). Checks it is there and records where it came from; an "
-          "adapter needs its base_model unless its adapter_config.json names it. Spends nothing.",
+          "adapter needs its base_model unless its adapter_config.json names it. data: the files it was trained on "
+          "(what a job_command script read; rows with messages, or prompt and answer columns), kept with it so the "
+          "gate checks held-out rows against them; without it the verdict says its training data is unknown. "
+          "Spends nothing.",
           S({"source": {"type": "string"}, "base_model": {"type": "string"},
-             "kind": {"type": "string", "enum": ["auto", "model", "adapter"]}, "dataset": {"type": "string"}},
+             "kind": {"type": "string", "enum": ["auto", "model", "adapter"]}, "dataset": {"type": "string"},
+             "data": {"type": "array", "items": {"type": "string"}}},
             ["source"]), version_register, changes_state=True),
         T("version_use", "Change what opentrain serve answers with: a version, 'current' (follow the gate) or "
           "'previous' (roll back).", S({"version": {"type": "string"}}, ["version"]), version_use,
