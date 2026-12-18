@@ -391,3 +391,27 @@ def test_two_plans_set_at_once_start_one_review_and_a_filed_verdict_is_never_wri
     assert not review.fail(p, sid, rv["token"], "late timeout")  # the verdict stays
     assert not review._patch(p, sid, rv["token"], {"state": "running"}, running=True)
     assert plan._record(p, sid)["review"]["verdict"] == "ready"
+
+
+SCRIPT = [{"kind": "eval", "label": "Score the base", "estimate_usd": 1.0},
+          {"kind": "command", "label": "Train with my script", "estimate_usd": 4.0}]
+
+
+def _with_recipe(p, method):
+    p.store.update("session", "ses_a", {"metadata": {"recipe_design": {"recipe": {
+        "method": method, "training": {"method": method, "settings": {}}}, "at": 1}}})
+
+
+def test_a_paid_script_step_is_reviewed_when_the_recipe_trains_a_model(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(review, "start", lambda p, root, rec, fp, limit: started.append(rec) or "started")
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "own script", SCRIPT)
+    assert review.on_plan(p, "ses_a") is None  # no recipe: a script step alone is not known to train
+    _with_recipe(p, "prompt")
+    assert review.on_plan(p, "ses_a") is None  # a prompt-only recipe trains no weights
+    _with_recipe(p, "sft")
+    assert review.on_plan(p, "ses_a") == "started" and len(started) == 1
+    assert [s["label"] for s in review.reviewed_steps(p, "ses_a", started[0]["steps"])] == ["Train with my script"]
+    plan.set_plan(p, "ses_a", "own script", [SCRIPT[0], {**SCRIPT[1], "estimate_usd": 0}])
+    assert review.on_plan(p, "ses_a") is None  # a free script step: not the paid work a review is for

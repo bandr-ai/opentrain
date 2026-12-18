@@ -488,7 +488,63 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     started = _started(job, title[:80])
     if missing := unsafe_image(command, cwd):
         started.output += " " + missing
+    if paid and (builtin := builtin_note(ctx)):
+        started.output += " " + builtin
     return started
+
+
+NOTE_KEY = "builtin_trainer_note"
+"""Session metadata: the recipe the built-in-trainer note was last given for, so a chat hears it once per recipe."""
+
+
+def builtin_note(ctx: ToolContext) -> str | None:
+    """Paid script work in a chat whose filed recipe ``run dataset`` trains on this trainer: what the built-in
+    trainer already handles, once per chat and recipe. A fact beside the result, never a refusal: the script runs."""
+    try:
+        return _builtin_note(ctx)
+    except Exception:  # noqa: BLE001 - a note beside a result is never why the result fails
+        return None
+
+
+def _builtin_note(ctx: ToolContext) -> str | None:
+    from opentrain.kernel.plan import root_session
+    from opentrain.kernel.tools.data import _tf, designed_framework, filed_design
+    from opentrain.recipes import frameworks as F
+
+    design = filed_design(ctx)
+    if not design:
+        return None
+    t = design.get("training") or {}
+    method = str(t.get("method") or design.get("method") or "").lower()
+    tf = _tf(ctx)
+    fw = designed_framework(t) or str(getattr(tf, "framework", "") or "") or F.NATIVE.get(tf.trainer, "own")
+    try:
+        cap = F.capabilities(fw, tf.trainer)
+    except ValueError:  # a framework OpenTrain has no spec for: run dataset cannot train it
+        return None
+    if cap is None or method not in cap.methods:
+        return None
+    base = str(design.get("base_model") or tf.base_model or "")
+    key = "|".join((str(design.get("id") or ""), method, base, fw, tf.trainer))
+    root = root_session(ctx.project, ctx.session_id)
+    meta = (ctx.project.session(root) or {}).get("metadata") or {}
+    if meta.get(NOTE_KEY) == key:
+        return None
+    ctx.project.store.update("session", root, {"metadata": {NOTE_KEY: key}})
+    opts = [o for o in cap.options.get(method, ()) if o not in ("packages", "kernels")]
+    every = F.EVERY_RUN.get(tf.trainer, ())
+    handles = [f"the known-crash settings (`{SAFE_ENV_CODE}`)",
+               "a LoRA adapter the evaluator and vLLM load",
+               "a smoke run first (`smoke: true`: seconds per step and memory, for cents)"]
+    if every:
+        handles.append("pinned package versions and the kernel check")
+    if opts:
+        handles.append("the recipe settings " + ", ".join(opts))
+    who = f", framework {fw}" if fw != F.NATIVE.get(tf.trainer) else ""
+    return (f"Note: this recipe's method ({method} on {base or 'the chat model'}{who}) runs on trainer {tf.trainer} "
+            f"with `run dataset`, which already handles {'; '.join(handles)}. A script has to do these itself; if it "
+            f"does, put the same settings in its image and check its adapter loads on the served model. The script "
+            "runs as asked.")
 
 
 def _report(j: dict[str, Any], cwd: Path, project: Any) -> str:

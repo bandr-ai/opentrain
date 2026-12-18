@@ -46,8 +46,34 @@ def minutes(project: Any) -> float:
         return MINUTES
 
 
-def training_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [s for s in steps or [] if s.get("kind") in TRAINING_KINDS and not s.get("skipped")]
+SCRIPT_KIND = "command"
+"""A plan step that runs a script: when it is paid and the chat's recipe trains a model, it trains on the data too."""
+
+
+def training_steps(steps: list[dict[str, Any]], scripts_train: bool = False) -> list[dict[str, Any]]:
+    """The plan's steps that train on the data; with ``scripts_train`` (the chat's recipe trains a model) also its
+    paid script steps, the way a script that trains the recipe's model gets the same look as ``run dataset``."""
+    return [s for s in steps or [] if not s.get("skipped") and (
+        s.get("kind") in TRAINING_KINDS
+        or (scripts_train and s.get("kind") == SCRIPT_KIND and float(s.get("estimate_usd") or 0) > 0))]
+
+
+def recipe_trains(project: Any, root: str) -> bool:
+    """The chat's filed recipe trains a model: its method is a training one (not ``prompt``, which trains no
+    weights), a built-in one or its own script's."""
+    from opentrain.recipes.defaults import METHODS
+
+    try:
+        design = (((project.session(root) or {}).get("metadata") or {}).get("recipe_design") or {}).get("recipe") or {}
+    except Exception:  # noqa: BLE001 - no chat behind it: nothing filed
+        return False
+    method = str((design.get("training") or {}).get("method") or design.get("method") or "").lower()
+    return bool(method) and method != "prompt" and (method in METHODS or method == "custom")
+
+
+def reviewed_steps(project: Any, root: str, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The steps a review is for in this chat."""
+    return training_steps(steps, scripts_train=recipe_trains(project, root))
 
 
 # ------------------------------------------------------------------ what data the plan trains on
@@ -212,7 +238,7 @@ def on_plan(project: Any, sid: str) -> str | None:
 def _on_plan(project: Any, root: str) -> str | None:
     """Under the start lock: the same data keeps its review; changed data replaces a running one."""
     rec = _plan(project, root)
-    if rec is None or not training_steps(rec.get("steps") or []):
+    if rec is None or not reviewed_steps(project, root, rec.get("steps") or []):
         return None
     limit = minutes(project)
     if limit <= 0:
@@ -239,7 +265,7 @@ def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float) -
                                    parent_id=root)
     token = f"rv{time.time_ns()}"
     review = {"state": "running", "fingerprint": fp, "token": token, "session_id": child["id"], "at": time.time(),
-              "steps": [s["id"] for s in training_steps(rec.get("steps") or [])], "minutes": limit}
+              "steps": [s["id"] for s in reviewed_steps(project, root, rec.get("steps") or [])], "minutes": limit}
     _put(project, root, review)
     text = brief(project, root, rec)
 
@@ -359,7 +385,7 @@ def brief(project: Any, root: str, rec: dict[str, Any]) -> str:
     design = (meta.get("recipe_design") or {}).get("recipe") or {}
     training = (get(project, root).get("training") or {})
     tf = trainfile.for_chat(project, root)
-    steps = training_steps(rec.get("steps") or [])
+    steps = reviewed_steps(project, root, rec.get("steps") or [])
     lines = ["Data review brief. Training is planned; check the data it trains on, then file your verdict.", ""]
     if rec.get("goal"):
         lines.append(f"Goal: {rec['goal'][:500]}")

@@ -759,8 +759,9 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
     from opentrain.kernel import review
 
     checked = review.shown(rec.get("review"))
+    for_ids = set((rec.get("review") or {}).get("steps") or ())  # the steps it reviewed, a paid script's included
     for st in steps:  # the data review's verdict sits beside each step that trains on the data
-        if checked and st["kind"] in review.TRAINING_KINDS and not st.get("skipped"):
+        if checked and not st.get("skipped") and (st["kind"] in review.TRAINING_KINDS or st["id"] in for_ids):
             st["review"] = checked
     for st in steps:  # each planned step's cost over all its runs (its own and its reruns'), beside its estimate
         if not st.get("of"):

@@ -150,7 +150,9 @@ It is the recipe that runs, not a description of one.
   of the agent's own is for what none of them can do, and the recipe says what that is.
 - `options`: `{choice, values, why, compare}` for each choice a measurement settles (see above). `compare` says
   the cheap check that tells them apart (the base models' scores with the best prompt on dev rows, a short run
-  on each data build, measured steps per second).
+  on each data build, measured steps per second). When the evidence gives a reason to consider another framework
+  (speed, memory, a method only it has), list `framework` as an open choice whose `compare` is one smoke run each
+  (`run dataset` with `smoke: true` and `settings: {framework: ...}`): it measures seconds per step and memory for cents.
 - `eval`: held-out data and the score that says it worked.
 - `alternatives`: what you considered and did not pick, and why.
 - `suggest_model`: optional, `{model, why, url}`: another model the evidence favours.
