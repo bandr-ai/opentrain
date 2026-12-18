@@ -118,3 +118,49 @@ def test_a_model_not_looked_up_is_not_said_to_be_missing_from_the_hub():
 
     s = S.support("acme/never-read", "modal", look=False)
     assert s.status == "check" and "not looked up" in s.said() and "not on the Hub" not in s.said()
+
+
+def test_a_list_of_lora_modules_is_trained_as_asked_or_reported_not_applied():
+    from pathlib import Path
+
+    import pytest
+
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes import fit as F
+    from opentrain.recipes import frameworks
+    from opentrain.recipes.backends import gpu_train, river_worker, tinker_worker
+
+    pick = ["q_proj", "v_proj"]
+    # the PEFT loops pass the list to target_modules
+    assert gpu_train.lora_targets({"lora_target": pick}) == pick
+    assert gpu_train.lora_targets({"lora_target": "attention"}) == gpu_train.ATTENTION
+    assert gpu_train.lora_targets({}) == "all-linear"
+    with pytest.raises(ValueError):
+        gpu_train.lora_targets({"lora_target": "mlp-ish"})  # never trained as all-linear in its place
+    f = F.fit({"method": "sft", "settings": {"target_modules": pick}}, "Qwen/Qwen3.5-9B", "modal", look=False)
+    assert f["applied"]["lora_target"] == pick and not f["not_applied"]
+    # Tinker and River map it to their nearest switches, and say so
+    assert tinker_worker.lora_layers({"lora_target": pick}) == {"train_mlp": False, "train_attn": True,
+                                                                 "train_unembed": False}
+    assert tinker_worker.lora_layers({"lora_target": ["q_proj", "down_proj"]})["train_mlp"] is True
+    f = F.fit({"method": "sft", "settings": {"target_modules": pick}}, "Qwen/Qwen3.5-4B", "tinker", look=False)
+    assert f["applied"]["lora_target"].startswith("attention (tinker's nearest switches")
+    # a module no switch covers is not applied on Tinker, and refused before a job starts
+    odd = ["q_proj", "router"]
+    f = F.fit({"method": "sft", "settings": {"target_modules": odd}}, "Qwen/Qwen3.5-4B", "tinker", look=False)
+    assert "lora_target" not in f["applied"] and "router" in f["not_applied"][0]["why"]
+    with pytest.raises(ValueError, match="router"):
+        frameworks.check(TrainSpec(base_model="Qwen/Qwen3.5-4B", data=Path("d"), extra={"lora_target": odd}), "tinker")
+    with pytest.raises(ValueError):
+        tinker_worker.lora_layers({"lora_target": odd})
+
+    class River:
+        def LoraConfig(self, **kw):  # noqa: N802 - River's own name
+            return kw
+
+    spec = TrainSpec(base_model="m", data=Path("d"), lora_rank=8, extra={"lora_target": pick})
+    assert river_worker.lora_config(River(), spec) == {"rank": 8, "train_mlp": False, "train_attn": True,
+                                                       "train_unembed": False}
+    # a value that is neither all, attention nor a list is never reported as applied
+    f = F.fit({"method": "sft", "settings": {"target_modules": "q.*"}}, "Qwen/Qwen3.5-9B", "modal", look=False)
+    assert "lora_target" not in f["applied"] and f["not_applied"][0]["setting"] == "target_modules"

@@ -18,17 +18,20 @@ from typing import Any
 
 from opentrain.recipes.backends import JobStore, spec_from_dict, worker_main
 from opentrain.recipes.backends.algorithm import ADAM
+from opentrain.recipes.backends.gpu_train import lora_switches
 from opentrain.recipes.backends.river import CONSOLE, KEY_ENV
 from opentrain.recipes.backends.tinker import read_examples
 from opentrain.recipes.backends.tinker_worker import PROBE, loop_grader, loop_items, run_policy
 
 
 def lora_config(river: Any, spec) -> Any:
-    """River's switches for ``extra.lora_target``: "attention" trains the attention projections only; otherwise
-    River's default (attention and MLP)."""
-    if spec.extra.get("lora_target") == "attention":
-        return river.LoraConfig(rank=spec.lora_rank, train_attn=True, train_mlp=False, train_unembed=False)
-    return river.LoraConfig(rank=spec.lora_rank)
+    """River's switches for ``extra.lora_target`` (``gpu_train.lora_switches``): "attention" trains the attention
+    projections only; a list of modules, the nearest switches; otherwise River's default (attention and MLP)."""
+    switches = lora_switches(spec.extra.get("lora_target"))
+    if switches is None:
+        raise ValueError(f"lora_target {spec.extra.get('lora_target')!r}: River trains by switches (attention, MLP, "
+                         "the output layer); give all, attention or a list of attention/MLP module names")
+    return river.LoraConfig(rank=spec.lora_rank, **switches)
 
 
 def river_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -65,7 +68,8 @@ def open_model(spec, jid: str, log):
     model = session.create_model(base_model=spec.base_model, lora=lora_config(river, spec),
                                  tokenizer=renderer.tokenizer)
     log(f"River model ready: {spec.base_model}, LoRA rank {spec.lora_rank}"
-        + (" (attention layers only)" if spec.extra.get("lora_target") == "attention" else "")
+        + (f" (LoRA switches {lora_switches(spec.extra.get('lora_target'))})"
+           if lora_switches(spec.extra.get("lora_target")) else "")
         + f"; run {getattr(model, 'training_run_id', '?')} ({CONSOLE})")
     return client, session_cm, session, model, renderer
 

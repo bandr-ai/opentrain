@@ -139,7 +139,35 @@ def check(spec: TrainSpec, trainer: str) -> Capabilities:
                          + (f" (it applies {', '.join(applied)})" if applied else "")
                          + ("; leave it out, or train where it applies: " + ", ".join(elsewhere) if elsewhere else
                             f"; leave it out (no trainer applies it for {spec.method})"))
+    if _set((spec.extra or {}).get("lora_target")):
+        _, why = lora_target_fit(spec.extra["lora_target"], name)
+        if why:
+            raise ValueError(f"{who}: {why}")
     return cap
+
+
+SWITCHED = ("tinker", "river")
+"""Loops that train LoRA by switches (attention, MLP, the output layer), not by module names."""
+
+
+def lora_target_fit(value: Any, framework: str) -> tuple[Any, str | None]:
+    """What ``framework``'s loop trains for ``extra.lora_target``, and why it cannot (None when it can): PEFT loops
+    take all, attention or a list of module names as they are; a switch loop (Tinker, River) maps a list to its nearest
+    switches, and refuses a module no switch covers."""
+    from opentrain.recipes.backends.gpu_train import lora_switches, lora_target_of
+
+    t = lora_target_of(value)
+    if t is None:
+        return None, "lora_target is all, attention or a list of module names (PEFT's target_modules)"
+    if framework not in SWITCHED or not isinstance(t, list):
+        return t, None
+    sw = lora_switches(t)
+    if sw is None:
+        return None, (f"{framework} trains LoRA by switches (attention, MLP, the output layer); "
+                      f"{', '.join(t)} names a module none of them covers")
+    on = [name for key, name in (("train_attn", "attention"), ("train_mlp", "MLP"), ("train_unembed", "output layer"))
+          if sw.get(key)]
+    return f"{' and '.join(on)} ({framework}'s nearest switches to {', '.join(t)})", None
 
 
 def _resumes(framework: str) -> bool:

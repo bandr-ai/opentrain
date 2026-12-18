@@ -96,6 +96,13 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
             else:
                 out["applied"][k] = value
             continue
+        if k in applies and k == "lora_target":  # applied as the loop takes it: a list stays a list, or is refused
+            got, why = F.lora_target_fit(value, fw)
+            if why:
+                out["not_applied"].append({"setting": key, "value": value, "why": why})
+            else:
+                out["applied"][k] = got
+            continue
         if k in applies:
             out["applied"][k] = value
             continue
