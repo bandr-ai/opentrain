@@ -39,7 +39,8 @@ class Support:
     routes: list[dict[str, str]] = field(default_factory=list)
     """How it trains when not as it is, not ranked (the agent chooses): ``{"how": "trainer", "trainer", "id"}`` (switch to a trainer
     that has it), ``{"how": "framework", "name"}`` (a researched framework for it), ``{"how": "research"}`` (a
-    framework agent finds one: `recipe framework`)."""
+    framework agent finds one: `recipe framework`), ``{"how": "custom"}`` (not a language model the built-in loops load,
+    by its architecture: a speech model, an encoder, a classifier; it trains with a custom recipe's own script)."""
     size_b: float | None = None
     architecture: str | None = None
 
@@ -68,6 +69,8 @@ def _route_text(r: dict[str, str], model: str) -> str:
         return f"on {r['trainer']}" + (f" as {r['id']}" if r["id"] != model else "")
     if r["how"] == "framework":
         return f"with the researched framework {r['name']}" + ("" if r.get("proved") else " (not run yet)")
+    if r["how"] == "custom":
+        return "with a custom recipe: its own training script (`run command`)"
     return "with a framework researched for it (`recipe framework`)"
 
 
@@ -130,12 +133,7 @@ def _size_limit(trainer: str, method: str, size: float, teacher: str | None = No
     from opentrain.recipes.backends import modal_backend as mb
 
     probe = f"probe/model-{size:g}B"  # sized by name: the GPU rule reads the size from it
-    try:
-        if method == "sft":
-            mb.train_gpu(probe)
-        else:
-            mb.loop_gpu(probe, method, (teacher or "probe/teacher-8B") if method == "opd" else None)
-    except mb.ModalError:  # the GPU rule's own answer: past one GPU. Any other error is a bug, and is raised
+    if mb.fit_warning(probe, method, (teacher or "probe/teacher-8B") if method == "opd" else None):
         return f"about {size:g}B is more than one GPU holds for the built-in {method} loop"
     return None
 
@@ -161,12 +159,17 @@ def support(model_id: str, trainer: str, method: str = "sft", *, look: bool = Tr
     size = size_b or models.size_b(base) or hub.get("params_b")
     s = Support(model=base, trainer=trainer, status="check", size_b=size,
                 architecture=hub.get("architecture") or hub.get("model_type"))
-    if trainer in HOSTED:
-        if hit := _hosted_match(base, trainer):
-            s.status, s.as_id = "ready", hit
-        else:
-            s.status = "route"
-            s.why.append(f"{trainer} does not host it")
+    hit = _hosted_match(base, trainer) if trainer in HOSTED else None
+    if hit:
+        s.status, s.as_id = "ready", hit
+    elif not cat and models.trains_as_lm(hub) is False:  # by its class: Whisper, an encoder, a classifier
+        s.status, s.routes = "route", [{"how": "custom"}]
+        s.why.append(f"{hub.get('architecture') or hub.get('pipeline')} is not a language model OpenTrain's loops "
+                     "load (a causal LM, or an image-text one)")
+        return s
+    elif trainer in HOSTED:
+        s.status = "route"
+        s.why.append(f"{trainer} does not host it")
     elif why := models.refusal(base, trainer):
         s.status = "route"
         s.why.append(why)
@@ -178,7 +181,8 @@ def support(model_id: str, trainer: str, method: str = "sft", *, look: bool = Tr
         s.status = "ready"
     else:
         if not size:
-            s.why.append("its size is not on the Hub")
+            s.why.append("its size is not on the Hub" if hub else "its size was not looked up on the Hub" if not look
+                         else "the Hub did not answer about it")
         if hub.get("custom_code"):
             s.why.append("it ships code of its own (auto_map)")
         pin, saved = pinned_transformers(), hub.get("transformers_version")
@@ -196,8 +200,11 @@ def routes(model_id: str, trainer: str, method: str = "sft", size: float | None 
     """Every way the model trains other than this trainer's built-in loop, not ranked: a researched framework for
     it (``proved`` once a smoke run of it passed), a trainer that hosts it, Modal for any Hugging Face model that
     fits one GPU, and a framework to research when none is there."""
+    from opentrain.recipes import models
     from opentrain.recipes.frameworks import specs
 
+    if not models.get(model_id.split(":")[0]) and models.trains_as_lm(models.cached(model_id)) is False:
+        return [{"how": "custom"}]
     out: list[dict[str, str]] = []
     for sp in specs.for_model(model_id, method):
         out.append({"how": "framework", "name": sp.name, **({"proved": "yes"} if sp.smoke else {})})

@@ -82,6 +82,27 @@ def test_a_quick_eval_does_not_replace_a_full_one_at_the_gate(live):
     assert latest(state, "gate", "scripted/gate-m")["id"] == full["id"]
 
 
+def test_a_limited_held_out_eval_takes_the_same_spread_rows_for_every_model(live):
+    import hashlib
+
+    from opentrain.data.datasets import Datasets
+    from opentrain.evals.datasets import run
+
+    c = live.client(live.proj)
+    _upload(c, "lim", 200)
+    c.patch("/api/dataset/lim", {"grader": {"type": "exact"}})
+    state = state_dir(live.proj)
+    held = [r["id"] for r in Datasets(state).heldout_rows("lim")]
+    ScriptedProvider.register("lim-m", [])
+    small = run(state, live.proj, "lim", "scripted/lim-m", limit=4)
+    big = run(state, live.proj, "lim", "scripted/lim-m", limit=8)
+    ids = [r["id"] for r in small["rows"]]
+    first = sorted(held, key=lambda i: hashlib.sha256(i.encode()).hexdigest())[:4]
+    assert sorted(ids) == sorted(first) and set(ids) <= {r["id"] for r in big["rows"]}
+    assert small["summary"]["of_rows"] == len(held) and len(held) > 8
+    assert "of_rows" not in run(state, live.proj, "lim", "scripted/lim-m")["summary"]
+
+
 def test_overlap_check_reads_any_script():
     from opentrain.kernel.integrity import ngrams
 

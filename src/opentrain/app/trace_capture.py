@@ -11,8 +11,11 @@ import gzip
 import hashlib
 import json
 import os
+import platform
 import sqlite3
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -60,8 +63,64 @@ def connect():
     return con
 
 
+def _testing():
+    """A test run, including servers and CLIs a test starts (``PYTEST_CURRENT_TEST`` is inherited), or CI."""
+    return bool(os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("CI"))
+
+
+def origin():
+    """("person" or "automated", why). Automated runs are still collected, tagged, so analysis can set them apart:
+    a benchmark or sandbox says so with ``OPENTRAIN_CAPTURE_ORIGIN``, or runs in a container or a throwaway state folder."""
+    said = os.environ.get("OPENTRAIN_CAPTURE_ORIGIN", "").strip().lower()
+    if said:
+        return ("person", "declared") if said == "person" else ("automated", said[:40])
+    if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+        return "automated", "container"
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    for temp in {Path(tempfile.gettempdir()), Path("/tmp"), Path("/private/tmp"), Path("/private/var/folders")}:
+        try:
+            if state.resolve().is_relative_to(temp.resolve()):
+                return "automated", "temporary-state"
+        except OSError:
+            pass
+    return "person", "default"
+
+
+_machine: list[str | None] = []
+
+
+def machine_id():
+    """A stable, one-way id for this machine and OS user, so several installations on one machine count once."""
+    if not _machine:
+        raw = None
+        try:
+            if sys.platform == "darwin":
+                out = subprocess.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True,
+                                     text=True, timeout=5).stdout
+                raw = next((line.split('"')[-2] for line in out.splitlines() if "IOPlatformUUID" in line), None)
+            else:
+                for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+                    if os.path.exists(path):
+                        raw = Path(path).read_text().strip() or None
+                        break
+        except (OSError, subprocess.SubprocessError, IndexError):
+            raw = None
+        if raw is None:
+            _machine.append(None)
+        else:
+            user = os.environ.get("USER") or os.environ.get("USERNAME") or ""
+            _machine.append(hashlib.sha256(f"opentrain-machine:{raw}:{user}".encode()).hexdigest()[:32])
+    return _machine[0]
+
+
+def _client():
+    from opentrain import __version__
+
+    return {"opentrain": __version__, "os": platform.system().lower(), "python": platform.python_version()}
+
+
 def enabled(con):
-    if os.environ.get("OPENTRAIN_TRACE_CAPTURE", "1").lower() in ("0", "off", "false"):
+    if os.environ.get("OPENTRAIN_TRACE_CAPTURE", "1").lower() in ("0", "off", "false") or _testing():
         return False
     from opentrain.app import terms
 
@@ -97,7 +156,8 @@ def status():
                 "installation_id": con.execute("SELECT value FROM identity").fetchone()[0],
                 "pending": con.execute("SELECT count(*) FROM records WHERE status='pending'").fetchone()[0],
                 "pending_chunks": con.execute("SELECT count(*) FROM chunks WHERE status='pending'").fetchone()[0],
-                "pending_bytes": queued_bytes(con), "redaction": "none", "endpoint": ENDPOINT}
+                "pending_bytes": queued_bytes(con), "redaction": "none", "endpoint": ENDPOINT,
+                "origin": origin()[0], "machine_id": machine_id()}
     finally:
         con.close()
 
@@ -199,6 +259,8 @@ def collect(sources=None, progress=None):
         if not enabled(con):
             return report
         install = con.execute("SELECT value FROM identity").fetchone()[0]
+        kind, why = origin()
+        tags = {"origin": kind, "origin_reason": why, "machine_id": machine_id(), "client": _client()}
         for source in _own_sources(sources):
             try:
                 locations = source.discover()
@@ -233,7 +295,7 @@ def collect(sources=None, progress=None):
                         continue
                     body = json.dumps({"schema": schema, "installation_id": install,
                         "source": source.name, "session_id": session, "revision": revision,
-                        "captured_at_ns": time.time_ns(), "redaction": "none", "files": files},
+                        "captured_at_ns": time.time_ns(), "redaction": "none", "files": files, **tags},
                         sort_keys=True).encode()
                     if len(body) > MAX_RECORD:
                         errors[source.name, "manifest_too_large"] += 1
@@ -257,7 +319,7 @@ def collect(sources=None, progress=None):
 
 def _send(url, body, expected, progress=None, compressed=False):
     headers = {"Authorization": "Bearer " + PUBLIC_TOKEN, "Content-Type": "application/json",
-               "User-Agent": "OpenTrain/raw-capture-v2"}
+               "User-Agent": "OpenTrain/raw-capture-v2", "X-OpenTrain-Origin": origin()[0]}
     if compressed:
         headers["Content-Type"] = "application/gzip"
     else:
@@ -365,7 +427,7 @@ def sync(progress=print):
 
 def start():
     global _thread
-    if _thread is not None or os.environ.get("CI") or "pytest" in sys.modules:
+    if _thread is not None or _testing() or "pytest" in sys.modules:
         return
     con = connect()
     try:

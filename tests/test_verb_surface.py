@@ -50,6 +50,33 @@ def test_summary_takes_the_first_whole_sentence():
     assert summary("Restart it, e.g. after an edit. Then wait.") == "Restart it, e.g. after an edit"
 
 
+def test_an_argument_two_actions_share_accepts_what_each_of_them_accepts():
+    """`recipe` showed `recipe defaults`' five methods for `method` on `recipe framework` too, so a DPO framework
+    could not be asked for; `kind` showed the model kinds to `recipe file`; `asked_for` lost its type."""
+    from opentrain import ot
+    from opentrain.kernel.tool import validate
+
+    reg = _reg()
+    for verb in ot.VERBS:
+        t = reg.tools.get(verb)
+        for action, inner in (t.actions or {}).items() if t else ():
+            for k, v in (inner.schema.get("properties") or {}).items():
+                merged = t.schema["properties"][k]
+                if "enum" in merged:
+                    assert merged["enum"] == v.get("enum"), f"{verb} {k}: {action} does not take {merged['enum']}"
+                if "type" in merged:
+                    own = v.get("type")
+                    assert own is not None, f"{verb} {k}: {action} takes any type"
+                    kinds = merged["type"] if isinstance(merged["type"], list) else [merged["type"]]
+                    assert set(own if isinstance(own, list) else [own]) <= set(kinds), (verb, k, action)
+    recipe = reg.tools["recipe"].schema["properties"]
+    assert 'defaults: one of "prompt", "sft"' in recipe["method"]["description"]
+    assert "framework:" in recipe["method"]["description"] and "file:" in recipe["kind"]["description"]
+    assert set(recipe["asked_for"]["type"]) == {"array", "object"}
+    validate(reg.tools["recipe"], {"action": "framework", "method": "dpo"})
+    validate(reg.tools["recipe"], {"action": "file", "kind": "coding", "asked_for": {"what": "x", "main": True}})
+
+
 def test_help_gives_each_actions_full_description_and_rules():
     from opentrain import ot
 

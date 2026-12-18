@@ -58,6 +58,18 @@ OUT_OF_TIME = "Not run: the time limit is up and the work is being stopped. Writ
 TIMED_IDLE = 3  # replies in a row with no tool call before a timed run ends early: it has nothing left to try
 
 
+def differs_line(project: Any, sid: str) -> str:
+    """For the final report: how the chat's plan differed from its filed design, with the reason recorded."""
+    from opentrain.kernel.plan import show
+
+    d = (show(project, sid) or {}).get("differs") or {}
+    if not d.get("items"):
+        return ""
+    said = "; ".join(f"{x['part']}: {x['design']} in the design, {x['plan']} in the plan" for x in d["items"])
+    return (f"\nThe plan differed from the filed recipe design ({said}; reason: {d.get('why') or 'none recorded'}): "
+            "say so in a line after them.")
+
+
 def _root(project: Any, sid: str) -> dict[str, Any]:
     from opentrain.kernel.plan import root_session
 

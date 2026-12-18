@@ -59,6 +59,8 @@ def test_rl_on_a_dataset_ships_the_reward(live):
     assert out["method"] == "rl" and "source" not in out["extra"]["grader"]  # never shown
     from opentrain.kernel.tools.data import recipe_for
 
+    (live.proj / "Trainfile").write_text("base model  Qwen/Qwen3-8B\n")  # outside the chat: the project's model
+
     class Ctx:  # what dataset_train sees: the code travels with the job
         project = type("P", (), {"directory": live.proj, "state": state_dir(live.proj)})()
     assert recipe_for(Ctx(), "env", "rl")["extra"]["grader"]["source"] == REWARD

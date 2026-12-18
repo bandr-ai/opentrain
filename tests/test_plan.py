@@ -207,6 +207,20 @@ def test_plan_brief_rows_and_assumptions_round_trip(tmp_path):
         plan.set_plan(p, "ses_a", "r", STEPS, assumes=["a"] * 6)
 
 
+def test_the_brief_records_a_score_to_reach_as_a_number_and_its_metric(tmp_path):
+    p = _project(tmp_path)
+    shown = plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "80% exact match on real tickets",
+                                                          "target": {"score": 0.8, "metric": " exact  match "}})
+    assert shown["brief"]["target"] == {"score": 0.8, "metric": "exact match"}
+    for bad in ({"score": 80, "metric": "exact match"}, {"score": 0.3}, {"score": "30%", "metric": "time"}, 0.8):
+        with pytest.raises(plan.PlanError, match="relative aim"):
+            plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "cut handling time 30%", "target": bad})
+    # set again with a brief that leaves the target out: the target stays; target null clears it
+    shown = plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "80% exact match, tickets from May too"})
+    assert shown["brief"]["target"] == {"score": 0.8, "metric": "exact match"}
+    assert "target" not in plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "x", "target": None})["brief"]
+
+
 def test_a_base_rescore_after_a_failure_is_that_step_again_not_the_final_score(tmp_path):
     p = _project(tmp_path)
     plan.set_plan(p, "ses_a", "r", [{"kind": "eval", "label": "Score the base", "estimate_usd": 1.0},
@@ -274,6 +288,18 @@ def test_parallel_group_records_intent_without_starting_jobs(tmp_path):
     assert all(s["state"] == "planned" for s in shown["steps"])
     with pytest.raises(plan.PlanError, match="parallel_group"):
         plan.set_plan(p, "ses_a", "parallel", [dict(steps[0], parallel_group=True)])
+
+
+def test_how_the_plan_differs_from_the_design_is_shown_and_kept_with_the_approval(tmp_path):
+    p = _project(tmp_path)
+    differs = [{"part": "method", "design": "custom", "plan": "sft"}]
+    shown = plan.set_plan(p, "ses_a", "own-model", [{**STEPS[2], "method": "sft"}], differs=differs,
+                          differs_why="the person asked for SFT first")
+    assert shown["differs"] == {"items": differs, "why": "the person asked for SFT first"}
+    assert shown["steps"][0]["method"] == "sft" and not shown["approved"]  # a record: nothing waits on it
+    approved = plan.approve(p, "ses_a")
+    assert approved["approvals"][-1]["differs"]["items"] == differs
+    assert "differs" not in plan.set_plan(p, "ses_a", "own-model", STEPS)  # the same as the design: nothing shown
 
 
 def test_a_step_keeps_the_agents_own_words_and_unread_fields_are_named(tmp_path):

@@ -255,11 +255,11 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
             out.append({"kind": "loss_rising", "text": f"loss rising: {head:.3f} at the start → {tail:.3f} lately"})
     if not (isinstance(loss, (int, float)) and not math.isfinite(loss)):
         out += loss_notes(job)
-    out += overruns(job, status.get("cost_usd") or job.get("cost_usd"))
+    out += overruns(job, status.get("cost_usd") or job.get("cost_usd"), status.get("spend_limit_usd"))
     if not is_smoke(job):
         started = (job.get("time") or {}).get("started")
         if job.get("backend_job") and started is not None:  # a trainer's job gets the time alert a command has (command.py)
-            out += over_time(job.get("estimate_minutes"), now - started)
+            out += over_time(job.get("estimate_minutes"), now - started, status.get("spend_limit_usd"))
         # any job that measures its pace: trainer, command, local
         out += forecast(job, observe(job, now), now, spent=status.get("cost_usd") or job.get("cost_usd"))
     saved, every = status.get("last_save_at"), status.get("save_every_s")
@@ -494,9 +494,10 @@ def _passed(start: tuple[float, ...], ratio: float) -> float | None:
     return m
 
 
-def over_time(expected_minutes: Any, seconds: float) -> list[dict[str, str]]:
+def over_time(expected_minutes: Any, seconds: float, stops_at: Any = None) -> list[dict[str, str]]:
     """The run-time alert a paid job has reached against what it was expected to take: the highest multiple
-    passed, each its own kind so each is said once. It never stops the job: only the person does."""
+    passed, each its own kind so each is said once. It never stops the job: only the person does, or the spend
+    limit they set (``stops_at``, ``_until``)."""
     if not (isinstance(expected_minutes, (int, float)) and expected_minutes > 0):
         return []
     m = _passed(LATE, seconds / (expected_minutes * 60))
@@ -505,25 +506,36 @@ def over_time(expected_minutes: Any, seconds: float) -> list[dict[str, str]]:
     took = f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
     return [{"kind": f"over_time_{m:g}x",
              "text": f"it has run {took}, past {'its' if m == 1 else f'{m:g}x its'} expected {expected_minutes:g} "
-                     "min, and it keeps running (and billing). Tell the person what it has cost, whether it is "
-                     "still making progress, and that it runs until they say stop"}]
+                     f"min, and it keeps running (and billing){_until(stops_at)}. Tell the person what it has cost, "
+                     "whether it is still making progress, and that it runs until they say stop"
+                     + (" or it reaches that limit" if isinstance(stops_at, (int, float)) else "")}]
 
 
-def over_estimate(est: Any, cost: Any) -> list[dict[str, str]]:
+def _until(stops_at: Any) -> str:
+    """How long a job past its estimate keeps running: until the person stops it, or, for a run that stops itself
+    under their spend limit, until the chat's work reaches it: at most what the chat had left under it when the run
+    started (``stops_at``; None: no limit), less when the chat's other running work spends it first."""
+    if not isinstance(stops_at, (int, float)):
+        return ""
+    return (f" until this chat's work reaches the person's spend limit (at most the ${stops_at:.2f} this chat had left "
+            "under it when the run started, less if its other running work spends it), then saves and stops")
+
+
+def over_estimate(est: Any, cost: Any, stops_at: Any = None) -> list[dict[str, str]]:
     """The overrun warning ``cost`` has reached against ``est``: the highest multiple passed, each multiple a kind
-    of its own so each is said once."""
+    of its own so each is said once. ``stops_at``: the spend the run stops itself at (``_until``)."""
     if not (isinstance(est, (int, float)) and est > 0 and isinstance(cost, (int, float))):
         return []
     m = _passed(OVER, cost / est)
     if m is None:
         return []
     return [{"kind": f"over_estimate_{m:g}x",
-             "text": f"it has cost ${cost:.2f}, more than {m:g}x its ${est:.2f} estimate, and it keeps running. "
+             "text": f"it has cost ${cost:.2f}, more than {m:g}x its ${est:.2f} estimate, and it keeps running{_until(stops_at)}. "
                      "Tell the person, with whether the run is still improving, so they can decide whether to let "
                      "it finish"}]
 
 
-def over_plan_step(job: dict[str, Any], cost: Any) -> list[dict[str, str]]:
+def over_plan_step(job: dict[str, Any], cost: Any, stops_at: Any = None) -> list[dict[str, str]]:
     """A rerun of a planned step, against what the person approved for that step: what all its runs have cost
     together (``plan_prior_usd``: the earlier runs, set when the rerun joined the plan)."""
     est, prior = job.get("plan_estimate_usd"), float(job.get("plan_prior_usd") or 0.0)
@@ -536,13 +548,14 @@ def over_plan_step(job: dict[str, Any], cost: Any) -> list[dict[str, str]]:
     runs = int(job.get("plan_runs") or 1)
     return [{"kind": f"plan_step_over_{m:g}x",
              "text": f"this planned step has now cost ${total:.2f} over {runs} runs, more than {m:g}x the "
-                     f"${est:.2f} the person approved for it, and this run keeps going. Tell the person, with why "
-                     "it was run again and whether it is improving, so they can decide"}]
+                     f"${est:.2f} the person approved for it, and this run keeps going{_until(stops_at)}. Tell the "
+                     "person, with why it was run again and whether it is improving, so they can decide"}]
 
 
-def overruns(job: dict[str, Any], cost: Any) -> list[dict[str, str]]:
-    """Every money alert a job's cost has reached: against its own estimate, and for a rerun, its step's."""
-    return over_estimate(job.get("estimate_usd"), cost) + over_plan_step(job, cost)
+def overruns(job: dict[str, Any], cost: Any, stops_at: Any = None) -> list[dict[str, str]]:
+    """Every money alert a job's cost has reached: against its own estimate, and for a rerun, its step's.
+    ``stops_at``: the spend a run stops itself at under the person's limit (``_until``)."""
+    return over_estimate(job.get("estimate_usd"), cost, stops_at) + over_plan_step(job, cost, stops_at)
 
 
 def where(job: dict[str, Any]) -> str:
@@ -595,13 +608,43 @@ _LAST_EXC = re.compile(r"^(?:[\w.]+\.)?[A-Z]\w*(?:Error|Exception): (?!\s*[-\d.e
 """Python's last traceback line alone ("ValueError: bad shape"), not a metric ("MeanSquaredError: 0.12")."""
 
 
+_HARMLESS = re.compile(r"^Exception ignored\b|^Error in atexit\._run_exitfuncs:")
+"""Python's own heading for an error it printed and then ignored: in a ``__del__`` or an atexit callback at
+interpreter shutdown (common in vLLM, torch and wandb teardown). The process exits as it would have anyway."""
+_CHAINED = re.compile(r"^(?:During handling of the above exception|The above exception was the direct cause)")
+
+
+def _without_harmless(lines: list[str]) -> list[str]:
+    """``lines`` (non-empty) less every traceback Python printed under an "Exception ignored" heading: the
+    heading, its traceback and frames, and its exception line (with any exceptions chained to it)."""
+    out, i = [], 0
+    while i < len(lines):
+        if not _HARMLESS.match(lines[i].strip()):
+            out.append(lines[i])
+            i += 1
+            continue
+        i += 1
+        while i < len(lines):
+            if lines[i].strip().startswith("Traceback (most recent call last)"):
+                i += 1
+            while i < len(lines) and lines[i][:1].isspace():  # its frames and their source lines
+                i += 1
+            i += 1  # its exception line
+            if i < len(lines) and _CHAINED.match(lines[i].strip()):
+                i += 1
+                continue
+            break
+    return out
+
+
 def crash_in_log(lines: list[str], window: int = 40) -> str | None:
     """The exception a log ends in, or None. A job whose process exited 0 can still have crashed: a script that
     catches its own error, or one piped through ``tee``. Only a crash near the end counts (within ``window``
     non-empty lines), so a retried error earlier in a run that then went on is not mistaken for the outcome. A
     tail cut short (``| tail -5``) still counts: frames without their header, a lone last exception line, or
-    the OOM killer's ``Killed``."""
-    tail = [x for x in clean(lines) if x.strip()][-window:]
+    the OOM killer's ``Killed``. A traceback Python printed and ignored ("Exception ignored in: ...", an
+    atexit callback's) is not a crash: the run had ended as it would have."""
+    tail = _without_harmless([x for x in clean(lines) if x.strip()])[-window:]
     starts = [i for i, x in enumerate(tail) if _TRACEBACK.search(x)]
     if not starts:
         last = next((x.strip() for x in reversed(tail[-2:]) if _LAST_EXC.match(x.strip())), None)

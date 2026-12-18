@@ -16,6 +16,7 @@ the plan and the guards read the same records as before; the model's own history
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -168,27 +169,61 @@ def _args(t: Tool) -> str:
 
 def _merge(inner: dict[str, Tool]) -> dict[str, Any]:
     """One object schema for every action: ``action`` plus each action's arguments. A name two actions share
-    keeps the first one's shape; when their descriptions differ, it says what it means for each action, * marking
-    the ones that require it (each action still checks its own arguments)."""
-    props: dict[str, Any] = {}
-    users: dict[str, list[tuple[str, str]]] = {}
+    keeps its shape when they agree; when they disagree (one takes a list, another an object; one allows five
+    methods, another any), it takes what any of them takes, and its description says what each action takes. When
+    the descriptions or shapes differ, it says what it means for each action, * marking the ones that require it
+    (each action still checks its own arguments)."""
+    from opentrain.kernel.tool import _shape
+
+    users: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for action, t in inner.items():
         if "action" in t.schema.get("properties", {}):  # it would replace the verb's own list of actions
             raise ValueError(f"{t.name} takes `action`: rename it, a verb's `action` names the operation")
         req = set(t.schema.get("required", []))
         for k, v in t.schema.get("properties", {}).items():
-            users.setdefault(k, []).append((action + ("*" if k in req else ""), speak(v.get("description", ""))))
-            if k not in props:
-                props[k] = _spoken(v)
-            elif props[k].get("type") != v.get("type"):
-                props[k] = {k2: v2 for k2, v2 in props[k].items() if k2 not in ("type", "enum", "items")}
+            users.setdefault(k, []).append((action + ("*" if k in req else ""), _spoken(v)))
+    props: dict[str, Any] = {}
     for k, used in users.items():
-        if len(used) > 1 and len({d for _, d in used}) > 1:
-            said = [f"{a}: {d}" for a, d in used if d]
-            bare = [a for a, d in used if not d]
-            text = "; ".join(said) + (f"; also {', '.join(bare)}" if bare else "")
-            props[k] = {**props[k], "description": text}
+        shapes = [{k2: v2 for k2, v2 in v.items() if k2 != "description"} for _, v in used]
+        same = len({json.dumps(s, sort_keys=True) for s in shapes}) == 1
+        props[k] = used[0][1] if same else _union(shapes)
+        said = [(a, v.get("description", "")) for a, v in used]
+        if len(used) > 1 and (not same or len({d for _, d in said}) > 1):
+            if not same:  # each action's own shape, since the merged one is wider than some of them
+                said = [(a, f"{d} ({_shape(s)})" if d else _shape(s)) for (a, d), s in zip(said, shapes)]
+            text = "; ".join(f"{a}: {d}" for a, d in said if d)
+            bare = [a for a, d in said if not d]
+            props[k] = {**props[k], "description": text + (f"; also {', '.join(bare)}" if bare else "")}
     return props
+
+
+_FOR_TYPE = {"items": "array", "minItems": "array", "maxItems": "array", "properties": "object",
+             "required": "object", "additionalProperties": "object", "minimum": "number", "maximum": "number",
+             "minLength": "string", "maxLength": "string", "pattern": "string"}
+"""The JSON-schema keywords that only constrain values of one type."""
+
+
+def _union(shapes: list[dict[str, Any]]) -> dict[str, Any]:
+    """A schema that accepts every value any of ``shapes`` accepts: the union of their types, and a keyword (an
+    enum, an item shape, a minimum) only when every shape it could apply to has the same one."""
+
+    def types(s: dict[str, Any]) -> list[str] | None:
+        t = s.get("type")
+        return None if t is None else t if isinstance(t, list) else [t]
+
+    out: dict[str, Any] = {}
+    every = [types(s) for s in shapes]
+    if all(t is not None for t in every):
+        kinds = list(dict.fromkeys(x for t in every for x in t))
+        out["type"] = kinds[0] if len(kinds) == 1 else kinds
+    for key in dict.fromkeys(k for s in shapes for k in s if k != "type"):
+        kind = _FOR_TYPE.get(key)
+        applies = [s for s, t in zip(shapes, every) if kind is None or t is None or kind in t
+                   or (kind == "number" and "integer" in t)]
+        values = {json.dumps(s.get(key), sort_keys=True) for s in applies}
+        if len(values) == 1 and key in applies[0]:
+            out[key] = applies[0][key]
+    return out
 
 
 def _spoken(schema: Any) -> Any:

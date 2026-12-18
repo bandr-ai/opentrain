@@ -223,12 +223,53 @@ def _trailing(tokenizer) -> set[int]:
 
 
 ATTENTION = ["q_proj", "k_proj", "v_proj", "o_proj"]
+ATTENTION_NAMES = {*ATTENTION, "qkv_proj", "query_key_value", "c_attn", "Wqkv", "out_proj", "query", "key", "value",
+                   "self_attn", "attn"}
+MLP_NAMES = {"gate_proj", "up_proj", "down_proj", "gate_up_proj", "fc1", "fc2", "c_fc", "w1", "w2", "w3", "mlp",
+             "experts"}
+"""Module names that are attention or MLP layers across families: what a switch-only trainer (Tinker, River) can map a
+list of modules to."""
+
+
+def lora_target_of(value: Any) -> Any:
+    """``extra.lora_target`` as the loops read it: "all" (every linear layer, the default), "attention", or a list of
+    module names (``["q_proj", "v_proj"]``, PEFT's ``target_modules``); None for anything else, which no loop takes."""
+    if value in (None, "", "all", "all-linear", "all_linear"):
+        return "all"
+    if value == "attention":
+        return "attention"
+    if isinstance(value, (list, tuple)) and value and all(isinstance(x, str) and x.strip() for x in value):
+        return [x.strip() for x in value]
+    return None
 
 
 def lora_targets(s: dict[str, Any]) -> Any:
-    """Which layers the adapter trains (``extra.lora_target``): "all" (every linear layer, the default) or
-    "attention" (the attention projections only, leaving the MLP and experts as they were)."""
-    return ATTENTION if s.get("lora_target") == "attention" else "all-linear"
+    """PEFT's ``target_modules`` for ``extra.lora_target``: "all-linear" (the default), the attention projections
+    only (MLP and experts stay as they were), or the module names asked for. A value no loop takes is refused, never
+    trained as all-linear in its place (``frameworks.check`` refuses it before a job starts)."""
+    t = lora_target_of(s.get("lora_target"))
+    if t is None:
+        raise ValueError(f"lora_target {s.get('lora_target')!r}: use all, attention or a list of module names")
+    return ATTENTION if t == "attention" else "all-linear" if t == "all" else t
+
+
+def lora_switches(value: Any) -> dict[str, bool] | None:
+    """A switch-only trainer's switches (Tinker, River: ``train_attn``, ``train_mlp``, ``train_unembed``) for
+    ``extra.lora_target``: {} for every layer, attention only, or the nearest switches to a list of modules (its
+    attention names turn on attention, its MLP names the MLP, ``lm_head`` the output layer). None: the value, or a
+    module in the list, has no switch."""
+    t = lora_target_of(value)
+    if t is None:
+        return None
+    if t == "all":
+        return {}
+    if t == "attention":
+        return {"train_mlp": False, "train_attn": True, "train_unembed": False}
+    names = {n.split(".")[-1] for n in t}
+    if names - ATTENTION_NAMES - MLP_NAMES - {"lm_head"}:
+        return None
+    return {"train_mlp": bool(names & MLP_NAMES), "train_attn": bool(names & ATTENTION_NAMES),
+            "train_unembed": "lm_head" in names}
 
 
 def text_of(messages: list[dict[str, Any]]) -> str:
@@ -303,8 +344,10 @@ class Policy:
             model.gradient_checkpointing_enable()
             model.enable_input_require_grads()
         r = int(spec["lora_rank"])
+        targets = lora_targets(self.s)
         self.model = get_peft_model(model, LoraConfig(r=r, lora_alpha=2 * r, lora_dropout=0.0,
-                                                      target_modules=lora_targets(self.s), task_type="CAUSAL_LM"))
+                                                      target_modules=targets, task_type="CAUSAL_LM"))
+        log(f"LoRA rank {r} on {'every linear layer' if targets == 'all-linear' else ', '.join(targets)}")
         params = [p for p in self.model.parameters() if p.requires_grad]
         self.opt = torch.optim.AdamW(params, lr=float(spec["learning_rate"]), betas=(algorithm.ADAM["beta1"], algorithm.ADAM["beta2"]),
                                      weight_decay=0.0)

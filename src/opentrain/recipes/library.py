@@ -53,8 +53,7 @@ SHIPPED = (
                 "returns a calibrated probability for every option in one forward pass, with no generated text "
                 "(choose, pick the best, route, judge or verify, rank options)",
         "kind": "label",
-        "terms": ("decision model", "system one", "system 1", "jev", "rlcd", "pick the best", "choose between",
-                  "router", "verifier", "classifier", "calibrated"),
+        "terms": ("decision model", "system one", "system 1", "jev", "rlcd"),
         "base_model": "Qwen/Qwen3.5-4B-Base",
         "training": {
             "method": "custom",
@@ -199,10 +198,12 @@ def _words(text: str) -> set[str]:
 
 
 def _match(goal: str, kind: str, r: dict[str, Any]) -> float:
-    """How close a saved recipe is to this goal: same kind counts most, then shared words in the goal."""
+    """How close a saved recipe is to this goal: same kind counts most, then shared words in the goal. A shipped
+    recipe counts only when the goal names one of its terms as whole words (its own names, never a task word like
+    "classifier" that ordinary requests use)."""
     a, b = _words(goal), _words(r.get("goal", ""))
     overlap = len(a & b) / max(1, len(a | b))
-    named = any(t in (goal or "").lower() for t in r.get("terms") or ())
+    named = any(re.search(rf"\b{re.escape(t)}(?:s|es)?\b", (goal or "").lower()) for t in r.get("terms") or ())
     if r.get("shipped"):  # found by what the person names, never by the task kind alone
         return 1.0 + overlap if named else 0.0
     return (1.0 if kind and r.get("kind") == kind else 0.0) + overlap

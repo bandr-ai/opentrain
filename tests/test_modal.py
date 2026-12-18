@@ -13,12 +13,13 @@ from opentrain.recipes.defaults import recipe, task_kind
 def test_sizes_pick_gpus():
     assert mb.params_b("Qwen/Qwen2.5-0.5B-Instruct") == 0.5
     assert mb.params_b("Qwen/Qwen3-30B-A3B") == 30
-    assert mb.train_gpu("Qwen/Qwen3-4B-Instruct-2507")[0] == "L40S"
-    assert mb.train_gpu("Qwen/Qwen3-14B")[0] == "H100"
+    assert "L40S" in mb.train_gpu("Qwen/Qwen3-4B-Instruct-2507")  # every GPU that holds it, fastest first
+    assert "L40S" not in mb.train_gpu("Qwen/Qwen3-14B") and "H100" in mb.train_gpu("Qwen/Qwen3-14B")
     assert mb.device_gpu("NVIDIA A100-SXM4-80GB") == "A100-80GB" and mb.device_gpu("NVIDIA L40S") == "L40S"
     assert mb.serve_gpu("Qwen/Qwen2.5-1.5B-Instruct")[0] == "L40S"
-    with pytest.raises(mb.ModalError):
-        mb.train_gpu("meta-llama/Llama-3.3-70B-Instruct")
+    # the memory estimate is a rule of thumb: past one GPU it warns and runs on the biggest, never refuses
+    assert mb.train_gpu("meta-llama/Llama-3.3-70B-Instruct") == [mb.TRAIN_GPUS[0]]
+    assert "rule of thumb" in mb.fit_warning("meta-llama/Llama-3.3-70B-Instruct", "sft")
 
 
 def test_examples_become_prompt_completion_pairs():

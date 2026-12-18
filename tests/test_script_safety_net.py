@@ -380,7 +380,7 @@ def test_a_url_import_cut_at_the_row_cap_says_so(live, monkeypatch):
 
     rows = [{"prompt": f"q{i}", "completion": f"a{i}"} for i in range(5)]
     monkeypatch.setattr(sources, "is_remote", lambda p: str(p).startswith("https://"))
-    monkeypatch.setattr(sources, "read", lambda path, cache, file=None, limit=None: (rows[:limit], {"url": path}))
+    monkeypatch.setattr(sources, "read", lambda path, cache, file=None, limit=None, **kw: (rows[:limit], {"url": path}))
     c = live.client(live.proj)
     r = c.post("/api/outside/call", {"name": "dataset_import", "input": {
         "name": "web", "path": "https://example.com/rows.jsonl", "limit": 5}})

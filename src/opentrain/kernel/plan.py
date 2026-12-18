@@ -17,6 +17,10 @@ A step's state, cost and result are read from its job as it runs; nobody hand-up
 completes when its job ends. Which eval step a job takes is structural: a step's ``about`` (base or version),
 given or read from where it stands (before any training step: the base), never its label.
 
+Where the chat filed a recipe design, the plan carries how it differs from it (``differs``: the method its steps
+train with, the base model, the data recipe, designed parts left out), worked out when the plan is set and shown
+on the plan the person approves, with the agent's reason in a line. It is a record, never a refusal.
+
 What approving the plan covers (``covers``, checked in ``kernel.permission``): each step's job, its spend
 (the real price joins the plan when it differs from the estimate), and what the step ``sends`` (training rows
 to the person's own trainer, ...). A step planned ``priced_after`` an earlier one gets its price when it comes
@@ -129,7 +133,8 @@ def _rules(i: int, then: Any) -> list[dict[str, str]]:
 
 
 def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], goal: str = "",
-             change: str = "", brief: dict[str, Any] | None = None, assumes: list[str] | None = None) -> dict[str, Any]:
+             change: str = "", brief: dict[str, Any] | None = None, assumes: list[str] | None = None,
+             differs: list[dict[str, str]] | None = None, differs_why: str = "") -> dict[str, Any]:
     """Replace the chat's plan. A changed plan needs approving again; steps already run keep their job.
 
     ``goal``: what the person wants, in one paragraph that folds in every correction so far. ``change``: what
@@ -137,7 +142,9 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
     what will call the model, ``data``: what it learns from, ``limits``: what it must fit and why, ``done``: good
     enough, checkable by hand). ``assumes``: what the agent took for granted that the person can correct with
     one click. Each step's ``then`` says, before it runs, what each kind of result leads
-    to, so the decision after it is the one agreed in advance."""
+    to, so the decision after it is the one agreed in advance. ``differs``: how the steps differ from the chat's
+    filed design (``{part, design, plan}`` each, worked out by the caller), ``differs_why`` the agent's reason; a
+    plan set again with the same differences and no reason keeps the last one."""
     root = root_session(project, sid)
     old = _record(project, sid)
     # a step keeps its job only when that job is running or succeeded: a cancelled or failed run is history,
@@ -172,6 +179,7 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
                       **({"about": about} if about else {}),
                       **({"unpriced": True, "priced_after": str(s.get("priced_after") or "")[:60]} if unpriced else {}),
                       **({"approves": _approves(i, s.get("approves"))} if s.get("approves") else {}),
+                      **{k: v for k, v in _designed(i, s).items() if v},
                       **({"parallel_group": parallel.strip()} if parallel else {}),
                       **({"job_id": done[sid_]["job_id"]} if sid_ in done and done[sid_]["kind"] == kind else {})})
     if not clean:
@@ -182,7 +190,7 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
             "updated": time.time(), "goal": str(goal or (old or {}).get("goal") or "")[:1200],
             "change": str(change or "")[:240], "brief": _brief(brief, (old or {}).get("brief")),
             "assumes": _assumes(assumes) if assumes is not None else (old or {}).get("assumes") or [],
-            "readiness": assess(project, clean)}
+            "readiness": assess(project, clean), "differs": _differs(differs, differs_why, (old or {}).get("differs"))}
     if old:
         project.store.update("plan", old["id"], body)
     else:
@@ -198,13 +206,64 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
 BRIEF_KEYS = ("for", "data", "limits", "done")
 
 
-def _brief(brief: Any, old: Any) -> dict[str, str]:
-    """The spec as four short rows; a missing row is left out, and a plan set again without one keeps the last."""
+def _brief(brief: Any, old: Any) -> dict[str, Any]:
+    """The spec as four short rows; a missing row is left out, and a plan set again without one keeps the last.
+    ``target``: the score ``done`` names, as a number and the metric it is on ({score: 0.8, metric: "exact
+    match"}), what a recipe ladder stops at; never read from the words of ``done``. A brief set again keeps the
+    rows and target it leaves out (the stored plan merges it, ``store.merge``); ``target: null`` clears the target."""
     if not brief:
         return old or {}
     if not isinstance(brief, dict):
         raise PlanError("brief is {for, data, limits, done}: one short line each")
-    return {k: " ".join(str(brief[k]).split())[:200] for k in BRIEF_KEYS if str(brief.get(k) or "").strip()}
+    out: dict[str, Any] = {k: " ".join(str(brief[k]).split())[:200] for k in BRIEF_KEYS
+                           if str(brief.get(k) or "").strip()}
+    if brief.get("target") is not None:
+        out["target"] = _target(brief["target"])
+    elif "target" in brief and isinstance(old, dict) and old.get("target"):
+        out["target"] = None  # the merge removes a key set to None
+    return out
+
+
+def _target(t: Any) -> dict[str, Any]:
+    """A score to reach: ``score`` a number above 0 and at most 1 (a mean score, as graders give), ``metric`` what
+    it is a score of."""
+    score = t.get("score") if isinstance(t, dict) else None
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 < score <= 1 \
+            or not str(t.get("metric") or "").strip():
+        raise PlanError("brief.target is {score, metric}: the score done names, between 0 and 1 (80% exact match "
+                        "is {score: 0.8, metric: 'exact match'}); a relative aim (30% faster, 5 points over base) "
+                        "is no target: leave it out")
+    return {"score": float(score), "metric": " ".join(str(t["metric"]).split())[:60]}
+
+
+def _differs(items: Any, why: Any, old: Any) -> dict[str, Any] | None:
+    """How the plan differs from the filed design, with the agent's reason (kept from the last plan when the
+    differences are the same and no new reason is given). None when it does not differ."""
+    items = [{k: " ".join(str(d.get(k) or "").split())[:200] for k in ("part", "design", "plan")}
+             for d in items or [] if isinstance(d, dict)]
+    if not items:
+        return None
+    why = " ".join(str(why or "").split())[:300]
+    if not why and isinstance(old, dict) and old.get("items") == items:
+        why = old.get("why") or ""
+    return {"items": items, "why": why}
+
+
+def _designed(i: int, s: dict[str, Any]) -> dict[str, Any]:
+    """What a step says it runs of the recipe: a train step's ``method``, a ladder step's ``rungs``, and which
+    parts of the filed design a command step runs (``implements``: method, data, eval or a few words)."""
+    out: dict[str, Any] = {}
+    if s.get("method") is not None:
+        out["method"] = str(s["method"]).strip()[:40]
+    for k in ("rungs", "implements"):
+        v = s.get(k)
+        if v is None:
+            continue
+        v = [v] if isinstance(v, str) else v
+        if not isinstance(v, list) or len(v) > 8:
+            raise PlanError(f"step {i + 1}: {k} is a list of up to 8 short names")
+        out[k] = [str(x).strip()[:60] for x in v if str(x).strip()]
+    return out
 
 
 def _assumes(assumes: Any) -> list[str]:
@@ -214,7 +273,7 @@ def _assumes(assumes: Any) -> list[str]:
 
 
 STEP_FIELDS = ("id", "kind", "label", "title", "note", "estimate_usd", "minutes", "then", "needs", "parallel_group", "about",
-               "priced_after", "approves", "smoke")
+               "priced_after", "approves", "smoke", "method", "rungs", "implements")
 """What a step given to ``set_plan`` may hold (``title`` is read as ``label``). Anything else is named back in the
 result's ``ignored``, never dropped silently."""
 ABOUT = ("base", "version")
@@ -256,8 +315,9 @@ def approve(project: Any, sid: str, skip: list[str] | None = None, by: str = "pe
     now = time.time()
     history = rec.get("approvals", [])
     if not rec.get("approved"):
+        differs = {"differs": rec["differs"]} if rec.get("differs") else {}
         history = [*history, {"revision": rec.get("revision", 1), "at": now, "steps": steps,
-                              "goal": rec.get("goal", "")}]
+                              "goal": rec.get("goal", ""), **differs}]
     from opentrain.kernel.readiness import assess
 
     # checked again: the machine may have changed since the plan was made (Docker closed, a key added)
@@ -659,6 +719,17 @@ def link(project: Any, sid: str, step_id: str, job_id: str) -> None:
     project.store.update("job", job_id, fields)
 
 
+def unverified(job: dict[str, Any] | None) -> bool:
+    """The job ended without its outcome being seen: detached provider work that stopped on its own (Modal gives
+    no exit status). Its step ran to an end but is not counted as done well."""
+    r = (job or {}).get("result")
+    return isinstance(r, dict) and isinstance(r.get("remote"), dict) and r["remote"].get("verified") is False
+
+
+UNVERIFIED = ("ended without its outcome being seen, so it is not a step done: read its own output (its job's "
+              "result says where) and say what it shows; run the step again if it did not do its work")
+
+
 def show(project: Any, sid: str) -> dict[str, Any] | None:
     """The plan with each step's live state, cost and result, read from its job."""
     rec = _record(project, sid)
@@ -683,6 +754,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
         steps.append({**s, "state": state, "cost_usd": cost, **({"sends": SENDS[s["kind"]]} if s["kind"] in SENDS else {}), "cost_source": (job or {}).get("cost_source") or
                       ("estimate" if cost else None), "result": result,
                       "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended"),
+                      **({"verified": False, "check": UNVERIFIED} if unverified(job) else {}),
                       **{k: job[k] for k in ("rungs", "skip_reason") if (job or {}).get(k)}})
     from opentrain.kernel import review
 
@@ -703,6 +775,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
             "id": rec["id"], "session_id": rec["session_id"], "recipe": rec.get("recipe"), "steps": steps,
             "goal": rec.get("goal") or "", "change": rec.get("change") or "",
             "brief": rec.get("brief") or {}, "assumes": rec.get("assumes") or [],
+            **({"differs": rec["differs"]} if rec.get("differs") else {}),
             "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
             "approved_by": rec.get("approved_by") if rec.get("approved") else None,
             "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2),

@@ -11,7 +11,9 @@ calls jobs make (sampling, evals, judges, labelling, a teacher on an API model; 
 carries the chat's run, so spend is shown per chat and for the whole project. The agent's own model (the one
 you chat with) is not on this ledger.
 
-A chat limit rejects new reservations above the limit. Settlements always reflect incurred costs.
+A chat limit rejects new reservations above the limit, and a Modal training run stops (adapter kept) once the
+chat's work, every running job at what it has cost so far (``live_total``), reaches the limit. Nothing else stops work for money: a run past its
+estimate is reported and keeps going. Settlements always reflect incurred costs.
 """
 
 from __future__ import annotations
@@ -99,24 +101,27 @@ class Ledger:
         return self.reserve_budget(usd, what, run_id, kind)[0]
 
     def reserve_budget(self, usd: float, what: str, run_id: str | None, kind: str = GPU) -> tuple[str, float | None]:
-        """Atomically assign only this reservation to the job, leaving other jobs their own allocations."""
+        """``reserve``, and in the same step the dollars this chat has left under the person's limit before this
+        reservation (the limit less what else is spent or running): what the work may cost before it stops.
+        None with no limit. Its own estimate is never its stop: a run that costs more than it was expected to
+        goes on until this room is used."""
         if not math.isfinite(usd) or usd < 0:
             raise ValueError("an estimate must be finite and nonnegative")
-        budget = None
+        left = None
         from opentrain.kernel.progress import current_job
 
         rid = uuid.uuid4().hex[:12]
         job = current_job()
         with self._locked():
             if run_id and (cap := limit(self.path.parent.parent, run_id)) is not None:
-                budget = usd
                 spent = sum(st["amount"] for st in self._states(run_id).values())
                 if spent + usd > cap + 1e-9:
                     raise LimitReached(cap, spent, usd, what)
+                left = round(cap - spent, 4)
             self._append({"op": "reserve", "id": rid, "usd": usd, "what": what, "run_id": run_id,
                           **({"kind": kind} if kind != GPU else {}),
                           **({"job": job} if job else {}), "at": datetime.now(UTC).isoformat()})
-        return rid, budget
+        return rid, left
 
     def settle(self, rid: str, usd: float) -> None:
         with self._locked():  # eval threads settle while another writes: never append mid-read
@@ -241,6 +246,30 @@ def _write_limit(state: Path, run_id: str, usd: float | None) -> None:
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(cur))
     tmp.replace(p)
+
+
+def live_total(state: Path, run_id: str, rid: str, usd: float) -> tuple[float, float] | None:
+    """A running job's check against the person's limit, by what the chat's work has cost so far rather than
+    what was left when the job started: records ``usd``, what the job holding reservation ``rid`` has cost, and
+    returns ``(the chat's total, the limit)``. Settled work counts at what it cost, each running job that
+    reports here at what it has cost so far, other running work at its estimate. None with no limit."""
+    cap = limit(state, run_id)
+    if cap is None:
+        return None
+    ledger = Ledger(state)
+    path = state / "runs" / "live.json"
+    with ledger._locked():
+        try:
+            live = json.loads(path.read_text())
+        except (OSError, ValueError):
+            live = {}
+        states = ledger._states()
+        live = {k: v for k, v in {**live, rid: round(float(usd), 6)}.items() if states.get(k, {}).get("open")}
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(live))
+        tmp.replace(path)
+        total = sum(live.get(k, s["amount"]) if s["open"] else s["amount"] for k, s in ledger._states(run_id).items())
+    return round(total, 4), cap
 
 
 def room(state: Path, run_id: str | None) -> float | None:

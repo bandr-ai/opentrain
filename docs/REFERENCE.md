@@ -281,7 +281,9 @@ sealed rows. Left as it is, the defaults come from the situation, and no statist
   McNemar's exact test); **scored rows** (a judge's 0.7, a reward) with an exact or many-draw
   sign-flip test of the mean difference. Both hold at a few dozen rows.
 - **A gain counts** when the mean is at least 5 points higher and chance alone would give one that
-  size at most 1 time in 20.
+  size at most 1 time in 20. Near the top the size is a quarter of what the baseline has left to gain
+  instead (2 points over 92%, 1 over 96%, never under 1), so a strong baseline can still be beaten; the bar the
+  verdict shows says which. A size on the promote line holds whatever the baseline.
 - **Lost rows are weighed against fixed ones**: losing 2 rows and fixing 10 can pass; losing 2 and
   fixing 3 cannot.
 - **Every version scored on the same sealed rows is another try at a lucky draw**, so the 1 in 20

@@ -8,8 +8,8 @@ Objectives:
     speed  median seconds on tasks both versions pass, with pass rate not lower
     cost   median tokens on tasks both pass, with pass rate not lower
     fix    the flagged tasks now pass, pass rate not lower
-    quality  the held-out pass rate rises by at least ``min_gain`` (absolute) and the exact paired test
-           (a sign test on the tasks that changed: fixed against regressed) says chance alone gives a gain
+    quality  the held-out pass rate rises by at least ``rule.floor`` (5 points, less near the top) and the exact
+           paired test (a sign test on the tasks that changed: fixed against regressed) says chance alone gives a gain
            this size at most as often as the bar allows (1 time in 20 by default); coding runs and any
            ``custom`` goal decide this way
 
@@ -211,12 +211,14 @@ def decide(
                        f"{len(fixed)} fixed, {len(regressions)} regressed)")
         low, high = test["interval"]
         summary.update(gain_interval=[low, high], interval_level=test["level"], p=test["p"],
-                       chance_bar=rule.bar(tries), bar=rule.describe(tries), tries=tries,
+                       chance_bar=rule.bar(tries), bar=rule.describe(tries, cur_rate), tries=tries,
+                       min_gain=rule.floor(cur_rate),
                        verdict=rule.verdict(f"better on {len(fixed)} tasks, worse on {len(regressions)} of "
                                             f"{len(shared)}", test, tries))
-        if not rule.gained(gain):
+        if not rule.gained(gain, cur_rate):
             ok = False
-            reasons.append(f"gain under {min_gain * 100:.0f} points" if min_gain > 0 else "no gain")
+            need = rule.floor(cur_rate)
+            reasons.append(f"gain under {need * 100:.3g} points" if need > 0 else "no gain")
         elif not test["better"]:
             ok = False
             reasons.append(f"{len(fixed)} fixed against {len(regressions)} regressed: {luck(test['p'])}, more often "
