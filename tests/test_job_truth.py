@@ -350,6 +350,18 @@ def test_a_fixed_paid_job_says_its_cost_is_an_estimate(env):
     assert "Cost: $0.30 (an estimate: nothing measured it" in _ended(env, jid)
 
 
+def test_a_fixed_paid_job_naming_its_biller_stays_an_estimate_for_the_time_it_ran(env):
+    """The agent passes cost_source as who bills it; that made a fixed estimate look billed, so the bill never
+    replaced it and the whole estimate was counted even for a job that failed in two minutes of forty."""
+    from opentrain.kernel.spend import Ledger
+
+    jid = _run(env, title="prep", command="echo ok; exit 1", cost_usd=0.4, expected_minutes=40, cost_source="modal")
+    j = _wait(env, jid)
+    assert j["state"] == "failed" and j["cost_source"] == "estimate" and j["provider"] == "modal"
+    assert 0 < j["cost_usd"] < 0.01 and Ledger(env.project.state).committed() == pytest.approx(j["cost_usd"])
+    assert "the estimate's share for the time it ran" in _ended(env, jid)
+
+
 # ------------------------------------------------------------------ nothing graded
 
 def test_a_sample_where_nothing_was_graded_fails_with_how_attempts_ended(env):

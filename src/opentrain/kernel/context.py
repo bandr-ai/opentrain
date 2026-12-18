@@ -47,6 +47,10 @@ def environment(project: Any) -> str:
         lines.append(f"Trainfile problem: {info['policy_error']}")
     else:
         lines.append("No Trainfile yet: the defaults apply until one is written (`status init` writes it).")
+    from opentrain.kernel import walls
+
+    # as the chat started (money and time left are in each message's [Now: ...] line; datasets in `data list`)
+    lines += walls.lines(walls.capabilities(), budget=False)
     return "\n".join(lines)
 
 

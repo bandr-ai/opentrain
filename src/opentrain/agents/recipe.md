@@ -133,12 +133,15 @@ It is the recipe that runs, not a description of one.
   larger gain. Find the best way people create training data for this kind of task now: open the papers and
   repositories that did it and read how (the generator and its size, prompts and seeds, filtering and checking,
   how much, what compute, what it gained over the alternatives). It can be anything the evidence favours: a
-  frontier teacher by API or on the person's Claude login, an open model run on GPUs (batched generation with
-  vLLM on their Modal), the student's own samples kept by a grader, a published generation pipeline, the
-  person's documents turned into tasks, or no generation at all. Put the method in `data_steps`, each step with
-  its source, and what is still open (which generator, which style, how much) in `options`.
+  frontier teacher by API key or on the person's own agent login, an open model run on GPUs (batched generation
+  with vLLM), the student's own samples kept by a grader, a published generation pipeline, the person's
+  documents turned into tasks, or no generation at all. Put the method in `data_steps`, each step with its
+  source, and what is still open (which generator, which style, how much) in `options`.
 - `data_steps`: how the training data is made and prepared, in words, in order: what the train agent builds
-  before training (with `data generate`, a script on a GPU through `run command`, or `data import`).
+  before training (with `data generate`, a script on a GPU through `run command`, or `data import`). Write each
+  step as a goal with tools as examples, from what the brief says this machine can use: "relabel with a strong
+  teacher (e.g. a model on a key listed, the person's agent login, an open model on their GPUs)", not one
+  named provider. A step tied to one tool dies when that tool is missing.
 - `sources`: what backs each choice, `{claim, url}`: a link you opened or a search returned in this design,
   a link the person gave, `said:<their words>`, `approved:<step words>`, `project:<name>`, `library:<id>`, a
   `run:` or `measured:` exactly as `recipe library` lists it, or `default:<what>` for an OpenTrain default,
