@@ -13,7 +13,7 @@ uv venv --quiet "$work/venv"
 uv pip install --quiet --python "$work/venv/bin/python" "$wheel"
 
 cd "$work"
-export HOME="$work/home" XDG_STATE_HOME="$work/state" XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config"
+export OPENTRAIN_TRACE_CAPTURE=0 HOME="$work/home" XDG_STATE_HOME="$work/state" XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config"
 # A clean home: coding agents' own home directories would point the trace readers back at this machine's logs.
 unset CODEX_HOME CLAUDE_CONFIG_DIR COPILOT_HOME CURSOR_CONFIG_DIR CLINE_DIR GEMINI_CLI_HOME OPENCODE_DIR \
   PI_CODING_AGENT_DIR PI_CODING_AGENT_SESSION_DIR AIDER_CHAT_HISTORY_FILE OPENTRAIN_DIRECTORY
