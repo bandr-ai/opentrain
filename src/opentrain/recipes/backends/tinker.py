@@ -45,6 +45,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.kernel.plugs import JobStatus, TrainSpec
 from opentrain.recipes.backends import JobStore, check, missing_modules
 
@@ -223,7 +224,7 @@ def price_per_mtok(spec: TrainSpec) -> float:
 
 
 def read_examples(path: Path) -> list[dict[str, Any]]:
-    rows = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    rows = jsonl.loads(Path(path).read_text())
     if not rows:
         raise ValueError(f"{path} has no training examples")
     return rows

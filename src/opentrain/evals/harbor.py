@@ -33,6 +33,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.data import envs
 from opentrain.kernel.experiments import reward_value
 
@@ -837,7 +838,7 @@ class AgentWatch:
             return st["last"]
         st["offset"] += end + 1
         summary = st["last"]
-        for raw in chunk[:end].splitlines():
+        for raw in jsonl.lines(chunk[:end]):
             try:
                 e = json.loads(raw)
             except ValueError:

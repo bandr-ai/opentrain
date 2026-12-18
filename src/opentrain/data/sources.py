@@ -22,6 +22,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.data.datasets import KAGGLE, DatasetError, csv_rows, json_lines, kaggle_auth, parse_bytes
 from opentrain.data.datasets import spread as spread_rows
 
@@ -161,7 +162,7 @@ def _with_library(module: str, package: str, code: str, path: Path, limit: int,
 
 def _parsed(out: str) -> tuple[list[dict[str, Any]], int]:
     """A reader's output: how many rows the table has, then one row a line."""
-    lines = [ln for ln in out.splitlines() if ln.strip()]
+    lines = [ln for ln in jsonl.lines(out) if ln.strip()]  # newlines only: a row may hold U+2028
     return [json.loads(ln) for ln in lines[1:]], int(json.loads(lines[0])) if lines else 0
 
 

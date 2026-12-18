@@ -33,6 +33,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
+
 MIN_LINE = 24
 """Shorter added lines (``return x``, ``}``) are too common to show where a change came from."""
 SEEN_SHARE = 0.5
@@ -49,7 +51,7 @@ def training_index(state: Path) -> tuple[set[str], str]:
     sessions: set[str] = set()
     calls: list[str] = []
     for f in training_files(state):
-        for line in f.read_text().splitlines():
+        for line in jsonl.lines(f.read_text()):
             try:
                 row = json.loads(line)
             except json.JSONDecodeError:

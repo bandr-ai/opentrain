@@ -46,6 +46,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.data.datasets import DatasetError, Datasets, prompt_of, prompt_text, reference_of, with_system
 from opentrain.evals.graders import DEFAULT_JUDGE, Grade, GraderError, fingerprint, grade, is_script
 from opentrain.kernel.complete import (
@@ -524,7 +525,7 @@ def answers(state: Path, eval_id: str, *, sealed_ok: bool = False) -> list[dict[
     if rec["split"] == "heldout" and not sealed_ok:
         raise DatasetError("answers on held-out rows are sealed")
     p = (_sealed(state) if rec["split"] == "heldout" else _dir(state) / "answers") / f"{eval_id}.jsonl"
-    return [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()] if p.exists() else []
+    return jsonl.read(p)
 
 
 def get(state: Path, eval_id: str) -> dict[str, Any]:
