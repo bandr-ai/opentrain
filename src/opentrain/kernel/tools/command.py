@@ -282,12 +282,14 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
 
     from opentrain.kernel.tools.data import filed_design
 
-    design_base = (filed_design(ctx) or {}).get("base_model")
+    design = filed_design(ctx) or {}
+    design_base = design.get("base_model")
+    design_method = (design.get("training") or {}).get("method")
 
     def work(job: JobContext) -> Any:
         prog = _Progress(job, cwd, progress_regex, progress_files, total).follow(
             own_progress=bool(progress_regex or progress_files), usd_per_hour=usd_per_hour)
-        job.note(output_dir=output_dir, design_base_model=design_base)
+        job.note(output_dir=output_dir, design_base_model=design_base, design_method=design_method)
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=source if source not in (None, "estimate") else None,
                  estimate_usd=cost_usd, reservation=rid, began=time.time(), cancel_command=cancel_command,
@@ -422,15 +424,16 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 ledger.settle(rid, spent)
         prog.tick()
         if code:
-            raise RuntimeError(f"exit code {code}. Last log lines:\n" + "\n".join(_jobs(ctx).logs(job.job_id, TAIL))
-                               + "\n" + _report(_jobs(ctx).get(job.job_id), cwd, ctx.project))
+            raise RuntimeError(_with_report(f"exit code {code}. Last log lines:\n"
+                                            + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)),
+                                            _jobs(ctx).get(job.job_id), cwd, ctx.project))
         from opentrain.kernel.failures import crash_in_log
 
         crash = crash_in_log(_jobs(ctx).logs(job.job_id, 80))
         if crash:  # exit 0 is not success when the log ends in a crash (a script that swallows its own error)
-            raise RuntimeError(f"exit code {code or 0}, but the log ends in a crash: {crash}. Last log lines:\n"
-                               + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)) + "\n"
-                               + _report(_jobs(ctx).get(job.job_id), cwd, ctx.project))
+            raise RuntimeError(_with_report(f"exit code {code or 0}, but the log ends in a crash: {crash}. Last log "
+                                            "lines:\n" + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)),
+                                            _jobs(ctx).get(job.job_id), cwd, ctx.project))
         return {"exit": code, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
                 **({"remote": {"app": remote[0], "state": remote[1]}} if remote else {})}
 
@@ -443,8 +446,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         else:
             head = (f"Exit code {r.get('exit')}" if r.get("exit") is not None else "The process ended") + \
                 f" after {r['seconds']:.0f}s"
-        return (head + ". Last log lines:\n" + "\n".join(tail) + "\n"
-                + _report(_jobs(ctx).get(job["id"]), cwd, ctx.project))
+        return _with_report(head + ". Last log lines:\n" + "\n".join(tail), _jobs(ctx).get(job["id"]), cwd,
+                            ctx.project)
 
     try:
         job = _jobs(ctx).start_local(ctx.session_id, kind or "command", title[:120], work, summarize=summary,
@@ -469,6 +472,12 @@ def _report(j: dict[str, Any], cwd: Path, project: Any) -> str:
         return report(j, cwd, project=project)
     except Exception as exc:  # noqa: BLE001 - the job's result stands without it
         return f"(the end-of-job report could not be made: {type(exc).__name__}: {exc})"
+
+
+def _with_report(text: str, j: dict[str, Any], cwd: Path, project: Any) -> str:
+    """``text`` with the end-of-job report after it, when there is one (not for a command that trains nothing)."""
+    r = _report(j, cwd, project)
+    return f"{text}\n{r}" if r else text
 
 
 def unsafe_image(command: str | None, cwd: Path) -> str | None:
@@ -522,8 +531,8 @@ def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> st
         return {"exit": None, "seconds": round(time.time() - t0, 1)}
 
     def summary(r: Any) -> str:
-        return (f"The background processes ended after {r['seconds']:.0f}s. Last log lines:\n"
-                + "\n".join(jobs.logs(job["id"], TAIL)) + "\n" + _report(jobs.get(job["id"]), cwd, ctx.project))
+        return _with_report(f"The background processes ended after {r['seconds']:.0f}s. Last log lines:\n"
+                            + "\n".join(jobs.logs(job["id"], TAIL)), jobs.get(job["id"]), cwd, ctx.project)
 
     job = jobs.start_local(ctx.session_id, "command", f"background: {command[:80]}", work, summarize=summary)
     return job["id"]
@@ -592,8 +601,8 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
 
     def summary(r: Any) -> str:
         return (f"The process ended after {r['seconds']:.0f}s (followed again after a server restart). "
-                "Last log lines:\n" + "\n".join(jobs.logs(j["id"], TAIL)) + "\n"
-                + _report(jobs.get(j["id"]), workdir, project))
+                + _with_report("Last log lines:\n" + "\n".join(jobs.logs(j["id"], TAIL)), jobs.get(j["id"]),
+                               workdir, project))
 
     jobs.start_local(j.get("session_id"), "command", j.get("title") or "command", work, summarize=summary,
                      job_id=j["id"])

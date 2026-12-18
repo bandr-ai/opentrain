@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import time
 
-from opentrain.kernel.failures import smoke_note, smoke_result, teaches_little, warnings
+from opentrain.kernel.failures import loss_notes, smoke_note, smoke_result, teaches_little, warnings
 from opentrain.kernel.jobs import JobContext
 from opentrain.kernel.project import Project
 from opentrain.kernel.script_run import (
@@ -23,14 +23,19 @@ from opentrain.kernel.script_run import (
 # ------------------------------------------------------------------ reading a script's output
 
 
+def _p(line):
+    r = parse(line)
+    return {k: v for k, v in r.items() if k != "source"} if r else r
+
+
 def test_parser_reads_common_formats():
-    assert parse("{'loss': 0.4123, 'grad_norm': 1.2, 'learning_rate': 2e-05, 'epoch': 0.5}") == {"loss": 0.4123}
-    assert parse(" 12%|█▏        | 25/200 [00:30<03:30,  1.20s/it]") == {"step": 25, "total": 200}
-    assert parse("step 10/200 loss=0.31") == {"step": 10, "total": 200, "loss": 0.31}
-    assert parse("Step: 10 of 200 | loss: 1.5e-1") == {"step": 10, "total": 200, "loss": 0.15}
-    assert parse('{"step": 3, "loss": 1.2, "total": 50}') == {"step": 3, "total": 50, "loss": 1.2}
-    assert parse("Epoch 0:  45%|████| 45/100 [00:10<00:12, loss=0.4]") == {"step": 45, "total": 100, "loss": 0.4}
-    assert parse("peak_memory_gb=21.3") == {"memory_gb": 21.3}
+    assert _p("{'loss': 0.4123, 'grad_norm': 1.2, 'learning_rate': 2e-05, 'epoch': 0.5}") == {"loss": 0.4123}
+    assert _p(" 12%|█▏        | 25/200 [00:30<03:30,  1.20s/it]") == {"step": 25, "total": 200}
+    assert _p("step 10/200 loss=0.31") == {"step": 10, "total": 200, "loss": 0.31}
+    assert _p("Step: 10 of 200 | loss: 1.5e-1") == {"step": 10, "total": 200, "loss": 0.15}
+    assert _p('{"step": 3, "loss": 1.2, "total": 50}') == {"step": 3, "total": 50, "loss": 1.2}
+    assert _p("Epoch 0:  45%|████| 45/100 [00:10<00:12, loss=0.4]") == {"step": 45, "total": 100, "loss": 0.4}
+    assert _p("peak_memory_gb=21.3") == {"memory_gb": 21.3}
     assert parse("mem: 900MB")["memory_gb"] < 1
     nan = parse("{'loss': nan, 'epoch': 0.1}")["loss"]
     assert nan != nan
@@ -112,8 +117,33 @@ def test_near_zero_loss_is_noted():
 
 
 def test_flat_loss_is_noted_against_its_own_noise():
+    flat = [1.20, 1.22, 1.19, 1.21, 1.20, 1.22, 1.19, 1.21, 1.20, 1.21, 1.20, 1.19] * 2
+    found = teaches_little(flat)
+    assert [w["kind"] for w in found] == ["loss_flat"] and "If it is a next-token loss" in found[0]["text"]
+
+
+def test_flat_is_not_judged_during_the_warm_up():
     flat = [1.20, 1.22, 1.19, 1.21, 1.20, 1.22, 1.19, 1.21, 1.20, 1.21, 1.20, 1.19]
-    assert [w["kind"] for w in teaches_little(flat)] == ["loss_flat"]
+    assert teaches_little(flat) == []  # 12 readings, unknown plan: too early to call
+    early = [i / 100 for i in range(12)]  # the first 12% of a planned run: all warm-up
+    assert teaches_little(flat, progress=early) == []
+    later = [0.3 + i / 100 for i in range(12)]
+    assert [w["kind"] for w in teaches_little(flat, progress=later)] == ["loss_flat"]
+
+
+def test_an_rl_script_logging_zero_loss_is_not_told_it_teaches_little(tmp_path):
+    ctx, jobs = _ctx(tmp_path)
+    run = ScriptRun(ctx)
+    for i in range(1, 8):
+        run.line(f"{{'loss': 0.0, 'reward': 0.{i}, 'kl': 0.01, 'step': {i}, 'max_steps': 50}}")
+    run.first = [time.time() - 60, 1, None]
+    run.dirty = True
+    run.flush()
+    j = jobs.get(ctx.job_id)
+    assert j["rl_like"] and not loss_notes(j)
+    assert "teach little" not in jobs.said[0]["text"]
+    assert not loss_notes({"curve": [[0, 0.01], [0, 0.0]], "design_method": "grpo"})
+    assert loss_notes({"curve": [[0, 0.01], [0, 0.01]]})
 
 
 def test_a_learning_curve_or_an_rl_loss_says_nothing():
@@ -175,11 +205,15 @@ def test_early_check_reaches_the_agent_once_from_a_script_run(tmp_path):
 def test_a_container_crashing_at_start_again_and_again_is_said_once(tmp_path):
     ctx, jobs = _ctx(tmp_path)
     run = ScriptRun(ctx)
+    t = 1000.0
+    for line in ["=> Step 0: FROM base", "=> Step 3: RUN pip install torch", "Step 1: load model"]:
+        run.line(line, now=t)  # an image build and a script's stages are not training steps
     for _ in range(CRASH_LOOP + 2):
+        t += 20
         for line in ["Traceback (most recent call last):", '  File "/root/app.py", line 3, in <module>',
                      "FileNotFoundError: [Errno 2] No such file or directory: 'data/train.jsonl'",
                      "Runner failed with exit code 1"]:
-            run.line(line)
+            run.line(line, now=t)
     assert [w["kind"] for w in jobs.said] == ["crash_loop"]
     text = jobs.said[0]["text"]
     assert f"crashed {CRASH_LOOP} times" in text and "nothing is training" in text
@@ -189,13 +223,13 @@ def test_a_container_crashing_at_start_again_and_again_is_said_once(tmp_path):
 def test_one_crash_or_provider_lines_alone_count_right(tmp_path):
     ctx, jobs = _ctx(tmp_path)
     run = ScriptRun(ctx)
-    run.line("Traceback (most recent call last):")
-    run.line("ValueError: bad")
+    run.line("Traceback (most recent call last):", now=0)
+    run.line("ValueError: bad", now=0)
     assert not jobs.said
-    for _ in range(2):
-        run.line("Runner failed with exit code 137")
+    for t in (1, 30):
+        run.line("Runner failed with exit code 137", now=t)
     assert not jobs.said  # the first runner line belongs to the traceback: two crashes so far
-    run.line("Runner failed with exit code 137")
+    run.line("Runner failed with exit code 137", now=60)
     assert [w["kind"] for w in jobs.said] == ["crash_loop"]
 
 
@@ -241,9 +275,9 @@ def test_report_says_what_it_could_not_check(tmp_path):
     assert "written before this run started" in check_weights("old", tmp_path, "m", began=time.time() + 100)
 
 
-def test_report_with_nothing_read_is_one_plain_line(tmp_path):
-    assert report({"command": "python eval.py"}, tmp_path) == (
-        "Training read from its output: no step/loss lines seen, so steps and loss are unknown.")
+def test_report_of_a_command_that_trains_nothing_is_empty(tmp_path):
+    assert report({"command": "python eval.py"}, tmp_path) == ""
+    assert "no step/loss lines seen" in report({"command": "python train.py --output_dir out"}, tmp_path)
 
 
 def test_a_failed_script_job_carries_its_report(live):
@@ -352,3 +386,150 @@ def test_a_url_import_cut_at_the_row_cap_says_so(live, monkeypatch):
         "name": "web", "path": "https://example.com/rows.jsonl", "limit": 5}})
     assert not r["is_error"], r["output"]
     assert "took the first 5 rows of the source; it may have more" in r["output"]
+
+
+# ------------------------------------------------------------------ review fixes: what counts as a step
+
+
+def test_build_lines_and_script_stages_are_not_steps():
+    for line in ["=> Step 0: FROM base", "=> Step 3: RUN pip install", "#5 [2/4] RUN pip install x",
+                 "Step 1: load model", "Step 2/5 : RUN apt-get update"]:
+        r = parse(line)
+        assert not r or "step" not in r, line
+    assert parse("Step 3 | lr 1e-4")["step"] == 3
+
+
+def test_a_bare_total_key_is_not_a_planned_total():
+    assert _p("{'total': 1200, 'kept': 1000}") is None
+    assert _p("{'step': 4, 'total': 100, 'loss': 1.0}") == {"step": 4, "total": 100, "loss": 1.0}
+    assert parse("{'step': NaN, 'loss': 1.0}") is None or "step" not in parse('{"step": NaN, "loss": 1.0}')
+
+
+def _bar(n, total):
+    return f" {n * 100 // total}%|█| {n}/{total} [00:01<00:10]"
+
+
+def test_an_eval_bar_does_not_move_the_training_clock(tmp_path):
+    ctx, _ = _ctx(tmp_path)
+    run = ScriptRun(ctx)
+    run.line(_bar(10, 200))
+    run.line("{'loss': 1.0, 'epoch': 0.1}")
+    run.line(_bar(16, 16))  # an eval inside the run
+    run.line(_bar(11, 200))
+    assert (run.step, run.total) == (11, 200)
+
+
+def test_a_data_pass_before_training_gives_way_to_the_training_bar(tmp_path):
+    ctx, _ = _ctx(tmp_path)
+    run = ScriptRun(ctx)
+    run.line(_bar(5000, 5000))  # tokenising 5000 rows
+    run.line(_bar(1, 200))
+    run.line(_bar(2, 200))
+    assert (run.step, run.total) == (2, 200)
+
+
+def test_a_bar_that_restarts_each_epoch_carries_on(tmp_path):
+    ctx, _ = _ctx(tmp_path)
+    run = ScriptRun(ctx)
+    run.line(_bar(100, 100) + " loss=1.0")
+    run.line(_bar(1, 100) + " loss=0.9")
+    run.line(_bar(5, 100) + " loss=0.8")
+    assert run.step == 105 and run.total is None
+
+
+def test_a_trusted_step_source_outranks_a_bare_bar(tmp_path):
+    ctx, _ = _ctx(tmp_path)
+    run = ScriptRun(ctx)
+    run.line(_bar(400, 1000))
+    run.line("step 3/50 loss=1.2")
+    run.line(_bar(401, 1000))
+    assert (run.step, run.total) == (3, 50)
+
+
+def test_reading_and_recording_never_fail_the_job(tmp_path):
+    ctx, jobs = _ctx(tmp_path)
+    run = ScriptRun(ctx)
+
+    def broken(*a, **k):
+        raise RuntimeError("store is down")
+
+    jobs.store.update = broken
+    run.line("step 1/10 loss=1.0")
+    run.flush()  # no exception
+    run.line("\x00{{{" * 100)
+    assert run.step == 1
+
+
+def test_chained_and_every_rank_tracebacks_are_one_crash(tmp_path):
+    ctx, jobs = _ctx(tmp_path)
+    run = ScriptRun(ctx)
+    t = 0.0
+    for _ in range(2):
+        t += 30
+        for line in ["Traceback (most recent call last):", "KeyError: 'x'",
+                     "During handling of the above exception, another exception occurred:",
+                     "Traceback (most recent call last):", "ValueError: bad row",
+                     "[rank0]: Traceback (most recent call last):", "[rank0]: ValueError: bad row",
+                     "[rank1]: Traceback (most recent call last):", "[rank1]: ValueError: bad row",
+                     "torch.distributed.elastic.multiprocessing.errors.ChildFailedError:"]:
+            run.line(line, now=t)
+    assert run.crashes == 2 and not jobs.said
+
+
+# ------------------------------------------------------------------ review fixes: the weights check
+
+
+def test_a_cache_snapshot_path_is_read_as_its_repo_or_said_unknown(tmp_path):
+    snap = "/root/.cache/huggingface/hub/models--Qwen--Qwen3-8B/snapshots/abc123"
+    _adapter(tmp_path / "a", snap)
+    assert "the recipe's base model" in check_weights("a", tmp_path, "Qwen/Qwen3-8B", fetch=_no_hub)
+    _adapter(tmp_path / "b", "/data/snapshots/abc123")
+    assert "could not tell" in check_weights("b", tmp_path, "Qwen/Qwen3-8B", fetch=_no_hub)
+
+
+def _no_hub(*a, **k):
+    raise OSError("offline")
+
+
+def _safetensors(path, names):
+    import struct
+
+    header = json.dumps({n: {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]} for n in names}).encode()
+    path.write_bytes(struct.pack("<Q", len(header)) + header + b"\0\0\0\0")
+
+
+def _lora(path, base, modules):
+    path.mkdir(parents=True)
+    (path / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": base}))
+    _safetensors(path / "adapter_model.safetensors",
+                 [f"base_model.model.{m}.lora_{ab}.weight" for m in modules for ab in "AB"])
+
+
+def test_adapter_layer_names_that_the_served_checkpoint_lacks_are_reported(tmp_path):
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {
+        f"model.language_model.layers.{i}.self_attn.q_proj.weight": "m.safetensors" for i in range(2)}}))
+    _lora(tmp_path / "bad", str(base), [f"model.layers.{i}.self_attn.q_proj" for i in range(2)])
+    r = check_weights("bad", tmp_path, str(base))
+    assert "only 0 of 2 adapter layers match" in r and "ignored when it is served" in r
+    _lora(tmp_path / "good", str(base), [f"model.language_model.layers.{i}.self_attn.q_proj" for i in range(2)])
+    assert "all 2 adapter layers match" in check_weights("good", tmp_path, str(base))
+
+
+def test_adapter_names_are_checked_against_the_hub_headers_only(tmp_path):
+    import struct
+
+    names = ["model.layers.0.mlp.down_proj.weight"]
+    header = json.dumps({n: {} for n in names}).encode()
+    blob = struct.pack("<Q", len(header)) + header
+
+    def fetch(url, start=None, length=None):
+        if url.endswith("index.json"):
+            raise OSError("404")
+        assert url.endswith("/model.safetensors") and length is not None  # a ranged read, never the weights
+        return blob[start:start + length]
+
+    _lora(tmp_path / "a", "org/tiny", ["model.layers.0.mlp.down_proj"])
+    assert "all 1 adapter layers match org/tiny" in check_weights("a", tmp_path, None, fetch=fetch)
+    assert "could not be read here" in check_weights("a", tmp_path, None, fetch=_no_hub)
