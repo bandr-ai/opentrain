@@ -702,7 +702,8 @@ class Jobs:
         try:
             from opentrain.ot import speak
 
-            self.project.services["runner"].prompt(sid, speak("\n".join(lines)), delivery="queue", synthetic=True)
+            self.project.services["runner"].prompt(sid, speak("\n".join(lines)), delivery="queue", synthetic=True,
+                                                   job_news=True)
         except Exception as exc:  # noqa: BLE001 - the job result is recorded either way
             log.warning("could not notify session %s: %s", sid, exc)
 
