@@ -13,6 +13,8 @@ and the agent is woken when it ends. ``attach_pid`` follows something already ru
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import signal
@@ -295,14 +297,45 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 attach_pid: int | None = None, log_path: str | None = None, cancel_command: str | None = None,
                 cost_command: str | None = None, kind: str = "command",
                 timeout_minutes: float | None = None, expected_minutes: float | None = None,
-                env: dict[str, str] | None = None, output_dir: str | None = None) -> ToolResult:
+                env: dict[str, str] | None = None, output_dir: str | None = None, gpu: str | None = None,
+                image: str | None = None, pip: list[str] | None = None, apt: list[str] | None = None,
+                python: str | None = None, inputs: list[str] | None = None, parent: str | None = None,
+                secrets: list[str] | None = None) -> ToolResult:
     """``env``: more environment for the command (a ladder's custom rung: where its rows are); not an argument the
-    agent sees."""
+    agent sees. ``gpu``, ``image``, ``pip`` or ``apt``: the command is an entry point run on Modal in that
+    image (``managed_job``); OpenTrain writes the Modal app. Every job gets an output folder (``OT_OUT``), its
+    predictions file checked and recorded, and its lineage."""
+    from opentrain.kernel import managed_job as mj
     from opentrain.kernel.jobs import fingerprint
     from opentrain.kernel.tools.train import _jobs, _plan_link, _plan_step, _started
 
+    key = mj.new_key()
+    managed = bool(gpu or image or pip or apt)
+    entry = command
+    found: list[dict[str, Any]] = []
+    if managed:
+        if not command or attach_pid:
+            raise ToolError("gpu, image, pip and apt run a command (your entry point, e.g. `python train.py`) on "
+                            "Modal; they do not apply to attach_pid")
+        cwd0, _ = command_checks(ctx, command, workdir)  # the entry point itself: sealed data, its folder
+        found = _inputs(ctx, inputs, cwd0)
+        command, usd_per_hour, cost_usd = _managed(ctx, key, command, cwd0, gpu, image, pip, apt, python, found,
+                                                   parent, secrets, usd_per_hour, cost_usd, expected_minutes,
+                                                   timeout_minutes)
+        output_dir = output_dir or f"{mj.REMOTE_ROOT}/{key}"  # a path in the container, on the volume
     cwd, log_file = command_checks(ctx, command, workdir, cost_usd, usd_per_hour, progress_regex, log_path,
                                    cancel_command, cost_command, expected_minutes, attach_pid)
+    if not managed:
+        found = _inputs(ctx, inputs, cwd)
+    local_out = mj.out_dir(ctx.project, key)
+    fp = fingerprint(entry or f"pid {attach_pid}", cwd)
+    where_ = {"where": "modal", "gpu": gpu, "image": image, "pip": pip, "apt": apt, "python": python} \
+        if managed else None
+    if managed:  # the same script in another image or on another GPU is another run
+        fp = hashlib.sha256((fp + json.dumps(where_, sort_keys=True)).encode()).hexdigest()[:16]
+    env = {**(env or {}), "OT_OUT": str(local_out), "OT_JOB_KEY": key, **({"OT_PARENT": parent} if parent else {})}
+    lin = mj.lineage(cwd, fp, found, parent, where_)
+    remote_ckpt = f"{output_dir} on the {mj.VOLUME} Modal volume" if managed else None
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
     step = _plan_step(ctx, "command") if paid else None
     ledger, rid = _record(ctx, cost_usd, title)
@@ -315,7 +348,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     design_method = (design.get("training") or {}).get("method")
 
     def work(job: JobContext) -> Any:
-        job.note(output_dir=output_dir, design_base_model=design_base, design_method=design_method)
+        job.note(output_dir=output_dir, design_base_model=design_base, design_method=design_method,
+                 outputs=str(local_out), run_key=key, lineage=lin, **({"entry": entry} if managed else {}))
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=source if source not in (None, "estimate") else None,
                  estimate_usd=cost_usd, reservation=rid, began=time.time(), cancel_command=cancel_command,
@@ -462,22 +496,29 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             raise RuntimeError(_with_report(f"exit code {code or 0}, but the log ends in a crash: {crash}. Last log "
                                             "lines:\n" + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)),
                                             _jobs(ctx).get(job.job_id), cwd, ctx.project))
+        pred = mj.check_predictions(local_out / mj.PREDICTIONS)
+        job.note(predictions=pred, lineage={**lin, "output_checkpoint": remote_ckpt or _checkpoint(output_dir,
+                                                                                                    local_out, cwd)})
         return {"exit": code, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
+                "outputs": str(local_out), **({"predictions": pred["path"]} if pred else {}),
                 **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
 
     def summary(r: Any) -> str:
         tail = _jobs(ctx).logs(job["id"], TAIL)
+        j = _jobs(ctx).get(job["id"])
+        out_line = f"Outputs: {r.get('outputs')}" + (f" (what it saved stays at {remote_ckpt})" if managed else "") + "."
+        if p := mj.predictions_line(j.get("predictions")):
+            out_line += " " + p
         if rem := r.get("remote"):
             head = _ended_remote(rem, r["seconds"])
         else:
             head = (f"Exit code {r.get('exit')}" if r.get("exit") is not None else "The process ended") + \
                 f" after {r['seconds']:.0f}s"
-        return _with_report(head + ". Last log lines:\n" + "\n".join(tail), _jobs(ctx).get(job["id"]), cwd,
-                            ctx.project)
+        return _with_report(head + ". " + out_line + " Last log lines:\n" + "\n".join(tail), j, cwd, ctx.project)
 
     try:
         job = _jobs(ctx).start_local(ctx.session_id, kind or "command", title[:120], work, summarize=summary,
-                                     fingerprint=fingerprint(command or f"pid {attach_pid}", cwd))
+                                     fingerprint=fp)
     except Exception:
         if ledger is not None and rid:
             ledger.release(rid)
@@ -485,9 +526,83 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     if step:
         _plan_link(ctx, step, job)
     started = _started(job, title[:80])
+    started.output += (f" Its output folder ($OT_OUT) is {remote_ckpt}; small files come back to {local_out} when "
+                       "it ends." if managed else f" Its output folder ($OT_OUT) is {local_out}.")
     if missing := unsafe_image(command, cwd):
         started.output += " " + missing
     return started
+
+
+def _managed(ctx: ToolContext, key: str, entry: str, cwd: Path, gpu: str | None, image: str | None,
+             pip: list[str] | None, apt: list[str] | None, python: str | None, found: list[dict[str, Any]],
+             parent: str | None, secrets: list[str] | None, usd_per_hour: float | None, cost_usd: float | None,
+             expected_minutes: float | None, timeout_minutes: float | None) -> tuple[str, float, float | None]:
+    """The entry point as a Modal run: the app written to the job's output folder, the command that runs it,
+    its price per hour and (from expected_minutes, when no estimate was given) its estimate."""
+    import shlex
+    import sys
+
+    from opentrain.kernel import managed_job as mj
+    from opentrain.recipes.backends import missing_modules
+    from opentrain.recipes.backends.modal_backend import CPU_RATE, RATES, configured, rate
+
+    if gpu and gpu.split(":")[0] not in RATES:
+        raise ToolError(f"no Modal GPU {gpu!r}; one of {', '.join(RATES)} (`H100:2` for two)")
+    if missing_modules("modal"):
+        raise ToolError("this runs on Modal, and the modal package is missing: pip install 'opentrain-cli[modal]'")
+    ok, how = configured()
+    if not ok:
+        raise ToolError(f"this runs on Modal, which is not set up here: {how}")
+    here = cwd.resolve()
+    mounts = [(item["path"], f"/root/inputs/{Path(item['path']).name}") for item in found
+              if "path" in item and here not in Path(item["path"]).parents and Path(item["path"]) != here]
+    per_hour = usd_per_hour or round((rate(gpu) if gpu else CPU_RATE) * 3600, 4)
+    if not cost_usd and expected_minutes:
+        cost_usd = max(0.01, round(per_hour * float(expected_minutes) / 60, 2))
+    local_out = mj.out_dir(ctx.project, key)
+    spec = mj.modal_spec(key, entry, cwd, local_out, gpu=gpu, image=image, pip=pip, apt=apt, python=python,
+                         mounts=mounts, parent=parent, secrets=secrets,
+                         timeout=mj.timeout_s(timeout_minutes, expected_minutes), state=ctx.project.state,
+                         env=dict(SAFE_ENV))
+    app = local_out / "modal_job.py"
+    app.write_text(mj.modal_app(spec))
+    return f"{shlex.quote(sys.executable)} -m modal run {shlex.quote(str(app))}", per_hour, cost_usd
+
+
+def _inputs(ctx: ToolContext, inputs: list[str] | None, cwd: Path) -> list[dict[str, Any]]:
+    """The inputs a job names, each identified for its lineage: a local file or folder (with its hash), else an
+    id (a Hugging Face dataset, a version). Sealed data is refused: it never reaches a job."""
+    from opentrain.kernel import managed_job as mj
+    from opentrain.kernel.tools.paths import sealed
+
+    out = []
+    for raw in inputs or []:
+        s = str(raw).strip()
+        if not s:
+            continue
+        p = Path(s).expanduser()
+        p = (p if p.is_absolute() else cwd / p).resolve()
+        if sealed(ctx.project, p):
+            raise ToolError(f"input {s} is sealed (held-out tasks or the run record), so scores stay honest; score "
+                            "a model with eval_request or dataset_eval instead")
+        if p.exists():
+            out.append(mj.identify(p))
+        elif s.startswith(("/", "./", "../", "~")):
+            raise ToolError(f"input {s}: no such file or folder")
+        else:
+            out.append({"id": s})
+    return out
+
+
+def _checkpoint(output_dir: str | None, local_out: Path, cwd: Path) -> str | None:
+    """Where the job's output checkpoint is: the folder it was told to save to, else its output folder when it
+    wrote anything there."""
+    if output_dir:
+        return output_dir if "://" in output_dir else str((cwd / output_dir).expanduser().resolve())
+    try:
+        return str(local_out) if any(local_out.iterdir()) else None
+    except OSError:
+        return None
 
 
 def _report(j: dict[str, Any], cwd: Path, project: Any) -> str:
