@@ -16,6 +16,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from opentrain.kernel import requirements as REQ
 from opentrain.kernel.tool import Tool, ToolError, ToolResult, schema
 from opentrain.kernel.tools.research import RECIPE_AGENT, _sealed_texts, is_recipe_agent
 from opentrain.recipes import design as D
@@ -141,6 +142,8 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "",
     kind = _kind(ctx)
     facts: dict[str, Any] = {"goal": goal, "base_model": base, "trainer": trainer, "kind": kind}
     lines = ["Recipe brief", *_heard(person_words(ctx))]
+    if locked := REQ.brief_lines(ctx.project, _chat(ctx)):
+        lines += ["", *locked]
     if steps := person_approvals(ctx, _chat(ctx)):
         lines.append("Plan steps the person approved (each backs an approved:<step words> source; a step they "
                      "dropped backs nothing): " + "; ".join(steps))
@@ -444,7 +447,8 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
         return dict((ctx.project.session(sid) or {}).get("metadata") or {}).get(key) if sid else None
 
     first = await first_search(ctx, asked, terms)
-    common = [*_heard(person_words(ctx)), *([""] + terms_lines if terms_lines else []),
+    locked = REQ.brief_lines(ctx.project, chat)
+    common = [*_heard(person_words(ctx)), *([""] + locked if locked else []), *([""] + terms_lines if terms_lines else []),
               *([""] + first if first else []), f"Task kind: {_kind(ctx)}.", "", *machine_lines(ctx)]
     lead = await _subagent(ctx, LEAD_AGENT, "\n".join(["Research lead brief", *common]),
                            description="recipe: research plan")
@@ -633,6 +637,8 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
     asked = _asked(ctx, asked_for)
     chat = _chat(ctx)
+    for q in asked:  # their words go on the record before anyone reads them
+        REQ.lock(ctx.project, chat, q, by="main")
     started = time.time()
     lines, terms = await meaning(asked)
     from opentrain.recipes.recipe import write_meta
@@ -842,19 +848,75 @@ def unasked(ctx, r: D.Recipe, chat: str) -> list[str]:
         out.append("file `asked_for` {what, main, instead, url}: the kind of model their words name (as `meant` "
                    "reads it), main true when this training builds that kind; when it builds another kind, instead "
                    "is why and url the opened source that shows it")
-    elif not r.asked_for["main"]:
+    elif REQ.swaps(r.asked_for):  # main false, or main true with an `instead`: either way another kind is built
         url = r.asked_for.get("url") or ""
         from opentrain.recipes.research import link_key
 
         k, shown = link_key(url) if url else "", _shown(ctx, chat)
         if not k or not (k in shown or (k.count("/") >= 2 and any(x.startswith(k + "/") for x in shown))):
-            out.append("asked_for.main is false, so asked_for.url is a source opened in this design that shows why "
+            said = ("asked_for.main is false, so" if not r.asked_for["main"] else
+                    "asked_for.instead names another kind than their words, so it is recorded as an alternative "
+                    "and")
+            out.append(f"{said} asked_for.url is a source opened in this design that shows why "
                        "their kind cannot meet the goal; an expected cost or difficulty is not shown: make their kind "
-                       "the main experiment and measure it against the baseline")
+                       "the main experiment and measure it against the baseline"
+                       + ("; when this builds what they named, leave instead empty and put other options in "
+                          "`alternatives` or `options`" if r.asked_for["main"] else ""))
     if not r.baseline or not r.keep:
         out.append("`baseline` {option, why}: the conventional option the eval compares the main experiment with, "
                    "and `keep`: which one is kept and by what measure on their task")
     return out
+
+
+def against_quotes(ctx, r: D.Recipe, chat: str) -> list[str]:
+    """The filed recipe on the request record: each quote it answers, with what it builds for it (as asked, or an
+    alternative), so a reading that swaps what their words name shows against the words themselves."""
+    if not (r.asked_for or r.meant):
+        return []
+    hit = REQ.built(ctx.project, chat, r.id, r.asked_for, r.meant)
+    return [f"\u201c{e['quote']}\u201d: {REQ.built_words(e)}." for e in hit if r.asked_for]
+
+
+def request_lock(ctx, quote: str = "", reading: str = "", source: str = "", ambiguous: Any = None,
+                 check: str = "", supersedes: str = "") -> Any:
+    """Lock the person's words on the request record, or add a reading (with its source) or a check to a locked
+    quote. A quote is never rewritten or removed; a later message of theirs can replace it (``supersedes``)."""
+    chat = _chat(ctx)
+    if not str(quote or "").strip():
+        return {"entries": REQ.entries(ctx.project, chat), "asked_versus_built": REQ.asked_lines(ctx.project, chat)}
+    if R.leaks([quote, reading, check], _sealed_texts(ctx)):
+        raise ToolError("the record repeats text from a sealed task: lock only what they asked for")
+    by = getattr(getattr(ctx, "agent", None), "name", "") or "main"
+    amb = None if ambiguous in (None, "") else (ambiguous if isinstance(ambiguous, bool)
+                                               else str(ambiguous).strip().lower() in ("true", "yes", "1"))
+    opened = None
+    if source.startswith(("http://", "https://")):
+        opened = was_opened(source, _shown(ctx, chat))
+    try:
+        e = REQ.lock(ctx.project, chat, quote, by=by, supersedes=supersedes)
+        if reading or check or amb is not None:
+            e = REQ.note(ctx.project, chat, e["id"], by=by, reading=reading, source=source.strip(),
+                         ambiguous=amb, check=check, opened=opened)
+    except REQ.RequestError as exc:
+        raise ToolError(f"Not recorded: {exc}.") from None
+    nudge = ""
+    if reading and not source.strip() and _unfamiliar(ctx, chat, e["quote"]):
+        nudge = (" This reading names no source: when a term in their words is not plain English (a named model "
+                 "kind, a method, a metric), look up what it means and add the reading again with its source.")
+    elif opened is False:
+        nudge = " The source was not opened in this design: open it, so the reading rests on what it says."
+    return {"entry": e, "next": "Recorded." + nudge}
+
+
+def _unfamiliar(ctx, chat: str, quote: str) -> bool:
+    """The quote holds a term: one the Hub tags models with (``recipe_terms``), or a word no dictionary has."""
+    terms = ((_meta(ctx, chat).get("recipe_terms") or {}).get("terms")) or {}
+    low = f" {' '.join(_words(quote))} "
+    if any(f" {' '.join(_words(t))} " in low for t in terms):
+        return True
+    known = _dictionary()
+    return bool(known) and any(len(w) >= 3 and w.isalpha() and w not in _STOP and not _plain(w, known)
+                               for w in _words(quote))
 
 
 def recipe_file(ctx, **payload: Any) -> ToolResult:
@@ -912,9 +974,16 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     from opentrain.app import artifacts as art
     from opentrain.recipes.recipe import intend, write_meta
 
+    if REQ.swaps(r.asked_for):  # another kind than their words name is an alternative, never the thing asked for
+        r.asked_for["main"] = False
+    against = against_quotes(ctx, r, chat)
     fit = recipe_fit_of(ctx, r)
     p = D.page(r)
-    a = art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=with_fit(p["blocks"], fit),
+    blocks = with_fit(p["blocks"], fit)
+    if against:
+        blocks = [{"type": "callout", "tone": "warn" if not r.asked_for.get("main", True) else "info",
+                   "title": "Against their words", "text": " ".join(against)}, *blocks]
+    a = art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=blocks,
                  summary=p["summary"], session_id=chat, tab="live")
     pub = r.public()
     meta = _meta(ctx, chat)
@@ -939,7 +1008,8 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
         logging.getLogger("opentrain").warning("work list not built: %s", e)
     runs = f"\n\nHow it runs here (training reads it; nothing to fix in the recipe): {fit['summary']}" \
         if fit and not fit.get("ok") else ""
-    return ToolResult(D.render(r) + "\n\nFiled on the chat's Live tab and saved to the recipe library." + kept + runs
+    lock = ("\n\n**Against their words:** " + " ".join(against)) if against else ""
+    return ToolResult(D.render(r) + lock + "\n\nFiled on the chat's Live tab and saved to the recipe library." + kept + runs
                       + " Now reply: the recommended recipe (what it trains on, how), what else you considered and why "
                       "not, and what is least certain.",
                       title="recipe filed", metadata={"artifact": a["id"], "recipe": r.id})
@@ -1322,6 +1392,7 @@ def recipe_show(ctx) -> Any:
     r = get(ctx.project, _chat(ctx))
     t = r.get("training") or {}
     return {"recipe": filed["recipe"], "page": filed["page"],
+            **({"asked_versus_built": asked} if (asked := REQ.asked_lines(ctx.project, _chat(ctx))) else {}),
             **({"running": {"variant": t["variant"], "changes": t.get("changes"), "method": t.get("method"),
                             "settings": t.get("settings")}} if t.get("variant") else {}),
             "used": {p: (r.get(p) or {}).get("used") for p in ("data", "training")}}
@@ -1426,6 +1497,15 @@ def tools() -> list[Tool]:
           "and the plan steps they approved: what the brief left out or clipped. `offset`: the first message's "
           "number; `limit`: how many.",
           S({"offset": {"type": "integer"}, "limit": {"type": "integer"}}, []), chat_read),
+        T("request_lock", "Lock the person's exact words on the request record, or add a reading or a check to them. "
+          "`quote`: their words, copied from one of their messages (checked; never rewritten or removed); "
+          "`reading`: what you take them to mean; `source`: where that reading came from (a model card, paper or "
+          "docs you opened; plain words need none); `ambiguous`: true when they can fairly be read more than one "
+          "way; `check`: how the delivered model will be tested against them; `supersedes`: the entry a later "
+          "message of theirs replaces. No quote: the record, with asked versus built.",
+          S({"quote": {"type": "string"}, "reading": {"type": "string"}, "source": {"type": "string"},
+             "ambiguous": {"type": "boolean"}, "check": {"type": "string"}, "supersedes": {"type": "string"}}, []),
+          request_lock, title=lambda a: "request: " + (a.get("quote") or "record")[:60]),
         T("recipe_show", "The recipe designed for this chat and what the run has used of it.", S({}, []), recipe_show),
         T("recipe_fit", "How this chat's recipe runs here: the settings that reach the trainer and those that do not, "
           "whether the model trains on this trainer, and the next step. It also says where else it trains. Pass "

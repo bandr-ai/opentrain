@@ -109,6 +109,18 @@ def differs_line(project: Any, sid: str) -> str:
             "say so in a line after them.")
 
 
+def asked_line(project: Any, sid: str) -> str:
+    """For the final report: asked versus built, from the request record (each quote of the person's, its reading,
+    what was built and each check's result; UNVERIFIED where none ran), to copy as it is."""
+    from opentrain.kernel import requirements
+    from opentrain.kernel.plan import root_session
+
+    lines = requirements.asked_lines(project, root_session(project, sid))
+    if not lines:
+        return ""
+    return "\nAfter them, copy this as it is under **Asked versus built:** (from the request record):\n" + "\n".join(lines)
+
+
 def _root(project: Any, sid: str) -> dict[str, Any]:
     from opentrain.kernel.plan import root_session
 

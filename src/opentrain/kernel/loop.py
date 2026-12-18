@@ -555,6 +555,10 @@ class Runner:
                 differs += autonomy.WORK_REPORT.format(lines="\n".join(lines))
         except Exception:  # noqa: BLE001
             log.exception("work list not read for the report")
+        try:
+            differs += autonomy.asked_line(self.project, sid)
+        except Exception:  # noqa: BLE001 - nor whatever the request record says
+            pass
         self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat",
                                                 targets=autonomy.targets(self.project, sid),
                                                 scores=autonomy.scores(self.project, sid)) + differs,
