@@ -1126,3 +1126,26 @@ def test_a_slow_first_search_batch_keeps_the_batches_that_came_back(tmp_path, mo
     out = asyncio.run(RD.first_search(ctx, ["pick the right tool for each step"], {"speech tagger": []}, search))
     assert "- A paper on pick the right tool for each step (https://arxiv.org/abs/2501.00001)" in out
     assert out[-1] == "The first search got no answer within 0.3 s for: speech tagger model."
+
+
+def test_one_opened_rule_for_findings_the_map_and_the_recipe():
+    from opentrain.kernel.tools.recipe_design import was_opened
+
+    pool = {"github.com/acme/tool/blob/main/readme.md", "arxiv:2501.00001"}
+    assert was_opened("https://github.com/acme/tool", pool)  # a page inside the repo was read
+    assert was_opened("https://arxiv.org/pdf/2501.00001", pool)
+    assert not was_opened("https://github.com/acme/other", pool) and not was_opened("", pool)
+
+
+def test_a_researchers_findings_take_claim_and_link_and_a_repo_whose_page_was_read(tmp_path):
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.recipe_design import findings_file
+    from opentrain.kernel.tools.research import note_links
+
+    ctx = _chat(tmp_path, agent="researcher")
+    note_links(ctx, {}, {"url": "https://github.com/acme/tool/blob/main/README.md"}, opened=True)
+    out = findings_file(ctx, findings=[{"claim": "it trains rerankers", "link": "https://github.com/acme/tool",
+                                        "quote": "train a reranker"}])
+    assert out.output.startswith("Filed 1 findings")
+    with pytest.raises(ToolError, match="was not opened"):
+        findings_file(ctx, findings=[{"finding": "x", "url": "https://github.com/acme/other"}])
