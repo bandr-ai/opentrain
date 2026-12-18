@@ -1477,10 +1477,10 @@ def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: d
 
         try:
             dr = DataRecipe.parse(data["recipe"], "dataset")
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:  # a wrong shape is said back, never a raw error
             try:
                 dr = DataRecipe.parse(data["recipe"])
-            except ValueError:
+            except (ValueError, TypeError):
                 raise ToolError(f"data.recipe: {exc}") from None
         data = {**data, "recipe": dr.to_dict(), "recipe_hash": dr.hash()}
     before = get(ctx.project, ctx.session_id)

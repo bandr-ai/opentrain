@@ -87,3 +87,12 @@ def test_decontaminate_ignores_the_line_every_generated_task_shares_but_still_dr
     assert [r[1]["messages"][1]["content"][0]["text"] for r in kept] == [own]
     kept, _ = apply(DataRecipe.parse({"filters": ["decontaminate"]}), rows[:1], {"sealed_texts": sealed[:1]})
     assert len(kept) == 1   # one sealed task: its opening line alone still matches nothing
+
+
+def test_a_recipe_written_as_a_name_or_a_list_parses_and_any_other_shape_is_said_back():
+    # `recipe set data={recipe: "dedup"}` reached the agent as "'str' object has no attribute 'get'"
+    assert DataRecipe.parse("clean", "dataset").filters == DataRecipe.parse({"preset": "clean"}, "dataset").filters
+    assert DataRecipe.parse("dedup", "dataset").filters == ["dedup"]
+    assert DataRecipe.parse(["dedup", "format"], "dataset").filters == ["dedup", "format"]
+    with pytest.raises(ValueError, match="a data recipe is"):
+        DataRecipe.parse(3, "dataset")

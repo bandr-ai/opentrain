@@ -92,8 +92,15 @@ class DataRecipe:
     def parse(cls, d: dict[str, Any] | None, kind: str = "coding") -> DataRecipe:
         """A recipe from its declared form. ``kind`` is ``coding`` (sources attempts, traces, public) or
         ``dataset`` (sources are dataset names; the dataset filters and presets)."""
-        d = d or {}
         presets = DATASET_PRESETS if kind == "dataset" else PRESETS
+        if isinstance(d, str):  # a name: a proven recipe, or one filter
+            d = {"preset": d} if d in PRESETS or d in DATASET_PRESETS else {"filters": [d]}
+        elif isinstance(d, list):  # a list: the filters
+            d = {"filters": d}
+        d = d or {}
+        if not isinstance(d, dict):
+            raise ValueError("a data recipe is {preset} or {filters: [...], mix: {...}, seed}, a preset name, or a "
+                             f"list of filters, not {type(d).__name__}")
         if d.get("preset") is not None:  # a proven recipe by name; any other key given changes that part of it
             name = str(d["preset"])
             if name not in presets:
