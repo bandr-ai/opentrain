@@ -49,10 +49,12 @@ def load(spec: dict[str, Any], s: dict[str, Any]):
     targets: dict[str, Any] = {"target_modules": common.lora_targets(spec)}
     if fast and _has_vision(model):
         # vLLM applies LoRA to the language layers only, so when Unsloth's engine samples, a vision-language base's
-        # adapter skips its vision tower. Named by family: Unsloth reads "all-linear" as every family, vision too
+        # adapter skips its vision tower. Named by family: Unsloth reads "all-linear" as every family, vision too;
+        # a list of modules becomes the nearest families (its attention names, its MLP names)
+        switches = common.lora_switches(spec)
         targets = {"target_modules": None, "finetune_vision_layers": False, "finetune_language_layers": True,
-                   "finetune_attention_modules": True,
-                   "finetune_mlp_modules": (spec.get("extra") or {}).get("lora_target") != "attention"}
+                   "finetune_attention_modules": switches.get("train_attn", True),
+                   "finetune_mlp_modules": switches.get("train_mlp", True)}
     model = FastLanguageModel.get_peft_model(
         model, r=r, lora_alpha=2 * r, lora_dropout=0.0, bias="none",
         use_gradient_checkpointing=extra.get("gradient_checkpointing", "unsloth"),

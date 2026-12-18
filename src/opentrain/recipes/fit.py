@@ -96,6 +96,13 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
             else:
                 out["applied"][k] = value
             continue
+        if k in applies and k == "lora_target":  # applied as the loop takes it: a list stays a list, or is refused
+            got, why = F.lora_target_fit(value, fw)
+            if why:
+                out["not_applied"].append({"setting": key, "value": value, "why": why})
+            else:
+                out["applied"][k] = got
+            continue
         if k in applies:
             out["applied"][k] = value
             continue
@@ -163,6 +170,9 @@ def options(f: dict[str, Any], base_model: str, trainer: str, method: str, sup: 
     model_c = ["model"] if "model" in ids else []
     out: list[dict[str, Any]] = []
     for r in sup.routes if sup.status == "route" else []:
+        if r["how"] == "custom":
+            out.append({"action": "train it with a custom recipe: its own script, run as it is (`run command`)",
+                        "do": "method=custom", "solves": model_c})
         if r["how"] == "trainer":
             runs, sets = _native_solves(r["trainer"], method, lost)
             out.append({"action": f"switch the trainer to {r['trainer']}" + (f" (as {r['id']})" if r["id"] != base_model
@@ -194,7 +204,7 @@ def options(f: dict[str, Any], base_model: str, trainer: str, method: str, sup: 
             if (do := f"extra.framework={name}" + ("" if on == trainer else f" on trainer {on}")) not in seen:
                 seen.add(do)
                 out.append({"action": f"train {method} with {name} on {on}", "do": do, "solves": ["method"]})
-    researchable = model_c if sup.status == "route" else []
+    researchable = model_c if sup.status == "route" and {"how": "custom"} not in sup.routes else []
     if researchable or lost:
         out.append({"action": f"research a framework for {base_model}" + (f" with {', '.join(lost)}" if lost else ""),
                     "do": "recipe framework", "solves": researchable + [f"setting:{k}" for k in lost]})

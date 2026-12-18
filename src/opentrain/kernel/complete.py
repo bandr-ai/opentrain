@@ -57,13 +57,15 @@ def is_version(target: str) -> bool:
 
 def complete(target: str, messages: list[dict[str, str]], *, state: Path | None = None, max_tokens: int = 2048,
              timeout: float = 300.0, thinking: bool | None = None, ready_timeout: float | None = None,
-             probe: bool = True) -> Completion:
+             probe: bool = True, sampling: dict[str, Any] | None = None) -> Completion:
     """``ready_timeout``: how long to wait for a model server we host to start (None: as long as a cold
     start of a big model can take). ``messages`` is plain chat (system/user/assistant with string content). ``thinking``: for an open
     reasoning model we serve, whether it thinks before answering (None: off, the long-standing default).
     Evals pass the dataset's recorded setting, so the base and a trained version answer the same way.
     ``probe=False``: do not check that a server we host is up first (an eval checks once, with ``prepare``,
-    not once per row: a server that hangs would otherwise hold every row for the whole cold-start wait)."""
+    not once per row: a server that hangs would otherwise hold every row for the whole cold-start wait).
+    ``sampling``: request fields that replace greedy decoding (temperature 0) for an open model on an OpenAI-compatible
+    server (``models.sampling_for``); providers' own APIs decode their own way."""
     m = VERSION.match(target or "")
     t0 = time.time()
     if m:
@@ -82,8 +84,8 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
                 raise CompletionError(f"{v.version} wraps {v.checkpoint!r}, which does not answer chat requests; "
                                       "score it with `eval version`")
             return complete(v.checkpoint, messages, state=state, max_tokens=max_tokens, timeout=timeout,
-                            thinking=thinking, ready_timeout=ready_timeout, probe=probe)
-        return _version(state, m.group(1), messages, max_tokens, timeout, t0, thinking, probe)
+                            thinking=thinking, ready_timeout=ready_timeout, probe=probe, sampling=sampling)
+        return _version(state, m.group(1), messages, max_tokens, timeout, t0, thinking, probe, sampling)
     if "/" not in (target or ""):
         raise CompletionError(f"{target!r} is not a model: use provider/model (e.g. claude-code/haiku) or a version (v3)")
     provider = target.split("/", 1)[0]
@@ -93,10 +95,10 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
         from opentrain.recipes.backends import tinker
 
         ep = tinker.base_endpoint(target.split("/", 1)[1], state)
-        return _openai(ep, target, messages, max_tokens, timeout, t0, thinking=thinking)
+        return _openai(ep, target, messages, max_tokens, timeout, t0, thinking=thinking, sampling=sampling)
     if provider in HOSTS:
         return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking, ready_timeout,
-                       probe, state=state)
+                       probe, state=state, sampling=sampling)
     return _provider(target, messages, max_tokens, t0)
 
 
@@ -144,6 +146,23 @@ def _hosted_endpoint(target: str, state: Path | None) -> tuple[Any, str, tuple[s
         return _host(host).endpoint(base, gpu=project_gpu(state, base)), target, (host, base)
     except RuntimeError as exc:
         raise CompletionError(str(exc)) from None
+
+
+def open_base(target: str, state: Path | None = None) -> str | None:
+    """The open model behind ``target`` when it answers on an OpenAI-compatible server OpenTrain or Tinker runs
+    (``modal/<id>``, ``runpod/<id>``, ``tinker/<id>``, a version), else None (a provider's own API)."""
+    m = VERSION.match(target or "")
+    if m:
+        if state is None:
+            return None
+        from opentrain.evals.registry import Registry, RegistryError
+
+        try:
+            return Registry(state).get(m.group(1)).base_model or None
+        except RegistryError:
+            return None
+    host, _, base = (target or "").partition("/")
+    return base if host in (*HOSTS, "tinker") and base else None
 
 
 def batch_target(target: str, state: Path | None = None) -> dict[str, Any] | None:
@@ -259,7 +278,7 @@ def with_prompt(prompt: str | None, messages: list[dict[str, str]]) -> list[dict
 
 
 def _version(state: Path, version: str, messages, max_tokens, timeout, t0, thinking: bool | None = None,
-             probe: bool = True) -> Completion:
+             probe: bool = True, sampling: dict[str, Any] | None = None) -> Completion:
     from opentrain.evals.registry import Registry, RegistryError
     from opentrain.serve.serving import ServingError, endpoint_for, project_gpu
 
@@ -279,7 +298,7 @@ def _version(state: Path, version: str, messages, max_tokens, timeout, t0, think
         raise CompletionError(str(exc)) from None
     host = next((h for h in HOSTS if v.backend == h or v.checkpoint.startswith(f"{h}://")), None)
     return _openai(ep, version, messages, max_tokens, timeout, t0, host=(host, v.base_model) if host else None,
-                   thinking=thinking, probe=probe)
+                   thinking=thinking, probe=probe, sampling=sampling)
 
 
 def _fireworks(v, messages, max_tokens, timeout, t0) -> Completion:
@@ -311,7 +330,8 @@ def _host(name: str):
 
 
 def _hosted(host: str, base: str, messages, max_tokens, timeout, t0, thinking: bool | None = None,
-            ready_timeout: float | None = None, probe: bool = True, state: Path | None = None) -> Completion:
+            ready_timeout: float | None = None, probe: bool = True, state: Path | None = None,
+            sampling: dict[str, Any] | None = None) -> Completion:
     """``modal/<id>`` or ``runpod/<id>``: an open model served on your own GPU account (started on first use),
     on the GPU the project's Trainfile names (``serve gpu``), else wherever its server already runs."""
     from opentrain.serve.serving import project_gpu
@@ -321,7 +341,7 @@ def _hosted(host: str, base: str, messages, max_tokens, timeout, t0, thinking: b
     except RuntimeError as exc:
         raise CompletionError(str(exc)) from None
     return _openai(ep, f"{host}/{base}", messages, max_tokens, timeout, t0, host=(host, base), thinking=thinking,
-                   ready_timeout=ready_timeout, probe=probe)
+                   ready_timeout=ready_timeout, probe=probe, sampling=sampling)
 
 
 THINK = re.compile(r"^\s*<think>.*?</think>\s*", re.S)
@@ -331,14 +351,15 @@ inside the reasoning; only for them is a lone closing tag the end of it."""
 
 
 def _openai(ep, label: str, messages, max_tokens, timeout, t0, host: tuple[str, str] | None = None,
-            thinking: bool | None = None, ready_timeout: float | None = None, probe: bool = True) -> Completion:
+            thinking: bool | None = None, ready_timeout: float | None = None, probe: bool = True,
+            sampling: dict[str, Any] | None = None) -> Completion:
     headers = {"Content-Type": "application/json"}
     if ep.api_key_env:
         key = os.environ.get(ep.api_key_env)
         if not key:
             raise CompletionError(f"{label} is served by an endpoint that needs {ep.api_key_env}; connect it in Settings or set {ep.api_key_env}")
         headers["Authorization"] = f"Bearer {key}"
-    body = {"model": ep.model, "messages": messages, "max_tokens": max_tokens, "temperature": 0}
+    body = {"model": ep.model, "messages": messages, "max_tokens": max_tokens, **(sampling or {"temperature": 0})}
     mod = _host(host[0]) if host else None
     if host:
         if probe:

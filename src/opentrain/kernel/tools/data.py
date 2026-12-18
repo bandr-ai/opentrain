@@ -403,7 +403,18 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
         asked = int(inference.get("max_tokens") or (THINKING_MAX_TOKENS if thinking else 2048))
         if not 1 <= asked <= 32768:
             raise ToolError(f"inference.max_tokens must be from 1 to 32768; got {asked}")
-        clean = {"thinking": thinking, "max_tokens": asked}
+        # greedy decoding loops a thinking model (its card advises sampling), so with thinking on evals sample by
+        # default; a dataset already scored keeps how it decoded unless asked otherwise
+        was = (_err(ds.meta)(name).get("inference") or {}).get("decoding") if _evaluated(ctx, name) else None
+        decoding = inference.get("decoding", was if _evaluated(ctx, name) else "sampled" if thinking else "greedy")
+        if not (decoding in (None, "greedy", "sampled") or (
+                isinstance(decoding, dict) and decoding and set(decoding) <= {"temperature", "top_p", "top_k", "min_p",
+                                                                              "seed"}
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in decoding.values()))):
+            raise ToolError("inference.decoding is greedy, sampled, or {temperature, top_p, top_k, min_p, seed}; got "
+                            f"{decoding!r}")
+        clean = {"thinking": thinking, "max_tokens": asked,
+                 **({"decoding": decoding} if decoding not in (None, "greedy") else {})}
         if _evaluated(ctx, name) and settings(clean) != settings(_err(ds.meta)(name).get("inference")):
             raise ToolError(frozen_message(name, "inference settings", sealed_scoring(ctx.project.state, name)))
         _err(ds.update_meta)(name, inference=clean)
@@ -987,11 +998,13 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
         from opentrain.recipes.models import size_b
 
         past = priors(kind, size_b(tf.base_model))  # every project's measured runs of similar work
+        lengths, whose = answer_lengths(ctx.project.state, name, tf.base_model, refs)
 
         def make(m: str | None) -> dict[str, Any]:
             reflect = s.get("reflection_model") or (_engine_model(ctx) if pm and m in (None, "prompt") else None)
             return recipe(kind, len(rows), tf.base_model, labelled=sum(1 for x in refs if x), method=m,
-                          grader=grader, trainer=tf.trainer, prompt_model=pm, reflection_model=reflect, priors=past)
+                          grader=grader, trainer=tf.trainer, prompt_model=pm, reflection_model=reflect, priors=past,
+                          answer_tokens=lengths, answers_from=whose)
 
         r = make(method)
         if method is None and r["method"] == "prompt" and len(r["plan"]) > 1 and prompt_done(ctx.project.state, name):
@@ -1000,6 +1013,24 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
         return with_inference(r, ds.meta(name).get("inference"), tf.base_model, name, settings)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
+
+
+def answer_lengths(state: Path, name: str, base: str, refs: list[Any]) -> tuple[list[int], str | None]:
+    """How long answers to ``name`` run, in tokens, and whose they are: the base model's own answers in its latest
+    eval on the dataset (what it actually writes, often longer than a reference), else the reference answers (about
+    four characters a token). ``([], None)`` when there are neither."""
+    from opentrain.evals.datasets import _records
+    from opentrain.kernel.complete import is_version
+
+    for rec in _records(state, name):
+        target = str(rec.get("target") or "")
+        if is_version(target) or not (target == base or target.endswith("/" + base)):
+            continue
+        got = [int(r["tokens"]) for r in rec.get("rows") or [] if not r.get("error") and (r.get("tokens") or 0) > 0]
+        if got:
+            return got, f"{base}'s own answers on {name}"
+    got = [max(1, len(str(x)) // 4) for x in refs if x]
+    return got, (f"the reference answers of {name}" if got else None)
 
 
 IMITATES = ("sft",)
@@ -2087,8 +2118,10 @@ def tools() -> list[Tool]:
           "number|judge|command|python, rubric, pattern, model, command, path, threshold}; python: a .py file "
           "with reward(prompt, answer, reference) -> 0..1, which also runs inside RL; command: prints a 0-1 score, "
           "or set exit_code: true; a grader that passes an empty or wrong answer is refused. remove_ids: rows to "
-          "remove; label: reference answers ({row_id: answer}); `inference` ({thinking: bool, max_tokens}): how "
-          "every model answers this dataset in evals, the same for the base and each trained version. delete: true removes "
+          "remove; label: reference answers ({row_id: answer}); `inference` ({thinking: bool, max_tokens, decoding}): how "
+          "every model answers this dataset in evals, the same for the base and each trained version; decoding is "
+          "greedy, sampled (the model's own generation_config sampling, fixed seed; the default with thinking on) "
+          "or {temperature, top_p, top_k, min_p, seed}. delete: true removes "
           "a dataset made by mistake (one with no held-out eval on record).",
           S({"name": {"type": "string"}, "description": {"type": "string"}, "system": {"type": "string"},
              "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}}, "inference": obj,

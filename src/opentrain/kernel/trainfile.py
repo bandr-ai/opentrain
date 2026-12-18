@@ -181,7 +181,7 @@ def data_may_leave(text: str) -> bool:
 
 
 def gpu_list(text: str) -> list[str]:
-    """``L40S or H100`` / ``H100, A100-80GB`` / ``l40s`` -> Modal's GPU names, checked against the ones
+    """``L40S or H100`` / ``H100, A100-80GB`` / ``l40s`` / ``H200:2`` -> Modal's GPU names, checked against the ones
     OpenTrain can price (``modal_backend.RATES``)."""
     from opentrain.recipes.backends.modal_backend import RATES
 
@@ -191,7 +191,12 @@ def gpu_list(text: str) -> list[str]:
         part = part.strip()
         if not part:
             continue
+        part, _, count = part.partition(":")  # H100:2: two of them in one container
         name = known.get(part.upper().removeprefix("NVIDIA").strip().replace(" ", "-"))
+        if name and count:
+            if count.strip() not in ("1", "2", "4", "8"):
+                raise TrainfileError(f"serve gpu: {part}:{count} - a count is 1, 2, 4 or 8")
+            name = name if count.strip() == "1" else f"{name}:{count.strip()}"
         if name is None:
             raise TrainfileError(f"serve gpu: {part!r} is not a GPU OpenTrain knows. Known: {', '.join(RATES)} "
                                  "(one name, or a fallback list like 'L40S or H100')")

@@ -24,7 +24,12 @@ KNOWN: dict[str, tuple[type, Any, str]] = {
     "eval_workers": (int, 6, "sealed tasks scored at once, each in its own container"),
     "serve_vllm": (str, None, "vLLM version the model server runs (default: OpenTrain's tested pin)"),
     "serve_transformers": (str, None, "transformers version next to it (default: the one tested with the pin)"),
-    "serve_max_model_len": (int, None, "context length the server allows (default: the model's catalog value)"),
+    "serve_max_model_len": (int, None, "context length the server allows (default: the catalog's, else 32768 or the "
+                                          "model's own maximum when shorter)"),
+    "serve_tool_parser": (str, None, "vLLM tool-call parser for a served model (default: from its chat template or "
+                                     "family; `none` serves without one)"),
+    "serve_reasoning_parser": (str, None, "vLLM reasoning parser for a served model (default: from its chat template "
+                                          "or family; `none` serves without one)"),
     "serve_extra_args": (list, [], "extra `vllm serve` flags, e.g. [\"--gpu-memory-utilization\", \"0.85\"]"),
     "serve_scaledown_seconds": (int, 180, "idle seconds before the server scales to zero"),
     "serve_wait_seconds": (float, 1500.0, "how long a job waits for the server to answer before giving up"),

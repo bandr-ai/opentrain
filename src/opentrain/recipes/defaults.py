@@ -129,6 +129,25 @@ def task_kind(grader: dict[str, Any] | None, references: list[str] | None = None
     return "answer"
 
 
+GEN_BY_KIND = {"reason": 512, "answer": 384}
+"""``max_new_tokens`` by task kind (else 96), only when no answer length was measured."""
+
+
+def gen_tokens(kind: str, lengths: list[int] | None = None, source: str | None = None) -> tuple[int, str]:
+    """``max_new_tokens`` for the sampling methods, and why: room for the longest answers measured (``lengths``, in
+    tokens), with headroom: 1.5x the 95th percentile of the model's own answers (``source`` says whose), 2x of
+    reference answers (a model's answers often run longer than its references), rounded up to 32, 64 to 4096.
+    With nothing measured, by task kind."""
+    lens = sorted(int(x) for x in lengths or [] if isinstance(x, (int, float)) and x > 0)
+    if not lens:
+        g = GEN_BY_KIND.get(kind, 96)
+        return g, f"by task kind ({kind}): no answer lengths measured"
+    p95 = lens[min(len(lens) - 1, int(0.95 * len(lens)))]
+    head = 2.0 if "reference" in (source or "reference") else 1.5
+    g = min(4096, max(64, -(-int(p95 * head) // 32) * 32))
+    return g, f"{head:g}x the 95th-percentile length of {source or 'the reference answers'} ({p95} tokens)"
+
+
 def _params_b(model: str) -> float:
     from opentrain.recipes.models import size_b
 
@@ -137,11 +156,14 @@ def _params_b(model: str) -> float:
 
 def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None, method: str | None = None,
            grader: dict[str, Any] | None = None, trainer: str | None = None, prompt_model: str | None = None,
-           reflection_model: str | None = None, priors: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+           reflection_model: str | None = None, priors: list[dict[str, Any]] | None = None,
+           answer_tokens: list[int] | None = None, answers_from: str | None = None) -> dict[str, Any]:
     """The settings for one run, and why. ``method`` defaults to the plan's first step. ``prompt_model`` is
     how the base model is called for inference (``modal/<base>``): with one, the plan starts with ``prompt``.
     ``priors``: past results for this task kind and model size (``ledger.priors``); when one of this method
-    gained for certain (its interval above zero) with other settings, the recipe starts from those."""
+    gained for certain (its interval above zero) with other settings, the recipe starts from those.
+    ``answer_tokens``: measured answer lengths (``answers_from`` says whose) that size ``max_new_tokens``
+    (``gen_tokens``); rank and learning rate stay by task kind."""
     p = _params_b(base_model)
     graded_here = (grader or {}).get("type") in GRADED_HERE
     teacher = teacher_for(base_model, trainer)
@@ -160,7 +182,7 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
     method = method or plan[0]
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r}; one of {', '.join(METHODS)}")
-    gen = 512 if kind == "reason" else 384 if kind == "answer" else 96
+    gen, gen_why = gen_tokens(kind, answer_tokens, answers_from)
     extra: dict[str, Any] = {}
     batch = 8
     if method == "rejection":
@@ -220,7 +242,7 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
         table = ", ".join(f"{k} {v}" for k, v in SAMPLING[method].items() if k not in ("steps", "max_new_tokens"))
         starting["extra"] = (f"{table} from the {method} table"
                              + ("; steps about two passes over the rows, 20 to 100" if "steps" in extra else "")
-                             + "; max_new_tokens by task kind")
+                             + f"; max_new_tokens {gen_why}")
     if learned:
         starting["learned"] = learned["said"]
     return {**({"learned": learned["said"]} if learned else

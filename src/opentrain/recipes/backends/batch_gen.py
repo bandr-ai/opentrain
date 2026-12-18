@@ -24,6 +24,8 @@ def llm_kwargs(spec: dict[str, Any]) -> dict[str, Any]:
     generation defaults), with room for the one adapter."""
     out: dict[str, Any] = {"model": spec["base"], "max_model_len": int(spec["max_model_len"]),
                            "generation_config": "vllm", "seed": 0}
+    if int(spec.get("tensor_parallel") or 1) > 1:  # a model one GPU does not hold (``modal_backend.serve_fit``)
+        out["tensor_parallel_size"] = int(spec["tensor_parallel"])
     if spec.get("adapter"):
         top = int(spec["adapter"].get("rank") or 32)
         out.update(enable_lora=True, max_loras=1, max_lora_rank=next((r for r in LORA_RANKS if r >= top), LORA_RANKS[-1]))
@@ -31,8 +33,9 @@ def llm_kwargs(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def sampling_kwargs(spec: dict[str, Any]) -> dict[str, Any]:
-    """Greedy, up to the dataset's ``max_tokens``: what every eval request asks a server for."""
-    return {"temperature": 0.0, "max_tokens": int(spec["max_tokens"])}
+    """Up to the dataset's ``max_tokens``, decoded as every eval request asks a server: greedy, or the dataset's
+    sampling (``spec["sampling"]``: ``models.sampling_for``'s, with its seed)."""
+    return {**(spec.get("sampling") or {"temperature": 0.0}), "max_tokens": int(spec["max_tokens"])}
 
 
 def chat_kwargs(spec: dict[str, Any]) -> dict[str, Any]:

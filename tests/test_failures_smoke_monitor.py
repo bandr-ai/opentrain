@@ -94,15 +94,15 @@ def test_a_running_job_going_wrong_without_failing_is_named():
 
 # ------------------------------------------------------------------ hardware
 
-def test_the_gpu_cheapest_to_finish_not_cheapest_per_hour():
+def test_the_gpus_are_ordered_by_time_to_finish_and_each_is_priced():
     opts = hardware.options("Qwen/Qwen3.5-4B", "sft", seconds=3 * 3600)
     assert [o["gpu"] for o in opts] and all(o["usd"] > 0 and o["minutes"] > 0 for o in opts)
     by = {o["gpu"]: o for o in opts}
     assert by["H100"]["minutes"] < by["L40S"]["minutes"]  # faster
-    assert hardware.pick(opts)["usd"] == min(o["usd"] for o in opts)
-    assert hardware.pick(opts, max_minutes=by["H100"]["minutes"])["gpu"] == "H100"  # only it fits the time
+    assert [o["minutes"] for o in opts] == sorted(o["minutes"] for o in opts)  # soonest first, never cheapest first
+    assert hardware.pick(opts) == opts[0]
     line = hardware.preflight(opts)
-    assert line.startswith("cheapest") and "estimates" in line
+    assert line.startswith("fastest") and "cheapest" in line and "estimates" in line
     assert hardware.preflight(hardware.options("Qwen/Qwen3.5-4B", "sft", seconds=60)) is None  # short: no choice
     measured = hardware.options("Qwen/Qwen3.5-4B", "sft", seconds=999_999, measured_on="NVIDIA L40S",
                                 sec_per_step=2.0, steps=300)
