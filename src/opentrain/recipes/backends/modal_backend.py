@@ -39,6 +39,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.kernel.plugs import Endpoint, JobStatus, TrainSpec
 from opentrain.recipes.backends import (
     JobStore,
@@ -412,7 +413,7 @@ def job_gpus(spec: TrainSpec) -> list[str]:
 
 
 def _rows(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    return jsonl.read(path)
 
 
 def is_trace(row: dict[str, Any]) -> bool:

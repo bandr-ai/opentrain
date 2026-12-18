@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.evals.rule import CHANCE, MIN_GAIN
 from opentrain.kernel.state import read_jsonl, write_jsonl
 
@@ -131,7 +132,7 @@ def trained_with(state: Path, version: Any) -> dict[str, Any]:
     if snap.get("data"):
         try:
             frozen = Path(snap["data"])
-            data["rows"] = sum(1 for ln in frozen.read_text().splitlines() if ln.strip())
+            data["rows"] = sum(1 for ln in jsonl.lines(frozen.read_text()) if ln.strip())
             data["recipe_hash"] = json.loads((frozen.parent / "manifest.json").read_text()).get("recipe_hash")
         except (OSError, ValueError):
             pass

@@ -44,6 +44,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.data.datasets import DatasetError, Datasets, norm_text, prompt_of, prompt_text, reference_of, with_system
 from opentrain.evals.graders import DEFAULT_JUDGE, Grade, GraderError, fingerprint, grade, is_script
 from opentrain.kernel.complete import (
@@ -510,7 +511,7 @@ def answers(state: Path, eval_id: str, *, sealed_ok: bool = False) -> list[dict[
     if rec["split"] == "heldout" and not sealed_ok:
         raise DatasetError("answers on held-out rows are sealed")
     p = (_sealed(state) if rec["split"] == "heldout" else _dir(state) / "answers") / f"{eval_id}.jsonl"
-    return [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()] if p.exists() else []
+    return jsonl.read(p)
 
 
 def get(state: Path, eval_id: str) -> dict[str, Any]:
@@ -663,7 +664,7 @@ def contamination(state: Path, dataset: str, training_file: Path, extra_text: st
     held_rows = Datasets(state).heldout_rows(dataset)
     train = ngrams(extra_text) if extra_text else set()
     prompts, train_prompts, text_lines = set(), [], [extra_text] if extra_text else []
-    for line in text.splitlines():
+    for line in jsonl.lines(text):
         try:
             msgs = json.loads(line).get("messages") or []
         except (ValueError, AttributeError):

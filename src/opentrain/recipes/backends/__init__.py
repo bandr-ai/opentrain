@@ -32,6 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.kernel.plugs import JobStatus, TrainerBackend, TrainSpec
 
 _DONE = ("succeeded", "failed", "cancelled")
@@ -135,7 +136,7 @@ def check(trainer: str, spec: TrainSpec) -> None:
     # long sessions; local TRL does not yet
     own_gpu = trainer in ("modal", "runpod") and cap.framework == "own"
     if trainer not in ("tinker", "fake") and not own_gpu and spec.method == "sft" and Path(spec.data).is_file():
-        for line in Path(spec.data).read_text().splitlines():
+        for line in jsonl.lines(Path(spec.data).read_text()):
             if not line.strip():
                 continue
             row = json.loads(line)

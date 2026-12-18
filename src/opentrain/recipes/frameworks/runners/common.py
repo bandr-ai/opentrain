@@ -50,7 +50,7 @@ def stop_requested() -> bool:
 
 def load(argv: list[str]) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
     spec = json.loads(Path(argv[1]).read_text())
-    rows = [json.loads(line) for line in Path(argv[2]).read_text().splitlines() if line.strip()]
+    rows = [json.loads(line) for line in Path(argv[2]).read_text().split("\n") if line.strip()]  # not splitlines: rows keep U+2028
     return spec, rows, argv[3]
 
 

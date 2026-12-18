@@ -21,6 +21,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.data.datasets import KAGGLE, DatasetError, csv_rows, json_lines, kaggle_auth, parse_bytes
 
 TABLES = (".csv", ".tsv", ".jsonl", ".ndjson", ".json", ".parquet", ".pq", ".xlsx", ".xls")
@@ -147,7 +148,7 @@ def _with_library(module: str, package: str, code: str, path: Path, limit: int) 
                             code, str(path), str(limit)], capture_output=True, text=True, timeout=1800)
         if r.returncode:
             raise DatasetError(f"could not read {path.name}: {r.stderr.strip()[-300:]}") from None
-        return [json.loads(ln) for ln in r.stdout.splitlines() if ln.strip()]
+        return jsonl.loads(r.stdout)
     ns: dict[str, Any] = {"__name__": "opentrain_reader"}
     exec(code, ns)  # noqa: S102 - our own reader, defined below
     return list(ns["rows"](str(path), limit))
