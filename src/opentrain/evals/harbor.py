@@ -838,7 +838,7 @@ class AgentWatch:
             return st["last"]
         st["offset"] += end + 1
         summary = st["last"]
-        for raw in jsonl.lines(chunk[:end]):
+        for raw in jsonl.lines(chunk[:end].decode("utf-8", "replace")):
             try:
                 e = json.loads(raw)
             except ValueError:
