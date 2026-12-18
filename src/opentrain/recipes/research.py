@@ -862,8 +862,8 @@ def _arctic_get(url: str, get: Callable = _get) -> Any:
 
 
 def _phrase(q: str) -> str:
-    """The query's first two neighbouring words that carry it ("fine-tune a small decision model": "decision
-    model"), for a title search that needs every word; else its two key words."""
+    """The query's first two neighbouring words that carry it ("fine-tune a small invoice tagger": "invoice
+    tagger"), for a title search that needs every word; else its two key words."""
     toks = re.findall(r"[\w-]+", q)
     keep = [w.lower() not in _STOP and len(w) > 2 for w in toks]
     for a in range(len(toks) - 1):
@@ -873,7 +873,7 @@ def _phrase(q: str) -> str:
 
 
 def _about(text: str, q: str) -> bool:
-    """Whether the text has every word of the query's core phrase (``_phrase``: "decision model"), in any form."""
+    """Whether the text has every word of the query's core phrase (``_phrase``: "invoice tagger"), in any form."""
     need = {_stem(w) for w in re.findall(r"[a-z0-9]+", _phrase(q).lower())}
     return need <= {_stem(w) for w in re.findall(r"[a-z0-9]+", (text or "").lower())}
 

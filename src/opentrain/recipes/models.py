@@ -609,7 +609,7 @@ _PLAIN_TAGS = re.compile(r"^(transformers|safetensors|pytorch|gguf|endpoints_com
 
 def search_cards(query: str, limit: int = 10) -> list[dict[str, Any]]:
     """Models whose card text matches ``query``: the Hub's full-text search, which finds a model by what its card
-    says ("decision model", "one forward pass") where ``search`` matches only words in the repo id. Each row: id,
+    says ("invoice tagger", "one forward pass") where ``search`` matches only words in the repo id. Each row: id,
     what it is (its descriptive tags), what it is built on (``base_model``) and trained on (``datasets``), likes,
     when it changed, and the card's matching lines. ``OSError`` when the Hub cannot be reached."""
     if not query.strip():
