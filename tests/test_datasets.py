@@ -115,6 +115,34 @@ def test_read_hf_pages():
         dsm.read_hf("org/set", split="nope", fetch=fetch)
 
 
+def test_read_hf_samples_a_sorted_split_across_its_length():
+    calls = []
+
+    def fetch(url):  # 25,000 rows sorted by label, as imdb's train split is
+        calls.append(url)
+        if "/splits?" in url:
+            return {"splits": [{"config": "plain", "split": "train"}]}
+        off = int(url.split("offset=")[1].split("&")[0])
+        n = int(url.split("length=")[1])
+        return {"rows": [{"row": {"text": f"r{i}", "label": int(i >= 12_500)}} for i in range(off, off + n)],
+                "num_rows_total": 25_000}
+
+    rows, src = dsm.read_hf("org/imdb", limit=2000, fetch=fetch)
+    assert len(rows) == 2000 and {r["label"] for r in rows} == {0, 1}
+    assert src["rows_total"] == 25_000 and len(calls) <= 22  # one look, then 20 pages
+    pos = [int(r["text"][1:]) for r in rows]
+    assert pos == sorted(pos) and len(set(pos)) == 2000 and max(pos) > 20_000
+    assert dsm.read_hf("org/imdb", limit=2000, fetch=fetch)[0] == rows  # importing again takes the same rows
+    assert dsm.read_hf("org/imdb", limit=150, fetch=fetch)[0].__len__() == 150
+
+
+def test_spread_draws_across_everything_in_order():
+    got, total = dsm.spread(iter(range(10_000)), 100, seed="x")
+    assert total == 10_000 and len(got) == 100 and got == sorted(got) and max(got) > 9000 and min(got) < 1000
+    assert dsm.spread(range(10_000), 100, seed="x")[0] == got
+    assert dsm.spread(range(5), 100) == ([0, 1, 2, 3, 4], 5)
+
+
 @pytest.mark.parametrize("spec,answer,ref,ok", [
     ({"type": "exact"}, "  Paris ", "paris", True),
     ({"type": "exact"}, "Lyon", "Paris", False),

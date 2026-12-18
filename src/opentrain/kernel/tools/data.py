@@ -252,7 +252,7 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
                          input_template: str | None = None, output_template: str | None = None,
                          heldout: float | None = None) -> Any:
     from opentrain.data import sources
-    from opentrain.data.datasets import DatasetError, apply_template, read_hf, read_kaggle
+    from opentrain.data.datasets import DatasetError, apply_template, read_hf, read_kaggle, spread
 
     if sum(map(bool, (path, hf, kaggle))) != 1:
         raise ToolError("give exactly one of path (a file, folder or archive here, a URL, or s3:// / gs://), hf (a "
@@ -265,7 +265,8 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
     cache = ctx.project.state / "tmp" / "sources"
     if path and sources.is_remote(path):
         await ctx.ask("download", [path], metadata={"url": path})
-        raws, source = await asyncio.to_thread(_err(sources.read), path, cache, file=file, limit=remote_limit)
+        raws, source = await asyncio.to_thread(_err(sources.read), path, cache, file=file, limit=remote_limit,
+                                               spread=True)
     elif path:
         p = Path(path).expanduser()
         p = p if p.is_absolute() else ctx.project.directory / p
@@ -283,8 +284,8 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
         await ctx.ask("download", [f"huggingface.co/datasets/{hf}"], metadata={"dataset": hf})
         raws, source = await asyncio.to_thread(_err(read_hf), hf, split=split, config=config, limit=remote_limit)
     total = len(raws)
-    if limit and len(raws) > int(limit):
-        raws = raws[: int(limit)]
+    if limit and len(raws) > int(limit):  # spread across the file, not its head (often sorted by label or source)
+        raws = spread(raws, int(limit), seed=str(path))[0]
     if input_template or output_template:
         try:
             raws = [apply_template(r, input_template, output_template) for r in raws]
@@ -300,10 +301,13 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
                                   "first held-out eval"}
     sample_cols = sorted(raws[0].keys())[:20] if raws and isinstance(raws[0], dict) else []
     out = {**r, "columns_seen": sample_cols}
-    if (hf or kaggle) and total >= remote_limit:
+    if source.get("rows_total"):
+        out["note"] = (f"sampled {total} of the source's {source['rows_total']} rows, spread across it (the same rows "
+                       "each time it is imported); pass limit to take more (up to 50,000)")
+    elif (hf or kaggle) and total >= remote_limit:
         out["note"] = f"took the first {remote_limit} rows of the source; pass limit to take more (up to 50,000)"
     elif path and limit and total > int(limit):
-        out["note"] = f"took {limit} of the file's {total} rows"
+        out["note"] = f"sampled {limit} of the file's {total} rows, spread across it"
     dup = int(r.get("duplicates") or 0)
     if dup and dup >= int(r.get("added_train") or 0) + int(r.get("added_heldout") or 0):
         out["warning"] = (f"{dup} rows were dropped as duplicates: they share a prompt with a row already kept. If "

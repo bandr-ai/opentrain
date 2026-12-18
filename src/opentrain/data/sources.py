@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import itertools
 import json
 import re
 import shutil
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from opentrain.data.datasets import KAGGLE, DatasetError, csv_rows, json_lines, kaggle_auth, parse_bytes
+from opentrain.data.datasets import spread as spread_rows
 
 TABLES = (".csv", ".tsv", ".jsonl", ".ndjson", ".json", ".parquet", ".pq", ".xlsx", ".xls")
 """Table files, also gzipped (``.csv.gz``)."""
@@ -188,26 +190,32 @@ if __name__ == "__main__":
 
 def read_table(path: Path, limit: int) -> list[dict[str, Any]]:
     """Up to ``limit`` rows of one table file; line formats are read lazily, so a big file costs its first rows."""
+    return list(itertools.islice(_table(path, limit), limit))
+
+
+def _table(path: Path, limit: int) -> Iterator[Any]:
     kind = _suffix(path.name)
     if kind in (".parquet", ".pq"):
-        return _with_library("pyarrow", "pyarrow", PARQUET, path, limit)
-    if kind in (".xlsx", ".xls"):
-        return _with_library("openpyxl", "openpyxl", EXCEL, path, limit)
-    if kind in (".csv", ".tsv"):
+        yield from _with_library("pyarrow", "pyarrow", PARQUET, path, limit)
+    elif kind in (".xlsx", ".xls"):
+        yield from _with_library("openpyxl", "openpyxl", EXCEL, path, limit)
+    elif kind in (".csv", ".tsv"):
         with _open_text(path) as fh:
-            return [r for _, r in zip(range(limit), csv_rows(fh, tsv=kind == ".tsv"))]
-    if kind in (".jsonl", ".ndjson"):
-        return [r for _, r in zip(range(limit), _lines(path))]
-    with _open_text(path) as fh:  # .json: a list, an object holding one, or JSON lines under a .json name
-        head = fh.read(1 << 16).lstrip()
-    if head.startswith("{") and "\n{" in head:
-        try:
-            json.loads(head.split("\n", 1)[0])
-            return [r for _, r in zip(range(limit), _lines(path))]
-        except ValueError:
-            pass
-    with _open_text(path) as fh:
-        return parse_bytes(fh.read().encode(), path.name.removesuffix(".gz"))[:limit]
+            yield from csv_rows(fh, tsv=kind == ".tsv")
+    elif kind in (".jsonl", ".ndjson"):
+        yield from _lines(path)
+    else:
+        with _open_text(path) as fh:  # .json: a list, an object holding one, or JSON lines under a .json name
+            head = fh.read(1 << 16).lstrip()
+        if head.startswith("{") and "\n{" in head:
+            try:
+                json.loads(head.split("\n", 1)[0])
+                yield from _lines(path)
+                return
+            except ValueError:
+                pass
+        with _open_text(path) as fh:
+            yield from parse_bytes(fh.read().encode(), path.name.removesuffix(".gz"))
 
 
 def kaggle_files(ref: str, dest: Path) -> Path:
@@ -250,11 +258,20 @@ def locate(where: str, cache: Path) -> Path:
     return unpack(p) if p.is_file() else p
 
 
-def read(where: str, cache: Path, *, file: str | None = None, limit: int = 2000) -> tuple[list[dict[str, Any]], dict]:
-    """Up to ``limit`` rows from ``where`` (see :func:`locate`), and where they came from."""
+def read(where: str, cache: Path, *, file: str | None = None, limit: int = 2000,
+         spread: bool = False) -> tuple[list[dict[str, Any]], dict]:
+    """Up to ``limit`` rows from ``where`` (see :func:`locate`), and where they came from: its first rows, or with
+    ``spread`` rows drawn across the whole table (seeded by ``where``, so reading it again gives the same rows;
+    the table is read once through) and, when it held more, ``rows_total``. A table sorted by label or source
+    starts with one kind of row, so an import spreads."""
     table = pick(locate(where, cache), file)
-    rows = read_table(table, max(1, int(limit)))
+    limit = max(1, int(limit))
+    total = 0
+    if spread:
+        rows, total = spread_rows(_table(table, 10**12), limit, seed=f"{where}:{table.name}")
+    else:
+        rows = read_table(table, limit)
     bad = next((i for i, r in enumerate(rows) if not isinstance(r, dict)), None)
     if bad is not None:
         raise DatasetError(f"{table.name}: row {bad + 1} is not an object with named fields")
-    return rows, {"from": where, "file": table.name}
+    return rows, {"from": where, "file": table.name, **({"rows_total": total} if total > limit else {})}
