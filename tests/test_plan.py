@@ -212,13 +212,28 @@ def test_the_brief_records_a_score_to_reach_as_a_number_and_its_metric(tmp_path)
     shown = plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "80% exact match on real tickets",
                                                           "target": {"score": 0.8, "metric": " exact  match "}})
     assert shown["brief"]["target"] == {"score": 0.8, "metric": "exact match"}
-    for bad in ({"score": 80, "metric": "exact match"}, {"score": 0.3}, {"score": "30%", "metric": "time"}, 0.8):
-        with pytest.raises(plan.PlanError, match="relative aim"):
-            plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "cut handling time 30%", "target": bad})
     # set again with a brief that leaves the target out: the target stays; target null clears it
     shown = plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "80% exact match, tickets from May too"})
     assert shown["brief"]["target"] == {"score": 0.8, "metric": "exact match"}
     assert "target" not in plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "x", "target": None})["brief"]
+
+
+def test_a_target_may_be_relative_to_the_base_about_any_metric_or_words(tmp_path, monkeypatch):
+    p = _project(tmp_path)
+    rel = {"over_base": 0.05, "metric": "exact match"}
+    shown = plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "5 points over the base", "target": rel})
+    assert shown["brief"]["target"] == rel  # no base scored yet: kept as written, nothing refused
+    monkeypatch.setattr(plan, "base_score", lambda project, sid: {"score": 0.6, "eval": "eval_1", "target": "m"})
+    t = plan.show(p, "ses_a")["brief"]["target"]
+    assert t["score"] == 0.65 and t["base"] == {"score": 0.6, "eval": "eval_1"}
+    fast = plan.set_plan(p, "ses_a", "r", STEPS, brief={"target": {"score": 120, "metric": "ms p95",
+                                                                   "direction": "lower"}})["brief"]["target"]
+    assert fast == {"score": 120.0, "metric": "ms p95", "direction": "lower"}
+    from opentrain.recipes.ladder import goal_from
+
+    assert goal_from({"target": fast}) is None  # not a dev score the ladder stops at
+    words = plan.set_plan(p, "ses_a", "r", STEPS, brief={"target": "beat stock"})["brief"]["target"]
+    assert words == {"text": "beat stock"}
 
 
 def test_a_base_rescore_after_a_failure_is_that_step_again_not_the_final_score(tmp_path):

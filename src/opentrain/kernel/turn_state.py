@@ -62,6 +62,13 @@ def turn_state(project: Any, sid: str) -> str:
                          + f", estimated ${p.get('estimate_usd') or 0:.2f}")
     except Exception:  # noqa: BLE001
         pass
+    try:
+        from opentrain.kernel import worklist
+
+        if w := worklist.shown(project, sid):
+            parts.append(f"work list {w['open']} of {len(w['items'])} items without an outcome")
+    except Exception:  # noqa: BLE001
+        pass
     return ", ".join(parts) + "]"
 
 

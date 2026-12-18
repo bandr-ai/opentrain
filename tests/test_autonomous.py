@@ -329,3 +329,22 @@ def test_subagents_get_the_chats_clock_and_stop_with_it(live):
     assert not runner._out_of_time(child["id"])
     p.store.update("session", s["id"], {"metadata": {"auto_until": time.time() - 1}})
     assert autonomy.time_left(p, child["id"]) == 0 and runner._out_of_time(child["id"])
+
+
+def test_a_finished_plan_with_research_items_open_gets_encouraged_then_ends_with_the_work_list(live):
+    """The plan's steps are done but the work list has items with no outcome: an encouraging reminder (at most
+    two), never a block; then the run ends and the work list shows as the record has it."""
+    from opentrain.kernel import worklist
+    from opentrain.kernel.plan import approve, set_plan
+
+    c, s = _session(live, "a20", [["Trained the pick; done."]] * 6, **AUTO)
+    p, _ = _register(live, live.proj)
+    plan = set_plan(p, s["id"], "sft", [STEP])
+    approve(p, s["id"], skip=[st["id"] for st in plan["steps"]])
+    worklist.build(p, s["id"], {"id": "r", "training": {"method": "sft"},
+                                "options": [{"choice": "data", "values": ["a", "b"]}]})
+    _run(c, s["id"], "go")
+    nudges = _synthetic(c, s["id"])
+    assert len(nudges) == 2 and all("Worth a quick pilot?" in n for n in nudges)
+    notes = [m["parts"][0]["text"] for m in c.get(f"/api/session/{s['id']}/message") if m.get("agent") == "system"]
+    assert notes and "w2 Try data: b (instead of a): not done" in notes[-1]

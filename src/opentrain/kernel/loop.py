@@ -334,6 +334,8 @@ class Runner:
 
         if autonomy.is_on(self.project, sid):
             return self._auto_nudge(turn)
+        if not self._plan_unfinished(sid) and self._plan_done(sid):
+            self._work_report_safe(sid)  # the plan is finished: the work list as the record has it
         if turn.nudges >= self.PLAN_NUDGES or not self._plan_unfinished(sid) or self._waiting_on_person(sid):
             return False
         if self._stopped_this_turn(turn) or self._asked_person(turn):
@@ -356,7 +358,8 @@ class Runner:
             return False  # it stopped something on purpose: that is a decision, not a pause
         autonomy.settle_waiting(self.project, sid)  # anything it is still waiting on is decided now
         if self._shipped(sid) or self._plan_done(sid):
-            return False  # the work is finished
+            # the plan is finished; research items with no outcome get a nudge while there is room, never a block
+            return self._work_nudge(turn)
         asked = self._asked_person(turn) and not self._offered_more(turn)
         if not (asked or self._plan_unfinished(sid, after_failure=True)):
             return False
@@ -364,6 +367,53 @@ class Runner:
             return False
         self.store.update("session", sid, {"metadata": {"auto_nudges": given + 1}})
         return self._remind(turn, autonomy.NUDGE, hidden=True)
+
+    WORK_NUDGES = 2  # per chat: reminders that research items have no outcome while budget is left
+
+    def _work_nudge(self, turn: Turn) -> bool:
+        """The plan is finished but items of the work list have no outcome: while budget and time are left, an
+        encouraging reminder to pilot them or record why not (``WORK_NUDGES`` a chat at most). When the budget is
+        nearly spent, the best usable result so far is handed over, labelled. Either way, when the run ends the
+        work list is shown as the record has it."""
+        from opentrain.kernel import autonomy, worklist
+        from opentrain.kernel.plan import root_session
+
+        sid = turn.session_id
+        try:
+            if root_session(self.project, sid) != sid or worklist.record(self.project, sid) is None:
+                return False
+            left = worklist.open_items(self.project, sid)
+            r = worklist.room(self.project, sid)
+            given = int((self.project.session(sid).get("metadata") or {}).get("work_nudges") or 0)
+            if left and not worklist.has_room(r):
+                worklist.hand_over(self.project, sid, "the budget is nearly spent")
+            elif left and given < self.WORK_NUDGES and not self._working(sid) and not self._waiting_on_person(sid):
+                self.store.update("session", sid, {"metadata": {"work_nudges": given + 1}})
+                return self._remind(turn, autonomy.work_nudge(left, worklist.left_text(r)), hidden=True)
+            self._work_report(sid)
+        except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
+            log.exception("work list check failed")
+        return False
+
+    def _work_report(self, sid: str) -> None:
+        """The work list as the record has it (every item and its status, then what is next to try), once per
+        change, at the end of a run."""
+        from opentrain.kernel import worklist
+
+        lines = worklist.report_lines(self.project, sid)
+        mark = hashlib.sha1("\n".join(lines).encode()).hexdigest()[:16]
+        if lines and (self.project.session(sid).get("metadata") or {}).get("work_reported") != mark:
+            self.store.update("session", sid, {"metadata": {"work_reported": mark}})
+            self._note(sid, "\n".join(lines))
+
+    def _work_report_safe(self, sid: str) -> None:
+        try:
+            from opentrain.kernel.plan import root_session
+
+            if root_session(self.project, sid) == sid:
+                self._work_report(sid)
+        except Exception:  # noqa: BLE001
+            log.exception("work list report failed")
 
     def _timed_root(self, sid: str) -> bool:
         """A chat (not a subagent: it reports back to its parent) in autonomous mode with a time limit."""
@@ -393,7 +443,15 @@ class Runner:
         turn.idle = turn.idle + 1 if self._declined(turn) else 0
         if turn.idle >= autonomy.TIMED_IDLE:
             return False
-        return self._remind(turn, autonomy.KEEP_GOING.format(left=autonomy.say_left(left)), hidden=True)
+        text = autonomy.KEEP_GOING.format(left=autonomy.say_left(left))
+        try:
+            from opentrain.kernel import worklist
+
+            if items := worklist.open_items(self.project, sid):
+                text += " " + autonomy.work_nudge(items, worklist.left_text(worklist.room(self.project, sid)))
+        except Exception:  # noqa: BLE001 - the reminder goes without it
+            pass
+        return self._remind(turn, text, hidden=True)
 
     def _out_of_time(self, sid: str) -> bool:
         """No more tool calls, in the chat or any of its subagents: a timed run's time is up, or its final report
@@ -476,6 +534,15 @@ class Runner:
             differs = autonomy.differs_line(self.project, sid)
         except Exception:  # noqa: BLE001 - the report is asked for whatever the plan says
             differs = ""
+        try:
+            from opentrain.kernel import worklist
+
+            if worklist.open_items(self.project, sid):
+                worklist.hand_over(self.project, sid, "the time limit was reached")
+            if lines := worklist.report_lines(self.project, sid):
+                differs += autonomy.WORK_REPORT.format(lines="\n".join(lines))
+        except Exception:  # noqa: BLE001
+            log.exception("work list not read for the report")
         self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat",
                                                 targets=autonomy.targets(self.project, sid)) + differs,
                     delivery="queue", synthetic=True, hidden=True)

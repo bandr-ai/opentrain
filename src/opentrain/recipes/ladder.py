@@ -80,6 +80,8 @@ def goal_from(brief: dict[str, Any] | None) -> float | None:
     from the words of its ``done`` line: "cut handling time 30%" or "beat base by 5%" is no absolute score, and
     taking it for one stopped the climb at the first rung."""
     target = (brief or {}).get("target")
+    if isinstance(target, dict) and target.get("direction") == "lower":
+        return None  # a latency, size or cost aim: not a dev score the climb can stop at
     score = target.get("score") if isinstance(target, dict) else None
     return float(score) if isinstance(score, (int, float)) and not isinstance(score, bool) else None
 

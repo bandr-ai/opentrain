@@ -55,6 +55,18 @@ REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are of
           "**Spent:** {spent}\n"
           "**Next:** the one thing you would do next with more time\n"
           "You may add a few short lines after them.")
+WORK_NUDGE = ("Research proposed {n} item{s} that have no outcome yet ({names}), and {left}. Worth a quick pilot? "
+              "Try them cheaply, in parallel where you can, and keep what wins. Where one is not worth it, record "
+              "why with `plan item` and the result that shows it (a pilot, a score, a failed job); research can be "
+              "wrong, and a tested no is a fine outcome.")
+WORK_REPORT = "\nThe work list, from the record (show it in the report as it stands):\n{lines}"
+
+
+def work_nudge(items: list[dict[str, Any]], left: str) -> str:
+    names = "; ".join(f"{i['id']} {i['title']}" for i in items[:6]) + ("; ..." if len(items) > 6 else "")
+    return WORK_NUDGE.format(n=len(items), s="" if len(items) == 1 else "s", names=names, left=left)
+
+
 OUT_OF_TIME = "Not run: the time limit is up and the work is being stopped. Write your final report instead."
 def targets(project: Any, sid: str) -> str:
     """The final report's targets line: the plan's own "done" (what good enough is), met, missed or not measured,

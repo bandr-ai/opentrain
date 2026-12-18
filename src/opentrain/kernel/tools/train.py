@@ -117,8 +117,11 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
     if getattr(ctx, "under_ladder", False):
         return ""
 
+    from opentrain.kernel import worklist
+
     try:
-        step = require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about)
+        step = require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about,
+                       prefer=worklist.step_for(ctx.project, ctx.session_id, getattr(ctx, "for_item", None)))
     except PlanError as exc:
         raise ToolError(str(exc)) from None
     ctx.plan_step = step  # the asks that follow (spend, upload to the trainer) are this approved step's
@@ -144,10 +147,15 @@ def _metered(job: JobContext, tf: Any, served: bool) -> Any:
 
 
 def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
+    """The job joins the plan step it runs under and the work item the call named (``item``), if any."""
     from opentrain.kernel.plan import link
 
     if step:
         link(ctx.project, ctx.session_id, step, job["id"])
+    if item := getattr(ctx, "for_item", None):
+        from opentrain.kernel import worklist
+
+        worklist.job_started(ctx.project, ctx.session_id, item, job["id"], step or "")
 
 
 def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: str = "", change: str = "",
@@ -228,9 +236,25 @@ async def plan_limit(ctx: ToolContext, usd: float | None = None, quote: str = ""
 
 
 def plan_show(ctx: ToolContext) -> Any:
+    from opentrain.kernel import worklist
     from opentrain.kernel.plan import show
 
-    return show(ctx.project, ctx.session_id) or {"plan": None, "note": "this chat has no plan yet; set one with plan_set"}
+    out = show(ctx.project, ctx.session_id) or {"plan": None, "note": "this chat has no plan yet; set one with plan_set"}
+    work = worklist.shown(ctx.project, ctx.session_id)
+    return {**out, "work": work} if work else out
+
+
+def work_item(ctx: ToolContext, id: str, status: str, reason: str = "", evidence: list[str] | None = None,
+              by: str = "", outcome: str = "", against: str = "") -> Any:
+    from opentrain.kernel import worklist
+
+    try:
+        item = worklist.update(ctx.project, ctx.session_id, id, status, reason=reason, evidence=evidence, by=by,
+                               outcome=outcome, against=against)
+    except worklist.WorkError as exc:
+        raise ToolError(str(exc)) from None
+    w = worklist.shown(ctx.project, ctx.session_id) or {}
+    return {"item": item, "open": w.get("open"), "next_to_try": w.get("next_to_try")}
 
 
 def _refuse(fn):
@@ -1608,6 +1632,9 @@ def recipe_set(ctx: ToolContext, data: dict[str, Any] | None = None, training: d
             out["variant"] = (f"{vid}: the designed recipe {pub['id']} with {', '.join(changes)} changed. Its runs are "
                               f"scored as {vid}; the Live page shows it." if vid else
                               f"back to the designed recipe {pub['id']} as filed")
+            if vid:
+                out["work"] = ("this changes a part research designed: when your version takes its place, mark that "
+                               "item replaced (`plan item`, by: your version, with the result that led to it)")
     r = get(ctx.project, ctx.session_id)
     return {"data": r["data"], "training": r["training"], **out}
 
@@ -2228,6 +2255,8 @@ def export(ctx: ToolContext, out: str = "opentrain-export", version: str | None 
 
 
 def tools() -> list[Tool]:
+    from opentrain.kernel.worklist import STATUSES
+
     S = schema
     ids = {"type": "array", "items": {"type": "string"}}
     T = lambda *a, **k: Tool(*a, group="train", **k)  # noqa: E731
@@ -2411,7 +2440,9 @@ def tools() -> list[Tool]:
           "correction so far; `brief`: the spec as four short lines the page shows as rows under the title: "
           "{for: what will call the model and on what, data: what it learns from (source, typical and longest "
           "length), limits: what it must fit and why, done: good enough, in terms they could check by hand, target: "
-          "{score: 0-1, metric} when done names a score to reach (what a recipe ladder stops at)}; "
+          "optional: {score, metric} for an absolute aim (what a recipe ladder stops at), {over_base, metric} for one "
+          "relative to the base model's score (resolved once the base is scored), direction: lower for latency, "
+          "size or cost, or words}; "
           "`assumes`: up to 5 short lines you took for granted (each one a click for the person to correct); `change`: "
           "on a revised plan, what changed and why, in a line. Where the chat filed a recipe design, the plan shows "
           "how its steps differ from it (`differs` in the result: method, base model, data recipe, designed parts "
@@ -2423,8 +2454,9 @@ def tools() -> list[Tool]:
           S({"recipe": {"type": "string"}, "goal": {"type": "string"}, "change": {"type": "string"},
              "brief": {"type": "object", "properties": {
                  **{k: {"type": "string"} for k in ("for", "data", "limits", "done")},
-                 "target": {"type": "object", "properties": {"score": {"type": "number"},
-                                                             "metric": {"type": "string"}}}}},
+                 "target": {"type": ["object", "string"], "properties": {
+                     "score": {"type": "number"}, "over_base": {"type": "number"}, "metric": {"type": "string"},
+                     "direction": {"type": "string", "enum": ["higher", "lower"]}, "text": {"type": "string"}}}}},
              "assumes": {"type": "array", "items": {"type": "string"}}, "differs_why": {"type": "string"},
              "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set,
              changes_state=True),
@@ -2441,6 +2473,20 @@ def tools() -> list[Tool]:
           "`quote`: their words. Lowering is immediate; raising or removing it (`usd` left out) asks the person "
           "on a card only they answer. No limit unless they give one.",
           S({"usd": {"type": "number"}, "quote": {"type": "string"}}, []), plan_limit, changes_state=True),
+        T("plan_item", "Record what happened to an item of this chat's work list (the filed recipe's parts: its "
+          "main plan, each option, data steps, settings, baseline, eval; `plan show` lists them). status: running, "
+          "scored, failed, not_run, deferred, replaced, inconclusive. `evidence`: what it rests on, as eval:<id>, "
+          "job:<id>, item:<id> (a scored pilot), said:<the person's words>, spend (little of the limit left), time "
+          "(near the time limit). Scored and inconclusive need the eval or job that scored it, failed the job that "
+          "failed. not_run, deferred and replaced need a reason and evidence: your judgment (redundant, a pilot "
+          "already covers it) is yours, cited to the result it comes from; replaced also says `by` what. Research "
+          "can be wrong: a quick pilot and its score is the way to disagree. `outcome`: won, lost, kept...; a loss "
+          "`against` an eval within noise is recorded as inconclusive and stays on the next-to-try list. To bind a "
+          "paid call's job to an item, give that call `item: <id>`.",
+          S({"id": {"type": "string"}, "status": {"type": "string", "enum": list(STATUSES)},
+             "reason": {"type": "string"}, "evidence": {"type": "array", "items": {"type": "string"}},
+             "by": {"type": "string"}, "outcome": {"type": "string"}, "against": {"type": "string"}},
+            ["id", "status"]), work_item, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
           "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "
           "cancelled.", S(), plan_show),

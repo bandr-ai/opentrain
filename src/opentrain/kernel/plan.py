@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import json
 import re
 import time
 from typing import Any
@@ -208,32 +209,80 @@ BRIEF_KEYS = ("for", "data", "limits", "done")
 
 def _brief(brief: Any, old: Any) -> dict[str, Any]:
     """The spec as four short rows; a missing row is left out, and a plan set again without one keeps the last.
-    ``target``: the score ``done`` names, as a number and the metric it is on ({score: 0.8, metric: "exact
-    match"}), what a recipe ladder stops at; never read from the words of ``done``. A brief set again keeps the
-    rows and target it leaves out (the stored plan merges it, ``store.merge``); ``target: null`` clears the target."""
+    ``target``: what ``done`` aims at, if it names anything (``_target``); never read from the words of ``done``.
+    A brief set again keeps the rows and target it leaves out (the stored plan merges it, ``store.merge``);
+    ``target: null`` clears the target."""
     if not brief:
         return old or {}
     if not isinstance(brief, dict):
         raise PlanError("brief is {for, data, limits, done}: one short line each")
     out: dict[str, Any] = {k: " ".join(str(brief[k]).split())[:200] for k in BRIEF_KEYS
                            if str(brief.get(k) or "").strip()}
-    if brief.get("target") is not None:
-        out["target"] = _target(brief["target"])
+    if brief.get("target") not in (None, "", {}):
+        new = _target(brief["target"])
+        was = old.get("target") if isinstance(old, dict) else None  # replaced whole: the merge drops what it lacks
+        out["target"] = {**{k: None for k in was}, **new} if isinstance(was, dict) else new
     elif "target" in brief and isinstance(old, dict) and old.get("target"):
         out["target"] = None  # the merge removes a key set to None
     return out
 
 
+def _num(v: Any) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
 def _target(t: Any) -> dict[str, Any]:
-    """A score to reach: ``score`` a number above 0 and at most 1 (a mean score, as graders give), ``metric`` what
-    it is a score of."""
-    score = t.get("score") if isinstance(t, dict) else None
-    if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 < score <= 1 \
-            or not str(t.get("metric") or "").strip():
-        raise PlanError("brief.target is {score, metric}: the score done names, between 0 and 1 (80% exact match "
-                        "is {score: 0.8, metric: 'exact match'}); a relative aim (30% faster, 5 points over base) "
-                        "is no target: leave it out")
-    return {"score": float(score), "metric": " ".join(str(t["metric"]).split())[:60]}
+    """What ``done`` aims at, in any of three forms, and on any metric (a score, latency, size, cost):
+    absolute (``{score, metric}``), relative to the base model's score (``{over_base, metric}``: "beat the
+    base", "+5 points"), or only words (``{text}``, or a string). ``direction``: higher (the default) or lower is
+    better. A relative target is resolved against the base model's recorded score when there is one
+    (``resolve_target``); otherwise it stays as it was written. Nothing is refused: the target is optional."""
+    if isinstance(t, (int, float)) and not isinstance(t, bool):
+        t = {"score": t}
+    if not isinstance(t, dict):
+        return {"text": " ".join(str(t).split())[:200]}
+    out: dict[str, Any] = {}
+    if (score := _num(t.get("score"))) is not None:
+        out["score"] = score
+    if (over := _num(t.get("over_base"))) is not None:
+        out["over_base"] = over
+    for k, n in (("metric", 60), ("text", 200)):
+        if str(t.get(k) or "").strip():
+            out[k] = " ".join(str(t[k]).split())[:n]
+    if str(t.get("direction") or "").strip().lower() == "lower":
+        out["direction"] = "lower"
+    if not out:
+        out["text"] = " ".join(json.dumps(t, default=str).split())[:200]
+    return out
+
+
+def base_score(project: Any, sid: str) -> dict[str, Any] | None:
+    """The base model's newest recorded score in this chat: ``{score, eval, metric}`` from its newest held-out
+    eval of an untrained model, or None. (Seam: the scoring work may record the base score itself.)"""
+    try:
+        from opentrain.evals.datasets import _records
+        from opentrain.kernel.complete import is_version
+
+        root = root_session(project, sid)
+        chats = {root, sid} | {s["id"] for s in project.store.find("session") if s.get("parent_id") == root}
+        rec = next((r for r in _records(project.state) if r.get("session_id") in chats
+                    and r.get("split") == "heldout" and not is_version(r.get("target") or "")), None)
+    except Exception:  # noqa: BLE001 - no records: no base score
+        return None
+    score = _num(((rec or {}).get("summary") or {}).get("mean_score"))
+    return {"score": score, "eval": rec["id"], "target": rec.get("target")} if rec and score is not None else None
+
+
+def resolve_target(project: Any, sid: str, target: Any) -> Any:
+    """A relative target with its score worked out from the base model's recorded score; as written without one."""
+    if not isinstance(target, dict) or target.get("over_base") is None or target.get("score") is not None:
+        return target
+    base = base_score(project, sid)
+    if base is None:
+        return target
+    sign = -1.0 if target.get("direction") == "lower" else 1.0
+    return {**target, "score": round(base["score"] + sign * float(target["over_base"]), 4),
+            "base": {"score": base["score"], "eval": base["eval"]}}
 
 
 def _differs(items: Any, why: Any, old: Any) -> dict[str, Any] | None:
@@ -423,19 +472,22 @@ def _held(root: str, step_id: str) -> bool:
     return False
 
 
-def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str | None = None) -> str:
+def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str | None = None,
+            prefer: str | None = None) -> str:
     """The plan step this job is for. Before the person approves the plan nothing paid runs (PlanError,
     shown to the agent). After it, a planned step may run again (a retry after a fix, a smoke run first):
     such a job is added to the plan, marked, so the person sees it with its cost. A kind the approved plan
     never listed, or one the person dropped, is refused. Spend never refuses a job.
 
     The step is taken at once (held until ``link`` names its job): two paid calls of one model step run side by
-    side, and each must get its own step, not both the first open one."""
+    side, and each must get its own step, not both the first open one. ``prefer``: the step the call named (its
+    ``item``, or the step its work item runs under): the job is bound to that step when it is an open step of this
+    kind, never to whichever step of the kind happens to be first."""
     from opentrain.kernel.store import lock_for
 
     root = root_session(project, sid)
     with lock_for(f"plan:{root}"):
-        step = _require(project, sid, kind, smoke, about, root)
+        step = _require(project, sid, kind, smoke, about, root, prefer)
         call = CALL.get()  # a tool call (its context reaches the thread a sync tool runs in)
         if step and call is not None:
             _holds[f"{root}:{step}"] = (call, time.time())
@@ -447,7 +499,8 @@ def _open(s: dict[str, Any], root: str) -> bool:
     return not s.get("skipped") and not s.get("job_id") and not _held(root, s["id"])
 
 
-def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, root: str) -> str:
+def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, root: str,
+             prefer: str | None = None) -> str:
     rec = _record(project, sid)
     proposal = _approved_proposal(project, sid, kind)
     if proposal is not None and (rec is None or not rec.get("approved")):
@@ -495,6 +548,10 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
     keep = [s for s in of_kind if _open(s, root)]
     # a smoke run takes a step planned as one ("Smoke run: ..."), never the real run's step, and the other way round
     keep = [s for s in keep if _is_smoke(s) == smoke]
+    named = [s for s in keep if prefer and s["id"] == prefer
+             and (about is None or _is_base(s, rec["steps"]) == (about == "base"))]
+    if named:  # the step the call is for: bound to it, not to the first open step of the kind
+        return named[0]["id"]
     if about is not None:  # which of the planned steps of this kind: base or a trained version
         fits = [s for s in keep if _is_base(s, rec["steps"]) == (about == "base")]
         if fits:
@@ -672,14 +729,14 @@ def reprice(project: Any, sid: str, step_id: str, usd: float | None) -> None:
     project.store.update("plan", rec["id"], {"steps": steps})
 
 
-def attach(project: Any, sid: str, kind: str, about: str | None = None) -> str:
+def attach(project: Any, sid: str, kind: str, about: str | None = None, prefer: str | None = None) -> str:
     """For free work of a planned kind (an eval on the person's Claude login): the approved plan's open step it
     is, so the step completes when the job ends; "" when none fits. Never refuses and never adds a step."""
     rec = _active(project, sid)
     if rec is None:
         return ""
     root = root_session(project, sid)
-    for s in rec["steps"]:
+    for s in sorted(rec["steps"], key=lambda s: s["id"] != prefer):  # the step the call named first
         if s["kind"] == kind and _open(s, root) and not _is_smoke(s) \
                 and (about is None or _is_base(s, rec["steps"]) == (about == "base")):
             return s["id"]
@@ -774,13 +831,19 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
             "artifact_id": artifact_id if artifacts.latest(project.state, artifact_id) else None,
             "id": rec["id"], "session_id": rec["session_id"], "recipe": rec.get("recipe"), "steps": steps,
             "goal": rec.get("goal") or "", "change": rec.get("change") or "",
-            "brief": rec.get("brief") or {}, "assumes": rec.get("assumes") or [],
+            "brief": _resolved(project, sid, rec.get("brief") or {}), "assumes": rec.get("assumes") or [],
             **({"differs": rec["differs"]} if rec.get("differs") else {}),
             "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
             "approved_by": rec.get("approved_by") if rec.get("approved") else None,
             "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2),
             "readiness": _setup(rec.get("readiness"), bool(rec.get("approved"))),
             **({"data_review": checked} if checked else {})}
+
+
+def _resolved(project: Any, sid: str, brief: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(brief.get("target"), dict):
+        return brief
+    return {**brief, "target": resolve_target(project, sid, brief["target"])}
 
 
 def _setup(readiness: dict[str, Any] | None, approved: bool) -> dict[str, Any] | None:

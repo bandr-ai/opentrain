@@ -109,7 +109,9 @@ Then pick one recipe: what is most likely to meet the goal with the data and the
 evidence. Put what you considered and did not pick, and why, in `alternatives`: they show as "Also considered".
 Where the evidence leaves a choice that only a measurement on their task can settle (which base model, which data
 build or teacher style, which method, which framework), put two or three runnable candidates in `options`, your
-pick first: the train agent pilots them when time allows and otherwise trains your pick. File it with
+pick first: the train agent pilots them when time allows and otherwise trains your pick. When it would be
+informative, make the candidates genuinely different approaches (another model family, data source or method),
+each compared on the same test with one thing changed. File it with
 `recipe file`.
 
 # The recipe

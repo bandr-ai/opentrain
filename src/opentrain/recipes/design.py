@@ -9,7 +9,9 @@ it came from, so the recipe can be checked, trained from and published.
 
 It is the recipe that runs, not a description of one: ``data_recipe`` is the data builder's own recipe (filters
 and mix, ``recipes.data.recipe``) and ``training`` the method and settings ``run dataset`` trains with. Steps in
-words (``data_steps``) are run by a ``custom`` recipe's own script; with a built-in method they are notes.
+words (``data_steps``) are run by a ``custom`` recipe's own script; with a built-in method the train agent builds
+them before training. Each step, and every field the executor cannot apply (``unread``), becomes an item on the
+chat's work list (``kernel.worklist``), so no part of a recipe is dropped without a record.
 """
 
 from __future__ import annotations
@@ -103,6 +105,9 @@ class Recipe:
     ``{"choice": "base model" | "data" | "teacher style" | "method" | "framework" | <a setting>, "values": [...],
     "why": ..., "compare": how to tell them apart cheaply}``. The recipe's own pick is the first value. The train
     agent pilots them when time allows, else trains the first; nothing here is run on its own."""
+    unread: dict[str, str] = field(default_factory=dict)
+    """Fields the recipe gave that the executor does not read (``training.reward``, a dataset's ``format``), each
+    with its value as text: kept, shown, and put on the work list as not run (unsupported), never dropped."""
 
     def public(self) -> dict[str, Any]:
         d = asdict(self)
@@ -444,8 +449,30 @@ def check(payload: dict[str, Any]) -> Recipe:
                base_model=base, datasets=datasets, data_steps=steps, method=method, settings=settings,
                why=why, sources=sources, eval=ev, starts_from=starts, alternatives=alts, gaps=gaps, how=how,
                data_recipe=data_recipe, replaces=str(payload.get("replaces") or "")[:80], suggest_model=suggest,
-               model_why=model_why, meant=meant, asked_for=asked_for, baseline=baseline, keep=keep, options=opts)
+               model_why=model_why, meant=meant, asked_for=asked_for, baseline=baseline, keep=keep, options=opts,
+               unread=_unread(payload))
     return r
+
+
+READ_FIELDS = ("goal", "base_model", "suggest_model", "model_why", "meant", "asked_for", "baseline", "keep",
+               "datasets", "data_steps", "kind", "data_recipe", "training", "how", "sources", "alternatives",
+               "options", "starts_from", "eval", "gaps", "replaces")
+"""The recipe's fields ``check`` reads; ``training`` is read for these keys only."""
+TRAINING_FIELDS = ("method", "settings", "why", "how", "design")
+DATASET_FIELDS = ("name", "url", "size", "use", "license")
+
+
+def _unread(payload: dict[str, Any]) -> dict[str, str]:
+    """Every field of the filing that nothing reads, by its path, with its value as text."""
+    out = {k: _flat(v) for k, v in payload.items() if k not in READ_FIELDS and v not in (None, "", [], {})}
+    t = payload.get("training")
+    if isinstance(t, dict):
+        out |= {f"training.{k}": _flat(v) for k, v in t.items() if k not in TRAINING_FIELDS and v not in (None, "", [], {})}
+    for i, d in enumerate(payload.get("datasets") or []):
+        if isinstance(d, dict):
+            out |= {f"datasets[{i}].{k}": _flat(v) for k, v in d.items()
+                    if k not in DATASET_FIELDS and v not in (None, "", [], {})}
+    return {k: v[:400] for k, v in out.items()}
 
 
 LEAD = 300
@@ -586,6 +613,9 @@ def render(r: Recipe) -> str:
                                                    for a in r.alternatives]
     if r.gaps:
         lines += ["", f"**Not confirmed:** {r.gaps}"]
+    if r.unread:
+        lines += ["", "## Not applied by OpenTrain's built-ins (each on the work list, to build another way or record why not)",
+                  ""] + [f"- {k}: {v}" for k, v in r.unread.items()]
     return "\n".join(lines)
 
 
@@ -706,7 +736,7 @@ def page(r: Recipe) -> dict[str, Any]:
         if d.get("preset"):
             data += f'<div class="rc-sub">Preset</div><p class="rc-note">{esc(d["preset"])}</p>'
     if r.data_steps:
-        label = "Steps (its own script)" if r.method == CUSTOM else "Notes (not run by OpenTrain)"
+        label = "Steps (its own script)" if r.method == CUSTOM else "Steps (built before training; each on the work list)"
         data += f'<div class="rc-sub">{label}</div><ol class="rc-steps">' + "".join(
             f"<li>{inline(s)}</li>" for s in r.data_steps) + "</ol>"
 
@@ -730,6 +760,10 @@ def page(r: Recipe) -> dict[str, Any]:
                                f"{model} unless you switch."})
     if r.gaps:
         blocks.append({"type": "callout", "tone": "warn", "title": "Not confirmed", "text": r.gaps[:1].upper() + r.gaps[1:]})
+    if r.unread:
+        blocks.append({"type": "callout", "tone": "warn", "title": "Not applied by the built-ins",
+                       "text": "; ".join(f"{k}: {_short(v, 120)}" for k, v in r.unread.items())
+                               + ". Each is on the work list, to build another way or record why not."})
 
     folds = []
     if r.sources:

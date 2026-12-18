@@ -130,7 +130,10 @@ def _pick_step(ctx: ToolContext, kind: str, usd: float | None, about: str | None
     if getattr(ctx, "under_ladder", False):
         return ""  # the ladder's own step and approval cover its rungs
     if usd == 0:
-        return plan.attach(ctx.project, ctx.session_id, kind, about) if planned else ""
+        from opentrain.kernel import worklist
+
+        prefer = worklist.step_for(ctx.project, ctx.session_id, getattr(ctx, "for_item", None))
+        return plan.attach(ctx.project, ctx.session_id, kind, about, prefer) if planned else ""
     return _plan_step(ctx, kind, about=about) if planned else ""
 
 

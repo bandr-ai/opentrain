@@ -191,6 +191,15 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "",
                  "project:<path>, imported or not.")
     if tried:
         lines.append(f"Tried so far: {tried}")
+    try:
+        from opentrain.kernel import worklist
+
+        left = worklist.next_to_try(ctx.project)
+    except Exception:  # noqa: BLE001 - a record beside the brief
+        left = []
+    if left:
+        lines.append("Next to try, left from earlier recipes here (inconclusive, not run or deferred; worth "
+                     "another look): " + "; ".join(f"{e['title']} ({e['status']})" for e in left[:10]))
     known = what_is_known(goal, kind, base)
     facts["known"] = known
     lines += ["", "Known already (decide from this what to search; nothing here is a reason to skip a part "
@@ -642,7 +651,15 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
         return ToolResult(res.output + "\n\nNo recipe was filed: these are notes, not a recipe. Say so, and do not "
                           "build a plan step on them.", title="recipe: none filed", metadata=res.metadata)
     fit = filed.get("fit") or {}
+    from opentrain.kernel import worklist
+
+    work = worklist.shown(ctx.project, chat)
     out = {"recipe": filed["recipe"], "page": filed["page"],
+           **({"work": {"items": [f"{i['id']} {i['title']}: {i['status']}" for i in work["items"]],
+                        "note": "Research proposed these: lean toward trying them, cheaply and in parallel when "
+                                "there is room. Research can be wrong too: disagree by a quick pilot and record "
+                                "what it showed (`plan item`), not by leaving an item untouched."}}
+              if work else {}),
            **({"runs_here": {k: fit.get(k) for k in ("summary", "constraints", "options", "next")}}
               if fit and not fit.get("ok") else {}),
            "next": "Reply with the recommended recipe in two lines (what it trains on, how), what else was considered "
@@ -900,6 +917,14 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                                        "recipe": r.data_recipe, "steps": r.data_steps}, replace=True)
     intend(ctx.project, chat, "training", {"name": r.id, "method": r.method, "settings": r.settings,
                                            "why": r.why, "design": r.id, "base_model": r.base_model}, replace=True)
+    try:
+        from opentrain.kernel import worklist
+
+        worklist.build(ctx.project, chat, pub, fit)
+    except Exception as e:  # noqa: BLE001 - the work list is a record beside the recipe, never a reason filing fails
+        import logging
+
+        logging.getLogger("opentrain").warning("work list not built: %s", e)
     runs = f"\n\nHow it runs here (training reads it; nothing to fix in the recipe): {fit['summary']}" \
         if fit and not fit.get("ok") else ""
     return ToolResult(D.render(r) + "\n\nFiled on the chat's Live tab and saved to the recipe library." + kept + runs

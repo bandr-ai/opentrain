@@ -41,6 +41,8 @@ def add_all(reg: Any) -> Any:
     reg.add(*framework_design.tools())
     reg.add(*review.tools())
     from opentrain import ot
+    from opentrain.kernel import worklist
 
+    worklist.bind_tools(reg)
     ot.register(reg)
     return reg
