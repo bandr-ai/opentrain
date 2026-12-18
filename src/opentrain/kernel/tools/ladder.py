@@ -85,6 +85,10 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
 
     tf = D._tf(ctx)
     pm = model or D.prompt_model(tf)
+    if not pm and not tf.base_model:
+        from opentrain.kernel.trainfile import NO_BASE_MODEL
+
+        raise ToolError(NO_BASE_MODEL)
     if not pm:
         raise ToolError(f"the ladder starts from the base model with a prompt, so it needs the base callable for "
                         f"inference: pass model (e.g. modal/{tf.base_model}); trainer {tf.trainer} does not serve it")

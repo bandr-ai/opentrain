@@ -122,7 +122,9 @@ class Trainfile:
     trainer: str = "tinker"
     framework: str = ""
     """Whose training loop runs on the trainer (``opentrain.recipes.frameworks``); empty: the trainer's own."""
-    base_model: str = "Qwen/Qwen3-8B"
+    base_model: str | None = None
+    """None until one is named (a ``base model`` line, or the chat's pick): anything that needs the model then says
+    so (``NO_BASE_MODEL``) instead of training or scoring a model nobody chose."""
     allowed_models: tuple[str, ...] = ()
     """Base models a chat may train; empty: any."""
     chosen: bool = True
@@ -297,7 +299,7 @@ def parse(text: str, path: str | None = None) -> Trainfile:
     if "watch" in raw:
         kw["watch"] = _watch(raw["watch"])
     tf = Trainfile(**kw)
-    if "base model" in raw and not tf.allows(tf.base_model):  # the built-in default is only the CLI's
+    if tf.base_model and not tf.allows(tf.base_model):
         raise TrainfileError(f"base model {tf.base_model!r} is not one of the allowed models ({raw['models']})")
     return tf
 
@@ -343,7 +345,7 @@ def for_project(directory: Path) -> Trainfile:
         from dataclasses import replace
 
         tf = replace(tf, trainer=ready_trainer())
-    if "base model" not in tf.raw and not tf.allows(tf.base_model):  # the default must keep the models rule too
+    if not tf.base_model and len(tf.allowed_models) == 1:  # the one model the rules allow: chosen, not guessed
         from dataclasses import replace
 
         tf = replace(tf, base_model=tf.allowed_models[0])
@@ -388,6 +390,10 @@ def for_chat(project: Any, session_id: str | None) -> Trainfile:
 
 AUTO_GPU = ("auto", "default", "by size", "by model size")
 """A chat's GPU choice that means: picked by model size (it overrides the Trainfile's default)."""
+
+
+NO_BASE_MODEL = ("no base model is chosen: in a chat, `recipe design` picks it; on the command line, name it with a "
+                 "`base model` line in the Trainfile")
 
 
 NOT_CHOSEN = ("no recipe yet: `recipe design` first. It researches the model, the data, the method and the eval "

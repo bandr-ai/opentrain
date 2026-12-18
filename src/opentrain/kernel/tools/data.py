@@ -948,7 +948,7 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
 
 def prompt_model(tf: Any) -> str | None:
     """How the Trainfile's base model is called for inference, when it can be: the ``prompt`` step needs it."""
-    if tf.trainer in ("modal", "runpod", "tinker"):
+    if tf.trainer in ("modal", "runpod", "tinker") and tf.base_model:
         return f"{tf.trainer}/{tf.base_model}"
     return None
 

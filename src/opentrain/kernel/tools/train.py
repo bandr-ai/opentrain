@@ -50,6 +50,8 @@ def need_model(ctx: ToolContext) -> Any:
     tf = trainfile.for_chat(ctx.project, sid)
     if not tf.chosen or (sid and not has_recipe(ctx.project, sid)):
         raise ToolError(trainfile.NOT_CHOSEN)
+    if not tf.base_model:  # outside a chat, with no `base model` line
+        raise ToolError(trainfile.NO_BASE_MODEL)
     return tf
 
 
@@ -596,6 +598,8 @@ def _serve_gpu_moved(ctx: ToolContext) -> str:
     from opentrain.recipes.backends import modal_backend as mb
 
     tf = trainfile.for_chat(ctx.project, ctx.session_id)
+    if not tf.base_model:  # no model yet, so no server of it to move
+        return f"serve gpu {' or '.join(tf.serve_gpus or ['by model size'])}"
     gpus = mb.serve_gpu(tf.base_model, tf.serve_gpus)
     said = f"serve gpu {' or '.join(gpus)}" + ("" if tf.serve_gpus else " (by model size)")
     if tf.trainer != "modal":
@@ -1905,7 +1909,8 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     if run_id:
         argv += ["--run", run_id]
     if tf is not None:
-        argv += ["--trainer", tf.trainer, "--base-model", tf.base_model, "--serve-gpu", tf.serve_gpu or "auto"]
+        argv += ["--trainer", tf.trainer, *(["--base-model", tf.base_model] if tf.base_model else []),
+                 "--serve-gpu", tf.serve_gpu or "auto"]
     import os
     import threading
 

@@ -157,7 +157,7 @@ def contaminated(state: Path, training_file: Path) -> list[dict[str, Any]]:
     return out
 
 
-def provenance(project_state: Path, version: str, base_model: str, event_store: Any = None) -> list[str]:
+def provenance(project_state: Path, version: str, base_model: str | None, event_store: Any = None) -> list[str]:
     """Reasons ``version`` must not be promoted; empty when it is clean."""
     from opentrain.data.tasks import HeldoutStore
     from opentrain.evals.registry import Registry
@@ -174,7 +174,7 @@ def provenance(project_state: Path, version: str, base_model: str, event_store: 
                      + noise_hint(len(held_ids), 0.5, 0.0, "sealed tasks",
                                   "grow the sealed set (mine or generate more tasks), then score both again",
                                   floor=min_heldout()))
-    if v.base_model != base_model:
+    if base_model and v.base_model != base_model:  # None: nothing chosen to compare with
         flags.append(f"base model {v.base_model!r} is not the Trainfile's {base_model!r}")
     if v.run_id:
         try:
