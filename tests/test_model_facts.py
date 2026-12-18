@@ -25,3 +25,63 @@ def test_the_server_context_is_the_models_own_when_shorter():
     assert models.serve_context("Qwen/Qwen3.5-4B") == models.get("Qwen/Qwen3.5-4B").context  # the catalog's
     cmd = models.serve_command("acme/llama2-ish-7b")
     assert cmd[cmd.index("--max-model-len") + 1] == "4096"
+
+
+def test_resolve_records_the_chat_templates_tool_format_thinking_switch_and_think_block(monkeypatch):
+    template = ("{% if tools %}<tool_call>{{ tool }}</tool_call>{% endif %}{% if enable_thinking %}<think>"
+                "{% endif %}")
+
+    def hub(url, timeout=15):
+        if url.endswith("config.json"):
+            return {"architectures": ["SmolLM3ForCausalLM"], "model_type": "smollm3", "max_position_embeddings": 65536}
+        return {"id": "acme/smol-3b", "safetensors": {"total": 3.1e9}, "pipeline_tag": "text-generation",
+                "config": {"tokenizer_config": {"chat_template": template}}}
+
+    monkeypatch.setattr(models, "_fetch", hub)
+    got = models.resolve("acme/smol-3b")
+    assert got["template_marks"] == ["tools", "<tool_call>", "<think>", "enable_thinking"]
+    p = models.parsers("acme/smol-3b")
+    assert (p["tool"], p["reasoning"]) == ("hermes", models.GENERIC_REASONING) and p["basis"] == "its chat template"
+    assert models.thinks("acme/smol-3b")
+    assert models.chat_template_kwargs("acme/smol-3b", True) == {"enable_thinking": True}
+
+
+def test_parsers_follow_the_template_not_the_name():
+    # an R1 distill thinks always, with no switch: a reasoning parser, nothing to switch
+    _hub("acme/r1-distill-7b", architecture="Qwen2ForCausalLM", template_marks=["<think>"])
+    assert models.family_of("acme/r1-distill-7b") == (None, models.GENERIC_REASONING)
+    assert not models.thinks("acme/r1-distill-7b")
+    # an Instruct-only Qwen3 release: no think block in its template, so no reasoning parser and no switch
+    _hub("acme/qwen3-4b-instruct-2507", architecture="Qwen3ForCausalLM", template_marks=["tools", "<tool_call>"])
+    assert models.family_of("acme/qwen3-4b-instruct-2507") == ("hermes", None)
+    # a Qwen3.5 fine-tune with XML tool calls, named after nothing: its template says qwen3_coder
+    _hub("acme/coder-9b", architecture="Qwen3_5ForConditionalGeneration", vision=True,
+         template_marks=["tools", "<tool_call>", "<function=", "<think>", "enable_thinking"])
+    assert models.family_of("acme/coder-9b") == ("qwen3_coder", models.GENERIC_REASONING)
+    # a family's own parser name is kept where the template agrees
+    _hub("acme/qwen3-8b-ft", architecture="Qwen3ForCausalLM",
+         template_marks=["tools", "<tool_call>", "<think>", "enable_thinking"])
+    assert models.family_of("acme/qwen3-8b-ft") == ("hermes", "qwen3")
+
+
+def test_a_speech_or_encoder_model_named_like_a_chat_family_gets_no_parser():
+    _hub("Qwen/Qwen3-ASR-1.7B", architecture="Qwen3ASRForConditionalGeneration", pipeline="automatic-speech-recognition")
+    assert models.family_of("Qwen/Qwen3-ASR-1.7B") == (None, None)
+    assert not models.thinks("Qwen/Qwen3-ASR-1.7B")
+    assert models.vllm_tool_args("Qwen/Qwen3-ASR-1.7B") == []
+
+
+def test_a_model_with_no_known_parser_says_so_and_a_setting_names_one(monkeypatch):
+    _hub("acme/granite-ish-8b", architecture="GraniteForCausalLM", template_marks=["tools"])
+    assert models.family_of("acme/granite-ish-8b") == (None, None)
+    assert "no tool-call parser known" in models.serving_note("acme/granite-ish-8b")
+    monkeypatch.setenv("OPENTRAIN_SERVE_TOOL_PARSER", "granite")
+    assert models.family_of("acme/granite-ish-8b") == ("granite", None)
+    assert "--tool-call-parser" in models.vllm_tool_args("acme/granite-ish-8b")
+    assert "serve_tool_parser" in models.serving_note("acme/granite-ish-8b")
+
+
+def test_a_model_whose_template_was_never_read_keeps_its_family_by_name():
+    assert models.family_of("someone/Qwen3-8B-copy") == ("hermes", "qwen3")
+    assert models.thinks("someone/Qwen3-8B-copy") and not models.thinks("someone/Qwen3-4B-Instruct-2507-copy")
+    assert models.parsers("someone/Qwen3-8B-copy")["basis"].startswith("its family, by name")

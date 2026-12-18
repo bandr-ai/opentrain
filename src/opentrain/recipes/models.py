@@ -117,7 +117,8 @@ CATALOG: tuple[Model, ...] = (
 
 BY_ID = {m.id: m for m in CATALOG}
 
-# Families for models not in the catalog: (pattern on the HF id, tool parser, reasoning parser).
+# Families for models not in the catalog: (pattern on the HF id, tool parser, reasoning parser). vLLM names its
+# parsers per family; a model whose chat template was read (``resolve``) is checked against it (``family_of``).
 _FAMILIES = (
     (r"qwen3\.[5-9]|qwen3-coder|qwen3\.\d+-\d", "qwen3_coder", "qwen3"),
     (r"qwen3", "hermes", "qwen3"),
@@ -134,16 +135,90 @@ def get(model_id: str) -> Model | None:
     return BY_ID.get(model_id)
 
 
-def family_of(model_id: str) -> tuple[str | None, str | None]:
-    """(tool parser, reasoning parser) for a model, from the catalog or its family."""
-    m = BY_ID.get(model_id)
+TEMPLATE_MARKS = ("tools", "<tool_call>", "<function=", "[TOOL_CALLS]", "<|python_tag|>", "<｜tool▁calls▁begin｜>",
+                  "<think>", "enable_thinking")
+"""What ``resolve`` records of a chat template (``template_marks``): whether it takes tools and in which format, whether
+it writes a think block, and whether it has a thinking switch."""
+_TOOL_MARKS = (("<function=", "qwen3_coder"), ("<tool_call>", "hermes"), ("[TOOL_CALLS]", "mistral"),
+               ("<|python_tag|>", "llama3_json"), ("<｜tool▁calls▁begin｜>", "deepseek_v3"))
+"""A template's tool-call format -> vLLM's parser for it (first match: Qwen3.5's XML calls sit in ``<tool_call>``)."""
+GENERIC_REASONING = "deepseek_r1"
+"""vLLM's parser for a ``<think>...</think>`` block, for a model whose family has no parser of its own."""
+
+LM_TASKS = ("text-generation", "image-text-to-text")
+
+
+def trains_as_lm(facts: dict[str, Any] | None) -> bool | None:
+    """Whether a model is a language model the built-in loops load (``AutoModelForCausalLM``, or the image-text class
+    for a vision-language model), from its architecture class, else the Hub's task tag. Decoder rerankers
+    (Qwen3-Reranker: ``Qwen3ForCausalLM``, tagged text-ranking) are; Whisper, encoders and classifiers are not. None:
+    nothing is known."""
+    f = facts or {}
+    arch = str(f.get("architecture") or "")
+    if arch:
+        if arch.endswith(("ForCausalLM", "LMHeadModel")):
+            return True
+        return arch.endswith("ForConditionalGeneration") and bool(f.get("vision"))
+    if f.get("pipeline"):
+        return f["pipeline"] in LM_TASKS
+    return None
+
+
+def _override(name: str) -> str | None:
+    """The ``serve_<name>`` setting (a parser for a model none is known for; ``none`` turns it off), or None."""
+    try:
+        from opentrain.kernel import settings
+
+        return settings.get(f"serve_{name}")
+    except Exception:  # noqa: BLE001 - outside OpenTrain's own process there is no setting
+        return None
+
+
+def parsers(model_id: str) -> dict[str, Any]:
+    """The model's vLLM tool-call and reasoning parsers and where each came from (``basis``): the catalog, the
+    ``serve_tool_parser`` / ``serve_reasoning_parser`` settings, its chat template as ``resolve`` read it (checked
+    against its family's parser names), or, for a model whose template was never read, its family by name.
+    None: no parser is known, and the model serves without one (``serving_note`` says so)."""
+    base = model_id.split(":")[0]
+    m = BY_ID.get(base)
     if m:
-        return m.tool_parser, m.reasoning_parser
-    low = model_id.lower()
-    for pat, tool, reason in _FAMILIES:
-        if re.search(pat, low):
-            return tool, reason
-    return None, None
+        return {"tool": m.tool_parser, "reasoning": m.reasoning_parser, "basis": "the catalog"}
+    low = base.lower()
+    tool, reason = next(((t, r) for pat, t, r in _FAMILIES if re.search(pat, low)), (None, None))
+    seen = cached(base) or {}
+    marks = seen.get("template_marks")
+    if trains_as_lm(seen) is False:
+        tool, reason, basis = None, None, f"its architecture ({seen.get('architecture') or seen.get('pipeline')})"
+    elif marks is not None:
+        found = next((p for mark, p in _TOOL_MARKS if mark in marks), None)
+        tool = found or (tool if "tools" in marks else None)
+        reason = (reason or GENERIC_REASONING) if "<think>" in marks else None
+        basis = "its chat template"
+    else:
+        basis = "its family, by name (its chat template was not read)" if tool or reason else "nothing known"
+    out = {"tool": tool, "reasoning": reason, "basis": basis}
+    for key in ("tool", "reasoning"):
+        if (said := _override(f"{key}_parser")) is not None:
+            out[key] = None if str(said).lower() in ("", "none", "off") else str(said)
+            out["basis"] += f"; {key} parser set by serve_{key}_parser"
+    return out
+
+
+def family_of(model_id: str) -> tuple[str | None, str | None]:
+    """(tool parser, reasoning parser) for a model (``parsers``)."""
+    p = parsers(model_id)
+    return p["tool"], p["reasoning"]
+
+
+def serving_note(model_id: str) -> str:
+    """How the model is served, for the agent: its parsers and where they came from, and what is missing."""
+    p = parsers(model_id)
+    bits = [f"tool calls parsed with {p['tool']}" if p["tool"] else
+            "no tool-call parser known: it serves without tool calling (the setting serve_tool_parser names one)",
+            f"reasoning parsed with {p['reasoning']}" if p["reasoning"] else "no reasoning parser"]
+    if p["reasoning"] and not thinks(model_id):
+        bits.append("no thinking switch")
+    return f"{'; '.join(bits)} ({p['basis']})"
 
 
 def vllm_tool_args(model_id: str) -> list[str]:
@@ -160,10 +235,15 @@ def vllm_tool_args(model_id: str) -> list[str]:
 
 def thinks(model_id: str) -> bool:
     """Whether the model's chat template has a thinking switch that changes what it renders (hybrid models:
-    Qwen3, Qwen3.5+, Gemma 4, Inkling). Instruct-only releases (Qwen3-*-Instruct-2507) and models without a
-    reasoning parser do not think: for them the thinking setting is a no-op."""
-    _, reason = family_of(model_id)
-    return bool(reason) and "instruct" not in model_id.lower()
+    Qwen3, Qwen3.5+, Gemma 4, Inkling). Read from the template when ``resolve`` read it (``enable_thinking`` in
+    it); else, for the catalog and a model never read, by name: a reasoning parser and not an Instruct-only
+    release (Qwen3-*-Instruct-2507). Where it does not think, the thinking setting is a no-op."""
+    base = model_id.split(":")[0]
+    _, reason = family_of(base)
+    marks = None if base in BY_ID else (cached(base) or {}).get("template_marks")
+    if marks is not None:
+        return bool(reason) and "enable_thinking" in marks
+    return bool(reason) and "instruct" not in base.lower()
 
 
 def thinking_for(model_id: str, asked: bool | None) -> bool | None:
@@ -365,6 +445,7 @@ def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
            "vision": bool(config.get("vision_config")) or info.get("pipeline_tag") == "image-text-to-text",
            "context": text.get("max_position_embeddings"), "chat_template": bool(template) if tok is not None else None,
            "thinking": ("enable_thinking" in template or "<think>" in template) if template else None,
+           "template_marks": [k for k in TEMPLATE_MARKS if k in template] if tok is not None else None,
            "gated": bool(info.get("gated")), "pipeline": info.get("pipeline_tag"),
            # what loading it needs: the transformers it was saved with, and its own code (``auto_map``)
            "transformers_version": config.get("transformers_version"), "custom_code": bool(config.get("auto_map"))}

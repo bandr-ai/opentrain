@@ -615,7 +615,7 @@ def _resolve_model(model: str, trainer: str) -> str | None:
     """What the Hub says about a base model a self-hosted trainer will download, or a refusal when it has no such
     model. Models in the catalog and hosted trainers' own ids are not looked up; an unreachable Hub is said, not
     refused."""
-    from opentrain.recipes.models import ModelNotFound, get, resolve
+    from opentrain.recipes.models import ModelNotFound, get, resolve, serving_note
 
     if get(model.split(":")[0]) or trainer not in ("modal", "runpod", "local"):
         return None
@@ -632,7 +632,8 @@ def _resolve_model(model: str, trainer: str) -> str | None:
             ("chat template" + (", thinks" if m.get("thinking") else "")) if m.get("chat_template")
             else "no chat template: it is a base model, not an instruct one" if m.get("chat_template") is False
             else None,
-            "gated: /connect huggingface and accept its terms" if m.get("gated") else None]
+            "gated: /connect huggingface and accept its terms" if m.get("gated") else None,
+            serving_note(model)]
     return ", ".join(b for b in bits if b)
 
 
