@@ -85,3 +85,36 @@ def test_a_model_whose_template_was_never_read_keeps_its_family_by_name():
     assert models.family_of("someone/Qwen3-8B-copy") == ("hermes", "qwen3")
     assert models.thinks("someone/Qwen3-8B-copy") and not models.thinks("someone/Qwen3-4B-Instruct-2507-copy")
     assert models.parsers("someone/Qwen3-8B-copy")["basis"].startswith("its family, by name")
+
+
+def test_a_model_the_built_in_loops_cannot_load_routes_to_a_custom_recipe_by_its_architecture():
+    from opentrain.recipes import fit as F
+    from opentrain.recipes import support as S
+
+    _hub("openai/whisper-large-v3", params_b=1.54, architecture="WhisperForConditionalGeneration",
+         pipeline="automatic-speech-recognition")
+    _hub("BAAI/bge-reranker-v2-m3", params_b=0.57, architecture="XLMRobertaForSequenceClassification",
+         pipeline="text-classification")
+    _hub("nvidia/parakeet-tdt-0.6b-v2", pipeline="automatic-speech-recognition")  # NeMo: no config architectures
+    for mid in ("openai/whisper-large-v3", "BAAI/bge-reranker-v2-m3", "nvidia/parakeet-tdt-0.6b-v2"):
+        for trainer in ("modal", "tinker"):
+            s = S.support(mid, trainer, look=False)
+            assert s.status == "route" and s.routes == [{"how": "custom"}], (mid, trainer)
+            assert "custom recipe" in s.said() and "smoke" not in s.said()
+        assert S.routes(mid, "modal") == [{"how": "custom"}]
+    f = F.fit({"method": "sft"}, "openai/whisper-large-v3", "modal", look=False)
+    assert any(o["do"] == "method=custom" for o in f["options"])
+    assert not any(o["do"] == "recipe framework" for o in f["options"])
+    # a decoder reranker is a causal LM: it trains on the built-in loop like any other
+    _hub("Qwen/Qwen3-Reranker-4B", params_b=4.02, architecture="Qwen3ForCausalLM", pipeline="text-ranking")
+    assert S.support("Qwen/Qwen3-Reranker-4B", "modal", look=False).status == "check"
+    # a vision-language model's generation class is one too
+    _hub("acme/vlm-8b", params_b=8.0, architecture="AcmeVLForConditionalGeneration", vision=True)
+    assert S.support("acme/vlm-8b", "modal", look=False).status == "check"
+
+
+def test_a_model_not_looked_up_is_not_said_to_be_missing_from_the_hub():
+    from opentrain.recipes import support as S
+
+    s = S.support("acme/never-read", "modal", look=False)
+    assert s.status == "check" and "not looked up" in s.said() and "not on the Hub" not in s.said()
