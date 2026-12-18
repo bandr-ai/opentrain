@@ -476,6 +476,10 @@ class Runner:
             differs = autonomy.differs_line(self.project, sid)
         except Exception:  # noqa: BLE001 - the report is asked for whatever the plan says
             differs = ""
+        try:
+            differs += autonomy.asked_line(self.project, sid)
+        except Exception:  # noqa: BLE001 - nor whatever the request record says
+            pass
         self.prompt(sid, autonomy.REPORT.format(stopped=said, spent=f"${cost:,.2f} in this chat",
                                                 targets=autonomy.targets(self.project, sid)) + differs,
                     delivery="queue", synthetic=True, hidden=True)

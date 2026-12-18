@@ -255,7 +255,7 @@ def test_the_recipe_agent_can_only_read_and_file():
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
     assert allowed == {"*_help", "recipe_library", "chat_read", "dataset_search", "dataset_peek", "datasets", "data_sample",
                        "read", "glob", "grep", "research_search", "paper_read", "page_read", "model_search",
-                       "recipe_file", "todo"}  # it reads the person's files; it writes nothing of theirs
+                       "recipe_file", "request_lock", "todo"}  # it reads the person's files; it writes nothing of theirs
     assert not allowed & {"write", "edit", "shell", "dataset_import"}
     assert {"action": "*", "resource": "*", "effect": "deny"} in a.permissions
 
