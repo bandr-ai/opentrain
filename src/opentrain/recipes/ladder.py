@@ -116,5 +116,6 @@ def table(rows: list[dict[str, Any]]) -> str:
                 if vs.get("rows") else "-")
         score = f"{r['score']:.3f} ({r.get('rows', 0)} rows)" if r.get("score") is not None else "-"
         out.append(f"{r['rung']} | {r.get('version') or '-'} | {score} | {diff} | ${r.get('cost_usd') or 0:.2f} | "
-                   f"{r.get('minutes') if r.get('minutes') is not None else '-'} | {r.get('decision') or ''}")
+                   f"{r.get('minutes') if r.get('minutes') is not None else '-'} | {r.get('decision') or ''}"
+                   + (f" ({r['note']})" if r.get("note") else ""))
     return "\n".join(out)

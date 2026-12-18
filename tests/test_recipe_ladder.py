@@ -292,7 +292,7 @@ def test_a_custom_design_is_a_rung_run_as_its_own_command_and_scored_on_the_dev_
 
     registered = []
 
-    def register(ctx, source, base_model=None, kind="auto", dataset=None):
+    def register(ctx, source, base_model=None, kind="auto", dataset=None, data=None):
         registered.append((source, dataset))
         return {"version": Registry(ctx.project.state).add(run_id=None, base_model="Qwen/Qwen2.5-0.5B-Instruct",
                                                            backend="fake", checkpoint=source, dataset=dataset).version}
@@ -319,6 +319,82 @@ def test_a_custom_design_is_a_rung_run_as_its_own_command_and_scored_on_the_dev_
     cmd = next(j for j in ladder.project.store.find("job") if j.get("kind") == "command")
     assert cmd["under"] == jid and cmd["id"] in by["custom"]["jobs"]
     assert ladder.project.store.get("job", jid)["designed"] == "custom"
+
+
+def test_the_custom_rung_trains_on_decontaminated_rows_and_declares_them_to_the_gate(ladder, monkeypatch, tmp_path):
+    """The custom rung's rows go through the held-out overlap check a built-in rung's data recipe runs: a near copy
+    of a held-out row is dropped before the script runs, the table says how many went, and the file it read is
+    declared with the version, so the gate checks the held-out rows against it (not "trained outside OpenTrain,
+    unknown")."""
+    from opentrain.data.datasets import Datasets, prompt_text
+    from opentrain.evals.registry import Registry
+    from opentrain.kernel.tools import data as D
+    from opentrain.kernel.tools import train as T
+    from opentrain.recipes.service import _freeze_declared
+
+    monkeypatch.setattr(complete_mod, "_provider", _provider("Be brief."))
+    _file_design(ladder)
+    ds = Datasets(ladder.project.state)
+    rows = [{"question": f"item {i}: " + " ".join(f"word{i}x{j}" for j in range(16)), "answer": f"yes-{i}"}
+            for i in range(80)]
+    ds.add("long", rows, heldout=0.3)
+    held = ds.heldout_rows("long")[:3]
+    near = ds.add("long", [{"question": prompt_text(r) + " Please be quick about it.", "answer": "yes-0"}
+                           for r in held], heldout=0.0)
+    copies = {r["id"] for r in ds.rows("long") if r["messages"][0]["content"].endswith("quick about it.")}
+    assert len(copies) == 3, near
+    versions = []
+
+    def register(ctx, source, base_model=None, kind="auto", dataset=None, data=None):
+        found = {"kind": "adapter", "source": source, "data": _freeze_declared(ctx.project.state, data)}
+        v = Registry(ctx.project.state).add(run_id=None, base_model="Qwen/Qwen2.5-0.5B-Instruct", backend="fake",
+                                            checkpoint=source, dataset=dataset, origin=found)
+        versions.append(v.version)
+        return {"version": v.version}
+
+    monkeypatch.setattr(T, "version_register", register)
+    ladder.plan("ladder", 2.0)
+    seen = tmp_path / "rows.jsonl"
+    out = _call(ladder.c, "run", action="ladder", name="long", model="fake/task", rungs=["custom"], why="the design",
+                settings={"custom": {"command": f'cp "$OPENTRAIN_LADDER_TRAIN" {seen}', "weights": "me/lora"}})
+    jid = out.split("job ")[1].split(":")[0]
+    job = json.loads(ladder.c.post("/api/outside/call", {"name": "job_wait", "input": {"job_id": jid,
+                                                                                         "timeout": 120}})["output"])
+    assert job["state"] == "succeeded", job
+    dev = set(ladder.project.store.get("job", jid)["dev_ids"])
+    dropped = copies - dev
+    assert dropped  # a near copy outside the dev slice, which only decontamination keeps out
+    trained = {json.loads(line)["id"] for line in seen.read_text().splitlines()}
+    assert not trained & copies and len(trained) == len(ds.rows("long")) - len(dev) - len(dropped)
+    custom = next(r for r in job["result"]["rungs"] if r["rung"] == "custom")
+    assert f"{len(dropped)} overlapping held-out rows" in custom["note"]
+    v = Registry(ladder.project.state).get(versions[0])
+    why, note = D.judged_elsewhere(ladder.project.state, v, "long")
+    assert why is None and "checked against the training files declared" in note
+    # the gate reads the declared file: the same rows with a near copy in them are refused
+    leaky = tmp_path / "leaky.jsonl"
+    leaky.write_text(seen.read_text() + "".join(json.dumps(r) + "\n" for r in ds.rows("long") if r["id"] in copies))
+    v2 = Registry(ladder.project.state).add(run_id=None, base_model="Qwen/Qwen2.5-0.5B-Instruct", backend="fake",
+                                            checkpoint="me/lora2", dataset="long", origin={
+                                                "kind": "adapter", "data": _freeze_declared(ladder.project.state,
+                                                                                            [str(leaky)])})
+    assert "held-out rows appear in what" in (D.judged_elsewhere(ladder.project.state, v2, "long")[0] or "")
+
+
+def test_the_custom_rungs_settings_are_checked_whole_before_any_rung_spends(ladder, monkeypatch):
+    """A custom rung's settings that its command job or its registration would refuse are refused when the ladder
+    starts, not after the rungs before it spent."""
+    _file_design(ladder)
+    ladder.plan("ladder", 2.0)
+    for custom, said in (({"command": "true", "weights": "not a repo"}, "neither a Hugging Face repo"),
+                         ({"command": "true", "weights": "me/lora", "kind": "merged"}, "kind is auto"),
+                         ({"command": "true", "weights": "me/lora", "workdir": "nowhere"}, "no such directory"),
+                         ({"command": "true", "weights": "me/lora", "progress_regex": "("}, "settings.custom"),
+                         ({"command": "true", "weights": "me/lora", "epochs": 2}, "not epochs")):
+        r = ladder.c.post("/api/outside/call", {"name": "dataset_ladder", "input": {
+            "name": "yn", "model": "fake/task", "rungs": ["sft", "custom"], "why": "w", "settings": {"custom": custom}}})
+        assert r["is_error"] and said in r["output"], (custom, r["output"])
+    assert not [j for j in ladder.project.store.find("job") if j.get("kind") in ("ladder", "train", "command")]
 
 
 def test_the_plan_records_how_it_differs_from_the_filed_design(ladder, monkeypatch):

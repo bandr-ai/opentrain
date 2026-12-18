@@ -84,9 +84,16 @@ COMMAND_ARGS = ("workdir", "cost_usd", "usd_per_hour", "cost_source", "expected_
 """What ``settings.custom`` passes on to the command job (``run command``) besides its command."""
 
 
-def _custom_settings(s: dict[str, Any] | None, how: str) -> dict[str, Any]:
-    """The custom rung's ``{command, weights, ...}``: what runs the design's ``how``, and where its weights land."""
-    from opentrain.kernel.tools.command import paid_launch
+COMMAND_CHECKED = ("workdir", "cost_usd", "usd_per_hour", "progress_regex", "log_path", "cancel_command",
+                   "cost_command", "expected_minutes")
+"""The command job's settings ``command_checks`` reads."""
+
+
+def _custom_settings(ctx: ToolContext, s: dict[str, Any] | None, how: str) -> dict[str, Any]:
+    """The custom rung's ``{command, weights, ...}``: what runs the design's ``how``, and where its weights land;
+    checked whole, as its command job and its registration will check them."""
+    from opentrain.evals.registry import RegistryError, check_outside
+    from opentrain.kernel.tools.command import command_checks, paid_launch
 
     s = dict(s or {})
     said = f" The design says how: {how[:300]}" if how else ""
@@ -98,6 +105,14 @@ def _custom_settings(s: dict[str, Any] | None, how: str) -> dict[str, Any]:
     if (launch := paid_launch(s["command"])) and not (s.get("cost_usd") and s.get("expected_minutes")):
         raise ToolError(f"settings.custom: `{launch}` starts work a provider bills: give cost_usd and "
                         "expected_minutes with it, as `run command` needs")
+    if bad := sorted(set(s) - {"command", "weights", "kind", "base_model", *COMMAND_ARGS}):
+        raise ToolError(f"settings.custom takes command, weights, kind, base_model and {', '.join(COMMAND_ARGS)}; "
+                        f"not {', '.join(bad)}")
+    try:  # all the command job and the registration would refuse, said now, before any rung spends
+        command_checks(ctx, s["command"], **{k: s.get(k) for k in COMMAND_CHECKED})
+        check_outside(s["weights"], s.get("kind") or "auto")
+    except (ToolError, RegistryError) as exc:
+        raise ToolError(f"settings.custom: {exc}") from None
     return s
 
 
@@ -139,7 +154,7 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
     training = [r for r in climb if r not in L.PROMPT]
     built = [r for r in training if r != CUSTOM]  # a custom script reads its own data, not the data recipe's mix
     if CUSTOM in climb:
-        settings[CUSTOM] = _custom_settings(settings.get(CUSTOM), how)
+        settings[CUSTOM] = _custom_settings(ctx, settings.get(CUSTOM), how)
     if built:  # what would fail anyway is said before any spend; only training reads the data recipe's mix
         D.refuse_unimported(ctx, name)
     for rung in built:  # a rung that would teach the model to skip its thinking: the agent chooses first
@@ -246,7 +261,7 @@ class _Climb:
             elif rung == "prompt":
                 v = D.prompt_version(self.ctx, self.pm, system=self.hand, dataset=self.name)["version"]
             elif rung == CUSTOM:
-                v = self.custom(ids)
+                v = self.custom(ids, row)
             else:
                 s = self.settings.get(rung) or {}
                 if rung == "gepa":
@@ -278,11 +293,11 @@ class _Climb:
         row["minutes"] = round((time.time() - t0) / 60, 1)
         return row
 
-    def custom(self, ids: list[str]) -> str:
-        """The filed design's own script as a command job, given the training rows without the dev slice
-        (``OPENTRAIN_LADDER_TRAIN``, JSONL; the dev ids in ``OPENTRAIN_LADDER_DEV``); the weights it wrote become
-        a version."""
-        from opentrain.kernel.tools import data as D
+    def custom(self, ids: list[str], row: dict[str, Any]) -> str:
+        """The filed design's own script as a command job, given the training rows without the dev slice, cleaned
+        as a built-in rung's are (``_clean_rows``; ``OPENTRAIN_LADDER_TRAIN``, JSONL; the dev ids in
+        ``OPENTRAIN_LADDER_DEV``); the weights it wrote become a version, its training file declared with it so the
+        gate checks the held-out rows against what it read."""
         from opentrain.kernel.tools.command import job_command
         from opentrain.kernel.tools.train import version_register
 
@@ -290,8 +305,8 @@ class _Climb:
         where = self.ctx.project.state / "ladder" / self.job.job_id
         where.mkdir(parents=True, exist_ok=True)
         dev = set(self.dev)
-        (where / "train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in D._ds(self.ctx).rows(self.name)
-                                                   if r["id"] not in dev))
+        rows, row["note"] = _clean_rows(self.ctx, self.name, dev)
+        (where / "train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         (where / "dev_ids.json").write_text(json.dumps(sorted(dev)))
         env = {"OPENTRAIN_LADDER_TRAIN": str(where / "train.jsonl"),
                "OPENTRAIN_LADDER_DEV": str(where / "dev_ids.json")}
@@ -303,7 +318,7 @@ class _Climb:
         ids.append(self.call(start).metadata["job_id"])
         self.wait(ids[-1])
         return version_register(self.ctx, s["weights"], base_model=s.get("base_model"), kind=s.get("kind") or "auto",
-                                dataset=self.name)["version"]
+                                dataset=self.name, data=[str(where / "train.jsonl")])["version"]
 
     # ------------------------------------------------------------------ deciding
 
@@ -453,6 +468,24 @@ class _Climb:
                          + ("pass. Next: `ship promote` " + w["version"] + f" with baseline {self.pm}."
                             if h["gate_would_pass"] else "refuse it: " + "; ".join(h["reasons"])))
         return "\n".join(lines)
+
+
+def _clean_rows(ctx: ToolContext, name: str, dev: set[str]) -> tuple[list[dict[str, Any]], str]:
+    """The custom rung's training rows: the dataset's without the dev slice, through the exact-duplicate and
+    held-out overlap steps every built-in rung's data recipe runs (``recipes.data.recipe``: ``dedup``,
+    ``decontaminate``), and what they dropped, in words for the table."""
+    from opentrain.data.datasets import prompt_text, reference_of
+    from opentrain.kernel.tools import data as D
+    from opentrain.recipes.data.recipe import DataRecipe, apply
+
+    ds = D._ds(ctx)
+    held = [(prompt_text(r), reference_of(r) or "") for r in ds.heldout_rows(name)]
+    rows = [(name, r) for r in ds.rows(name) if r["id"] not in dev]
+    kept, report = apply(DataRecipe.parse({"filters": ["dedup", "decontaminate"]}, "dataset"), rows,
+                         {"name": name, "heldout": held})
+    gone = {s["step"]: s.get("dropped", 0) for s in report["steps"]}
+    return [r for _, r in kept], (f"trained on {len(kept)} rows: dropped {gone['dedup']} exact duplicates and "
+                                  f"{gone['decontaminate']} overlapping held-out rows")
 
 
 def _base_model(ctx: ToolContext) -> str:

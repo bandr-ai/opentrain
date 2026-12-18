@@ -239,19 +239,14 @@ def _late(job: JobContext, expected_minutes: Any, seconds: float) -> None:
         job.warn(w["kind"], w["text"])
 
 
-def job_command(ctx: ToolContext, title: str, command: str | None = None, workdir: str | None = None,
-                cost_usd: float | None = None, usd_per_hour: float | None = None, cost_source: str | None = None,
-                progress_regex: str | None = None, progress_files: str | None = None, total: int | None = None,
-                attach_pid: int | None = None, log_path: str | None = None, cancel_command: str | None = None,
-                cost_command: str | None = None, kind: str = "command",
-                timeout_minutes: float | None = None, expected_minutes: float | None = None,
-                env: dict[str, str] | None = None) -> ToolResult:
-    """``env``: more environment for the command (a ladder's custom rung: where its rows are); not an argument the
-    agent sees."""
-    from opentrain.kernel.jobs import fingerprint
+def command_checks(ctx: ToolContext, command: str | None, workdir: str | None = None, cost_usd: float | None = None,
+                   usd_per_hour: float | None = None, progress_regex: str | None = None, log_path: str | None = None,
+                   cancel_command: str | None = None, cost_command: str | None = None,
+                   expected_minutes: float | None = None, attach_pid: int | None = None) -> tuple[Path, Path | None]:
+    """What ``job_command`` refuses before it starts anything, and where it runs and logs: also checked by a ladder's
+    custom rung when the ladder starts, before any rung spends."""
     from opentrain.kernel.tools.general import resolve
     from opentrain.kernel.tools.paths import guard
-    from opentrain.kernel.tools.train import _jobs, _plan_link, _plan_step, _started
 
     if bool(command) == bool(attach_pid):
         raise ToolError("give either command (to run) or attach_pid (to follow something already running)")
@@ -280,6 +275,23 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                         "own stop (e.g. `modal app stop <app>`, `runpodctl remove pod <id>`). It runs at the timeout "
                         "and on cancel")
     _Progress(None, cwd, progress_regex, None, None)  # a bad regex fails here, before anything starts
+    return cwd, log_file
+
+
+def job_command(ctx: ToolContext, title: str, command: str | None = None, workdir: str | None = None,
+                cost_usd: float | None = None, usd_per_hour: float | None = None, cost_source: str | None = None,
+                progress_regex: str | None = None, progress_files: str | None = None, total: int | None = None,
+                attach_pid: int | None = None, log_path: str | None = None, cancel_command: str | None = None,
+                cost_command: str | None = None, kind: str = "command",
+                timeout_minutes: float | None = None, expected_minutes: float | None = None,
+                env: dict[str, str] | None = None) -> ToolResult:
+    """``env``: more environment for the command (a ladder's custom rung: where its rows are); not an argument the
+    agent sees."""
+    from opentrain.kernel.jobs import fingerprint
+    from opentrain.kernel.tools.train import _jobs, _plan_link, _plan_step, _started
+
+    cwd, log_file = command_checks(ctx, command, workdir, cost_usd, usd_per_hour, progress_regex, log_path,
+                                   cancel_command, cost_command, expected_minutes, attach_pid)
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
     step = _plan_step(ctx, "command") if paid else None
     ledger, rid = _record(ctx, cost_usd, title)
