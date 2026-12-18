@@ -285,26 +285,30 @@ async def first_search(ctx, asked: list[str], terms: dict[str, list[str]], searc
     batches = first_queries(asked, terms)
     if not batches:
         return []
-    try:
-        got = await asyncio.wait_for(asyncio.gather(*[asyncio.to_thread(one, b) for b in batches],
-                                                    return_exceptions=True), FIRST_WAIT)
-    except Exception:  # noqa: BLE001 - too slow: the researchers search themselves
-        return []
+    tasks = [asyncio.create_task(asyncio.to_thread(one, b)) for b in batches]
+    await asyncio.wait(tasks, timeout=FIRST_WAIT)  # a slow batch does not throw away the ones that came back
+    late = [b for b, t in zip(batches, tasks) if not t.done()]
+    for t in tasks:
+        if not t.done():
+            t.cancel()
     seen: set[str] = set()
     rows = []
-    for g in got:
-        for r in g if isinstance(g, list) else []:
+    for t in tasks:
+        g = t.result() if t.done() and not t.cancelled() and t.exception() is None else []
+        for r in g:
             if r["url"] not in seen:
                 seen.add(r["url"])
                 rows.append(r)
+    slow = [f"The first search got no answer within {FIRST_WAIT:g} s for: {'; '.join(q for b in late for q in b)}."
+            ] if late else []
     if not rows:
-        return []
-    qs = "; ".join(q for b in batches for q in b)
+        return slow
+    qs = "; ".join(q for b in batches if b not in late for q in b)
     out = [f"What a first search found (queries: {qs}). Leads, not evidence; things newer than you know are "
            "probably real:"]
     out += [f"- {r['title'][:120]} ({r['url']})" + (f": {' '.join(r['text'].split())[:220]}" if r["text"] else "")
             for r in rows[:FIRST_RESULTS]]
-    return out
+    return out + slow
 
 
 def research_plan(ctx, questions: Any = None) -> ToolResult:
@@ -478,7 +482,7 @@ conversational chat instruct small-model fast safetensors gguf transformers pyto
 
 
 def _dictionary() -> frozenset[str]:
-    """The machine's word list, when it has one: a single word outside it ("jev", "rlcd") may be a term."""
+    """The machine's word list, when it has one: a single word outside it ("grpo", "qlora") may be a term."""
     import functools
 
     @functools.cache
@@ -502,8 +506,8 @@ def _plain(w: str, known: frozenset[str]) -> bool:
 
 
 def candidates(asked: list[str]) -> list[str]:
-    """The phrases in the person's words that could be a term: every run of 2 or 3 words between stopwords ("decision
-    model"), and a single word no dictionary has ("jev"). No model chooses them: the code takes every one."""
+    """The phrases in the person's words that could be a term: every run of 2 or 3 words between stopwords ("spam
+    filter"), and a single word no dictionary has ("qlora"). No model chooses them: the code takes every one."""
     out: list[str] = []
     known = _dictionary()
     for text in asked:
@@ -553,7 +557,7 @@ def _asked(ctx, asked_for: Any) -> list[str]:
         return []
     if not asked:
         raise ToolError("asked_for: copy, word for word from their messages, what they asked for: the sentence "
-                        "that says what they want and their own name for it (\"a small fast decision model\")")
+                        "that says what they want and their own name for it (\"a small spam filter for my inbox\")")
     bad = [a for a in asked if not quoted(heard, a)]
     if bad:
         raise ToolError(f"asked_for must be the person's own words, copied exactly from their messages; not "
@@ -1281,7 +1285,7 @@ def tools() -> list[Tool]:
           "for its method's rung) and a page on the Live tab. "
           "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "
           "`asked_for`: what they asked for, copied word for word from their messages: the sentence that says "
-          "what they want, and their own name for it (\"a small fast decision model\"), 1 to 3 quotes; they are "
+          "what they want, and their own name for it (\"a small spam filter for my inbox\"), 1 to 3 quotes; they are "
           "searched as written before the design starts. Never a project, company or person's name. "
           "`goal`: what the model should do, in a line (defaults to the chat's goal), keeping their name for the "
           "thing. Never a plan of your own: it researches first. `observations`: what you checked, each "

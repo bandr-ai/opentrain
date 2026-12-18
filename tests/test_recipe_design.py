@@ -1078,5 +1078,51 @@ def test_a_shipped_recipe_is_found_by_the_terms_in_the_persons_words():
     jev = next(r for r in hit if r["id"] == "jev-decision-model")
     assert "option-letter logits" in jev["how"] and jev["source"].endswith("recipes/jev")
     assert "79.1%" in jev["result"]
-    assert not any(r["id"] == "jev-decision-model"
-                   for r in L.existing("transcribe speech with technical words", "speech", "")["saved"])
+    for ordinary in ("transcribe speech with technical words", "an image classifier for x-rays",
+                     "a code verifier for my agent", "an llm router between two apis", "pick the best photo",
+                     "a well calibrated spam filter", "summarise the jevons paradox"):
+        # a task word ordinary requests use, or a term inside a longer word, does not name the shipped recipe
+        assert not any(r["id"] == "jev-decision-model" for r in L.existing(ordinary, "label", "")["saved"]), ordinary
+    assert any(r["id"] == "jev-decision-model" for r in L.existing("train jev on my traces", "label", "")["saved"])
+    assert any(r["id"] == "jev-decision-model"
+               for r in L.existing("two decision models for routing", "label", "")["saved"])
+
+
+def test_a_dataset_a_researcher_peeked_counts_as_opened_and_backs_a_finding(tmp_path, monkeypatch):
+    """`data peek` is async; the wrapper that records reads marked a peek as opened only for sync tools, so a
+    researcher's finding from a peeked dataset was refused and told to open it with `data peek`."""
+    import asyncio
+
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools import data
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.research import RESEARCHER_AGENT, noting
+
+    monkeypatch.setattr("opentrain.data.datasets.peek_hf", lambda *a, **kw: {"rows": []})
+    ctx = _chat(tmp_path, agent=RESEARCHER_AGENT)
+    finding = [{"finding": "4k labelled tickets", "url": "https://huggingface.co/datasets/example/support"}]
+    with pytest.raises(ToolError, match="was not opened"):
+        RD.findings_file(ctx, findings=finding)
+    asyncio.run(noting(data.dataset_peek)(ctx, hf="example/support"))
+    assert "Filed 1 findings" in RD.findings_file(ctx, findings=finding).output
+
+
+def test_a_slow_first_search_batch_keeps_the_batches_that_came_back(tmp_path, monkeypatch):
+    """The first search waited for every batch at once and, when one was slow, threw away the ones that had
+    already answered, so the research started from no leads."""
+    import asyncio
+    import time
+
+    from opentrain.kernel.tools import recipe_design as RD
+
+    monkeypatch.setattr(RD, "FIRST_WAIT", 0.3)
+
+    def search(qs):
+        if qs == ["speech tagger model"]:
+            time.sleep(1.5)
+        return {"papers": [{"title": "A paper on " + qs[0], "url": "https://arxiv.org/abs/2501.00001"}]}
+
+    ctx = _chat(tmp_path)
+    out = asyncio.run(RD.first_search(ctx, ["pick the right tool for each step"], {"speech tagger": []}, search))
+    assert "- A paper on pick the right tool for each step (https://arxiv.org/abs/2501.00001)" in out
+    assert out[-1] == "The first search got no answer within 0.3 s for: speech tagger model."
