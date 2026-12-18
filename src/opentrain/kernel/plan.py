@@ -669,6 +669,13 @@ def link(project: Any, sid: str, step_id: str, job_id: str) -> None:
     project.store.update("job", job_id, fields)
 
 
+def unverified(job: dict[str, Any] | None) -> bool:
+    """The job ended without its outcome being seen: detached provider work that stopped on its own (Modal gives
+    no exit status). Its step ran to an end but is not counted as done well."""
+    r = (job or {}).get("result")
+    return isinstance(r, dict) and isinstance(r.get("remote"), dict) and r["remote"].get("verified") is False
+
+
 def show(project: Any, sid: str) -> dict[str, Any] | None:
     """The plan with each step's live state, cost and result, read from its job."""
     rec = _record(project, sid)
@@ -693,6 +700,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
         steps.append({**s, "state": state, "cost_usd": cost, **({"sends": SENDS[s["kind"]]} if s["kind"] in SENDS else {}), "cost_source": (job or {}).get("cost_source") or
                       ("estimate" if cost else None), "result": result,
                       "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended"),
+                      **({"verified": False} if unverified(job) else {}),
                       **{k: job[k] for k in ("rungs", "skip_reason") if (job or {}).get(k)}})
     for st in steps:  # each planned step's cost over all its runs (its own and its reruns'), beside its estimate
         if not st.get("of"):

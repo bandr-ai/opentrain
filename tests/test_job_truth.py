@@ -76,6 +76,39 @@ def test_a_traceback_cut_to_its_tail_still_counts_as_a_crash():
     assert failures.crash_in_log(["Training complete. Error: 0.1"]) is None
 
 
+IGNORED_AT_SHUTDOWN = [
+    "Exception ignored in: <function _MultiProcessingDataLoaderIter.__del__ at 0x7f2a1c3b5e40>",
+    "Traceback (most recent call last):",
+    '  File "/usr/lib/python3.11/site-packages/torch/utils/data/dataloader.py", line 1479, in __del__',
+    "    self._shutdown_workers()",
+    "AttributeError: '_MultiProcessingDataLoaderIter' object has no attribute '_workers_status'",
+]
+
+
+def test_an_error_python_printed_and_ignored_at_shutdown_is_not_a_crash():
+    assert failures.crash_in_log(["step 100/100", "saved adapter to out/", *IGNORED_AT_SHUTDOWN]) is None
+    atexit = ["Error in atexit._run_exitfuncs:", "Traceback (most recent call last):",
+              '  File "/x/wandb/sdk/wandb_run.py", line 2310, in _atexit_cleanup', "    self._on_finish()",
+              "ValueError: I/O operation on closed file", "During handling of the above exception, another "
+              "exception occurred:", "Traceback (most recent call last):", '  File "/x/a.py", line 1, in f',
+              "OSError: broken pipe"]
+    assert failures.crash_in_log(["done", *atexit]) is None
+    assert failures.crash_in_log(["done", "Exception ignored in: <object repr() failed>",
+                                  "TypeError: 'NoneType' object is not callable"]) is None
+    # a real crash still fails, before or after the ignored one
+    crash = ["Traceback (most recent call last):", '  File "/root/train.py", line 88, in <module>', "    main()",
+             "ValueError: bad shape"]
+    assert failures.crash_in_log(["step 3", *crash, *IGNORED_AT_SHUTDOWN]) == "ValueError: bad shape"
+    assert failures.crash_in_log(["step 3", *IGNORED_AT_SHUTDOWN, *crash]) == "ValueError: bad shape"
+
+
+def test_a_run_that_exits_0_with_an_ignored_shutdown_error_succeeds(env):
+    script = env.dir / "noise.txt"
+    script.write_text("\n".join(["step 10/10", *IGNORED_AT_SHUTDOWN]) + "\n")
+    jid = _run(env, title="train", command=f"cat {script}")
+    assert _wait(env, jid)["state"] == "succeeded"
+
+
 # ------------------------------------------------------------------ why it failed
 
 def test_a_step_counter_is_not_an_http_status_and_a_crash_beats_a_later_line():
@@ -213,7 +246,7 @@ def test_a_persons_cancel_of_detached_work_is_a_cancel(env):
 def test_detached_work_that_stops_on_the_provider_ends_the_job_without_claiming_success(env, monkeypatch):
     looks: list[str] = []
 
-    def fake(cmd, lines, cwd):
+    def fake(cmd, lines, started=()):
         looks.append(cmd)
         return ("ap-abc123", "stopped") if len(looks) > 1 else ("ap-abc123", "ephemeral (detached)")
 
@@ -223,22 +256,78 @@ def test_detached_work_that_stops_on_the_provider_ends_the_job_without_claiming_
     jid = _run(env, title="detached", command="echo 'modal run --detach app.py; View run at .../ap-abc123'",
                cost_usd=0.5, expected_minutes=30, timeout_minutes=5, cancel_command=f"touch {stopped}")
     j = _wait(env, jid)
-    assert j["state"] == "succeeded" and j["result"]["remote"] == {"app": "ap-abc123", "state": "stopped"}
+    assert j["state"] == "succeeded"
+    assert j["result"]["remote"] == {"app": "ap-abc123", "state": "stopped", "verified": False}
     msg = _ended(env, jid)
-    assert "Exit code 0" not in msg and "modal app logs ap-abc123" in msg and "not seen here" in msg
+    assert "Exit code 0" not in msg and "modal app logs ap-abc123" in msg and "unverified" in msg
     assert not stopped.exists()  # it stopped by itself: nothing to stop
+    step = next(s for s in plan.show(env.project, env.ctx.session_id)["steps"] if s.get("job_id") == jid)
+    assert step["verified"] is False  # it ended; whether it worked was not seen, so it is not a step done well
+    from opentrain.kernel.turn_state import turn_state
+
+    assert "0 of 4 steps done (1 more ended unverified)" in turn_state(env.project, env.ctx.session_id)
 
 
-def test_remote_state_reads_modal_app_list(monkeypatch, tmp_path):
-    import subprocess
+def _modal_lists(monkeypatch, rows):
+    """`modal app list --json` as modal>=1.6 prints it: snake_case keys, "stopping..." with its dots."""
+    import json
 
-    rows = '[{"App ID": "ap-abc123", "Description": "trainer", "State": "stopped"}]'
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=rows, stderr=""))
+    from opentrain.serve import gpus
+
+    out = json.dumps(rows)
+    monkeypatch.setattr(gpus, "_modal_apps", lambda *a: json.loads(out))
+
+
+def _app(app_id, name, state):
+    return {"app_id": app_id, "description": name, "state": state, "tasks": "0",
+            "created_at": "2026-12-18 10:00:00+00:00", "stopped_at": None}
+
+
+def test_remote_state_reads_modal_app_list(monkeypatch):
+    _modal_lists(monkeypatch, [_app("ap-abc123", "trainer", "stopped"), _app("ap-zzz999", "other", "deployed")])
     cmd = "modal run --detach app.py"
-    assert command.remote_state(cmd, ["View run at https://modal.com/apps/me/main/ap-abc123"], tmp_path) == (
+    assert command.remote_state(cmd, ["View run at https://modal.com/apps/me/main/ap-abc123"]) == (
         "ap-abc123", "stopped")
-    assert command.remote_state(cmd, ["nothing printed"], tmp_path) is None
-    assert command.remote_state("sky launch x.yaml", ["ap-abc123"], tmp_path) is None
+    assert command.remote_state(cmd, ["nothing printed"]) is None
+    assert command.remote_state("sky launch x.yaml", ["ap-abc123"]) is None
+    assert command.remote_state("modal deploy app.py", ["View Deployment: https://modal.com/apps/me/main/deployed/other"]
+                                ) == ("ap-zzz999", "deployed")
+
+
+def test_detached_work_has_stopped_only_when_every_app_it_started_has(monkeypatch):
+    cmd = "modal run --detach app.py"
+    printed = ["View run at https://modal.com/apps/me/main/ap-abc123"]
+    _modal_lists(monkeypatch, [_app("ap-abc123", "trainer", "stopping..."), _app("ap-def456", "worker", "ephemeral")])
+    assert command.remote_state(cmd, printed) == ("ap-abc123", "stopped")
+    assert command.remote_state(cmd, printed, ["ap-def456"]) == ("ap-def456", "ephemeral")  # its watch saw it start
+    _modal_lists(monkeypatch, [_app("ap-abc123", "trainer", "stopped"), _app("ap-def456", "worker", "stopped")])
+    assert command.remote_state(cmd, printed, ["ap-def456"]) == ("ap-abc123, ap-def456", "stopped")
+
+
+def test_detached_work_that_stopped_while_the_server_was_down_ends_on_resume(tmp_path, monkeypatch):
+    from test_spend_truth import _fake_jobs
+
+    monkeypatch.setattr(command, "remote_state", lambda cmd, lines, started=(): ("ap-abc123", "stopped"))
+    jobs = _fake_jobs(tmp_path)
+    j = {"id": "job_3", "kind": "command", "pid": 999_999, "title": "detached", "session_id": "s",
+         "workdir": str(tmp_path), "command": "modal run --detach app.py", "cancel_command": "touch stopped"}
+    assert command.resume(jobs, j)
+    assert jobs.done.wait(15)
+    assert jobs.result["remote"] == {"app": "ap-abc123", "state": "stopped", "verified": False}
+    assert not (tmp_path / "stopped").exists()  # it stopped on its own: nothing to stop
+
+
+def test_a_command_job_claims_the_modal_app_its_output_names_while_another_job_runs(env, monkeypatch):
+    from opentrain.serve import gpus
+
+    calls: list[int] = []
+    apps = [_app("ap-mine01", "my-run", "ephemeral (detached)"), _app("ap-theirs", "their-run", "ephemeral")]
+    monkeypatch.setattr(gpus, "_modal_apps", lambda *a: [] if not calls.append(1) and len(calls) <= 2 else apps)
+    other = gpus.ModalWatch("job_other", str(env.project.state)).start()  # another job running at the same time
+    jid = _run(env, title="launch", command="echo 'View run at https://modal.com/apps/me/main/ap-mine01'")
+    assert _wait(env, jid)["state"] == "succeeded"
+    assert env.project.store.get("job", jid)["modal_apps"] == ["ap-mine01"]  # not the other job's app
+    other.finish()
 
 
 def test_a_fixed_paid_job_says_its_cost_is_an_estimate(env):

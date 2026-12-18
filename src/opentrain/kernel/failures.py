@@ -532,13 +532,43 @@ _LAST_EXC = re.compile(r"^(?:[\w.]+\.)?[A-Z]\w*(?:Error|Exception): (?!\s*[-\d.e
 """Python's last traceback line alone ("ValueError: bad shape"), not a metric ("MeanSquaredError: 0.12")."""
 
 
+_HARMLESS = re.compile(r"^Exception ignored\b|^Error in atexit\._run_exitfuncs:")
+"""Python's own heading for an error it printed and then ignored: in a ``__del__`` or an atexit callback at
+interpreter shutdown (common in vLLM, torch and wandb teardown). The process exits as it would have anyway."""
+_CHAINED = re.compile(r"^(?:During handling of the above exception|The above exception was the direct cause)")
+
+
+def _without_harmless(lines: list[str]) -> list[str]:
+    """``lines`` (non-empty) less every traceback Python printed under an "Exception ignored" heading: the
+    heading, its traceback and frames, and its exception line (with any exceptions chained to it)."""
+    out, i = [], 0
+    while i < len(lines):
+        if not _HARMLESS.match(lines[i].strip()):
+            out.append(lines[i])
+            i += 1
+            continue
+        i += 1
+        while i < len(lines):
+            if lines[i].strip().startswith("Traceback (most recent call last)"):
+                i += 1
+            while i < len(lines) and lines[i][:1].isspace():  # its frames and their source lines
+                i += 1
+            i += 1  # its exception line
+            if i < len(lines) and _CHAINED.match(lines[i].strip()):
+                i += 1
+                continue
+            break
+    return out
+
+
 def crash_in_log(lines: list[str], window: int = 40) -> str | None:
     """The exception a log ends in, or None. A job whose process exited 0 can still have crashed: a script that
     catches its own error, or one piped through ``tee``. Only a crash near the end counts (within ``window``
     non-empty lines), so a retried error earlier in a run that then went on is not mistaken for the outcome. A
     tail cut short (``| tail -5``) still counts: frames without their header, a lone last exception line, or
-    the OOM killer's ``Killed``."""
-    tail = [x for x in clean(lines) if x.strip()][-window:]
+    the OOM killer's ``Killed``. A traceback Python printed and ignored ("Exception ignored in: ...", an
+    atexit callback's) is not a crash: the run had ended as it would have."""
+    tail = _without_harmless([x for x in clean(lines) if x.strip()])[-window:]
     starts = [i for i, x in enumerate(tail) if _TRACEBACK.search(x)]
     if not starts:
         last = next((x.strip() for x in reversed(tail[-2:]) if _LAST_EXC.match(x.strip())), None)

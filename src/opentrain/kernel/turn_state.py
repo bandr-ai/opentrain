@@ -53,9 +53,12 @@ def turn_state(project: Any, sid: str) -> str:
         p = show(project, sid)
         if p:
             steps = [s for s in p["steps"] if not s.get("skipped")]
-            done = sum(1 for s in steps if s.get("state") == "succeeded")
+            done = sum(1 for s in steps if s.get("state") == "succeeded" and s.get("verified", True))
+            unseen = sum(1 for s in steps if s.get("verified") is False)
             state = "approved" if p.get("approved") else "waiting for approval"
-            parts.append(f"plan {state}, {done} of {len(steps)} steps done, estimated ${p.get('estimate_usd') or 0:.2f}")
+            parts.append(f"plan {state}, {done} of {len(steps)} steps done"
+                         + (f" ({unseen} more ended unverified)" if unseen else "")
+                         + f", estimated ${p.get('estimate_usd') or 0:.2f}")
     except Exception:  # noqa: BLE001
         pass
     return ", ".join(parts) + "]"
