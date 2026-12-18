@@ -684,6 +684,12 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
                       ("estimate" if cost else None), "result": result,
                       "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended"),
                       **{k: job[k] for k in ("rungs", "skip_reason") if (job or {}).get(k)}})
+    from opentrain.kernel import review
+
+    checked = review.shown(rec.get("review"))
+    for st in steps:  # the data review's verdict sits beside each step that trains on the data
+        if checked and st["kind"] in review.TRAINING_KINDS and not st.get("skipped"):
+            st["review"] = checked
     for st in steps:  # each planned step's cost over all its runs (its own and its reruns'), beside its estimate
         if not st.get("of"):
             runs = _runs(project, rec["steps"], st["id"])
@@ -700,7 +706,8 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
             "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
             "approved_by": rec.get("approved_by") if rec.get("approved") else None,
             "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2),
-            "readiness": _setup(rec.get("readiness"), bool(rec.get("approved")))}
+            "readiness": _setup(rec.get("readiness"), bool(rec.get("approved"))),
+            **({"data_review": checked} if checked else {})}
 
 
 def _setup(readiness: dict[str, Any] | None, approved: bool) -> dict[str, Any] | None:

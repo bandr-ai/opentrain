@@ -1620,6 +1620,11 @@ header.plan-card .plan-top:first-child { display: grid; gap: 10px; padding: 18px
 .pstep-sub { margin: 3px 0 0 calc(13px + 10px + 1ch + 10px); font: 12px/1.5 var(--mono); color: var(--muted); }
 .pstep-sub p { margin: 0 0 3px; }
 .pstep-sub p.err { color: var(--bad); }
+.pstep-review { margin: 2px 0 4px; }
+.pstep-review summary { cursor: pointer; }
+.pstep-review ul { margin: 2px 0 0 16px; padding: 0; }
+.pstep-review.rv-not_ready b { color: var(--bad); }
+.pstep-review.rv-ready b { color: var(--good); }
 .pstep-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
 .pstep-links a { color: var(--faint); }
 .pstep-links a:hover { color: var(--accent); }

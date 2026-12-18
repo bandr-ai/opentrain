@@ -155,6 +155,14 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
         out = {**(show(ctx.project, ctx.session_id) or out),
                "note": f"This plan was approved automatically ({by}). Do not wait for the person; run its first "
                        "step now and carry on to the end."}
+    from opentrain.kernel import review
+
+    said = review.on_plan(ctx.project, ctx.session_id)  # a training step: a separate look at its data, never a wait
+    if said and isinstance(out, dict):
+        from opentrain.kernel.plan import show
+
+        out = {**(show(ctx.project, ctx.session_id) or out), **{k: out[k] for k in ("note", "ignored") if k in out},
+               "data_review": said}
     return out
 
 
@@ -2322,7 +2330,8 @@ def tools() -> list[Tool]:
           "`assumes`: up to 5 short lines you took for granted (each one a click for the person to correct); `change`: on a revised plan, what changed and why, in a line. The person sees "
           "it live beside the chat, can drop steps, and approves it once; until then nothing paid runs, and a "
           "dropped step cannot run. Setting it again replaces it and needs a new approval. Free steps (import, "
-          "mining, building data) are not part of it.",
+          "mining, building data) are not part of it. A plan with a training step also starts a review of its data by a "
+          "separate agent (free checks; it blocks nothing): its verdict shows on the plan and reaches you as a reminder.",
           S({"recipe": {"type": "string"}, "goal": {"type": "string"}, "change": {"type": "string"},
              "brief": {"type": "object", "properties": {k: {"type": "string"} for k in ("for", "data", "limits", "done")}},
              "assumes": {"type": "array", "items": {"type": "string"}},

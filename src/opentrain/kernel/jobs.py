@@ -204,6 +204,11 @@ class Jobs:
         sid, child = j.get("session_id"), j.get("subagent_session")
         if not sid or self.store.get("session", sid) is None:
             return
+        if j.get("data_review"):  # nobody asked for it, so nobody is told to carry it on: the plan says it was cut
+            from opentrain.kernel import review
+
+            review.cut_by_restart(self.project, j)
+            return
         where = (f" Its work so far is in session {child}; to let it carry on, call subagent with session_id={child} "
                  "and what is left.") if child else ""
         from opentrain.ot import speak

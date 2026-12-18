@@ -45,7 +45,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
              {"search": "dataset_search", "peek": "dataset_peek", "import": "dataset_import",
               "public_traces": "coding_data_import", "list": "datasets", "show": "dataset_show", "sample": "data_sample",
               "add": "dataset_add", "edit": "dataset_edit", "label": "dataset_label", "generate": "dataset_generate",
-              "grade": "dataset_grade",
+              "grade": "dataset_grade", "measure": "data_measure", "review_file": "review_file",
               "card": "data_card"}),
     "traces": ("The person's own coding-agent logs on this machine (Claude Code, Codex, Cursor, ...): find and "
                "import them, score them as training examples, and name what goes wrong (moments, themes)",
@@ -111,7 +111,7 @@ listed as destructive (``kernel/bridge.py``)."""
 
 READS: frozenset[str] = frozenset({
     "plan_show", "deps_check", "artifacts", "artifact_show", "status", "research_search", "paper_read", "page_read",
-    "dataset_search", "dataset_peek", "datasets", "dataset_show", "data_sample", "traces", "trace_show", "moments", "themes",
+    "dataset_search", "dataset_peek", "datasets", "dataset_show", "data_sample", "data_measure", "traces", "trace_show", "moments", "themes",
     "tasks_list", "task_show", "attempt_show", "recipe_show", "dataset_recipe", "train_estimate", "model_search",
     "backends", "students", "recipe_library", "chat_read", "frameworks_list", "jobs", "job_status", "job_logs",
     "job_wait", "evals", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
@@ -122,7 +122,7 @@ shows is one of these: a verb that also writes (``data`` shows and labels) is li
 CHEAP_WRITES: frozenset[str] = frozenset({
     "artifact_make", "data_card", "eval_comparison", "framework_file", "goal_set", "init", "job_charts", "key_request",
     "plan_set", "plan_limit", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
-    "run_doctor", "tasks_lint", "tasks_pick", "themes_choose", "themes_set", "traces_profile", "traces_scan",
+    "review_file", "run_doctor", "tasks_lint", "tasks_pick", "themes_choose", "themes_set", "traces_profile", "traces_scan",
     "trainer_set", "web_search_engine", "research_plan", "research_review", "findings_file", "explore_file",
 })
 """Operations that are neither ``COSTLY`` nor ``READS``: they write the chat's own notes, settings or pages, or look at
