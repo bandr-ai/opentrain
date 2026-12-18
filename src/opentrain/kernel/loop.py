@@ -85,6 +85,7 @@ class Turn:
     calls: set = field(default_factory=set)  # tool calls from an agent provider, still running
     withdrawn: set = field(default_factory=set)  # those cancelled because the turn ended
     interjected: Any = None  # an asyncio.Event set when the person writes while a tool call runs
+    walls: set = field(default_factory=set)  # kinds of wall (``walls.wall``) whose routes this turn was given
 
 
 # outside agents get no system reminders: tell them to check instead of waiting for one
@@ -1170,7 +1171,7 @@ class Runner:
             refused = autonomy.OUT_OF_TIME
         if error and not refused:  # a call the verb layer could not resolve failed all the same: the guard
             refused = error  # counts it, or a model that repeats it is never stopped (707 times on 2026-12-08)
-            if note := turn.guard.record(name, args, error, failed=True):
+            if note := self._failed(turn, name, args, error):
                 refused = f"{error}\n\n{note}"
         if refused:
             self.store.update("part", part["id"], {"tool": {"state": "error", "error": refused, "time": {"end": _now()}}})
@@ -1186,8 +1187,11 @@ class Runner:
             result = await run(tool, ctx, args, begin)
             if not tool.verbatim:  # its own words name operations: say them as verbs
                 result = ToolResult(speak(result.output), title=result.title, metadata=result.metadata)
-            note = turn.guard.record(name, args, result.output, failed=bool(result.metadata.get("error")))
-            if note:  # the call closed a cycle: the reminder rides on its result, in the chat too
+            if result.metadata.get("error"):
+                note = self._failed(turn, name, args, result.output)
+            else:
+                note = turn.guard.record(name, args, result.output, failed=False)
+            if note:  # a cycle, a failure streak or a wall: the reminder rides on its result, in the chat too
                 result = ToolResult(f"{result.output}\n\n{note}", title=result.title, metadata=result.metadata)
             self.store.update("part", part["id"], {"tool": {"state": "completed", "output": result.output,
                                                             "title": result.title or title,
@@ -1198,12 +1202,37 @@ class Runner:
             raise
         except Exception as exc:  # noqa: BLE001 - any tool failure goes back to the model as its result
             msg = speak(str(exc)) if isinstance(exc, ToolError) else f"{type(exc).__name__}: {exc}"
-            note = turn.guard.record(name, args, msg, failed=True)
-            if note:
+            if note := self._failed(turn, name, args, msg):
                 msg = f"{msg}\n\n{note}"
             self.store.update("part", part["id"], {"tool": {"state": "error", "error": msg, "time": {"end": _now()}}})
             result = ToolResult(msg, metadata={"error": True})
         return result
+
+    def _failed(self, turn: Turn, name: str, args: dict[str, Any], error: str) -> str | None:
+        """A failed call, recorded with the guard. What rides on its result: the guard's note (a cycle, a streak
+        of the same failure), and when the failure is a missing key, tool or dependency, the other routes this
+        machine has (``walls.hint``), once per kind of wall per turn. Advice only: nothing is refused for it."""
+        from opentrain.kernel import walls
+
+        notes = [turn.guard.record(name, args, error, failed=True)]
+        kind = walls.wall(error)
+        if kind and kind not in turn.walls:
+            turn.walls.add(kind)
+            notes.append(walls.hint(error))
+        if turn.guard.streak_hits:
+            hits, turn.guard.streak_hits = turn.guard.streak_hits, []
+            self._record_streaks(turn.session_id, hits)
+        return "\n\n".join(n for n in notes if n) or None
+
+    def _record_streaks(self, sid: str, hits: list[dict[str, Any]]) -> None:
+        """Keep a failure streak in the chat's record (``failure_streaks``, the newest 20)."""
+        try:
+            session = self.store.get("session", sid) or {}
+            kept = list((session.get("metadata") or {}).get("failure_streaks") or [])
+            kept += [{**h, "at": _now()} for h in hits]
+            self.store.update("session", sid, {"metadata": {"failure_streaks": kept[-20:]}})
+        except Exception:  # noqa: BLE001 - the note reached the agent either way
+            log.warning("could not record a failure streak in %s", sid, exc_info=True)
 
     def _hand_over(self, sid: str) -> str:
         """What the person wrote during this turn and the agent has not had yet, as one quoted line; those

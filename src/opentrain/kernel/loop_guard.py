@@ -11,6 +11,9 @@ Three things, per turn:
 - Watching a running job (its status or log while it still runs, or ``sleep`` in the shell) gets one reminder
   at the third check and ends the turn at the sixth: the job wakes the agent when it ends. On 2026-12-08 an
   engine checked one eval 84 times, re-sending ~100k tokens each time.
+- Failures of the same kind in a row from one tool (``walls.signature``: same failure class, or the same error
+  with only numbers, paths or names changed) get one note at the ``walls.STREAK``th: change approach. The streak
+  is kept in ``streak_hits`` for the loop to record. The call still runs; nothing is refused for it.
 """
 
 from __future__ import annotations
@@ -71,6 +74,8 @@ class LoopGuard:
     stop: bool = False
     reason: str = ""  # why the turn stops, for the note the person sees
     watches: int = 0  # checks on a job that was still running
+    streaks: dict[str, tuple[str, int]] = field(default_factory=dict)  # tool -> (failure signature, in a row)
+    streak_hits: list[dict[str, Any]] = field(default_factory=list)  # streaks that reached walls.STREAK, to record
 
     def refusal(self, name: str, args: dict[str, Any]) -> str | None:
         """Why this call must not run, or None. Refused calls are not recorded."""
@@ -88,7 +93,27 @@ class LoopGuard:
         return None
 
     def record(self, name: str, args: dict[str, Any], output: str, failed: bool) -> str | None:
-        """Note a call that ran. Returns a reminder to add to its result when it closed a cycle, else None."""
+        """Note a call that ran. Returns a reminder to add to its result (it closed a cycle, or a failure streak),
+        else None."""
+        notes = [n for n in (self._streak(name, output, failed), self._record(name, args, output, failed)) if n]
+        return "\n\n".join(notes) or None
+
+    def _streak(self, name: str, output: str, failed: bool) -> str | None:
+        from opentrain.kernel import walls
+
+        if not failed:
+            self.streaks.pop(name, None)
+            return None
+        sig = walls.signature(output)
+        prev, n = self.streaks.get(name, ("", 0))
+        n = n + 1 if prev == sig else 1
+        self.streaks[name] = (sig, n)
+        if n % walls.STREAK:
+            return None
+        self.streak_hits.append({"source": "tool", "tool": _said(name), "kind": sig, "n": n})
+        return walls.STREAK_NOTE.format(n=n, kind=walls.say(sig))
+
+    def _record(self, name: str, args: dict[str, Any], output: str, failed: bool) -> str | None:
         key = _key(name, args)
         if failed:
             self.failures[key] = self.failures.get(key, 0) + 1

@@ -191,6 +191,21 @@ def read_cost(command: str, cwd: Path) -> float | None:
     return v if v >= 0 else None
 
 
+def unmeasured_cost(estimate: Any, expected_minutes: Any, seconds: float) -> float:
+    """What a job with a fixed estimate and nothing measuring it (no rate, no cost_command, no bill yet) is counted
+    at: the estimate's share for the time it ran, at most the whole estimate. A job priced for forty minutes that
+    fails in two did not spend the forty; the provider's bill, when it can be read, replaces this
+    (``billing.reconcile``). Without an expected time, the whole estimate."""
+    usd = float(estimate or 0.0)
+    try:
+        expected_s = float(expected_minutes) * 60
+    except (TypeError, ValueError):
+        return usd
+    if usd <= 0 or expected_s <= 0:
+        return usd
+    return round(usd * min(1.0, max(0.0, seconds) / expected_s), 4)
+
+
 def _record(ctx: ToolContext, cost_usd: float | None, what: str) -> tuple[Any, str | None]:
     """Record the job's estimate as running work in the chat's spend; it settles to the real cost."""
     if not cost_usd or cost_usd <= 0:
@@ -306,7 +321,10 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
     step = _plan_step(ctx, "command") if paid else None
     ledger, rid = _record(ctx, cost_usd, title)
-    source = cost_source or ("estimate" if paid else None)
+    # ``cost_source`` names who bills it (the provider); the figure is still OpenTrain's estimate until something
+    # measures it (cost_command, the provider's bill). Marking it with the provider's name made it look billed,
+    # so the billing reconcile skipped it and the whole estimate stayed in the spend.
+    source = "estimate" if paid else None
 
     from opentrain.kernel.tools.data import filed_design
 
@@ -317,7 +335,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     def work(job: JobContext) -> Any:
         job.note(output_dir=output_dir, design_base_model=design_base, design_method=design_method)
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
-                 usd_per_hour=usd_per_hour, provider=source if source not in (None, "estimate") else None,
+                 usd_per_hour=usd_per_hour, provider=cost_source or None,
                  estimate_usd=cost_usd, reservation=rid, began=time.time(), cancel_command=cancel_command,
                  cost_command=cost_command, expected_minutes=expected_minutes,
                  deadline=time.time() + timeout_minutes * 60 if timeout_minutes else None)  # a restart keeps it
@@ -437,15 +455,17 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         finally:
             stop_meter()
             _bill(final=True)
+            still_up: list[str] = []
             if watch is not None:
-                watch.finish()
+                still_up = watch.finish()
                 if watch.claimed:
                     job.note(modal_apps=watch.claimed)  # the billing reconcile replaces the estimate with their bill
             if billed:  # what the biller says, not the estimate
                 spent = round(billed[0], 4)
-            else:
-                spent = (round(usd_per_hour * (time.time() - t0) / 3600, 4)
-                         if usd_per_hour else (cost_usd or 0.0))
+            elif usd_per_hour:
+                spent = round(usd_per_hour * (time.time() - t0) / 3600, 4)
+            else:  # apps it started still bill after it: the whole estimate stands for them
+                spent = (cost_usd or 0.0) if still_up else unmeasured_cost(cost_usd, expected_minutes, time.time() - t0)
             if spent:
                 job.cost(spent, (cost_source or "billed") if billed else (source or "estimate"), final=True)
             if ledger is not None and rid:
@@ -625,9 +645,9 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         finally:
             stop_meter()
             spent = (round(per_hour * (time.time() - t0) / 3600, 4)
-                     if per_hour else float(estimate or 0.0))
+                     if per_hour else unmeasured_cost(estimate, j.get("expected_minutes"), time.time() - t0))
             if spent:
-                job.cost(spent, j.get("provider") or "estimate", final=True)
+                job.cost(spent, "estimate", final=True)
             if j.get("reservation"):
                 from opentrain.kernel.spend import Ledger
 

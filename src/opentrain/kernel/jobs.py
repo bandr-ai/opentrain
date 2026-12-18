@@ -680,6 +680,8 @@ class Jobs:
             lines.append(f"Error: {head}")
         if j["state"] == "failed" and (n := failure_note(j.get("failure"), head)):
             lines.append(n)
+        if j["state"] == "failed":
+            lines += self._wall_notes(j)
         if rest.strip() and j["state"] != "succeeded":
             lines.append(rest)
         from opentrain.kernel.experiments import outcome
@@ -697,9 +699,10 @@ class Jobs:
             lines.append(where)
         if j.get("cost_usd"):
             guess = ""
-            if j.get("cost_source") == "estimate":  # a fixed figure with nothing measuring it is the whole estimate
+            if j.get("cost_source") == "estimate":  # a fixed figure with nothing measuring it: its share for the time
                 fixed = j.get("estimate_usd") and not j.get("usd_per_hour") and not j.get("cost_command")
-                guess = " (an estimate" + (": nothing measured it, so the whole estimate is counted" if fixed else "") + ")"
+                guess = " (an estimate" + (": nothing measured it, so it is the estimate's share for the time it ran; "
+                                           "the provider's bill replaces it when it can be read" if fixed else "") + ")"
             lines.append(f"Cost: ${j['cost_usd']:.2f}{guess}")
         if (self.store.get("session", sid).get("metadata") or {}).get("outside"):
             # an outside agent (opentrain mcp) waits with job_wait; record the result, wake no model
@@ -714,6 +717,29 @@ class Jobs:
                                                    job_news=True)
         except Exception as exc:  # noqa: BLE001 - the job result is recorded either way
             log.warning("could not notify session %s: %s", sid, exc)
+
+    def _wall_notes(self, j: dict[str, Any]) -> list[str]:
+        """For a failed job: the other routes this machine has when it failed on a missing key, tool or dependency
+        (``walls.hint``), and a note to change approach when it is the ``walls.STREAK``th failure of the same kind
+        in a row in this chat, recorded on the job (``streak``). Advice only: nothing is refused for it."""
+        from opentrain.kernel import walls
+
+        out = []
+        try:
+            # the error's first line and the line the failure was classified by: not the whole log tail, where a
+            # warning that names a package or a key is no wall
+            text = "\n".join([(j.get("error") or "").partition("\n")[0], (j.get("failure") or {}).get("evidence") or ""])
+            if h := walls.hint(text):
+                out.append(h)
+            n = walls.job_streak(self.store.find("job"), j)
+            if n >= walls.STREAK:
+                sig = walls.job_signature(j)
+                self.store.update("job", j["id"], {"streak": {"kind": sig, "n": n}})
+                if n % walls.STREAK == 0:
+                    out.append(walls.STREAK_NOTE.format(n=n, kind=walls.say(sig)))
+        except Exception:  # noqa: BLE001 - the job's news goes out either way
+            log.warning("could not read the failure streak for %s", j.get("id"), exc_info=True)
+        return out
 
     def close(self) -> None:
         self._closed = True

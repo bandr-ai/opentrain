@@ -189,6 +189,7 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "",
                      + "; ".join(f"{k} ({v})" for k, v in here.items()) + ".")
     lines.append("The person's project folder is open to read, glob and grep; cite a file or folder in it as "
                  "project:<path>, imported or not.")
+    lines += machine_lines(ctx, data=False)
     if tried:
         lines.append(f"Tried so far: {tried}")
     try:
@@ -444,7 +445,7 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
 
     first = await first_search(ctx, asked, terms)
     common = [*_heard(person_words(ctx)), *([""] + terms_lines if terms_lines else []),
-              *([""] + first if first else []), f"Task kind: {_kind(ctx)}."]
+              *([""] + first if first else []), f"Task kind: {_kind(ctx)}.", "", *machine_lines(ctx)]
     lead = await _subagent(ctx, LEAD_AGENT, "\n".join(["Research lead brief", *common]),
                            description="recipe: research plan")
     lead_sid = (lead.metadata or {}).get("session_id")
@@ -649,6 +650,7 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
         if here := project_data(ctx):
             ex.append("Their data here: " + "; ".join(f"{k} ({v})" for k, v in here.items()) + ".")
         ex.append("Their project folder is open to read, glob and grep; never put what is in it in a query.")
+        ex += machine_lines(ctx, data=False)
         await _subagent(ctx, EXPLORE_AGENT, "\n".join(ex), description="recipe: explore")
         lines = [*lines, *([""] if lines else []), *_map_lines(_meta(ctx, chat).get("recipe_map") or {})]
     text, _facts = brief(ctx, goal, tried, observations, lines)
@@ -1129,6 +1131,17 @@ def quoted(messages: list[str], quote: str) -> bool:
 def _words(text: str) -> list[str]:
     """Words in any script (Japanese, Arabic, Hindi too): a quote is checked against what the person said."""
     return re.findall(r"\w+", (text or "").lower())
+
+
+def machine_lines(ctx, data: bool = True) -> list[str]:
+    """What this machine can use (``walls.capabilities``): keys by name, logins, GPU accounts, open-model serving,
+    the project's datasets (``data``) and the chat's money and time left, as a few lines for a brief."""
+    from opentrain.kernel import walls
+
+    caps = walls.capabilities(ctx.project, _chat(ctx))
+    if not data:
+        caps.pop("data", None)
+    return walls.lines(caps)
 
 
 def project_data(ctx) -> dict[str, str]:
