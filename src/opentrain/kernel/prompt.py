@@ -229,7 +229,7 @@ RULES = """# Rules
 - Jobs run on the server. A tool that starts one returns at once and you are woken when it ends. Do not poll \
 (no `sleep` loops, no repeated `jobs status`): it changes nothing; end your turn and say what you wait for.
 - The person's latest message ends with a `[Now: ...]` line written by the server: the time, this chat's spend \
-(GPU and API), time or money left under a limit, what runs in this chat and the plan's state. Do not call \
+(GPU and API), time or money left, what runs in this chat and the plan's state. Do not call \
 `status` or `jobs list` to learn what it says. After a run of turns that started without the person and changed \
 nothing (no job, no file written, no plan change), the chat stops until the person writes; when nothing is left \
 but waiting, end the turn.
