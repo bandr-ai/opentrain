@@ -440,13 +440,14 @@ def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], conv
     was answered). Only prompts go to Modal; references and grading stay here. The GPU's time is recorded as
     running work before it starts and settled at what it ran."""
     from opentrain.recipes.backends import modal_backend as mb
-    from opentrain.recipes.models import look_up, serve_context
+    from opentrain.recipes.models import look_up, serve_context, turn_end_ids
 
     look_up(plan["base"])  # its own context, read once from the Hub: vLLM refuses a longer one
     base, max_tokens = plan["base"], int(inference.get("max_tokens") or 2048)
     spec = {"base": base, "adapter": plan["adapter"], "max_tokens": max_tokens, "max_model_len": serve_context(base),
             "chat_template_kwargs": template_kwargs(base, inference.get("thinking")), "chunk": BATCH_ROWS,
-            **({"sampling": sampling} if sampling else {})}
+            **({"sampling": sampling} if sampling else {}),
+            **({"stop_token_ids": stops} if (stops := turn_end_ids(base)) else {})}
     rid = None
     if meter is not None:
         rid = meter.ledger.reserve(mb.eval_estimate(base, len(rows), max_tokens), f"{meter.what} (Modal GPU)",

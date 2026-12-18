@@ -279,11 +279,43 @@ def describe_thinking(model_id: str, thinking: bool | None) -> str:
 
 
 def request_extra(model_id: str, thinking: bool | None = False) -> dict[str, Any]:
-    """Chat-request fields for this model on vLLM (``chat_template_kwargs``). Reasoning models run with
-    thinking off unless asked: a version is served with the thinking setting it was trained and scored with
-    (``version_thinking``); the coding student is trained on transcripts without a thinking block."""
+    """Chat-request fields for this model on vLLM (``chat_template_kwargs``, ``stop_token_ids``). Reasoning models run
+    with thinking off unless asked: a version is served with the thinking setting it was trained and scored with
+    (``version_thinking``); the coding student is trained on transcripts without a thinking block. A model whose
+    tokenizer does not stop at its own turn end (base models) stops there too (``turn_end_ids``)."""
     kw = chat_template_kwargs(model_id, thinking)
-    return {"chat_template_kwargs": kw} if kw else {}
+    stops = turn_end_ids(model_id)
+    return {**({"chat_template_kwargs": kw} if kw else {}), **({"stop_token_ids": stops} if stops else {})}
+
+
+def turn_end_ids(model_id: str) -> list[int]:
+    """The token the model's chat template ends a turn with, when its tokenizer's end token is another one (a base
+    model ends text, not turns): read once from the Hub's tokenizer_config.json and cached. ``[]`` when they are
+    the same, or nothing could be read."""
+    from opentrain.recipes.backends.gpu_train import turn_end
+
+    model_id = (model_id or "").split(":")[0].strip().strip("/")
+    if not model_id or "/" not in model_id:
+        return []
+    path = _cache(model_id, "turn_end")
+    if path.is_file():
+        try:
+            return list(json.loads(path.read_text()))
+        except ValueError:
+            pass
+    try:
+        cfg = _fetch(f"{HF}/{urllib.parse.quote(model_id, safe='/')}/resolve/main/tokenizer_config.json")
+    except (urllib.error.HTTPError, OSError, ValueError):
+        return []
+    added = (cfg or {}).get("added_tokens_decoder") or {}
+    specials = {int(i): str(t.get("content") or "") for i, t in added.items() if isinstance(t, dict) and t.get("special")}
+    eos = cfg.get("eos_token")
+    eos = eos.get("content") if isinstance(eos, dict) else eos
+    eos_ids = {i for i, t in specials.items() if t == eos}
+    out = turn_end(cfg.get("chat_template") or "", specials, eos_ids)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out))
+    return out
 
 
 def version_thinking(version: Any) -> bool | None:

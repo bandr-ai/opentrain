@@ -34,6 +34,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -189,6 +190,26 @@ def chatml_spans(full: str, msgs: list[dict[str, Any]],
             spans.append((a + len(head), b + len(end)))
         pos = b + len(end)
     return spans
+
+
+def turn_end(template: Any, specials: dict[int, str], eos: Any) -> list[int]:
+    """The special token the chat template writes right after a message's content (ChatML's ``<|im_end|>``,
+    Llama's ``<|eot_id|>``, Gemma's ``<end_of_turn>``), as ``[id]``, when it is not already a stop token (``eos``: an
+    id or a set of them). A base model's tokenizer often stops only at end-of-text, so without it a model trained on
+    the template's turns would keep writing past its answer. Read from the template's text: of the special tokens,
+    the one most often written first right after ``content``; none found: ``[]``."""
+    if isinstance(template, list):
+        template = " ".join(str(t.get("template", "")) for t in template if isinstance(t, dict))
+    template = str(template or "")
+    stops = set(eos) if isinstance(eos, (set, list, tuple)) else {eos}
+    hits: dict[int, int] = {}
+    for m in re.finditer(r"content", template):
+        span = template[m.end():m.end() + 30]  # written right after it, not a later turn's start
+        first = min(((span.find(text), tid) for tid, text in specials.items() if text and text in span), default=None)
+        if first is not None:  # the special token written first after this content
+            hits[first[1]] = hits.get(first[1], 0) + 1
+    best = max(hits, key=hits.get) if hits else None
+    return [best] if best is not None and best not in stops else []  # already a stop token: nothing to add
 
 
 def too_long_note(skipped: list[dict[str, Any]], max_tokens: int) -> str:
@@ -438,6 +459,9 @@ class Policy:
         gc = getattr(self.model, "generation_config", None)
         e = getattr(gc, "eos_token_id", None)
         stops |= set(e if isinstance(e, list) else [e] if e is not None else [])
+        specials = {int(i): t.content for i, t in (getattr(self.tok, "added_tokens_decoder", None) or {}).items()
+                    if getattr(t, "special", False)}
+        stops |= set(turn_end(getattr(self.tok, "chat_template", None) or "", specials, stops))
         return {s for s in stops if s is not None}
 
     def decode(self, ids: list[int]) -> str:
