@@ -1078,8 +1078,14 @@ def test_a_shipped_recipe_is_found_by_the_terms_in_the_persons_words():
     jev = next(r for r in hit if r["id"] == "jev-decision-model")
     assert "option-letter logits" in jev["how"] and jev["source"].endswith("recipes/jev")
     assert "79.1%" in jev["result"]
-    assert not any(r["id"] == "jev-decision-model"
-                   for r in L.existing("transcribe speech with technical words", "speech", "")["saved"])
+    for ordinary in ("transcribe speech with technical words", "an image classifier for x-rays",
+                     "a code verifier for my agent", "an llm router between two apis", "pick the best photo",
+                     "a well calibrated spam filter", "summarise the jevons paradox"):
+        # a task word ordinary requests use, or a term inside a longer word, does not name the shipped recipe
+        assert not any(r["id"] == "jev-decision-model" for r in L.existing(ordinary, "label", "")["saved"]), ordinary
+    assert any(r["id"] == "jev-decision-model" for r in L.existing("train jev on my traces", "label", "")["saved"])
+    assert any(r["id"] == "jev-decision-model"
+               for r in L.existing("two decision models for routing", "label", "")["saved"])
 
 
 def test_a_dataset_a_researcher_peeked_counts_as_opened_and_backs_a_finding(tmp_path, monkeypatch):
