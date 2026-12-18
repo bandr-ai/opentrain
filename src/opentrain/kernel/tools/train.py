@@ -1578,7 +1578,7 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
         kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "method": method,
                                 "extra": settings if extra is not None else None}.items() if v is not None}
         spec = TrainSpec(base_model=tf.base_model, data=data, name="estimate", max_tokens=cap, framework=framework, **kw)
-        if hasattr(backend, "quote"):  # the GPU cheapest to finish, measured by this chat's passed smoke run if any
+        if hasattr(backend, "quote"):  # the GPUs that hold it, soonest to finish first, each priced
             from opentrain.recipes.hardware import pick, preflight
 
             smoke = last_smoke(ctx, spec.method)
@@ -2411,14 +2411,15 @@ def tools() -> list[Tool]:
           data_build, changes_state=True),
         T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, this chat's "
           "spend so far. "
-          "On modal, `hardware`: minutes and dollars to finish on each GPU (from a passed smoke run's speed when "
-          "there is one), the pick that is cheapest to finish, and a `preflight` line with the cheapest and fastest "
-          "options for the plan step's note when the run is long.",
+          "On modal, `hardware`: minutes and dollars to finish on each GPU that holds the run, soonest first (from a "
+          "passed smoke run's speed when there is one), the pick that finishes soonest (where the run starts unless "
+          "you pass gpu=), and a `preflight` line with the fastest and cheapest options for the plan step's note "
+          "when the run is long.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"},
              "gpu": {"type": "string", "description": "The GPU to train on, exactly: one name or a fallback list "
                      "(H100, 'H100 or H200', L40S, A100-80GB, H200, B200). When the person names a GPU, pass it: "
                      "on Modal an H100 is pinned, never upgraded. Left out: the Trainfile's `train gpu`, else "
-                     "picked by model size and method."},
+                     "the GPUs that hold the run, soonest to finish first."},
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens (at most the base model's context); default: the trainer's usual length, or the full context for Inkling models on tinker"}}), train_estimate),
         T("job_start", "Launch training on the Trainfile's trainer and base model: a `train` step of the approved "
           "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps."
@@ -2429,7 +2430,7 @@ def tools() -> list[Tool]:
              "smoke": {"type": "boolean"}, "gpu": {"type": "string", "description": "The GPU to train on, exactly: one name or a fallback list "
                      "(H100, 'H100 or H200', L40S, A100-80GB, H200, B200). When the person names a GPU, pass it: "
                      "on Modal an H100 is pinned, never upgraded. Left out: the Trainfile's `train gpu`, else "
-                     "picked by model size and method."},
+                     "the GPUs that hold the run, soonest to finish first."},
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"},
              "override_data_check": {"type": "string", "description": "Why to train on a set that fails the data check "
                                      "(too few examples, or under 60% ending in a verified edit). With the person "

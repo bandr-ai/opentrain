@@ -80,34 +80,34 @@ def params_b(model: str) -> float | None:
     return size_b(model)
 
 
-def train_gpu(model: str) -> list[str]:
-    """GPUs to train on, in order of preference: Modal takes the first one it has free."""
-    p = params_b(model) or 8
-    if p <= 8:
-        return ["L40S", "A100-80GB", "H100"]
-    if p <= 16:
-        return ["H100", "A100-80GB", "H200"]
-    if p <= 40:
-        return ["H200", "B200"]
-    raise ModalError(f"{model}: more than the built-in loop holds on one GPU (about 40B). It trains with a multi-GPU "
-                     "framework (`extra.framework`, one researched with `recipe framework`) or on a trainer that hosts it")
+TRAIN_GPUS = ("B200", "H200", "H100", "A100-80GB", "L40S")
+"""The GPUs OpenTrain's own loop trains on, fastest first (``hardware.SPEED``)."""
 
 
-def loop_gpu(model: str, method: str, teacher: str | None = None) -> list[str]:
-    """GPUs for rejection sampling, distillation and RL: the policy, a vLLM sampler (about a third of
-    the GPU) and, for distillation, the teacher share one GPU."""
+def train_gpu(model: str, max_tokens: int | None = None) -> list[str]:
+    """GPUs to train on (SFT), in order of preference: Modal takes the first one it has free (``loop_gpu``)."""
+    return loop_gpu(model, "sft", None, max_tokens)
+
+
+def loop_gpu(model: str, method: str, teacher: str | None = None, max_tokens: int | None = None,
+             seq_tokens: int | None = None) -> list[str]:
+    """The GPUs one run of OpenTrain's own loop fits on (``hardware.train_memory``: the policy, for the sampling
+    methods a vLLM sampler in its share of the GPU, and for distillation the teacher), fastest first. ``quote``
+    orders them by time to finish this run, start-up included, and prices each; the person's ``gpu`` replaces it."""
+    from opentrain.recipes import hardware
+
+    need = hardware.train_memory(model, method, teacher if method == "opd" else None, max_tokens, seq_tokens)
+    fits = [g for g in TRAIN_GPUS if hardware.train_fits(g, need)]
+    if fits:
+        return fits
+    gb = round(need["trainer_gb"] + need["sampler_gb"])
     if method == "sft":
-        return train_gpu(model)
-    p = (params_b(model) or 8) + ((params_b(teacher) or 8) if method == "opd" else 0)
-    if p <= 6:
-        return ["L40S", "A100-80GB", "H100"]
-    if p <= 16:
-        return ["A100-80GB", "H100", "H200"]
-    if p <= 30:
-        return ["H200", "B200"]
+        raise ModalError(f"{model}: more than the built-in loop holds on one GPU (~{gb} GB for {max_tokens or 16384}-"
+                         "token examples). It trains with a multi-GPU framework (`extra.framework`, one researched with "
+                         "`recipe framework`) or on a trainer that hosts it")
     raise ModalError(f"{model} ({method}{', teacher ' + teacher if teacher else ''}): more than the built-in loop "
-                     "holds on one GPU. Train it on a multi-GPU framework (`recipe framework`: SFT, RL or OPD), or a "
-                     "smaller student or teacher for this method")
+                     f"holds on one GPU (~{gb} GB). Train it on a multi-GPU framework (`recipe framework`: SFT, RL or "
+                     "OPD), or a smaller student or teacher for this method")
 
 
 SETUP_S = {"sft": 180, "loop": 360}
@@ -119,7 +119,7 @@ it ends."""
 
 
 def breakdown(spec: TrainSpec, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Where the run's GPU time goes, on its first-choice GPU, start-up aside: steps, tokens sampled and trained,
+    """Where the run's GPU time goes, on an L40S, start-up aside (``hardware.options`` scales it to each GPU): steps, tokens sampled and trained,
     and seconds for each. Throughputs are rules of thumb for LoRA on one L40S-class GPU: training ~8k tokens/s
     for a 1B model, scaled by size; sampling ~1.5k tokens/s with vLLM in eager mode with a LoRA (measured on RL
     runs), which batches the group's answers, so it slows only with the square root of size past 4B. A smoke
@@ -187,7 +187,7 @@ def sft_tokens(rows: list[dict[str, Any]], max_tokens: int) -> tuple[int, int, i
 
 
 def gpu_seconds(spec: TrainSpec, rows: list[dict[str, Any]]) -> float:
-    """A rough duration on the first-choice GPU, model loading included (``breakdown``)."""
+    """A rough duration on an L40S, model loading included (``breakdown``)."""
     b = breakdown(spec, rows)
     return b["setup_s"] + b["sample_s"] + b["train_s"] + b["teacher_s"]
 
@@ -215,6 +215,7 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
         b["steps"] = 1
         smoke = None  # a supervised smoke run measures a different update
     gpus = job_gpus(spec)
+    ranked = not (external(framework_of(spec, "modal")) or spec.extra.get("gpu"))  # nobody chose: by time to finish
     sps = (smoke or {}).get("seconds_per_step")
     measured_on = (smoke or {}).get("gpu")
     before = None
@@ -233,7 +234,8 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
                             sec_per_step=sps, steps=b["steps"],
                             basis=(f"measured {before['tokens_per_s']:,} tokens/s: {before['evidence']}")
                             if before else None)
-    dearest = max(opts, key=lambda o: o["usd"])
+    if ranked:
+        gpus = [o["gpu"] for o in opts]  # soonest to finish first (``hardware.options``)
     first = next(o for o in opts if o["gpu"] == gpus[0])
     usd = round(first["usd"] * PAD, 4)
     work = (f"{b['steps']} steps at {sps} s/step, measured by the smoke run" if sps else
@@ -242,12 +244,17 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
     method = "Agent RL" if weighted else spec.method
     if weighted:
         work = f"{len(rows)} trajectories, one reward-weighted update"
-    note = (f"{method} on {spec.base_model}: {work}; on {first['gpu']} (Modal's first choice) "
+    others = [o for o in opts if o is not first]
+    assumed = hardware.train_memory(spec.base_model, spec.method, spec.extra.get("teacher"))["assumed"]
+    note = (f"{method} on {spec.base_model}: {work}; on {first['gpu']} ("
+            + ("soonest to finish of the GPUs that hold it" if ranked else "the GPU chosen") + ") "
             f"~{first['minutes']:.0f} min including ~{first['startup_min'] + b['setup_s'] / 60:.0f} min start-up, "
             f"${first['usd']:.2f}; holds ${usd:.2f} (+{round((PAD - 1) * 100)}%)"
-            + (f"; up to ${dearest['usd']:.2f} if Modal runs it on {dearest['gpu']}" if dearest is not first else "")
-            + ".")
+            + ("; if Modal has it busy: " + ", ".join(f"{o['gpu']} ~{o['minutes']:.0f} min ${o['usd']:.2f}"
+                                                      for o in others) if others else "")
+            + (f"; {', '.join(assumed)}: pass gpu= to choose" if assumed else "") + ".")
     return {"usd": usd, "gpus": gpus, "minutes": first["minutes"], "steps": b["steps"],
+            **({"assumed": assumed} if assumed else {}),
             "basis": "measured by the smoke run" if sps else f"measured on an earlier run of this model ({before['match']})"
             if before else "throughput rules of thumb (the run measures itself once it starts)",
             **({"measured_from": {k: before.get(k) for k in ("match", "gpu", "band", "runs", "evidence")}}
@@ -366,6 +373,11 @@ class ModalBackend:
         if not Path(spec.data).is_file():
             raise FileNotFoundError(f"training data {spec.data} does not exist")
         gpus = job_gpus(spec)
+        if not (external(framework_of(spec, "modal")) or spec.extra.get("gpu")):
+            try:  # the GPUs that hold it, soonest to finish this run first, as the estimate ordered them
+                gpus = quote(spec)["gpus"]
+            except ValueError:
+                pass
         fw = framework_of(spec, "modal")
         job = self.store.new(self.name, spec, detail=f"starting {'' if fw == 'own' else fw + ' '}on Modal ({gpus[0]})",
                              gpu=gpus, framework=fw)
@@ -408,7 +420,16 @@ def job_gpus(spec: TrainSpec) -> list[str]:
 
             return gpu_list(g)
         return list(g)
-    return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
+    return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"), spec.max_tokens, _seq_tokens(spec))
+
+
+def _seq_tokens(spec: TrainSpec) -> int | None:
+    """The longest sequence a sampling method trains on: a prompt (room for 2048 tokens) and its sampled answer."""
+    if spec.method == "sft":
+        return None
+    from opentrain.recipes.backends.gpu_train import settings
+
+    return int(settings({"method": spec.method, "extra": spec.extra})["max_new_tokens"]) + 2048
 
 
 def _rows(path: Path) -> list[dict[str, Any]]:

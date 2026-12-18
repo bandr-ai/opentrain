@@ -172,7 +172,8 @@ def test_qwen3_8b_distils_from_14b():
     from opentrain.recipes.defaults import teacher_for
 
     assert teacher_for("Qwen/Qwen3-8B") == "Qwen/Qwen3-14B"
-    assert loop_gpu("Qwen/Qwen3-8B", "opd", "Qwen/Qwen3-14B")[0] == "H200"
+    gpus = loop_gpu("Qwen/Qwen3-8B", "opd", "Qwen/Qwen3-14B")
+    assert "H200" in gpus and "H100" not in gpus  # the two and the sampler need a 141 GB GPU
 
 
 def test_the_web_app_signs_in_to_runpod(live, monkeypatch):

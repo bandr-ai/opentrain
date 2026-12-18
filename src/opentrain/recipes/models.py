@@ -407,6 +407,12 @@ def _fetch(url: str, timeout: float = 15) -> Any:
         return json.loads(r.read().decode())
 
 
+_SERVED_BYTES = {"F64": 2, "F32": 2, "BF16": 2, "F16": 2, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1, "I64": 8,
+                 "I32": 4, "I16": 2, "I8": 1, "U8": 1, "BOOL": 1}
+"""Bytes per stored parameter once vLLM loads it, by safetensors dtype: float32 checkpoints are served in 16 bits;
+quantized ones keep their packed integers."""
+
+
 def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
     """What the Hub says about a model: architecture, size (billions of parameters, from its safetensors), text or
     vision, context length, whether it has a chat template and whether that template thinks. Cached under the
@@ -439,6 +445,10 @@ def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
         template = " ".join(str(t.get("template", "")) for t in template)
     total = (info.get("safetensors") or {}).get("total")
     archs = config.get("architectures") or (info.get("config") or {}).get("architectures") or []
+    by_dtype = (info.get("safetensors") or {}).get("parameters") or {}
+    weights = sum(int(n) * _SERVED_BYTES.get(str(d).upper(), 2) for d, n in by_dtype.items())
+    heads = text.get("num_attention_heads")
+    head_dim = text.get("head_dim") or (text["hidden_size"] // heads if heads and text.get("hidden_size") else None)
     out = {"id": info.get("id") or model_id, "architecture": archs[0] if archs else None,
            "model_type": config.get("model_type"),
            "params_b": round(total / 1e9, 2) if total else None,
@@ -448,7 +458,10 @@ def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
            "template_marks": [k for k in TEMPLATE_MARKS if k in template] if tok is not None else None,
            "gated": bool(info.get("gated")), "pipeline": info.get("pipeline_tag"),
            # what loading it needs: the transformers it was saved with, and its own code (``auto_map``)
-           "transformers_version": config.get("transformers_version"), "custom_code": bool(config.get("auto_map"))}
+           "transformers_version": config.get("transformers_version"), "custom_code": bool(config.get("auto_map")),
+           # what serving it holds in GPU memory: its weights as served, and the KV cache's shape per token
+           "weights_gb": round(weights / 1e9, 2) if weights else None, "layers": text.get("num_hidden_layers"),
+           "kv_heads": text.get("num_key_value_heads") or heads, "head_dim": head_dim}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(out, indent=1))
     return out

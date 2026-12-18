@@ -185,7 +185,7 @@ def _job_gpus(spec: TrainSpec) -> list[str]:
     g = spec.extra.get("gpu")
     if g:
         return list(g) if isinstance(g, (list, tuple)) else [g]
-    return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
+    return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"), spec.max_tokens)
 
 
 def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "SECURE")) -> dict[str, Any]:

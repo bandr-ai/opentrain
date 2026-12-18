@@ -50,17 +50,20 @@ def test_rl_quote_for_a_small_reasoning_run_is_not_inflated(tmp_path):
     spec = _rl_spec(tmp_path)
     assert spec.extra["steps"] == 50  # about two passes over 400 prompts at 16 a step, not 100
     q = mb.quote(spec)
-    assert 1.0 < q["usd"] < 3.0
+    assert 1.0 < q["usd"] < 3.5
     assert 1.0 < mb.quote(replace(spec, extra={**spec.extra, "steps": 100}))["usd"] < 7.0  # the old step count too
     b = q["breakdown"]
     assert b["answers_sampled"] == 50 * 16 * 8 and b["sample_tokens_per_s"] == 1500
     prompt = len(json.dumps([{"role": "user", "content": PROMPT}])) / 4
     assert b["trained_tokens"] == round(b["answers_sampled"] * (prompt + 512 * 0.6))  # once, not twice
-    # priced on the GPU Modal tries first, for its own time, plus 10%: not H100's rate on L40S time
+    # held on the GPU Modal tries first (the soonest to finish), for its own time, plus 10%; each other GPU is priced
+    # for its own time too, and named in the note
     usd = {o["gpu"]: o["usd"] for o in q["options"]}
-    assert set(usd) == {"L40S", "A100-80GB", "H100"} and max(usd.values()) < 1.3 * min(usd.values())
-    assert q["usd"] == pytest.approx(usd["L40S"] * mb.PAD, abs=0.01)
-    assert "50 steps x 16 prompts x 8 samples = 6400 answers" in q["note"] and "L40S (Modal's first choice)" in q["note"]
+    assert {"L40S", "A100-80GB", "H100"} <= set(usd) and max(usd.values()) < 3.5
+    assert q["gpus"] == [o["gpu"] for o in q["options"]]
+    assert q["usd"] == pytest.approx(usd[q["gpus"][0]] * mb.PAD, abs=0.01)
+    assert "50 steps x 16 prompts x 8 samples = 6400 answers" in q["note"]
+    assert f"{q['gpus'][0]} (soonest to finish" in q["note"] and "L40S ~" in q["note"]
 
 
 def test_a_smoke_run_prices_every_method_from_its_measured_speed(tmp_path):
@@ -259,7 +262,9 @@ def test_a_model_is_read_from_the_hub_once_and_cached(monkeypatch):
     m = models.resolve("someone/Tiny-Reasoner")
     assert m == {"id": "someone/Tiny-Reasoner", "architecture": "Qwen3ForCausalLM", "model_type": "qwen3",
                  "params_b": 4.02, "vision": False, "context": 40960, "chat_template": True, "thinking": True,
-                 "template_marks": ["<think>", "enable_thinking"], "gated": False, "pipeline": "text-generation", "transformers_version": None, "custom_code": False}
+                 "template_marks": ["<think>", "enable_thinking"], "gated": False, "pipeline": "text-generation",
+                 "transformers_version": None, "custom_code": False, "weights_gb": None, "layers": None,
+                 "kv_heads": None, "head_dim": None}
     monkeypatch.setattr(models, "_fetch", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
     assert models.resolve("someone/Tiny-Reasoner") == m and len(calls) == 2  # from the cache
     # the size every recipe and GPU choice uses: from the Hub, not "8B" for a name without one

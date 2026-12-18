@@ -164,3 +164,52 @@ def test_a_list_of_lora_modules_is_trained_as_asked_or_reported_not_applied():
     # a value that is neither all, attention nor a list is never reported as applied
     f = F.fit({"method": "sft", "settings": {"target_modules": "q.*"}}, "Qwen/Qwen3.5-9B", "modal", look=False)
     assert "lora_target" not in f["applied"] and f["not_applied"][0]["setting"] == "target_modules"
+
+
+# ------------------------------------------------------------------ the GPUs a run trains on
+
+
+def _sft_rows(path, n=200, words=400):
+    rows = [{"messages": [{"role": "user", "content": "q " * words}, {"role": "assistant", "content": "a " * words}]}
+            for _ in range(n)]
+    path.write_text("\n".join(json.dumps(r) for r in rows))
+    return path
+
+
+def test_training_gpus_hold_the_model_and_go_soonest_to_finish_first_each_priced(tmp_path, monkeypatch):
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes import hardware
+    from opentrain.recipes.backends import modal_backend as mb
+
+    # memory first: a GPU the run does not fit on is never offered
+    assert "L40S" not in mb.train_gpu("Qwen/Qwen3-14B") and "L40S" in mb.train_gpu("Qwen/Qwen3-4B")
+    # then time to finish this run, start-up included: a long run starts on the fastest GPU, never the cheapest
+    long = TrainSpec(base_model="Qwen/Qwen3-4B", data=_sft_rows(tmp_path / "long.jsonl", n=3000), epochs=3)
+    q = mb.quote(long)
+    assert q["gpus"] == [o["gpu"] for o in q["options"]] == [o["gpu"] for o in sorted(q["options"],
+                                                                                    key=lambda o: o["minutes"])]
+    assert q["gpus"][0] == max(q["gpus"], key=lambda g: hardware.SPEED[g])
+    cheapest = min(q["options"], key=lambda o: o["usd"])["gpu"]
+    assert all(f"{o['gpu']} ~" in q["note"] for o in q["options"][1:]) and f"${q['options'][1]['usd']:.2f}" in q["note"]
+    # a short run: the long wait for a rare GPU is part of its time to finish
+    short = TrainSpec(base_model="Qwen/Qwen3-4B", data=_sft_rows(tmp_path / "short.jsonl", n=20, words=20))
+    assert mb.quote(short)["gpus"][0] != "B200"
+    # the person's or agent's gpu= is that GPU, in their order
+    chosen = mb.quote(TrainSpec(base_model="Qwen/Qwen3-4B", data=long.data, extra={"gpu": ["L40S", "H100"]}))
+    assert chosen["gpus"] == ["L40S", "H100"] and "L40S (the GPU chosen)" in chosen["note"]
+    assert cheapest in q["gpus"]
+    # launch starts on the quote's order
+    monkeypatch.setattr(mb.ModalBackend, "available", lambda self: (True, "ready"))
+    monkeypatch.setattr(mb.JobStore, "spawn", lambda self, module, jid: None)
+    b = mb.ModalBackend(tmp_path / "state")
+    jid = b.launch(long)
+    assert json.loads(b.store.path(jid).read_text())["gpu"] == q["gpus"]
+
+
+def test_a_model_of_unknown_size_is_placed_as_8b_and_the_quote_says_so(tmp_path):
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends import modal_backend as mb
+
+    q = mb.quote(TrainSpec(base_model="acme/mystery", data=_sft_rows(tmp_path / "d.jsonl", n=20)))
+    assert q["assumed"] == ["size unknown, assumed 8B"] and "size unknown, assumed 8B" in q["note"]
+    assert "gpu=" in q["note"]
