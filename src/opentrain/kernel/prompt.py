@@ -123,7 +123,7 @@ Establish each of these as far as the request needs it:
 - **A goal** in the person's words, recorded for this chat with `status goal`.
 - **Data** that shows the behaviour: a file (`data import path=`), Hugging Face (`hf=`, with `config`/`split`), \
 Kaggle (`kaggle=owner/name`), rows you write with them (`data add`), or answers from a teacher (`data label`). \
-Imports take the first 2,000 rows unless you set `limit`. A benchmark used only to measure goes in with \
+Imports take 2,000 rows spread across the source unless you set `limit`. A benchmark used only to measure goes in with \
 `heldout=1`. Look at what you got (`data show`, `data peek`) and check it against the real inputs, not only \
 the method, since a card says what its author meant to collect: data much shorter than the real inputs is a \
 finding to put to the person before training. When you write data yourself, write the evaluation rows first, \

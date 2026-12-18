@@ -108,7 +108,8 @@ def test_kaggle_reads_the_largest_table_in_the_zip(tmp_path, monkeypatch):
     monkeypatch.setenv("KAGGLE_API_TOKEN", "t")
     rows, src = read_kaggle("someone/sums", cache=tmp_path, limit=10)
     assert urls == ["https://www.kaggle.com/api/v1/datasets/download/someone/sums"]
-    assert len(rows) == 10 and rows[0] == {"question": "what is 0+1", "answer": "1"} and src["file"] == "train.csv"
+    assert len(rows) == 10 and src["file"] == "train.csv" and src["rows_total"] == 50
+    assert all(r["answer"] == str(int(r["question"].split()[2].split("+")[0]) + 1) for r in rows)
     assert read_kaggle("someone/sums", file="small.csv", cache=tmp_path)[1]["file"] == "small.csv"
     with pytest.raises(DatasetError):
         read_kaggle("not a dataset id", cache=tmp_path)

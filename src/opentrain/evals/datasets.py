@@ -31,6 +31,7 @@ dataset, whatever settings each ran with: no best of many. The first held-out ev
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -250,11 +251,15 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     if ids:
         want = set(ids)
         rows = [r for r in rows if r["id"] in want]
+    of = len(rows)
     if limit and split == "train" and not ids and int(limit) < len(rows):
         step = len(rows) / int(limit)  # a look at training rows: spread across the set, not its head
         rows = [rows[int(i * step)] for i in range(int(limit))]
-    elif limit:
-        rows = rows[: int(limit)]  # held-out: the same first rows for every model, so they compare
+    elif limit and int(limit) < len(rows):
+        # held-out: the rows first in a fixed hash order of their ids, so every model gets the same rows (and a
+        # larger limit keeps them) spread across the file rather than its head, which may be sorted by label
+        keep = set(sorted((r["id"] for r in rows), key=lambda i: hashlib.sha256(i.encode()).hexdigest())[: int(limit)])
+        rows = [r for r in rows if r["id"] in keep]
     if not rows:
         raise DatasetError(no_rows_said(state, dataset, split))
     spec, held_sha, inference = conf["grader"], conf["heldout_sha"], conf["inference"]
@@ -386,7 +391,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                "mean_score": round(statistics.fmean(r["score"] for r in graded), 4),
                "errors": len(errors), "median_seconds": round(statistics.median(secs), 3) if secs else None,
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results) + st["gpu_usd"], 4),
-               "wall_seconds": round(time.time() - t0, 1)}
+               "wall_seconds": round(time.time() - t0, 1), **({"of_rows": of} if len(rows) < of else {})}
     summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
     toks = [r["tokens"] for r in graded if r.get("tokens")]
     passed_toks = [r["tokens"] for r in results if r.get("tokens") and r.get("passed")]

@@ -33,6 +33,21 @@ def test_every_line_format_reads_only_the_rows_asked_for(tmp_path):
     assert len(sources.read(str(tmp_path / "e.json"), tmp_path)[0]) == 4
 
 
+def test_an_import_spreads_across_a_sorted_table(tmp_path):
+    rows = [{"text": f"t{i}", "label": "neg" if i < 600 else "pos"} for i in range(1000)]
+    (tmp_path / "sorted.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (tmp_path / "sorted.csv").write_text("text,label\n" + "".join(f"{r['text']},{r['label']}\n" for r in rows))
+    for name in ("sorted.jsonl", "sorted.csv"):
+        got, src = sources.read(str(tmp_path / name), tmp_path, limit=100, spread=True)
+        assert len(got) == 100 and {r["label"] for r in got} == {"neg", "pos"} and src["rows_total"] == 1000
+        assert got == sources.read(str(tmp_path / name), tmp_path, limit=100, spread=True)[0]
+        pos = [int(r["text"][1:]) for r in got]
+        assert pos == sorted(pos)
+    got, src = sources.read(str(tmp_path / "sorted.jsonl"), tmp_path, limit=5000, spread=True)
+    assert got == rows and "rows_total" not in src  # all of it fits: as before
+    assert sources.read(str(tmp_path / "sorted.jsonl"), tmp_path, limit=3)[0] == rows[:3]  # unspread: the head
+
+
 def test_a_folder_or_archive_gives_its_largest_table_or_the_one_named(tmp_path):
     with zipfile.ZipFile(tmp_path / "set.zip", "w") as z:
         z.writestr("README.md", "hi")

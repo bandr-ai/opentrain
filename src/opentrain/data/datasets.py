@@ -339,22 +339,34 @@ def hf_split(dataset: str, *, config: str | None = None, split: str | None = Non
 
 def read_hf(dataset: str, *, split: str | None = None, config: str | None = None, limit: int = 2000,
             fetch=_get_json) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Rows of a public Hugging Face dataset through the datasets server (no extra install)."""
+    """Rows of a public Hugging Face dataset through the datasets server (no extra install): the whole split
+    when it holds at most ``limit`` rows, else pages of 100 spread at random across it, seeded by the dataset,
+    config and split so importing it again takes the same rows. Splits are often sorted (by label, source or
+    date), so their first rows can be one class; a spread sample says ``rows_total`` in what comes back."""
     q = urllib.parse.quote
     dataset = dataset.strip().strip("/")
     s = hf_split(dataset, config=config, split=split, fetch=fetch)
-    rows: list[dict[str, Any]] = []
-    offset = 0
-    while len(rows) < limit:
+    base = f"{HF_ROWS}/rows?dataset={q(dataset)}&config={q(s['config'])}&split={q(s['split'])}"
+    first = fetch(f"{base}&offset=0&length={min(100, limit)}")
+    total = int(first.get("num_rows_total") or 0)
+    src = {"hf": dataset, "config": s["config"], "split": s["split"]}
+    want = -(-limit // 100)  # pages of 100 rows
+    if total > limit and total // 100 >= want:  # only whole pages, so every page asked for comes back full
+        picks = sorted(random.Random(f"{dataset}/{s['config']}/{s['split']}").sample(range(total // 100), want))
+        rows: list[dict[str, Any]] = []
+        for p in picks:
+            n = min(100, limit - len(rows))
+            page = first if p == 0 else fetch(f"{base}&offset={p * 100}&length={n}")
+            rows += [r["row"] for r in (page.get("rows") or [])[:n]]
+        return rows, {**src, "rows_total": total}
+    rows = [r["row"] for r in first.get("rows") or []]
+    offset = len(rows)
+    while len(rows) < limit and len(rows) == offset and offset < total:
         n = min(100, limit - len(rows))
-        page = fetch(f"{HF_ROWS}/rows?dataset={q(dataset)}&config={q(s['config'])}&split={q(s['split'])}"
-                     f"&offset={offset}&length={n}")
-        got = [r["row"] for r in page.get("rows") or []]
+        got = [r["row"] for r in fetch(f"{base}&offset={offset}&length={n}").get("rows") or []]
         rows += got
-        offset += len(got)
-        if len(got) < n or offset >= (page.get("num_rows_total") or 0):
-            break
-    return rows, {"hf": dataset, "config": s["config"], "split": s["split"]}
+        offset += n
+    return rows, src
 
 
 HF_API = "https://huggingface.co/api"
@@ -864,14 +876,15 @@ def kaggle_auth() -> dict[str, str]:
 def read_kaggle(dataset: str, *, file: str | None = None, limit: int = 2000,
                 cache: Path | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Rows of a Kaggle dataset (``owner/name``) or competition (``competitions/<name>``): downloaded to disk
-    and unpacked (``data/sources.py``), then one table read (the one named, else the largest)."""
+    and unpacked (``data/sources.py``), then one table read (the one named, else the largest), ``limit`` rows
+    spread across it when it holds more (``rows_total`` then says how many)."""
     import tempfile
 
     from opentrain.data import sources
 
     rows, got = sources.read(f"kaggle:{dataset}", cache or Path(tempfile.gettempdir()) / "opentrain-sources",
-                             file=file, limit=limit)
-    return rows, {"kaggle": dataset, "file": got["file"]}
+                             file=file, limit=limit, spread=True)
+    return rows, {"kaggle": dataset, "file": got["file"], **({"rows_total": got["rows_total"]} if "rows_total" in got else {})}
 
 
 # ---------------------------------------------------------------------- the store
@@ -1212,6 +1225,19 @@ def _write(p: Path, rows: list[dict[str, Any]]) -> None:
     tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
     tmp.replace(p)
+
+
+def spread(rows: Iterable[Any], n: int, seed: Any = 0) -> tuple[list[Any], int]:
+    """``n`` of ``rows`` drawn evenly at random across all of them (seeded, so the same rows give the same
+    draw), kept in their order, and how many there were; read once, holding only ``n`` (a reservoir)."""
+    rng, keep, total = random.Random(seed), [], 0
+    for i, r in enumerate(rows):
+        total = i + 1
+        if i < n:
+            keep.append((i, r))
+        elif (j := rng.randrange(i + 1)) < n:
+            keep[j] = (i, r)
+    return [r for _, r in sorted(keep, key=lambda x: x[0])], total
 
 
 def sample(rows: list[dict[str, Any]], n: int, seed: int = 0) -> list[dict[str, Any]]:
