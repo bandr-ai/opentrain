@@ -48,8 +48,12 @@ def test_the_dev_slice_is_stable_and_leaves_rows_to_train_on():
 
 
 def test_the_goal_and_the_decisions():
-    assert L.goal_from("80% exact match on held-out") == 0.8 and L.goal_from("mean score 0.85") == 0.85
-    assert L.goal_from("the person is happy") is None
+    # the brief's structured target, never a number read from the words of done: "cut handling time 30%" or
+    # "beat base by 5%" once became an absolute score the first rung met
+    assert L.goal_from({"done": "80% exact match", "target": {"score": 0.8, "metric": "exact match"}}) == 0.8
+    for done in ("cut handling time 30%", "beat base by 5%", "80% exact match on held-out", "mean score 0.85"):
+        assert L.goal_from({"done": done}) is None, done
+    assert L.goal_from(None) is None and L.goal_from({"target": {"score": True}}) is None
     noise = {"rows": 20, "delta": 0.02, "ci": [-0.05, 0.1], "better": False, "decided": False}
     flat = {"rows": 100, "delta": 0.0, "ci": [-0.03, 0.03], "better": False, "decided": True}
     gain = {"rows": 20, "delta": 0.3, "ci": [0.15, 0.45], "better": True, "decided": True}

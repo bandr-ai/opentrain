@@ -24,7 +24,6 @@ nothing about training.
 from __future__ import annotations
 
 import hashlib
-import re
 from typing import Any
 
 ORDER = ("prompt", "gepa", "sft", "opd", "rejection", "rl")
@@ -71,13 +70,13 @@ def dev_slice(ids: list[str], size: int | None = None) -> list[str]:
     return sorted(ids, key=lambda i: hashlib.sha256(f"ladder:{i}".encode()).hexdigest())[:n]
 
 
-def goal_from(text: str | None) -> float | None:
-    """A score to reach from the plan's ``done`` line ("80% exact match", "mean score 0.85"), if it names one."""
-    m = re.search(r"(\d+(?:\.\d+)?)\s*%", text or "")
-    if m:
-        return float(m.group(1)) / 100
-    m = re.search(r"(?<![\d.])(0?\.\d+|1\.0+)(?![\d.])", text or "")
-    return float(m.group(1)) if m else None
+def goal_from(brief: dict[str, Any] | None) -> float | None:
+    """The score to reach from the plan brief's structured ``target`` ({score, metric}), if it set one. Never read
+    from the words of its ``done`` line: "cut handling time 30%" or "beat base by 5%" is no absolute score, and
+    taking it for one stopped the climb at the first rung."""
+    target = (brief or {}).get("target")
+    score = target.get("score") if isinstance(target, dict) else None
+    return float(score) if isinstance(score, (int, float)) and not isinstance(score, bool) else None
 
 
 def judge(rung: str, score: float, vs: dict[str, Any], bar: str, goal: float | None,

@@ -191,13 +191,31 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
 BRIEF_KEYS = ("for", "data", "limits", "done")
 
 
-def _brief(brief: Any, old: Any) -> dict[str, str]:
-    """The spec as four short rows; a missing row is left out, and a plan set again without one keeps the last."""
+def _brief(brief: Any, old: Any) -> dict[str, Any]:
+    """The spec as four short rows; a missing row is left out, and a plan set again without one keeps the last.
+    ``target``: the score ``done`` names, as a number and the metric it is on ({score: 0.8, metric: "exact
+    match"}), what a recipe ladder stops at; never read from the words of ``done``."""
     if not brief:
         return old or {}
     if not isinstance(brief, dict):
         raise PlanError("brief is {for, data, limits, done}: one short line each")
-    return {k: " ".join(str(brief[k]).split())[:200] for k in BRIEF_KEYS if str(brief.get(k) or "").strip()}
+    out: dict[str, Any] = {k: " ".join(str(brief[k]).split())[:200] for k in BRIEF_KEYS
+                           if str(brief.get(k) or "").strip()}
+    if brief.get("target") is not None:
+        out["target"] = _target(brief["target"])
+    return out
+
+
+def _target(t: Any) -> dict[str, Any]:
+    """A score to reach: ``score`` a number above 0 and at most 1 (a mean score, as graders give), ``metric`` what
+    it is a score of."""
+    score = t.get("score") if isinstance(t, dict) else None
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 < score <= 1 \
+            or not str(t.get("metric") or "").strip():
+        raise PlanError("brief.target is {score, metric}: the score done names, between 0 and 1 (80% exact match "
+                        "is {score: 0.8, metric: 'exact match'}); a relative aim (30% faster, 5 points over base) "
+                        "is no target: leave it out")
+    return {"score": float(score), "metric": " ".join(str(t["metric"]).split())[:60]}
 
 
 def _assumes(assumes: Any) -> list[str]:

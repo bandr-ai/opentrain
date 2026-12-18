@@ -2318,13 +2318,17 @@ def tools() -> list[Tool]:
           "one short line (under 80 characters) that names the run; then what the person wants, folding in every "
           "correction so far; `brief`: the spec as four short lines the page shows as rows under the title: "
           "{for: what will call the model and on what, data: what it learns from (source, typical and longest "
-          "length), limits: what it must fit and why, done: good enough, in terms they could check by hand}; "
+          "length), limits: what it must fit and why, done: good enough, in terms they could check by hand, target: "
+          "{score: 0-1, metric} when done names a score to reach (what a recipe ladder stops at)}; "
           "`assumes`: up to 5 short lines you took for granted (each one a click for the person to correct); `change`: on a revised plan, what changed and why, in a line. The person sees "
           "it live beside the chat, can drop steps, and approves it once; until then nothing paid runs, and a "
           "dropped step cannot run. Setting it again replaces it and needs a new approval. Free steps (import, "
           "mining, building data) are not part of it.",
           S({"recipe": {"type": "string"}, "goal": {"type": "string"}, "change": {"type": "string"},
-             "brief": {"type": "object", "properties": {k: {"type": "string"} for k in ("for", "data", "limits", "done")}},
+             "brief": {"type": "object", "properties": {
+                 **{k: {"type": "string"} for k in ("for", "data", "limits", "done")},
+                 "target": {"type": "object", "properties": {"score": {"type": "number"},
+                                                             "metric": {"type": "string"}}}}},
              "assumes": {"type": "array", "items": {"type": "string"}},
              "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set,
              changes_state=True),

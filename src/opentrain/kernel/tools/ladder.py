@@ -118,7 +118,7 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
     total = round(sum(v or 0.0 for v in ests.values()), 2)
     priced = ", ".join(f"{k} ${v:.2f}" if v is not None else f"{k} not priced" for k, v in ests.items())
     step = _plan_step(ctx, "ladder")
-    goal = goal if goal is not None else L.goal_from((shown.get("brief") or {}).get("done"))
+    goal = goal if goal is not None else L.goal_from(shown.get("brief"))
     if training and tf.trainer not in ("local", "fake"):
         await ctx.ask("upload", [tf.trainer], metadata={"what": f"training rows of {name}", "trainer": tf.trainer},
                       always=[tf.trainer])
@@ -401,8 +401,8 @@ def tools() -> list[Tool]:
                    "model"},
            "on_no_gain": {"type": "string", "enum": list(ON_NO_GAIN), "description": "a training rung that adds "
                           "nothing: stop the climb (default) or continue to the next"},
-           "goal": {"type": "number", "description": "mean dev score that is good enough (default: from the plan's "
-                    "done line)"},
+           "goal": {"type": "number", "description": "mean dev score that is good enough (default: the plan "
+                    "brief's target score, if it set one)"},
            "dev_rows": {"type": "integer", "description": "training rows in the dev slice (default a quarter, 30-100; "
                         "fewer rows decide less)"},
            "settings": {"type": "object", "description": "per rung overrides, e.g. {\"gepa\": {\"budget\": 80}, "
