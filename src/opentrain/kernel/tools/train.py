@@ -711,8 +711,33 @@ def backends(ctx: ToolContext) -> Any:
             row["also_runs"] = others
         if m:
             row["trains_base_model"] = n in m.trainers
+        if d := _default_loop(n):
+            row["default_framework"] = d
+        elif n == "local" and ok:  # this machine: Unsloth where its package trains, else why not
+            from opentrain.recipes.backends.local import unsloth_here
+
+            try:
+                use, said = unsloth_here()
+                row["default_framework"] = {"name": "unsloth" if use else "own", "why": said}
+            except ImportError:
+                pass
         out.append(row)
     return out
+
+
+def _default_loop(trainer: str) -> dict[str, Any] | None:
+    """What a job on ``trainer`` that names no framework trains with, and what happens when that fails."""
+    from opentrain.recipes.frameworks import DEFAULT, NATIVE, capabilities
+
+    pick = DEFAULT.get(trainer)
+    cap = capabilities(pick, trainer) if pick else None
+    if not cap:
+        return None
+    return {"name": pick, "methods": list(cap.methods),
+            "when": f"a job names no framework and {pick} runs its method and recipe settings on {trainer}; "
+                    f"else {NATIVE.get(trainer, 'own')}'s loop. A job or recipe naming a framework always wins",
+            "fallback": f"if {pick} fails before its first training step (install, import, load, compile), the job "
+                        "runs once more on OpenTrain's own loop and says so"}
 
 
 def _marked(cap: dict[str, Any]) -> dict[str, Any]:
@@ -725,7 +750,10 @@ def _marked(cap: dict[str, Any]) -> dict[str, Any]:
     native = fw == NATIVE.get(str(cap.get("trainer") or ""), "")
     n = sum(1 for r in measured.load() if ((r.get("shape") or {}).get("framework") or "") in ((fw, "") if native
                                                                                                 else (fw,)))
-    return {**cap, "measured_runs": n}
+    from opentrain.recipes.frameworks import DEFAULT
+
+    return {**cap, "measured_runs": n, **({"default": True} if DEFAULT.get(str(cap.get("trainer") or "")) == fw
+                                          else {})}
 
 
 def record_query(ctx: ToolContext, run_id: str | None = None, last: int = 5) -> Any:
@@ -1673,8 +1701,15 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
                 out["measured"] = smoke
             out["hardware"] = {"options": q["options"], "pick": pick(q["options"], spec.extra.get("max_minutes")),
                                "preflight": preflight(q["options"])}
+            if q.get("memory"):
+                out["hardware"]["memory"] = q["memory"]
+            if q.get("framework"):  # the loop that trains: named, or the default where it runs the job as asked
+                out["framework"] = q["framework"]
+                framework = framework or (q["framework"]["name"] if q["framework"].get("default") else "")
         else:
             out["estimate_usd"] = round(backend.estimate(spec), 2)
+        if hasattr(backend, "advice"):  # this machine: Unsloth where its package trains, else why not and the cloud
+            out["framework"] = backend.advice(spec)
     if tf.trainer in NATIVE:  # what this trainer's loop runs, so a refused method or setting is no surprise
         runs = capabilities(framework or NATIVE[tf.trainer], tf.trainer)
         if runs is None:

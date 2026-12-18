@@ -23,10 +23,8 @@ import json
 import logging
 import math
 import re
-import struct
 import threading
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -443,92 +441,23 @@ def _same_model(a: str, b: str) -> bool | None:
 
 # ------------------------------------------------------------------ will the served model use the adapter?
 
-_LORA_TAIL = re.compile(r"\.lora_(?:A|B|embedding_A|embedding_B|magnitude_vector)(?:\.[\w-]+)?\.weight$|"
-                        r"\.lora_(?:A|B)$")
-
-
-def safetensors_names(read: Any) -> list[str]:
-    """Tensor names from a safetensors header, read by ``read(start, length)``: 8 bytes of header length, then
-    the JSON header. The weights themselves are never read."""
-    (n,) = struct.unpack("<Q", read(0, 8))
-    if n > 100_000_000:
-        raise ValueError("not a safetensors header")
-    return [k for k in json.loads(read(8, n)) if k != "__metadata__"]
-
-
-def _local_read(path: Path) -> Any:
-    def read(start: int, length: int) -> bytes:
-        with open(path, "rb") as f:
-            f.seek(start)
-            return f.read(length)
-    return read
-
-
-def _hub_get(url: str, start: int | None = None, length: int | None = None, timeout: float = 20) -> bytes:
-    import os
-
-    req = urllib.request.Request(url, headers={"User-Agent": "opentrain"})
-    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    if start is not None and length is not None:
-        req.add_header("Range", f"bytes={start}-{start + length - 1}")
-    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - a fixed https host
-        return r.read()
-
-
-def base_names(base: str, fetch: Any = None) -> list[str] | None:
-    """The tensor names of a base model's checkpoint, from its local folder or from the Hugging Face hub's index
-    and safetensors headers (a few kilobytes, no weights). None when they cannot be read."""
-    local = Path(base).expanduser()
-    try:
-        if local.is_dir():
-            idx = local / "model.safetensors.index.json"
-            if idx.is_file():
-                return list(json.loads(idx.read_text()).get("weight_map") or {})
-            files = sorted(local.glob("*.safetensors"))
-            return [k for f in files for k in safetensors_names(_local_read(f))] or None
-        if base.count("/") != 1 or base.startswith(("/", ".")):
-            return None
-        fetch = fetch or _hub_get
-        root = f"https://huggingface.co/{base}/resolve/main/"
-        try:
-            return list(json.loads(fetch(root + "model.safetensors.index.json")).get("weight_map") or {})
-        except Exception:  # noqa: BLE001 - a model in one file has no index
-            return safetensors_names(lambda a, n: fetch(root + "model.safetensors", a, n)) or None
-    except Exception:  # noqa: BLE001 - offline, gated, or not safetensors: said as not checked
-        return None
-
-
-def _module(name: str) -> str:
-    return re.sub(r"\.(?:weight|bias)$", "", name)
-
-
 def adapter_match(adapter_dir: Path, base: str, fetch: Any = None) -> str:
     """Whether a LoRA adapter's layers name modules the base checkpoint has: an adapter whose names do not
     match the checkpoint the serving engine loads is skipped there without an error, and the shipped model
-    scores like the base. Compared by name only, for any architecture."""
-    files = sorted(adapter_dir.glob("adapter_model*.safetensors"))
-    if not files:
-        return "whether its layer names match the base model was not checked (no adapter_model.safetensors)"
-    try:
-        keys = [k for f in files for k in safetensors_names(_local_read(f))]
-    except (OSError, ValueError, struct.error):
-        return "whether its layer names match the base model was not checked (its weights file could not be read)"
-    mods = sorted({re.sub(r"^base_model\.model\.", "", _LORA_TAIL.sub("", k)) for k in keys if "lora_" in k})
-    if not mods:
-        return "whether its layer names match the base model was not checked (no LoRA layers named in it)"
-    names = base_names(base, fetch)
-    if not names:
-        return (f"whether its layer names match {base}'s checkpoint was not checked (its tensor names could not "
-                "be read here)")
-    have = {_module(n) for n in names}
-    hit = [m for m in mods if m in have]
-    if len(hit) == len(mods):
-        return f"all {len(mods)} adapter layers match {base}'s checkpoint names"
-    miss = next(m for m in mods if m not in have)
-    return (f"only {len(hit)} of {len(mods)} adapter layers match {base}'s checkpoint names (e.g. {miss} is not "
-            "in it): the rest will be ignored when it is served, and the served model will score like the base "
+    scores like the base. Compared by name only, for any architecture (``adapter_names``: the same check every
+    GPU run makes at save, where it also renames a prefix that differs)."""
+    from opentrain.recipes.backends.adapter_names import match
+
+    r = match(adapter_dir, base, fetch)
+    if not r.get("checked"):
+        if r.get("of"):
+            return (f"whether its layer names match {base}'s checkpoint was not checked (its tensor names could not "
+                    "be read here)")
+        return f"whether its layer names match the base model was not checked ({r['why']})"
+    if r["matched"] == r["of"]:
+        return f"all {r['of']} adapter layers match {base}'s checkpoint names"
+    return (f"only {r['matched']} of {r['of']} adapter layers match {base}'s checkpoint names (e.g. {r['miss']} is "
+            "not in it): the rest will be ignored when it is served, and the served model will score like the base "
             "where they are missing. Rename the adapter's keys to the checkpoint's module paths before shipping")
 
 

@@ -538,6 +538,9 @@ def _builtin_note(ctx: ToolContext) -> str | None:
                "a smoke run first (`smoke: true`: seconds per step and memory, for cents)"]
     if every:
         handles.append("pinned package versions and the kernel check")
+    pick = F.DEFAULT.get(tf.trainer)
+    if pick and not (designed_framework(t) or getattr(tf, "framework", "")) and (dc := F.capabilities(pick, tf.trainer)) and method in dc.methods:
+        handles.append(f"{pick} as the default framework, set up as its docs say, with the own loop as fallback")
     if opts:
         handles.append("the recipe settings " + ", ".join(opts))
     who = f", framework {fw}" if fw != F.NATIVE.get(tf.trainer) else ""

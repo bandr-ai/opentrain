@@ -51,7 +51,7 @@ from opentrain.recipes.backends import (
     spec_to_dict,
     worker_main,
 )
-from opentrain.recipes.frameworks import external, framework_of
+from opentrain.recipes.frameworks import FALLBACK_KEY, chosen_by_default, external, framework_of, named, resolved
 from opentrain.recipes.models import RUNTIME_MAX_RANK, SERVE_VLLM, serve_command, spec_template_kwargs
 
 APP_FILE = Path(__file__).with_name("opentrain_modal.py")
@@ -81,8 +81,10 @@ def params_b(model: str) -> float | None:
     return size_b(model)
 
 
-TRAIN_GPUS = ("B200", "H200", "H100", "A100-80GB", "L40S")
-"""The GPUs OpenTrain's own loop trains on, fastest first (``hardware.SPEED``)."""
+TRAIN_GPUS = ("B200", "H200", "H100", "A100-80GB", "L40S", "A10", "L4")
+"""The GPUs a run may train on, fastest first (``hardware.SPEED``): each that holds the run (``fit``) is priced by
+its time to finish (``hardware.options``), so a smaller, cheaper GPU is chosen only when it finishes within the
+person's time for less; without a time, the soonest to finish."""
 
 
 def train_gpu(model: str, max_tokens: int | None = None) -> list[str]:
@@ -91,21 +93,24 @@ def train_gpu(model: str, max_tokens: int | None = None) -> list[str]:
 
 
 def loop_gpu(model: str, method: str, teacher: str | None = None, max_tokens: int | None = None,
-             seq_tokens: int | None = None) -> list[str]:
-    """The GPUs one run of OpenTrain's own loop fits on (``hardware.train_memory``: the policy, for the sampling
-    methods a vLLM sampler in its share of the GPU, and for distillation the teacher), fastest first. ``quote``
-    orders them by time to finish this run, start-up included, and prices each; the person's ``gpu`` replaces it.
-    When the estimate says none holds it, the biggest GPU (``fit_warning`` says why): the estimate is a rule of
-    thumb, so it warns and never refuses."""
-    return fit(model, method, teacher, max_tokens, seq_tokens)[0]
+             seq_tokens: int | None = None, framework: str = "own", measured: dict[str, Any] | None = None
+             ) -> list[str]:
+    """The GPUs one run of ``framework``'s loop fits on (``hardware.train_memory``: the policy, for the sampling
+    methods a vLLM sampler in its share of the GPU, and for distillation the teacher; ``measured``: what a run of
+    it measured in this project), fastest first. ``quote`` orders them by time to finish this run, start-up
+    included, and prices each; the person's ``gpu`` replaces it. When the estimate says none holds it, the biggest
+    GPU (``fit_warning`` says why): the estimate is a rule of thumb, so it warns and never refuses."""
+    return fit(model, method, teacher, max_tokens, seq_tokens, framework, measured)[0]
 
 
 def fit(model: str, method: str, teacher: str | None = None, max_tokens: int | None = None,
-        seq_tokens: int | None = None) -> tuple[list[str], str | None]:
+        seq_tokens: int | None = None, framework: str = "own", measured: dict[str, Any] | None = None
+        ) -> tuple[list[str], str | None]:
     """``loop_gpu``'s GPUs, and a warning when the memory estimate says no single GPU holds the run."""
     from opentrain.recipes import hardware
 
-    need = hardware.train_memory(model, method, teacher if method == "opd" else None, max_tokens, seq_tokens)
+    need = hardware.train_memory(model, method, teacher if method == "opd" else None, max_tokens, seq_tokens,
+                                 framework=framework, measured=measured)
     fits = [g for g in TRAIN_GPUS if hardware.train_fits(g, need)]
     if fits:
         return fits, None
@@ -119,8 +124,18 @@ def fit(model: str, method: str, teacher: str | None = None, max_tokens: int | N
 
 
 def fit_warning(model: str, method: str, teacher: str | None = None, max_tokens: int | None = None,
-                seq_tokens: int | None = None) -> str | None:
-    return fit(model, method, teacher, max_tokens, seq_tokens)[1]
+                seq_tokens: int | None = None, framework: str = "own", measured: dict[str, Any] | None = None
+                ) -> str | None:
+    return fit(model, method, teacher, max_tokens, seq_tokens, framework, measured)[1]
+
+
+def ranked(spec: TrainSpec) -> bool:
+    """Nobody chose the GPU, and the loop runs on one: the GPUs that hold the run go in order of time to finish
+    (cheapest within the person's time), whichever framework trains."""
+    if spec.extra.get("gpu") or spec.extra.get("gpus"):
+        return False
+    fw = external(framework_of(spec, "modal"))
+    return fw is None or fw.gpus_per_job == 1
 
 
 SETUP_S = {"sft": 180, "loop": 360}
@@ -205,8 +220,8 @@ def gpu_seconds(spec: TrainSpec, rows: list[dict[str, Any]]) -> float:
     return b["setup_s"] + b["sample_s"] + b["train_s"] + b["teacher_s"]
 
 
-def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[str, Any]] | None = None
-          ) -> dict[str, Any]:
+def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[str, Any]] | None = None,
+          jobs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """What the run should cost, and why: the time breakdown, minutes and dollars on each GPU Modal may run it on
     (``opentrain.recipes.hardware``), and the dollars counted while it runs. Modal starts it on the first of those GPUs
     with capacity, so the hold is that GPU's price for its own time, plus ``PAD``; each other GPU is priced for its
@@ -214,7 +229,11 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
     on a dearer GPU costs more than the hold, and the agent is told once it passes the estimate. A passed smoke run of the
     same settings
     (``smoke``: its ``seconds_per_step`` and ``gpu``) replaces the throughput estimate with measured speed, for
-    every method."""
+    every method.
+
+    A job that names no framework runs on the default one where it runs the job as asked (``frameworks.resolved``),
+    said in ``framework``; ``jobs``: this project's job records, whose measured memory sizes the GPUs
+    (``hardware.measured_need``) and whose earlier fallbacks keep a model on the own loop."""
     from opentrain.recipes import hardware
 
     rows = _rows(spec.data) if rows is None else rows
@@ -222,13 +241,16 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
             is_trace(r) or r.get("tools") or any(m.get("tool_calls") for m in r.get("messages") or []) for r in rows):
         raise ValueError(f"{spec.method} samples single-turn answers; this training set has agent traces or tool "
                          "calls, which train with sft (or rebuild the set from single-turn rows)")
+    spec, chosen = resolved(spec, "modal", rows, jobs)
+    fw_name = framework_of(spec, "modal")
+    measured_mem = hardware.measured_need(jobs, spec.base_model, spec.method, fw_name, spec.max_tokens)
     b = breakdown(spec, rows)
     weighted = spec.method == "sft" and any("advantage" in row for row in rows)
     if weighted:
         b["steps"] = 1
         smoke = None  # a supervised smoke run measures a different update
-    gpus = job_gpus(spec)
-    ranked = not (external(framework_of(spec, "modal")) or spec.extra.get("gpu"))  # nobody chose: by time to finish
+    gpus = job_gpus(spec, jobs)
+    by_time = ranked(spec)  # nobody chose: by time to finish
     sps = (smoke or {}).get("seconds_per_step")
     measured_on = (smoke or {}).get("gpu")
     before = None
@@ -248,7 +270,7 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
                             basis=(f"measured {before['tokens_per_s']:,} tokens/s: {before['evidence']}")
                             if before else None)
     within = spec.extra.get("max_minutes")  # the person's time: the cheapest GPU that finishes within it
-    if ranked:
+    if by_time:
         gpus = [o["gpu"] for o in hardware.order(opts, within)]  # else soonest to finish first
     first = next(o for o in opts if o["gpu"] == gpus[0])
     usd = round(first["usd"] * PAD, 4)
@@ -264,18 +286,29 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
             + ((f"cheapest of the GPUs that hold it and finish within the person's {float(within):.0f} min"
                 if first["minutes"] <= float(within) else
                 f"none finishes within the person's {float(within):.0f} min: soonest to finish of the GPUs that hold it")
-               if ranked and within else "soonest to finish of the GPUs that hold it" if ranked else "the GPU chosen")
+               if by_time and within else "soonest to finish of the GPUs that hold it" if by_time else "the GPU chosen")
             + ") "
             f"~{first['minutes']:.0f} min including ~{first['startup_min'] + b['setup_s'] / 60:.0f} min start-up, "
             f"${first['usd']:.2f}; holds ${usd:.2f} (+{round((PAD - 1) * 100)}%)"
             + ("; if Modal has it busy: " + ", ".join(f"{o['gpu']} ~{o['minutes']:.0f} min ${o['usd']:.2f}"
                                                       for o in others) if others else "")
             + (f"; {', '.join(assumed)}: pass gpu= to choose" if assumed else "") + ".")
-    tight = None if (external(framework_of(spec, "modal")) or spec.extra.get("gpu")) else fit_warning(
-        spec.base_model, spec.method, spec.extra.get("teacher"), spec.max_tokens, _seq_tokens(spec))
+    tight = fit_warning(spec.base_model, spec.method, spec.extra.get("teacher"), spec.max_tokens, _seq_tokens(spec),
+                        fw_name, measured_mem) if by_time else None
+    need = hardware.train_memory(spec.base_model, spec.method, spec.extra.get("teacher"), spec.max_tokens,
+                                 _seq_tokens(spec), framework=fw_name, measured=measured_mem)
+    loop = (f"trains with {fw_name}" + (" (default; OpenTrain's own loop if it fails before its first step)"
+                                        if chosen["default"] and fw_name != "own" else "")
+            if fw_name != "own" else "trains with OpenTrain's own loop"
+            + (f" ({chosen['why']})" if chosen["default"] and chosen.get("why", "").startswith("own loop:") else ""))
+    note += (f" {loop[0].upper() + loop[1:]}; memory ~{need['trainer_gb'] + need['sampler_gb']:.0f} GB "
+             f"({need['basis']}).")
     if tight:
         note += f" Warning: {tight}."
     return {"usd": usd, "gpus": gpus, "minutes": first["minutes"], "steps": b["steps"],
+            "framework": {**chosen, "name": fw_name, "said": loop},
+            "memory": {"trainer_gb": round(need["trainer_gb"], 1), "sampler_gb": round(need["sampler_gb"], 1),
+                       "basis": need["basis"]},
             **({"assumed": assumed} if assumed else {}), **({"warning": tight} if tight else {}),
             "basis": "measured by the smoke run" if sps else f"measured on an earlier run of this model ({before['match']})"
             if before else "throughput rules of thumb (the run measures itself once it starts)",
@@ -413,7 +446,14 @@ class ModalBackend:
 
     def quote(self, spec: TrainSpec, smoke: dict[str, Any] | None = None) -> dict[str, Any]:
         check("modal", spec)
-        return quote(spec, smoke)
+        return quote(spec, smoke, jobs=self.jobs())
+
+    def jobs(self) -> list[dict[str, Any]]:
+        """This project's job records (what its runs measured, and any default that failed before training)."""
+        try:
+            return self.store.jobs()
+        except (OSError, ValueError):
+            return []
 
     def launch(self, spec: TrainSpec) -> str:
         check("modal", spec)
@@ -422,15 +462,18 @@ class ModalBackend:
             raise RuntimeError(f"modal backend unavailable: {why}")
         if not Path(spec.data).is_file():
             raise FileNotFoundError(f"training data {spec.data} does not exist")
-        gpus = job_gpus(spec)
-        if not (external(framework_of(spec, "modal")) or spec.extra.get("gpu")):
+        jobs = self.jobs()
+        if not named(spec):  # the default framework where it runs the job as asked, as the estimate said
+            spec, _ = resolved(spec, "modal", _rows(spec.data), jobs)
+        gpus = job_gpus(spec, jobs)
+        if ranked(spec):
             try:  # the GPUs that hold it, soonest to finish this run first, as the estimate ordered them
-                gpus = quote(spec)["gpus"]
+                gpus = quote(spec, jobs=jobs)["gpus"]
             except ValueError:
                 pass
         fw = framework_of(spec, "modal")
-        job = self.store.new(self.name, spec, detail=f"starting {'' if fw == 'own' else fw + ' '}on Modal ({gpus[0]})",
-                             gpu=gpus, framework=fw)
+        how = "" if fw == "own" else f"{fw} (default) " if chosen_by_default(spec) else fw + " "
+        job = self.store.new(self.name, spec, detail=f"starting {how}on Modal ({gpus[0]})", gpu=gpus, framework=fw)
         self.store.spawn("opentrain.recipes.backends.modal_backend", job["job_id"])
         return job["job_id"]
 
@@ -458,11 +501,14 @@ class ModalBackend:
         return request_stop(job_id)
 
 
-def job_gpus(spec: TrainSpec) -> list[str]:
-    """The GPUs a job asks Modal for, in order: the framework's choice, or one sized for OpenTrain's loop."""
+def job_gpus(spec: TrainSpec, jobs: list[dict[str, Any]] | None = None) -> list[str]:
+    """The GPUs a job asks Modal for, in order: the framework's choice, or one sized for OpenTrain's loop (by what a
+    run of it measured in this project, ``jobs``, when one did)."""
+    from opentrain.recipes.hardware import measured_need
+
     fw = external(framework_of(spec, "modal"))
     if fw:
-        return fw.gpus(spec)
+        return fw.gpus(spec, jobs)
     if spec.extra.get("gpu"):  # the person's choice (``train gpu`` or job_start's gpu): one name or a list
         g = spec.extra["gpu"]
         if isinstance(g, str):
@@ -470,7 +516,8 @@ def job_gpus(spec: TrainSpec) -> list[str]:
 
             return gpu_list(g)
         return list(g)
-    return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"), spec.max_tokens, _seq_tokens(spec))
+    return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"), spec.max_tokens, _seq_tokens(spec),
+                    measured=measured_need(jobs, spec.base_model, spec.method, "own", spec.max_tokens))
 
 
 def _seq_tokens(spec: TrainSpec) -> int | None:
@@ -685,7 +732,69 @@ def _budget_seconds(cap: float | None, gpus: list[str]) -> str:
     return str(seconds)
 
 
+_OOM = re.compile(r"out of memory|OutOfMemory|CUDA error: out of memory|Killed", re.I)
+_DATA = re.compile(r"\b(rows?|training set|dataset|grader|single-turn|answer tokens|teacher|lora_target|"
+                   r"extra\.packages|spend limit)\b", re.I)
+"""Failures the own loop would hit as well (the data, the grader, the person's pins or limit): never a reason to
+retry on another loop."""
+
+
+def fallback_reason(job: dict[str, Any], exc: BaseException) -> str | None:
+    """The first line of why a default framework's job failed, when it failed before its first training step for a
+    reason of its own (installing, importing, loading or compiling): the own loop then runs it once instead. None
+    for a framework the job named, a job that trained a step, ran out of memory, or failed on its data."""
+    extra = (job.get("spec") or {}).get("extra") or {}
+    if not extra.get("framework_default") or job.get(FALLBACK_KEY) or job.get("state") == "cancelled":
+        return None
+    if (job.get("runtime") or {}).get("clock") or job.get("progress") or job.get("loss") is not None:
+        return None
+    text = str(exc)
+    if _OOM.search(text) or _DATA.search(text):
+        return None
+    return next((ln.strip() for ln in text.splitlines() if ln.strip()), type(exc).__name__)[:300]
+
+
 def run(store: JobStore, job: dict[str, Any]) -> None:
+    """Train the job on Modal. A default framework that fails before its first step (``fallback_reason``) is
+    retried once on OpenTrain's own loop, in the same job: the job and its result say so."""
+    try:
+        _run(store, job)
+    except Exception as exc:  # noqa: BLE001 - an image that would not build fails here too, before any app
+        jid = job["job_id"]
+        now = store.load(jid)
+        why = fallback_reason(now, exc)
+        if why is None or store.cancel_requested(jid):
+            raise
+        from dataclasses import replace
+
+        spec = spec_from_dict(now["spec"])
+        own = replace(spec, framework="", extra={k: v for k, v in spec.extra.items()
+                                                 if k not in ("framework", "framework_default")})
+        gpus = job_gpus(own, store.jobs())
+        if ranked(own):
+            try:
+                gpus = quote(own, jobs=store.jobs())["gpus"]
+            except ValueError:
+                pass
+        note = f"{spec.framework} failed before training: {why}; retried with own loop"
+        store.log(jid, note)
+        store.update(jid, spec=spec_to_dict(own), framework="own", gpu=gpus, modal_app=None, modal_call=None,
+                     detail=f"{note} · starting on Modal ({gpus[0]})",
+                     **{FALLBACK_KEY: {"from": spec.framework, "to": "own", "error": why, "note": note}})
+        _run(store, store.load(jid), carried_usd=float(now.get("cost_usd") or 0.0))
+
+
+def _trained_with(spec: TrainSpec, job: dict[str, Any]) -> str:
+    """What the job's status says trained it: ``trained with unsloth (default)``, or the own loop after a default
+    that failed before training."""
+    fw = framework_of(spec, "modal")
+    if fw != "own":
+        return f"trained with {fw}" + (" (default)" if chosen_by_default(spec) else "")
+    fb = job.get(FALLBACK_KEY) or {}
+    return f"trained with own loop ({fb['note']})" if fb.get("note") else "trained with own loop"
+
+
+def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0) -> None:
     import modal
 
     jid = job["job_id"]
@@ -722,7 +831,9 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         _packages_fit(store, jid, pins, stack)
     store.log(jid, f"{len(rows)} examples; {spec.method} on {spec.base_model}"
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
-    st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None, "pre_usd": 0.0}
+    # pre_usd: what came before this GPU ran: a kernel check, or an attempt on another loop that failed to start
+    st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None,
+                          "pre_usd": float(carried_usd)}
     # the function's time limit: the hang limit, or the person's limit when that buys less time (_budget_seconds)
     timeout = getattr(mod, "LOOP_TIMEOUT_S" if fw or fn is not mod.train else "TRAIN_TIMEOUT_S", None)
 
@@ -804,13 +915,22 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
             if budget and int(budget) == timeout:  # the person's limit set the time cap, not the hang limit
                 capped += f" (the time the ${float(cap):.2f} left under the person's spend limit buys)"
             part = partial_run(ev, st)
+            layers = ev.get("adapter_layers") or {}
+            if layers.get("note"):
+                store.log(jid, layers["note"])
+            said = _trained_with(spec, job) + (f" · {layers['note']}" if layers.get("ok") else "")
+            warn = f"Warning: {layers['note']} · " if layers.get("ok") is False else ""
             early = (f"{part['note']}" + (f"; {capped}" if ev.get("stopped_at_cap") else "") + ", adapter kept · "
                      if part else f"{capped} · " if ev.get("stopped_at_cap") else "")
             store.update(jid, state="succeeded", progress=part["progress"] if part else 1.0,
                          checkpoint=f"modal://{jid}", cost_usd=cost,
                          adapter_rank=spec.lora_rank, stopped_early=bool(ev.get("stopped_early")),
                          **({"partial": {k: part[k] for k in ("step", "of", "why")}} if part else {}),
-                         detail=f"{early}done in {round(ev['seconds'] / 60, 1)} min on {gpu} · ${cost:.2f}")
+                         **({"adapter_layers": {k: layers[k] for k in ("ok", "matched", "of", "renamed", "note")
+                                                if k in layers}} if layers else {}),
+                         trained_with=said.split(" · ")[0],
+                         detail=f"{warn}{early}done in {round(ev['seconds'] / 60, 1)} min on {gpu} · ${cost:.2f} · "
+                                f"{said}")
             return True
         return False
 
@@ -842,7 +962,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                                  daemon=True).start()
                 try:
                     if not fw:
-                        st["pre_usd"] = _kernels_ready(store, jid, mod, spec)
+                        st["pre_usd"] += _kernels_ready(store, jid, mod, spec)
                     if hasattr(fn, "spawn"):
                         # spawned, then followed through its event log: the run goes on when this machine
                         # sleeps or loses its network (a streamed call is cancelled when the client goes quiet)

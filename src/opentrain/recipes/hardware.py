@@ -79,20 +79,76 @@ def model_memory(model_id: str) -> dict[str, Any]:
     return {"params_b": p, "weights_gb": float(weights), "kv_per_token": float(kv), "assumed": assumed}
 
 
+FRAMEWORK_MEMORY = {
+    # Unsloth (unsloth.ai/docs, Qwen3.5 and LoRA guides): its gradient checkpointing offloads the kept activations
+    # (~30% less memory) and its fused, chunked cross-entropy never holds the whole sequence's float32 logits and
+    # their gradient at once. Its Qwen3.5 guide's figures (bf16 LoRA: 4B ~10 GB, 9B ~22 GB at 2048 tokens) sit at or
+    # under what this gives with these shares.
+    "unsloth": {"activations": 0.7, "logits": 0.15},
+}
+"""Per training loop, the share of OpenTrain's own loop's activation and logit memory it keeps (rules of thumb from
+the framework's docs; a loop not listed counts as OpenTrain's). A run that measured itself replaces them
+(``measured_need``)."""
+
+
+def measured_need(jobs: list[dict[str, Any]] | None, model_id: str, method: str, framework: str,
+                  max_tokens: int | None = None) -> dict[str, Any] | None:
+    """What a run of this model, method and loop measured of itself in this project (a smoke run or a job's steps:
+    the job's ``runtime.peak_memory_gb`` and micro-batch): ``{trainer_gb, gpu, job_id, peak_gb, device_batch}`` for
+    the newest one that trained at least as long a sequence, or None. The peak is scaled to one sequence a step
+    (``train_memory`` sizes for a micro-batch of one): the model's weights stay, the rest divides by the micro-batch
+    it ran with. Only for SFT: a sampling run's peak includes the share of the GPU vLLM reserved, which is set by
+    the GPU, not by the run."""
+    if method != "sft" or not jobs:
+        return None
+    want = int(max_tokens or 16384)
+    for j in sorted(jobs, key=lambda j: str(j.get("created_at") or ""), reverse=True):
+        spec = j.get("spec") or {}
+        rt = j.get("runtime") or {}
+        peak = rt.get("peak_memory_gb")
+        if not isinstance(peak, (int, float)) or peak <= 0 or spec.get("base_model") != model_id:
+            continue
+        if str(spec.get("method") or "sft") != method:
+            continue
+        fw = str(j.get("framework") or spec.get("framework") or "own")
+        if fw != framework:
+            continue
+        if int(spec.get("max_tokens") or 16384) < want:
+            continue
+        db = (rt.get("settings") or {}).get("device_batch")
+        db = int(db) if isinstance(db, (int, float)) and db >= 1 else 1
+        fixed = model_memory(model_id)["weights_gb"] * 1.05
+        one = fixed + max(0.0, float(peak) - fixed) / db
+        return {"trainer_gb": round(one * 1.1 + CUDA_GB, 2), "gpu": gpu_key(rt.get("device") or j.get("device")),
+                "job_id": j.get("job_id"), "peak_gb": float(peak), "device_batch": db}
+    return None
+
+
 def train_memory(model_id: str, method: str = "sft", teacher: str | None = None, max_tokens: int | None = None,
-                 seq_tokens: int | None = None, sampler_share: float | None = None) -> dict[str, Any]:
-    """GB a LoRA run of OpenTrain's own loop needs on one GPU: ``trainer_gb`` (bf16 weights, the adapter and its
-    optimizer, activations with checkpointing and the logits for the longest trained sequence, a distillation
-    teacher's weights) and, for the sampling methods, ``sampler_gb`` (vLLM's weights and KV cache for one
-    ``max_tokens`` sequence), which must fit in its ``sampler_share`` of the GPU (``gpu_train``: 0.3, 0.25 for
-    distillation). The longest trained sequence: ``max_tokens`` for SFT; for the sampling methods a prompt and its
-    sampled answer (``seq_tokens``, else at most 4096)."""
+                 seq_tokens: int | None = None, sampler_share: float | None = None, framework: str = "own",
+                 measured: dict[str, Any] | None = None) -> dict[str, Any]:
+    """GB a LoRA run needs on one GPU: ``trainer_gb`` (bf16 weights, the adapter and its optimizer, activations with
+    checkpointing and the logits for the longest trained sequence, a distillation teacher's weights) and, for the
+    sampling methods, ``sampler_gb`` (vLLM's weights and KV cache for one ``max_tokens`` sequence), which must fit
+    in its ``sampler_share`` of the GPU (``gpu_train``: 0.3, 0.25 for distillation). The longest trained sequence:
+    ``max_tokens`` for SFT; for the sampling methods a prompt and its sampled answer (``seq_tokens``, else at most
+    4096). ``framework``: the loop that trains, whose activation and logit memory differ (``FRAMEWORK_MEMORY``);
+    ``measured``: what a run of it measured in this project (``measured_need``), which replaces the trainer's rule
+    of thumb (``basis`` says which was used)."""
     m = model_memory(model_id)
     tokens = int(max_tokens or 16384)
     trained = tokens if method == "sft" else min(tokens, int(seq_tokens or 4096))
-    act = trained * (LOGIT_BYTES + ACT_PER_B * m["params_b"]) / 1e9
+    share = FRAMEWORK_MEMORY.get(framework, {})
+    act = trained * (LOGIT_BYTES * share.get("logits", 1.0) + ACT_PER_B * m["params_b"] * share.get("activations", 1.0)
+                     ) / 1e9
     trainer = m["weights_gb"] * 1.1 + act + CUDA_GB
-    out = {"trainer_gb": trainer, "sampler_gb": 0.0, "sampler_share": 0.0, "assumed": list(m["assumed"])}
+    basis = "rule of thumb for " + (framework if framework in FRAMEWORK_MEMORY else "OpenTrain's loop")
+    if measured and measured.get("trainer_gb"):
+        trainer = float(measured["trainer_gb"])
+        basis = (f"measured: peak {measured['peak_gb']} GB at micro-batch {measured['device_batch']} on "
+                 f"{measured.get('gpu') or 'its GPU'} (job {measured.get('job_id')})")
+    out = {"trainer_gb": trainer, "sampler_gb": 0.0, "sampler_share": 0.0, "assumed": list(m["assumed"]),
+           "basis": basis}
     if method == "opd" and teacher:
         t = model_memory(teacher)
         out["trainer_gb"] += t["weights_gb"] * 1.05 + trained * LOGIT_BYTES / 2 / 1e9  # its forward's logits, no grad

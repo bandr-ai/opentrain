@@ -56,6 +56,19 @@ def training_token_cap(base_model: str, trainer: str, requested: int | None = No
     return value
 
 
+def _with_framework(spec: TrainSpec, trainer: str, chosen: dict[str, Any]) -> TrainSpec:
+    """The spec with the framework its estimate settled on by default (``frameworks.resolved``), so the launch,
+    the worker and the run's record all name the loop that trains."""
+    from dataclasses import replace
+
+    from opentrain.recipes.frameworks import NATIVE, named
+
+    name = chosen.get("name")
+    if named(spec) or not chosen.get("default") or not name or name == NATIVE.get(trainer, "own"):
+        return spec
+    return replace(spec, framework=name, extra={**spec.extra, "framework_default": chosen.get("why") or "default"})
+
+
 def _manifest(data: Path) -> dict[str, Any]:
     try:
         m = json.loads(data.with_name("manifest.json").read_text())
@@ -496,6 +509,8 @@ class RunService:
                                    "method": method, "extra": settings if extra is not None else None,
                                    "batch_size": batch_size}.items()
                  if v is not None}}
+        if "learning_rate" not in kw and self.tf.trainer == "modal":  # none set: a framework may use its docs' rate
+            kw["extra"] = {**(kw.get("extra") or {}), "learning_rate_default": True}
         meta = _manifest(data)
         if (kw.get("extra") or {}).get("thinking") and not meta.get("dataset"):
             raise ToolError("thinking is off for coding runs: their tasks are scored (pi, thinking off) and the "
@@ -532,6 +547,7 @@ class RunService:
                 q = backend.quote(spec, measured)
                 est, note, minutes = q["usd"], q["note"], q.get("minutes")
                 spec = _with_hints(spec, q.get("breakdown") or {})
+                spec = _with_framework(spec, self.tf.trainer, q.get("framework") or {})
             else:
                 est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:

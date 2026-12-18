@@ -1,9 +1,17 @@
 """Unsloth on the GPU: every method OpenTrain trains on a GPU with TRL, on a model Unsloth loaded and wrapped.
 SFT with ``SFTTrainer``, RL with ``GRPOTrainer`` sampling from Unsloth's own vLLM engine in the same process
 (``fast_inference``: one copy of the weights, the LoRA applied in place), OPD with ``GKDTrainer``. The settings
-are TRL's runner's (``trl_run``), so a recipe means the same thing under both; only the loader differs. See
-``frameworks/unsloth.py``. ``unsloth`` is imported before transformers, TRL and PEFT: it patches them as it
-loads, and warns that training is slower otherwise."""
+are TRL's runner's (``trl_run``), so a recipe means the same thing under both; the loader and what Unsloth's docs
+set differ. See ``frameworks/unsloth.py``. ``unsloth`` is imported before transformers, TRL and PEFT: it patches
+them as it loads, and warns that training is slower otherwise.
+
+As Unsloth's docs set it (unsloth.ai/docs: models/qwen3.5/fine-tune, fine-tuning-llms-guide/lora-hyperparameters-guide,
+reinforcement-learning-rl-guide), unless the recipe sets it: LoRA on q,k,v,o,gate,up,down (the ones the model has),
+alpha 2r, dropout 0, bias none, ``use_gradient_checkpointing="unsloth"`` (and the trainer's own switch off, so it
+is not replaced), weight decay 0.01, 5% warmup, the guide's learning rate only when none was set; the loss on the
+answers only (``common.answer_only``: what ``train_on_responses_only`` does, from the model's own template); RL
+loads with ``fast_inference`` and, when that fails, again without it; QLoRA where a model guide advises against it
+runs as asked with the guide's warning. Kept from OpenTrain: no packing, fused AdamW."""
 
 from __future__ import annotations
 
@@ -31,10 +39,53 @@ def kernels(spec: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
+DOCS_TARGETS = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+"""The layers Unsloth's LoRA guide trains (unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide):
+every attention and MLP projection, for a recipe that names no lora_target."""
+
+QLORA_ADVISED_AGAINST = (
+    (("qwen3.5", "qwen3_5"), "Unsloth's Qwen3.5 guide advises against QLoRA (4-bit) for Qwen3.5, dense or MoE, because "
+                             "of higher quantization differences; bf16 LoRA is its recommendation "
+                             "(unsloth.ai/docs/models/qwen3.5/fine-tune)"),
+)
+"""What Unsloth's own model guides say about 4-bit QLoRA on a family: said when a run asks for it, never refused."""
+
+
+def _qlora_warning(model_id: str, model_type: str | None) -> str | None:
+    names = (model_id or "").lower(), (model_type or "").lower()
+    return next((why for keys, why in QLORA_ADVISED_AGAINST if any(k in n for k in keys for n in names)), None)
+
+
+def _model_type(model) -> str | None:
+    return getattr(getattr(model, "config", None), "model_type", None)
+
+
+def targets(spec: dict[str, Any], model) -> Any:
+    """LoRA's target modules: the recipe's lora_target when it names one, else the projections Unsloth's guide trains
+    (``DOCS_TARGETS``) that this model has; a model with none of those names trains every linear layer."""
+    extra = spec.get("extra") or {}
+    if extra.get("lora_target") not in (None, ""):
+        return common.lora_targets(spec)
+    try:
+        have = {n.rsplit(".", 1)[-1] for n, _ in model.named_modules()}
+    except Exception:  # noqa: BLE001 - a model that does not list its modules: the guide's list as it is
+        return list(DOCS_TARGETS)
+    found = [t for t in DOCS_TARGETS if t in have]
+    return found or "all-linear"
+
+
+def _from_pretrained(kw: dict[str, Any]):
+    from unsloth import FastLanguageModel
+
+    return FastLanguageModel.from_pretrained(**kw)
+
+
 def load(spec: dict[str, Any], s: dict[str, Any]):
-    """The model and tokenizer from Unsloth's loader, LoRA attached. 16-bit LoRA unless extra.load_in_4bit
-    (QLoRA). RL also starts Unsloth's vLLM engine on the same weights (extra.fast_inference false: TRL starts
-    its own colocated vLLM instead)."""
+    """The model and tokenizer from Unsloth's loader, LoRA attached as Unsloth's guides set it: 16-bit LoRA unless
+    extra.load_in_4bit (QLoRA, with the model guide's warning when it advises against it), rank-sized alpha,
+    dropout 0, no bias, Unsloth's own gradient checkpointing. RL also starts Unsloth's vLLM engine on the same
+    weights (``fast_inference``); when loading with it fails, the run says why and loads again without it (TRL
+    then samples on its own colocated vLLM). extra.fast_inference false skips the engine."""
     from unsloth import FastLanguageModel
 
     extra = spec.get("extra") or {}
@@ -43,23 +94,58 @@ def load(spec: dict[str, Any], s: dict[str, Any]):
     kw: dict[str, Any] = {"model_name": spec["base_model"], "max_seq_length": int(spec["max_tokens"]),
                           "dtype": None, "load_in_4bit": four, "load_in_16bit": not four, "full_finetuning": False}
     fast = spec["method"] == "rl" and extra.get("fast_inference", True) is not False
+    fell_back = None
     if fast:
-        kw.update(fast_inference=True, max_lora_rank=r, gpu_memory_utilization=float(s.get("vllm_memory", 0.5)))
-    model, tokenizer = FastLanguageModel.from_pretrained(**kw)
-    targets: dict[str, Any] = {"target_modules": common.lora_targets(spec)}
+        try:
+            model, tokenizer = _from_pretrained({**kw, "fast_inference": True, "max_lora_rank": r,
+                                                 "gpu_memory_utilization": float(s.get("vllm_memory", 0.5))})
+        except Exception as e:  # noqa: BLE001 - said, then loaded the way Unsloth's guides load such models
+            if "out of memory" in str(e).lower():
+                raise
+            fell_back = f"{type(e).__name__}: {str(e).splitlines()[0][:300] if str(e) else ''}"
+            common.log(f"Unsloth could not load {spec['base_model']} with its vLLM engine (fast_inference): "
+                       f"{fell_back}; loading with fast_inference=False, as its RL guide does for models its engine "
+                       "does not run (sampling on TRL's colocated vLLM)")
+            _free()
+            fast = False
+    if not fast:
+        model, tokenizer = _from_pretrained(kw)
+    if four and (why := _qlora_warning(spec["base_model"], _model_type(model))):
+        common.log(f"warning: 4-bit QLoRA as asked; {why}")
+        common.emit("notice", text=why)
+    lora: dict[str, Any] = {"target_modules": targets(spec, model)}
     if fast and _has_vision(model):
         # vLLM applies LoRA to the language layers only, so when Unsloth's engine samples, a vision-language base's
         # adapter skips its vision tower. Named by family: Unsloth reads "all-linear" as every family, vision too;
         # a list of modules becomes the nearest families (its attention names, its MLP names)
         switches = common.lora_switches(spec)
-        targets = {"target_modules": None, "finetune_vision_layers": False, "finetune_language_layers": True,
-                   "finetune_attention_modules": switches.get("train_attn", True),
-                   "finetune_mlp_modules": switches.get("train_mlp", True)}
+        lora = {"target_modules": None, "finetune_vision_layers": False, "finetune_language_layers": True,
+                "finetune_attention_modules": switches.get("train_attn", True),
+                "finetune_mlp_modules": switches.get("train_mlp", True)}
+    alpha = int(extra.get("lora_alpha") or 2 * r)  # the guide: alpha = r or 2r; OpenTrain's loops use 2r
     model = FastLanguageModel.get_peft_model(
-        model, r=r, lora_alpha=2 * r, lora_dropout=0.0, bias="none",
+        model, r=r, lora_alpha=alpha, lora_dropout=float(extra.get("lora_dropout", 0.0)), bias="none",
         use_gradient_checkpointing=extra.get("gradient_checkpointing", "unsloth"),
-        random_state=int(extra.get("seed", 0)), **targets)
-    return model, tokenizer, {"load_in_4bit": four, "fast_inference": fast}
+        random_state=int(extra.get("seed", 0)), **lora)
+    how = {"load_in_4bit": four, "fast_inference": fast, "lora_alpha": alpha,
+           "lora_targets": lora["target_modules"] if lora["target_modules"] is not None else "language layers"}
+    if fell_back:
+        how["fast_inference_failed"] = fell_back
+    return model, tokenizer, how
+
+
+def _free() -> None:
+    """What a failed engine start left on the GPU, before loading again."""
+    import gc
+
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _has_vision(model) -> bool:
@@ -68,11 +154,15 @@ def _has_vision(model) -> bool:
 
 
 def sft(spec, rows, s, model, tokenizer, batch):
+    """TRL's SFTTrainer on Unsloth's model, the loss on the answers only: every row rendered by the model's own chat
+    template and masked to its assistant turns (``common.answer_only``), which is what Unsloth's
+    ``train_on_responses_only`` does, found from the template itself rather than from a family's marker strings,
+    and the same for tool calls and multi-turn traces."""
     import trl_run
     from datasets import Dataset
     from trl import SFTConfig, SFTTrainer
 
-    data = common.sft_examples(spec, rows, getattr(tokenizer, "tokenizer", tokenizer))
+    data = common.answer_only(spec, rows, getattr(tokenizer, "tokenizer", tokenizer))
     cfg = SFTConfig(num_train_epochs=spec["epochs"], per_device_train_batch_size=batch["device_batch"],
                     gradient_accumulation_steps=batch["accumulation"], lr_scheduler_type="cosine",
                     warmup_steps=0.05, max_length=int(spec["max_tokens"]), packing=False,
@@ -103,13 +193,25 @@ def gkd(spec, rows, s, model, tokenizer, batch):
                                  train_dataset=Dataset.from_list(data), callbacks=[cb]), trl_run
 
 
+LEARNING_RATE = {"sft": 2e-4, "rl": 5e-6, "opd": 5e-6}
+"""Unsloth's LoRA guide's starting learning rates (SFT 2e-4; RL, DPO and GRPO 5e-6), used only when neither the
+call nor the recipe set one (``extra.learning_rate_default``)."""
+
+
 def args(spec: dict[str, Any]) -> dict[str, Any]:
     import trl_run
 
+    extra = spec.get("extra") or {}
     out = trl_run.common_args(spec, {})
     out["output_dir"] = "/tmp/unsloth-out"
     # what every other OpenTrain path trains with: Unsloth's patched configs would switch to 8-bit AdamW
-    out["optim"] = (spec.get("extra") or {}).get("optim", "adamw_torch_fused")
+    out["optim"] = extra.get("optim", "adamw_torch_fused")
+    # Unsloth checkpoints the model itself (use_gradient_checkpointing="unsloth": activations offloaded, ~30% less
+    # memory); the trainer's own switch would put the plain transformers checkpointing back over it
+    out["gradient_checkpointing"] = False
+    out["weight_decay"] = float(extra.get("weight_decay", 0.01))  # the guide's recommended weight decay
+    if extra.get("learning_rate_default") and spec.get("method") in LEARNING_RATE:
+        out["learning_rate"] = LEARNING_RATE[spec["method"]]
     return out
 
 
@@ -149,7 +251,10 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
     trainer = make(trl_run.reporter(stopped))
     common.log(f"Unsloth {method}: {type(trainer).__name__} on {spec['base_model']}"
                + (" (4-bit QLoRA)" if how["load_in_4bit"] else " (16-bit LoRA)")
-               + (", sampling on Unsloth's vLLM engine" if how["fast_inference"] else ""))
+               + f", LoRA on {how['lora_targets']}, alpha {how['lora_alpha']}, Unsloth gradient checkpointing"
+               + (", sampling on Unsloth's vLLM engine" if how["fast_inference"] else "")
+               + (f", learning rate {trainer.args.learning_rate} (Unsloth's guide; none was set)"
+                  if extra.get("learning_rate_default") else ""))
     found, capped = common.durable(trainer, spec, out)  # saves on the volume; goes on from extra.resume_from
     resume = found[1] if found else None
 
@@ -175,7 +280,7 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
                                           "optim": trainer.args.optim, **how})
         train()
     trainer.save_model(out)
-    common.finish(out, method=method, steps=trainer.state.global_step, stopped_early=stopped[0],
+    common.finish(out, spec["base_model"], method=method, steps=trainer.state.global_step, stopped_early=stopped[0],
                   **({"stopped_at_cap": True, "step": trainer.state.global_step} if capped else {}),
                   **({"resumed_from": found[0]} if found else {}))
 

@@ -5,7 +5,8 @@ is the training loop on it: OpenTrain's own (``gpu_train`` + ``algorithm``), Tin
 outside ones (TRL, ART, SkyRL) that run on a Modal GPU. The two vary separately, so one framework can run
 on several trainers and a trainer can host more than one framework. A job names its framework with
 ``TrainSpec.framework`` (or ``extra["framework"]``, or the Trainfile's ``framework`` line); left empty, the
-trainer's own loop runs.
+trainer's default runs (``DEFAULT``: Unsloth on Modal wherever it runs the job as asked, ``default_for``), else its
+own loop.
 
 Each framework module declares ``capabilities(trainer) -> Capabilities | None``: which methods its loop
 runs there and which recipe options it applies. Everything that offers, checks or refuses training
@@ -52,7 +53,72 @@ def _spec(name: str):
 
 
 def framework_of(spec: TrainSpec, trainer: str) -> str:
-    return spec.framework or str((spec.extra or {}).get("framework") or "") or NATIVE.get(trainer, "own")
+    return named(spec) or NATIVE.get(trainer, "own")
+
+
+def named(spec: TrainSpec) -> str:
+    """The framework the job (or its recipe) names; empty when it names none."""
+    return spec.framework or str((spec.extra or {}).get("framework") or "")
+
+
+DEFAULT = {"modal": "unsloth"}
+"""The framework a trainer runs a job on when the job names none, wherever that framework runs the job as asked
+(``default_for``): Unsloth's loader and kernels (unsloth.ai/docs: ~1.5x faster and ~50% less memory than Flash
+Attention 2 for LoRA) under the same TRL trainers and recipe settings. Anywhere else, and as the fallback when it
+fails before its first step (``modal_backend.run``), the trainer's own loop."""
+
+FALLBACK_KEY = "framework_fallback"
+"""The job field that records a default framework that failed before training and the loop that ran instead."""
+
+
+def default_for(spec: TrainSpec, trainer: str, rows: list[dict[str, Any]] | None = None,
+                jobs: list[dict[str, Any]] | None = None) -> tuple[str, str]:
+    """``(framework, why)`` for a job that names no framework: ``DEFAULT[trainer]`` when its capabilities cover the
+    method and every recipe option the job sets (``check``), else the trainer's own loop, with the reason. Also the
+    own loop for what only it runs: weighted transcripts (agent RL), a start from an earlier adapter, ``own_loop``,
+    and for a resume, the loop that made the saves. ``jobs``: this project's job records; a model the default
+    failed to start on here before (``FALLBACK_KEY``) stays on the own loop."""
+    native = NATIVE.get(trainer, "own")
+    pick = DEFAULT.get(trainer)
+    if not pick or pick == native:
+        return native, ""
+    extra = spec.extra or {}
+    if extra.get("own_loop") or extra.get("init_from"):
+        return native, "own loop: the job starts from an earlier adapter or asks for OpenTrain's loop"
+    if rows and any("advantage" in r for r in rows):
+        return native, "own loop: weighted transcripts (agent RL) train only there"
+    if extra.get("resume_from"):
+        before = next((j for j in jobs or [] if j.get("job_id") == extra["resume_from"]), None)
+        was = str((before or {}).get("framework") or native)
+        return (was, f"{was}: the loop that made the saves it resumes from")
+    for j in jobs or []:
+        fb = j.get(FALLBACK_KEY) or {}
+        if fb.get("from") == pick and (j.get("spec") or {}).get("base_model") == spec.base_model:
+            return native, (f"own loop: {pick} failed before training on {spec.base_model} earlier in this project "
+                            f"({fb.get('error') or 'see job ' + str(j.get('job_id'))})")
+    try:
+        check(replace(spec, framework=pick), trainer)
+    except ValueError as exc:
+        return native, f"own loop: {pick} does not run this job as asked ({exc})"
+    return pick, f"{pick} (default): it runs {spec.method} on {trainer} with the recipe's settings"
+
+
+def resolved(spec: TrainSpec, trainer: str, rows: list[dict[str, Any]] | None = None,
+             jobs: list[dict[str, Any]] | None = None) -> tuple[TrainSpec, dict[str, Any]]:
+    """``spec`` with its framework settled, and ``{name, default, why}``: the one it names, else ``default_for``'s.
+    A default is written into the spec (``framework``, ``extra.framework_default``), so the launch, the worker and
+    the job record all run and say the same loop."""
+    if name := named(spec):
+        return spec, {"name": name, "default": False, "why": "named by the job or its recipe"}
+    name, why = default_for(spec, trainer, rows, jobs)
+    if name == NATIVE.get(trainer, "own"):
+        return spec, {"name": name, "default": True, "why": why or "the trainer's own loop"}
+    return (replace(spec, framework=name, extra={**(spec.extra or {}), "framework_default": why}),
+            {"name": name, "default": True, "why": why})
+
+
+def chosen_by_default(spec: TrainSpec) -> bool:
+    return bool((spec.extra or {}).get("framework_default"))
 
 
 def external(name: str):

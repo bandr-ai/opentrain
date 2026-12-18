@@ -172,6 +172,29 @@ def sft_examples(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=Non
     return out
 
 
+def answer_only(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=None) -> list[dict[str, Any]]:
+    """Every SFT row as ``input_ids`` + ``labels``, the loss on the assistant's tokens only: prompt-answer pairs
+    and agent traces alike, rendered by the model's own chat template and masked where the template put each
+    assistant turn (``gpu_train.trace_tokens``: found from the template's renders, so no family's marker strings
+    are assumed). A loader that tokenizes rows its own way (Unsloth's patched trainer) gets them already masked,
+    so the loss cannot fall back to the whole sequence. Refused when no row has an answer token left."""
+    import gpu_train
+
+    if tokenizer is None:
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(spec["base_model"])
+    data = [sft_row(r) for r in rows]
+    out = [ex for x in data for ex in gpu_train.trace_tokens(tokenizer, x, int(spec["max_tokens"]))]
+    seen = sum(len(ex["labels"]) for ex in out)
+    learned = sum(1 for ex in out for t in ex["labels"] if t != -100)
+    if not learned:
+        raise ValueError("no answer tokens to learn from: the chat template left no assistant turn in any row")
+    log(f"loss on the answers only: {learned:,} of {seen:,} tokens in {len(out)} examples from {len(data)} rows "
+        "(the model's chat template, masked to its assistant turns)")
+    return out
+
+
 def lora_targets(spec: dict[str, Any]):
     import gpu_train
 
@@ -225,15 +248,42 @@ def durable(trainer: Any, spec: dict[str, Any], out: str) -> tuple[tuple[int, st
     return found, capped
 
 
-def finish(out: str, **summary: Any) -> None:
+SPEC: dict[str, Any] = {}
+"""The job's spec, once ``main`` has read it (``finish`` checks the adapter against its base model)."""
+
+
+def adapter_layers(out: str, base: str | None) -> dict[str, Any] | None:
+    """The adapter's layer names against the checkpoint the serving engine loads, renamed when they differ only by
+    a module prefix (``adapter_names.align``), said in a log line and returned for the done event. Never fails the
+    run: a check that cannot run says so."""
+    if not base:
+        return None
+    try:
+        import adapter_names
+    except ImportError:  # an image without it
+        return None
+    try:
+        r = adapter_names.align(out, base)
+    except Exception as e:  # noqa: BLE001 - a check, never a reason to lose the adapter
+        r = {"ok": None, "note": f"the adapter's layer names were not checked ({type(e).__name__}: {e})"}
+    log(r["note"])
+    return r
+
+
+def finish(out: str, base: str | None = None, **summary: Any) -> None:
+    """The run's summary (in the done event), with the adapter checked and aligned to the served checkpoint."""
     if not Path(out, "adapter_config.json").is_file():
         raise RuntimeError(f"the framework finished without a PEFT adapter in {out}")
-    emit("summary", **summary)
+    layers = adapter_layers(out, base or SPEC.get("base_model"))
+    emit("summary", **summary, **({"adapter_layers": layers} if layers else {}))
 
 
 def main(fn: Callable[[dict[str, Any], list[dict[str, Any]], str], None], argv: list[str] | None = None) -> None:
     try:
-        fn(*load(argv or sys.argv))
+        spec, rows, out = load(argv or sys.argv)
+        SPEC.clear()
+        SPEC.update(spec)
+        fn(spec, rows, out)
     except Exception as exc:  # noqa: BLE001 - reported to OpenTrain, then the process fails
         emit("error", error=f"{type(exc).__name__}: {exc}", trace=traceback.format_exc()[-2000:])
         sys.exit(1)
