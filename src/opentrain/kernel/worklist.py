@@ -210,6 +210,13 @@ def person_said(project: Any, sid: str, quote: str) -> bool:
     words = " ".join(_words(quote))
     if len(words) < 6 and len(words.split()) < 2:
         return False
+    try:
+        from opentrain.kernel.requirements import quote_supported
+
+        if quote_supported(project, quote, _root(project, sid)):
+            return True
+    except Exception:  # noqa: BLE001 - fall back to the plain word match below
+        pass
     return any(f" {words} " in f" {' '.join(_words(m))} " for m in _person_messages(project, _root(project, sid)))
 
 

@@ -300,7 +300,7 @@ def read_predictions(path: Path) -> dict[str, Any]:
     for n, row in enumerate(jsonl.read(path), 1):
         if not isinstance(row, dict) or "id" not in row:
             raise FrozenError(f"{path.name} line {n}: each line is {{\"id\": <row id>, \"answer\": <any JSON>}}")
-        out[str(row["id"])] = row.get("answer")
+        out[str(row["id"])] = row["answer"] if "answer" in row else row.get("prediction")
     return out
 
 

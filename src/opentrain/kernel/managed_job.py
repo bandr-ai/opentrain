@@ -7,7 +7,7 @@ trains or predicts, whatever kind of model it is. Either way the job has:
 - an output folder (``OT_OUT`` in the script's environment). On Modal it is ``/vol/jobs/<key>`` on the
   ``opentrain`` volume, and its small files (``predictions.jsonl``, metrics, logs) are copied back to the local
   folder ``<state>/outputs/<key>`` when the job ends; weights stay on the volume;
-- an optional ``predictions.jsonl`` there: one JSON object a line, ``{"id": ..., "prediction": ...}``, one per
+- an optional ``predictions.jsonl`` there: one JSON object a line, ``{"id": ..., "answer": ...}``, one per
   input item. It is checked for that shape (never scored here) and its path is kept on the job
   (``job["predictions"]``) for OpenTrain's scoring to read;
 - its lineage (``job["lineage"]``): the inputs it read (paths with their hashes, or dataset ids), its code (the
@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 PREDICTIONS = "predictions.jsonl"
-"""The predictions file a job may write in its output folder: one ``{"id", "prediction"}`` object a line."""
+"""The predictions file a job may write in its output folder: one ``{"id", "answer"}`` object a line."""
 VOLUME = "opentrain"  # recipes/backends/opentrain_modal.py: the volume OpenTrain's Modal jobs write to
 HF_CACHE = "opentrain-hf-cache"
 REMOTE_ROOT = "/vol/jobs"
@@ -131,7 +131,7 @@ def check_predictions(path: Path) -> dict[str, Any] | None:
             except ValueError:
                 problems.append(f"line {n} is not JSON")
                 continue
-            if not isinstance(row, dict) or "id" not in row or "prediction" not in row:
+            if not isinstance(row, dict) or "id" not in row or ("answer" not in row and "prediction" not in row):
                 problems.append(f"line {n} has no id or no prediction")
                 continue
             key = json.dumps(row["id"], sort_keys=True)
@@ -149,7 +149,7 @@ def predictions_line(p: dict[str, Any] | None) -> str:
         return f"Predictions: {p['rows']} rows at {p['path']}, in the fixed format; OpenTrain's scoring reads them."
     why = "; ".join(p["problems"]) or "it is empty"
     return (f"Predictions at {p['path']} are not in the fixed format ({why}): one JSON object a line, "
-            '{"id": ..., "prediction": ...}, one per input item.')
+            '{"id": ..., "answer": ...}, one per input item.')
 
 
 # ---------------------------------------------------------------------------------------------------- Modal
