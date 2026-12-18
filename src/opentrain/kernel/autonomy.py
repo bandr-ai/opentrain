@@ -48,13 +48,27 @@ TURNED_ON = ("Autonomous mode is now on for this chat: the person will not appro
 
 KEEP_GOING = "About {left} of your time is left. Keep going: carry on, or improve the result toward the goal."
 REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are off. Write the final report from what "
-          "you already have, as exactly these four lines and nothing before them:\n"
+          "you already have, as exactly these five lines and nothing before them:\n"
           "**Best:** the best result, how much it improved on the start, and where it is\n"
+          "**Targets:** {targets}\n"
           "**Stopped:** what was stopped unfinished (or nothing)\n"
           "**Spent:** {spent}\n"
           "**Next:** the one thing you would do next with more time\n"
           "You may add a few short lines after them.")
 OUT_OF_TIME = "Not run: the time limit is up and the work is being stopped. Write your final report instead."
+def targets(project: Any, sid: str) -> str:
+    """The final report's targets line: the plan's own "done" (what good enough is), met, missed or not measured,
+    so a run that stopped short of it never reads as finished."""
+    try:
+        from opentrain.kernel.plan import show
+
+        done = ((show(project, sid) or {}).get("brief") or {}).get("done")
+    except Exception:  # noqa: BLE001 - the report is written without it
+        done = None
+    goal = f"the plan's goal ({done})" if done else "the goal you worked toward"
+    return f"{goal}: met, missed or not measured, each with the number that says so"
+
+
 TIMED_IDLE = 3  # replies in a row with no tool call before a timed run ends early: it has nothing left to try
 
 
