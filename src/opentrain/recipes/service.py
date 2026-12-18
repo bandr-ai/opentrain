@@ -484,11 +484,14 @@ class RunService:
                 est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
             raise ToolError(str(exc)) from None
-        rid, allocation = self.ledger.reserve_budget(est, f"training on {self.tf.trainer}", self.run.run_id)
-        if allocation is not None and self.tf.trainer == "modal":
+        rid, left = self.ledger.reserve_budget(est, f"training on {self.tf.trainer}", self.run.run_id)
+        # the person's limit: the run stops itself, adapter kept, when its real cost reaches what this chat had
+        # left under it; never at its own estimate
+        stops_at = left if left is not None and self.tf.trainer == "modal" else None
+        if stops_at is not None:
             from dataclasses import replace
 
-            spec = replace(spec, extra={**spec.extra, "spend_limit_usd": allocation})
+            spec = replace(spec, extra={**spec.extra, "spend_limit_usd": stops_at})
         try:
             job_id = backend.launch(spec)
         except Exception as exc:  # noqa: BLE001 - nothing started: nothing was spent, then report
@@ -502,7 +505,7 @@ class RunService:
                      # the one thinking setting it is trained with: its version is scored and served with it
                      thinking=thinking_for(spec.base_model, spec.extra.get("thinking")),
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot,
-                     recipe=recipe)
+                     recipe=recipe, **({"spend_limit_usd": stops_at} if stops_at is not None else {}))
         from opentrain.recipes.measured import shape
 
         return {"job_id": job_id, "estimate_usd": est, **({"estimate": note} if note else {}),
@@ -562,7 +565,9 @@ class RunService:
         out: dict[str, Any] = {"state": st.state, "progress": st.progress, "cost_usd": st.cost_usd,
                                "detail": st.detail, "logs": st.logs[-10:], "loss": st.loss,
                                "reward": st.reward, "metrics": dict(st.metrics or {}),
-                               "runtime": dict(getattr(st, "runtime", None) or {})}
+                               "runtime": dict(getattr(st, "runtime", None) or {}),
+                               **({"spend_limit_usd": launched["spend_limit_usd"]}
+                                  if launched.get("spend_limit_usd") is not None else {})}
         why = self._note(job_id, "cancel")
         if why and st.done:
             # who ended it and how, for the agent and the user: said only once the job has ended, so it is true
