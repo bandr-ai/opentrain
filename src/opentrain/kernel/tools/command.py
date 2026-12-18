@@ -13,7 +13,6 @@ and the agent is woken when it ends. ``attach_pid`` follows something already ru
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import signal
@@ -191,30 +190,43 @@ def _record(ctx: ToolContext, cost_usd: float | None, what: str) -> tuple[Any, s
 _MODAL_APP = re.compile(r"\b(ap-[A-Za-z0-9]{6,})\b|/deployed/([\w.-]+)")
 
 
-def remote_state(command: str | None, lines: list[str], cwd: Path) -> tuple[str, str] | None:
-    """What a detached launch left on the provider: ``(app, state)`` as the provider reports it ("stopped",
-    "deployed", "ephemeral (detached)"...), or None when it cannot be told. Modal only, from the app id or
-    deployed name the launch printed, through ``modal app list --json``."""
+def remote_state(command: str | None, lines: list[str],
+                 started: list[str] | tuple[str, ...] = ()) -> tuple[str, str] | None:
+    """What a detached launch left on the provider: ``(apps, state)``. The state is "stopped" once every app the
+    launch printed (its app id, or its deployed name) and every app in ``started`` (those the job's watch saw it
+    start) has stopped on the provider, else that of one still up ("deployed", "ephemeral (detached)"...). None
+    when it cannot be told. Modal only, through ``modal app list --json``. Modal gives no exit status for a
+    detached app, so "stopped" says it ended, not that it succeeded."""
     if not (paid_launch(command) or "").startswith("modal"):
         return None
-    found = [m for line in lines for m in _MODAL_APP.findall(line)]
-    if not found:
+    ids, names = set(started), set()
+    for line in lines:
+        for app_id, name in _MODAL_APP.findall(line):
+            if app_id:
+                ids.add(app_id)
+            else:
+                names.add(name)
+    if not ids and not names:
         return None
-    app_id, name = found[-1]
-    from opentrain.kernel.sandbox import wrap
+    from opentrain.serve.gpus import _modal_apps, modal_stopped
 
-    try:
-        r = subprocess.run(wrap(["modal", "app", "list", "--json"]), cwd=str(cwd), capture_output=True, text=True,
-                           timeout=60)
-        rows = json.loads(r.stdout) if r.returncode == 0 else []
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    mine = [x for x in rows if isinstance(x, dict) and (x.get("App ID") == app_id if app_id
-                                                        else x.get("Description") == name)]
+    mine = [x for x in _modal_apps() or [] if isinstance(x, dict)
+            and (x.get("app_id") in ids or x.get("description") in names)]
     if not mine:
         return None
-    live = [x for x in mine if "stop" not in str(x.get("State", "")).lower()]
-    return (app_id or name, str((live or mine)[0].get("State") or "").lower())
+    live = [x for x in mine if not modal_stopped(x.get("state"))]
+    if live:
+        return str(live[0].get("app_id") or live[0].get("description")), str(live[0].get("state") or "").lower()
+    return ", ".join(dict.fromkeys(str(x.get("app_id") or x.get("description")) for x in mine)), "stopped"
+
+
+def _ended_remote(rem: dict[str, Any], seconds: float) -> str:
+    """How a job that stood for detached work ended: the work stopped on the provider, unverified."""
+    first = rem["app"].split(", ")[0]
+    return (f"The launch exited 0 and {rem['app']} then stopped on the provider ({seconds:.0f}s in all). Modal "
+            "gives no exit status for a detached app, so whether that work succeeded was not seen here (an "
+            f"unverified end): read its own output (`modal app logs {first}`, or the files it wrote) before "
+            "relying on it")
 
 
 def _late(job: JobContext, expected_minutes: Any, seconds: float) -> None:
@@ -358,8 +370,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                         _check()
                         if time.time() - looked >= REMOTE_POLL:
                             looked = time.time()
-                            st = remote_state(command, _jobs(ctx).logs(job.job_id, 200), cwd)
-                            if st and "stop" in st[1]:
+                            st = remote_state(command, _jobs(ctx).logs(job.job_id, 200),
+                                              watch.claimed if watch is not None else ())
+                            if st and st[1] == "stopped":
                                 remote = st
                                 job.log(f"{st[0]} is {st[1]} on the provider")
                                 break
@@ -411,14 +424,12 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             raise RuntimeError(f"exit code {code or 0}, but the log ends in a crash: {crash}. Last log lines:\n"
                                + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)))
         return {"exit": code, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
-                **({"remote": {"app": remote[0], "state": remote[1]}} if remote else {})}
+                **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
 
     def summary(r: Any) -> str:
         tail = _jobs(ctx).logs(job["id"], TAIL)
         if rem := r.get("remote"):
-            head = (f"The launch exited 0 and {rem['app']} then stopped on the provider on its own "
-                    f"({r['seconds']:.0f}s in all). Whether that work succeeded was not seen here: read its own "
-                    f"output (`modal app logs {rem['app']}`, or the files it wrote) before relying on it")
+            head = _ended_remote(rem, r["seconds"])
         else:
             head = (f"Exit code {r.get('exit')}" if r.get("exit") is not None else "The process ended") + \
                 f" after {r['seconds']:.0f}s"
@@ -524,8 +535,17 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         prog = _Progress(job, workdir, None, None, None)
         pos = log_file.stat().st_size if log_file and log_file.exists() else 0  # lines before are in the log
         stop_meter = job.meter(per_hour / 3600) if per_hour else (lambda: None)
+        remote: tuple[str, str] | None = None
+        looked = 0.0  # it may have stopped on the provider while the server was down: the first look says
         try:
             while _alive(pid, group) or holding:
+                if holding and time.time() - looked >= REMOTE_POLL and not _alive(pid, group):
+                    looked = time.time()
+                    st = remote_state(j.get("command"), jobs.logs(j["id"], 200), j.get("modal_apps") or ())
+                    if st and st[1] == "stopped":
+                        remote = st
+                        job.log(f"{st[0]} is {st[1]} on the provider")
+                        break
                 _late(job, j.get("expected_minutes"), time.time() - t0)
                 if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
                     # also when it passed while the server was down: the first look stops it
@@ -552,11 +572,14 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                 from opentrain.kernel.spend import Ledger
 
                 Ledger(project.state).settle(j["reservation"], spent)
-        return {"exit": None, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None}
+        return {"exit": None, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
+                **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
 
     def summary(r: Any) -> str:
-        return (f"The process ended after {r['seconds']:.0f}s (followed again after a server restart). "
-                "Last log lines:\n" + "\n".join(jobs.logs(j["id"], TAIL)))
+        head = (_ended_remote(r["remote"], r["seconds"]) if r.get("remote") else
+                f"The process ended after {r['seconds']:.0f}s")
+        return (f"{head} (followed again after a server restart). Last log lines:\n"
+                + "\n".join(jobs.logs(j["id"], TAIL)))
 
     jobs.start_local(j.get("session_id"), "command", j.get("title") or "command", work, summarize=summary,
                      job_id=j["id"])
