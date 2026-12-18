@@ -147,9 +147,10 @@ price: starting points; change them when the evidence says so, and say why. Meth
 grader's score; needs a grader that runs in the loop and a model that already gets some rows right; with only a \
 judge, follow `train/env`), `rejection` (train on the model's own passing answers). `run dataset method=...` \
 applies the recipe; price changed settings with `recipe defaults` first. `recipe backends` lists what each trainer \
-runs; `recipe trainer` switches trainer and base model. The framework is a choice like the model: own loop, \
-`unsloth`, `trl`, `art`, `skyrl` (`"framework"` in `settings`), one `recipe framework` researches, or your own \
-script (`run command`); pick what runs this model and method best. If it does not beat the baseline, \
+runs; `recipe trainer` switches trainer and base model. Train with `run dataset`: it handles the image, crash \
+settings, adapters serving loads and smoke runs. Its framework, picked like the model: own loop, `unsloth`, \
+`trl`, `art`, `skyrl` (`"framework"` in `settings`) or one `recipe framework` researches. A script \
+(`run command`) is for what it cannot do; the recipe says what. If it does not beat the baseline, \
 `if_it_does_not_beat_the_baseline` says what usually helps.
 - **Proof**: `eval dataset` each new version on the same held-out rows as its baseline. Report score, rows fixed, \
 rows regressed. Each eval's `compared` reads it against the last model there, noise included.
@@ -254,13 +255,12 @@ fails silently: read the current example or config class at the version you pin 
 arguments, and pin every dependency.
 - A GPU container's disk is gone when the job ends: save checkpoints and final weights to a volume or push \
 them, and say where.
-- Do not compile flash-attention from source in a job (it burns the time budget and usually fails): use \
-pre-built kernels.
-- No placeholders (`your-username`, `path/to/data`, `TODO`) in anything you run: get the real value or ask.
+- Use pre-built attention kernels; building flash-attention in a job eats the hour and often breaks.
+- Every value in what you run is real (no `TODO` or example names): look it up or ask.
 - Open with cheap checks (data loads, model id resolves, output writable); log loss, `step n/total` and \
 `OPENTRAIN_METRIC tokens_per_s=… peak_memory_gb=…` for its forecast.
-- Out of memory: smaller per-device batch with more accumulation, then gradient checkpointing, then a bigger \
-GPU. Not shorter inputs or a smaller model unless asked: that changes what is trained."""
+- Out of memory: same effective batch in more accumulation steps, then gradient checkpointing, then a \
+bigger GPU. Not shorter inputs or a smaller model unless asked: that changes what is trained."""
 
 MODAL_RULES = """- Modal: stop an app with `gpus stop`, never `modal container stop` (Modal replaces the container and the \
 app keeps billing)."""

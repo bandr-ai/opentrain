@@ -145,7 +145,9 @@ It is the recipe that runs, not a description of one.
   which shows as one.
 - `framework` (in `settings`): the training framework when the evidence favours one for this model and method
   (`own`, `unsloth`, `trl`, `art`, `skyrl`, `tinker`, `river`, `fireworks`, or a researched one): the run trains
-  with it or says why it cannot. Prefer the newest release; speed and memory are reasons, cite them.
+  with it or says why it cannot. Prefer the newest release; speed and memory are reasons, cite them. These run
+  through `run dataset`, which handles the GPU image, adapters the serving engine loads and smoke runs; a script
+  of the agent's own is for what none of them can do, and the recipe says what that is.
 - `options`: `{choice, values, why, compare}` for each choice a measurement settles (see above). `compare` says
   the cheap check that tells them apart (the base models' scores with the best prompt on dev rows, a short run
   on each data build, measured steps per second).
