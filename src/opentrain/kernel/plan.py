@@ -38,11 +38,11 @@ from typing import Any
 KINDS = {
     "sample_frontier": "Claude (or Codex) solves a few training tasks, only because you asked (uses your Claude plan's limits)",
     "sample_base": "the untrained base model tries training tasks",
-    "sample_version": "a trained version tries training tasks (a keep-what-passes round)",
+    "sample_version": "a trained version tries training tasks",
     "teach": "a teacher model (Claude on your Anthropic key, or an open model on your Modal account) solves training "
              "tasks: its passes become training data, and eval candidates it never solves leave the eval",
     "eval": "score a model on the sealed tasks",
-    "train": "train on a cluster (SFT or another method)",
+    "train": "a training run on your trainer account",
     "prompt": "GEPA rewrites the system prompt on training rows (`run dataset method=prompt`): calls to the task "
               "and reflection models",
     "ladder": "climb the rungs the agent chose (`run ladder`), each measured on a dev slice, stopping when one is "
@@ -51,7 +51,8 @@ KINDS = {
     "rewrite": "send commit diffs to Claude to write clearer task instructions (code leaves this machine)",
     "serve": "deploy a model server on Modal (bills while a container is up)",
 }
-"""Step kinds that need the plan: everything that costs money or runs long."""
+"""Step kinds that need the plan: everything that costs money or runs long. Each text is only the fallback for a
+step given no label, so it names what the job does, never a method (the recipe picks SFT, RL, distillation...)."""
 
 SENDS = {
     "train": "the training rows go to your trainer account (Modal, RunPod, Tinker, ...) to train there",
@@ -162,7 +163,8 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
         parallel = s.get("parallel_group")
         if parallel is not None and (not isinstance(parallel, str) or not parallel.strip() or len(parallel) > 60):
             raise PlanError(f"step {i + 1}: parallel_group must be a short name")
-        clean.append({"id": sid_, "kind": kind, "label": str(s.get("label") or KINDS[kind])[:120],
+        label = s.get("label") or s.get("title")  # models write either; a lost label fell back to the kind's text
+        clean.append({"id": sid_, "kind": kind, "label": str(label or KINDS[kind])[:120],
                       "note": str(s.get("note") or "")[:300],
                       "estimate_usd": round(float(s.get("estimate_usd") or 0.0), 2),
                       "minutes": s.get("minutes"), "skipped": False, "then": _rules(i, s.get("then")),
@@ -183,9 +185,14 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
             "readiness": assess(project, clean)}
     if old:
         project.store.update("plan", old["id"], body)
-        return show(project, sid)
-    project.store.create("plan", body)
-    return show(project, sid)
+    else:
+        project.store.create("plan", body)
+    out = show(project, sid)
+    ignored = sorted({k for s in steps or [] if isinstance(s, dict) for k in s} - set(STEP_FIELDS))
+    if ignored and isinstance(out, dict):
+        out = {**out, "ignored": f"step fields not read, so not on the plan: {', '.join(ignored)} "
+                                 f"(a step holds {', '.join(STEP_FIELDS)})"}
+    return out
 
 
 BRIEF_KEYS = ("for", "data", "limits", "done")
@@ -206,9 +213,10 @@ def _assumes(assumes: Any) -> list[str]:
     return [" ".join(str(a).split())[:120] for a in assumes if str(a).strip()]
 
 
-STEP_FIELDS = ("id", "kind", "label", "note", "estimate_usd", "minutes", "then", "needs", "parallel_group", "about",
-               "priced_after", "approves")
-"""What a step given to ``set_plan`` may hold."""
+STEP_FIELDS = ("id", "kind", "label", "title", "note", "estimate_usd", "minutes", "then", "needs", "parallel_group", "about",
+               "priced_after", "approves", "smoke")
+"""What a step given to ``set_plan`` may hold (``title`` is read as ``label``). Anything else is named back in the
+result's ``ignored``, never dropped silently."""
 ABOUT = ("base", "version")
 TRAINS = ("train", "ladder", "prompt", "sample_version")
 GOES_OUT = re.compile(r"^(promote|serve|publish(?: public)? [\w.-]+/[\w.-]+)$")

@@ -2294,7 +2294,7 @@ def tools() -> list[Tool]:
           permission=lambda a: [("download", f"task dataset {a['dataset']}")], changes_state=True),
         T("plan_set", "Set this chat's plan: one step per paid or long job of the recipe you chose, in order; the "
           "person approves it once. Each step is {id?, kind: sample_base|sample_version|eval|train|prompt|ladder|teach|rewrite|command|serve|sample_frontier, "
-          "label (a few words), note?, estimate_usd, minutes, then?, needs?, about?, priced_after?, approves?}. "
+          "label (a few words: what this step does in this recipe; title also works), note?, estimate_usd, minutes, then?, needs?, about?, priced_after?, approves?}. "
           "`about` (eval steps): base (the untrained model) or version (a trained or prompt version); left out, an "
           "eval before any training step is the base and one after it a version. `priced_after`: the step whose "
           "result prices this one (leave estimate_usd out): when it comes due, the person is asked once with the "
