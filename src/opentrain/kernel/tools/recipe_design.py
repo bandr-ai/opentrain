@@ -345,29 +345,46 @@ def research_review(ctx, follow_ups: Any = None, measure: Any = None, summary: s
     return ToolResult(f"Review filed: {len(asks)} follow-ups. Reply in one line.", title=f"review: {len(asks)}")
 
 
+def was_opened(url: str, pool: set[str]) -> bool:
+    """Whether a link counts as opened (or seen) in this design: its own key is in ``pool``, or it is a repository
+    or a model's page and a page inside it was read (its README, a file, its releases). The one rule every check
+    uses, so a link one tool takes is never refused by the next."""
+    from opentrain.recipes.research import link_key
+
+    k = link_key(url)
+    return bool(k) and (k in pool or (k.count("/") >= 2 and any(x.startswith(k + "/") for x in pool)))
+
+
+FINDING_KEYS = {"finding": ("finding", "claim", "what", "text", "summary"), "url": ("url", "link", "source"),
+                "quote": ("quote", "excerpt", "says")}
+"""A finding's fields and the names researchers write them under (``recipe file`` sources say ``claim``)."""
+
+
+def _finding(f: dict[str, Any]) -> dict[str, str]:
+    return {k: " ".join(str(next((f[n] for n in names if f.get(n)), "")).split()) for k, names in FINDING_KEYS.items()}
+
+
 def findings_file(ctx, findings: Any = None, unsettled: str = "") -> ToolResult:
     """A researcher's answer: each finding from a link it opened, with a quote."""
     from opentrain.kernel.tools.research import RESEARCHER_AGENT, seen_by
     from opentrain.recipes.recipe import write_meta
-    from opentrain.recipes.research import link_key
 
     if getattr(getattr(ctx, "agent", None), "name", "") != RESEARCHER_AGENT:
         raise ToolError("only a researcher files findings")
-    rows = [f for f in findings or [] if isinstance(f, dict)]
+    rows = [_finding(f) for f in findings or [] if isinstance(f, dict)]
     opened = set(seen_by(ctx).get("opened") or [])
     problems = []
     if not rows:
-        problems.append("file at least one finding")
+        problems.append("file at least one finding: [{finding, url, quote}]")
     for i, f in enumerate(rows):
-        if not str(f.get("finding") or "").strip():
+        if not f["finding"]:
             problems.append(f"findings[{i}] needs finding: what the source shows")
-        if link_key(str(f.get("url") or "")) not in opened:
-            problems.append(f"findings[{i}] url {f.get('url') or '?'} was not opened: open it (`research paper`, "
+        if not was_opened(f["url"], opened):
+            problems.append(f"findings[{i}] url {f['url'] or '?'} was not opened: open it (`research paper`, "
                             "`research page`, `data peek`) first; a search result is a lead, not evidence")
     if problems:
         raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
-    kept = [{"finding": " ".join(str(f["finding"]).split()), "url": str(f["url"]),
-             "quote": " ".join(str(f.get("quote") or "").split())} for f in rows]
+    kept = rows
     write_meta(ctx.project, ctx.session_id, {"research_found": {"findings": kept, "unsettled": unsettled.strip()}},
                keys=("research_found",))
     return ToolResult(f"Filed {len(kept)} findings. Reply in two lines: what you found, and what is unsettled.",
@@ -694,7 +711,7 @@ def explore_file(ctx, approaches: Any = None, unsettled: str = "", only_one: str
         links = [str(u) for u in a.get("evidence") or [] if isinstance(u, str)]
         if not name or not str(a.get("how") or "").strip():
             problems.append(f"approaches[{i}] needs approach (its name) and how (how it works and is trained)")
-        if not any(link_key(u) in opened for u in links):
+        if not any(was_opened(u, opened) for u in links):
             problems.append(f"approaches[{i}] \"{name or '?'}\": evidence needs a link you opened (`research paper`, "
                             "`research page`, `data peek`); a search result is a lead, not evidence")
     if terms:
@@ -1145,7 +1162,6 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
     person did not give, a `said:` that is no choice they made in their messages, data that is not here, a saved
     recipe that does not exist, a measured run `recipe library` never showed. Empty when every source is real."""
     from opentrain.kernel.tools.research import seen_by
-    from opentrain.recipes.research import link_key
 
     seen_meta = seen_by(ctx)
     seen = set(seen_meta.get("links") or [])
@@ -1159,10 +1175,7 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
 
     def bad(url: str) -> str | None:
         if url.startswith(("http://", "https://")):
-            k = link_key(url)
-            # a repo or a model's own page counts when a page inside it was read (its README, its releases)
-            inside = k.count("/") >= 2 and any(x.startswith(k + "/") for x in seen | given)
-            ok = k in seen or k in given or inside
+            ok = was_opened(url, seen | given)  # the same rule as findings and the explorer's map
             return None if ok else "was not returned by a search, opened in this design, or given by the person"
         if url.startswith("said:"):
             return None if quoted(heard, url[5:]) else "is not in any message the person wrote"
@@ -1316,9 +1329,13 @@ def tools() -> list[Tool]:
           S({"follow_ups": arr, "measure": {"type": "array", "items": {"type": "string"}},
              "summary": {"type": "string"}}, []), research_review,
           title=lambda a: f"review: {len(a.get('follow_ups') or [])} follow-ups"),
-        T("findings_file", "File your findings (researcher only). `findings` [{finding, url, quote}], each url a link "
-          "you opened, quote a short line from it; `unsettled`: what you could not settle.",
-          S({"findings": arr, "unsettled": {"type": "string"}}, ["findings"]), findings_file,
+        T("findings_file", "File your findings as [{finding, url, quote}] (researcher only). Each url a link you "
+          "opened, quote a short line from it; `unsettled`: what you could not settle.",
+          S({"findings": {"type": "array", "items": {"type": "object", "properties": {
+              "finding": {"type": "string", "description": "what the source shows (claim also works)"},
+              "url": {"type": "string", "description": "a link you opened"},
+              "quote": {"type": "string", "description": "a short line from it"}}, "required": ["finding", "url"]}},
+             "unsettled": {"type": "string"}}, ["findings"]), findings_file,
           title=lambda a: f"findings: {len(a.get('findings') or [])}"),
         T("recipe_library", "The recipes that already exist for a goal: OpenTrain's measured runs, past runs on this "
           "machine with their gain, and the closest saved recipes with how they did. Candidates to compare with "
