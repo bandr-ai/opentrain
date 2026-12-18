@@ -305,6 +305,19 @@ def test_detached_work_that_stopped_while_the_server_was_down_ends_on_resume(tmp
     assert not (tmp_path / "stopped").exists()  # it stopped on its own: nothing to stop
 
 
+def test_a_command_job_claims_the_modal_app_its_output_names_while_another_job_runs(env, monkeypatch):
+    from opentrain.serve import gpus
+
+    calls: list[int] = []
+    apps = [_app("ap-mine01", "my-run", "ephemeral (detached)"), _app("ap-theirs", "their-run", "ephemeral")]
+    monkeypatch.setattr(gpus, "_modal_apps", lambda *a: [] if not calls.append(1) and len(calls) <= 2 else apps)
+    other = gpus.ModalWatch("job_other", str(env.project.state)).start()  # another job running at the same time
+    jid = _run(env, title="launch", command="echo 'View run at https://modal.com/apps/me/main/ap-mine01'")
+    assert _wait(env, jid)["state"] == "succeeded"
+    assert env.project.store.get("job", jid)["modal_apps"] == ["ap-mine01"]  # not the other job's app
+    other.finish()
+
+
 def test_a_fixed_paid_job_says_its_cost_is_an_estimate(env):
     jid = _run(env, title="eval harness", command="echo ok", cost_usd=0.3, timeout_minutes=5)
     _wait(env, jid)

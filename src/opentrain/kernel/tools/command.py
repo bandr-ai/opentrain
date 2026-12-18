@@ -27,6 +27,8 @@ from typing import Any
 from opentrain.kernel.failures import SAFE_ENV, SAFE_ENV_CODE, where
 from opentrain.kernel.jobs import JobCancelled, JobContext
 from opentrain.kernel.tool import ToolContext, ToolError, ToolResult
+from opentrain.serve.gpus import MODAL_APP_REF as _MODAL_APP
+from opentrain.serve.gpus import ModalWatch
 
 TAIL = 15  # log lines handed to the agent when the job ends
 REMOTE_POLL = 60.0  # seconds between looks at what a detached launch left running on the provider
@@ -61,8 +63,9 @@ METRIC = re.compile(r"\bOPENTRAIN_METRIC\s+(.*)")
 class _Progress:
     """Progress read from the work itself: a regex on its log lines, or a count of files it writes."""
 
-    def __init__(self, job: JobContext, cwd: Path, regex: str | None, files: str | None, total: int | None):
-        self.job, self.cwd, self.files, self.total = job, cwd, files, total
+    def __init__(self, job: JobContext, cwd: Path, regex: str | None, files: str | None, total: int | None,
+                 on_line: Callable[[str], None] | None = None):
+        self.job, self.cwd, self.files, self.total, self.on_line = job, cwd, files, total, on_line
         try:
             self.regex = re.compile(regex) if regex else None
         except re.error as exc:
@@ -70,6 +73,8 @@ class _Progress:
         self.last = 0.0
 
     def line(self, text: str) -> None:
+        if self.on_line is not None:
+            self.on_line(text)
         m = METRIC.search(text)
         if m and self.job is not None:  # the script's own numbers, charted by name
             vals = {k: float(v) for k, v in re.findall(r"([A-Za-z_][\w.]{0,40})=(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)",
@@ -187,9 +192,6 @@ def _record(ctx: ToolContext, cost_usd: float | None, what: str) -> tuple[Any, s
     return ledger, ledger.reserve(float(cost_usd), what, srv.run.run_id)
 
 
-_MODAL_APP = re.compile(r"\b(ap-[A-Za-z0-9]{6,})\b|/deployed/([\w.-]+)")
-
-
 def remote_state(command: str | None, lines: list[str],
                  started: list[str] | tuple[str, ...] = ()) -> tuple[str, str] | None:
     """What a detached launch left on the provider: ``(apps, state)``. The state is "stopped" once every app the
@@ -281,18 +283,17 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     source = cost_source or ("estimate" if paid else None)
 
     def work(job: JobContext) -> Any:
-        prog = _Progress(job, cwd, progress_regex, progress_files, total)
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=source if source not in (None, "estimate") else None,
                  estimate_usd=cost_usd, reservation=rid, began=time.time(), cancel_command=cancel_command,
                  cost_command=cost_command, expected_minutes=expected_minutes,
                  deadline=time.time() + timeout_minutes * 60 if timeout_minutes else None)  # a restart keeps it
+        # Modal apps the command starts, whatever their name: listed in `gpus`, billed to this job when its own
+        # output names them (or no other job ran when they appeared)
+        watch = ModalWatch(job.job_id, str(ctx.project.state), usd_per_hour, job.log).start() if command else None
+        prog = _Progress(job, cwd, progress_regex, progress_files, total, watch.line if watch is not None else None)
         billed: list[float] = []  # the latest real cost cost_command reported
         checked = [0.0]
-        from opentrain.serve.gpus import ModalWatch
-
-        # Modal apps the command starts, whatever their name: listed in `gpus`, billed to this job
-        watch = ModalWatch(job.job_id, str(ctx.project.state), usd_per_hour, job.log).start() if command else None
 
         def _bill(final: bool = False) -> None:
             if not cost_command or (not final and time.time() - checked[0] < 60):

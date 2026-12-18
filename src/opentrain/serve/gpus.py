@@ -30,6 +30,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -170,11 +171,23 @@ def modal_stopped(state: Any) -> bool:
     return str(state or "").strip().lower().startswith("stop")
 
 
+MODAL_APP_REF = re.compile(r"\b(ap-[A-Za-z0-9]{6,})\b|/deployed/([\w.-]+)")
+"""How Modal names an app in what it prints: its id (``View run at .../ap-…``) or its deployed name
+(``.../deployed/<name>``)."""
+
+_watching: weakref.WeakSet[ModalWatch] = weakref.WeakSet()
+_watching_lock = threading.Lock()
+
+
 class ModalWatch:
     """The Modal apps a command job starts, whatever the agent named them: the workspace's app list (a free
-    call) is read before the command runs, and every app that appears while it runs is put down to the job,
-    unless another job claimed it first. Apps named ``opentrain-*`` are OpenTrain's own and tracked where they
-    start. Only the Modal workspace and environment this process uses are seen."""
+    call) is read before the command runs, and an app that appears while it runs is put down to the job when the
+    job's own output names it (Modal prints the app's id or deployed name), or, when the output does not, only
+    if no other job's watch was running when it appeared (else it could be either's, and it is billed to
+    neither). Never one another job claimed first. Apps named ``opentrain-*`` are OpenTrain's own and tracked
+    where they start. Only the Modal workspace and environment this process uses, and the watches of this
+    process, are seen: an app a teammate starts in a shared workspace while one job runs alone is still put down
+    to that job."""
 
     EVERY = 60.0
 
@@ -183,16 +196,33 @@ class ModalWatch:
         self.job_id, self.state_dir, self.usd_per_hour, self.log = job_id, state_dir, usd_per_hour, log
         self.before: set[str] | None = None
         self.claimed: list[str] = []
+        self.named: set[str] = set()  # app ids and deployed names the job's own output printed
+        self.unsure: set[str] = set()  # apps that appeared while other jobs ran too
         self.checked = 0.0
 
     def start(self) -> ModalWatch:
         apps = _modal_apps()
         self.before = {a.get("app_id") for a in apps} if apps is not None else None
         self.checked = time.time()
+        if self.before is not None:
+            with _watching_lock:
+                _watching.add(self)
         return self
 
+    def line(self, text: str) -> None:
+        """A line of the job's own output: the apps it names are this job's."""
+        for app_id, name in MODAL_APP_REF.findall(text):
+            self.named.add(app_id or name)
+
+    def _shared(self, aid: str) -> bool:
+        """Another job's watch is running and ``aid`` is new to it too: it may have started it."""
+        with _watching_lock:
+            others = [w for w in _watching if w is not self]
+        return any(w.before is not None and aid not in w.before for w in others)
+
     def check(self, force: bool = False) -> list[str]:
-        """Claim the apps that appeared since the start (at most once a minute unless ``force``)."""
+        """Claim the apps that appeared since the start and are this job's (at most once a minute unless
+        ``force``)."""
         if self.before is None or (not force and time.time() - self.checked < self.EVERY):
             return []
         self.checked = time.time()
@@ -205,6 +235,12 @@ class ModalWatch:
                 continue
             if reg.get(aid, {}).get("job_id") not in (None, self.job_id):
                 continue  # another job's command started it
+            if aid not in self.named and name not in self.named and (aid in self.unsure or self._shared(aid)):
+                if aid not in self.unsure:  # once either's, it stays unbilled here unless the output names it
+                    self.unsure.add(aid)
+                    self.log(f"a Modal app{f' named {name}' if name else ''} appeared while other jobs ran too, "
+                             "and this job's output does not name it: it is not billed to this job")
+                continue
             self.claimed.append(aid)
             new.append(aid)
             if not modal_stopped(a.get("state")):
@@ -217,6 +253,8 @@ class ModalWatch:
     def finish(self) -> list[str]:
         """The job ended: claim what is left, and say which of its apps still run (leftovers until stopped)."""
         self.check(force=True)
+        with _watching_lock:
+            _watching.discard(self)
         if not self.claimed:
             return []
         apps = {a.get("app_id"): a for a in _modal_apps() or []}
