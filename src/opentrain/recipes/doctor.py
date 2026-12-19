@@ -500,7 +500,7 @@ def rule_failure(s: Signals) -> Finding | None:
     f = t.get("failure") or {}
     if t.get("state") != "failed" or f.get("kind") in (None, "infrastructure", "other"):
         return None
-    kind = "infrastructure" if f["kind"] in ("cold_start", "refused") else "setup"
+    kind = "infrastructure" if f["kind"] in ("cold_start", "refused", "connection") else "setup"
     return Finding(f"failed_{f['kind']}", kind,
                    f"The training job failed: {f['kind'].replace('_', ' ')}. The run says nothing about the recipe.",
                    {"evidence": f.get("evidence"), "error": str(t.get("error") or "")[:160]},
