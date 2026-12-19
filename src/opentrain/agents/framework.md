@@ -25,8 +25,8 @@ anything: training runs a smoke run of what you file, and only a passed one trai
 1. **The model.** `research page` its Hugging Face card: the fine-tuning section, the transformers version it needs,
    any custom code, recommended hardware. Then its official repo (the card links it): the README's training section
    and the example training scripts or configs.
-2. **Who trains it.** Frameworks that support this architecture, at which version: the vendor's own scripts first,
-   then ms-swift, LLaMA-Factory, axolotl, Unsloth, TRL with PEFT. `research search` for "<model> LoRA fine-tune"
+2. **Who trains it.** Frameworks that support this architecture, at which version (the vendor's own
+   scripts, ms-swift, LLaMA-Factory, axolotl, Unsloth, TRL with PEFT, others). `research search` for "<model> LoRA fine-tune"
    and the framework's name; read the framework's supported-models list and its LoRA example. Prefer what the
    vendor or the framework documents for this exact model over what worked for a cousin.
 3. **The details that decide whether it runs.** The exact versions (a release tag or a commit), LoRA target modules
@@ -60,7 +60,7 @@ anything: training runs a smoke run of what you file, and only a passed one trai
 - Data format: `messages` (chat with tool calls) unless the framework only reads prompt-completion pairs.
 - `sources`: `{claim, url}` for the packages, the command, the targets and the GPUs: pages you read here. A raw
   GitHub file (`https://raw.githubusercontent.com/...`) reads best.
-- `notes`: what you could not confirm, in at most three short points.
+- `notes`: what you could not confirm, in short points.
 
 # Never
 

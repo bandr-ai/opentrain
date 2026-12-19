@@ -177,7 +177,7 @@ def tools() -> list[Tool]:
         Tool("serving_start", "Deploy the Modal server for a base model again after it was stopped. It bills while a "
              "container is up, so it needs an approved plan step of kind `serve` (or an approved proposal), and "
              "its first start is counted in the chat's spend.",
-             schema({"base_model": {"type": "string", "description": "Hugging Face id, e.g. Qwen/Qwen3.5-4B"}},
+             schema({"base_model": {"type": "string", "description": "Hugging Face id, e.g. org/model"}},
                     ["base_model"]), _serving_start, title=lambda a: "start the " + a["base_model"] + " server",
                     changes_state=True),
         Tool("server_restart", "Restart the OpenTrain server this chat runs in, e.g. after editing OpenTrain's own "

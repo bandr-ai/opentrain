@@ -33,7 +33,8 @@ def test_a_failed_jobs_log_names_its_kind_with_the_line_and_a_fix(line, kind):
 def test_the_newest_line_wins_and_out_of_memory_gets_the_ladder():
     f = failures.classify(["KeyError: 'old warning'", "CUDA out of memory"], "RuntimeError: boom")
     assert f["kind"] == "oom"
-    assert "device_batch" in f["fix"] and "vllm_memory" in f["fix"] and "next GPU" in f["fix"]
+    assert "device_batch" in f["fix"] and "vllm_memory" in f["fix"] and "more memory" in f["fix"]
+    assert "train_estimate" in f["fix"] and "→ H100" not in f["fix"]  # the options table, no size order
     assert all("max_tokens" not in rung and "shorten" not in rung for rung in failures.OOM_LADDER)
     assert failures.classify(["all quiet"], None)["kind"] == "other"
     assert failures.classify(["connection refused"], None)["kind"] == "infrastructure"  # not a server refusal
@@ -53,11 +54,12 @@ def _job(state, created, smoke=False, kind="train", failure=None, passed=None):
     return j
 
 
-def test_two_failed_full_runs_wait_for_a_passing_smoke_run():
+def test_two_failed_full_runs_are_advice_with_their_kinds_never_an_order():
     assert failures.smoke_gate([_job("failed", 1, failure="oom")]) is None
     two = [_job("failed", 1, failure="oom"), _job("failed", 2, failure="data")]
     why = failures.smoke_gate(two)
     assert why and "smoke=true" in why and "oom" in why and "data" in why
+    assert "first" not in why and "goes ahead" not in why  # a fact and an option, not a sequence to follow
     assert failures.smoke_gate([*two, _job("failed", 3, smoke=True, passed=False)])  # a failed smoke run is not a pass
     assert failures.smoke_gate([*two, _job("succeeded", 3, smoke=True, passed=True)]) is None
     assert failures.smoke_gate([*two, _job("succeeded", 3)]) is None  # a full run that worked resets it
@@ -78,6 +80,18 @@ def test_smoke_run_measures_speed_and_checks_the_loss():
     assert not bad["passed"] and "did not pass" in failures.smoke_note(bad)
 
 
+def test_a_smoke_run_with_zero_rising_or_negative_losses_passes_when_every_loss_is_finite():
+    """No ratio of losses: a GRPO-style objective starts at 0.0 and can rise, and some losses are negative."""
+    for curve in ([[0.2, 0.0], [1.0, 0.05]], [[0.2, -0.2], [1.0, -0.25]], [[0.2, 1.0], [1.0, 3.0]]):
+        assert failures.smoke_result({"curve": curve}, {"state": "succeeded"})["passed"], curve
+    assert not failures.smoke_result({"curve": [[0.2, 1.0]]}, {"state": "failed"})["passed"]
+
+
+def test_failure_notes_do_not_prescribe_a_smoke_run_first():
+    for kind in ("oom", "import", "data", "timeout", "other"):
+        assert "smoke run" not in failures.classify([], "x")["fix"] + failures._fix(kind), kind
+
+
 # ------------------------------------------------------------------ quiet failures
 
 def test_a_running_job_going_wrong_without_failing_is_named():
@@ -94,19 +108,41 @@ def test_a_running_job_going_wrong_without_failing_is_named():
 
 # ------------------------------------------------------------------ hardware
 
-def test_the_gpus_are_ordered_by_time_to_finish_and_each_is_priced():
-    opts = hardware.options("Qwen/Qwen3.5-4B", "sft", seconds=3 * 3600)
-    assert [o["gpu"] for o in opts] and all(o["usd"] > 0 and o["minutes"] > 0 for o in opts)
+def test_unmeasured_gpus_go_by_published_peak_with_a_range_and_measured_ones_by_dollars_times_minutes():
+    from opentrain.recipes.backends.modal_backend import rate
+
+    gpus = ["L4", "L40S", "H100", "B200"]
+    opts = hardware.options(gpus, 3 * 3600, rate=rate)
     by = {o["gpu"]: o for o in opts}
-    assert by["H100"]["minutes"] < by["L40S"]["minutes"]  # faster
-    assert [o["minutes"] for o in opts] == sorted(o["minutes"] for o in opts)  # soonest first, never cheapest first
-    assert hardware.pick(opts) == opts[0]
-    line = hardware.preflight(opts)
-    assert line.startswith("fastest") and "cheapest" in line and "estimates" in line
-    assert hardware.preflight(hardware.options("Qwen/Qwen3.5-4B", "sft", seconds=60)) is None  # short: no choice
-    measured = hardware.options("Qwen/Qwen3.5-4B", "sft", seconds=999_999, measured_on="NVIDIA L40S",
-                                sec_per_step=2.0, steps=300)
-    assert "measured 2.0 s/step on L40S" in measured[0]["basis"]
+    assert all(o["usd"] > 0 and o["minutes"] > 0 and not o["measured"] and not o["dominated"] for o in opts)
+    assert [o["gpu"] for o in opts] == ["B200", "H100", "L40S", "L4"]  # published peak, highest first
+    assert not hasattr(hardware, "SPEED")  # no guessed speed table
+    # the estimate's own GPU (L40S) is one number; a higher peak ranges down to the peak ratio and is held at no
+    # speed-up; a lower peak ranges from no slow-down to the full peak ratio
+    assert by["L40S"]["minutes_low"] == by["L40S"]["minutes"]
+    assert by["H100"]["minutes"] == by["L40S"]["minutes"] and by["H100"]["minutes_low"] < by["H100"]["minutes"]
+    assert by["L4"]["minutes_low"] == by["L40S"]["minutes"] and by["L4"]["minutes"] > by["L40S"]["minutes"]
+    assert by["H100"]["basis"].startswith("not measured") and "(not measured)" in hardware.table(opts)
+    assert len({o["startup_min"] for o in opts}) == 1  # the same start-up guess for every GPU
+    # cheaper per hour is never first by itself
+    slow = hardware.options(["L4", "L40S"], 3 * 3600, rate=lambda g: {"L4": 2.0, "L40S": 1.0}[g] / 3600)
+    assert [o["gpu"] for o in slow] == ["L40S", "L4"]
+    # one GPU measured says nothing about the others: still by peak, the measured row exact
+    one = hardware.options(gpus, 999_999, rate=rate, ref="NVIDIA L40S",
+                           measured={"L40S": (600.0, "measured: smoke run 2.0 s/step on L40S")})
+    l40s = next(o for o in one if o["gpu"] == "L40S")
+    assert l40s["measured"] and l40s["minutes"] == round((600 + hardware.STARTUP_MIN * 60) / 60, 1)
+    assert [o["gpu"] for o in one] == ["B200", "H100", "L40S", "L4"]
+    assert "L40S ~13 min" in hardware.table(one) and "(measured)" in hardware.table(one)
+    # two or more measured: those first by measured $ x minutes, one slower and dearer than another measured next
+    two = hardware.options(gpus, 999_999, rate=rate, measured={"L40S": (1500.0, "m"), "H100": (700.0, "m"),
+                                                                "L4": (5000.0, "m")})
+    tw = {o["gpu"]: o for o in two}
+    assert [o["gpu"] for o in two] == ["H100", "L40S", "L4", "B200"] and tw["L4"]["dominated"]
+    assert tw["H100"]["usd"] * tw["H100"]["minutes"] < tw["L40S"]["usd"] * tw["L40S"]["minutes"]
+    trade = hardware.tradeoffs(two)
+    assert trade.startswith("L40S: $") and "min longer" in trade
+    assert not hasattr(hardware, "pick") and not hasattr(hardware, "preflight")
     assert hardware.gpu_key("NVIDIA H100 80GB HBM3") == "H100" and hardware.gpu_key("A100-SXM4-80GB") == "A100-80GB"
 
 
@@ -177,7 +213,7 @@ def test_quiet_failures_warn_once_each_and_a_smoke_run_reports_itself(jobs, monk
     assert j.refresh(smoke["id"])
     rec = j.get(smoke["id"])
     assert rec["smoke_result"]["passed"] and rec["smoke_result"]["seconds_per_step"] == 10.0
-    assert "\nSmoke run passed: the full run may go ahead (10.0 s/step, loss 2.000 → 1.800)." in runner.said[-1]
+    assert "\nSmoke run passed (it ran, every loss finite) (10.0 s/step, loss 2.000 → 1.800)." in runner.said[-1]
 
 
 # ------------------------------------------------------------------ smoke runs through the plan and the launch
@@ -205,29 +241,32 @@ def test_a_smoke_run_takes_its_own_plan_step_never_the_real_runs(tmp_path):
     smoke = require(p, sid, "train", smoke=True)
     assert smoke != "s1"  # added, marked, beside the real run's step
     assert require(p, sid, "train") == "s1"
-    set_plan(p, sid, "sft", [{"kind": "train", "label": "Smoke run: 5 steps"}, {"kind": "train", "label": "SFT"}])
+    set_plan(p, sid, "sft", [{"kind": "train", "label": "Smoke run: 5 steps", "smoke": True},
+                             {"kind": "train", "label": "SFT"}])
     approve(p, sid)
     assert require(p, sid, "train", smoke=True) == "s1" and require(p, sid, "train") == "s2"
+    # the word in a label is not the field: a step called "Smoke test the grader, then SFT" is the real run
+    set_plan(p, sid, "sft", [{"kind": "train", "label": "Smoke test the grader, then SFT"}])
+    approve(p, sid)
+    assert require(p, sid, "train") == "s1"
 
 
-def test_job_start_refuses_a_full_run_after_two_failures(tmp_path):
+def test_job_start_gets_advice_not_a_refusal_after_two_failures(tmp_path):
     from types import SimpleNamespace
 
-    from opentrain.kernel.tool import ToolError
     from opentrain.kernel.tools.train import _smoke_gate
 
     p = Project(tmp_path)
     sid = p.store.create("session", {"title": "t"})["id"]
     ctx = SimpleNamespace(project=p, session_id=sid)
-    _smoke_gate(ctx)  # nothing failed: fine
+    assert not _smoke_gate(ctx)  # nothing failed: nothing to say
     for i in (1, 2):
         p.store.create("job", {"session_id": sid, "kind": "train", "state": "failed", "time": {"created": i},
                                "failure": {"kind": "oom"}})
-    with pytest.raises(ToolError, match="smoke=true"):
-        _smoke_gate(ctx)
+    assert "smoke=true" in _smoke_gate(ctx)  # said, never raised: the agent may already know the fix
     p.store.create("job", {"session_id": sid, "kind": "train", "state": "succeeded", "smoke": True,
                            "smoke_result": {"passed": True}, "time": {"created": 3}})
-    _smoke_gate(ctx)
+    assert not _smoke_gate(ctx)
 
 
 def test_what_code_deep_in_a_job_says_lands_in_the_job_log(jobs):

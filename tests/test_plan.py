@@ -223,9 +223,18 @@ def test_a_target_may_be_relative_to_the_base_about_any_metric_or_words(tmp_path
     rel = {"over_base": 0.05, "metric": "exact match"}
     shown = plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "5 points over the base", "target": rel})
     assert shown["brief"]["target"] == rel  # no base scored yet: kept as written, nothing refused
-    monkeypatch.setattr(plan, "base_score", lambda project, sid: {"score": 0.6, "eval": "eval_1", "target": "m"})
+    graded = {"id": "eval_1", "summary": {"graded": 10, "mean_score": 0.6}}  # a per-row test: higher is better
+    monkeypatch.setattr(plan, "base_score", lambda project, sid: {"score": 0.6, "eval": "eval_1", "target": "m",
+                                                                  "record": graded})
     t = plan.show(p, "ses_a")["brief"]["target"]
     assert t["score"] == 0.65 and t["base"] == {"score": 0.6, "eval": "eval_1"}
+    # the record's direction decides the sign: a lower-is-better metric's target is below the base
+    wer = {"id": "eval_2", "summary": {"metric": "wer", "value": 0.3, "mean_score": 0.3, "higher_is_better": False}}
+    monkeypatch.setattr(plan, "base_score", lambda project, sid: {"score": 0.3, "eval": "eval_2", "target": "m",
+                                                                  "record": wer})
+    assert plan.resolve_target(p, "ses_a", {"over_base": 0.05, "metric": "wer"})["score"] == 0.25
+    monkeypatch.setattr(plan, "base_score", lambda project, sid: {"score": 0.6, "eval": "eval_1", "target": "m",
+                                                                  "record": graded})
     fast = plan.set_plan(p, "ses_a", "r", STEPS, brief={"target": {"score": 120, "metric": "ms p95",
                                                                    "direction": "lower"}})["brief"]["target"]
     assert fast == {"score": 120.0, "metric": "ms p95", "direction": "lower"}
@@ -338,3 +347,34 @@ def test_the_final_report_asks_whether_the_plans_own_goal_was_met(tmp_path):
     assert autonomy.targets(p, "ses_a").startswith("the goal you worked toward: met, missed or not measured")
     plan.set_plan(p, "ses_a", "r", [{"kind": "train", "estimate_usd": 1}], brief={"done": "90% on the held-out rows"})
     assert autonomy.targets(p, "ses_a").startswith("the plan's goal (90% on the held-out rows): met, missed")
+
+
+def test_the_plans_own_words_are_kept_whole(tmp_path):
+    from opentrain.kernel.plan import set_plan, show
+    from opentrain.kernel.project import Project
+
+    p = Project(tmp_path)
+    sid = p.store.create("session", {"title": "t"})["id"]
+    goal, note = "g " * 1000, "n " * 400
+    set_plan(p, sid, "sft", [{"kind": "train", "label": "SFT", "estimate_usd": 1, "note": note}], goal=goal,
+             brief={"for": "f " * 300, "data": "d", "limits": "l", "done": "x"})
+    plan = show(p, sid)
+    assert plan["goal"] == goal and plan["steps"][0]["note"] == note and plan["brief"]["for"] == ("f " * 300).strip()
+
+
+def test_the_base_score_is_found_when_the_base_was_scored_through_its_provider(tmp_path, monkeypatch):
+    """The base is scored as ``modal/<base>`` (the ladder's prompt_model), never as the bare id."""
+    from types import SimpleNamespace
+
+    from opentrain.evals import datasets as dsm
+    from opentrain.kernel import trainfile
+
+    p = _project(tmp_path)
+    monkeypatch.setattr(trainfile, "for_chat", lambda project, sid: SimpleNamespace(base_model="Qwen/Qwen3.5-4B"))
+    recs = [{"id": "eval_t", "session_id": "ses_a", "split": "heldout", "target": "teacher/big", "untrained": True,
+             "summary": {"mean_score": 0.9}},
+            {"id": "eval_b", "session_id": "ses_a", "split": "heldout", "target": "modal/Qwen/Qwen3.5-4B",
+             "untrained": True, "summary": {"mean_score": 0.55, "graded": 5}}]
+    monkeypatch.setattr(dsm, "_records", lambda state: recs)
+    got = plan.base_score(p, "ses_a")
+    assert got["eval"] == "eval_b" and got["score"] == 0.55  # never the teacher's number

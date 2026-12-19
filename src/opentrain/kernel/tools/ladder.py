@@ -120,7 +120,7 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
                          model: str | None = None, system: str | None = None, goal: float | None = None,
                          dev_rows: int | None = None,
                          settings: dict[str, Any] | None = None, skip_reason: str | None = None,
-                         on_no_gain: str = "stop") -> ToolResult:
+                         on_no_gain: str = "continue") -> ToolResult:
     from opentrain.kernel.plan import show
     from opentrain.kernel.tools import data as D
     from opentrain.kernel.tools.train import _plan_link, _plan_step
@@ -157,8 +157,6 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
         settings[CUSTOM] = _custom_settings(ctx, settings.get(CUSTOM), how)
     if built:  # what would fail anyway is said before any spend; only training reads the data recipe's mix
         D.refuse_unimported(ctx, name)
-    for rung in built:  # a rung that would teach the model to skip its thinking: the agent chooses first
-        D.refuse_thinking_conflict(D.recipe_for(ctx, name, rung))
     if training:  # the designed recipe's sources are its reason to start where it does
         t = D.chat_training(ctx)
         if not (skip_reason or "").strip() and t.get("design") and t.get("method") == training[0]:
@@ -197,8 +195,8 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
         f"${total:.2f} in all), goal {goal if goal is not None else 'none'}, "
         f"{'stopping at' if on_no_gain == 'stop' else 'going on past'} a training rung that adds nothing, dev slice of "
         f"{len(dev)} training rows kept out of every rung's training"
-        + ("" if dev_rows else f" (the default size, a quarter of the rows within {L.DEV_ROWS[0]}-{L.DEV_ROWS[1]}: "
-           "pass dev_rows to size it yourself)")
+        + ("" if dev_rows else f" (defaulted, not chosen: a quarter of the rows within {L.DEV_ROWS[0]}-"
+           f"{L.DEV_ROWS[1]}; pass dev_rows to size it yourself)")
         + (f". The filed design's rung {designed} runs even when a rung before it stops the climb"
            if designed in training[1:] else "")
         + (f". The filed design's method {designed} is not a rung of this climb" if designed and designed not in climb
@@ -540,9 +538,9 @@ def tools() -> list[Tool]:
         "rows without the dev slice in OPENTRAIN_LADDER_TRAIN, the weights it writes registered as a version). The "
         "prompt rungs, when asked for, run first and together as the bar; the training rungs run in your order. Each "
         "rung is an ordinary job scored on a dev slice of training rows kept out of every rung's training (never the "
-        "held-out rows; size it with dev_rows). The climb stops when a rung meets the goal; a training rung that "
-        "does not beat the best so far stops it too unless on_no_gain is continue, but the filed design's own rung "
-        "still runs. Only the winner is scored on the held-out rows (on a frozen test: its practice slice; the final "
+        "held-out rows; size it with dev_rows). Each rung's result is reported and the climb goes on through your "
+        "rungs; it stops early when a rung meets the goal, or, with on_no_gain stop, at a training rung that does "
+        "not beat the best so far (the filed design's own rung still runs). Only the winner is scored on the held-out rows (on a frozen test: its practice slice; the final "
         "is your own call). Needs an approved plan step of kind ladder, its "
         "estimate every rung's price added up. You are woken once per rung.",
         S({"name": {"type": "string"},
@@ -553,7 +551,7 @@ def tools() -> list[Tool]:
            "why": {"type": "string", "description": "why these rungs, in this order, suit this dataset and base "
                    "model"},
            "on_no_gain": {"type": "string", "enum": list(ON_NO_GAIN), "description": "a training rung that adds "
-                          "nothing: stop the climb (default) or continue to the next"},
+                          "nothing: continue to the next (default) or stop the climb"},
            "goal": {"type": "number", "description": "mean dev score that is good enough (default: the plan "
                     "brief's target score, if it set one)"},
            "dev_rows": {"type": "integer", "description": "training rows in the dev slice (default a quarter, 30-100; "

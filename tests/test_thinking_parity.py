@@ -196,31 +196,25 @@ def test_a_version_from_before_or_of_a_non_thinking_model_serves_off(tmp_path, m
     assert cm.thinking_mismatch(state, v.version, True) is None  # nothing recorded: nothing to contradict
 
 
-def test_sft_with_thinking_on_needs_answers_that_show_their_reasoning():
-    from opentrain.kernel.tool import ToolError
-    from opentrain.kernel.tools.data import _thinking_fit, refuse_thinking_conflict
+def test_sft_with_thinking_on_reports_answers_without_reasoning_and_never_refuses():
+    from opentrain.kernel.tools.data import _thinking_fit
 
     def row(answer):
         return {"messages": [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": answer}]}
 
-    bare, shown = [row("4")] * 3, [row("<think>two and two</think>4")] * 3
+    shown = row("<think>two and two</think>4")
     on, plan = {"thinking": True}, ["sft", "rl", "rejection"]
 
     def make(m):
         return {"method": m, "plan": plan}
 
     sft = make("sft")
-    assert _thinking_fit(sft, bare, {"thinking": False}, BASE, "gsm") is sft  # thinking off: fine
-    assert _thinking_fit(sft, shown, on, BASE, "gsm") is sft  # the rows show their reasoning
-    assert _thinking_fit(sft, bare, on, "Qwen/Qwen2.5-1.5B-Instruct", "gsm") is sft  # does not think
-    said = _thinking_fit(sft, bare, on, BASE, "gsm")  # explained, never switched for the agent
-    assert said["method"] == "sft" and "3 of its 3 answers show no reasoning" in said["thinking_conflict"]["why"]
-    assert "train with rl or rejection" in said["thinking_conflict"]["options"][2]
-    assert _thinking_fit(make("rl"), bare, on, BASE, "gsm")["method"] == "rl"  # samples its own: no conflict
-    assert "thinking_conflict" not in _thinking_fit(make("rl"), bare, on, BASE, "gsm")
-    with pytest.raises(ToolError, match="Choose one: add the reasoning.*train with rl or rejection"):
-        refuse_thinking_conflict(said)  # a training run waits for the agent's choice
-    refuse_thinking_conflict(make("rl"))
-    plan = ["sft"]
-    with pytest.raises(ToolError, match="python grader"):
-        refuse_thinking_conflict(_thinking_fit({"method": "sft", "plan": plan}, bare, on, BASE, "gsm"))
+    assert _thinking_fit(sft, [row("4")] * 3, {"thinking": False}, BASE, "gsm") is sft  # thinking off: nothing to say
+    assert _thinking_fit(sft, [shown] * 3, on, BASE, "gsm") is sft  # the rows show their reasoning
+    assert _thinking_fit(sft, [row("4")] * 3, on, "Qwen/Qwen2.5-1.5B-Instruct", "gsm") is sft  # does not think
+    one_bare = _thinking_fit(sft, [shown] * 9999 + [row("4")], on, BASE, "gsm")  # 1 of 10 000: counted, not a block
+    assert one_bare["method"] == "sft"
+    assert one_bare["thinking_answers"] == {"without_reasoning": 1, "answers": 10000,
+                                            "note": one_bare["thinking_answers"]["note"]}
+    assert "1 of its 10000 answers" in one_bare["thinking_answers"]["note"]
+    assert "thinking_answers" not in _thinking_fit(make("rl"), [row("4")] * 3, on, BASE, "gsm")  # samples its own

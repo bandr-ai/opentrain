@@ -50,8 +50,8 @@ def test_rl_quote_for_a_small_reasoning_run_is_not_inflated(tmp_path):
     spec = _rl_spec(tmp_path)
     assert spec.extra["steps"] == 50  # about two passes over 400 prompts at 16 a step, not 100
     q = mb.quote(spec)
-    assert 1.0 < q["usd"] < 3.5
-    assert 1.0 < mb.quote(replace(spec, extra={**spec.extra, "steps": 100}))["usd"] < 7.0  # the old step count too
+    assert 1.0 < q["usd_low"] < 3.5 and q["usd_low"] < q["usd"]  # the best case; the hold is the safe end
+    assert 1.0 < mb.quote(replace(spec, extra={**spec.extra, "steps": 100}))["usd_low"] < 7.0  # the old step count
     b = q["breakdown"]
     assert b["answers_sampled"] == 50 * 16 * 8 and b["sample_tokens_per_s"] == 1500
     prompt = len(json.dumps([{"role": "user", "content": PROMPT}])) / 4
@@ -59,22 +59,30 @@ def test_rl_quote_for_a_small_reasoning_run_is_not_inflated(tmp_path):
     # held on the GPU Modal tries first (the soonest to finish), for its own time, plus 10%; each other GPU is priced
     # for its own time too, and named in the note
     usd = {o["gpu"]: o["usd"] for o in q["options"]}
-    assert {"L40S", "A100-80GB", "H100"} <= set(usd) and max(usd.values()) < 3.5
+    assert {"L40S", "A100-80GB", "H100"} <= set(usd) and max(o["usd_low"] for o in q["options"]) < 3.5
     assert q["gpus"] == [o["gpu"] for o in q["options"]]
     assert q["usd"] == pytest.approx(usd[q["gpus"][0]] * mb.PAD, abs=0.01)
     assert "50 steps x 16 prompts x 8 samples = 6400 answers" in q["note"]
-    assert f"{q['gpus'][0]} (soonest to finish" in q["note"] and "L40S ~" in q["note"]
+    assert (f"Starts on {q['gpus'][0]} (no GPU chosen, fewer than two measured: the highest published peak of the "
+            "GPUs that hold it") in q["note"] and "L40S $" in q["note"]
 
 
 def test_a_smoke_run_prices_every_method_from_its_measured_speed(tmp_path):
+    from opentrain.recipes import hardware
+
     spec = _rl_spec(tmp_path)
     q = mb.quote(spec, {"seconds_per_step": 12.0, "gpu": "NVIDIA L40S"})
     l40s = next(o for o in q["options"] if o["gpu"] == "L40S")
-    assert l40s["minutes"] == round((12 * 50 + mb.SETUP_S["loop"] + 2 * 60) / 60, 1)
-    assert q["basis"] == "measured by the smoke run" and "12.0 s/step" in q["note"]
+    assert l40s["minutes"] == round((12 * 50 + mb.SETUP_S["loop"] + hardware.STARTUP_MIN * 60) / 60, 1)
+    assert l40s["measured"] and l40s["basis"] == "measured: smoke run 12.0 s/step on L40S" and "12.0 s/step" in q["note"]
+    assert all(not o["measured"] and o["basis"].startswith("not measured: from smoke run on L40S")
+               for o in q["options"] if o["gpu"] != "L40S")
     assert mb.quote(spec, {"seconds_per_step": 1.0})["usd"] < mb.quote(spec, {"seconds_per_step": 30.0})["usd"]
     rej = replace(spec, method="rejection", extra={"rounds": 2, "samples": 8, "keep": 2, "grader": {"type": "number"}})
-    assert mb.quote(rej, {"seconds_per_step": 5.0})["basis"] == "measured by the smoke run"
+    assert next(o for o in mb.quote(rej, {"seconds_per_step": 5.0, "gpu": "NVIDIA L40S"})["options"]
+                if o["gpu"] == "L40S")["measured"]
+    unknown = mb.quote(spec, {"seconds_per_step": 12.0})  # no GPU recorded: an estimate, and said so
+    assert not any(o["measured"] for o in unknown["options"]) and "did not record" in unknown["options"][0]["basis"]
 
 
 def test_dataset_recipe_never_cuts_rl_steps_to_fit_money(live, monkeypatch):
@@ -113,7 +121,7 @@ def _rl_project(live, monkeypatch):
         from opentrain.kernel.tool import ToolResult
 
         started.append({"epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate, "method": method,
-                        "extra": extra, "batch_size": batch_size})
+                        "extra": extra, "batch_size": batch_size, "defaulted": kw.get("defaulted")})
         return ToolResult("started")
 
     monkeypatch.setattr("opentrain.kernel.tools.train.job_start", job_start)
@@ -130,6 +138,17 @@ def test_dataset_train_launches_what_it_quoted_with_the_callers_settings(live, m
     (job,) = started
     assert job["extra"]["samples"] == 24 and job["extra"]["steps"] == plan["extra"]["steps"]  # one path, one answer
     assert "x 8 samples" not in plan["cost"]["estimate"] and "x 24 samples" in plan["cost"]["estimate"]
+
+
+def test_dataset_train_reports_as_defaulted_only_what_neither_the_call_nor_the_design_set(live, monkeypatch):
+    c, started = _rl_project(live, monkeypatch)
+    r = c.post("/api/outside/call", {"name": "dataset_train", "input": {"name": "gsm", "method": "rl", "lora_rank": 64,
+                                                                        "settings": {"samples": 24}}})
+    assert not r["is_error"], r["output"]
+    (job,) = started
+    d = job["defaulted"]
+    assert d is not None and "learning_rate" in d and "steps" in d  # filled from defaults: said so
+    assert not {"lora_rank", "samples", "method"} & set(d)  # the call set these, so none is called a default
 
 
 # ------------------------------------------------------------------ 3. masked sessions on Modal
@@ -313,26 +332,34 @@ def test_the_ledger_keeps_the_full_recipe_in_a_machine_wide_copy(tmp_path):
 
 def test_a_recipe_starts_from_what_past_runs_measured():
     default = recipe("label", 100, "Qwen/Qwen3-4B")
-    assert default["learning_rate"] == 2e-4 and "learned" not in default
-    past = [_row(), _row(version="v2", delta=0.05, ci=[-0.02, 0.12], recipe={"learning_rate": 5e-4, "lora_rank": 64})]
+    assert default["learning_rate"] == 1e-4 and "learned" not in default and default["defaulted"]["learning_rate"] == 1e-4
+    won = {"method": "sft", "epochs": 3, "lora_rank": 16, "learning_rate": 2e-4, "seed": 0}
+    past = [_row(recipe=won),
+            _row(version="v2", delta=0.05, ci=[-0.02, 0.12], recipe={"learning_rate": 5e-4, "lora_rank": 64})]
     r = recipe("label", 100, "Qwen/Qwen3-4B", priors=past)
-    assert r["learning_rate"] == 1e-4 and r["epochs"] == 3 and r["lora_rank"] == 16  # the certain gain, not v2
-    assert r["learned"].startswith("based on 2 past runs (1 with a certain gain): learning rate 0.0001")
+    assert r["learning_rate"] == 2e-4 and r["epochs"] == 3 and r["lora_rank"] == 16  # the certain gain, not v2
+    assert r["learned"].startswith("based on 2 past runs (1 with a certain gain): learning rate 0.0002")
     assert "Qwen/Qwen3-4B on tickets (+0.200, 95% interval 0.100 to 0.300, $0.40)" in r["learned"]
     assert "based on 2 past runs" in r["why"]
-    unsure = recipe("label", 100, "Qwen/Qwen3-4B", priors=[_row(ci=[-0.1, 0.3])])
-    assert unsure["learning_rate"] == 2e-4 and "none gained for certain" in unsure["learned"]
+    assert not {"learning_rate", "lora_rank", "epochs"} & set(r["defaulted"])  # learned, not defaulted
+    unsure = recipe("label", 100, "Qwen/Qwen3-4B", priors=[_row(ci=[-0.1, 0.3], recipe=won)])
+    assert unsure["learning_rate"] == 1e-4 and "none gained for certain" in unsure["learned"]
     # a ladder's dev-slice row, or a comparison its rows could not decide, teaches no other project anything
-    for noisy in (_row(split="dev"), _row(decided=False), _row(better=False)):
-        assert recipe("label", 100, "Qwen/Qwen3-4B", priors=[noisy])["learning_rate"] == 2e-4, noisy
+    for noisy in (_row(split="dev", recipe=won), _row(decided=False, recipe=won), _row(better=False, recipe=won)):
+        assert recipe("label", 100, "Qwen/Qwen3-4B", priors=[noisy])["learning_rate"] == 1e-4, noisy
 
 
 def test_the_ledger_compares_with_the_gates_exact_test():
     four = ledger.paired({f"r{i}": float(i < 4) for i in range(30)}, {f"r{i}": 0.0 for i in range(30)})
     assert four["rows"] == 30 and four["p"] == 0.0625 and not four["better"] and four["ci"][0] <= 0
-    assert not four["decided"]  # 30 rows cannot rule a 5-point gain in or out here
-    flat = ledger.paired({f"r{i}": 1.0 for i in range(200)}, {f"r{i}": 1.0 for i in range(200)})
-    assert flat["decided"] and not flat["better"] and flat["ci"][1] < 0.05
+    assert not four["decided"]  # 30 rows cannot rule a gain in or out here
+    from opentrain.evals.rule import Rule
+
+    tie = ({f"r{i}": 1.0 for i in range(200)}, {f"r{i}": 1.0 for i in range(200)})
+    flat = ledger.paired(*tie)
+    assert not flat["better"] and not flat["decided"]  # no size floor: a tie cannot rule out every gain above 0
+    floored = ledger.paired(*tie, rule=Rule(min_gain=0.02, gain_set=True))
+    assert floored["decided"] and not floored["better"]  # the floor the person set is ruled out
 
 
 def test_a_ledger_row_says_what_the_version_trained_with(tmp_path):
@@ -430,21 +457,30 @@ def test_frameworks_show_their_measured_runs_not_a_fixed_label(live):
     assert all(isinstance(f.get("measured_runs"), int) for f in [modal["runs"], *modal.get("also_runs", [])])
 
 
-def test_the_smoke_run_that_prices_a_launch_is_one_of_its_method():
+def test_a_smoke_run_prices_a_launch_only_for_the_same_model_batch_and_shape(tmp_path):
+    from opentrain.kernel.plugs import TrainSpec
     from opentrain.kernel.tools.train import last_smoke
+    from opentrain.recipes.measured import shape
 
+    spec = TrainSpec(base_model="Qwen/Qwen3-4B", data=tmp_path / "d.jsonl", method="rl", batch_size=8,
+                     extra={"steps": 40, "samples": 8})
+    smoke_shape = shape(TrainSpec(**{**spec.__dict__, "extra": {"steps": 5, "samples": 8}}))  # a smoke cuts steps
     passed = {"passed": True, "seconds_per_step": 9.0, "gpu": "NVIDIA L40S"}
-    jobs = [{"smoke": True, "state": "succeeded", "method": "sft", "smoke_result": {**passed, "seconds_per_step": 2.0}},
-            {"smoke": True, "state": "succeeded", "method": "rl", "smoke_result": passed},
-            {"smoke": True, "state": "failed", "method": "rl", "smoke_result": {**passed, "passed": False}}]
+    ok = {"smoke": True, "state": "succeeded", "method": "rl", "base_model": "Qwen/Qwen3-4B", "batch_size": 8,
+          "shape": smoke_shape, "smoke_result": passed}
+    jobs = [ok, {**ok, "base_model": "Qwen/Qwen3-8B", "smoke_result": {**passed, "seconds_per_step": 1.0}},
+            {**ok, "batch_size": 32, "smoke_result": {**passed, "seconds_per_step": 2.0}},
+            {**ok, "state": "failed", "smoke_result": {**passed, "passed": False}}]
 
     class Store:
         def find(self, kind, session_id=None, newest_first=False):
             return list(reversed(jobs)) if newest_first else jobs
 
     ctx = types.SimpleNamespace(session_id="s", project=types.SimpleNamespace(store=Store()))
-    assert last_smoke(ctx, "rl") == passed and last_smoke(ctx, "sft")["seconds_per_step"] == 2.0
-    assert last_smoke(ctx, "opd") is None
+    assert last_smoke(ctx, spec) == passed  # not the newer 8B or batch-32 smoke runs
+    assert last_smoke(ctx, TrainSpec(**{**spec.__dict__, "lora_rank": 64})) is None  # another shape
+    assert last_smoke(ctx, TrainSpec(**{**spec.__dict__, "base_model": "Qwen/Qwen3-1.7B"})) is None
+    assert last_smoke(ctx, "rl") is None  # a method name alone says too little to reuse a pace
 
 
 def test_a_bookkeeping_error_after_a_paid_launch_does_not_fail_the_tool_or_invite_a_second_launch(live, monkeypatch):

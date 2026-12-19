@@ -8,10 +8,6 @@ import statistics
 from collections import Counter
 from typing import Any
 
-MIN_EXAMPLES = 30
-"""Fewer coding examples than this teach a format, not the work: training refuses (overridable with a reason)."""
-MIN_VERIFIED_SHARE = 0.6
-"""At least this share of coding examples must end in a verified edit, or training refuses (overridable)."""
 REQUEST_MAX_TOKENS = 32768
 """Longest one-request example trained (capped at the model's context); a longer request is left out."""
 SESSION_MAX_SHARE = 0.5
@@ -144,22 +140,10 @@ def validation_split(rows: list[dict[str, Any]], fraction: float = .05, seed: in
     return [r for r in rows if key(r) not in held], [r for r in rows if key(r) in held]
 
 
-def check(diagnostics: dict[str, Any], override: str | None = None) -> str | None:
-    """Why this coding training set should not be trained on, for the agent, or None. Too few examples
-    (``MIN_EXAMPLES``), or too few ending in a verified edit (``MIN_VERIFIED_SHARE``): the model would learn to
-    talk and stop, not to edit and check. ``override``: the reason to train anyway (recorded with the job)."""
+def check(diagnostics: dict[str, Any]) -> str:
+    """What a coding training set holds, for the launch result: how many examples, and what share end in a
+    verified edit (an edit whose checks passed, a commit, or a teacher's verified pass). A fact, never a refusal."""
     n = int(diagnostics.get("examples") or 0)
     share = float(diagnostics.get("verified_edit_share") or 0)
-    problems = []
-    if n < MIN_EXAMPLES:
-        problems.append(f"only {n} examples (at least {MIN_EXAMPLES} are needed)")
-    if share < MIN_VERIFIED_SHARE:
-        problems.append(f"only {share:.0%} of examples end in a verified edit (an edit whose checks passed, a "
-                        f"commit, or a teacher's verified pass; at least {MIN_VERIFIED_SHARE:.0%} are needed)")
-    if not problems or (override and override.strip()):
-        return None
-    return ("The training set fails the data check: " + "; ".join(problems) + ". Nothing was started and nothing "
-            "was spent. Add verified work and run `run build` again: teacher passes on training tasks (sample with "
-            "a teacher, then build), or more of the person's requests that edited code and passed their checks "
-            "(import more traces). To train on this set anyway, pass override_data_check with the reason "
-            "(it is recorded with the job).")
+    return (f"Training set: {n} examples, {share:.0%} ending in a verified edit (an edit whose checks passed, a "
+            "commit, or a teacher's verified pass).")

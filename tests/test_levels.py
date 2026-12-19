@@ -216,17 +216,19 @@ def _pool(tmp_path: Path, monkeypatch) -> tuple[Path, dict]:
 def test_pick_levels_mixes_levels_one_per_function_and_withholds_shared_files(tmp_path, monkeypatch):
     state, out = _pool(tmp_path, monkeypatch)
     before = set(Store(state).ids())
-    r = eval_pick.pick_levels(state, n=3)
+    r = eval_pick.pick_levels(state, n=3, level_two_share=1 / 3)  # the split is the caller's, not a fixed share
     sealed = [i for v in r["sealed"].values() for i in v]
     assert r["counts"]["2"] == 1 and r["counts"]["1"] == 2 and r["target"] == {"1": 2, "2": 1}
     held = list(HeldoutStore(state))
     spots = [(f, fn) for t in held for f in eval_pick.target_files(t) for fn in t.meta["functions"]]
     assert len(spots) == len(set(spots))  # one task per function
     assert len({f for t in held for f in eval_pick.target_files(t)}) == 2  # both files used before any repeats
-    # file-disjoint: no training task targets a sealed file; those were set aside, not deleted
+    # file-disjoint: no training task targets a sealed file; those were set aside (counted), not deleted
     sealed_files = eval_pick.sealed_files(state)
     assert not any(eval_pick.target_files(t) & sealed_files for t in Store(state))
     assert set(r["set_aside_for_shared_files"]) == set(WithheldStore(state).ids())
+    assert r["set_aside_count"] == len(r["set_aside_for_shared_files"]) > 0
+    assert r["training_pool"] == len(Store(state).ids())
     assert set(Store(state).ids()) | set(WithheldStore(state).ids()) | set(sealed) == before
     # and generation after the pick leaves those files alone
     assert eval_pick.sealed_files(state, str(tmp_path / "calc")) == sealed_files
@@ -286,3 +288,16 @@ def test_level_two_takes_up_to_three_code_files_and_sixty_added_lines(tmp_path):
     dropped: dict[str, int] = {}
     list(replay.candidates(r, head, dropped=dropped))
     assert dropped == {"not a small Python commit": 2, "no tests cover it": 1}
+
+
+def test_tasks_pick_takes_the_count_from_the_caller_with_no_hidden_default(live, monkeypatch):
+    from opentrain.data import eval_pick
+
+    asked = []
+    monkeypatch.setattr(eval_pick, "pick_levels", lambda state, n, lv, dry: asked.append(n) or {"sealed": []})
+    c = live.client(live.proj)
+    r = c.post("/api/outside/call", {"name": "tasks_pick", "input": {"levels": "1,2", "dry_run": True}})
+    assert r["is_error"] and not asked  # no n: nothing is sealed at a count nobody chose
+    r = c.post("/api/outside/call", {"name": "tasks_pick", "input": {"n": 9, "levels": "1,2", "dry_run": True}})
+    assert not r["is_error"], r["output"]
+    assert asked == [9]

@@ -70,7 +70,7 @@ sealed tasks; you see only their ids and pass/fail.
   without the change and fail with it. Level 1: bugs generated in the repo's own functions (instruction: the
   failing tests). Level 2: small real commits undone at HEAD (instruction: the session request or commit
   message, plus the tests that check it). In the default tier pick they train only; `tasks pick` with
-  levels "1,2" seals from them (the coding model in an hour).
+  levels "1,2" seals from them.
 - `tasks prove` (optional): proves each task again, in its own container when Docker or a cloud
   environment is available, else in a fresh local box. Not needed before training or scoring on this
   machine: mining already certified every task here.
@@ -79,7 +79,7 @@ sealed tasks; you see only their ids and pass/fail.
 
 The result groups rejections by repo and reason, each with examples carrying the command that ran and
 the end of its output; every rejection is also logged (the result names the file). Read the output before
-deciding anything: it says whether the machine or the task is at fault. Fix the biggest group first. Then `tasks show` two or three new tasks:
+deciding anything: it says whether the machine or the task is at fault. Fix the biggest group first. Then `tasks show` new tasks:
 does the instruction ask for what the patch does, and is the test command sane?
 
 | Reason | Do |

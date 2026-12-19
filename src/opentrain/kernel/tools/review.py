@@ -94,7 +94,7 @@ def _base_scores(ctx: ToolContext, name: str) -> list[dict[str, Any]]:
         s = e.get("summary") or {}
         out.append({"model": e.get("target"), "is_base": e.get("target") == base, "passed": s.get("passed"),
                     "graded": s.get("graded"), "mean_score": s.get("mean_score"), "eval": e.get("id")})
-    return sorted(out, key=lambda x: not x["is_base"])[:6]
+    return sorted(out, key=lambda x: not x["is_base"])
 
 
 def measure_dataset(ctx: ToolContext, name: str, max_tokens: int | None = None, sample: int = SAMPLE) -> dict[str, Any]:

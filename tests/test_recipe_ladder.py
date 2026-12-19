@@ -37,19 +37,25 @@ def test_the_agent_picks_the_rungs_and_their_order_from_what_the_recipe_has():
     with pytest.raises(L.LadderError, match="custom is not a rung"):
         L.rungs(["prompt", "sft"], ["custom"])
     nothing = {"better": False, "decided": True, "rows": 40, "ci": (-0.1, 0.02)}
-    assert L.judge("sft", 0.5, nothing, "v1", None)[2] is True  # stops by default
-    said, new, stop = L.judge("sft", 0.5, nothing, "v1", None, on_no_gain="continue")
-    assert not new and not stop and "climbing on as planned" in said
+    said, new, stop = L.judge("sft", 0.5, nothing, "v1", None)  # no gain is reported; the climb goes on by default
+    assert not new and not stop and "climbing on as planned" in said and "+0.020 on 40 dev rows" in said
+    said, _, stop = L.judge("sft", 0.5, nothing, "v1", None, on_no_gain="stop")  # only when the agent asked
+    assert stop and "as on_no_gain asked" in said
 
 
 def test_the_dev_slice_is_stable_and_leaves_rows_to_train_on():
     ids = [f"r{i}" for i in range(100)]
     dev = L.dev_slice(ids)
-    assert len(dev) == 30 and dev == L.dev_slice(list(reversed(ids)))  # 25 pass/fail rows rarely decide
+    assert len(dev) == 30 and dev == L.dev_slice(list(reversed(ids)))  # defaulted: 25 pass/fail rows rarely decide
     assert len(L.dev_slice([f"r{i}" for i in range(400)])) == 100
+    assert len(L.dev_slice([f"r{i}" for i in range(4000)])) == 100  # the default's cap: not 1,000 rows held out
     assert len(L.dev_slice(ids[:36])) == 24  # what is left after 12 to train on
     with pytest.raises(L.LadderError, match="too few to train on"):
         L.dev_slice(ids[:20])
+    assert len(L.dev_slice(ids[:20], 15)) == 15  # the agent's size, as given
+    assert len(L.dev_slice([f"r{i}" for i in range(4000)], 1000)) == 1000
+    with pytest.raises(L.LadderError, match="no row to train on"):
+        L.dev_slice(ids[:20], 20)
 
 
 def test_the_goal_and_the_decisions():
@@ -67,16 +73,17 @@ def test_the_goal_and_the_decisions():
     # too few dev rows to tell: undecided, and said so; the climb goes on instead of stopping on "no gain"
     said, new, stop = L.judge("sft", 0.5, noise, "v2", 0.9)
     assert (new, stop) == (False, False) and said.startswith("undecided against v2: 20 dev rows cannot tell")
-    said, new, stop = L.judge("sft", 0.5, flat, "v2", 0.9)  # a gain of 5 points ruled out: decided, stop
-    assert (new, stop) == (False, True) and "stop climbing" in said
+    said, new, stop = L.judge("sft", 0.5, flat, "v2", 0.9)  # a gain of 5 points ruled out: decided, reported
+    assert (new, stop) == (False, False) and said.startswith("no gain over v2")
+    assert L.judge("sft", 0.5, flat, "v2", 0.9, on_no_gain="stop")[1:] == (False, True)
     assert L.judge("sft", 0.8, gain, "v2", 0.9)[1:] == (True, False)
     assert L.judge("sft", 0.95, gain, "v2", 0.9)[1:] == (True, True)
     assert not hasattr(L, "fits")  # money never decides whether a rung runs
 
 
-def test_the_ladder_stops_only_where_the_gate_would_not_promote():
-    """The gate's floor is 5 points or a quarter of the headroom, whichever is less; the ladder ruled out a fixed 5,
-    so a gain the gate would promote near the top (2 points at a 92% baseline) stopped the climb as "no gain"."""
+def test_the_ladder_decides_by_the_gates_bar_which_has_no_hidden_size():
+    """The ladder rules a rung out by the gate's bar: by default any gain beyond chance (no size floor), or the
+    size a promote line named."""
     from opentrain.evals.rule import Rule
     from opentrain.recipes.ledger import paired
 
@@ -84,13 +91,12 @@ def test_the_ladder_stops_only_where_the_gate_would_not_promote():
     base = {i: float(n < 92) for n, i in enumerate(ids)}
     cand = {i: float(n < 94) for n, i in enumerate(ids)}  # two more rows right: +2 points
     vs = paired(cand, base)
-    assert Rule().floor(0.92) == 0.02 and not vs["better"] and 0.02 <= vs["ci"][1] < 0.05
+    assert Rule().floor(0.92) == 0.0 and not vs["better"] and vs["ci"][1] > 0
     said, new, stop = L.judge("sft", 0.94, vs, "v1", None)
     assert not vs["decided"] and not stop and said.startswith("undecided")
-    # at 50% the gate's floor is the full 5 points: a gain ruled out under it is decided, and stops the climb
-    half = {i: float(n % 2) for n, i in enumerate(ids)}
-    flat = paired(half, half)
-    assert flat["decided"] and L.judge("sft", 0.5, flat, "v1", None)[2]
+    assert not paired(base, cand)["decided"]  # two rows lost on 100 rules nothing out
+    worse = paired({i: float(n < 70) for n, i in enumerate(ids)}, base)  # 22 rows lost: a gain is ruled out
+    assert worse["decided"] and L.judge("sft", 0.70, worse, "v1", None, on_no_gain="stop")[2]
     # a promote line that named its own size is the bar the ladder decides by too
     assert paired(cand, base, rule=Rule(min_gain=0.1, gain_set=True))["decided"]
 
@@ -253,7 +259,7 @@ def test_a_climb_is_planned_by_the_agent_with_its_reasons(ladder, monkeypatch):
     assert "sft" not in _methods(ladder)
     res, jid = _climb(ladder, system=KEY, goal=0.9, rungs=["prompt"], why="the prompt may be enough")
     job = ladder.project.store.get("job", jid)
-    assert job["planned"] == ["prompt"] and job["why"] == "the prompt may be enough" and job["on_no_gain"] == "stop"
+    assert job["planned"] == ["prompt"] and job["why"] == "the prompt may be enough" and job["on_no_gain"] == "continue"
     assert [r["rung"] for r in res["rungs"]] == ["base", "prompt"]
 
 

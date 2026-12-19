@@ -951,18 +951,17 @@ def test_a_suggested_model_tells_the_main_agent_how_to_switch_to_it(tmp_path, mo
     assert "`recipe trainer base_model=Qwen/Qwen3.5-9B`" in json.loads(out)["next"]
 
 
-def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_it_took_them_to_mean(tmp_path,
-                                                                                                  monkeypatch):
+def test_the_terms_in_the_persons_words_are_looked_up_and_only_named_quotes_become_requests(tmp_path, monkeypatch):
     """The recipe agent read "a small fast invoice tagger" with what it already knew and built a classifier: a term
     newer than its training never looked unknown to it, so it never searched it, even when told to. The code takes
-    every phrase of theirs, keeps the ones models on the Hub are tagged with, lists them first in the brief, and
-    filing needs `meant`: what the term means, from one of its models the design opened."""
+    every phrase of theirs, keeps the ones models on the Hub are tagged with, and lists them first in the brief, as
+    information (filing never needs them). Only the quotes an agent names go on the request record."""
     import asyncio
 
-    from opentrain.kernel.tool import ToolError, ToolResult
+    from opentrain.kernel import requirements as REQ
+    from opentrain.kernel.tool import ToolResult
     from opentrain.kernel.tools import general
     from opentrain.kernel.tools import recipe_design as RD
-    from opentrain.kernel.tools.research import note_links
 
     asked = ["i want a small fast invoice tagger for my accounting agent"]
     phrases = RD.candidates(asked)
@@ -977,64 +976,57 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_i
 
     async def subagent(ctx, agent, text, **kw):
         seen.append(text)
-        return ToolResult("notes", title="", metadata={})
+        return ToolResult("No recipe was filed.")
 
     monkeypatch.setattr(general, "_subagent", subagent)
     ctx = _filing(tmp_path)
     _said(ctx, "i want a small fast invoice tagger for my accounting agent. train it on modal")
-    # their reading, not their words: left out with a note, never a refusal; their own sentences are quoted anyway
+    # their reading, not their words: left out with a note, never a refusal; nothing named, nothing requested
     res = asyncio.run(RD.recipe_design(ctx, goal="a classifier", asked_for=["a small fast classifier"]))
     assert "not in their messages word for word: left out" in res.output
-    from opentrain.kernel import requirements as REQ
-
-    quotes = [e["quote"] for e in REQ.entries(ctx.project, ctx.session_id)]
-    assert quotes == ["i want a small fast invoice tagger for my accounting agent.", "train it on modal"]
+    assert REQ.entries(ctx.project, ctx.session_id) == []
+    # their own sentences are still searched: the term lookup runs on them without any quote named
+    assert '- "invoice tagger": org/d1 (https://huggingface.co/org/d1)' in seen[0]
     seen.clear()
     asyncio.run(RD.recipe_design(ctx, goal="a classifier", asked_for=asked))
+    assert [e["quote"] for e in REQ.entries(ctx.project, ctx.session_id)] == asked
     text = seen[0]
     assert '- "invoice tagger": org/d1 (https://huggingface.co/org/d1)' in text and "org/only-one" not in text
     assert text.index("Terms in their own words") < text.index("Goal summary")
-    assert "never the person's messages" not in text and "never their full messages, code" in text
 
-    with pytest.raises(ToolError, match="file `meant`"):
-        RD.recipe_file(ctx, **RECIPE)
-    meant = {"term": "invoice tagger", "means": "a model that scores options in one pass",
-             "url": "https://huggingface.co/org/d1"}
-    with pytest.raises(ToolError, match="was not opened"):
-        RD.recipe_file(ctx, **{**RECIPE, "meant": meant})
-    with pytest.raises(ToolError, match="one of the models"):
-        RD.recipe_file(ctx, **{**RECIPE, "meant": {**meant, "url": "https://arxiv.org/abs/2501.00001"}})
-    with pytest.raises(ToolError, match="or \"none\""):
-        RD.recipe_file(ctx, **{**RECIPE, "meant": {**meant, "term": "accounting agent"}})
-    note_links(ctx, {}, {"url": "https://huggingface.co/org/d1"}, opened=True)  # the agent opened the model
-    note_links(ctx, {}, {"url": "https://arxiv.org/abs/2501.00002"}, opened=True)  # and read one paper
-    named = {**RECIPE, "meant": [{"term": "none", "means": "not this"}, meant], "base_model": "Qwen/Qwen3.5-9B",
+
+def test_another_kind_than_their_words_name_is_filed_and_shown_beside_their_words_never_refused(tmp_path):
+    """Filing refused until the agent explained every phrase that is also a Hub tag (`meant`) and justified any other
+    kind with a web page (`asked_for.url`), with a baseline and `keep`. The record stays; the refusals are gone."""
+    from opentrain.kernel import requirements as REQ
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.kernel.tools.research import note_links
+
+    ctx = _filing(tmp_path)
+    _said(ctx, "i want a small fast invoice tagger for my accounting agent")
+    q = REQ.lock(ctx.project, ctx.session_id, "i want a small fast invoice tagger for my accounting agent", by="main")
+    note_links(ctx, {}, {"url": "https://huggingface.co/org/d1"}, opened=True)
+    note_links(ctx, {}, {"url": "https://arxiv.org/abs/2501.00002"}, opened=True)
+    named = {**RECIPE, "base_model": "Qwen/Qwen3.5-9B",
              "model_why": {"why": "the paper used 9B", "url": "https://arxiv.org/abs/2501.00001"}}
-    with pytest.raises(ToolError, match="file `asked_for`"):  # their words name a kind: say if this builds it
-        RD.recipe_file(ctx, **named)
-    # a classifier instead of their invoice tagger, for a cost nobody measured: not filed
-    instead = {"what": "a invoice tagger", "main": False, "instead": "it would cost more",
-               "url": "https://arxiv.org/abs/2501.00001"}
-    with pytest.raises(ToolError, match="an expected cost or difficulty is not shown"):
-        RD.recipe_file(ctx, **{**named, "asked_for": instead, "baseline": {"option": "a classifier"}, "keep": "tag accuracy"})
-    with pytest.raises(ToolError, match="`baseline`"):
-        RD.recipe_file(ctx, **{**named, "asked_for": {"what": "a invoice tagger", "main": True}})
-    out = RD.recipe_file(ctx, **{**named, "asked_for": {"what": "a invoice tagger", "main": "true"},
-                                 "baseline": {"option": "a keyword classifier", "why": "the usual choice"},
-                                 "keep": "the invoice tagger unless the classifier is more accurate at the same latency",
+    RD.recipe_file(ctx, **named)  # no meant, asked_for, baseline or keep: filed
+    instead = {"what": "an invoice tagger", "main": False, "instead": "a keyword classifier: it would cost less",
+               "quotes": [q["id"]]}
+    out = RD.recipe_file(ctx, **{**named, "asked_for": instead,
+                                 "meant": {"term": "invoice tagger", "means": "a model that tags invoices"},
                                  "alternatives": [{"option": "a 4B invoice tagger", "why_not": "slower, I expect"},
                                                   {"option": "d1", "why_not": "gated: https://huggingface.co/org/d1"},
-                                                  {"option": "9B", "why_not": "no better in 2501.00001"},
-                                                  {"option": "2B", "why_not": "too weak in 2501.00002", "shown": "shown"}]}).output
-    assert out.index("**Read \u201cinvoice tagger\u201d as:** a model that scores options in one pass") < out.index("**Trains:**")
-    assert out.index("**You asked for:** a invoice tagger. This recipe builds it as the main experiment.") \
-        < out.index("**Trains:**")
-    assert "**Compared with:** a keyword classifier (the usual choice)." in out
+                                                  {"option": "2B", "why_not": "too weak in 2501.00002"}]}).output
+    assert "**Against their words:**" in out and "invoice tagger" in out  # the swap is shown beside the quote
     assert "slower, I expect (expected, not shown by a source)" in out
     assert "gated: https://huggingface.co/org/d1 (shown by a source)" in out
-    assert "no better in 2501.00001 (expected, not shown by a source)" in out  # searched, never opened
-    assert "too weak in 2501.00002 (shown by a source)" in out  # a bare arXiv number it read counts
-    assert "shown: shown" not in out  # the agent's own label is not kept: the code decides
+    assert "too weak in 2501.00002 (shown by a source)" in out
+    # a filing that names no quote id answers none, even when its term is in the quote word for word
+    RD.recipe_file(ctx, **{**named, "asked_for": {"what": "a tagger", "main": True},
+                           "meant": {"term": "invoice tagger", "means": "x"}})
+    RD.recipe_file(ctx, **{**named, "asked_for": {"what": "a tagger", "main": True}})
+    built = REQ.entries(ctx.project, ctx.session_id)[0]["built"]
+    assert len(built) == 1 and built[0]["as_asked"] is False  # only the filing that named the quote's id
 
 
 def test_the_explorer_maps_the_approaches_before_the_recipe_agent_picks(tmp_path, monkeypatch):
@@ -1059,8 +1051,6 @@ def test_the_explorer_maps_the_approaches_before_the_recipe_agent_picks(tmp_path
         briefs.append((agent, text))
         if agent == "explore":
             c.agent = type("A", (), {"name": "explore"})()
-            with pytest.raises(ToolError, match="at least two"):
-                RD.explore_file(c, approaches=[a])
             with pytest.raises(ToolError, match="a link you opened"):
                 RD.explore_file(c, approaches=[a, b])
             note_links(c, {}, {"url": "https://huggingface.co/org/d1"}, opened=True)

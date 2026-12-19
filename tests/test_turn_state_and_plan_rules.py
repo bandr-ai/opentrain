@@ -30,6 +30,19 @@ def test_state_line_reads_the_project(tmp_path):
     assert line.startswith(MARK) and line.endswith("]") and "UTC" in line
 
 
+def test_state_line_counts_running_jobs_past_the_five_it_names(tmp_path):
+    from types import SimpleNamespace
+
+    p = Project(tmp_path)
+    sid = p.store.create("session", {"title": "t"})["id"]
+    jobs = [{"id": f"job_{i}", "title": f"run {i}", "time": {}} for i in range(7)]
+    p.services["jobs"] = SimpleNamespace(list=lambda s, active=False: jobs)
+    line = turn_state(p, sid)
+    assert "run 4" in line and "run 5" not in line and "and 2 more" in line  # none dropped without a count
+    jobs[5:] = []
+    assert "more" not in turn_state(p, sid)
+
+
 def test_plan_keeps_goal_change_and_each_steps_decision_rule(tmp_path):
     p = Project(tmp_path)
     sid = p.store.create("session", {"title": "t"})["id"]

@@ -261,10 +261,10 @@ class Jobs:
         return j
 
     REPEAT_FAILURES = 2
-    """The same job (kind and title) failing with the same error this many times running is not started again
-    until the person has said something: the same input fails the same way, across turns too. When nobody is
-    there to say anything (autonomous mode, ``opentrain run --yes``), a changed input (other arguments, an edited
-    script) is the go-ahead instead."""
+    """The same job (kind and title) failing with the same error this many times running, with its input
+    unchanged (the same arguments and script, ``fingerprint``), is not started again until the person has said
+    something: the same input fails the same way, across turns too. A changed input (other arguments, an edited
+    script) is a real retry and starts."""
     REFUSALS_TO_STOP = 3
     """Refusals of the same unchanged job, with nobody there to answer, before autonomous mode is turned off and
     the agent is told to sum up: past this it only spins on a job that cannot work."""
@@ -284,16 +284,16 @@ class Jobs:
                     for i in self.store.find("inbox", session_id=session_id))
         if spoke:
             return  # the person has spoken since: their decision, not a loop
+        if (fingerprint or title) != (same[0].get("fingerprint") or title):
+            return  # the input changed (an edited script, other arguments): a real retry
         error = (same[0].get("error") or "")[:200]
         from opentrain.kernel import autonomy
 
         if not autonomy.approver(self.project, session_id):
             raise ToolError(f"Not started: \"{title}\" failed {self.REPEAT_FAILURES} times in a row with the same "
-                            f"error ({error}). A third run fails the same way. Tell the person in plain words what "
-                            "failed and what it blocks, and ask for the one decision you need; do not start other "
-                            "jobs to work around it.")
-        if (fingerprint or title) != (same[0].get("fingerprint") or title):
-            return  # nobody will answer, and the input changed (an edited script, other arguments): a real retry
+                            f"error ({error}), and its input has not changed, so a third run fails the same way. "
+                            "Change what is wrong (the script, the arguments, the data), or tell the person what "
+                            "failed and what you need from them.")
         key = (session_id, kind, title)
         self._refusals[key] = self._refusals.get(key, 0) + 1
         if self._refusals[key] >= self.REFUSALS_TO_STOP and autonomy.is_on(self.project, session_id):

@@ -436,7 +436,7 @@ def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
         if exc.code in (401, 403, 404):
             gated = "" if os.environ.get("HF_TOKEN") else " (if it is gated or private: /connect huggingface)"
             raise ModelNotFound(f"Hugging Face has no model {model_id!r}{gated}; check the id, "
-                                "e.g. Qwen/Qwen3.5-4B") from None
+                                "e.g. org/model") from None
         raise OSError(f"Hugging Face answered HTTP {exc.code}") from None
     try:
         config = _fetch(f"{HF}/{q}/resolve/main/config.json")

@@ -162,14 +162,11 @@ def test_teacher_rows_count_as_verified_by_a_generic_flag():
     assert not diagnostics.verified_edit(_row("teacher", edit=False))
 
 
-def test_data_check_refuses_too_few_or_unverified_and_takes_an_override():
+def test_the_data_check_reports_facts_and_refuses_nothing():
     few = diagnostics.report([_row("teacher")] * 5)
-    assert "only 5 examples" in diagnostics.check(few)
+    assert diagnostics.check(few).startswith("Training set: 5 examples, 100% ending in a verified edit")
     mostly_talk = diagnostics.report([_row("traces")] * 20 + [_row("traces", verified=False)] * 20)
-    why = diagnostics.check(mostly_talk)
-    assert "50% of examples end in a verified edit" in why and "override_data_check" in why
-    assert diagnostics.check(diagnostics.report([_row("traces")] * 30)) is None
-    assert diagnostics.check(few, override="the person wants a format smoke test on 5 rows") is None
+    assert "40 examples, 50% ending in a verified edit" in diagnostics.check(mostly_talk)
 
 
 def _service(tmp_path, trainer="modal"):
@@ -194,28 +191,14 @@ def _training_set(srv, rows):
     return data
 
 
-def test_training_refuses_a_set_that_fails_the_data_check_before_any_gpu(tmp_path, monkeypatch):
+def test_a_set_with_few_verified_edits_still_goes_to_the_trainer(tmp_path, monkeypatch):
     from opentrain.recipes import backends
     from opentrain.recipes.service import ToolError
 
     srv = _service(tmp_path)
     _training_set(srv, [_row("traces", verified=False)] * 40)
-    asked = []
-    monkeypatch.setattr(backends, "get_backend", lambda *a: asked.append(a) or types.SimpleNamespace(
-        available=lambda: (False, "stub")))
-    with pytest.raises(ToolError, match="fails the data check"):
-        srv.t_train_launch()
-    assert not asked  # refused before the trainer was even looked up
-    with pytest.raises(ToolError, match="unavailable: stub"):  # with a reason, it goes on to the trainer
-        srv.t_train_launch(override_data_check="the person asked for a quick format check")
-    notes = [e["data"] for e in srv.run.events() if e["kind"] == "note"]
-    assert notes and notes[-1]["reason"] == "the person asked for a quick format check"
-    # a dataset's training set (run dataset) is not a coding set: the check does not apply
-    _training_set(srv, [{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}])
-    from opentrain.kernel.runspace import training_set
-
-    training_set(srv.state, srv.run.run_id)[1].write_text(json.dumps({"tasks": [], "dataset": "qa"}))
-    with pytest.raises(ToolError, match="unavailable: stub"):
+    monkeypatch.setattr(backends, "get_backend", lambda *a: types.SimpleNamespace(available=lambda: (False, "stub")))
+    with pytest.raises(ToolError, match="unavailable: stub"):  # no data-check refusal before the trainer
         srv.t_train_launch()
 
 
@@ -345,52 +328,6 @@ def test_build_trains_requests_not_sessions_and_reports_the_check(tmp_path, monk
     assert d["verified_edit_share"] == 1 and d["source_groups"]["session"] == 1 and d["windowed"] == 0
     manifest = json.loads(Path(built["file"]).with_name("manifest.json").read_text())
     assert manifest["unit"] == "request"
-
-
-def _gate_ctx(tmp_path, autonomous):
-    from types import SimpleNamespace
-
-    from opentrain.kernel.store import Store
-
-    store = Store(tmp_path / ".opentrain")
-    store.create("session", {"id": "ses_a", "title": "a", "metadata": {"autonomous": autonomous}})
-    return store, SimpleNamespace(session_id="ses_a", project=SimpleNamespace(
-        store=store, session=lambda sid: store.get("session", sid)))
-
-
-@pytest.mark.asyncio
-async def test_interactive_override_requires_a_card_even_after_a_message(tmp_path):
-    from unittest.mock import AsyncMock
-
-    from opentrain.kernel.tool import ToolError
-    from opentrain.kernel.tools.train import _data_check_gate
-
-    store, ctx = _gate_ctx(tmp_path, autonomous=False)
-    card = AsyncMock()
-    ctx.project.services = {"permissions": card}
-    with pytest.raises(ToolError, match="25%"):
-        await _data_check_gate(ctx, "25%", "preemptive", "A")
-    store.create("inbox", {"session_id": "ses_a", "text": "No, collect more data first"})
-    card.person.side_effect = ToolError("declined")
-    with pytest.raises(ToolError, match="declined"):
-        await _data_check_gate(ctx, "25%", "format check", "A")
-    card.person.side_effect = None
-    assert await _data_check_gate(ctx, "25%", "format check", "A") == "format check"
-    assert card.person.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_autonomous_override_requires_warning_for_this_snapshot(tmp_path):
-    from opentrain.kernel.tool import ToolError
-    from opentrain.kernel.tools.train import _data_check_gate
-
-    _, ctx = _gate_ctx(tmp_path, autonomous=True)
-    for digest in ("A", "B"):
-        for reason in ("preemptive", "   "):
-            with pytest.raises(ToolError, match="override_data_check"):
-                await _data_check_gate(ctx, "25%", reason, digest)
-        out = await _data_check_gate(ctx, "25%", "format check", digest)
-        assert out == "format check (decided by the agent; autonomous)"
 
 
 def test_the_quick_check_logs_each_attempt_as_it_ends(tmp_path, monkeypatch):

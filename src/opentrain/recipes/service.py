@@ -84,15 +84,14 @@ def _unit(data: Path) -> str | None:
     return _manifest(data).get("unit")
 
 
-def data_check(data: Path, override: str | None = None) -> str | None:
-    """Why a coding training set (built by ``run build``) must not be trained on (``diagnostics.check``), read
-    from the file itself. A dataset's training set (``run dataset``) is not a coding set: no check."""
+def data_check(data: Path) -> str | None:
+    """What a coding training set (built by ``run build``) holds (``diagnostics.check``), read from the file
+    itself, for the launch result. A dataset's training set (``run dataset``) is not a coding set: None."""
     from opentrain.recipes.data.diagnostics import check, report
 
     if _manifest(data).get("format") != "openai-chat-tools":
         return None
-    rows = jsonl.read(data)
-    return check(report(rows), override)
+    return check(report(jsonl.read(data)))
 
 
 def _freeze_training_data(state: Path, data: Path, manifest: Path, run_id: str) -> tuple[Path, dict[str, Any]]:
@@ -453,20 +452,18 @@ class RunService:
                        learning_rate: float | None = None, method: str | None = None,
                        extra: dict[str, Any] | None = None, batch_size: int | None = None,
                        smoke: bool = False, max_tokens: int | None = None,
-                       measured: dict[str, Any] | None = None, override_data_check: str | None = None, check_sha: str | None = None) -> Any:
+                       measured: dict[str, Any] | None = None) -> Any:
         """``measured``: what a passed smoke run of these settings measured (its ``seconds_per_step`` and ``gpu``);
-        a trainer that can (``quote``) prices the run from it instead of its throughput estimate.
-        ``override_data_check``: the reason to train on a set that fails the data check (``data_check``)."""
+        a trainer that can (``quote``) prices the run from it instead of its throughput estimate."""
         from opentrain.data.tasks import store_lock
 
         with store_lock(self.state):
             return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke, max_tokens,
-                                      measured, override_data_check, check_sha)
+                                      measured)
 
     def _train_launch(self, epochs: int | None, lora_rank: int | None, learning_rate: float | None,
                       method: str | None, extra: dict[str, Any] | None, batch_size: int | None,
-                      smoke: bool, max_tokens: int | None, measured: dict[str, Any] | None = None,
-                      override_data_check: str | None = None, check_sha: str | None = None) -> Any:
+                      smoke: bool, max_tokens: int | None, measured: dict[str, Any] | None = None) -> Any:
         from opentrain.kernel.runspace import training_set
         from opentrain.recipes.backends import get_backend
 
@@ -477,12 +474,6 @@ class RunService:
         leaked = used & set(HeldoutStore(self.state).ids())
         if leaked or not manifest.exists():
             raise ToolError("the training set is stale (built before the held-out split changed); run data_build again")
-        if (method or "sft") == "sft" and self.tf.trainer != "fake":  # the fake trainer trains nothing
-            why = data_check(data, override_data_check)
-            if why:
-                raise ToolError(why)
-            if override_data_check and data_check(data):
-                self.run.add("note", what="trained on a set that fails the data check", reason=override_data_check.strip())
         backend = get_backend(self.tf.trainer, self.state)
         ok, why = backend.available()
         if not ok:
@@ -513,8 +504,6 @@ class RunService:
                          max_tokens=training_token_cap(base, self.tf.trainer, max_tokens, data=manifest_data),
                          **kw)
         recipe = _recipe(spec)
-        if check_sha and snapshot["data_sha256"] != check_sha:
-            raise ToolError("Training data changed after the warning. Check the new set before training.")
         resumed, fresh_note = (None, None) if smoke else self._resume_candidate(spec, snapshot)  # smoke: fresh
         if resumed:
             from dataclasses import replace
@@ -532,6 +521,10 @@ class RunService:
                 q = backend.quote(spec, measured)
                 est, note, minutes = q["usd"], q["note"], q.get("minutes")
                 spec = _with_hints(spec, q.get("breakdown") or {})
+                if q.get("gpus") and not spec.extra.get("gpu"):  # launch starts where this quote (and hold) said
+                    from dataclasses import replace
+
+                    spec = replace(spec, extra={**spec.extra, "gpu_order": list(q["gpus"])})
             else:
                 est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
@@ -571,7 +564,7 @@ class RunService:
         from opentrain.recipes.measured import shape
 
         return {"job_id": job_id, "estimate_usd": est, **({"estimate": note} if note else {}),
-                "shape": shape(spec),
+                "shape": shape(spec), "batch_size": spec.batch_size,
                 **({"estimate_minutes": round(float(minutes), 1)} if minutes else {}),
                 **({"smoke": True} if smoke else {}),
                 **({"time_limit": long_note} if long_note else {}),
@@ -749,7 +742,7 @@ class RunService:
             if trainer in ("modal", "runpod"):
                 from opentrain.recipes.backends.modal_backend import serve_gpu
 
-                gpu = serve_gpu(base, self.tf.serve_gpus)  # the Trainfile's `serve gpu`, else by model size
+                gpu = serve_gpu(base, self.tf.serve_gpus)  # the Trainfile's `serve gpu`, else the GPUs that hold it, highest published peak first
             if trainer == "modal":
                 from opentrain.recipes.backends import modal_backend
 

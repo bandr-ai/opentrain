@@ -6,8 +6,8 @@ labelled). From them come per-unit rates (a training run, an eval, 1k generated 
 short lines the agent sees in a job's result, only when they apply:
 
 - ``buys_line``: the measured rates and what is left buys at them (or, with no limit, what the next run costs),
-  the plan's own estimate against what was spent, and whether the best of a one-setting sweep is at the edge of
-  the values tried.
+  and whether the best of a one-setting sweep is at the edge of the values tried. A training run's rate is per
+  base model and GPU: a run of another model or on another GPU is "not measured", never averaged in.
 - ``batch_line``: after the first small batch of a data job, its rate and what the recipe's full size would cost
   and take at it; after a smoke run, its measured pace.
 - ``measured``: the rates themselves, for `research price`.
@@ -17,7 +17,6 @@ Information only: nothing here refuses, stops or starts work, and the budget is 
 
 from __future__ import annotations
 
-import re
 import statistics
 from typing import Any
 
@@ -49,12 +48,26 @@ def _rows(j: dict[str, Any]) -> tuple[str, int] | None:
     return None
 
 
+def _gpu(j: dict[str, Any]) -> str:
+    from opentrain.recipes.hardware import gpu_key
+
+    rt = j.get("runtime") if isinstance(j.get("runtime"), dict) else {}
+    g = rt.get("device") or rt.get("gpu") or j.get("gpu")
+    g = g[0] if isinstance(g, list) and g else g
+    return gpu_key(str(g)) or str(g) if g else "?"
+
+
+def run_unit(base_model: str | None, gpu: str | None) -> str:
+    """The unit a training run's rate is kept under: one per base model and GPU."""
+    return f"run:{base_model or '?'}:{gpu or '?'}"
+
+
 def _unit(j: dict[str, Any]) -> str | None:
     if j.get("state") != "succeeded":
         return None
     kind = j.get("kind")
     if kind in RUN_KINDS:
-        return "smoke" if j.get("smoke") else "run"
+        return "smoke" if j.get("smoke") else run_unit(j.get("base_model"), _gpu(j))
     if kind in SCORED_KINDS:
         return "eval"
     if kind in DATA_KINDS and (rows := _rows(j)) and rows[1] > 0:
@@ -65,8 +78,9 @@ def _unit(j: dict[str, Any]) -> str | None:
 
 
 def measured(project: Any) -> dict[str, dict[str, Any]]:
-    """Per unit (``run``, ``smoke``, ``eval``, ``command``, ``rows:generated``, ``rows:labelled``) the median cost
-    and minutes of the newest ``RECENT`` finished jobs of this project, and how many there were. Rows are per 1k."""
+    """Per unit (``run:<base model>:<GPU>``, ``smoke``, ``eval``, ``command``, ``rows:generated``, ``rows:labelled``)
+    the median cost and minutes of the newest ``RECENT`` finished jobs of this project, and how many there were.
+    Rows are per 1k."""
     out: dict[str, list[tuple[float, float | None]]] = {}
     for j in project.store.find("job", newest_first=True):
         u = _unit(j)
@@ -85,9 +99,16 @@ def measured(project: Any) -> dict[str, dict[str, Any]]:
     return rates
 
 
-NAMES = {"run": "a training run", "eval": "an eval", "command": "a command job",
-         "rows:generated": "1k generated rows", "rows:labelled": "1k labelled rows", "smoke": "a smoke run"}
-ORDER = ("run", "command", "eval", "rows:generated", "rows:labelled")
+NAMES = {"eval": "an eval", "command": "a command job", "rows:generated": "1k generated rows",
+         "rows:labelled": "1k labelled rows", "smoke": "a smoke run"}
+ORDER = ("command", "eval", "rows:generated", "rows:labelled")
+
+
+def name(u: str) -> str:
+    if u.startswith("run:"):
+        _, model, gpu = u.split(":", 2)
+        return f"a training run of {model} on {gpu}"
+    return NAMES.get(u, u)
 
 
 def _usd(x: float) -> str:
@@ -101,7 +122,7 @@ def _mins(m: float | None) -> str:
 
 
 def _rate_text(u: str, r: dict[str, Any]) -> str:
-    return f"{NAMES[u]} ≈ {_usd(r['usd'])}{_mins(r['minutes'])}"
+    return f"{name(u)} ≈ {_usd(r['usd'])}{_mins(r['minutes'])} ({r['jobs']} job{'s' if r['jobs'] != 1 else ''})"
 
 
 def _chat(project: Any, sid: str) -> str:
@@ -113,61 +134,57 @@ def _chat(project: Any, sid: str) -> str:
         return sid
 
 
+def _chat_model(project: Any, sid: str) -> str | None:
+    try:
+        from opentrain.kernel import trainfile
+
+        tf = trainfile.for_chat(project, sid)
+        return tf.base_model if tf.chosen else None
+    except Exception:  # noqa: BLE001 - no Trainfile: no model to price
+        return None
+
+
 def buys_line(project: Any, sid: str) -> str:
-    """One line: what work measured to cost here, and what the chat's room buys at those rates. With no spend
-    limit, what the next run costs. Then, when they apply, the plan's estimate against what was spent and a sweep
-    whose best is at the edge of what was tried. Empty when nothing finished has a measured cost."""
+    """One line: what work measured to cost here, and what the chat's room buys at those rates: more training
+    runs counted only from runs of the chat's base model on the same GPU, each GPU on its own ("not measured"
+    when there are none). With no spend limit, what the next run costs. Then a sweep whose best is at the edge of
+    what was tried, when there is one. Empty when nothing finished has a measured cost."""
     from opentrain.kernel.spend import chat_run_id, chat_summary, limit
 
     rates = measured(project)
-    shown = [u for u in ORDER if u in rates]
+    runs = sorted(u for u in rates if u.startswith("run:"))
+    shown = runs + [u for u in ORDER if u in rates]
     if not shown:
         return ""
-    parts = [MARK + "; ".join(_rate_text(u, rates[u]) for u in shown[:3])]
-    unit = next((u for u in ("run", "command", "eval") if u in rates), shown[0])
-    per = rates[unit]["usd"]
+    parts = [MARK + "; ".join(_rate_text(u, rates[u]) for u in shown)]
     cap = limit(project.state, chat_run_id(project, sid))
     spent = chat_summary(project, sid)["total_usd"]
-    noun = NAMES[unit].split(" ", 1)[1]  # "training run", "eval", "generated rows"
+    model = _chat_model(project, sid)
+    mine = [u for u in runs if model and u.startswith(f"run:{model}:")]
     if cap is None:
-        parts.append(f"No spend limit; the next {'1k ' + noun if unit.startswith('rows') else noun} ≈ {_usd(per)}")
+        if mine:
+            parts.append("No spend limit; the next " + "; ".join(
+                f"{name(u).removeprefix('a ')} ≈ {_usd(rates[u]['usd'])}" for u in mine))
+        else:
+            parts.append("No spend limit")
     else:
         left = max(0.0, cap - spent)
-        n = int(left // per) if per > 0 else None
-        more = (f"{n}k more {noun}" if unit.startswith("rows") else
-                f"{n} more {'runs' if unit == 'run' else noun + 's'}") if n is not None else ""
-        parts.append(f"${left:.2f} left" + (f" ≈ {more}" if more else ""))
-    if under := _underspend(project, sid, spent):
-        parts.append(under)
+        more = [f"{int(left // rates[u]['usd'])} more on {u.split(':', 2)[2]}" for u in mine if rates[u]["usd"] > 0]
+        parts.append(f"${left:.2f} left" + (f" ≈ {', '.join(more)} (runs of {model})" if more else
+                                            f"; a run of {model}: not measured here" if model else ""))
     if edge := edge_note(project, sid):
         parts.append(edge)
     return ". ".join(parts) + "."
 
 
-def _underspend(project: Any, sid: str, spent: float) -> str:
-    """"planned ≈ $9, spent $2.75" when the chat's plan estimated clearly more than has been spent."""
-    try:
-        from opentrain.kernel.plan import show
-
-        p = show(project, _chat(project, sid)) or {}
-    except Exception:  # noqa: BLE001 - no plan, or one that cannot be read: nothing to compare
-        return ""
-    est = float(p.get("estimate_usd") or 0.0)
-    if est <= 0 or spent >= 0.8 * est:
-        return ""
-    return f"planned ≈ ${est:.2f}, spent ${spent:.2f}"
-
-
 # ---------------------------------------------------------------------- a one-setting sweep
 
-_SETTING = re.compile(r"(?:--)?([a-z][a-z0-9_]*(?:[-_][a-z0-9]+)*)(?:=|\s+|:\s*)(-?\d+(?:\.\d+)?(?:e-?\d+)?)\b",
-                      re.IGNORECASE)
 SETTING_FIELDS = ("epochs", "lora_rank", "learning_rate", "batch_size", "steps", "max_tokens")
 
 
 def settings_of(project: Any, j: dict[str, Any]) -> dict[str, float]:
-    """The numeric settings a job records: its own fields, its ``settings``, ``key=value`` or ``--key value`` in
-    its title, and for an eval of a trained version, the training job's."""
+    """The numeric settings a job records in its own structured fields and ``settings`` (never read from its
+    title), and for an eval of a trained version, the training job's."""
     out: dict[str, float] = {}
 
     def take(x: dict[str, Any]) -> None:
@@ -177,8 +194,6 @@ def settings_of(project: Any, j: dict[str, Any]) -> dict[str, float]:
         for k, v in (x.get("settings") or {}).items() if isinstance(x.get("settings"), dict) else ():
             if isinstance(v, (int, float)) and not isinstance(v, bool):
                 out[str(k)] = float(v)
-        for k, v in _SETTING.findall(str(x.get("title") or "")):
-            out.setdefault(k.lower().replace("-", "_"), float(v))
 
     if j.get("kind") in SCORED_KINDS and j.get("target"):
         try:
@@ -196,24 +211,33 @@ def settings_of(project: Any, j: dict[str, Any]) -> dict[str, float]:
     return out
 
 
-def _score(j: dict[str, Any]) -> float | None:
+def _record(j: dict[str, Any]) -> dict[str, Any]:
+    """A scored job as the eval record ``metric`` reads: its result as the summary, and its grader."""
     r = j.get("result") if isinstance(j.get("result"), dict) else {}
-    v = r.get("mean_score")
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    return {"summary": r, **{k: j[k] for k in ("grader", "direction", "higher_is_better", "lower_is_better")
+                             if k in j}}
 
 
 def edge_note(project: Any, sid: str) -> str:
-    """"best is at the edge (lr 3e-4 tried; higher untested)" when the chat's last scored jobs on one test differ
-    in exactly one numeric setting, over at least three values, and the best score came from the highest or the
-    lowest. Empty otherwise: only what the job records shows it, never a guess."""
+    """"best is at the edge (lr 3e-4 tried; higher untested)" when the chat's last scored jobs of one kind on one
+    test differ in exactly one numeric setting (from structured job settings), over at least three values, and
+    the best score (by the metric's own direction, ``kernel.metric``) came from the highest or the lowest value.
+    Empty otherwise, and when the direction is unknown: only what the jobs record shows it, never a guess."""
+    from opentrain.kernel import metric
+
     jobs = [j for j in project.store.find("job", session_id=_chat(project, sid), newest_first=True)
-            if j.get("kind") in SCORED_KINDS and j.get("state") == "succeeded" and _score(j) is not None]
+            if j.get("kind") in SCORED_KINDS and j.get("state") == "succeeded"
+            and metric.value(_record(j)) is not None]
     if len(jobs) < 3:
         return ""
-    test = (jobs[0].get("dataset"), jobs[0].get("split"))
-    same = [j for j in jobs if (j.get("dataset"), j.get("split")) == test][:RECENT]
+    test = (jobs[0].get("kind"), jobs[0].get("dataset"), jobs[0].get("split"))
+    same = [j for j in jobs if (j.get("kind"), j.get("dataset"), j.get("split")) == test][:RECENT]
     if len(same) < 3:
         return ""
+    ways = {metric.higher_better(_record(j)) for j in same}
+    if len(ways) != 1 or None in ways:
+        return ""
+    higher = ways.pop()
     sets = [settings_of(project, j) for j in same]
     keys = set.intersection(*(set(s) for s in sets))
     varying = [k for k in keys if len({s[k] for s in sets}) > 1]
@@ -223,7 +247,8 @@ def edge_note(project: Any, sid: str) -> str:
     values = sorted({s[k] for s in sets})
     if len(values) < 3:
         return ""
-    best = max(range(len(same)), key=lambda i: _score(same[i]))  # type: ignore[arg-type]
+    scores = [metric.value(_record(j)) for j in same]
+    best = (max if higher else min)(range(len(same)), key=lambda i: scores[i])  # type: ignore[arg-type,return-value]
     v = sets[best][k]
     side = "higher" if v == values[-1] else "lower" if v == values[0] else None
     if not side:
@@ -233,11 +258,9 @@ def edge_note(project: Any, sid: str) -> str:
 
 # ---------------------------------------------------------------------- the first batch
 
-_SIZE = re.compile(r"(\d+(?:[.,]\d+)?)\s*([km])?\b", re.IGNORECASE)
-
-
 def planned_rows(project: Any, sid: str, name: str | None) -> int | None:
-    """The full size, in rows, the chat's filed recipe gives the dataset ``name``, when it states one."""
+    """The full size, in rows, the chat's filed recipe gives the dataset ``name``, when it states one as a number
+    (text such as "5-10k rows" is not read: it says nothing exact)."""
     if not name:
         return None
     try:
@@ -247,14 +270,9 @@ def planned_rows(project: Any, sid: str, name: str | None) -> int | None:
     for d in ((meta.get("recipe_design") or {}).get("recipe") or {}).get("datasets") or []:
         if not isinstance(d, dict) or str(d.get("name") or "").lower() != name.lower():
             continue
-        size = d.get("size")
+        size = d.get("rows", d.get("size"))
         if isinstance(size, (int, float)) and not isinstance(size, bool):
             return int(size)
-        m = _SIZE.search(str(size or ""))
-        if m and re.search(r"\b(rows?|examples?|samples?|pairs?|items?|conversations?)\b|^\s*[\d.,]+\s*[km]?\s*$",
-                           str(size), re.IGNORECASE):
-            n = float(m.group(1).replace(",", ""))
-            return int(n * {"k": 1e3, "m": 1e6}.get((m.group(2) or "").lower(), 1))
     return None
 
 
@@ -288,9 +306,9 @@ def batch_line(project: Any, j: dict[str, Any]) -> str:
         return ""
     n, usd, mins = rows[1], float(j.get("cost_usd") or 0.0), _minutes(j)
     r = j.get("result") or {}
-    name = r.get("into") or (m.group(1) if (m := re.match(r"label (\S+) with", str(j.get("title") or ""))) else None)
+    into = r.get("into") or j.get("dataset")
     head = f"{_count(n)} rows: {_mins(mins).lstrip(', ') or 'time unknown'}, {_usd(usd)}"
-    full = planned_rows(project, sid, name)
+    full = planned_rows(project, sid, into)
     if not full or full <= n:
         return f"Measured rate: {head}."
     k = full / n
@@ -302,8 +320,8 @@ def batch_line(project: Any, j: dict[str, Any]) -> str:
 
 def job_lines(project: Any, j: dict[str, Any], queued: list[str] | None = None) -> list[str]:
     """The lines a finished job's result gets: its first batch's rate (``batch_line``) and, for a scored or
-    training job while less than half the chat's limit is spent (or there is none), ``buys_line``, unless a
-    message already queued for the chat's next turn (``queued``) carries one."""
+    training job, ``buys_line``, unless a message already queued for the chat's next turn (``queued``) carries
+    one."""
     out = []
     if b := batch_line(project, j):
         out.append(b)
@@ -311,11 +329,6 @@ def job_lines(project: Any, j: dict[str, Any], queued: list[str] | None = None) 
     if not sid or j.get("state") != "succeeded" or j.get("smoke") or j.get("kind") not in (*RUN_KINDS, *SCORED_KINDS, "ladder"):
         return out
     if any(MARK in t for t in queued or []):
-        return out
-    from opentrain.kernel.spend import chat_run_id, chat_summary, limit
-
-    cap = limit(project.state, chat_run_id(project, sid))
-    if cap is not None and chat_summary(project, sid)["total_usd"] >= cap / 2:
         return out
     if line := buys_line(project, sid):
         out.append(line)

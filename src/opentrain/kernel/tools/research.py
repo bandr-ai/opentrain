@@ -208,7 +208,7 @@ def research_search(ctx, queries: list[str] | str, sources: list[str] | None = N
                     since_year: int | None = None) -> Any:
     qs = [queries] if isinstance(queries, str) else [q for q in queries if q and q.strip()]
     if not qs:
-        raise ToolError("give one to four queries")
+        raise ToolError(f"give one to {R.MAX_QUERIES} queries")
     if why := leaves(ctx, qs):
         raise ToolError(why)
     bad = [s for s in sources or [] if s not in R.SOURCES]
@@ -269,19 +269,23 @@ def page_read(ctx, url: str, find: str = "", offset: int = 0) -> Any:
 
 PRICE_SAMPLE = 20_000
 """Rows a training quote is worked out on; a larger size is scaled from it (its run time grows with the rows)."""
-PRICE_NOTE = ("Estimates before anything ran, often off by several times either way: price the scale the evidence "
-              "supports, then let a pilot's real numbers (shown in job results) replace these.")
+PRICE_NOTE = ("Estimates before anything ran, often off by several times either way; a run's real numbers (shown "
+              "in job results) replace them.")
 
 
-def research_price(ctx, base_model: str | None = None, rows: int | None = None, tokens_per_row: int = 1000,
-                   method: str = "sft", epochs: int = 2, gpu: str | None = None, teacher: str | None = None,
-                   generate_rows: int | None = None, max_tokens: int = 2048) -> Any:
+def research_price(ctx, base_model: str | None = None, rows: int | None = None, tokens_per_row: int | None = None,
+                   method: str = "sft", epochs: int | None = None, gpu: str | None = None, teacher: str | None = None,
+                   generate_rows: int | None = None, max_tokens: int | None = None) -> Any:
     """Read-only prices for sizing a recipe: a training run of ``rows`` rows on Modal GPUs, ``generate_rows`` answers
     from ``teacher``, every GPU's hourly price, and what work in this project measured to cost. Nothing runs, nothing
     is spent, and it needs no recipe: research prices scale before the recipe picks one."""
     from opentrain.kernel import costs
     from opentrain.recipes.backends.modal_backend import RATES, rate
 
+    missing = ([k for k, v in (("tokens_per_row", tokens_per_row), ("epochs", epochs)) if not v]
+               if base_model and rows else []) + (["max_tokens"] if teacher and generate_rows and not max_tokens else [])
+    if missing:  # a quote at a size nobody chose is no price: the agent states every number it prices
+        raise ToolError(f"give {', '.join(missing)}: the quote is priced at exactly the numbers you state")
     out: dict[str, Any] = {"gpu_usd_per_hour": {g: round(rate(g) * 3600, 2) for g in RATES}}
     if base_model and rows:
         out["train"] = _train_price(base_model, int(rows), int(tokens_per_row), method, int(epochs), gpu)
@@ -292,7 +296,7 @@ def research_price(ctx, base_model: str | None = None, rows: int | None = None, 
         out["generate"] = {"teacher": teacher, "rows": int(generate_rows), "max_tokens": int(max_tokens),
                            "usd": usd, **({"note": "no list price for this model: it cannot be priced before it runs"}
                                           if usd is None else {})}
-    out["measured_here"] = {costs.NAMES.get(u, u): r for u, r in costs.measured(ctx.project).items()}
+    out["measured_here"] = {costs.name(u): r for u, r in costs.measured(ctx.project).items()}
     if base_model:
         from opentrain.recipes import measured
 
@@ -355,17 +359,17 @@ def tools() -> list[Tool]:
           "the web, X, Reddit, blogs (Substack) and Bluesky (practice: leads, not evidence). `foundations`: the papers most of the results "
           "cite, which is where the original method paper turns up when the results are its follow-ups. Give up to "
           "four short queries, each for a question that could change the recipe, never the person's code, repo "
-          "names or data. Rows are compact: title, year, venue, citations, code, a "
-          "two-sentence TL;DR. Read abstracts here before reading any paper. `unavailable` lists sources that did "
+          "names or data (more are dropped: `queries_dropped` says which). Rows are compact: title, year, venue, "
+          "citations, code, a two-sentence TL;DR. `unavailable` lists sources that did "
           "not answer; `providers` gives each source's status (ok, empty, failed, challenge: a bot check) with rows "
           "returned and kept; `practice_dropped` says which leads were left out.",
           S({"queries": strs, "sources": strs, "limit": {"type": "integer"},
              "since_year": {"type": "integer"}}, ["queries"]), research_search, verbatim=True,
           title=lambda a: "; ".join(a.get("queries") or []) if isinstance(a.get("queries"), list) else str(a.get("queries") or "")),
-        T("paper_read", "Read one paper cheaply. Without `sections`, its title, abstract, code links and outline "
+        T("paper_read", "Read one paper. Without `sections`, its title, abstract, code links and outline "
           "(section names and sizes); then call again with `sections` (words from the outline: \"method\", "
           "\"ablation\", \"limitations\", \"4.2\") for only those. arXiv ids or URLs, Hugging Face paper URLs; "
-          "OpenReview forums when OpenReview allows it. Ask only for the sections you need. A long section "
+          "OpenReview forums when OpenReview allows it. A long section "
           "says `next_offset`: read on with `offset`; `unread` names sections asked for that did not fit.",
           S({"paper": {"type": "string"}, "sections": strs, "offset": {"type": "integer"}}, ["paper"]), paper_read,
           verbatim=True,
@@ -379,8 +383,8 @@ def tools() -> list[Tool]:
           page_read, title=lambda a: a.get("url", "") + (f" · {a['find']}" if a.get("find") else ""),
           verbatim=True),
         T("research_price", "Price a scale before choosing it, free and read-only (nothing runs or is spent, no "
-          "recipe needed). `base_model` + `rows` (+ `tokens_per_row`, `method`, `epochs`, `gpu`): a training run's "
-          "minutes and dollars on each Modal GPU that holds it. `teacher` + `generate_rows` (+ `max_tokens`): what "
+          "recipe needed). `base_model` + `rows` + `tokens_per_row` + `epochs` (+ `method`, `gpu`): a training run's "
+          "minutes and dollars on each Modal GPU that holds it. `teacher` + `generate_rows` + `max_tokens`: what "
           "that many teacher answers cost. Always: every GPU's hourly price and what work in this project measured "
           "to cost. Estimates can be off several times; real job numbers replace them.",
           S({"base_model": {"type": "string"}, "rows": {"type": "integer"}, "tokens_per_row": {"type": "integer"},

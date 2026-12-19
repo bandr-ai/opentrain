@@ -79,7 +79,7 @@ def _now() -> str:
 def project_gpu(state: Path | None, base: str) -> list[str] | None:
     """The GPUs the project owning ``state`` serves ``base`` on outside a chat: its Trainfile's ``serve gpu``.
     None when it names none, without a project, or with a Trainfile that does not parse: no preference, so a
-    deployed server keeps the GPU a chat put it on and a new one is placed by model size."""
+    deployed server keeps the GPU a chat put it on and a new one goes on the GPUs that hold it, highest published peak first."""
     if state is None:
         return None
     from opentrain.kernel.home import repo_of

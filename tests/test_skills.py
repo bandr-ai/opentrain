@@ -121,7 +121,7 @@ def test_the_coding_playbook_never_runs_claude_by_default():
     assert inspect.signature(sample_run).parameters["teacher"].default == "base"
     assert inspect.signature(RunService.t_sample_run).parameters["teacher"].default == "base"
     body = (ROOT / "skills/goal-coding/SKILL.md").read_text()
-    assert "teacher frontier" not in body and "Never run Claude or Codex on the tasks" in body
+    assert "teacher frontier" not in body and "Never run Claude or Codex on the tasks** unless the person asked for that in their own words" in body
 
 
 def test_the_tool_list_is_fixed_and_every_operation_has_a_verb():

@@ -29,6 +29,7 @@ def test_a_paper_found_by_several_sources_is_one_row_ranked_above_a_single_sourc
     assert [p["title"] for p in r["papers"]].count("Unrelated thing") == 1
     assert len(r["practice"]) == 1 and r["practice"][0]["source"] == "hn"
     assert "rate-limited" in r["unavailable"]["s2"]
+    assert "queries_dropped" not in r
 
 
 def test_keyword_engines_get_the_words_that_carry_the_query():

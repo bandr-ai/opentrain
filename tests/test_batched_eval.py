@@ -101,6 +101,21 @@ def test_a_batched_eval_counts_the_gpu_and_charges_what_it_ran(tmp_path, monkeyp
     assert rec["summary"]["rows"] == 6  # money never stops an eval part-way
 
 
+def test_a_batched_eval_starts_on_the_chats_serve_gpu_and_is_priced_there(tmp_path, monkeypatch):
+    from opentrain.kernel.tools.data import usd_estimate
+
+    _data(tmp_path, 6)
+    fake = FakeModal(monkeypatch)
+    evals.run(tmp_path, tmp_path, "d", "modal/org/model-4B")
+    assert "gpus" not in fake.spec  # no choice: Modal tries the GPUs that hold it, fastest first
+    evals.run(tmp_path, tmp_path, "d", "modal/org/model-4B", serve_gpus=["H100"])
+    assert fake.spec["gpus"] == ["H100"]
+    default = mb.eval_options("org/model-4B", 6, 2048)[0]["gpu"]
+    other = next(g for g in ("H100", "L4") if g != default)
+    assert usd_estimate(tmp_path, "modal/org/model-4B", 6, gpus=[other]) == \
+        mb.eval_estimate("org/model-4B", 6, 2048, [other]) != mb.eval_estimate("org/model-4B", 6, 2048)
+
+
 def test_versions_on_modal_send_their_adapter_prompt_and_the_thinking_switch(tmp_path, monkeypatch):
     _data(tmp_path, 4, inference={"thinking": True, "max_tokens": 4096})
     fake = FakeModal(monkeypatch)

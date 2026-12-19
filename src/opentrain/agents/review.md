@@ -48,8 +48,8 @@ There is no fixed list; these are the problems that have wasted real money:
 - **Leaks.** Near-copies of eval rows in training: the score would be memory, not skill.
 - **Filters that eat the data.** A step dropping most rows, leaving too few, or dropping every row that
   mentions some term or topic (only eval-row copies go): name the concept.
-- **Wrong labels.** Read 10 to 20 training rows (`data sample`, `data show`) and answer each yourself before
-  you look at the reference. Count how many you agree with ("17 of 20 agree") and quote one disagreement.
+- **Wrong labels.** Read training rows (`data sample`, `data show`) and answer each yourself before you
+  look at the reference. Say how many you read and agreed with, and quote one disagreement.
   `data grade` checks your answer with the dataset's grader when that is free (no model call); a grader that
   calls a model is refused here: list it as can't tell, with what it would cost.
 

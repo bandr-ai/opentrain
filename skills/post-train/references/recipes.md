@@ -9,9 +9,9 @@ sweep it". Sources are listed at the end and cited inline as [n].
 | What | Default | Where |
 | --- | --- | --- |
 | Coding training job (`run train`) | SFT, LoRA rank 32, 2 epochs, lr 1e-4, batch 8, max 16,384 tokens per example | `TrainSpec` in src/opentrain/kernel/plugs.py |
-| Dataset recipes (`recipe defaults`) | rank 16 (labels) or 32, lr 2e-4 (1e-4 for judged answers), halved above 10B; epochs 4 / 3 / 2 / 1 under 100 / 500 / 5,000 / above rows | src/opentrain/recipes/defaults.py, docs/RECIPES.md |
+| Dataset recipes (`recipe defaults`) | one plain value per method, the same for every model and dataset size (SFT: rank 32, 2 epochs, lr 1e-4, batch 8); the result lists every setting it defaulted | `DEFAULTS` in src/opentrain/recipes/defaults.py |
 | Training-set filters (`run build`) | dedup, decontaminate, drop_tool_loops, max_turns:80, in_repo, edits_only, ended_well | src/opentrain/recipes/data/recipe.py |
-| GPU per student on Modal | up to 8B: L40S; up to 16B: H100; up to 40B: H200 | `train_gpu` in src/opentrain/recipes/backends/modal_backend.py |
+| GPU (Modal, RunPod) | none by size and no guessed speed table: every GPU that holds the run, priced. Nothing measured: by published peak compute, highest first, each with a range from no speed-up to the peak ratio (held at the safe end). Two or more measured: those first by measured $ x minutes, with the trade-off between them; a measured GPU both slower and dearer than another measured one after those. With no `gpu` the run starts on the first and says why; a measured run shows its utilization (share of the GPU's peak used) | `quote` in src/opentrain/recipes/backends/modal_backend.py |
 
 `run train` takes `epochs`, `lora_rank` and `learning_rate`; the coding path trains SFT only. The data
 recipe (`run build` with `recipe`: filters and a mix of attempts, traces and public) is the other half.
@@ -44,11 +44,8 @@ everything else fixed [2]. Do not apply a factor twice: a tuned rate already con
 batch and schedule.
 
 **By objective** [2]: RL about 0.1x the SFT rate (limited MATH evidence, the conservative end of a
-measured 0.1-0.4x); on-policy distillation 0.25x (a heuristic, not measured). Our dataset recipes use
-RL 4e-5 (2e-5 above 10B) and OPD 1e-4 (5e-5 above 10B).
-
-**One sweep** when a run is weak but not broken: half and double the rate, same everything else, keep
-the best sealed score. That is three runs; price them first.
+measured 0.1-0.4x); on-policy distillation 0.25x (a heuristic, not measured). Our dataset recipes default
+to RL 4e-5 and OPD 1e-4 for every model size.
 
 ## LoRA rank and layers
 
@@ -128,7 +125,7 @@ goal, so you choose them each round and say why.
    - `timeouts`: `fail` when stalling to the cap is the model's own fault (the default, as evals count it);
      `skip` for a task whose cap is tight for honest work. Per task: `{"slow-task": "skip", "*": "fail"}`.
    - `updates`: small optimizer steps, one per task by default. Fewer with many small groups.
-   - `learning_rate`: by model size by default (4e-5, 2e-5 above 10B). Lower it if pass rates swing round to round.
+   - `learning_rate`: 4e-5 unless set (reported as defaulted).
    - `warmup`: a fresh optimizer ramps up over the update by default; set 0 to run at the rate.
    - `efficiency`: a little less reward for long passes, when the person cares about speed.
 3. **Look before the next round.** Sample the new version on the same mixed tasks: did their pass rate move?

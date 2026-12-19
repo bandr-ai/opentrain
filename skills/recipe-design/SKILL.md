@@ -17,7 +17,7 @@ Goal in, one recipe out, then train from it.
 
 ## How
 
-1. `recipe design` with the goal in a line ("a TTS model for support calls"). The agent reads the person's
+1. `recipe design` with the goal in a line. The agent reads the person's
    own messages in the chat; only those make a choice theirs. Hand over no plan of your own (a method, a
    teacher, a model): it researches before it decides. What you checked goes in `observations`, each with where.
    Never their code, repo names, task text or data rows: the agent's searches leave this machine. Without
@@ -53,8 +53,8 @@ Goal in, one recipe out, then train from it.
 | Training | method (prompt, sft, rejection, opd, rl, or custom with how) and settings |
 | Sources | what backs each choice: a link it saw or they gave, `said:` their words, `project:<name>` their data here, `library:<id>`, a `run:`/`measured:` the library listed, or `default:` |
 | Eval | held-out data and the score that says it worked |
-| Open choices | what only a measurement here settles (model, data build, teacher style, method, framework), two or three candidates each, its pick first: pilot them when time allows |
+| Open choices | what only a measurement here settles (model, data build, teacher style, method, framework), the candidates for each, its pick first |
 | Also considered | what lost, and why: on the page and in the reply |
 | Not confirmed | what the sources did not settle |
 
-A custom method (a speech model, another framework) runs through `run command` as a `command` plan step.
+A custom method (one with no built-in here, another framework) runs through `run command` as a `command` plan step.

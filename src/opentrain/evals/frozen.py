@@ -28,7 +28,8 @@ command no longer matches, and nothing runs on it. The command runs in the sandb
 OpenTrain server) with ``$OPENTRAIN_SLICE`` (practice or final), ``$OPENTRAIN_DATA`` (the slice's paths, joined by
 ``os.pathsep``), ``$OPENTRAIN_CANDIDATE`` (a model id) or ``$OPENTRAIN_CANDIDATE_COMMAND`` (a command), and
 ``{candidate}`` in the command filled with either. Its last stdout line is the metric, JSON
-``{"metric": name, "value": x, "higher_is_better": bool}``, optionally with ``items`` (``{id: score}`` or
+``{"metric": name, "value": x, "higher_is_better": bool}`` (the test's ``unit``, optional at the freeze, says what
+the value is counted in: "fraction", "percent", "seconds"; it is shown, never converted), optionally with ``items`` (``{id: score}`` or
 ``[{id, score}]``) or per-item lines ``{id, score}`` in ``$OPENTRAIN_SCORES``. Practice runs on any data the agent
 names (default the practice files); the final runs once on the frozen files, claimed like the per-row final.
 
@@ -399,7 +400,7 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
     """Grade ``answers`` ({row id: answer}) on a slice with the frozen grader and save the eval, as ``datasets.run``
     saves one. A row with no prediction scores 0 (counted wrong); ids outside the slice are ignored and counted."""
     from opentrain.evals.datasets import save, settings
-    from opentrain.evals.graders import GraderError, grade
+    from opentrain.evals.graders import GraderError, JudgeUnavailable, grade
 
     ds = Datasets(state)
     meta = ds.meta(dataset)
@@ -424,8 +425,10 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
             g = grade(spec, prompt_text(row), text, reference_of(row), directory=directory,
                       default_model=judge_model, heldout_state=state if sealed else None)
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=g.cost)
-        except GraderError as exc:
+        except JudgeUnavailable as exc:  # the judge could not be reached: no verdict on the answer, left out
             out.update(score=None, passed=None, error=str(exc)[:300])
+        except GraderError as exc:  # the grader failed on this answer: counted as a failure in pass_rate
+            out.update(score=None, passed=None, error=str(exc)[:300], grader_error=True)
         finally:
             if rid is not None:
                 meter.settle(rid, out.get("cost", 0.0))
@@ -439,7 +442,8 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
                "errors": len(results) - len(graded), "missing": sum(1 for r in results if r.get("missing")),
                "extra_ids": sum(1 for i in answers if i not in known),
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results), 4), "median_seconds": None}
-    summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
+    summary["grader_errors"] = sum(1 for r in results if r.get("grader_error"))
+    summary["pass_rate"] = round(summary["passed"] / (summary["graded"] + summary["grader_errors"]), 4)
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     record = {"id": eid, "dataset": dataset, "target": label, "split": "heldout" if sealed else which,
               **({"slice": which, "test": t["id"]} if t else {}), "untrained": bool(untrained),
@@ -501,7 +505,8 @@ def command_files(directory: Path | None, command: str) -> list[str]:
 
 def scorer_hash(directory: Path | None, spec: dict[str, Any]) -> str:
     """The scorer test's content: its command, the files it names, and its final and practice files."""
-    body = {"command": spec["command"], "script": _manifest(directory, command_files(directory, spec["command"])),
+    body = {"command": spec["command"],
+            "script": _manifest(directory, command_files(directory, spec["command"]) + list(spec.get("code") or [])),
             "files": _manifest(directory, list(spec.get("files") or [])),
             "practice": _manifest(directory, list(spec.get("practice_files") or []))}
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
@@ -520,8 +525,21 @@ def freeze_scorer(state: Path, directory: Path | None, name: str, scorer: dict[s
     if not cmd:
         raise FrozenError("scorer.command: the command that scores a candidate and prints, last, "
                           '{"metric": <name>, "value": <number>, "higher_is_better": <true|false>}')
+    metric = " ".join(str(scorer.get("metric") or "").split())[:80]
+    hib = scorer.get("higher_is_better")
+    if not metric or not isinstance(hib, bool):
+        raise FrozenError("scorer.metric and scorer.higher_is_better: the metric's name as the command prints it "
+                          "and its direction (true or false), fixed at the freeze so every run is compared the "
+                          "same way")
     as_list = lambda v: [str(x) for x in ([v] if isinstance(v, str) else v or [])]  # noqa: E731
     spec = {"command": cmd, "files": as_list(scorer.get("files")), "practice_files": as_list(scorer.get("practice_files"))}
+    if code := as_list(scorer.get("code")):
+        spec["code"] = code
+    if not command_files(directory, cmd) and not code:
+        raise FrozenError("scorer.code: the command names no file that exists here (e.g. `python -m score`, "
+                          "`bash -c ...`), so its scoring script would not be frozen: list the script and the "
+                          "modules it imports in scorer.code")
+    unit = " ".join(str(scorer.get("unit") or "").split())[:40]
     if not spec["files"]:
         raise FrozenError("scorer.files: the data the final is scored on (files or folders), hashed at the freeze")
     old = None
@@ -532,7 +550,8 @@ def freeze_scorer(state: Path, directory: Path | None, name: str, scorer: dict[s
     h = scorer_hash(directory, spec)
     n = len(_manifest(directory, spec["files"]))
     rec = {"id": f"test_{h[:12]}", "dataset": name, "kind": SCORER, "hash": h, "since": time.time(),
-           "grader": f"scoring command: {cmd[:200]}", "scorer": spec, "final_share": None, "practice": [],
+           "grader": f"scoring command: {cmd[:200]}", "scorer": spec, "metric": metric, "higher_is_better": hib,
+           **({"unit": unit} if unit else {}), "final_share": None, "practice": [],
            "final": [], "setup": {"passed": True, "final_files": n,
                                   "script": command_files(directory, cmd)},
            **({"session_id": session_id} if session_id else {}), **({"replaces": replaces} if replaces else {})}
@@ -591,6 +610,9 @@ def score_command(state: Path, directory: Path | None, name: str, which: str, *,
         raise FrozenError(f"{name} is a per-row test: its slices are scored with its grader")
     spec = t["scorer"]
     paths = list(spec["files"]) if which == "final" else list(data or spec.get("practice_files") or [])
+    if which != "final" and (shared := set(_manifest(directory, paths)) & set(_manifest(directory, spec["files"]))):
+        raise FrozenError(f"practice data includes the final's frozen files ({', '.join(sorted(shared)[:3])}): the "
+                          "final runs once, on `split=final`")
     scratch = state / "tmp" / f"score-{uuid.uuid4().hex[:8]}"
     scratch.mkdir(parents=True, exist_ok=True)
     per_item = scratch / "scores.jsonl"
@@ -621,8 +643,17 @@ def score_command(state: Path, directory: Path | None, name: str, which: str, *,
 
         shutil.rmtree(scratch, ignore_errors=True)
     sealed = which == "final"
-    summary = {"metric": got["metric"], "value": got["value"], "higher_is_better": got["higher_is_better"],
-               "mean_score": got["value"], "rows": len(items), "graded": len(items), "passed": None,
+    want, hib = t.get("metric"), t.get("higher_is_better")
+    differs = [f"{k} {said!r} where the test froze {froze!r}" for k, said, froze in
+               (("metric", got["metric"], want), ("higher_is_better", got["higher_is_better"], hib))
+               if froze is not None and said is not None and said != froze]
+    if not isinstance(hib, bool):  # a test frozen before its direction was fixed: the line says it
+        hib = got["higher_is_better"]
+    # a run that printed another metric or direction is kept, and marked: no score of it is compared with others
+    summary = {"metric": got["metric"], "value": got["value"], "higher_is_better": None if differs else hib,
+               **({"unit": t["unit"]} if t.get("unit") else {}),
+               "mean_score": None if differs else got["value"],
+               **({"comparable": False, "mismatch": "; ".join(differs)} if differs else {}), "rows": len(items), "graded": len(items), "passed": None,
                "pass_rate": None, "errors": 0, "missing": 0, "cost_usd": 0.0, "median_seconds": None}
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     record = {"id": eid, "dataset": name, "target": label, "split": "heldout" if sealed else which,
@@ -785,15 +816,17 @@ def recorded_score(state: Path, eval_id: str) -> dict[str, Any] | None:
     return {"eval": rec["id"], "dataset": rec["dataset"], "model": rec["target"], "split": rec["split"],
             "slice": rec.get("slice"), "test": rec.get("test"), "mean_score": s["mean_score"],
             "pass_rate": s.get("pass_rate"), "graded": s.get("graded"), "final": rec.get("slice") == "final",
-            **({"metric": s["metric"], "value": s["value"], "higher_is_better": s.get("higher_is_better")}
-               if "metric" in s else {})}
+            **({"metric": s["metric"], "value": s["value"], "higher_is_better": s.get("higher_is_better"),
+                **({"unit": s["unit"]} if s.get("unit") else {})} if "metric" in s else {}), **({"mismatch": s["mismatch"]} if s.get("mismatch") else {})}
 
 
 def said(s: dict[str, Any]) -> str:
     """A recorded score in words: its metric and value for a scorer test, else the mean score."""
     if s.get("metric"):
         way = {True: ", higher is better", False: ", lower is better"}.get(s.get("higher_is_better"), "")
-        return f"{s['metric']} {s['value']:.4g}{way}"
+        off = f" (not comparable: {s['mismatch']})" if s.get("mismatch") else ""
+        unit = f" {s['unit']}" if s.get("unit") else ""
+        return f"{s['metric']} {s['value']:.4g}{unit}{way}{off}"
     return f"{s['mean_score']:.3f}"
 
 
@@ -833,7 +866,8 @@ def own_records(state: Path, session_id: str | None) -> dict[str, list[dict[str,
 
 def report(state: Path, session_id: str | None = None) -> dict[str, Any]:
     """The scores a final report may state, all from the record: each frozen test (per-row or scorer), its base
-    screen, its final result; OpenTrain's own held-out and task evals and gate decisions in this chat; scores own
+    screen, its final result (with ``session_id``, only the tests this chat froze); OpenTrain's own held-out and
+    task evals and gate decisions in this chat; scores own
     scripts printed (self-scored, not counted); and the data checks. ``verified`` is False (UNVERIFIED) when no
     final slice was scored and OpenTrain recorded no score of its own here."""
     from opentrain.evals import datacheck
@@ -842,7 +876,7 @@ def report(state: Path, session_id: str | None = None) -> dict[str, Any]:
     mine = [t for t in ts if t.get("session_id") == session_id] if session_id else []
     out: dict[str, Any] = {"tests": [], "data_checks": datacheck.summaries(state, session_id),
                            "recorded": own_records(state, session_id), "self_scored": self_scored(state, session_id)}
-    for t in mine or ts:
+    for t in (mine if session_id else ts):  # a chat's report counts its own tests only, never another chat's
         f = final_of(state, t["dataset"]) or {}
         final = {}
         for target, eid in (f.get("evals") or {}).items():
@@ -871,7 +905,9 @@ def report_line(state: Path, session_id: str | None = None) -> str:
             rows = f", {t['final_rows']} final rows" if t.get("kind") != SCORER else ", scoring command"
             parts.append(f"{t['id']} ({t['dataset']}{rows}): {sc}")
         else:
-            base = "; ".join(f"{s['model']} {s['score']:.3f} on practice ({s['eval']})" for s in t["base_screen"])
+            base = "; ".join(f"{s['model']} "
+                             + (f"{s['score']:.3f}" if isinstance(s.get("score"), (int, float)) else "not comparable")
+                             + f" on practice ({s['eval']})" for s in t["base_screen"])
             parts.append(f"{t['id']} ({t['dataset']}): UNVERIFIED, the final slice was not scored"
                          + (f"; base {base}" if base else ""))
     for e in rec["evals"]:

@@ -97,9 +97,10 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
                 "Next time start long work with `run command`, which also tracks progress and cost]")
     from opentrain.kernel.walls import shell_wall
 
-    # a refused or missing key, or a missing command, in the output is a wall like a tool's: the loop gives the
-    # other routes and counts it toward a failure streak (``walls.shell_wall``)
-    wall = shell_wall(command, out)
+    # a refused or missing key, or a missing command, in the output of a command that failed is a wall like a
+    # tool's: the loop gives the other routes (``walls.shell_wall``). A refused key counts whatever the exit code
+    # (a pipe into `tail` can hide it); a warning in the output of a command that exited 0 is not a failure.
+    wall = shell_wall(command, out, failed=bool(code or timed_out))
     return ToolResult(out + (f"\n[exit code {code}]" if code else ""), title=description or command[:80],
                       metadata={"exit": code, "timed_out": timed_out, **({"job_id": left} if left else {}),
                                 **({"wall": wall} if wall else {})})

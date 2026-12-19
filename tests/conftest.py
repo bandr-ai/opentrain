@@ -65,15 +65,6 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_meaning_search(monkeypatch):
-    """`recipe design` looks up the terms in the person's own words on the Hub before the agent starts: offline in
-    tests, finding none, unless a test fakes it."""
-    from opentrain.kernel.tools import recipe_design
-
-    monkeypatch.setattr(recipe_design, "_tagged", lambda phrase: [])
-
-
-@pytest.fixture(autouse=True)
 def _no_key_checks(monkeypatch):
     """No test asks a provider whether a key works: every key is unchecked unless a test fakes the check."""
     from opentrain.kernel import walls

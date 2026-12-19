@@ -4,7 +4,9 @@ Three things, per turn:
 
 - A call identical (same tool, same arguments) to one that already failed twice is refused before it runs:
   the same input fails the same way, and a third try only spends a step. The refusal says so and what to do
-  instead.
+  instead. For a call whose input includes files (``FILE_INPUT``: a shell command, a script run as a job) the
+  input is its arguments and the files it could read (``inputs``: the files its command names, and the newest
+  change in the project tree), so an edit between two runs makes them different calls and is never refused.
 - A cycle of two to five calls repeated back to back (A, B, A, B) gets one reminder, added to the result of
   the call that closed the cycle. If the cycle comes round again after that, the turn stops.
 - The existing last resort stays: the same call returning the same result again and again ends the turn.
@@ -12,8 +14,7 @@ Three things, per turn:
   at the third check and ends the turn at the sixth: the job wakes the agent when it ends. On 2026-12-08 an
   engine checked one eval 84 times, re-sending ~100k tokens each time.
 - Failures of the same kind in a row from one tool (``walls.signature``: the same key or missing tool, the same
-  failure class, or the same error with only numbers, paths or names changed; a wall in shell output counts as a
-  failure) get one note at the ``walls.STREAK``th: change approach. The streak is kept in ``streak_hits`` for
+  failure class, or the same error with only numbers, paths or names changed) get one note at the ``walls.STREAK``th: change approach. The streak is kept in ``streak_hits`` for
   the loop to record. The call still runs; nothing is refused for it.
 """
 
@@ -23,10 +24,15 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 FAILS_ALLOWED = 2
 """Identical failing calls let through before the next identical one is refused."""
+
+FILE_INPUT = frozenset({"shell", "job_command"})
+"""Tools whose input includes the files they run: the same arguments are the same input only while those files
+are unchanged (``inputs``)."""
 
 CYCLE_LENGTHS = range(2, 6)
 """Cycle lengths watched for: A,B,A,B up to A..E,A..E."""
@@ -65,9 +71,39 @@ def _key(name: str, args: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps([name, args], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def inputs(args: dict[str, Any], root: Path | None) -> str:
+    """What a shell command or job script reads, as a fingerprint: each file its command names (size and
+    modification time). Changes when one of them is edited. Not the rest of the tree: a failing command that
+    writes a log or an output there would otherwise look new every time."""
+    import os
+    import shlex
+
+    if root is None:
+        return ""
+    cwd = Path(root) / str(args.get("workdir") or "") if args.get("workdir") else Path(root)
+    command = str(args.get("command") or "")
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    seen = []
+    for w in words:
+        for part in {w, w.split("=", 1)[-1]}:
+            try:
+                f = (cwd / part) if not os.path.isabs(part) else Path(part)
+                if f.is_file():
+                    st = f.stat()
+                    seen.append(f"{f}:{st.st_size}:{st.st_mtime_ns}")
+            except (OSError, ValueError):
+                continue
+    return hashlib.sha256("|".join(sorted(set(seen))).encode()).hexdigest()[:16]
+
+
 @dataclass
 class LoopGuard:
+    root: Path | None = None  # where shell commands and job scripts run: their files are part of their input
     failures: dict[str, int] = field(default_factory=dict)
+    file_failures: dict[str, tuple[str, int]] = field(default_factory=dict)  # FILE_INPUT key -> (inputs, failed)
     calls: list[tuple[str, str]] = field(default_factory=list)  # (call key, tool name), in order
     outcomes: list[str] = field(default_factory=list)  # (call + result) hashes, for the last resort
     reminded_at: int | None = None  # len(calls) when the cycle reminder was given
@@ -83,7 +119,13 @@ class LoopGuard:
         if self.stop:
             return ("Not run: this turn was stopped because it kept repeating the same calls. Say what you were "
                     "trying to do and what blocked it.")
-        n = self.failures.get(_key(name, args), 0)
+        key = _key(name, args)
+        if name in FILE_INPUT:
+            was, n = self.file_failures.get(key, ("", 0))
+            if n >= FAILS_ALLOWED and inputs(args, self.root) != was:
+                n = 0  # a file it reads changed since: another input
+        else:
+            n = self.failures.get(key, 0)
         if n >= FAILS_ALLOWED:
             self.refused += 1
             if self.refused > FAILS_ALLOWED:  # it keeps asking for calls it was told will not run
@@ -116,7 +158,11 @@ class LoopGuard:
 
     def _record(self, name: str, args: dict[str, Any], output: str, failed: bool) -> str | None:
         key = _key(name, args)
-        if failed:
+        if failed and name in FILE_INPUT:
+            now = inputs(args, self.root)
+            was, n = self.file_failures.get(key, ("", 0))
+            self.file_failures[key] = (now, n + 1 if was == now else 1)
+        elif failed:
             self.failures[key] = self.failures.get(key, 0) + 1
         self.calls.append((key, name))
         self.outcomes.append(hashlib.sha256(f"{key}{output}".encode()).hexdigest()[:16])

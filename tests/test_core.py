@@ -91,11 +91,19 @@ def test_spend_is_scoped_to_its_chat(tmp_path):
 S = gate.Score
 
 
-def test_gate_promotes_faster_with_no_regressions():
+def test_gate_promotes_faster_with_no_regressions_only_beyond_chance():
+    # two shared tasks 5x faster, one more passing: a speed gain two tasks cannot tell from chance is not shown,
+    # and a newly passing task is a quality change, never a speed gain
     cur = [S("a", True, 100), S("b", True, 200), S("c", False, 50)]
     cand = [S("a", True, 20), S("b", True, 40), S("c", True, 30)]
     d = gate.decide(cur, cand, "speed")
-    assert d.promote and d.fixed == ["c"] and d.summary["gain"] == pytest.approx(0.8)
+    assert not d.promote and d.fixed == ["c"] and d.summary["gain"] == pytest.approx(0.8)
+    assert any("chance" in r for r in d.reasons)
+    names = "abcdefg"
+    cur = [S(n, True, 100 + 10 * i) for i, n in enumerate(names)]
+    cand = [S(n, True, 20 + 2 * i) for i, n in enumerate(names)]
+    d = gate.decide(cur, cand, "speed")
+    assert d.promote and d.summary["p"] < d.summary["chance_bar"]
 
 
 def test_gate_rejects_any_regression():
@@ -142,20 +150,25 @@ def test_gate_quality_tolerates_a_regression_only_when_fixes_outweigh_it():
     assert not gate.decide(cur, small, "quality", rule=Rule(min_gain=0.3)).promote  # +20 points under a 30-point bar
 
 
-def test_a_baseline_near_the_top_can_still_be_beaten_by_a_gain_its_headroom_allows():
-    """From 92% five points means fixing most of what is left, so no version could ever promote: the default size
-    is a quarter of what the baseline has left to gain when that is less. A size the promote line names holds."""
+def test_the_default_bar_has_no_size_floor_only_chance_and_a_size_the_person_set_holds():
+    """No hidden size rule: a real gain beyond chance counts at any baseline; a size counts only when the promote
+    line names one."""
     from opentrain.evals.rule import parse
 
-    cur = [S(f"t{i}", i >= 16) for i in range(200)]  # 92%
-    cand = [S(f"t{i}", i >= 8) for i in range(200)]  # 96%: 8 fixed, none lost
+    cur = [S(f"t{i}", i >= 30) for i in range(200)]  # 85%
+    cand = [S(f"t{i}", i >= 24) for i in range(200)]  # 88%: 6 fixed, none lost, a 3-point gain
     d = gate.decide(cur, cand, "quality")
-    assert d.promote and d.summary["min_gain"] == pytest.approx(0.02)
-    assert "a gain of at least 2 points (a quarter of the 8 points above the baseline's 92%)" in d.summary["bar"]
+    assert d.promote and d.summary["min_gain"] == 0.0 and "any gain" in d.summary["bar"]
     held = gate.decide(cur, cand, "quality", rule=parse("beats current, gain of at least 5 points"))
     assert not held.promote and "gain under 5 points" in held.explain()
-    low = [S(f"t{i}", i >= 100) for i in range(200)]  # 50%: five points, as before
-    assert gate.decide(low, [S(f"t{i}", i >= 92) for i in range(200)], "quality").summary["min_gain"] == 0.05
+    assert not gate.decide(cur, list(cur), "quality").promote  # no gain is no gain
+
+
+def test_a_speed_gain_counts_only_beyond_chance():
+    cur = [S(f"t{i}", True, 100) for i in range(40)]
+    assert gate.decide(cur, [S(f"t{i}", True, 60) for i in range(40)], "speed").promote  # every task faster
+    noisy = [S(f"t{i}", True, 99 if i % 2 else 101) for i in range(40)]  # half faster, half slower
+    assert not gate.decide(cur, noisy, "speed").promote
 
 
 def test_gate_first_version():

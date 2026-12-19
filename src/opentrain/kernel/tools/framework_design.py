@@ -114,8 +114,8 @@ async def framework_design(ctx, base_model: str | None = None, method: str = "sf
     out = {"framework": sp.public() if sp else filed, "next": (
         ("" if on_modal else "Switch the chat's trainer to modal (`recipe trainer trainer=modal`): researched "
                              "frameworks run there. ")
-        + f"Train with it: `extra={{framework: {filed['name']}}}`. Nothing has run it yet, so a smoke run "
-          "(`smoke=true`) is the cheap first look before a big spend; your call. Tell the person in a line what it "
+        + f"Train with it: `extra={{framework: {filed['name']}}}`. Nothing has run it yet; `smoke=true` "
+          "runs a few steps of it. Tell the person in a line what it "
           "runs and on which GPUs.")}
     return ToolResult(json.dumps(out, indent=1, default=str), title=f"framework: {filed['name']}",
                       metadata=res.metadata)

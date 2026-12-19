@@ -43,7 +43,7 @@ decision, a step that needs explaining), and then write them, plainly and short.
 
 ## Order of the page
 
-1. **Title**: what it is, in their words. "Qwen3.5-0.8B on your 6 held-out tasks", not
+1. **Title**: what it is, in their words. "Your model on your 6 held-out tasks", not
    "Evaluation report".
 2. **Summary** (one or two sentences): the answer to the question the page exists for.
 3. **One callout** when something needs their attention before they decide: a risk, a cost, a

@@ -21,7 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--run")
     ap.add_argument("--trainer", help="the chat's trainer (default: the Trainfile's)")
     ap.add_argument("--base-model", help="the chat's base model (default: the Trainfile's)")
-    ap.add_argument("--serve-gpu", help="the chat's serving GPU; 'auto': by model size (default: the Trainfile's)")
+    ap.add_argument("--serve-gpu", help="the chat's serving GPU; 'auto': none chosen, highest published peak first (default: the Trainfile's)")
     a = ap.parse_args(argv)
     from opentrain.kernel.experiments import Observer
     from opentrain.kernel.progress import observing, reporting

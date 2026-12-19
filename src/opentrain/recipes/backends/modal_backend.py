@@ -81,26 +81,27 @@ def params_b(model: str) -> float | None:
     return size_b(model)
 
 
-TRAIN_GPUS = ("B200", "H200", "H100", "A100-80GB", "L40S")
-"""The GPUs OpenTrain's own loop trains on, fastest first (``hardware.SPEED``)."""
+TRAIN_GPUS = ("L4", "A10", "L40S", "A100-40GB", "A100-80GB", "H100", "H200", "B200")
+"""Every GPU Modal sells that OpenTrain's own loop can train on (bf16), by hourly price; ``quote`` lists the
+ones that hold a run in ``hardware.options``' order."""
 
 
 def train_gpu(model: str, max_tokens: int | None = None) -> list[str]:
-    """GPUs to train on (SFT), in order of preference: Modal takes the first one it has free (``loop_gpu``)."""
+    """The GPUs an SFT run of ``model`` fits on (``loop_gpu``)."""
     return loop_gpu(model, "sft", None, max_tokens)
 
 
 def loop_gpu(model: str, method: str, teacher: str | None = None, max_tokens: int | None = None,
              seq_tokens: int | None = None) -> list[str]:
     """The GPUs one run of OpenTrain's own loop fits on (``hardware.train_memory``: the policy, for the sampling
-    methods a vLLM sampler in its share of the GPU, and for distillation the teacher), fastest first. ``quote``
-    orders them by time to finish this run, start-up included, and prices each; the person's ``gpu`` replaces it."""
+    methods a vLLM sampler in its share of the GPU, and for distillation the teacher). ``quote`` prices each for
+    this run and lists them in ``hardware.options``' order; the person's or agent's ``gpu`` replaces the list."""
     from opentrain.recipes import hardware
 
     need = hardware.train_memory(model, method, teacher if method == "opd" else None, max_tokens, seq_tokens)
     fits = [g for g in TRAIN_GPUS if hardware.train_fits(g, need)]
     if fits:
-        return fits
+        return hardware.by_peak(fits)  # nothing chosen and nothing measured: highest published peak first
     gb = round(need["trainer_gb"] + need["sampler_gb"])
     if method == "sft":
         raise ModalError(f"{model}: more than the built-in loop holds on one GPU (~{gb} GB for {max_tokens or 16384}-"
@@ -120,7 +121,8 @@ it ends. Only accounting: the run is never stopped at it."""
 
 
 def breakdown(spec: TrainSpec, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Where the run's GPU time goes, on an L40S, start-up aside (``hardware.options`` scales it to each GPU): steps, tokens sampled and trained,
+    """Where the run's GPU time goes, on an L40S, start-up aside (``hardware.options`` scales it to each GPU, as an
+    estimate): steps, tokens sampled and trained,
     and seconds for each. Throughputs are rules of thumb for LoRA on one L40S-class GPU: training ~8k tokens/s
     for a 1B model, scaled by size; sampling ~1.5k tokens/s with vLLM in eager mode with a LoRA (measured on RL
     runs), which batches the group's answers, so it slows only with the square root of size past 4B. A smoke
@@ -193,16 +195,18 @@ def gpu_seconds(spec: TrainSpec, rows: list[dict[str, Any]]) -> float:
     return b["setup_s"] + b["sample_s"] + b["train_s"] + b["teacher_s"]
 
 
-def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[str, Any]] | None = None
-          ) -> dict[str, Any]:
-    """What the run should cost, and why: the time breakdown, minutes and dollars on each GPU Modal may run it on
-    (``opentrain.recipes.hardware``), and the dollars counted while it runs. Modal starts it on the first of those GPUs
-    with capacity, so the hold is that GPU's price for its own time, plus ``PAD``; each other GPU is priced for its
-    own time too (a faster one costs more per hour and finishes sooner), and the dearest is named. A run that lands
-    on a dearer GPU costs more than the hold, and the agent is told once it passes the estimate. A passed smoke run of the
-    same settings
-    (``smoke``: its ``seconds_per_step`` and ``gpu``) replaces the throughput estimate with measured speed, for
-    every method."""
+def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[str, Any]] | None = None, *,
+          gpus: list[str] | None = None, price: Any = None, extra_setup_s: float = 0.0) -> dict[str, Any]:
+    """What the run should cost, and why: the time breakdown, and minutes and dollars on each GPU that holds it
+    (``hardware.options``: measured on a GPU when this run's pace was measured there, else estimated, and each row
+    says which), in ``hardware.options``' order (by published peak, or by measured $ x minutes once two GPUs are
+    measured). With
+    no GPU chosen (``gpu=``, ``train gpu``), the run starts on the first, Modal falling back down the list when it is
+    busy; the hold is the first GPU's price for
+    its own time, plus ``PAD``. A passed smoke run of the same settings (``smoke``: ``seconds_per_step``, ``gpu``)
+    is a measurement on its GPU; earlier runs of this model (``measured.best``) are one on each GPU they ran on.
+    ``gpus``, ``price`` ($/s of a GPU) and ``extra_setup_s``: another trainer's list, prices and start-up (RunPod's),
+    else Modal's."""
     from opentrain.recipes import hardware
 
     rows = _rows(spec.data) if rows is None else rows
@@ -215,49 +219,72 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
     if weighted:
         b["steps"] = 1
         smoke = None  # a supervised smoke run measures a different update
-    gpus = job_gpus(spec)
-    ranked = not (external(framework_of(spec, "modal")) or spec.extra.get("gpu"))  # nobody chose: by time to finish
+    gpus = gpus or job_gpus(spec)
+    price = price or rate
+    b["setup_s"] = b["setup_s"] + extra_setup_s
+    picked = bool(spec.extra.get("gpu"))  # the person's or agent's own gpu=
+    chosen = bool(picked or external(framework_of(spec, "modal")))  # its list is kept as given
+    run_s = b["sample_s"] + b["train_s"] + b["teacher_s"]
     sps = (smoke or {}).get("seconds_per_step")
-    measured_on = (smoke or {}).get("gpu")
-    before = None
-    if not sps and spec.method == "sft" and b.get("trained_tokens"):
-        # an earlier run of this model on this machine measured its real pace: it replaces the rule of thumb
+    ref, seen, before = None, {}, None
+    if sps:
+        ref = hardware.gpu_key(smoke.get("gpu")) or smoke.get("gpu")
+        run_s = sps * b["steps"]
+        if ref:
+            seen[ref] = (run_s, f"measured: smoke run {sps} s/step on {ref}")
+    if spec.method == "sft" and b.get("trained_tokens"):
+        # earlier runs of this model on this machine measured their real pace: each GPU they ran on is measured
+        # too (a smoke run's GPU keeps the smoke run's own pace)
         from opentrain.recipes import measured
 
         per_row = b["trained_tokens"] / max(1, spec.epochs) / max(1, b.get("examples") or 1)
-        before = measured.best(spec.base_model, "sft", per_row, gpus)
-        if before:
-            b["train_s"] = b["trained_tokens"] / before["tokens_per_s"]
-            b["train_tokens_per_s"] = before["tokens_per_s"]
-            measured_on = before["gpu"]
-    opts = hardware.options(spec.base_model, spec.method, b["sample_s"] + b["train_s"] + b["teacher_s"],
-                            gpus=gpus, setup_s=b["setup_s"], measured_on=measured_on,
-                            sec_per_step=sps, steps=b["steps"],
-                            basis=(f"measured {before['tokens_per_s']:,} tokens/s: {before['evidence']}")
-                            if before else None)
-    if ranked:
-        gpus = [o["gpu"] for o in opts]  # soonest to finish first (``hardware.options``)
+        for g in gpus:
+            if (hardware.gpu_key(g) or g) in seen:
+                continue
+            r = measured.best(spec.base_model, "sft", per_row, [g])
+            if r and r.get("gpu") == (hardware.gpu_key(g) or g) and r.get("match") != "other length":
+                seen[g] = (b["trained_tokens"] / r["tokens_per_s"],
+                           f"measured {r['tokens_per_s']:,} tokens/s: {r['evidence']}")
+                before = before or r
+        if sps:
+            pass  # the smoke run's pace is the estimate the other GPUs are scaled from
+        elif before is None and (r := measured.best(spec.base_model, "sft", per_row, gpus)):
+            before, ref = r, r.get("gpu")  # another GPU or length band: scaled, so still an estimate
+            run_s = b["trained_tokens"] / r["tokens_per_s"]
+        elif before is not None:
+            ref = before.get("gpu")
+            run_s = b["trained_tokens"] / before["tokens_per_s"]
+    opts = hardware.options(gpus, run_s, rate=price, ref=ref, measured=seen, setup_s=b["setup_s"],
+                            basis=((f"smoke run on {ref}" if ref else "a smoke run on a GPU it did not record, taken as an "
+                                    "L40S") if sps else
+                                   f"earlier runs on {ref} ({before['evidence']})" if before else None))
+    if not chosen:
+        gpus = [o["gpu"] for o in opts]  # hardware.options' order: by peak, or by measured $ x minutes
     first = next(o for o in opts if o["gpu"] == gpus[0])
     usd = round(first["usd"] * PAD, 4)
-    work = (f"{b['steps']} steps at {sps} s/step, measured by the smoke run" if sps else
-            _work_line(spec, b) + (f" at {before['tokens_per_s']:,} tokens/s measured on {before['gpu']} "
-                                   f"({before['evidence']})" if before else ""))
+    work = (f"{b['steps']} steps at {sps} s/step, measured by the smoke run" if sps else _work_line(spec, b))
     method = "Agent RL" if weighted else spec.method
     if weighted:
         work = f"{len(rows)} trajectories, one reward-weighted update"
-    others = [o for o in opts if o is not first]
     assumed = hardware.train_memory(spec.base_model, spec.method, spec.extra.get("teacher"))["assumed"]
-    note = (f"{method} on {spec.base_model}: {work}; on {first['gpu']} ("
-            + ("soonest to finish of the GPUs that hold it" if ranked else "the GPU chosen") + ") "
-            f"~{first['minutes']:.0f} min including ~{first['startup_min'] + b['setup_s'] / 60:.0f} min start-up, "
-            f"${first['usd']:.2f}; holds ${usd:.2f} (+{round((PAD - 1) * 100)}%)"
-            + ("; if Modal has it busy: " + ", ".join(f"{o['gpu']} ~{o['minutes']:.0f} min ${o['usd']:.2f}"
-                                                      for o in others) if others else "")
-            + (f"; {', '.join(assumed)}: pass gpu= to choose" if assumed else "") + ".")
-    return {"usd": usd, "gpus": gpus, "minutes": first["minutes"], "steps": b["steps"],
+    note = (f"{method} on {spec.base_model}: {work}. Starts on {first['gpu']} ("
+            + ("the GPU chosen" if picked else "the framework's own GPU list; pass gpu= to choose another" if chosen
+               else ("no GPU chosen: the smallest measured $ x minutes" if sum(o["measured"] for o in opts) >= 2
+               else "no GPU chosen, fewer than two measured: the highest published peak") + " of the GPUs that hold "
+               "it; pass gpu= to choose another") + "), "
+            + (f"~{first['minutes_low']:.0f}-{first['minutes']:.0f} min ${first['usd_low']:.2f}-{first['usd']:.2f} "
+               "(not measured there: from no speed-up to the published-peak ratio), "
+               if first["usd_low"] != first["usd"] else "")
+            + f"holds ${usd:.2f} (the safe end +{round((PAD - 1) * 100)}%). "
+            f"Per GPU, with a {hardware.STARTUP_MIN}-min start-up guess (the same for every GPU): {hardware.table(opts)}"
+            + (f"; measured trade-offs against {first['gpu']}: {t}" if (t := hardware.tradeoffs(opts)) else "")
+            + (f"; measured on {before.get('gpu')}: {before['utilization']:.0%} of its peak compute used"
+               if before and isinstance(before.get("utilization"), (int, float)) else "")
+            + (f"; {', '.join(assumed)}" if assumed else "") + ".")
+    return {"usd": usd, "gpus": gpus, "minutes": first["minutes"], "steps": b["steps"], "gpu_chosen": picked,
+            "usd_low": first["usd_low"], "minutes_low": first["minutes_low"],
             **({"assumed": assumed} if assumed else {}),
-            "basis": "measured by the smoke run" if sps else f"measured on an earlier run of this model ({before['match']})"
-            if before else "throughput rules of thumb (the run measures itself once it starts)",
+            "basis": first["basis"],
             **({"measured_from": {k: before.get(k) for k in ("match", "gpu", "band", "runs", "evidence")}}
                if before and not sps else {}),
             "breakdown": {k: round(v) if isinstance(v, float) else v for k, v in b.items()}, "options": opts,
@@ -278,16 +305,15 @@ def _work_line(spec: TrainSpec, b: dict[str, Any]) -> str:
     return out + (f", teacher ~{b['teacher_s'] / 60:.0f} min" if b["teacher_s"] else "")
 
 
-SERVE_GPUS = ("L40S", "A100-80GB", "H100", "H200", "B200")
-"""GPUs a model is served on by default, smallest first. The L4 and A10 stay selectable by name: agent evals on an L4
-wrote ~3x slower and timed out."""
+SERVE_GPUS = ("L4", "A10", "L40S", "A100-40GB", "A100-80GB", "H100", "H200", "B200")
+"""Every GPU Modal sells that vLLM serves bf16 on."""
 
 
 def serve_fit(model: str, max_len: int | None = None) -> dict[str, Any]:
     """Where ``model`` serves (``hardware.serve_memory``: its weights as served, the KV cache for its context, CUDA's
-    share): the smallest GPUs that hold it, up to three in order of preference; past one GPU, the fewest GPUs of a
-    kind that hold it together (``H200:2``: vLLM's tensor parallelism splits the weights and the cache). ``note``
-    says what it needs, and what was assumed (a size nothing gives is taken as 8B). ``ModalError`` past 8 GPUs."""
+    share): every GPU that holds it, highest published peak compute first (each with its $/h); past one GPU, the fewest GPUs of a kind that hold
+    it together (``H200:2``: vLLM's tensor parallelism splits the weights and the cache). ``note`` says what it
+    needs, each GPU's $/h, and what was assumed (a size nothing gives is taken as 8B). ``ModalError`` past 8 GPUs."""
     from opentrain.kernel import settings
     from opentrain.recipes import hardware
     from opentrain.recipes.models import serve_context
@@ -297,10 +323,12 @@ def serve_fit(model: str, max_len: int | None = None) -> dict[str, Any]:
     said = (f"~{need['need_gb']:.0f} GB: {need['weights_gb']:.0f} GB of weights and {need['kv_gb']:.1f} GB of KV "
             f"cache for a {ctx}-token context" + "".join(f"; {a}" for a in need["assumed"]))
     for n in (1, 2, 4, 8):
-        fits = [g for g in SERVE_GPUS if hardware.serve_fits(g, n, need)]
+        fits = [g if n == 1 else f"{g}:{n}" for g in SERVE_GPUS if hardware.serve_fits(g, n, need)]
         if fits:
-            gpus = [g if n == 1 else f"{g}:{n}" for g in fits[:3]]
-            where = f"one {fits[0]}" if n == 1 else f"{n} GPUs together ({gpus[0]}, vLLM tensor parallel)"
+            gpus = hardware.by_peak(fits)
+            where = (f"{'one GPU' if n == 1 else f'{n} GPUs together (vLLM tensor parallel)'}; by published peak "
+                     "compute, with $/h: " + ", ".join(f"{g} ${rate(g) * 3600:.2f}" for g in gpus)
+                     + f". With no serve gpu set it starts on {gpus[0]} (highest peak; nothing measured)")
             return {"gpus": gpus, "count": n, "need_gb": round(need["need_gb"], 1), "context": ctx,
                     "assumed": need["assumed"], "note": f"serving {model} needs {said}: {where}"}
     raise ModalError(f"serving {model} needs {said}: more than 8 GPUs hold. Serve it from a provider that hosts it, "
@@ -403,8 +431,8 @@ class ModalBackend:
             raise FileNotFoundError(f"training data {spec.data} does not exist")
         gpus = job_gpus(spec)
         if not (external(framework_of(spec, "modal")) or spec.extra.get("gpu")):
-            try:  # the GPUs that hold it, soonest to finish this run first, as the estimate ordered them
-                gpus = quote(spec)["gpus"]
+            try:  # the GPUs that hold it, in the order of the quote the run was priced and held by
+                gpus = list(spec.extra.get("gpu_order") or quote(spec)["gpus"])
             except ValueError:
                 pass
         fw = framework_of(spec, "modal")
@@ -1259,7 +1287,7 @@ def serve_signature(base: str, gpus: list[str]) -> str:
 
 def deploy(base: str, adapters: dict[str, int] | None = None, gpu: str | list[str] | None = None) -> str:
     """Deploy (or redeploy) the serving app for ``base`` with these adapters on ``gpu`` (``serve_gpu``:
-    None picks by model size); return its base URL."""
+    None: the GPUs that hold it, highest published peak first); return its base URL."""
     from opentrain.kernel import settings
     from opentrain.recipes.models import look_up
 
@@ -1416,7 +1444,7 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
     """The endpoint answering for ``base`` (``adapter=None``) or for one adapter on it, deploying
     or redeploying its app first when needed. ``gpu``: the GPU(s) the project wants it served on
     (``serve_gpu(base, trainfile.serve_gpus)``); a server on other GPUs is redeployed onto them. None: no
-    preference, so a deployed server keeps its GPU and a new one is placed by model size."""
+    preference, so a deployed server keeps its GPU and a new one goes on the GPUs that hold it, highest published peak first."""
     serving_key()
     # One deploy of a base at a time (across threads and servers), but the deployments file is held only to read
     # and to write: a deploy takes up to 30 minutes, and a stop must be able to record itself meanwhile.
@@ -1750,17 +1778,43 @@ def _wait(ep: Endpoint, t_end: float, start: float, say, urllib_request, log: Se
 # ------------------------------------------------------------------ batched evals
 
 
-def eval_gpus(base: str) -> list[str]:
-    """GPUs for a batched eval: the ones that serve ``base``."""
+EVAL_TOKENS_PER_S = 3000
+"""Batched answer tokens per second on an L40S for a model up to 2B: a rule of thumb, as are the two below."""
+EVAL_ANSWER_SHARE = 0.6
+"""The share of ``max_tokens`` an answer is taken to use (most stop well before it): a guess."""
+EVAL_LOAD_S = 420
+"""Seconds to load the model into vLLM once the container is up (the container's own start is
+``hardware.STARTUP_MIN``, counted once): a guess."""
+
+
+def eval_options(base: str, rows: int, max_tokens: int, gpus: list[str] | None = None) -> list[dict[str, Any]]:
+    """For a batched eval: each GPU that serves ``base`` (or ``gpus``, the chat's ``serve gpu``) with estimated
+    minutes and dollars (a cold start and the answers at ``EVAL_TOKENS_PER_S``, most stopping well before
+    ``max_tokens``), in ``hardware.options``' order."""
+    from opentrain.recipes import hardware
+
+    p = max(params_b(base) or 8, 0.5)
+    seconds = rows * max_tokens * EVAL_ANSWER_SHARE / (EVAL_TOKENS_PER_S / max(1.0, p / 2))  # slower past 2B
+    opts = hardware.options([g for g in (gpus or serve_fit(base)["gpus"])], seconds, rate=rate, setup_s=EVAL_LOAD_S,
+                            basis="the batched-answer rule of thumb (EVAL_TOKENS_PER_S, EVAL_ANSWER_SHARE)")
+    return opts if not gpus else sorted(opts, key=lambda o: gpus.index(o["gpu"]))  # a choice keeps its order
+
+
+def eval_gpus(base: str, rows: int | None = None, max_tokens: int | None = None,
+              gpus: list[str] | None = None) -> list[str]:
+    """GPUs for a batched eval, in the order Modal tries them: ``gpus`` when chosen (the chat's ``serve gpu``),
+    else the ones that serve ``base`` in ``eval_options``' order when its size is known."""
+    if gpus:
+        return list(gpus)
+    if rows and max_tokens:
+        return [o["gpu"] for o in eval_options(base, rows, max_tokens)]
     return serve_gpu(base)
 
 
-def eval_estimate(base: str, rows: int, max_tokens: int) -> float:
-    """Dollars a batched eval may cost, counted while it runs: a cold start and the answers at a rule-of-thumb
-    batched throughput (most answers stop well before ``max_tokens``), on the dearest GPU it may get."""
-    p = max(params_b(base) or 8, 0.5)
-    seconds = 600 + rows * max_tokens * 0.6 / (3000 / max(1.0, p / 2))
-    return round(seconds * rate(eval_gpus(base)), 4)
+def eval_estimate(base: str, rows: int, max_tokens: int, gpus: list[str] | None = None) -> float:
+    """Dollars a batched eval may cost, counted while it runs: the estimate on the GPU it starts on
+    (``eval_options``' first, or the first chosen)."""
+    return eval_options(base, rows, max_tokens, gpus)[0]["usd"]
 
 
 def batch_generate(spec: dict[str, Any], conversations: list[list[dict[str, str]]], *, timeout_s: int):
@@ -1774,7 +1828,7 @@ def batch_generate(spec: dict[str, Any], conversations: list[list[dict[str, str]
         raise ModalError(f"Modal is not set up: {why}")
     from opentrain.serve.gpus import forget, remember
 
-    gpus = eval_gpus(spec["base"])
+    gpus = eval_gpus(spec["base"], len(conversations), int(spec.get("max_tokens") or 2048), spec.get("gpus"))
     if gpu_count(gpus) > 1:  # loaded as the server would be: split over the GPUs it needs
         spec = {**spec, "tensor_parallel": gpu_count(gpus)}
     limit = min(24 * 3600, -(-int(timeout_s) // 1800) * 1800)  # whole half hours: the image carries it, keep few

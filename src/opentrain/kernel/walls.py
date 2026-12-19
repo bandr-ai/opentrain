@@ -190,7 +190,8 @@ def _machine() -> dict[str, Any]:
     found = {"keys": [k for k in keys[:16] if states.get(k) != "invalid"],
              "unchecked": [k for k in keys[:16] if states.get(k, "unchecked") == "unchecked"],
              "invalid": [k for k in keys[:16] if states.get(k) == "invalid"],
-             "logins": logins, "gpus": gpus, "trainers": trainers, "docker": bool(shutil.which("docker"))}
+             "logins": logins, "gpus": gpus, "trainers": trainers, "docker": bool(shutil.which("docker")),
+             **({"keys_not_checked": keys[16:]} if len(keys) > 16 else {})}
     _cache["machine"] = (time.monotonic(), found)
     return found
 
@@ -199,10 +200,13 @@ def _data(project: Any) -> list[str]:
     from opentrain.data.datasets import Datasets
 
     out = []
-    for m in Datasets(project.state).list()[:8]:
+    every = Datasets(project.state).list()
+    for m in every[:8]:
         c = m.get("counts") or {}
         out.append(f"{m['name']} ({c.get('train', 0)} rows, {c.get('labelled', 0)} labelled, "
                    f"{c.get('heldout', 0)} held out)")
+    if len(every) > 8:
+        out.append(f"and {len(every) - 8} more datasets")
     return out
 
 
@@ -381,18 +385,23 @@ _READERS = {"grep", "rg", "cat", "head", "tail", "sed", "awk", "less", "more", "
             "wc", "cd", "echo", "printf", "export", "true", "sort", "uniq", "cut", "tr", "env", "printenv"}
 
 
-def shell_wall(command: str, output: str) -> str | None:
+def shell_wall(command: str, output: str, failed: bool = True) -> str | None:
     """``key`` or ``tool`` when shell output shows a refused or missing key (a 401 or 403 about a key or token,
     "The API key you provided is invalid", "X_API_KEY is not set") or a command that is not installed, else
     None. Strong phrases only, and a command that only reads or searches files is never a wall (its output
-    quotes text, it did not fail)."""
+    quotes text, it did not fail). A command that exited 0 (``failed`` False; ``cmd | tail`` exits 0 when the
+    command died) is a wall only on a key the provider refused: a missing key or tool there is a warning."""
     heads = {(seg.strip().split() or [""])[0].rsplit("/", 1)[-1]
              for seg in re.split(r"&&|\|\||[;|\n]", command or "")}
     heads = {h for h in heads if h and "=" not in h}
     if heads and heads <= _READERS:
         return None
     t = (output or "")[-4000:]
-    if _REFUSED.search(t) or _MISSING.search(t):
+    if _REFUSED.search(t):
+        return "key"
+    if not failed:
+        return None
+    if _MISSING.search(t):
         return "key"
     if _SHELL_TOOL.search(t):
         return "tool"

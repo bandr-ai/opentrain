@@ -17,8 +17,8 @@ The pod is given your key in its environment, visible only to your account, so i
 
 | Thing | Pod name | GPU |
 | --- | --- | --- |
-| A training job | `opentrain-<job id>` | community cloud first, then secure; L40S and up by model size |
-| A model server | `opentrain-serve-<model>`, or the training pod kept after success | L4 / A10 / L40S for small models |
+| A training job | `opentrain-<job id>` | community cloud first, then secure; the GPUs that hold the run, by published peak until two are measured, then by measured $ x minutes, unless one is chosen |
+| A model server | `opentrain-serve-<model>`, or the training pod kept after success | the GPUs that hold the model, highest published peak first, unless `serve gpu` is set |
 
 Image: `vllm/vllm-openai:v<SERVE_VLLM>` (the vLLM in `recipes/models.py`, the one Modal serves with), 80 GB
 disk, no network volume. peft and transformers are pinned at boot to the Modal images' versions.

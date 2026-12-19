@@ -117,12 +117,14 @@ def test_an_autonomous_chat_retries_a_changed_input_and_stops_after_unchanged_re
     assert not (project.session(sid)["metadata"]).get("autonomous")  # nothing pushes it on to spin again
 
 
-def test_an_attended_chat_still_waits_for_the_person(tmp_path):
+def test_an_attended_chat_retries_a_changed_input_and_refuses_only_the_unchanged_one(tmp_path):
     project, sid = _project(tmp_path)
     _failed(project, sid, 1.0, "aaa")
     _failed(project, sid, 2.0, "aaa")
-    with pytest.raises(ToolError, match="ask for the one decision"):
-        Jobs(project, loop=None)._refuse_repeat(sid, "command", "train.py", "bbb")
+    Jobs(project, loop=None)._refuse_repeat(sid, "command", "train.py", "bbb")  # the script was edited: it runs
+    with pytest.raises(ToolError, match="input has not changed") as e:
+        Jobs(project, loop=None)._refuse_repeat(sid, "command", "train.py", "aaa")
+    assert "work around" not in str(e.value)
 
 
 def test_a_commands_fingerprint_changes_with_the_script_it_runs(tmp_path):

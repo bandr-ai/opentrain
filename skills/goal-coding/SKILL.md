@@ -13,8 +13,9 @@ skill train/post-train (the method: the ladder, settings, how to read a result).
 Decide everything that is not theirs and keep going; say where you are in a line. Their one stop is the
 plan (step 4).
 
-**Never run Claude or Codex on the tasks** unless the person asked for that in their own words: it eats
-their Claude plan's limits, and it is not needed. Their history already is the frontier at work.
+**Never run Claude or Codex on the tasks** unless the person asked for that in their own words: it counts
+against their plan's limits and sends the task's code to that service (in autonomous mode an agreement is your
+own answer, not theirs). Their history already is the frontier at work.
 
 ## What runs where
 
@@ -86,18 +87,16 @@ overview never authorizes training.
 
 ## 3. Student and recipes
 
-The student is from `recipe students`, by exact id, unless they named one: Qwen3.5-4B or 9B for a first run,
-Qwen3.8-27B or Qwen3.6-35B-A3B when traces are long or the small base scores near zero (post-train
-references/students.md). Pick one `ready_on` a connected trainer, say why in a line, `recipe trainer`.
+The student is from `recipe students`, by exact id, unless they named one (sizes, context and price:
+post-train references/students.md). Pick one `ready_on` a connected trainer, say why in a line, `recipe trainer`.
 Ask only what to connect when none is.
 
 `recipe set` both recipes, with the idea under test:
 - **data**: what you found for their work and why each source fits, with its share; what is left
   out (sealed tasks' sessions, sessions that did not end well, loops) and why. An ablation on the sealed
   personal eval (with vs without a source) settles a share you are unsure of.
-- **training**: rung 1 then rung 2 (SFT, then a keep-what-passes round); RL rounds (`run rl`, post-train
-  "Driving RL rounds") only when sampling shows enough training tasks it solves sometimes; the student;
-  rank 32, lr 1e-4, 2 epochs unless the data says otherwise (references/recipes.md), and why.
+- **training**: the rungs (SFT, a keep-what-passes round, RL rounds with `run rl`: post-train "Driving RL
+  rounds"), the student and the settings (references/recipes.md), and why.
 
 ## 4. One plan, one go-ahead
 
@@ -109,7 +108,7 @@ separately approved SFT job; the server tracks and snapshots both independently.
 
 For the full base → SFT → RFT → evaluation loop, use the plan below:
 
-`plan set`, one step per paid or long job with its estimate (`recipe estimate`), in this order:
+`plan set`, one step per paid or long job with its estimate (`recipe estimate`), for example:
 1. `train` "SFT" (the person's own sessions; needs no tasks and no score),
 2. `sample_base` "Smoke test: base on 3 tasks" (cents: the model serves, boxes build, tests grade),
 3. `eval` "Score the base, bare and with a good prompt" (`run prompt` `model` "base", `path` the repo's
@@ -117,8 +116,7 @@ For the full base → SFT → RFT → evaluation loop, use the plan below:
 4. `sample_version` + `train` "Keep-what-passes round",
 5. `eval` "Score again".
 
-**In the turn the plan is approved, start SFT and the smoke test together**: SFT runs on the trainer,
-the smoke test and scores in Docker here, so neither waits for the other. The sealed split is frozen
+SFT runs on the trainer and the smoke test and scores in Docker here, so neither waits for the other. The sealed split is frozen
 before `run build`, so a base score that runs after SFT starts is still a fair "before". Mining that
 is still running does not hold SFT back either.
 
@@ -127,18 +125,18 @@ After they approve, run every step without asking again. A fixed re-run joins th
 
 ## 5. Run it
 
-- **SFT, first**: `run build` (review diagnostics, source shares and example renders), `run train`.
+- **SFT**: `run build` (review diagnostics, source shares and example renders), `run train`.
   The data keeps coding requests only: a question or status check inside a coding session stays as
   context, never as a turn to learn. Check the first log lines (`jobs status`): the example count and
   settings you meant. One line when it ends: steps, loss, cost.
-- **Smoke test, alongside SFT**: `run sample`, n 1, 3 training tasks from different repos. If no attempt
+- **Smoke test**: `run sample`, n 1, 3 training tasks from different repos. If no attempt
   edited a file, or all ended out_of_tokens or model_error, it is setup: `eval doctor`, fix, smoke again.
   0 of 3 with real edits is fine for an untrained base.
 - **Base score**: `eval version` `version` "base", while SFT may still run. Pass rate with its interval,
   minutes and dollars per task, next to the history reference. If the base is already good enough, say
   so. A score that sets broken sealed environments aside says how many and why: report it, and score
   every later version on the same tasks.
-  The session tracks score the same way, cheaply: `eval dataset` each personal-* dataset with the same
+  The session tracks score the same way: `eval dataset` each personal-* dataset with the same
   model (no container, cents).
 - **Keep-what-passes**: `run sample` with `teacher` the SFT version (v1), n 4, on training tasks;
   `run build` keeps the shortest pass per task; `run train`. Call it "a reinforcement round (keep what

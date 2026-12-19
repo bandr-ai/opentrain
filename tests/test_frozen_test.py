@@ -152,6 +152,9 @@ def test_the_base_screen_and_the_report_line_come_from_the_record(tmp_path):
     line = frozen.report_line(state)
     assert "pick-model (pick) 0.000" in line and b["id"] in line and "UNVERIFIED" not in line
     assert frozen.report(state)["verified"] and frozen.recorded_score(state, pick["id"])["final"]
+    # a chat that froze no test of its own counts none: another chat's final never speaks for it
+    mine = frozen.report(state, "ses_other")
+    assert mine["tests"] == [] and "pick-model" not in frozen.report_line(state, "ses_other")
 
 
 def test_a_data_check_records_what_a_separate_model_said(tmp_path):
@@ -234,7 +237,8 @@ def _scorer_test(tmp_path):
     (tmp_path / "final.jsonl").write_text("".join(json.dumps({"id": f"f{i}"}) + "\n" for i in range(3)))
     (tmp_path / "dev.jsonl").write_text(json.dumps({"id": "d0"}) + "\n")
     t = frozen.freeze(state, tmp_path, "err", scorer={"command": "python3 score.py", "files": ["final.jsonl"],
-                                                      "practice_files": ["dev.jsonl"]})
+                                                      "practice_files": ["dev.jsonl"], "metric": "error rate",
+                                                      "higher_is_better": False})
     return state, t
 
 
@@ -243,15 +247,31 @@ def test_a_scorer_command_test_is_hashed_with_its_script_and_data_and_refuses_ch
     assert t["kind"] == "scorer" and t["setup"]["script"] == ["score.py"]
     rec = frozen.score_command(state, tmp_path, "err", "practice", label="base", candidate="base", untrained=True)
     assert rec["slice"] == "practice" and rec["summary"]["metric"] == "error rate" and len(rec["rows"]) == 1
+    (tmp_path / "more.jsonl").write_text("".join(json.dumps({"id": f"m{i}"}) + "\n" for i in range(3)))
     other = frozen.score_command(state, tmp_path, "err", "practice", label="good", candidate="good",
-                                 data=[str(tmp_path / "final.jsonl")])  # practice runs on any slice it is given
+                                 data=[str(tmp_path / "more.jsonl")])  # practice runs on any data it is given
     assert len(other["rows"]) == 3 and frozen.better(0.1, 0.4, False)
+    with pytest.raises(frozen.FrozenError, match="practice data includes the final's frozen files"):
+        frozen.score_command(state, tmp_path, "err", "practice", label="good", candidate="good",
+                             data=[str(tmp_path / "final.jsonl")])  # never the final's own files
+    with pytest.raises(frozen.FrozenError, match="scorer.code"):  # a script the command does not name as a file
+        frozen.freeze(state, tmp_path, "err2", scorer={"command": "python3 -m score", "files": ["final.jsonl"],
+                                                       "metric": "error rate", "higher_is_better": False})
+    t2 = frozen.freeze(state, tmp_path, "err2", scorer={"command": "python3 -m score", "files": ["final.jsonl"],
+                                                        "code": ["score.py"], "metric": "error rate",
+                                                        "higher_is_better": False})
+    (tmp_path / "score.py").write_text(SCORE_PY + "\n# edited\n")  # the listed code is frozen too
+    with pytest.raises(frozen.FrozenError, match="changed since it was frozen"):
+        frozen.check_unchanged(state, tmp_path, "err2")
+    assert t2["kind"] == "scorer"
+    (tmp_path / "score.py").write_text(SCORE_PY)
     (tmp_path / "score.py").write_text(SCORE_PY.replace("0.1", "0.0"))  # the script changed after the freeze
     with pytest.raises(frozen.FrozenError, match="changed since it was frozen"):
         frozen.score_command(state, tmp_path, "err", "practice", label="good", candidate="good")
     with pytest.raises(frozen.FrozenError, match="is a dataset"):
         dsm.Datasets(state).add("taken", [{"prompt": "p", "completion": "c"}], heldout=0.0)
-        frozen.freeze(state, tmp_path, "taken", scorer={"command": "true", "files": ["dev.jsonl"]})
+        frozen.freeze(state, tmp_path, "taken", scorer={"command": "true", "files": ["dev.jsonl"], "metric": "m",
+                                                        "higher_is_better": True})
 
 
 def test_a_scorer_final_scores_several_picks_once_and_the_report_counts_it(tmp_path):
@@ -332,3 +352,63 @@ def test_the_final_scores_a_command_run_base_and_pick_and_never_asks_to_publish(
     res = _wait(c, r)
     # the base reused the command that scored it on practice
     assert set((res.get("result") or {}).get("final") or {}) == {"my-local-base", "my-local-pick"}, res
+
+
+def test_a_scorer_test_fixes_its_metric_and_direction_at_the_freeze_and_a_run_that_differs_is_not_comparable(
+        tmp_path):
+    from opentrain.kernel import metric
+    from opentrain.kernel.tools.data import _metric_against
+
+    state = tmp_path / "state"
+    (tmp_path / "final.jsonl").write_text("{}\n")
+    (tmp_path / "dev.jsonl").write_text("{}\n")
+    with pytest.raises(frozen.FrozenError, match="scorer.metric and scorer.higher_is_better"):
+        frozen.freeze(state, tmp_path, "wer", scorer={"command": "true", "files": ["final.jsonl"]})
+    (tmp_path / "s.py").write_text(
+        "import json,os\nwho=os.environ['OPENTRAIN_CANDIDATE']\n"
+        "line={'base':{'metric':'wer','value':0.31,'higher_is_better':False},"
+        "'tuned':{'metric':'wer','value':0.22,'higher_is_better':False},"
+        "'flipped':{'metric':'wer','value':0.2,'higher_is_better':True},"
+        "'other':{'metric':'cer','value':0.1,'higher_is_better':False}}[who]\nprint(json.dumps(line))")
+    frozen.freeze(state, tmp_path, "wer", scorer={"command": "python3 s.py", "files": ["final.jsonl"], "metric": "wer",
+                                                  "higher_is_better": False})
+    run = {m: frozen.score_command(state, tmp_path, "wer", "practice", label=m, candidate=m, data=["dev.jsonl"])
+           for m in ("base", "tuned", "flipped", "other")}
+    # lower is better: the tuned model's 0.22 beats the base's 0.31, read from the frozen direction
+    assert metric.higher_better(run["tuned"]) is False and metric.value(run["tuned"]) == 0.22
+    assert "better, lower is better" in _metric_against(run["tuned"], run["base"], "base")
+    assert "worse" in _metric_against(run["base"], run["tuned"], "tuned")
+    for m in ("flipped", "other"):  # another direction or metric: kept, marked, never compared
+        s = run[m]["summary"]
+        assert s["comparable"] is False and s["mean_score"] is None and metric.value(run[m]) is None
+        assert "not comparable" in _metric_against(run[m], run["base"], "base")
+        assert "not comparable" in frozen.said(s)
+
+
+def test_a_scorer_unit_stated_at_the_freeze_is_kept_on_every_score_and_shown_never_converted(tmp_path):
+    state = tmp_path / "state"
+    (tmp_path / "score.py").write_text(SCORE_PY)
+    (tmp_path / "final.jsonl").write_text("".join(json.dumps({"id": f"f{i}"}) + "\n" for i in range(3)))
+    frozen.freeze(state, tmp_path, "err", scorer={"command": "python3 score.py", "files": ["final.jsonl"],
+                                                  "metric": "error rate", "higher_is_better": False,
+                                                  "unit": "fraction"})
+    frozen.claim_final(state, "err", "good", ["base"])
+    evals = {m: frozen.score_command(state, tmp_path, "err", "final", label=m, candidate=m,
+                                     untrained=m == "base")["id"] for m in ("base", "good")}
+    frozen.note_final(state, "err", evals=evals, scored=1.0)
+    final = frozen.report(state)["tests"][0]["final"]
+    assert final["scores"]["good"]["unit"] == "fraction" and final["scores"]["good"]["value"] == 0.1
+    assert "good (pick) error rate 0.1 fraction, lower is better" in frozen.report_line(state)
+
+
+def test_a_judge_that_cannot_be_reached_is_no_verdict_never_a_failure_of_the_answer(monkeypatch):
+    from opentrain.evals import graders
+    from opentrain.kernel import complete as cm
+
+    def down(*a, **k):
+        raise cm.CompletionError("429 rate limited")
+
+    monkeypatch.setattr(cm, "complete", down)
+    with pytest.raises(graders.JudgeUnavailable):
+        graders._judge({"type": "judge"}, "q", "a", "r", 0.7, "m")
+    assert issubclass(graders.JudgeUnavailable, graders.GraderError)

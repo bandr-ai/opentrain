@@ -13,10 +13,11 @@ from opentrain.recipes.defaults import recipe, task_kind
 def test_sizes_pick_gpus():
     assert mb.params_b("Qwen/Qwen2.5-0.5B-Instruct") == 0.5
     assert mb.params_b("Qwen/Qwen3-30B-A3B") == 30
-    assert "L40S" in mb.train_gpu("Qwen/Qwen3-4B-Instruct-2507")  # every GPU that holds it, fastest first
+    assert "L40S" in mb.train_gpu("Qwen/Qwen3-4B-Instruct-2507")  # every GPU that holds it
     assert "L40S" not in mb.train_gpu("Qwen/Qwen3-14B") and "H100" in mb.train_gpu("Qwen/Qwen3-14B")
     assert mb.device_gpu("NVIDIA A100-SXM4-80GB") == "A100-80GB" and mb.device_gpu("NVIDIA L40S") == "L40S"
-    assert mb.serve_gpu("Qwen/Qwen2.5-1.5B-Instruct")[0] == "L40S"
+    small = mb.serve_gpu("Qwen/Qwen2.5-1.5B-Instruct")
+    assert small[0] == "B200" and small[-1] == "L4"  # fastest first; the cheap ones that hold it stay listed
     with pytest.raises(mb.ModalError):
         mb.train_gpu("meta-llama/Llama-3.3-70B-Instruct")
 
@@ -39,8 +40,11 @@ def test_estimate_is_cents_for_a_small_job(tmp_path, monkeypatch):
                                                        {"role": "assistant", "content": "ok"}]})
                               for _ in range(50)))
     b = get_backend("modal", tmp_path)
-    est = b.estimate(TrainSpec(base_model="Qwen/Qwen2.5-0.5B-Instruct", data=data, epochs=3))
-    assert 0.05 < est < 0.5
+    spec = TrainSpec(base_model="Qwen/Qwen2.5-0.5B-Instruct", data=data, epochs=3)
+    est, q = b.estimate(spec), b.quote(spec)
+    # held at the safe end on the GPU it starts on (no speed-up credited), under a dollar even there: start-up and
+    # setup are most of a job this small; each smaller GPU is priced beside it, cents on the cheapest
+    assert est == q["usd"] and q["usd_low"] <= est < 1.0 and min(o["usd"] for o in q["options"]) < 0.5
 
 
 def test_endpoint_deploys_once_and_a_new_adapter_needs_no_redeploy(tmp_path, monkeypatch):
@@ -66,7 +70,10 @@ def test_recipes():
     assert task_kind({"type": "json"}) == "extract"
     assert task_kind({"type": "judge"}) == "answer"
     r = recipe("label", 54, "Qwen/Qwen2.5-0.5B-Instruct", labelled=40)
-    assert (r["lora_rank"], r["epochs"]) == (16, 4)
-    assert any("distil" in b for b in r["before"])
+    assert any("14 training rows have no answer" in b for b in r["before"])
     big = recipe("answer", 20000, "Qwen/Qwen3-32B")
-    assert big["epochs"] == 1 and big["learning_rate"] == 5e-5
+    # no size or row-count bands: the same plain defaults for 54 rows on 0.5B and 20k rows on 32B, each reported
+    assert (r["lora_rank"], r["epochs"], r["learning_rate"]) == (big["lora_rank"], big["epochs"], big["learning_rate"])
+    assert big["defaulted"] == {"method": "sft", "lora_rank": 32, "learning_rate": 1e-4, "batch_size": 8, "epochs": 2}
+    assert "if_it_does_not_beat_the_baseline" not in big and "defaulted, not chosen" in big["why"]
+    assert "method" not in recipe("answer", 200, "Qwen/Qwen3-32B", method="sft")["defaulted"]  # chosen

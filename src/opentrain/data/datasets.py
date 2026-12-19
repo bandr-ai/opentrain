@@ -808,13 +808,14 @@ def _no_match(where: str | None, looked: dict[str, Any], others: dict[str, Any],
     if rest := [s for s in splits if s != looked["split"]]:
         tries.append("other splits: " + ", ".join(rest))
     if rest := [n for n in configs if n != looked["config"] and n not in hits]:
-        tries.append(("other configs: " + ", ".join(rest))[:300])
+        tries.append(f"{len(rest)} other configs: " + ", ".join(rest))
     for col, val in _WHERE_EQ.findall(where or ""):
         seen = (summary.get(col) or {}).get("values") or {}
         if same := [v for v in seen if str(v).lower() == val.lower() and str(v) != val]:
             tries.append(f"{col!r} holds {same[0]!r} here (case differs)")
         elif seen and val not in seen:
-            tries.append(f"common {col!r} values here: " + ", ".join(map(str, list(seen)[:6])))
+            tries.append(f"common {col!r} values here: " + ", ".join(map(str, list(seen)[:6]))
+                         + (f" (+{len(seen) - 6} more)" if len(seen) > 6 else ""))
     return line + (". Try " + "; ".join(tries) if tries else "") + \
         ". No match here does not mean the dataset has no such rows."
 

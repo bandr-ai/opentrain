@@ -122,14 +122,14 @@ def _rules(i: int, then: Any) -> list[dict[str, str]]:
         return []
     if isinstance(then, str):  # one rule in a sentence ("beats base: promote; within noise: doctor"), the form
         # models write most often: kept as it was written instead of refused and sent again
-        return [{"if": "when it ends", "next": then.strip()[:320]}]
+        return [{"if": "when it ends", "next": then.strip()}]
     if not isinstance(then, list) or len(then) > 4:
         raise PlanError(f"step {i + 1}: then is a list of up to 4 {{if, next}} rules")
     out = []
     for r in then:
         if not isinstance(r, dict) or not str(r.get("if") or "").strip() or not str(r.get("next") or "").strip():
             raise PlanError(f"step {i + 1}: each rule in then is {{if: the result, next: what follows}}")
-        out.append({"if": str(r["if"]).strip()[:160], "next": str(r["next"]).strip()[:160]})
+        out.append({"if": str(r["if"]).strip(), "next": str(r["next"]).strip()})
     return out
 
 
@@ -173,10 +173,10 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
             raise PlanError(f"step {i + 1}: parallel_group must be a short name")
         label = s.get("label") or s.get("title")  # models write either; a lost label fell back to the kind's text
         clean.append({"id": sid_, "kind": kind, "label": str(label or KINDS[kind])[:120],
-                      "note": str(s.get("note") or "")[:300],
+                      "note": str(s.get("note") or ""),
                       "estimate_usd": round(float(s.get("estimate_usd") or 0.0), 2),
                       "minutes": s.get("minutes"), "skipped": False, "then": _rules(i, s.get("then")),
-                      "needs": _needs(i, s.get("needs")), "smoke": bool(s.get("smoke")) or _is_smoke(s),
+                      "needs": _needs(i, s.get("needs")), "smoke": bool(s.get("smoke")),
                       **({"about": about} if about else {}),
                       **({"unpriced": True, "priced_after": str(s.get("priced_after") or "")[:60]} if unpriced else {}),
                       **({"approves": _approves(i, s.get("approves"))} if s.get("approves") else {}),
@@ -188,8 +188,8 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
     from opentrain.kernel.readiness import assess
 
     body = {"revision": (old or {}).get("revision", 0) + 1, "session_id": root, "recipe": str(recipe or "")[:80], "steps": clean, "approved": False,
-            "updated": time.time(), "goal": str(goal or (old or {}).get("goal") or "")[:1200],
-            "change": str(change or "")[:240], "brief": _brief(brief, (old or {}).get("brief")),
+            "updated": time.time(), "goal": str(goal or (old or {}).get("goal") or ""),
+            "change": str(change or ""), "brief": _brief(brief, (old or {}).get("brief")),
             "assumes": _assumes(assumes) if assumes is not None else (old or {}).get("assumes") or [],
             "readiness": assess(project, clean), "differs": _differs(differs, differs_why, (old or {}).get("differs"))}
     if old:
@@ -216,7 +216,7 @@ def _brief(brief: Any, old: Any) -> dict[str, Any]:
         return old or {}
     if not isinstance(brief, dict):
         raise PlanError("brief is {for, data, limits, done}: one short line each")
-    out: dict[str, Any] = {k: " ".join(str(brief[k]).split())[:200] for k in BRIEF_KEYS
+    out: dict[str, Any] = {k: " ".join(str(brief[k]).split()) for k in BRIEF_KEYS
                            if str(brief.get(k) or "").strip()}
     if brief.get("target") not in (None, "", {}):
         new = _target(brief["target"])
@@ -234,43 +234,49 @@ def _num(v: Any) -> float | None:
 def _target(t: Any) -> dict[str, Any]:
     """What ``done`` aims at, in any of three forms, and on any metric (a score, latency, size, cost):
     absolute (``{score, metric}``), relative to the base model's score (``{over_base, metric}``: "beat the
-    base", "+5 points"), or only words (``{text}``, or a string). ``direction``: higher (the default) or lower is
-    better. A relative target is resolved against the base model's recorded score when there is one
+    base", "+5 points"), or only words (``{text}``, or a string). ``direction``: higher or lower is better (the
+    eval record's own direction comes first; this is the fallback). ``test`` or ``dataset``: which frozen test it
+    is read on. A relative target is resolved against the base model's recorded score when there is one
     (``resolve_target``); otherwise it stays as it was written. Nothing is refused: the target is optional."""
     if isinstance(t, (int, float)) and not isinstance(t, bool):
         t = {"score": t}
     if not isinstance(t, dict):
-        return {"text": " ".join(str(t).split())[:200]}
+        return {"text": " ".join(str(t).split())}
     out: dict[str, Any] = {}
     if (score := _num(t.get("score"))) is not None:
         out["score"] = score
     if (over := _num(t.get("over_base"))) is not None:
         out["over_base"] = over
-    for k, n in (("metric", 60), ("text", 200)):
+    for k in ("metric", "text", "test", "dataset"):
         if str(t.get(k) or "").strip():
-            out[k] = " ".join(str(t[k]).split())[:n]
-    if str(t.get("direction") or "").strip().lower() == "lower":
-        out["direction"] = "lower"
+            out[k] = " ".join(str(t[k]).split())
+    if (way := str(t.get("direction") or "").strip().lower()) in ("higher", "lower"):
+        out["direction"] = way
     if not out:
-        out["text"] = " ".join(json.dumps(t, default=str).split())[:200]
+        out["text"] = " ".join(json.dumps(t, default=str).split())
     return out
 
 
 def base_score(project: Any, sid: str) -> dict[str, Any] | None:
-    """The base model's newest recorded score in this chat: ``{score, eval, metric}`` from its newest held-out
-    eval of an untrained model, or None. (Seam: the scoring work may record the base score itself.)"""
+    """The base model's newest recorded score in this chat: ``{score, eval, metric}`` from the newest held-out eval
+    of the chat's base model (the Trainfile's ``base_model``: never a teacher or another untrained model), or
+    None. (Seam: the scoring work may record the base score itself.)"""
     try:
         from opentrain.evals.datasets import _records
-        from opentrain.kernel.complete import is_version
+        from opentrain.kernel import trainfile
 
         root = root_session(project, sid)
+        base = trainfile.for_chat(project, root).base_model
         chats = {root, sid} | {s["id"] for s in project.store.find("session") if s.get("parent_id") == root}
         rec = next((r for r in _records(project.state) if r.get("session_id") in chats
-                    and r.get("split") == "heldout" and not is_version(r.get("target") or "")), None)
+                    and r.get("split") == "heldout" and base
+                    and str(r.get("target") or "").split("/", 1)[-1] in (base, base.split("/", 1)[-1])
+                    and (r.get("target") == base or r.get("untrained"))), None)  # modal/<base> scores the base
     except Exception:  # noqa: BLE001 - no records: no base score
         return None
     score = _num(((rec or {}).get("summary") or {}).get("mean_score"))
-    return {"score": score, "eval": rec["id"], "target": rec.get("target")} if rec and score is not None else None
+    return ({"score": score, "eval": rec["id"], "target": rec.get("target"), "record": rec}
+            if rec and score is not None else None)
 
 
 def resolve_target(project: Any, sid: str, target: Any) -> Any:
@@ -280,7 +286,12 @@ def resolve_target(project: Any, sid: str, target: Any) -> Any:
     base = base_score(project, sid)
     if base is None:
         return target
-    sign = -1.0 if target.get("direction") == "lower" else 1.0
+    from opentrain.kernel import metric
+
+    higher = metric.higher_better(base.get("record"), target)  # the record's direction first, then the target's
+    if higher is None:
+        return target  # nothing says which way is better: no score worked out
+    sign = 1.0 if higher else -1.0
     return {**target, "score": round(base["score"] + sign * float(target["over_base"]), 4),
             "base": {"score": base["score"], "eval": base["eval"]}}
 
@@ -288,11 +299,11 @@ def resolve_target(project: Any, sid: str, target: Any) -> Any:
 def _differs(items: Any, why: Any, old: Any) -> dict[str, Any] | None:
     """How the plan differs from the filed design, with the agent's reason (kept from the last plan when the
     differences are the same and no new reason is given). None when it does not differ."""
-    items = [{k: " ".join(str(d.get(k) or "").split())[:200] for k in ("part", "design", "plan")}
+    items = [{k: " ".join(str(d.get(k) or "").split()) for k in ("part", "design", "plan")}
              for d in items or [] if isinstance(d, dict)]
     if not items:
         return None
-    why = " ".join(str(why or "").split())[:300]
+    why = " ".join(str(why or "").split())
     if not why and isinstance(old, dict) and old.get("items") == items:
         why = old.get("why") or ""
     return {"items": items, "why": why}
@@ -318,7 +329,7 @@ def _designed(i: int, s: dict[str, Any]) -> dict[str, Any]:
 def _assumes(assumes: Any) -> list[str]:
     if not isinstance(assumes, list) or len(assumes) > 5:
         raise PlanError("assumes is a list of up to 5 short lines")
-    return [" ".join(str(a).split())[:120] for a in assumes if str(a).strip()]
+    return [" ".join(str(a).split()) for a in assumes if str(a).strip()]
 
 
 STEP_FIELDS = ("id", "kind", "label", "title", "note", "estimate_usd", "minutes", "then", "needs", "parallel_group", "about",
@@ -610,9 +621,8 @@ def _is_base(step: dict[str, Any], steps: list[dict[str, Any]] | None = None) ->
 
 
 def _is_smoke(step: dict[str, Any]) -> bool:
-    if "smoke" in step:
-        return bool(step["smoke"])
-    return "smoke" in str(step.get("label") or "").lower()
+    """A step planned as a smoke run: its ``smoke`` field (never a word in its label)."""
+    return bool(step.get("smoke"))
 
 
 GATED = ("spend", "upload", "promote", "serve")

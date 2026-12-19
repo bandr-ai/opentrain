@@ -44,8 +44,8 @@ def paired(candidate: dict[str, float], baseline: dict[str, float], chance: floa
     (``stats.paired_test``): ``ci`` its interval (two-sided at ``level``), ``p`` the one-sided chance of a gain this
     size, ``better`` whether ``p`` clears ``chance``, ``decided`` False when the rows cannot tell a gain the gate
     would promote from none (better beyond chance, or ruled out: anything else is undecided and teaches nothing).
-    The gain the gate would promote is its size floor for this baseline (``rule.Rule.floor`` of ``rule``, else the
-    default gate's: 5 points, less near the top)."""
+    The gain the gate would promote is the size floor the person set (``rule.Rule.floor`` of ``rule``), else none:
+    a gain beyond chance. An interval whose top is at or under that floor rules the gain out."""
     from opentrain.evals.harness.decisions.stats import paired_test
 
     common = sorted(set(candidate) & set(baseline))
@@ -53,7 +53,7 @@ def paired(candidate: dict[str, float], baseline: dict[str, float], chance: floa
     t = paired_test([float(candidate[i]) for i in common], base, chance=chance)
     need = (rule or Rule()).floor(sum(base) / len(base) if base else None)
     return {"rows": len(common), "delta": t["gain"], "ci": list(t["interval"]), "level": t["level"], "p": t["p"],
-            "better": t["better"], "decided": t["better"] or t["interval"][1] < need}
+            "better": t["better"], "decided": t["better"] or t["interval"][1] <= need}
 
 
 def _home_path() -> Path:

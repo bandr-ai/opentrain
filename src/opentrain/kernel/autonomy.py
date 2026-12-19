@@ -7,15 +7,15 @@ In it:
 - a plan is approved the moment it is set, and a page's go-ahead (its first option) is chosen when it is made;
 - proposed steps are approved, and a permission rule's ``ask`` is allowed (a ``deny`` still denies);
 - a question takes the agent's recommended answer at once;
-- when the agent stops with approved steps left, or ends its reply by asking the person something, it is told
-  to make the call and carry on: once, and again only while it keeps asking (``Runner.AUTO_NUDGES`` times a
-  chat at most, not per turn). An answer in words to the reminder is a
-  decision and ends the turn. Once a version shipped through the gate, or the approved plan has no steps left,
+- when the agent stops with approved steps left (also after stopping a job: that is a step of the work, not the
+  end of it), or ends its reply with a question, it is told to make the call and carry on
+  (``Runner.AUTO_NUDGES`` times a chat at most, not per turn). An answer in words only to the reminder ends the
+  turn. Once a version shipped through the gate, or the approved plan has no steps left,
   the run ends there unless its work list still has open items (the delivery step among them) or its own target
   is not met: then it is woken with the spend, the room left, what the last step gained and with what interval,
   what the room buys and what is untried (``work_nudge``), and it decides what is worth running next. It ends when
   the agent ends it with ``plan end`` and its reason, when replies carry no work, when a spend limit has no room
-  for another measured job, or when the person cancels. A closing offer ("Anything else?") is not a question.
+  for another measured job, or when the person cancels.
 
 A time limit (``metadata.auto_minutes``, chosen beside the switch: 1h, 4h, 24h, any number of minutes, or none
 for "until done") changes when the run ends. Until ``metadata.auto_until`` (stamped when the mode is turned on in a chat
@@ -37,15 +37,14 @@ from typing import Any
 
 APPROVED = "approved automatically (autonomous mode)"
 NUDGE = ("Autonomous mode is on: nobody will answer or approve, so do not wait for the person. Make the call "
-         "yourself (take your recommended option), say in one line what you chose, and carry on with the work "
-         "until it is done. Stop only when the work is finished or something outside your reach blocks it "
-         "(a missing key or account), and then say exactly what. If it is already finished, or the "
-         "plan's steps left are not needed, say so in one line: this reminder is not repeated.")
+         "yourself (take your recommended option), say what you chose, and carry on with the work. If something "
+         "outside your reach blocks it (a missing key or account), say exactly what. To end the run, use "
+         "`plan end` with your reason.")
 SYSTEM = ("# Autonomous mode\n"
           "The person turned on autonomous mode for this chat: they will not approve, answer or click anything. "
           "Your plan is approved when you set it, steps you propose are approved, and questions take your "
           "recommended answer at once. So decide as they would want: pick the recipe most likely to meet the "
-          "goal, check results before spending more, keep to any limit they gave, and carry the work through "
+          "goal, check results, keep to any limit they gave, and carry the work through "
           "to the end (shipped, with the result checked) without stopping to ask. Say what you decided as you go.")
 TURNED_ON = ("Autonomous mode is now on for this chat: the person will not approve or answer anything. Carry on "
              "with the work, make each call yourself, and finish it.")
@@ -61,9 +60,13 @@ REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are of
           "**Next:** the one thing you would do next with more time\n"
           "You may add a few short lines after them.")
 WORK_NUDGE = ("Run still open: {room}.{buys}{rule}{ship}{next} Given this evidence, what would most improve the "
-              "result next? Run it. If you judge nothing left is worth running, end the run with `plan end` and "
+              "result next? If you judge nothing left is worth running, end the run with `plan end` and "
               "your reason.")
 WORK_REPORT = "\nThe work list, from the record (show it in the report as it stands):\n{lines}"
+
+
+UNTRIED_SHOWN = 8
+"""Untried or open items a wake-up names; the rest are counted ("and N more"), all of them in `plan show`."""
 
 
 def work_nudge(items: list[dict[str, Any]], left: str, *, buys: str = "", rule: str = "",
@@ -73,11 +76,13 @@ def work_nudge(items: list[dict[str, Any]], left: str, *, buys: str = "", rule: 
     ``final``), then the next things to try (open items, and the work list's next-to-try)."""
     ship = [i for i in items if i.get("kind") == "final"]
     titles = [f"{i['id']} {i['title']}" for i in items if i.get("kind") != "final"]
-    titles += [e["title"] for e in next_up or [] if not any(e["title"] in t for t in titles)]
+    titles += [f"{e['title']} ({e.get('status') or 'open'})" for e in next_up or []
+               if not any(e["title"] in t for t in titles)]
+    more = f"; and {len(titles) - UNTRIED_SHOWN} more (`plan show`)" if len(titles) > UNTRIED_SHOWN else ""
     return WORK_NUDGE.format(
         room=left, buys=f" {buys.strip()}" if buys and buys.strip() else "", rule=f" {rule}" if rule else "",
         ship=(" Delivery step open: " + "; ".join(f"{i['id']} {i['title']}" for i in ship) + ".") if ship else "",
-        next=(" Untried or open: " + "; ".join(titles) + ".") if titles else "")
+        next=(" Untried or open: " + "; ".join(titles[:UNTRIED_SHOWN]) + more + ".") if titles else "")
 
 
 def room_text(r: dict[str, Any], gain: dict[str, Any] | None = None) -> str:
@@ -89,8 +94,10 @@ def room_text(r: dict[str, Any], gain: dict[str, Any] | None = None) -> str:
         out = f"{spent}, no spend limit"
     if gain:
         lo, hi = gain["interval"]
-        out += (f"; the last step gained {gain['gain']:+.3f} on {gain['dataset']} "
-                f"({gain['level']:.0%} interval {lo:+.3f} to {hi:+.3f})")
+        out += (f"; newest trained version {gain.get('model') or gain['eval']} against the best earlier "
+                f"{gain.get('against_model') or gain['against']} on {gain['dataset']} (same rows, grader and "
+                f"settings): {gain['gain']:+.3f} in the metric's better direction ({gain['level']:.0%} interval "
+                f"{lo:+.3f} to {hi:+.3f})")
     return out
 
 
@@ -129,23 +136,37 @@ def _paired(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any] | None:
     return paired_test([a[i]["score"] for i in common], [b[i]["score"] for i in common])
 
 
-def last_gain(project: Any, sid: str) -> dict[str, Any] | None:
-    """What the chat's newest eval gained over the best earlier eval of another model on the same rows (same
-    dataset and split), paired, with whether that is beyond noise. None when nothing can be compared yet."""
-    try:
-        evals = _chat_evals(project, sid)
-        if not evals:
-            return None
-        new = evals[0]
-        pool = [r for r in evals[1:] if r["dataset"] == new["dataset"] and r.get("split") == new.get("split")
-                and r.get("target") != new.get("target")]
-        if not pool:
-            return None
-        from opentrain.kernel import metric
+def _alike(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Two evals that measure the same thing: same dataset, split, grader, answering settings and held-out rows."""
+    from opentrain.evals.datasets import _same_grader, settings
 
+    return (a.get("dataset") == b.get("dataset") and a.get("split") == b.get("split")
+            and _same_grader(a.get("grader"), b.get("grader") or {"type": "judge"})
+            and settings(a.get("inference")) == settings(b.get("inference"))
+            and a.get("heldout_sha") == b.get("heldout_sha"))
+
+
+def last_gain(project: Any, sid: str) -> dict[str, Any] | None:
+    """Information for the wake-up, never a cut: the newest eval of a trained version against the best earlier
+    eval of another model that measured the same thing (``_alike``), paired on the rows both graded, with its
+    interval. ``gain`` is the improvement in the metric's own direction (``kernel.metric``: for a lower-is-better
+    metric a drop is a gain). The base model or a teacher is never the new side. None when nothing compares."""
+    try:
+        from opentrain.kernel import metric
+        from opentrain.kernel.complete import is_version
+
+        evals = _chat_evals(project, sid)
+        new = next((r for r in evals if is_version(r.get("target") or "")), None)
+        if new is None:
+            return None
         higher = metric.higher_better(new)
         if higher is None:
             return None  # no record field says which way is better: no gain to claim
+        pool = [r for r in evals if r["id"] != new["id"] and r.get("target") != new.get("target")
+                and float(r.get("time") or 0) <= float(new.get("time") or 0) and _alike(r, new)
+                and metric.higher_better(r) in (higher, None)]
+        if not pool:
+            return None
         old = max(pool, key=lambda r: r["summary"]["mean_score"] if higher else -r["summary"]["mean_score"])
         t = _paired(new, old) if higher else _paired(old, new)
     except Exception:  # noqa: BLE001 - unreadable records: no claim either way
@@ -153,16 +174,46 @@ def last_gain(project: Any, sid: str) -> dict[str, Any] | None:
     if t is None:
         return None
     return {"gain": t["gain"], "beyond": bool(t["better"]), "interval": t["interval"], "level": t["level"],
-            "dataset": new["dataset"], "eval": new["id"], "against": old["id"]}
+            "dataset": new["dataset"], "eval": new["id"], "against": old["id"], "model": new.get("target"),
+            "against_model": old.get("target")}
+
+
+def _target_reads(project: Any, sid: str, t: dict[str, Any]) -> list[dict[str, Any]]:
+    """The delivered pick's recorded value for the target on each scored frozen final it is read on: the test the
+    target names (``test`` or ``dataset``), else every test recording a metric of the target's ``metric`` name; with
+    neither, the one scored test when there is exactly one. Each with the pick's eval record for its direction."""
+    from opentrain.evals.datasets import get
+    from opentrain.kernel.requirements import _delivered, _metrics
+
+    rows = _delivered(project, sid)
+    if t.get("test") or t.get("dataset"):
+        from opentrain.evals.frozen import report
+
+        on = {x["id"] for x in report(project.state, sid)["tests"]
+              if t.get("test") in (None, x["id"]) and t.get("dataset") in (None, x["dataset"])}
+        rows = [d for d in rows if d["test"] in on]
+    name = " ".join(str(t.get("metric") or "").split()).lower()
+    out = []
+    for d in rows:
+        got = _metrics(d["score"]).get(name) if name else None
+        if got is None and name:
+            continue  # this test does not record the target's metric: never read another number in its place
+        value = got[0] if got else float(d["score"].get("value", d["score"]["mean_score"]))
+        out.append({"value": value, "eval": d["score"]["eval"], "test": d["test"],
+                    "record": get(project.state, d["score"]["eval"])})
+    if not name and not (t.get("test") or t.get("dataset")) and len({d["test"] for d in out}) != 1:
+        return []  # several tests and nothing says which one the target is read on
+    return out
 
 
 def target_check(project: Any, sid: str) -> dict[str, Any] | None:
     """The plan's structured target (``brief.target``: ``score``, or ``over_base`` resolved against the base's
-    recorded score, with ``direction``) against the score of the model picked on a scored final slice. None when
-    the plan gives no target score or no final is scored yet: the target's words are never parsed, and no other
-    eval stands in for the pick."""
+    recorded score) against the delivered pick's recorded score on the frozen test it is read on
+    (``_target_reads``: the named test, or the test recording the target's metric). Which way is better comes from
+    the pick's eval record (``kernel.metric``), the target's ``direction`` only as a fallback. None when the plan
+    gives no target score, no scored final records it, or nothing says the direction: not measured. The target's
+    words are never parsed, and no other eval stands in for the pick."""
     try:
-        from opentrain.evals.frozen import report
         from opentrain.kernel import metric
         from opentrain.kernel.plan import resolve_target, show
 
@@ -170,20 +221,18 @@ def target_check(project: Any, sid: str) -> dict[str, Any] | None:
         t = resolve_target(project, sid, brief.get("target"))
         if not isinstance(t, dict) or not isinstance(t.get("score"), (int, float)):
             return None
-        have = None
-        for test in report(project.state, sid)["tests"]:
-            f = test["final"]
-            if f["scored"] and f.get("pick") in f["scores"]:
-                s = f["scores"][f["pick"]]
-                have = {"score": s["mean_score"], "eval": s["eval"]}
-        if have is None:
+        reads = _target_reads(project, sid, t)
+        ways = {metric.higher_better(r["record"], t) for r in reads}
+        if not reads or len(ways) != 1 or None in ways:
             return None
-        higher = str(t.get("direction") or "higher").lower() != "lower"
+        higher = ways.pop()
         rule = t.get("text") or (f"{t.get('metric') or 'score'} {'≥' if higher else '≤'} {t['score']:g}")
+        want = float(t["score"])
+        met = all(metric.meets(r["value"], want, higher) for r in reads)
+        worst = (min if higher else max)(reads, key=lambda r: r["value"])
     except Exception:  # noqa: BLE001 - no check: the report says so in words
         return None
-    return {"rule": rule, "want": float(t["score"]), "have": have["score"], "eval": have["eval"],
-            "met": metric.meets(float(have["score"]), float(t["score"]), higher)}
+    return {"rule": rule, "want": want, "have": worst["value"], "eval": worst["eval"], "met": met}
 
 
 def rule_unmet(project: Any, sid: str) -> str:
@@ -191,17 +240,20 @@ def rule_unmet(project: Any, sid: str) -> str:
     c = target_check(project, sid)
     if not c or c["met"]:
         return ""
-    return (f"Your own rule isn't met: {c['rule']} (recorded best {c['have']:.3f} against {c['want']:.3f}, "
-            f"{c['eval']}). Fix it, or ship and say in a sentence why.")
+    return (f"The plan's target is not met by the record: {c['rule']} (the final pick's {c['have']:.3f} against "
+            f"{c['want']:.3f}, {c['eval']}).")
 
 
 def intervals(project: Any, sid: str) -> str:
     """For the final report: each scored final slice's pick against the other models scored there, with the
-    recorded comparison's interval, so a gain called real stands next to its evidence."""
+    recorded comparison's interval, so a gain called real stands next to its evidence. The gain is in the metric's
+    better direction (``kernel.metric``: for a lower-is-better metric a drop is a gain); with no direction recorded
+    the raw difference is shown with no verdict."""
     out = []
     try:
         from opentrain.evals.datasets import get
         from opentrain.evals.frozen import report
+        from opentrain.kernel import metric
 
         for t in report(project.state, sid)["tests"]:
             f = t["final"]
@@ -211,11 +263,18 @@ def intervals(project: Any, sid: str) -> str:
             for model, s in f["scores"].items():
                 if model == f["pick"]:
                     continue
-                r = _paired(get(project.state, pick["eval"]), get(project.state, s["eval"]))
+                mine, theirs = get(project.state, pick["eval"]), get(project.state, s["eval"])
+                higher = metric.higher_better(mine)
+                r = _paired(mine, theirs) if higher is not False else _paired(theirs, mine)
                 if r:
                     lo, hi = r["interval"]
-                    out.append(f"{f['pick']} vs {model} on {t['id']}: {r['gain']:+.3f} "
-                               f"({r['level']:.0%} interval {lo:+.3f} to {hi:+.3f}, "
+                    if higher is None:  # nothing says which way is better: the raw difference, no verdict
+                        out.append(f"{f['pick']} vs {model} on {t['id']}: {r['gain']:+.3f} raw difference "
+                                   f"({r['level']:.0%} interval {lo:+.3f} to {hi:+.3f}; the record does not say "
+                                   "whether higher or lower is better)")
+                        continue
+                    out.append(f"{f['pick']} vs {model} on {t['id']}: {r['gain']:+.3f} in the metric's better "
+                               f"direction ({r['level']:.0%} interval {lo:+.3f} to {hi:+.3f}, "
                                f"{'beyond noise' if r['better'] else 'within noise'})")
     except Exception:  # noqa: BLE001 - the report goes without it
         return ""
@@ -245,15 +304,20 @@ def targets(project: Any, sid: str) -> str:
     (``target_check``)."""
     c = target_check(project, sid)
     if c:
-        return (f"the plan's goal ({c['rule']}): {'met' if c['met'] else 'missed'} by the record (best "
+        return (f"the plan's goal ({c['rule']}): {'met' if c['met'] else 'missed'} by the record (the pick's "
                 f"{c['have']:.3f} against {c['want']:.3f}, {c['eval']}); copy this as given")
     try:
         from opentrain.kernel.plan import show
 
-        done = ((show(project, sid) or {}).get("brief") or {}).get("done")
+        brief = (show(project, sid) or {}).get("brief") or {}
     except Exception:  # noqa: BLE001 - the report is written without it
-        done = None
+        brief = {}
+    done, t = brief.get("done"), brief.get("target")
     goal = f"the plan's goal ({done})" if done else "the goal you worked toward"
+    if isinstance(t, dict) and isinstance(t.get("score"), (int, float)):
+        return (f"{goal}: not measured by the record (no scored final test records "
+                f"{t.get('metric') or 'the target'}{' on ' + t['test'] if t.get('test') else ''}, or the record does "
+                "not say which way is better); copy this as given")
     return f"{goal}: met, missed or not measured, each with the number that says so"
 
 

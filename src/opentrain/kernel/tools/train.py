@@ -73,26 +73,19 @@ def needs_recipe_first(ctx: ToolContext, kinds: list[str]) -> str | None:
         trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + "."
 
 
-PROBE_ROWS = 50
-"""A teacher call on at most this many rows is a probe (does this teacher work, what does it cost), open before the
-recipe: the recipe needs that evidence to be written."""
-
-
-def after_recipe(ctx: ToolContext, what: str, rows: int | None = None) -> None:
-    """Refuses (to the agent) building training data in bulk before the recipe: how the training set is made
-    (which rows, which teacher, which filters) is the recipe's decision, so data built first could not follow it.
-    Importing, reading, inspecting and writing rows (evaluation rows first), price estimates, and probes of at most
-    ``PROBE_ROWS`` rows (``rows``: how many this call makes) stay open: research needs them."""
+def after_recipe(ctx: ToolContext, what: str) -> None:
+    """Refuses (to the agent) building training data before the recipe: building the training set, and paid
+    teacher generation or labelling of training rows. How the data is made (which rows, which teacher, which
+    filters) is the recipe's decision, so data built first could not follow it. Importing, reading, inspecting and
+    writing rows, evaluation rows (``heldout=1``), single teacher calls and price estimates stay open: research
+    needs them."""
     sid = getattr(ctx, "session_id", None)
-    if rows is not None and 0 < int(rows) <= PROBE_ROWS:
-        return
     if sid and not has_recipe(ctx.project, sid):
         from opentrain.kernel import trainfile
 
-        probe = (f" To test a teacher first, probe it on up to {PROBE_ROWS} rows (`limit={PROBE_ROWS}`)."
-                 if rows is not None else "")
-        raise ToolError(f"Not started: {what} comes after the recipe, which decides how the training data is made."
-                        f"{probe} " + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ".")
+        raise ToolError(f"Not started: {what} comes after the recipe, which decides how the training data is made "
+                        "(one model call to try a teacher, `model_try`, and evaluation rows stay open). "
+                        + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ".")
 
 
 def has_recipe(project: Any, session_id: str) -> bool:
@@ -157,8 +150,8 @@ def _metered(job: JobContext, tf: Any, served: bool) -> Any:
 
 
 def _plan_link(ctx: ToolContext, step: str | None, job: dict[str, Any], hint: str = "") -> None:
-    """The job joins the plan step it runs under (if any) and a work item: the one the call named (``item``),
-    else the one its title, settings or ``hint`` (a command) name unambiguously, else none."""
+    """The job joins the plan step it runs under (if any) and a work item: the one the call named (``item``), or
+    the one item that step runs under, else none. Its title, settings or command never bind it."""
     from opentrain.kernel.plan import link
 
     if step:
@@ -420,7 +413,8 @@ def project_status(project: Any, session_id: str | None = None) -> dict[str, Any
                    "base_model": tf.base_model if tf.chosen else None, "runtime": tf.runtime, "heldout": tf.heldout_fraction,
                    "eval_cap": tf.eval_cap, "provider": tf.provider,
                    "allowed_models": list(tf.allowed_models) or "any",
-                   "serve_gpu": tf.serve_gpu or "by model size", "train_gpu": tf.train_gpu or "by model size"},
+                   "serve_gpu": tf.serve_gpu or "not set (the GPUs that hold the model, highest published peak first)",
+                   "train_gpu": tf.train_gpu or "not set (the GPUs that hold the run, by published peak until two are measured, then by measured $ x minutes)"},
         **({} if tf.chosen else {"model": "not chosen yet: " + trainfile.NOT_CHOSEN}),
         "spend": {"this_chat": chat_summary(project, session_id),
                   "project": summary(state, None),
@@ -581,7 +575,8 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
         v = " ".join(value.split())
         if v.lower() in trainfile.AUTO_GPU or not v:
             pick[key] = "auto"
-            told.append(f"{key.replace('_', ' ')} by model size")
+            told.append(f"{key.replace('_', ' ')} not set: " + ("the GPUs that hold the model, highest published peak first" if key == "serve_gpu"
+                                                                else "the GPUs that hold the run, by published peak until two are measured, then by measured $ x minutes"))
             continue
         try:
             trainfile.gpu_list(v)
@@ -690,9 +685,9 @@ def _serve_gpu_moved(ctx: ToolContext) -> str:
 
     tf = trainfile.for_chat(ctx.project, ctx.session_id)
     if not tf.base_model:  # no model yet, so no server of it to move
-        return f"serve gpu {' or '.join(tf.serve_gpus or ['by model size'])}"
+        return f"serve gpu {' or '.join(tf.serve_gpus or ['not set'])}"
     gpus = mb.serve_gpu(tf.base_model, tf.serve_gpus)
-    said = f"serve gpu {' or '.join(gpus)}" + ("" if tf.serve_gpus else " (by model size)")
+    said = f"serve gpu {' or '.join(gpus)}" + ("" if tf.serve_gpus else " (not set: the GPUs that hold it, highest published peak first)")
     if tf.trainer != "modal":
         return said + f" (the {tf.trainer} server moves onto it on its next request)"
     try:
@@ -869,13 +864,13 @@ def tasks_lint(ctx: ToolContext) -> ToolResult:
     return _started(job, "re-checking stored tasks")
 
 
-def tasks_pick(ctx: ToolContext, n: int | None = None, dry_run: bool = False, levels: str = "") -> Any:
+def tasks_pick(ctx: ToolContext, n: int, dry_run: bool = False, levels: str = "") -> Any:
     """Seal the eval, after the training data is built (opentrain.data.eval_pick). ``levels`` ("1,2"): from
     generated bugs and small commits undone at HEAD; empty: mined tasks at the tier mix."""
     from opentrain.data.eval_pick import pick, pick_levels
 
     lv = _levels(levels) if levels else ()
-    n = int(n) if n else (15 if lv else 30)
+    n = int(n)
     if not 1 <= n <= 200:
         raise ToolError("n is how many tasks to seal, 1 to 200")
     if lv:
@@ -1246,8 +1241,7 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
     from opentrain.recipes.backends import get_backend
     from opentrain.recipes.backends.algorithm import round_updates, update_lrs
     from opentrain.recipes.backends.harbor_rl import advantages, masked_note, rows_for, timeout_rule
-    from opentrain.recipes.defaults import rl_learning_rate
-    from opentrain.recipes.models import size_b
+    from opentrain.recipes.defaults import RL_LEARNING_RATE
 
     need_model(ctx)
     srv = _server(ctx)
@@ -1301,8 +1295,11 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
     except ValueError as exc:
         raise ToolError(str(exc)) from None
     n = len(round_updates([r["group"] for r in rows], updates))
-    lr = float(learning_rate) if learning_rate is not None else rl_learning_rate(size_b(base))
+    lr = float(learning_rate) if learning_rate is not None else RL_LEARNING_RATE
     rank = int(lora_rank or (parent.serving.get("lora_rank") if parent else 0) or 32)
+    defaulted = {k: v for k, v, given in (("learning_rate", lr, learning_rate is not None),
+                                          ("lora_rank", rank, bool(lora_rank or (parent and parent.serving.get("lora_rank")))))
+                 if not given}
     backend = get_backend(trainer, state)
     resume = None  # Tinker: the training save (weights and optimizer) of the job that made the parent
     if parent and trainer == "tinker":
@@ -1343,7 +1340,8 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
     rid = srv.ledger.reserve(usd, f"RL update on {trainer} from {sample}", srv.run.run_id)  # GPU time, in the spend
     settings = {"sample": sample, "from": who, "updates": n, "lrs": lrs, "learning_rate": lr, "lora_rank": rank,
                 "timeouts": timeouts or "fail", "efficiency": float(efficiency), "optimizer": "carried" if carried
-                else "fresh, warming up", "attempts": len(atts), "trained_on": len(rows), **counts}
+                else "fresh, warming up", "attempts": len(atts), "trained_on": len(rows), **counts,
+                **({"defaulted": defaulted} if defaulted else {})}
 
     def work(job: JobContext) -> Any:
         job.note(model=base, method="rl", settings=settings)
@@ -1380,8 +1378,10 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
         return {"version": v.version, "job_id": jid, "loss": st.loss, "cost_usd": st.cost_usd, **settings}
 
     def summary(out: Any) -> str:
+        said = (f" Defaulted, not chosen: {', '.join(f'{k} {v:g}' for k, v in out['defaulted'].items())}."
+                if out.get("defaulted") else "")
         return (f"Registered {out['version']}: one RL update from {out['trained_on']} of {out['attempts']} attempts in "
-                f"{sample} (from {out['from']}, {out['updates']} small updates). Score it, or sample it "
+                f"{sample} (from {out['from']}, {out['updates']} small updates).{said} Score it, or sample it "
                 f"(sample_run teacher={out['version']}) and update again from that batch.")
 
     job = _jobs(ctx).start_local(ctx.session_id, "train", f"RL update from {sample}", work,
@@ -1685,7 +1685,8 @@ def _with_train_gpu(ctx: ToolContext, extra: dict[str, Any] | None, gpu: str | N
 
 def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                    method: str | None = None, extra: dict[str, Any] | None = None,
-                   max_tokens: int | None = None, gpu: str | None = None) -> Any:
+                   max_tokens: int | None = None, gpu: str | None = None, batch_size: int | None = None,
+                   learning_rate: float | None = None) -> Any:
     need_model(ctx)  # a price comes from the recipe: the model, data and method it picks
     extra = _with_train_gpu(ctx, extra, gpu)
     from opentrain.kernel.plugs import TrainSpec
@@ -1708,28 +1709,27 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
                            "chat_spend_usd": chat_summary(ctx.project, ctx.session_id)["total_usd"],
                            "uploads": f"{examples} redacted training examples" if tf.trainer not in ("local", "fake")
                            else "nothing (trains on this machine)"}
-    if examples and (method or "sft") == "sft" and tf.trainer != "fake":
-        why = data_check(data)
-        if why:
-            from opentrain.kernel.integrity import _sha
-
-            out["data_check"] = why
-            out["check_sha"] = _sha(data)
+    if examples and (method or "sft") == "sft" and tf.trainer != "fake" and (facts := data_check(data)):
+        out["data_check"] = facts
     framework, settings = split_choice(extra, getattr(tf, "framework", ""))
     if examples and ok:
-        kw = {k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "method": method,
-                                "extra": settings if extra is not None else None}.items() if v is not None}
-        spec = TrainSpec(base_model=tf.base_model, data=data, name="estimate", max_tokens=cap, framework=framework, **kw)
-        if hasattr(backend, "quote"):  # the GPUs that hold it, soonest to finish first, each priced
-            from opentrain.recipes.hardware import pick, preflight
+        from opentrain.kernel.plugs import trainer_defaults
 
-            smoke = last_smoke(ctx, spec.method)
+        kw = {**trainer_defaults(tf.trainer, method),
+              **{k: v for k, v in {"epochs": epochs, "lora_rank": lora_rank, "method": method,
+                                   "learning_rate": learning_rate, "batch_size": batch_size,
+                                   "extra": settings if extra is not None else None}.items() if v is not None}}
+        spec = TrainSpec(base_model=tf.base_model, data=data, name="estimate", max_tokens=cap, framework=framework, **kw)
+        if hasattr(backend, "quote"):  # every GPU that holds it, priced, in hardware.options' order
+            smoke = last_smoke(ctx, spec)
             q = backend.quote(spec, smoke)
             out["estimate_usd"] = round(q["usd"], 2)
             out["estimate"] = {k: q[k] for k in ("note", "basis", "breakdown")}
             if smoke:
                 out["measured"] = smoke
-            out["hardware"] = {"options": q["options"], "pick": pick(q["options"]), "preflight": preflight(q["options"])}
+            out["hardware"] = {"options": q["options"], "starts_on": q["gpus"][0],
+                               "why": "the GPU chosen" if q.get("gpu_chosen") else
+                               "no GPU chosen: the GPUs that hold it, by published peak until two are measured, then by measured $ x minutes; pass gpu= to choose another"}
         else:
             out["estimate_usd"] = round(backend.estimate(spec), 2)
     if tf.trainer in NATIVE:  # what this trainer's loop runs, so a refused method or setting is no surprise
@@ -1742,13 +1742,27 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
     return out
 
 
-def last_smoke(ctx: ToolContext, method: str) -> dict[str, Any] | None:
-    """What this chat's newest passed smoke run of ``method`` measured (``seconds_per_step``, ``gpu``), if any."""
-    from opentrain.kernel.failures import smoke_passed
+def _pace_shape(shape: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A run's shape (``measured.shape``) without the step count a smoke run cuts: what sets the pace of a step."""
+    if not isinstance(shape, dict):
+        return None
+    return {**shape, "extra": {k: v for k, v in (shape.get("extra") or {}).items() if k != "steps"}}
 
+
+def last_smoke(ctx: ToolContext, spec: Any) -> dict[str, Any] | None:
+    """What this chat's newest passed smoke run of the same run measured (``seconds_per_step``, ``gpu``): the same
+    base model, batch size and shape (method, rank, length, trainer loop, settings; ``measured.shape``). Anything
+    else measured another run's pace, so nothing is reused (nor for a bare method name, which says too little)."""
+    from opentrain.kernel.failures import smoke_passed
+    from opentrain.recipes.measured import shape
+
+    if isinstance(spec, str):
+        return None
+    want = _pace_shape(shape(spec))
     return next((j.get("smoke_result") for j in ctx.project.store.find("job", session_id=ctx.session_id,
                                                                         newest_first=True)
-                 if smoke_passed(j) and j.get("method", method) == method), None)
+                 if smoke_passed(j) and j.get("base_model") == spec.base_model
+                 and j.get("batch_size") == spec.batch_size and _pace_shape(j.get("shape")) == want), None)
 
 
 # ---------------------------------------------------------------------- jobs
@@ -1767,27 +1781,45 @@ def _ways(ctx: ToolContext, method: str | None) -> str:
     return f" Ways it trains: {sup.said()}" if sup.status == "route" else ""
 
 
-def _smoke_gate(ctx: ToolContext) -> None:
-    """Two failed full runs in this chat and no passing smoke run since: the next full run waits for one."""
+def _smoke_gate(ctx: ToolContext) -> str:
+    """Full runs in this chat that failed in a row with no passing smoke run since, as advice for the launch
+    result (``failures.smoke_gate``); never a refusal. Empty when there is nothing to say."""
     from opentrain.kernel.failures import smoke_gate
 
     sids = {ctx.session_id, *(x["id"] for x in ctx.project.store.find("session", parent_id=ctx.session_id))}
-    why = smoke_gate([j for j in ctx.project.store.find("job") if j.get("session_id") in sids])
-    if why:
-        raise ToolError(why)
+    return smoke_gate([j for j in ctx.project.store.find("job") if j.get("session_id") in sids]) or ""
+
+
+def _defaulted(ctx: ToolContext, method: str | None, given: dict[str, Any]) -> dict[str, Any]:
+    """The settings a launch fills from defaults because neither the call nor the chat's design set them, with
+    the value each gets (the trainer's, else the method's in ``recipes.defaults.DEFAULTS``, the one table): the
+    launch trains with these and shows them in the result, so nobody takes them for a choice."""
+    from opentrain.kernel import trainfile
+    from opentrain.kernel.plugs import trainer_defaults
+    from opentrain.recipes.defaults import DEFAULTS
+
+    try:
+        trainer = trainfile.for_chat(ctx.project, ctx.session_id).trainer
+    except Exception:  # noqa: BLE001 - no Trainfile here: the method's defaults
+        trainer = ""
+    base = {k: v for k, v in DEFAULTS.get(method or "sft", DEFAULTS["sft"]).items() if k in given}
+    base.update({k: v for k, v in trainer_defaults(trainer, method).items() if k in given})
+    out = {k: v for k, v in base.items() if given.get(k) is None}
+    if (method or "sft") != "sft":
+        out.pop("epochs", None)  # the sampling loops run steps, not epochs
+    return out
 
 
 async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int | None = None,
                     learning_rate: float | None = None, method: str | None = None,
                     extra: dict[str, Any] | None = None, batch_size: int | None = None,
                     smoke: bool = False, max_tokens: int | None = None, gpu: str | None = None,
-                    override_data_check: str | None = None, skip_reason: str | None = None,
-                    credit: bool = True) -> ToolResult:
+                    skip_reason: str | None = None, credit: bool = True, defaulted: dict[str, Any] | None = None) -> ToolResult:
     """``credit``: score the run against the chat's designed recipe here (``run dataset`` does it itself, with what
-    it knows of the call); not an argument the agent sees."""
+    it knows of the call); ``defaulted``: the settings its caller filled from defaults (``run dataset``'s recipe),
+    else worked out here. Neither is an argument the agent sees."""
     need_model(ctx)  # a smoke run too: what it trains comes from the recipe
-    if not smoke:
-        _smoke_gate(ctx)
+    failed_runs = "" if smoke else _smoke_gate(ctx)
     designed, unused = None, []
     asked = {k: v for k, v in (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate),
                                ("batch_size", batch_size)) if v is not None}  # what the call itself set
@@ -1817,18 +1849,19 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
             unused = [k for k in unused if k not in opts]
             designed = t.get("variant") or t.get("design") or t.get("name")
     extra = _with_train_gpu(ctx, extra, gpu)
+    defaulted = _defaulted(ctx, method, {"epochs": epochs, "lora_rank": lora_rank, "learning_rate": learning_rate,
+                                         "batch_size": batch_size}) if defaulted is None else defaulted
+    epochs, lora_rank, learning_rate, batch_size = (v if v is not None else defaulted.get(k) for k, v in (
+        ("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate), ("batch_size", batch_size)))
     try:
-        est = await asyncio.to_thread(train_estimate, ctx, epochs, lora_rank, method, extra, max_tokens)
+        est = await asyncio.to_thread(train_estimate, ctx, epochs, lora_rank, method, extra, max_tokens, None,
+                                      batch_size, learning_rate)
     except (ValueError, RuntimeError) as exc:  # a backend that cannot run this method says why, and the ways it can
         raise ToolError(str(exc) + _ways(ctx, method)) from None
     if not est.get("backend_available"):
         raise ToolError(f"trainer {est['trainer']} is not available here: {est['backend_detail']}")
     if not est.get("examples"):
         raise ToolError("no training set; run data_build from imported traces (no tasks required), or sample_run then data_build")
-    if est.get("data_check"):  # before anyone is asked to approve a spend
-        override_data_check = await _data_check_gate(ctx, est["data_check"], override_data_check, est["check_sha"])
-    else:
-        override_data_check = None
     step = _plan_step(ctx, "train", smoke=smoke)
     remote = est["trainer"] not in ("local", "fake")
     if remote:
@@ -1840,14 +1873,14 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     await ctx.ask("job.start", [est["trainer"]], metadata={"base_model": est["base_model"]})
     srv = await asyncio.to_thread(_server, ctx)
     r = await asyncio.to_thread(_refuse(srv.t_train_launch), epochs, lora_rank, learning_rate, method, extra,
-                                batch_size, smoke, max_tokens, None if smoke else est.get("measured"),
-                                override_data_check, **({"check_sha": est["check_sha"]} if override_data_check else {}))
+                                batch_size, smoke, max_tokens, None if smoke else est.get("measured"))
     title = f"{'smoke run: ' if smoke else ''}{est['base_model']} on {est['trainer']}"
     job = _jobs(ctx).track_backend(ctx.session_id, r["job_id"], est["trainer"], title, srv.run.run_id,
                                    r.get("estimate_usd"), smoke=smoke)
     fw_name = (est.get("trainer_runs") or {}).get("framework")
     ctx.project.store.update("job", job["id"], {"method": method or "sft", "epochs": epochs,  # smoke: method only
                                                 "base_model": est["base_model"],
+                                                **({"batch_size": r["batch_size"]} if r.get("batch_size") else {}),
                                                 **({"estimate_minutes": r["estimate_minutes"]}
                                                    if r.get("estimate_minutes") else {}),
                                                 **({"framework": fw_name} if fw_name else {}),
@@ -1867,7 +1900,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
         "method": method or "sft", "base_model": est["base_model"], "trainer": est["trainer"],
         "framework": (est.get("trainer_runs") or {}).get("framework"), "epochs": epochs,
         "lora_rank": lora_rank, "learning_rate": learning_rate, "batch_size": batch_size,
-        "max_tokens": est["max_tokens"], "data_check_override": override_data_check or None,
+        "max_tokens": est["max_tokens"],
         "settings": extra or None, "examples": est.get("examples"), "estimate_usd": r.get("estimate_usd"),
         "job_id": job["id"]})
     differs = [] if smoke else design_diff(ctx, job["id"], method or "sft", est["base_model"], {
@@ -1881,6 +1914,13 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     if designed:
         why += f" Trained with the recipe {designed}: {method}" + (
             f"; not used, this trainer has no place for them: {', '.join(unused)}" if unused else "") + "."
+    if defaulted:
+        why += " Defaulted, not chosen: " + ", ".join(f"{k} {v:g}" if isinstance(v, float) else f"{k} {v}"
+                                                     for k, v in defaulted.items()) + "."
+    if failed_runs:
+        why += " " + failed_runs
+    if est.get("data_check"):
+        why += " " + est["data_check"]
     return ToolResult(f"Training job {job['id']} launched on {est['trainer']} (backend id {r['job_id']}, estimated "
                       f"${r['estimate_usd']:.2f}, counted in this chat's spend).{why} You will get a system reminder "
                       "when it ends; end your turn now unless there is other work." + notes, title="training launched",
@@ -2134,26 +2174,6 @@ def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
     return doctor.report(doctor.diagnose(signals), seen)
 
 
-async def _data_check_gate(ctx: ToolContext, check: str, override: str | None, digest: str) -> str:
-    """Show each dataset warning before an override. Interactive overrides require an explicit decision."""
-    from opentrain.kernel import autonomy
-
-    meta = ctx.project.session(ctx.session_id).get("metadata") or {}
-    warning = [digest, check]
-    if meta.get("data_check_warning") != warning or not (override or "").strip():
-        ctx.project.store.update("session", ctx.session_id, {"metadata": {"data_check_warning": warning}})
-        raise ToolError(f"{check} To request an exception, pass override_data_check with a specific reason.")
-    reason = str(override).strip()
-    if by := autonomy.approver(ctx.project, ctx.session_id):
-        return f"{reason} (decided by the agent; {by})"
-    perms = ctx.project.services.get("permissions")
-    if perms is None:
-        raise ToolError(f"{check} Approval required to train anyway.")
-    await perms.person(ctx, "data_check", [f"Train on this dataset anyway? {check} Reason: {reason}"],
-                       {"why": reason, "data_sha256": digest})
-    return reason
-
-
 def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolResult:
     need_model(ctx)
     srv = _server(ctx)
@@ -2308,23 +2328,22 @@ def tools() -> list[Tool]:
              "job_id": {"type": "string"}}, ["kind", "seen"]),
           problem_report, title=lambda a: a.get("kind", "")),
         T("trainer_set", "Set where this chat trains (trainer: modal, runpod, fireworks, tinker, river, local), its base "
-          "model and its GPUs. base_model: a Hugging Face id (e.g. Qwen/Qwen3.5-4B) within the project's allowed "
+          "model and its GPUs. base_model: a Hugging Face id (org/name) within the project's allowed "
           "models; serve_gpu serves it for scoring and use (a deployed Modal server moves onto it now and restarts), "
           "train_gpu trains it. Only this chat changes: the Trainfile's defaults and gate stay. said: the person's "
           "own words choosing base_model, quoted from their message; only then is the model theirs and fixed, else "
           "the recipe may replace it.",
           S({"trainer": {"type": "string"}, "base_model": {"type": "string"}, "said": {"type": "string"},
              "serve_gpu": {"type": "string", "description": "a GPU name or fallback list: L4, A10, L40S, A100-40GB, "
-                           "A100-80GB, H100, H200, B200 (e.g. 'L40S or H100'); 'auto': by model size"},
+                           "A100-80GB, H100, H200, B200 (e.g. 'L40S or H100'); 'auto': unset (the GPUs that hold it, highest published peak first)"},
              "train_gpu": {"type": "string", "description": "the same names, for training; an H100 on Modal is that "
-                           "GPU exactly; 'auto': by model size and method"}}), trainer_set,
+                           "GPU exactly; 'auto': unset (every GPU that holds the run, shown with its minutes and $, by published peak until two are measured, then by measured $ x minutes)"}}), trainer_set,
           title=lambda a: " ".join(x for x in (a.get("trainer"), a.get("base_model"), a.get("serve_gpu"),
                                                a.get("train_gpu")) if x), changes_state=True),
         T("model_search", "Search every base model on the Hugging Face Hub, each with its size and how it trains on "
           "this chat's trainer. Originals (built by their org on its own repo) and repos of unknown lineage by "
           "default; finetunes=true adds community fine-tunes. "
-          "kind: language (default), ranking (rerankers), embedding, classification, speech or vision: a small "
-          "model of another kind can fit a goal better than a language model. "
+          "kind: language (default), ranking (rerankers), embedding, classification, speech or vision. "
           "query: words in the id (empty: the most downloaded), also searched in model cards: by_card lists models "
           "whose card says it (a fine-tune built for this task, and the base it was built on); author: one org; "
           "sort: downloads, likes, trending or updated; max_b: largest size in billions; trainer: ask about another.",
@@ -2359,7 +2378,7 @@ def tools() -> list[Tool]:
           "noise, verifier, infrastructure). Free: no model call. Run it after a job ends short of its goal, before research or more spend.",
           S({"version": {"type": "string", "description": "the scored version to compare with the base (default: "
                                                           "the latest one scored in this chat)"}}), run_doctor),
-        T("tasks_generate", "Job: short coding tasks (a few minutes each for a small model) from one of the person's "
+        T("tasks_generate", "Job: short coding tasks from one of the person's "
           "repos, all at one commit so one environment serves them. levels (default \"1,2\"): 1, bugs made in "
           "functions its tests cover (flip a comparison, drop a line, return None ...; half show the failure output, "
           "a quarter hold two bugs in one file); 2, small real commits (at most 3 non-test Python files and 60 added lines) "
@@ -2371,12 +2390,12 @@ def tools() -> list[Tool]:
              "commit": {"type": "string"}, "levels": {"type": "string"}, "minutes": {"type": "number"}}, ["repo"]),
           tasks_generate),
         T("tasks_pick", "Seal the eval, after the training data is built from every trace. A task whose answer the "
-          "training data already holds (its session, or most of its added lines) stays in training. levels "
-          "\"1,2\" (the coding model in an hour): up to n (default 15) from generated bugs and small commits undone "
-          "at HEAD, about 7 level 2 and 8 level 1, one per function, files spread; then every training task that "
-          "targets a sealed task's file is set aside. No levels: mined tasks at the tier mix (15% easy, 70% medium, "
-          "15% hard), n default 30, newest first. Says what is short. dry_run=true only reports. Free; no model.",
-          S({"n": {"type": "integer"}, "dry_run": {"type": "boolean"}, "levels": {"type": "string"}}), tasks_pick,
+          "training data already holds (its session, or most of its added lines) stays in training. n: how many to seal. levels "
+          "\"1,2\": up to n from generated bugs and small commits undone at HEAD (half each level), one per "
+          "function, files spread; then training tasks that copy a sealed one (the same function, or most of its "
+          "answer's lines) are set aside, and those that only share a file are counted. No levels: mined tasks at "
+          "the default tier mix (15% easy, 70% medium, 15% hard), newest first. Says what is short. dry_run=true only reports. Free; no model.",
+          S({"n": {"type": "integer"}, "dry_run": {"type": "boolean"}, "levels": {"type": "string"}}, ["n"]), tasks_pick,
           changes_state=True),
         T("tasks_teach", "Job: a teacher model attempts training tasks k times each in pi, in each task's own "
           "container, as the eval runs it, graded by the task's tests. Passing attempts are saved as training traces "
@@ -2405,7 +2424,7 @@ def tools() -> list[Tool]:
                                                          "levels, else 30): its candidates are checked, never "
                                                          "taught; 0 checks none"},
              "levels": {"type": "string", "description": "the levels `tasks pick` will seal from, e.g. \"1,2\" "
-                                                         "(the coding model in an hour); training tasks on those "
+                                                         "; training tasks on those "
                                                          "candidates' files are not taught"},
              "where": {"type": "string", "description": "auto (default: Docker), docker, modal, daytona, e2b, ..."},
              "estimate": {"type": "boolean", "description": "only say what it would run and cost"}}),
@@ -2460,15 +2479,15 @@ def tools() -> list[Tool]:
           "unknown (check it before its step). Build the plan from what is ready or can be set up; never put "
           "setup chores in front of the person before they approve. `then` is the decision rule, written before the step runs: up to 4 "
           "{if: a result you could see, next: what follows} (e.g. {if: 'beats base outside noise', next: 'promote'}, "
-          "{if: 'within noise', next: 'mine more sealed tasks'}, {if: 'worse', next: 'stop and run_doctor'}); after "
+          "{if: 'within noise', next: '...'}, {if: 'worse', next: '...'}); after "
           "the step, follow the rule its result matches. `goal`: its first sentence is the plan's title, so make it "
           "one short line (under 80 characters) that names the run; then what the person wants, folding in every "
           "correction so far; `brief`: the spec as four short lines the page shows as rows under the title: "
           "{for: what will call the model and on what, data: what it learns from (source, typical and longest "
           "length), limits: what it must fit and why, done: good enough, in terms they could check by hand, target: "
           "optional: {score, metric} for an absolute aim (what a recipe ladder stops at), {over_base, metric} for one "
-          "relative to the base model's score (resolved once the base is scored), direction: lower for latency, "
-          "size or cost, or words}; "
+          "relative to the base model's score (resolved once the base is scored), metric: the name the frozen test "
+          "records, test: which frozen test, direction: lower for latency, size or cost, or words}; "
           "`assumes`: up to 5 short lines you took for granted (each one a click for the person to correct); `change`: "
           "on a revised plan, what changed and why, in a line. Where the chat filed a recipe design, the plan shows "
           "how its steps differ from it (`differs` in the result: method, base model, data recipe, designed parts "
@@ -2481,8 +2500,10 @@ def tools() -> list[Tool]:
              "brief": {"type": "object", "properties": {
                  **{k: {"type": "string"} for k in ("for", "data", "limits", "done")},
                  "target": {"type": ["object", "string"], "properties": {
-                     "score": {"type": "number"}, "over_base": {"type": "number"}, "metric": {"type": "string"},
-                     "direction": {"type": "string", "enum": ["higher", "lower"]}, "text": {"type": "string"}}}}},
+                     "score": {"type": "number"}, "over_base": {"type": "number"},
+                     "metric": {"type": "string", "description": "the name the frozen test records it under: "
+                                "pass_rate or mean_score for a per-row test, a scorer test's own metric"},
+                     "test": {"type": "string"}, "direction": {"type": "string", "enum": ["higher", "lower"]}, "text": {"type": "string"}}}}},
              "assumes": {"type": "array", "items": {"type": "string"}}, "differs_why": {"type": "string"},
              "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set,
              changes_state=True),
@@ -2520,13 +2541,12 @@ def tools() -> list[Tool]:
           "cancelled.", S(), plan_show),
         T("sample_run", "Job: attempt training tasks n times each, several at once, each in its own history-free box, "
           "then verify every attempt by the task's tests. teacher: base (the default: the untrained base model), a trained "
-          "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex) only "
-          "when the person asked for Claude runs in their own words, because it uses their Claude plan's limits. Not "
-          "for a reference number: their own history is the frontier reference. "
+          "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex: no "
+          "dollars, but it counts against their plan's limits). "
           "where: auto (pi in each task's own container on Docker when available, else the local box), local, or a "
           "cloud Harbor environment (modal, daytona, e2b, ...) for many attempts at once. Metered in the chat's spend.",
           S({"task_ids": ids, "n": {"type": "integer"},
-             "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier only when the person asked"},
+             "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier (counts against the person's plan limits)"},
              "where": {"type": "string", "description": "auto (default), local, docker, modal, daytona, e2b, runloop, ssh"}}),
           sample_run, permission=lambda a: []),
         T("rl_update", "Job: one RL update from one batch of the model's own attempts (`sample`: a sample_run job id), "
@@ -2535,7 +2555,7 @@ def tools() -> list[Tool]:
           "(the base, or that version with its optimizer) and is registered as a new version. You drive the rounds: "
           "sample the tasks the model solves sometimes, update, sample the new version, update again, and stop when "
           "its pass rate or a held-out score stops rising. updates: small optimizer steps, a task's attempts together "
-          "(default one per task); from a fresh optimizer they ramp up (warmup: over this many, 0 for none). learning_rate: by model size unless set. "
+          "(default one per task); from a fresh optimizer they ramp up (warmup: over this many, 0 for none). learning_rate: 4e-5 unless set (reported as defaulted). "
           "timeouts: an attempt that ran out of time counts as a fail (fail, default: stalling to the cap is "
           "penalised) or is left out (skip: the cap is tight for the task), for all or per task {task_id: fail|skip, "
           "'*': ...}. efficiency: up to this much less reward for long passes. Needs the plan's train step.",
@@ -2544,7 +2564,7 @@ def tools() -> list[Tool]:
              "timeouts": {"description": "fail (default) or skip; or per task {task_id: fail|skip, '*': ...}"},
              "efficiency": {"type": "number"}, "warmup": {"type": "integer"}, "lora_rank": {"type": "integer"},
              "max_tokens": {"type": "integer"},
-             "gpu": {"type": "string", "description": "Modal GPU for the update; by model size unless set"}},
+             "gpu": {"type": "string", "description": "Modal GPU for the update; unset: the GPUs that hold it, by published peak until two are measured, then by measured $ x minutes"}},
             ["sample"]),
           rl_update, permission=lambda a: []),
         T("attempt_show", "One saved attempt on a training task (the last, or `index`). It shows passed or not, how it ended "
@@ -2592,31 +2612,26 @@ def tools() -> list[Tool]:
           data_build, changes_state=True),
         T("train_estimate", "Estimated cost of training on the current data, what would be uploaded, this chat's "
           "spend so far. "
-          "On modal, `hardware`: minutes and dollars to finish on each GPU that holds the run, soonest first (from a "
-          "passed smoke run's speed when there is one), the pick that finishes soonest (where the run starts unless "
-          "you pass gpu=), and a `preflight` line with the fastest and cheapest options for the plan step's note "
-          "when the run is long.",
+          "On modal and runpod, `hardware.options`: minutes and dollars, start-up included, on each GPU that holds "
+          "the run, by published peak until two are measured, then by measured $ x minutes (a measured GPU both slower and dearer than another measured one after those), each marked measured (a smoke run or earlier run of the same "
+          "model and settings on that GPU) or estimated; `starts_on`: where it runs unless you pass gpu=.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"},
              "gpu": {"type": "string", "description": "The GPU to train on, exactly: one name or a fallback list "
-                     "(H100, 'H100 or H200', L40S, A100-80GB, H200, B200). When the person names a GPU, pass it: "
-                     "on Modal an H100 is pinned, never upgraded. Left out: the Trainfile's `train gpu`, else "
-                     "the GPUs that hold the run, soonest to finish first."},
+                     "(L4, A10, L40S, A100-40GB, A100-80GB, H100, H200, B200; 'H100 or H200'). When the person names a GPU, pass it: "
+                     "on Modal an H100 is pinned, never upgraded. Left out: the chat's `train gpu`, else "
+                     "the GPUs that hold the run, by published peak until two are measured, then by measured $ x minutes."},
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens (at most the base model's context); default: the trainer's usual length, or the full context for Inkling models on tinker"}}), train_estimate),
         T("job_start", "Launch training on the Trainfile's trainer and base model: a `train` step of the approved "
-          "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess; one run first, more only after it gets past its first steps."
+          "plan (it uploads the built examples, scrubbed). Returns at once; the job reports back. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost)."
           " smoke=true runs it cut short: about 5 steps on the same GPU, batch and sequence length (only the length "
-          "shrinks), a few cents; it reports seconds per step and the first losses. After two failed runs in this "
-          "chat a full run is refused until a smoke run passes.",
+          "shrinks); it reports seconds per step and the first losses, and prices later runs of the same model and "
+          "settings. The result names every setting filled by a default rather than chosen.",
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "smoke": {"type": "boolean"}, "gpu": {"type": "string", "description": "The GPU to train on, exactly: one name or a fallback list "
-                     "(H100, 'H100 or H200', L40S, A100-80GB, H200, B200). When the person names a GPU, pass it: "
-                     "on Modal an H100 is pinned, never upgraded. Left out: the Trainfile's `train gpu`, else "
-                     "the GPUs that hold the run, soonest to finish first."},
-             "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"},
-             "override_data_check": {"type": "string", "description": "Why to train on a set that fails the data check "
-                                     "(too few examples, or under 60% ending in a verified edit). With the person "
-                                     "in the chat, only once they agreed; in autonomous mode, your own reason. "
-                                     "Recorded with the job."}}),
+                     "(L4, A10, L40S, A100-40GB, A100-80GB, H100, H200, B200; 'H100 or H200'). When the person names a GPU, pass it: "
+                     "on Modal an H100 is pinned, never upgraded. Left out: the chat's `train gpu`, else "
+                     "the GPUs that hold the run, by published peak until two are measured, then by measured $ x minutes."},
+             "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
         T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),
@@ -2695,7 +2710,7 @@ def tools() -> list[Tool]:
           permission=lambda a: [("job.stop", a["job_id"])], changes_state=True),
         T("eval_request", "Job: the evaluator scores a version on held-out tasks (pass/fail and time per task id, "
           "never content). Capped per run. version='base' scores the untrained base model (Trainfile base_model, "
-          "served on the modal or runpod trainer) as the small-model baseline. where: auto (pi in each sealed task's own "
+          "served on the modal or runpod trainer) as the baseline. where: auto (pi in each sealed task's own "
           "container on Docker when available, the same way attempts run, so base and trained are scored alike), local, "
           "or a cloud Harbor environment."
           " Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss.", S({"version": {"type": "string"}, "where": {"type": "string"}}, ["version"]),

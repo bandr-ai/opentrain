@@ -976,7 +976,7 @@ def _history_reference(r: dict) -> str:
     if not good + bad:
         return ""
     return (f"How your agent did on this work, from your history: {good} of {good + bad} requests ended well "
-            f"({100 * good / (good + bad):.0f}%). That is the frontier reference; do not rerun Claude or Codex to get one. ")
+            f"({100 * good / (good + bad):.0f}%). That is the frontier reference, with no reruns. ")
 
 
 def tools() -> list[Tool]:

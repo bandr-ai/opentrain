@@ -149,7 +149,8 @@ def shown(review: dict[str, Any] | None) -> dict[str, Any] | None:
     """The review as the plan shows it beside each training step."""
     if not review:
         return None
-    out = {k: review[k] for k in ("state", "verdict", "numbers", "change", "why", "session_id", "job_id", "ended")
+    out = {k: review[k] for k in ("state", "verdict", "numbers", "change", "reply", "why", "session_id", "job_id",
+                                  "ended")
            if review.get(k) not in (None, "", [])}
     out["text"] = line(review)
     return out
@@ -164,7 +165,10 @@ def line(review: dict[str, Any] | None) -> str:
         return "Data review running: a separate agent is checking the training data. Nothing waits for it."
     if state == "failed":
         return f"Review could not run: {review.get('why') or 'no reason recorded'}."
-    verdict = VERDICTS.get(review.get("verdict") or "", "can't tell")
+    if review.get("verdict") not in VERDICTS:
+        reply = review.get("reply") or ""
+        return "Data review: the reviewer filed no verdict." + (f" Its reply: {reply}" if reply else "")
+    verdict = VERDICTS[review["verdict"]]
     nums = "; ".join(review.get("numbers") or [])
     change = review.get("change") or ""
     return f"Data review: {verdict}." + (f" {nums}." if nums else "") + (f" Change: {change}" if change else "")
@@ -179,9 +183,10 @@ def for_builder(review: dict[str, Any] | None) -> str:
         return text + " Nothing is blocked: the plan goes on as it is."
     if review.get("verdict") == "ready":
         return text + " Nothing to change before training."
-    return (text + " This blocks nothing and the plan's approval is unchanged. If you agree, fix the data before "
-            "the training step runs and set the plan again (a new review follows); if you disagree, say why in a "
-            "line when you tell the person.")
+    if review.get("verdict") not in VERDICTS:
+        return text + " This blocks nothing and the plan's approval is unchanged."
+    return (text + " This blocks nothing and the plan's approval is unchanged. If you agree, fix the data and set "
+            "the plan again (a new review follows); if you disagree, say why when you tell the person.")
 
 
 # ------------------------------------------------------------------ starting one
@@ -287,35 +292,14 @@ def follow(project: Any, root: str, token: str, child: str, text: str, limit: fl
             time.sleep(0.5)
         rec = _plan(project, root) or {}
         if (rec.get("review") or {}).get("state") == "running":
-            report = _report(project, child)
-            parsed = parse(report)
-            if parsed:
-                settle(project, root, token, state="done", **parsed)
-            else:
-                fail(project, root, token, "the reviewer gave no verdict: " + report.split("\n")[0][:160])
+            # no verdict filed with `data review_file`: none is read out of its words; its reply goes as it is
+            settle(project, root, token, state="done", verdict=None, reply=_report(project, child).strip())
     except JobCancelled:
         raise
     except Exception as exc:  # noqa: BLE001 - whatever went wrong is the reason on the plan
         log.exception("data review failed")
         fail(project, root, token, f"{type(exc).__name__}: {exc}")
     return (_plan(project, root) or {}).get("review") or {}
-
-
-def parse(report: str) -> dict[str, Any] | None:
-    """A verdict from the reviewer's reply when it filed none: its first line says ready, not ready or can't
-    tell; the lines after it are the numbers, and a line starting "change" is what to change."""
-    lines = [ln.strip(" -*#>\t") for ln in (report or "").splitlines()]
-    lines = [ln for ln in lines if ln and not ln.startswith("[subagent session")]
-    if not lines:
-        return None
-    head = lines[0].lower().replace("’", "'")
-    verdict = ("not_ready" if "not ready" in head else "cant_tell" if ("can't tell" in head or "cannot tell" in head)
-               else "ready" if "ready" in head else None)
-    if verdict is None:
-        return None
-    change = next((ln.split(":", 1)[-1].strip() for ln in lines[1:] if ln.lower().startswith("change")), "")
-    numbers = [ln[:200] for ln in lines[1:] if not ln.lower().startswith("change")][:6]
-    return {"verdict": verdict, "numbers": numbers, "change": change[:240]}
 
 
 def file(project: Any, sid: str, verdict: str, numbers: list[str], change: str = "") -> dict[str, Any]:
@@ -329,9 +313,9 @@ def file(project: Any, sid: str, verdict: str, numbers: list[str], change: str =
     v = str(verdict or "").strip().lower().replace(" ", "_").replace("'", "").replace("can_t", "cant")
     if v not in VERDICTS:
         raise ValueError("verdict is ready, not_ready or cant_tell")
-    nums = [" ".join(str(n).split())[:200] for n in (numbers or []) if str(n).strip()][:8]
+    nums = [" ".join(str(n).split()) for n in (numbers or []) if str(n).strip()]
     settle(project, rec["session_id"], review["token"], state="done", verdict=v, numbers=nums,
-           change=" ".join(str(change or "").split())[:240])
+           change=" ".join(str(change or "").split()))
     return (_plan(project, rec["session_id"]) or {}).get("review") or {}
 
 
@@ -362,21 +346,21 @@ def brief(project: Any, root: str, rec: dict[str, Any]) -> str:
     steps = training_steps(rec.get("steps") or [])
     lines = ["Data review brief. Training is planned; check the data it trains on, then file your verdict.", ""]
     if rec.get("goal"):
-        lines.append(f"Goal: {rec['goal'][:500]}")
+        lines.append(f"Goal: {rec['goal']}")
     lines.append("Training steps: " + "; ".join(
         f"{s['label']} ({s['kind']}, est. ${float(s.get('estimate_usd') or 0):.2f})" for s in steps))
     if (rec.get("brief") or {}).get("data"):
         lines.append(f"What the plan says it trains on: {rec['brief']['data']}")
     method = training.get("method") or design.get("method")
     if method:
-        lines.append(f"Method: {method}; settings: {json.dumps(training.get('settings') or design.get('settings') or {}, default=str)[:400]}")
+        lines.append(f"Method: {method}; settings: {json.dumps(training.get('settings') or design.get('settings') or {}, default=str)}")
     if design.get("data_steps"):
-        lines.append("What the recipe needs from the data: " + "; ".join(design["data_steps"])[:800])
+        lines.append("What the recipe needs from the data: " + "; ".join(design["data_steps"]))
     if design.get("eval"):
-        lines.append(f"How the recipe says it is judged: {design['eval'][:300]}")
+        lines.append(f"How the recipe says it is judged: {design['eval']}")
     lines.append(f"Base model: {tf.base_model if tf.chosen else 'not picked yet'}; trainer: {tf.trainer}")
     dr = declared_data(project, root)
-    lines.append(f"Data recipe (filters): {json.dumps(dr, default=str)[:300] if dr else 'the default clean preset'}")
+    lines.append(f"Data recipe (filters): {json.dumps(dr, default=str) if dr else 'the default clean preset'}")
     ds = Datasets(state)
     for n in ds.names():
         try:

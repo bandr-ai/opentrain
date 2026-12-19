@@ -190,11 +190,13 @@ class HeldoutCheck:
         self.copies = Copies(short)
 
 
-def leaks(heldout: list[tuple[str, str]], rows: list[list[dict[str, Any]]], extra_text: str = "") -> list[tuple[int, str]]:
+def leaks(heldout: list[tuple[str, str]], rows: list[list[dict[str, Any]]], extra_text: str = "",
+          rules: dict[tuple[int, str], str] | None = None) -> list[tuple[int, str]]:
     """(held-out row, ``prompt`` or ``reference``) that training ``rows`` (each a row's messages) repeat: own n-grams
     covered ``OVERLAP`` or more, a prompt a training prompt equals, normalized, or a short prompt's own words found
     in a row. ``extra_text``: more the model learned from (a system prompt with its few-shot examples), searched as
-    text too. Training rows are read one at a time, keeping only the held-out n-grams."""
+    text too. ``rules``, when given, is filled with which rule found each: ``n-gram``, ``prompt-equal`` or
+    ``short-copy``. Training rows are read one at a time, keeping only the held-out n-grams."""
     from opentrain.data.datasets import norm_text
 
     sides = [train_side(m) for m in rows]
@@ -212,14 +214,23 @@ def leaks(heldout: list[tuple[str, str]], rows: list[list[dict[str, Any]]], extr
             g = check.grams.get((k, label))
             if g and found and len(g & found) / len(g) >= OVERLAP:
                 out.append((k, label))
+                why = "n-gram"
             elif label == "prompt" and (n := norm_text(prompt)) and (n in prompts or n in pasted):
                 out.append((k, label))
                 equal.add(k)
+                why = "prompt-equal"
+            else:
+                continue
+            if rules is not None:
+                rules[(k, label)] = why
     if check.copies.index:
         hit: set[int] = set()
         for text in [extra_text, *(t for t, _, _ in sides)]:
             hit |= check.copies.found(text)
-        out += [(k, "prompt") for k in sorted(hit - equal)]
+        short = [(k, "prompt") for k in sorted(hit - equal) if (k, "prompt") not in out]
+        out += short
+        if rules is not None:
+            rules.update({x: "short-copy" for x in short})
     return out
 
 

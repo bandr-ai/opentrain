@@ -212,7 +212,7 @@ def options(f: dict[str, Any], base_model: str, trainer: str, method: str, sup: 
         out.append({"action": f"research a framework for {base_model}" + (f" with {', '.join(lost)}" if lost else ""),
                     "do": "recipe framework", "solves": researchable + [f"setting:{k}" for k in lost]})
     if "model" in ids and sup.status == "check":
-        out.append({"action": "a smoke run first: the cheap look at a model nothing here has trained",
+        out.append({"action": "a smoke run (a few steps) on a model nothing here has trained",
                     "do": "run train smoke=true", "solves": ["model"]})
     if lost:
         out.append({"action": f"train without {', '.join(lost)}", "do": "train as is",

@@ -11,13 +11,14 @@ seeing a held-out prompt or answer. The same code runs on training rows (``split
 quick look at a model's outputs, which may be shown.
 
 A row that never reached a verdict about the model (the model's server failed, the completion or the
-judge errored) is ungraded: it keeps its error, has no score, and is left out of every mean and pass
-rate, counted on its own. A cancelled eval is not saved: its rows are not a result.
+judge errored) is ungraded: it keeps its error, has no score, and is left out of the mean, counted on its own
+(``errors``). One the grader failed on (``grader_errors``: a script grader that crashed on the answer, a judge that
+errored) also counts as a failure in ``pass_rate``, so an answer that breaks the grader never raises it;
+``errors_note`` says how each kind was treated. A cancelled eval is not saved: its rows are not a result.
 
 The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded, by the bar the
-Trainfile's promote line sets (``opentrain.evals.rule``): by default a mean at least 5 points higher (a quarter of
-what the baseline has left to gain, when that is less) that
-the paired test (exact for pass/fail rows: fixed against regressed) says chance gives at most 1 time in 20,
+Trainfile's promote line sets (``opentrain.evals.rule``): by default any higher mean (a size floor only when the person set
+one) that the paired test (exact for pass/fail rows: fixed against regressed) says chance gives at most 1 time in 20,
 split over the versions tried on these rows in this chat; regressions are weighed by that test unless the Trainfile says no
 row may regress. It needs enough graded rows to mean anything (``OPENTRAIN_MIN_HELDOUT``), both models answered
 the same way where they could have been (``mixed_paths``), and training data free of held-out text.
@@ -48,7 +49,7 @@ from typing import Any
 
 from opentrain import jsonl
 from opentrain.data.datasets import DatasetError, Datasets, prompt_of, prompt_text, reference_of, with_system
-from opentrain.evals.graders import DEFAULT_JUDGE, Grade, GraderError, fingerprint, grade, is_script
+from opentrain.evals.graders import DEFAULT_JUDGE, Grade, GraderError, JudgeUnavailable, fingerprint, grade, is_script
 from opentrain.kernel.complete import (
     THINK_OPEN,
     Completion,
@@ -232,13 +233,15 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         judge_model: str | None = None, meter: Meter | None = None,
         progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
         ids: list[str] | None = None, batched: bool | None = None,
-        admitted: dict[str, Any] | None = None, session_id: str | None = None) -> dict[str, Any]:
+        admitted: dict[str, Any] | None = None, session_id: str | None = None,
+        serve_gpus: list[str] | None = None) -> dict[str, Any]:
     """Answer and grade ``target`` on the dataset's rows and save the eval. An open model on Modal answers every
     row in one batch (``batched``: None picks that when it can, False sends rows to its server one request
     each); any other model gets ``concurrency`` requests at once. Either way the answers are graded here, and
     the eval stops early (nothing saved) when it is cancelled, its server is down or stops answering, or it runs
     past its deadline. It runs with ``admitted`` (``admit`` when it was started): a job that waited runs with what
-    was admitted, and fails if the grader, system prompt or held-out rows changed while it waited."""
+    was admitted, and fails if the grader, system prompt or held-out rows changed while it waited. ``serve_gpus``:
+    the chat's ``serve gpu``, which a batch on Modal starts on."""
     from opentrain.data.datasets import reference_hash
 
     ds = Datasets(state)
@@ -322,7 +325,11 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                 if st["streak"] >= DOWN_AFTER and not down:
                     down.append(f"{target} stopped answering: {st['streak']} requests in a row got no answer ({exc})")
             out.update(score=None, passed=None, error=str(exc)[:300])
-        except (CompletionError, GraderError) as exc:  # no verdict about the model: ungraded, never a 0
+        except JudgeUnavailable as exc:  # the judge could not be reached or gave no score: left out of both
+            out.update(score=None, passed=None, error=str(exc)[:300])
+        except GraderError as exc:  # the grader failed on this answer: ungraded, counted as a failure in pass_rate
+            out.update(score=None, passed=None, error=str(exc)[:300], grader_error=True)
+        except CompletionError as exc:  # no answer from the model: ungraded, never a 0
             out.update(score=None, passed=None, error=str(exc)[:300])
         finally:
             if rid is not None:  # what the row cost is recorded whatever happened after it was paid for
@@ -373,7 +380,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                 convs = [with_prompt(p, c) for c in convs]
             deadline = t0 + deadline_seconds(len(rows), BATCH_ROWS, max_tokens)
             futs, why = _batched(target, plan, rows, convs, inference, pool, one, st, meter,
-                                 deadline=deadline, why_stop=why_stop, sampling=decoding["params"])
+                                 deadline=deadline, why_stop=why_stop, sampling=decoding["params"], gpus=serve_gpus)
         else:
             deadline = t0 + deadline_seconds(len(rows), workers, max_tokens)
             try:
@@ -408,7 +415,16 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                "errors": len(errors), "median_seconds": round(statistics.median(secs), 3) if secs else None,
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results) + st["gpu_usd"], 4),
                "wall_seconds": round(time.time() - t0, 1), **({"of_rows": of} if len(rows) < of else {})}
-    summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
+    graded_err = sum(1 for r in errors if r.get("grader_error"))
+    summary["grader_errors"] = graded_err
+    summary["pass_rate"] = round(summary["passed"] / (summary["graded"] + graded_err), 4)
+    if errors:
+        summary["errors_note"] = (
+            f"{len(errors)} rows ungraded and left out of mean_score"
+            + (f"; {graded_err} of them the grader failed on, counted as failures in pass_rate "
+               f"({summary['passed']}/{summary['graded'] + graded_err})" if graded_err else "")
+            + (f"; {len(errors) - graded_err} got no answer from the model, left out of both"
+               if len(errors) > graded_err else ""))
     toks = [r["tokens"] for r in graded if r.get("tokens")]
     passed_toks = [r["tokens"] for r in results if r.get("tokens") and r.get("passed")]
     # what an answer costs in tokens (reasoning included): for goals like "same accuracy, fewer tokens"
@@ -451,11 +467,11 @@ def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], conv
              inference: dict[str, Any], pool: ThreadPoolExecutor, one: Callable[..., dict[str, Any]],
              st: dict[str, Any], meter: Meter | None, *, deadline: float,
              why_stop: Callable[[float, float | None], str | None],
-             sampling: dict[str, Any] | None = None) -> tuple[list[Any], str | None]:
+             sampling: dict[str, Any] | None = None, gpus: list[str] | None = None) -> tuple[list[Any], str | None]:
     """Answer every row in one batch on Modal (``modal_backend.batch_generate``) and hand each part of answers to
     ``one`` to be graded here as it arrives. Returns the rows' futures and why it stopped early (None: every row
     was answered). Only prompts go to Modal; references and grading stay here. The GPU's time is recorded as
-    running work before it starts and settled at what it ran."""
+    running work before it starts and settled at what it ran. ``gpus``: the chat's ``serve gpu``, tried in order."""
     from opentrain.recipes.backends import modal_backend as mb
     from opentrain.recipes.models import look_up, serve_context
 
@@ -463,10 +479,10 @@ def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], conv
     base, max_tokens = plan["base"], int(inference.get("max_tokens") or 2048)
     spec = {"base": base, "adapter": plan["adapter"], "max_tokens": max_tokens, "max_model_len": serve_context(base),
             "chat_template_kwargs": template_kwargs(base, inference.get("thinking")), "chunk": BATCH_ROWS,
-            **({"sampling": sampling} if sampling else {})}
+            **({"sampling": sampling} if sampling else {}), **({"gpus": mb.serve_gpu(base, gpus)} if gpus else {})}
     rid = None
     if meter is not None:
-        rid = meter.ledger.reserve(mb.eval_estimate(base, len(rows), max_tokens), f"{meter.what} (Modal GPU)",
+        rid = meter.ledger.reserve(mb.eval_estimate(base, len(rows), max_tokens, spec.get("gpus")), f"{meter.what} (Modal GPU)",
                                    meter.run_id)
     events: queue.Queue = queue.Queue()
 
@@ -484,7 +500,7 @@ def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], conv
     threading.Thread(target=carry(produce), daemon=True).start()
     futs: list[Any] = [None] * len(rows)
     got, started, app, why = 0, None, None, None
-    per_s = mb.rate(mb.eval_gpus(base))
+    per_s = mb.rate(mb.eval_gpus(base, gpus=spec.get("gpus")))
     stall = stall_seconds(max_tokens)
     try:
         while True:
@@ -706,8 +722,9 @@ def contamination(state: Path, dataset: str, training_file: Path, extra_text: st
             except (ValueError, AttributeError):
                 continue
     held_rows = Datasets(state).heldout_rows(dataset)
-    return [{"id": held_rows[k]["id"], "what": what}
-            for k, what in leaks([(prompt_text(r), reference_of(r) or "") for r in held_rows], rows, extra_text)]
+    rules: dict[tuple[int, str], str] = {}
+    found = leaks([(prompt_text(r), reference_of(r) or "") for r in held_rows], rows, extra_text, rules=rules)
+    return [{"id": held_rows[k]["id"], "what": what, "rule": rules.get((k, what), "")} for k, what in found]
 
 
 def path_of(rec: dict[str, Any]) -> str | None:
@@ -843,6 +860,11 @@ COVERAGE = 0.9
 """Below this share of the rows either side attempted, a comparison says it covers only part of the set."""
 
 
+NOISE_P = 0.05
+"""The two-sided paired test's bar for "beyond noise" when one eval is compared with another (``compare_paired``,
+``worklist.within_noise``): a stated parameter, shown with the outcome it decides."""
+
+
 def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None = None) -> str:
     """One eval against another on the same dataset and split, in one line: which conditions differ, or the paired
     result on the rows both graded with a two-sided test (so swapping the two keeps the strength of evidence and
@@ -870,7 +892,7 @@ def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None 
     base = statistics.fmean(cb)
     gain = statistics.fmean(ca) - base
     what = "held-out rows" if rec.get("split") == "heldout" else "rows"
-    if p <= 0.05 and abs(gain) > 1e-12:
+    if p <= NOISE_P and abs(gain) > 1e-12:
         verdict = f"a {'gain' if gain > 0 else 'loss'} beyond noise"
     else:
         verdict = f"inconclusive: {len(common)} {what} cannot tell them apart (which is not evidence they are equal)"

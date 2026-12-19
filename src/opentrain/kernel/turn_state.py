@@ -43,7 +43,8 @@ def turn_state(project: Any, sid: str) -> str:
             for j in jobs[:5]:
                 started = (j.get("time") or {}).get("started") or now
                 running.append(f"{j.get('title') or j.get('kind')} ({j.get('id')}, {int((now - started) // 60)} min)")
-            parts.append("running: " + "; ".join(running))
+            more = f"; and {len(jobs) - 5} more (`status`)" if len(jobs) > 5 else ""
+            parts.append("running: " + "; ".join(running) + more)
         else:
             parts.append("nothing running")
     except Exception:  # noqa: BLE001

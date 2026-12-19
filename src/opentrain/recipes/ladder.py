@@ -13,14 +13,11 @@ alike), scored against the best so far, row by row (the gate's paired test, ``st
 pass/fail rows). The sealed held-out rows are never read here; only the winner is scored on them, then gated as
 usual: picked on dev, confirmed once on held-out, so the gate counts it as one try.
 
-A rung's comparison ends one of three ways: better beyond chance (the new best), no gain worth climbing for
-(the interval rules out the gain the gate would promote, its size floor for that baseline, ``rule.Rule.floor``: a
-training rung stops the climb), or undecided (the dev slice is too small to tell; the climb goes on, and the table
-says so instead of "no gain"). The climb stops when a rung
-meets the goal. A training rung decided no better
-stops it too unless the plan said to go on (``on_no_gain: "continue"``: SFT that adds nothing does not always
-mean RL will not), or the filed design's own rung is still to run. The two prompt rungs are the bar, not a
-reason to stop: a prompt that does not help says nothing about training.
+A rung's comparison ends one of three ways: better beyond chance (the new best), no gain (the interval rules out
+the gain the gate would promote, its size floor for that baseline, ``rule.Rule.floor``), or undecided (the dev
+slice is too small to tell; the table says so instead of "no gain"). Each result is reported and the climb goes on
+to the next planned rung; it stops early only when a rung meets the goal, or when the agent asked for that
+(``on_no_gain: "stop"``: a training rung decided no better ends it, though the filed design's own rung still runs).
 """
 
 from __future__ import annotations
@@ -34,10 +31,11 @@ CUSTOM = "custom"
 """The filed design's own method (``recipes.design.CUSTOM``): a rung only when the design is custom."""
 PROMPT = ("prompt", "gepa")
 DEV_ROWS = (30, 100)
-"""The most and the usual fewest training rows a dev slice takes (a quarter of them in between): under 30
-pass/fail rows a gain must fix 5 rows and lose none to count, so smaller slices mostly come back undecided."""
+"""With no size given (a stated default, shown as defaulted with the result): the most and the usual fewest
+training rows a dev slice takes, a quarter of them in between: under 30 pass/fail rows a gain must fix 5 rows and
+lose none to count, so smaller slices mostly come back undecided."""
 MIN_DEV = 12
-"""The fewest a dev slice ever takes, and the fewest it leaves to train on."""
+"""The fewest a defaulted dev slice takes, and the fewest it leaves to train on."""
 
 
 class LadderError(ValueError):
@@ -66,12 +64,19 @@ def rungs(plan: list[str], asked: list[str] | None, custom: bool = False) -> lis
 
 def dev_slice(ids: list[str], size: int | None = None) -> list[str]:
     """Training rows kept out of every rung's training to decide between rungs: the same rows on every run of the
-    ladder on this dataset (picked by a hash of the id, not by position)."""
-    lo, hi = DEV_ROWS
-    n = int(size) if size else max(MIN_DEV, min(max(lo, min(hi, len(ids) // 4)), len(ids) - MIN_DEV))
-    if len(ids) - n < MIN_DEV or n < MIN_DEV:
-        raise LadderError(f"only {len(ids)} training rows: a dev slice of {n} leaves too few to train on (aim for "
-                          f"{lo + 4 * MIN_DEV} or more)")
+    ladder on this dataset (picked by a hash of the id, not by position). ``size``: how many, as given; else a
+    quarter of the rows within ``DEV_ROWS``, leaving at least ``MIN_DEV`` to train on."""
+    if size:
+        n = int(size)
+        if n < 1 or len(ids) - n < 1:
+            raise LadderError(f"{len(ids)} training rows: a dev slice of {n} leaves "
+                              + ("no row to decide on" if n < 1 else "no row to train on") + "; set dev_rows")
+    else:
+        lo, hi = DEV_ROWS
+        n = max(MIN_DEV, min(max(lo, min(hi, len(ids) // 4)), len(ids) - MIN_DEV))
+        if len(ids) - n < MIN_DEV or n < MIN_DEV:
+            raise LadderError(f"only {len(ids)} training rows: a default dev slice of {n} leaves too few to train "
+                              f"on (aim for {lo + 4 * MIN_DEV} or more, or set dev_rows)")
     return sorted(ids, key=lambda i: hashlib.sha256(f"ladder:{i}".encode()).hexdigest())[:n]
 
 
@@ -87,10 +92,11 @@ def goal_from(brief: dict[str, Any] | None) -> float | None:
 
 
 def judge(rung: str, score: float, vs: dict[str, Any], bar: str, goal: float | None,
-          on_no_gain: str = "stop") -> tuple[str, bool, bool]:
+          on_no_gain: str = "continue") -> tuple[str, bool, bool]:
     """(the decision in words, whether it is the new best, whether the climb stops) for a rung that scored
     ``score`` on the dev slice, ``vs`` its paired difference from the best so far (``bar``; ``ledger.paired``).
-    ``on_no_gain``: what a training rung decided no better does to the climb (stop, or continue)."""
+    ``on_no_gain``: what a training rung decided no better does to the climb (continue, the default, or stop
+    when the agent asked)."""
     if goal is not None and score >= goal:
         return f"meets the goal {goal:g}: stop here", True, True
     if vs["better"]:
@@ -101,7 +107,7 @@ def judge(rung: str, score: float, vs: dict[str, Any], bar: str, goal: float | N
             return f"within noise of {bar}", False, False
         if on_no_gain == "continue":
             return f"no gain over {bar}: at most {high:+.3f} on {rows} dev rows; climbing on as planned", False, False
-        return (f"no gain over {bar} worth the next rung: at most {high:+.3f} on {rows} dev rows; stop climbing",
+        return (f"no gain over {bar}: at most {high:+.3f} on {rows} dev rows; stopping, as on_no_gain asked",
                 False, True)
     undecided = (f"undecided against {bar}: {rows} dev rows cannot tell this gain from noise (interval {low:+.3f} "
                  f"to {high:+.3f})")

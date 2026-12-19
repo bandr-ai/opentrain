@@ -88,7 +88,9 @@ class External:
             else:
                 one = [str(x) for x in g]
         elif n > 1:
-            one = ["H100", "H200", "B200"]
+            from opentrain.recipes import hardware
+
+            one = hardware.by_peak(["H100", "H200", "B200"])
         else:
             one = loop_gpu(spec.base_model, spec.method, extra.get("teacher"))
         return [g if ":" in g or n == 1 else f"{g}:{n}" for g in one]

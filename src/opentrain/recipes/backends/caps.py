@@ -2,7 +2,7 @@
 
 A run that reaches its trainer's limit saves and stops (``checkpoints``), and ``resume_from`` goes on from that
 save, so nothing is lost. The wall-clock estimate is a rough rule (measured about 10x off), so ``fits`` only
-warns when it is over 80% of the limit, and says how to make it fit; it refuses only a run that could not
+warns when it is over 80% of the limit, stating the limit and the estimate; it refuses only a run that could not
 finish under Modal's 24 h ceiling even if the estimate were that far off (certain failure).
 
 The limits are the same knobs the trainers read: ``OT_TRAIN_TIMEOUT_S`` and ``OT_LOOP_TIMEOUT_S`` for the
@@ -42,14 +42,15 @@ def cap_seconds(trainer: str, method: str, framework: str = "") -> float | None:
     return None
 
 
-def wall_seconds(trainer: str, spec: Any) -> float | None:
-    """The estimated wall clock of ``spec`` on ``trainer`` (the GPU trainers' own estimate), or None."""
+def wall_seconds(trainer: str, spec: Any) -> tuple[float, str] | None:
+    """The estimated wall clock of ``spec`` on ``trainer`` on the GPU it starts on (the trainer's own quote, a
+    measured pace when there is one), and that GPU; None for a trainer without a limit."""
     if trainer not in ("modal", "runpod"):
         return None
-    from opentrain.recipes.backends.modal_backend import _rows, gpu_seconds
+    from opentrain.recipes.backends import modal_backend, runpod_backend
 
-    seconds = gpu_seconds(spec, _rows(spec.data))
-    return seconds + (300 if trainer == "runpod" else 0)  # a pod pulls a 10 GB image first
+    q = (runpod_backend if trainer == "runpod" else modal_backend).quote(spec)
+    return q["minutes"] * 60, q["gpus"][0]
 
 
 def fits(trainer: str, spec: Any) -> tuple[str | None, str | None]:
@@ -60,18 +61,17 @@ def fits(trainer: str, spec: Any) -> tuple[str | None, str | None]:
     if not cap:
         return None, None
     try:
-        wall = wall_seconds(trainer, spec)
+        got = wall_seconds(trainer, spec)
     except Exception:  # noqa: BLE001 - an estimate that cannot be made is not a reason to refuse
         return None, None
-    if wall is None or wall <= SHARE * cap:
+    if got is None or got[0] <= SHARE * cap:
         return None, None
+    wall, gpu = got
     knob = {"modal": _modal_knob(spec.method, framework)[0], "runpod": "OT_MAX_HOURS"}[trainer]
-    fewer = "fewer epochs, fewer rows or fewer steps"
     if trainer == "modal" and wall > CERTAIN * MODAL_MAX_S:
-        return (f"this run would take about {wall / 3600:.0f} h on Modal, over {CERTAIN}x the {MODAL_MAX_S // 3600} h "
-                f"most Modal runs a function for, so it cannot finish there even if the estimate is far off: "
-                f"{fewer}, or a trainer without that ceiling"), None
-    return None, (f"estimated about {wall / 3600:.1f} h on {trainer}, over {SHARE:.0%} of its {cap / 3600:.0f} h "
-                  f"limit (a rough estimate). If it reaches the limit it saves and stops, and resume_from=<job> "
-                  f"goes on from there; to fit in one run: {fewer}, or raise {knob}"
-                  + (f" (Modal allows up to {MODAL_MAX_S // 3600} h)" if trainer == "modal" else ""))
+        return (f"this run is estimated at about {wall / 3600:.0f} h on Modal ({gpu}), over {CERTAIN}x the "
+                f"{MODAL_MAX_S // 3600} h Modal runs a function for at most"), None
+    return None, (f"estimated about {wall / 3600:.1f} h on {trainer} ({gpu}; a rough estimate), over {SHARE:.0%} of "
+                  f"its {cap / 3600:.0f} h limit ({knob}"
+                  + (f"; Modal allows up to {MODAL_MAX_S // 3600} h" if trainer == "modal" else "")
+                  + "). At the limit it saves and stops; resume_from=<job> goes on from that save")

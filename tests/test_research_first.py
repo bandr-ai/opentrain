@@ -219,33 +219,21 @@ def test_a_price_waits_for_the_recipe(tmp_path):
 
 
 def test_training_data_a_teacher_or_a_build_makes_waits_for_the_recipe(tmp_path):
+    """Research comes before paid training data: building the set, labelling or generating training rows with a
+    teacher wait for the recipe at any size; evaluation rows (heldout=1) do not."""
     from opentrain.kernel.tools import data
     from opentrain.kernel.tools.train import data_build
 
     ctx = _chat(tmp_path, agent="train")
     with pytest.raises(ToolError, match="labelling training rows with a teacher comes after the recipe"):
-        data.dataset_label(ctx, "d")
+        data.dataset_label(ctx, "d", limit=1)
     with pytest.raises(ToolError, match="building the training set comes after the recipe"):
         data_build(ctx)
     with pytest.raises(ToolError, match="generating training rows with a teacher comes after the recipe"):
-        data.dataset_generate(ctx, "d", "write questions about the product")
-
-
-def test_a_small_probe_of_a_teacher_goes_through_before_the_recipe(tmp_path):
-    """The recipe needs evidence about a teacher (does it work, what does it cost): a call on a few rows is a
-    probe, open before the recipe; bulk labelling still waits, and the refusal says how to probe."""
-    from opentrain.kernel.tools import data
-    from opentrain.kernel.tools.train import PROBE_ROWS
-
-    ctx = _chat(tmp_path, agent="train")
+        data.dataset_generate(ctx, "d", "write questions about the product", limit=1)
     with pytest.raises(Exception) as got:
-        data.dataset_label(ctx, "d", limit=PROBE_ROWS)
-    assert "after the recipe" not in str(got.value)  # past the gate: it fails only because there is no dataset d
-    with pytest.raises(Exception) as got:
-        data.dataset_generate(ctx, "d", "write questions about the product", limit=20, per_call=5)
-    assert "after the recipe" not in str(got.value)
-    with pytest.raises(ToolError, match=f"probe it on up to {PROBE_ROWS} rows"):
-        data.dataset_label(ctx, "d", limit=PROBE_ROWS + 1)
+        data.dataset_generate(ctx, "d", "write questions about the product", heldout=1.0)
+    assert "after the recipe" not in str(got.value)  # evaluation rows come first: past the gate
 
 
 def test_naming_a_design_in_recipe_set_does_not_open_the_gate(tmp_path):

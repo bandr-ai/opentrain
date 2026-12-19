@@ -29,6 +29,6 @@ and the manifests from the reference, so an attempt cannot pass by editing them.
 
 ## Keep evaluation separate
 
-`tasks pick` (for example levels "1,2", n 12) favors different files and one task per function, sets aside
-training tasks that share a file with an evaluation task and excludes previously attempted tasks. Only the
+`tasks pick` favors different files and one task per function, sets aside training tasks that copy an
+evaluation task (counting those that only share its file) and excludes previously attempted tasks. Only the
 evaluator sees the sealed tasks. Reuse an existing split without adding or replacing tasks.

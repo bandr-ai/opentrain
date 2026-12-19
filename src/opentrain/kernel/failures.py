@@ -1,14 +1,13 @@
-"""Why a job failed, what to do about it, and when a full run must wait for a smoke run.
+"""Why a job failed, what to do about it, and what a smoke run measured.
 
 A failed training, sampling or eval job is read once, from its own error and then its log: a known crash,
 out-of-memory or a refusal anywhere names the kind of failure (a later "step 503" or a retry warning does not hide
-it); otherwise the newest line that matches a known sign does. Each kind has one fixed note (what to change, and
-to reproduce cheaply before paying for the full run again). Nothing here guesses past the evidence: a log that
+it); otherwise the newest line that matches a known sign does. Each kind has one fixed note (what to look at or change). Nothing here guesses past the evidence: a log that
 matches no sign is ``other``, with the generic note.
 
 ``SMOKE_STEPS``: a smoke run is the real run with only its length cut (same GPU, batch and sequence length),
-so out-of-memory, a bad column or a wrong package shows in a few cents instead of a full run. After two
-failed full runs in a chat, the next full run waits until a smoke run has passed (``smoke_gate``).
+so out-of-memory, a bad column or a wrong package shows in a few cents instead of a full run. After failed full
+runs in a row, ``smoke_gate`` says so with their kinds, as advice: what runs next is the agent's call.
 """
 
 from __future__ import annotations
@@ -72,7 +71,8 @@ OOM_LADDER = [
     "keep gradient checkpointing on (OpenTrain's loops turn it on; a custom command must too)",
     "for rejection, OPD and RL: lower the sampler's share, `vllm_memory` (0.3 → 0.25 → 0.2), and `max_model_len` "
     "only down to the longest prompt plus the answer cap",
-    "the next GPU up in the trainer's list (`gpu` in the settings, e.g. L40S → A100-80GB → H100)",
+    "a GPU with more memory (`gpu` in the settings; `train_estimate` lists each GPU that holds the run, with its "
+    "minutes and $)",
 ]
 """In order; stop at the first that fits. Never shorten the inputs or the answer cap, never switch the method:
 each would make the run that succeeds a run of something else."""
@@ -89,15 +89,15 @@ FIXES: dict[str, str] = {
                    "refused one as untrusted. They are not needed: set USE_HUB_KERNELS=0 and HF_HUB_DISABLE_KERNELS=1 "
                    "where the model loads and run again. job_command sets them for the command itself; a Modal (or "
                    f"other remote) image needs `{SAFE_ENV_CODE}`. OpenTrain's own images already set both.",
-    "oom": "Out of memory. Work down the ladder, one rung per smoke run: " + "; then ".join(OOM_LADDER) + ".",
+    "oom": "Out of memory. Ways down the memory ladder: " + "; then ".join(OOM_LADDER) + ".",
     "refused": "The server refused it (the plan, sealed data). A refusal does not change on retry: say what "
                "was refused and why, and change the plan with the person if the work needs it.",
     "auth": "A key or permission was refused. It does not change on retry: check which service, endpoint and key "
             "the job used (`status`), fix that, then try once more.",
     "import": "The trainer's packages do not match what the code calls. Read the failing line and the versions the "
-              "job logged at start, pin or bump that package, then a smoke run before the full run.",
+              "job logged at start, pin or bump that package.",
     "data": "The rows do not have the shape the method needs. Check them against the method (messages for SFT, "
-            "prompts and a grader that runs in the loop for RL), rebuild with `data_build`, then a smoke run.",
+            "prompts and a grader that runs in the loop for RL), rebuild with `data_build`.",
     "timeout": "The run hit its time cap. Estimate its wall clock with the cold start; resume from its last save, "
                "pick a faster GPU, or ask for a longer cap. Do not cut the data or the inputs to make it fit.",
     "server_crash": "The model server's own code failed while starting, before the model ran. A retry or a longer "
@@ -112,7 +112,6 @@ FIXES: dict[str, str] = {
                       "check the provider's status and say so.",
     "other": "Read the failing line in the log before changing anything.",
 }
-CHEAP_FIRST = " Reproduce it cheaply (a smoke run) before paying for the full run again."
 
 
 def classify(lines: list[str], error: str | None = None) -> dict[str, str]:
@@ -135,9 +134,7 @@ def classify(lines: list[str], error: str | None = None) -> dict[str, str]:
 
 
 def _fix(kind: str) -> str:
-    return FIXES[kind] + ("" if kind in ("refused", "auth", "server_crash", "flashinfer", "hub_kernels",
-                                         "ungraded")
-                          else CHEAP_FIRST)
+    return FIXES[kind]
 
 
 def note(failure: dict[str, str] | None, said: str = "") -> str | None:
@@ -159,9 +156,9 @@ def smoke_passed(job: dict[str, Any]) -> bool:
 
 
 def smoke_gate(jobs: list[dict[str, Any]]) -> str | None:
-    """Why the next full training run must wait for a smoke run, or None. ``jobs``: this chat's training jobs.
-    Two full runs that failed in a row (a refusal or a cancel does not count) and no passing smoke run since
-    the last of them: the next full run waits."""
+    """Advice, never a refusal: the facts when full training runs failed in a row (a refusal or a cancel does
+    not count) with no passing smoke run since, or None. ``jobs``: this chat's training jobs. Whether a smoke
+    run comes next is the agent's call (it may already know the fix)."""
     runs = sorted((j for j in jobs if j.get("kind") == "train"), key=lambda j: (j.get("time") or {}).get("created", 0))
     failed: list[dict[str, Any]] = []
     for j in runs:
@@ -176,9 +173,8 @@ def smoke_gate(jobs: list[dict[str, Any]]) -> str | None:
     if len(failed) < 2:
         return None
     kinds = ", ".join(dict.fromkeys((j.get("failure") or {}).get("kind", "other").replace("_", " ") for j in failed))
-    return (f"{len(failed)} training runs in this chat failed in a row ({kinds}), with no smoke run passing since. "
-            f"Run the same call with smoke=true first: {SMOKE_STEPS} steps on the same GPU, batch and sequence "
-            "length, a few cents. A full run goes ahead once it passes.")
+    return (f"{len(failed)} full training runs in this chat failed in a row ({kinds}), with no smoke run passing "
+            f"since. A smoke run (smoke=true) is {SMOKE_STEPS} steps on the same GPU, batch and sequence length.")
 
 
 STEP = re.compile(r"\bstep (\d+)\s*/\s*(\d+)", re.IGNORECASE)
@@ -208,9 +204,10 @@ def seconds_per_step(clock: dict[str, Any] | None) -> float | None:
 
 def smoke_result(job: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
     """What a finished smoke run says: speed (the worker's own clock when it reports one), memory when the trainer
-    reports it, and whether the loss is sane."""
+    reports it, and whether every loss is a finite number (no ratio of losses: zero and negative losses are normal
+    for some objectives)."""
     losses = [p[1] for p in job.get("curve") or [] if isinstance(p[1], (int, float))]
-    sane = bool(losses) and all(math.isfinite(x) for x in losses) and losses[-1] <= losses[0] * 1.5
+    sane = bool(losses) and all(math.isfinite(x) for x in losses)
     rt = status.get("runtime") or job.get("runtime") or {}
     seen = observe(job) or {}
     out = {"seconds_per_step": seen.get("seconds_per_step") or seconds_per_step(job.get("steps_seen")),
@@ -230,7 +227,7 @@ def smoke_note(result: dict[str, Any]) -> str:
     mem = f", peak memory {result['peak_memory_gb']} GB" if result.get("peak_memory_gb") else ""
     loss = (f", loss {result['loss_first']:.3f} → {result['loss_last']:.3f}" if result.get("loss_last") is not None
             else "")
-    verdict = "passed: the full run may go ahead" if result.get("passed") else "did not pass: fix this before the full run"
+    verdict = "passed (it ran, every loss finite)" if result.get("passed") else "did not pass (it failed, or a loss was not finite)"
     note = f" Note: {result['loss_note']}." if result.get("loss_note") else ""
     return f"Smoke run {verdict} ({sps}{mem}{loss}).{note}"
 

@@ -1,25 +1,30 @@
-"""Which GPU to train and serve on: one that holds the model (``fits``), then the one that finishes soonest.
+"""Which GPUs hold a run (memory), and what is known about the run on each of them.
 
-Memory first: a GPU the run does not fit on fails after its cold start, whatever it costs. Among the GPUs that hold
-it, the order is time to finish, start-up included, and each is priced: a GPU that costs twice as much per hour
-and trains three times as fast is sooner and cheaper. For each GPU the trainer offers, this works out minutes and
-dollars to finish the run: from a smoke run's measured seconds per step when there is one, else from an earlier
-run's measured pace or the trainer's own throughput estimate. All of it is an estimate and says so; the speeds
-between GPUs are rules of thumb for LoRA on one GPU, the start-up minutes a typical wait for a free GPU plus loading
-the model, the memory a rule of thumb from the model's size and shape as the Hub gives them (``models.resolve``).
+Memory first: a GPU the run does not fit on fails after its cold start, whatever it costs (the memory is a rule of
+thumb from the model's size and shape as the Hub gives them: ``models.resolve``). For each GPU that holds it,
+``options`` gives only facts and measurements: its price per hour, its published peak compute, and the run's
+minutes and dollars where a run measured its pace on that GPU (a smoke run, earlier runs of this model). Nothing
+here guesses how much faster one GPU is than another for this model: on a GPU nothing measured, the row says "not
+measured" and gives a range between two bounds from published facts: as fast as the ratio of peak compute allows
+(the best case, a run that keeps the GPU busy), and no faster than the GPU the estimate was made for (the worst
+case for a bigger GPU, a run its size leaves idle). ``minutes``/``usd`` are the safe end, used for spend holds.
+
+Order: with fewer than two GPUs measured for this run, by published peak compute, highest first (fast by
+default). With two or more measured, those first, by measured dollars x minutes, smallest first (speed and cost
+weighed on real numbers; a measured GPU both slower and dearer than another measured one, ``dominated``, after
+them), then the rest by peak. A run with no choice starts on the first and says so, with the measured trade-offs
+(``tradeoffs``: "$3.00 more saves 190 min"); which one to run on is the agent's call. Once a run measured its pace,
+``utilization`` says how much of the GPU's peak it used: a big GPU a small model leaves mostly idle shows as such.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-SPEED = {"L4": 0.45, "A10": 0.55, "L40S": 1.0, "A100-80GB": 1.35, "H100": 2.1, "H200": 2.4, "B200": 3.3}
-"""Training speed relative to an L40S (rules of thumb)."""
-
-PEAK_TFLOPS = {"T4": 65, "L4": 121, "A10": 125, "A100-40GB": 312, "A100-80GB": 312, "L40S": 362, "H100": 989,
+PEAK_TFLOPS = {"RTX4090": 165, "T4": 65, "L4": 121, "A10": 125, "A100-40GB": 312, "A100-80GB": 312, "L40S": 362, "H100": 989,
                "H200": 989, "B200": 2250}
-"""Vendor peak dense bf16 (fp16 for the T4) tensor throughput, TFLOPS: the ceiling a run's use of the GPU is read
-against (``utilization``). Approximate; what matters is the order of magnitude."""
+"""Vendor peak dense bf16 (fp16 for the T4) tensor throughput, TFLOPS, as published: the ceiling a run's use of
+the GPU is read against (``utilization``), and the order GPUs nothing measured are listed in."""
 
 def flops_per_token(trainable_share: float | None = None, checkpointing: bool | None = None) -> float:
     """Training compute per token per active parameter: forward 2 and backward through the activations 2, plus
@@ -44,7 +49,7 @@ def utilization(active_b: float | None, tokens_per_s: float | None, gpu: str | N
     return round(k * active_b * 1e9 * tokens_per_s / (peak * 1e12 * max(1, int(devices or 1))), 4)
 
 
-MEMORY_GB = {"T4": 16, "L4": 24, "A10": 24, "L40S": 48, "A100-40GB": 40, "A100-80GB": 80, "H100": 80, "H200": 141,
+MEMORY_GB = {"RTX4090": 24, "T4": 16, "L4": 24, "A10": 24, "L40S": 48, "A100-40GB": 40, "A100-80GB": 80, "H100": 80, "H200": 141,
              "B200": 180}
 """GPU memory, GB (vendor figures; Modal's B200 is 180 GB)."""
 ASSUMED_B = 8.0
@@ -130,64 +135,98 @@ def serve_fits(gpu: str, count: int, need: dict[str, Any]) -> bool:
     return (need["weights_gb"] + need["kv_gb"]) / count + CUDA_GB <= mem
 
 
-STARTUP_MIN = {"L4": 2, "A10": 2, "L40S": 2, "A100-80GB": 3, "H100": 3, "H200": 5, "B200": 8}
-"""Typical minutes to get the GPU and load the model (queue plus cold start); rarer GPUs wait longer."""
-
-LONG_RUN_MIN = 30
-"""Runs longer than this get a cheapest and a fastest option in the plan, for the person to pick."""
+STARTUP_MIN = 3
+"""Minutes to get a GPU and load the model (queue plus cold start), the same for every GPU: nothing has measured
+it per GPU, so it never decides between them; it only pads the budget figure."""
 
 
-def options(base_model: str, method: str, seconds: float, *, measured_on: str | None = None,
-            sec_per_step: float | None = None, steps: int | None = None, teacher: str | None = None,
-            gpus: list[str] | None = None, setup_s: float = 0.0, basis: str | None = None) -> list[dict[str, Any]]:
-    """For each GPU Modal offers this run: ``{gpu, minutes, usd, startup_min, basis}``, soonest to finish first
-    (never cheapest first: every option shows its price).
+def options(gpus: list[str], seconds: float, *, rate: Any, ref: str | None = None,
+            measured: dict[str, tuple[float, str]] | None = None, setup_s: float = 0.0,
+            basis: str | None = None) -> list[dict[str, Any]]:
+    """For each GPU in ``gpus`` (the ones that hold the run): ``{gpu, usd_per_hour, peak_tflops, measured,
+    minutes, usd, startup_min, basis, dominated}``, in the module's order.
 
-    ``seconds``: the trainer's estimate of the run's steps on an L40S (its rules of thumb are for one), or on
-    ``measured_on`` when an earlier run measured the pace there; ``setup_s``: loading before the first step, the
-    same on every GPU. With a smoke run's ``sec_per_step`` on ``measured_on`` and the run's ``steps``, the
-    measurement replaces the estimate. ``gpus``: the job's own list (else the trainer's)."""
-    from opentrain.recipes.backends.modal_backend import loop_gpu, rate, train_gpu
-
-    gpus = gpus or (train_gpu(base_model) if method == "sft" else loop_gpu(base_model, method, teacher))
-    base = gpu_key(measured_on) or "L40S"
-    if sec_per_step and steps:
-        run_s, basis = sec_per_step * steps, f"measured {sec_per_step} s/step on {base}"
-    else:
-        run_s, basis = seconds, basis or "the trainer's throughput estimate"
+    ``measured``: run seconds measured on that very GPU, with what measured them: ``minutes``/``usd`` are then
+    that run time plus ``setup_s`` and ``STARTUP_MIN``, priced at the GPU's rate. Any other GPU is not measured:
+    from ``seconds`` (the run's estimated time on ``ref``, an L40S unless given) and the ratio of published peaks,
+    ``minutes_low``/``usd_low`` is the best case and ``minutes``/``usd`` the worst (for a GPU with a higher peak than
+    ``ref``: full speed-up vs none; with a lower peak: none vs the full slow-down). ``dominated``: only among measured GPUs, another one measured at least as fast and as cheap."""
+    ref = gpu_key(ref) or "L40S"
     out = []
     for g in gpus:
-        s = run_s * SPEED.get(base, 1.0) / SPEED.get(g, 1.0) + setup_s + STARTUP_MIN.get(g, 3) * 60
-        out.append({"gpu": g, "minutes": round(s / 60, 1), "usd": round(s * rate(g), 2),
-                    "startup_min": STARTUP_MIN.get(g, 3), "basis": basis})
-    return sorted(out, key=lambda o: (o["minutes"], o["usd"]))
+        k = gpu_key(g.split(":")[0]) or g
+        peak = PEAK_TFLOPS.get(k)
+        fixed = setup_s + STARTUP_MIN * 60
+        if g in (measured or {}):
+            lo_s = hi_s = measured[g][0]
+            said, seen = measured[g][1], True
+        else:
+            ratio = (PEAK_TFLOPS.get(ref) or 0) / peak if peak and PEAK_TFLOPS.get(ref) else 1.0
+            lo_s, hi_s = sorted((seconds, seconds * ratio))
+            said = (f"not measured: from {basis or 'the trainer throughput rule of thumb'} on {ref}"
+                    + (", between the published-peak speed ratio and none" if k != ref else ""))
+            seen = False
+        out.append({"gpu": g, "usd_per_hour": round(rate(g) * 3600, 2), "peak_tflops": peak, "measured": seen,
+                    "minutes": round((hi_s + fixed) / 60, 1), "usd": round((hi_s + fixed) * rate(g), 2),
+                    "minutes_low": round((lo_s + fixed) / 60, 1), "usd_low": round((lo_s + fixed) * rate(g), 2),
+                    "startup_min": STARTUP_MIN, "basis": said})
+    for o in out:
+        o["dominated"] = o["measured"] and any(
+            x is not o and x["measured"] and x["minutes"] <= o["minutes"] and x["usd"] <= o["usd"]
+            and (x["minutes"] < o["minutes"] or x["usd"] < o["usd"]) for x in out)
+    if sum(o["measured"] for o in out) < 2:
+        return sorted(out, key=lambda o: peak_order(o["gpu"]))
+    return sorted(out, key=lambda o: (not o["measured"], o["dominated"],
+                                      (o["usd"] * o["minutes"], 0.0) if o["measured"] else peak_order(o["gpu"])))
+
+
+def tradeoffs(opts: list[dict[str, Any]]) -> str:
+    """Against the first option, each other measured GPU's measured difference ("L40S: $1.10 less, 42 min
+    longer"). Empty unless the first and another are measured: a GPU nothing measured has no time to compare."""
+    first = opts[0] if opts else None
+    if not first or not first["measured"]:
+        return ""
+    out = []
+    for o in opts[1:]:
+        if not o["measured"]:
+            continue
+        dusd, dmin = o["usd"] - first["usd"], o["minutes"] - first["minutes"]
+        out.append(f"{o['gpu']}: ${abs(dusd):.2f} {'more' if dusd > 0 else 'less'}, "
+                   f"{abs(dmin):.0f} min {'longer' if dmin > 0 else 'shorter'}")
+    return "; ".join(out)
+
+
+def table(opts: list[dict[str, Any]]) -> str:
+    """The options as one line each: measured minutes and $, or not measured with the GPU's $/h and peak."""
+    def row(o: dict[str, Any]) -> str:
+        if o["measured"]:
+            return (f"{o['gpu']} ~{o['minutes']:.0f} min ${o['usd']:.2f} (measured"
+                    + ("; slower and dearer than another measured GPU" if o["dominated"] else "") + ")")
+        span = (f"~{o['minutes']:.0f} min ${o['usd']:.2f}" if o["minutes_low"] == o["minutes"] else
+                f"~{o['minutes_low']:.0f}-{o['minutes']:.0f} min ${o['usd_low']:.2f}-{o['usd']:.2f}")
+        return (f"{o['gpu']} ${o['usd_per_hour']:.2f}/h, peak {o['peak_tflops'] or '?'} TFLOPS: {span} "
+                "(not measured)")
+    return "; ".join(row(o) for o in opts)
+
+
+def peak_order(gpu: str) -> tuple[float, float]:
+    """Sort key for GPUs nothing measured: published peak compute, highest first; equal peaks (H200 and H100,
+    the two A100s) by memory, larger first. ``gpu`` may carry a count (``H100:4``)."""
+    k = gpu_key(str(gpu).split(":")[0]) or ""
+    return (-(PEAK_TFLOPS.get(k) or 0), -(MEMORY_GB.get(k) or 0))
+
+
+def by_peak(gpus: list[str]) -> list[str]:
+    """``gpus`` in ``peak_order``."""
+    return sorted(gpus, key=peak_order)
 
 
 def gpu_key(name: str | None) -> str | None:
-    """``NVIDIA H100 80GB HBM3`` or ``A100-SXM4-80GB`` as the name in ``SPEED`` (``H100``, ``A100-80GB``)."""
+    """``NVIDIA H100 80GB HBM3`` or ``A100-SXM4-80GB`` as the name in ``PEAK_TFLOPS`` (``H100``, ``A100-80GB``)."""
     if not name:
         return None
     n = name.upper().replace(" ", "-")
     if "A100" in n:
-        return "A100-80GB"
-    return next((k for k in sorted(SPEED, key=len, reverse=True) if k.upper() in n), None)
-
-
-def pick(opts: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The option that finishes soonest (the GPU a run starts on unless the agent names one with ``gpu=``)."""
-    if not opts:
-        return None
-    return min(opts, key=lambda o: (o["minutes"], o["usd"]))
-
-
-def preflight(opts: list[dict[str, Any]]) -> str | None:
-    """A line for the plan step's pre-flight note when the run is long enough for the choice to matter."""
-    if not opts:
-        return None
-    cheap, fast = min(opts, key=lambda o: (o["usd"], o["minutes"])), min(opts, key=lambda o: o["minutes"])
-    if fast["minutes"] <= LONG_RUN_MIN and cheap["minutes"] <= LONG_RUN_MIN:
-        return None
-    line = f"fastest {fast['gpu']}: ~{fast['minutes']:.0f} min, ${fast['usd']:.2f}"
-    if fast["gpu"] != cheap["gpu"]:
-        line += f"; cheapest {cheap['gpu']}: ~{cheap['minutes']:.0f} min, ${cheap['usd']:.2f}"
-    return line + f" (estimates, start-up included; {fast['basis']})"
+        return "A100-40GB" if "40GB" in n else "A100-80GB"
+    flat = n.replace("-", "")
+    return next((k for k in sorted(PEAK_TFLOPS, key=len, reverse=True) if k.upper().replace("-", "") in flat), None)

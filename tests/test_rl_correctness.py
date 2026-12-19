@@ -120,13 +120,17 @@ def test_a_round_is_several_small_updates_that_warm_up():
 def test_rl_defaults_have_one_source():
     assert {m: algorithm.DEFAULTS[m] for m in defaults.SAMPLING} == defaults.SAMPLING
     assert gpu_train.DEFAULTS is algorithm.DEFAULTS
-    assert defaults.RL_LEARNING_RATE == defaults.rl_learning_rate(4)
-    assert defaults.rl_learning_rate(30) == defaults.RL_LEARNING_RATE / 2
     grader = {"type": "number"}
     r = defaults.recipe("reason", 400, "Qwen/Qwen3.5-4B", method="rl", grader=grader)
     assert r["learning_rate"] == defaults.RL_LEARNING_RATE and r["extra"]["steps"] == 50  # rows / 8
+    assert r["defaulted"]["learning_rate"] == defaults.RL_LEARNING_RATE and r["defaulted"]["steps"] == 50
+    # a stated default within 20-100 steps (two passes would be 625 steps for 5,000 rows), shown as defaulted
     assert defaults.recipe("reason", 40, "Qwen/Qwen3.5-4B", method="rl", grader=grader)["extra"]["steps"] == 20
-    assert defaults.recipe("reason", 5000, "Qwen/Qwen3.5-4B", method="rl", grader=grader)["extra"]["steps"] == 100
+    big = defaults.recipe("reason", 5000, "Qwen/Qwen3.5-4B", method="rl", grader=grader)
+    assert big["extra"]["steps"] == 100 and big["defaulted"]["steps"] == 100 and "steps" in big["why"]
+    # no halving for a larger model
+    assert defaults.recipe("reason", 400, "Qwen/Qwen3-32B", method="rl", grader=grader)["learning_rate"] == \
+        defaults.RL_LEARNING_RATE
     doc = open(__file__.rsplit("/tests/", 1)[0] + "/docs/RECIPES.md").read()
     assert "steps = rows / 8" in doc and "lr 4e-5" in doc
 

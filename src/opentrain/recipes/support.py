@@ -3,7 +3,7 @@ planned on it or a GPU is paid for.
 
 Three answers, and none of them is a dead end. **ready**: it trains as it is (the catalog, or the hosted trainer
 lists it). **check**: nothing here has trained it yet (an architecture newer than OpenTrain's pinned transformers,
-code of its own): a smoke run is the cheap first look. **route**: it trains another way, and ``routes`` lists how,
+code of its own): a smoke run (a few steps) shows whether it does. **route**: it trains another way, and ``routes`` lists how,
 unranked: a framework researched for it, a trainer that hosts it under the id it uses (River trains
 ``Qwen/Qwen3.8-Flash-Next`` as its FP8 build), Modal for any Hugging Face model, or a framework to research.
 These are facts for the agent: which route to take, and whether to smoke-test first, is the agent's call.
@@ -59,7 +59,7 @@ class Support:
             return f"{name} trains on {self.trainer}."
         if self.status == "check":
             return (f"{name} should train on {self.trainer}; nothing here has trained it yet ({why}): a smoke "
-                    "run is the cheap first look.")
+                    "run (a few steps) shows whether it does.")
         return f"{name} trains another way here ({why}): " + "; or ".join(_route_text(r, self.model)
                                                                           for r in self.routes) + "."
 

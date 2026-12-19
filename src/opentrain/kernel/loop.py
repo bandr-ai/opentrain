@@ -329,9 +329,8 @@ class Runner:
         return item
 
     PLAN_NUDGES = 2  # reminders per turn to carry on with an approved plan
-    PLAN_NUDGE = ("The plan was approved and has steps left, and nothing of this chat is running. Do not stop here: "
-                  "run the next approved step now, or, if something blocks it, say what blocks it and the one thing "
-                  "you need. If the steps left are not needed, say so in one line: this reminder is not repeated. "
+    PLAN_NUDGE = ("The plan was approved and has steps left, and nothing of this chat is running. Run the next "
+                  "approved step, or, if something blocks it, say what blocks it and what you need. "
                   "(Ignore this if you are waiting on the person for an answer.)")
 
     AUTO_NUDGES = 6  # in autonomous mode: reminders per chat (not per turn) to make the call and carry on
@@ -357,17 +356,18 @@ class Runner:
         return self._remind(turn, self.PLAN_NUDGE)
 
     def _auto_nudge(self, turn: Turn) -> bool:
-        """Autonomous mode: push the agent on when it stops with approved steps left or asks nobody a real
-        question. Finished work (a version shipped, or an approved plan with no steps left) ends the run unless
-        improvement work is open (``_work_nudge``): an offer of more ("Anything else?") is not a question to push
-        past."""
+        """Autonomous mode: push the agent on when it stops with approved steps left (also after a job it stopped
+        or that failed: the agent, not the person, decides what changes) or ends by asking nobody a question.
+        Finished work (a version shipped, or an approved plan with no steps left) ends the run unless improvement
+        work is open (``_work_nudge``). One push at a time: a reply in words only to it ends the run there."""
         from opentrain.kernel import autonomy
 
         sid = turn.session_id
+        if self._run_ended(sid):  # the agent ended the run itself (`plan end`): no push, whatever is left
+            self._work_report_safe(sid)
+            return False
         if self._timed_root(sid):
             return self._timed_nudge(turn)
-        if self._stopped_this_turn(turn):
-            return False  # it stopped something on purpose: that is a decision, not a pause
         autonomy.settle_waiting(self.project, sid)  # anything it is still waiting on is decided now
         if self._shipped(sid) or self._plan_done(sid):
             # the plan's steps are done: the run goes on while improvement work is open and there is room
@@ -375,13 +375,20 @@ class Runner:
         given = int((self.project.session(sid).get("metadata") or {}).get("auto_nudges") or 0)
         if given >= self.AUTO_NUDGES:
             return False
-        asked = self._asked_person(turn) and not self._offered_more(turn)
-        if not (asked or self._plan_unfinished(sid, after_failure=True)):
+        if not (self._asked_person(turn) or self._plan_unfinished(sid, after_failure=True)):
             return False
-        if self._declined(turn) and not asked:  # still asking nobody is not a decision; anything else is
+        if self._declined(turn):  # it answered the last push in words only: its call
             return False
         self.store.update("session", sid, {"metadata": {"auto_nudges": given + 1}})
         return self._remind(turn, autonomy.NUDGE, hidden=True)
+
+    def _run_ended(self, sid: str) -> bool:
+        from opentrain.kernel import worklist
+
+        try:
+            return worklist.ended(self.project, sid) is not None
+        except Exception:  # noqa: BLE001 - no record: not ended
+            return False
 
     WORK_NUDGES = 24  # per chat: wake-ups after the plan's steps are done (a cap, so it is never endless)
     WORK_IDLE = 2  # wake-ups in a row answered with no work in them: the run ends
@@ -477,8 +484,6 @@ class Runner:
         from opentrain.kernel import autonomy
 
         sid = turn.session_id
-        if self._stopped_this_turn(turn):
-            return False  # it stopped something on purpose: that is a decision, not a pause
         autonomy.settle_waiting(self.project, sid)
         left = autonomy.time_left(self.project, sid) or 0.0
         if left <= 0:
@@ -611,12 +616,24 @@ class Runner:
     SHIP_TOOLS = frozenset({"dataset_promote", "version_propose"})
 
     def _shipped(self, sid: str) -> bool:
-        """This chat put a version live through the gate."""
+        """This chat put a version live through the gate: a gate tool's own result (its JSON) says promoted."""
         for p in self.store.find("part", session_id=sid):
             t = (p.get("tool") or {}) if p.get("type") == "tool" else {}
-            if t.get("name", "").split("__")[-1] in self.SHIP_TOOLS and t.get("state") == "completed" \
-                    and re.search(r'"promoted?":\s*true', str(t.get("output") or "")):
-                return True
+            if t.get("name", "").split("__")[-1] not in self.SHIP_TOOLS or t.get("state") != "completed":
+                continue
+            whole = (t.get("metadata") or {}).get("full_output")  # a long result is saved whole there
+            for text in (str(t.get("output") or ""), whole):
+                try:
+                    if whole and text is whole:
+                        from pathlib import Path
+
+                        text = Path(whole).read_text()
+                    out, _ = json.JSONDecoder().raw_decode((text or "").lstrip())
+                except (OSError, ValueError):
+                    continue
+                if isinstance(out, dict) and (out.get("promoted") is True or out.get("promote") is True):
+                    return True
+                break
         return False
 
     def _plan_done(self, sid: str) -> bool:
@@ -698,7 +715,8 @@ class Runner:
     STOPPING_TOOLS = frozenset({"job_stop", "gpu_stop", "server_restart"})
 
     def _stopped_this_turn(self, turn: Turn) -> bool:
-        """This turn stopped something (a job, a GPU) or asked for a restart: nothing should start again unasked."""
+        """This turn stopped something (a job, a GPU) or asked for a restart: with the person present, nothing
+        should start again unasked. Autonomous mode never reads it: a stop there is one step of the work."""
         if not turn.message_id:
             return False
         return any(p.get("type") == "tool" and (p.get("tool") or {}).get("name", "").split("__")[-1] in self.STOPPING_TOOLS
@@ -706,20 +724,10 @@ class Runner:
                    if p.get("message_id") == turn.message_id)
 
     def _asked_person(self, turn: Turn) -> bool:
-        """The reply ends by asking the person something in plain text (not a question card)."""
+        """The reply's last line ends with a question mark (not a question card). It only decides whether one
+        reminder is sent; what the question says is never read."""
         tail = self._tail(turn)
         return tail.rstrip("*_` )").endswith("?")
-
-    # an offer of more work, not a decision anyone is waiting on ("Anything else you want me to try?")
-    OFFER = re.compile(r"(?i)\b(anything else|what else|is there anything|let me know|"
-                       r"what would you like (me to do )?next|what should i (do|try) next|want me to (do|try) "
-                       r"(anything|something) (else|more))\b")
-
-    def _offered_more(self, turn: Turn) -> bool:
-        """The reply's closing question only offers more work."""
-        tail = self._tail(turn)
-        last = re.split(r"(?<=[.!?])\s+", tail.rstrip("*_` )"))[-1]
-        return bool(self.OFFER.search(last))
 
     def _tail(self, turn: Turn) -> str:
         """The reply's last line."""
@@ -1201,6 +1209,8 @@ class Runner:
                        begin: Callable[[], None] | None = None) -> ToolResult:
         ctx = ToolContext(self.project, turn.session_id, turn.message_id or "", call_id, agent, part_id=part["id"],
                           loop=asyncio.get_running_loop())
+        if turn.guard.root is None:
+            turn.guard.root = getattr(self.project, "directory", None)
         refused = turn.guard.refusal(name, args)
         if not refused and self._out_of_time(turn.session_id):
             from opentrain.kernel import autonomy
@@ -1224,10 +1234,18 @@ class Runner:
             result = await run(tool, ctx, args, begin)
             if not tool.verbatim:  # its own words name operations: say them as verbs
                 result = ToolResult(speak(result.output), title=result.title, metadata=result.metadata)
-            if result.metadata.get("error") or result.metadata.get("wall"):  # a wall in shell output counts too
+            md = result.metadata
+            exited_ok = not (md.get("error") or md.get("exit") or md.get("timed_out"))
+            if md.get("error") or (md.get("wall") and not exited_ok):  # a wall: a command that failed on a key
                 note = self._failed(turn, name, args, result.output)
             else:
                 note = turn.guard.record(name, args, result.output, failed=False)
+                if md.get("wall"):  # a refused key in the output of a command that exited 0: the routes, as a hint
+                    from opentrain.kernel import walls
+
+                    if (kind := walls.wall(result.output)) and kind not in turn.walls:
+                        turn.walls.add(kind)
+                        note = "\n\n".join(x for x in (note, walls.hint(result.output)) if x)
             if note:  # a cycle, a failure streak or a wall: the reminder rides on its result, in the chat too
                 result = ToolResult(f"{result.output}\n\n{note}", title=result.title, metadata=result.metadata)
             self.store.update("part", part["id"], {"tool": {"state": "completed", "output": result.output,

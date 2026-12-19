@@ -176,34 +176,56 @@ def _sft_rows(path, n=200, words=400):
     return path
 
 
-def test_training_gpus_hold_the_model_and_go_soonest_to_finish_first_each_priced(tmp_path, monkeypatch):
+def test_training_gpus_hold_the_model_and_nothing_measured_lists_them_by_published_peak_with_a_range(tmp_path, monkeypatch):
     from opentrain.kernel.plugs import TrainSpec
-    from opentrain.recipes import hardware
     from opentrain.recipes.backends import modal_backend as mb
 
     # memory first: a GPU the run does not fit on is never offered
     assert "L40S" not in mb.train_gpu("Qwen/Qwen3-14B") and "L40S" in mb.train_gpu("Qwen/Qwen3-4B")
-    # then time to finish this run, start-up included: a long run starts on the fastest GPU, never the cheapest
+    # every GPU that holds it is priced, cheaper ones included; nothing measured: by published peak, highest first,
+    # each with a range from no speed-up to the peak ratio (no guessed speed), and nothing called dominated
     long = TrainSpec(base_model="Qwen/Qwen3-4B", data=_sft_rows(tmp_path / "long.jsonl", n=3000), epochs=3)
     q = mb.quote(long)
-    assert q["gpus"] == [o["gpu"] for o in q["options"]] == [o["gpu"] for o in sorted(q["options"],
-                                                                                    key=lambda o: o["minutes"])]
-    assert q["gpus"][0] == max(q["gpus"], key=lambda g: hardware.SPEED[g])
-    cheapest = min(q["options"], key=lambda o: o["usd"])["gpu"]
-    assert all(f"{o['gpu']} ~" in q["note"] for o in q["options"][1:]) and f"${q['options'][1]['usd']:.2f}" in q["note"]
-    # a short run: the long wait for a rare GPU is part of its time to finish
-    short = TrainSpec(base_model="Qwen/Qwen3-4B", data=_sft_rows(tmp_path / "short.jsonl", n=20, words=20))
-    assert mb.quote(short)["gpus"][0] != "B200"
+    assert q["gpus"] == [o["gpu"] for o in q["options"]]
+    peaks = [o["peak_tflops"] or 0 for o in q["options"]]
+    assert peaks == sorted(peaks, reverse=True)
+    assert all(not o["measured"] and not o["dominated"] and o["basis"].startswith("not measured")
+               and o["minutes_low"] <= o["minutes"] and o["usd_low"] <= o["usd"] for o in q["options"])
+    assert "no GPU chosen, fewer than two measured: the highest published peak of the GPUs that hold it" in q["note"]
+    assert all(f"{o['gpu']} ${o['usd_per_hour']:.2f}/h, peak" in q["note"] for o in q["options"])
+    assert q["usd_low"] == q["options"][0]["usd_low"] and q["usd"] >= q["options"][0]["usd"]  # held at the safe end
+    small = mb.quote(TrainSpec(base_model="Qwen/Qwen3.5-0.8B", data=_sft_rows(tmp_path / "s.jsonl", n=20, words=20),
+                               max_tokens=4096))
+    assert "L4" in small["gpus"]
     # the person's or agent's gpu= is that GPU, in their order
     chosen = mb.quote(TrainSpec(base_model="Qwen/Qwen3-4B", data=long.data, extra={"gpu": ["L40S", "H100"]}))
     assert chosen["gpus"] == ["L40S", "H100"] and "L40S (the GPU chosen)" in chosen["note"]
-    assert cheapest in q["gpus"]
     # launch starts on the quote's order
     monkeypatch.setattr(mb.ModalBackend, "available", lambda self: (True, "ready"))
     monkeypatch.setattr(mb.JobStore, "spawn", lambda self, module, jid: None)
     b = mb.ModalBackend(tmp_path / "state")
     jid = b.launch(long)
     assert json.loads(b.store.path(jid).read_text())["gpu"] == q["gpus"]
+
+
+def test_a_gpu_measured_for_this_model_is_priced_from_the_measurement(tmp_path, monkeypatch):
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes import measured
+    from opentrain.recipes.backends import modal_backend as mb
+
+    spec = TrainSpec(base_model="Qwen/Qwen3-4B", data=_sft_rows(tmp_path / "d.jsonl", n=400))
+    est = {o["gpu"]: o for o in mb.quote(spec)["options"]}
+
+    def best(base, method, per_row, gpus):
+        return {"gpu": "H100", "tokens_per_s": 1_000_000, "match": "exact", "evidence": "3 runs",
+                "band": 512, "runs": 3} if gpus == ["H100"] else None
+
+    monkeypatch.setattr(measured, "best", best)
+    q = mb.quote(spec)
+    h100 = next(o for o in q["options"] if o["gpu"] == "H100")
+    assert h100["measured"] and "measured 1,000,000 tokens/s" in h100["basis"] and h100["usd"] < est["H100"]["usd"]
+    assert "(measured" in q["note"] and q["gpus"] == [o["gpu"] for o in q["options"]]
+    assert not next(o for o in q["options"] if o["gpu"] == "L40S")["measured"]
 
 
 def test_a_model_of_unknown_size_is_placed_as_8b_and_the_quote_says_so(tmp_path):
@@ -222,14 +244,17 @@ def test_serving_gpus_come_from_what_the_model_holds_in_memory_and_split_over_se
     from opentrain.recipes.backends import batch_gen
     from opentrain.recipes.backends import modal_backend as mb
 
-    assert mb.serve_gpu("Qwen/Qwen2.5-1.5B-Instruct") == ["L40S", "A100-80GB", "H100"]  # smallest that holds it first
-    # the Hub's own bytes and shape: a 32B in bf16 with its KV cache passes 80 GB, so H200 first
+    fit = mb.serve_fit("Qwen/Qwen2.5-1.5B-Instruct")  # every GPU that holds it, by published peak, each priced
+    assert fit["gpus"][0] == "B200" and fit["gpus"][-1] == "L4" and "L4 $" in fit["note"]
+    assert f"starts on {fit['gpus'][0]} (highest peak; nothing measured)" in fit["note"]
+    # the Hub's own bytes and shape: a 32B in bf16 with its KV cache passes 80 GB: only H200 and B200 hold it
     _hub("acme/big-32b", params_b=32.8, weights_gb=65.5, layers=64, kv_heads=8, head_dim=128, context=40960)
     fit = mb.serve_fit("acme/big-32b")
-    assert fit["gpus"][0] == "H200" and "H100" not in fit["gpus"] and f"{65.5:.0f} GB of weights" in fit["note"]
+    assert set(fit["gpus"]) == {"B200", "H200"} and fit["gpus"][0] == "B200" and f"{65.5:.0f} GB of weights" in fit["note"]
     # the same model quantized to 4 bits fits one L40S
     _hub("acme/big-32b-awq", params_b=32.8, weights_gb=19.0, layers=64, kv_heads=8, head_dim=128, context=40960)
-    assert mb.serve_gpu("acme/big-32b-awq")[0] == "L40S"
+    awq = mb.serve_gpu("acme/big-32b-awq")
+    assert awq[0] == "B200" and "L40S" in awq  # highest peak first; the smaller ones that hold 19 GB stay listed
     # a model no one GPU holds is split, never sent to OOM
     _hub("acme/huge-235b", params_b=235.0, weights_gb=470.0, layers=94, kv_heads=4, head_dim=128, context=40960)
     fit = mb.serve_fit("acme/huge-235b")
@@ -270,20 +295,19 @@ def test_a_gpu_count_can_be_chosen_and_reaches_the_server_and_the_pod(monkeypatc
 # ------------------------------------------------------------------ how long the sampling methods sample
 
 
-def test_max_new_tokens_comes_from_measured_answer_lengths_and_rank_and_lr_stay_by_kind(tmp_path):
+def test_max_new_tokens_comes_from_measured_answer_lengths_else_a_plain_default(tmp_path):
     from opentrain.kernel.tools.data import answer_lengths
     from opentrain.recipes.defaults import gen_tokens, recipe
 
-    # a number grader with bare references is an "extract" task: rank and learning rate by kind, as before
     kw = {"grader": {"type": "number"}, "method": "rl"}
     plain = recipe("extract", 200, "Qwen/Qwen3-4B", **kw)
-    assert plain["extra"]["max_new_tokens"] == 96 and "by task kind" in plain["starting_points"]["extra"]
+    assert plain["extra"]["max_new_tokens"] == 512 and plain["defaulted"]["max_new_tokens"] == 512
     # the base model writes working before its number: its own answers size the samples, not the task kind
     worked = recipe("extract", 200, "Qwen/Qwen3-4B", answer_tokens=[180] * 90 + [300] * 10,
                     answers_from="Qwen/Qwen3-4B's own answers on gsm", **kw)
     assert worked["extra"]["max_new_tokens"] == 480  # 1.5 x 300, rounded up to 32
     assert (worked["lora_rank"], worked["learning_rate"]) == (plain["lora_rank"], plain["learning_rate"])
-    assert "own answers" in worked["starting_points"]["extra"]
+    assert "own answers" in worked["max_new_tokens_from"] and "max_new_tokens" not in worked["defaulted"]
     # references only: twice their length, at least 64
     assert gen_tokens("extract", [3, 4, 5])[0] == 64
     assert gen_tokens("answer", [200] * 20, "the reference answers of x")[0] == 416

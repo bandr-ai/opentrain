@@ -49,10 +49,10 @@ succeeds is a run of something else. If the ladder runs out, say so with the num
 
 ## Which GPU: cost to finish
 
-`recipe estimate` on modal lists minutes and dollars to finish on each GPU the run may use, from a passed
-smoke run's seconds per step when there is one. A GPU twice the price per hour that trains three times
-faster is cheaper and sooner. For a run over about 30 minutes, put its `preflight` line (cheapest and
-fastest) in the plan step's note, so the person can pick; otherwise take the pick and say which.
+`recipe estimate` on modal lists minutes and dollars to finish on each GPU the run may use: measured where a
+smoke run or an earlier run measured that GPU, else a range from the published peak compute (no guessed speed).
+A GPU twice the price per hour that trains three times faster is cheaper and sooner, which only a measurement
+shows. Its `hardware` field says where it starts and why; once two GPUs are measured it lists the trade-off.
 
 ## Reading the training curve (SFT)
 

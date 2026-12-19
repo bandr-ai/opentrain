@@ -198,7 +198,7 @@ def test_eval_run_and_gate(tmp_path):
     d = evals.decide(tmp_path, "echo", "scripted/good", "scripted/bad", min_rows=5)
     assert d["promote"] and len(d["fixed"]) == n
     d = evals.decide(tmp_path, "echo", "scripted/bad", "scripted/good", min_rows=5)
-    assert not d["promote"] and any("a gain under" in r for r in d["reasons"])
+    assert not d["promote"] and any("no gain" in r for r in d["reasons"])
     d = evals.decide(tmp_path, "echo", "scripted/bad", "scripted/good", min_rows=5, rule=Rule(regressions="none"))
     assert any("no row may regress" in r for r in d["reasons"])
     assert not evals.decide(tmp_path, "echo", "scripted/good", "scripted/bad", min_rows=10_000)["promote"]
@@ -332,6 +332,27 @@ def test_rows_that_errored_are_ungraded_and_left_out_of_the_score(tmp_path, monk
     assert bad and all(r["score"] is None and r["passed"] is None for r in bad)
     assert (s["errors"], s["graded"], s["rows"]) == (len(bad), len(rec["rows"]) - len(bad), len(rec["rows"]))
     assert s["mean_score"] == 1.0 and s["pass_rate"] == 1.0  # every row the model answered was right
+    assert s["grader_errors"] == 0 and "got no answer from the model, left out of both" in s["errors_note"]
+
+
+def test_rows_the_grader_failed_on_count_as_failures_in_the_pass_rate_and_are_said(tmp_path, monkeypatch):
+    """A model whose answers crash a script grader on a third of the rows reported its pass rate on the rest."""
+    from opentrain.evals.graders import GraderError
+
+    _say(tmp_path, "g")
+    _answers(monkeypatch)
+    real = evals.grade
+
+    def grade(spec, prompt, answer, ref, **kw):
+        if int(prompt.split()[-1]) % 3 == 0:
+            raise GraderError("the scoring script crashed on this answer")
+        return real(spec, prompt, answer, ref, **kw)
+
+    monkeypatch.setattr(evals, "grade", grade)
+    s = evals.run(tmp_path, tmp_path, "g", "m")["summary"]
+    assert s["grader_errors"] == s["errors"] > 0 and s["mean_score"] == 1.0  # the mean is over graded rows, said
+    assert s["pass_rate"] == round(s["graded"] / (s["graded"] + s["grader_errors"]), 4) < 1.0
+    assert "counted as failures in pass_rate" in s["errors_note"] and "left out of mean_score" in s["errors_note"]
 
 
 def test_a_cancelled_eval_is_not_saved_and_an_old_one_never_speaks_for_a_model(tmp_path):
@@ -373,7 +394,7 @@ def test_rows_only_the_baseline_could_not_grade_are_left_out_and_said(tmp_path, 
     assert not d["promote"] and any("graded for both" in r and "errored" in r for r in d["reasons"])
 
 
-def test_a_gain_under_five_points_does_not_promote(tmp_path, monkeypatch):
+def test_one_more_row_right_is_noise_by_default_and_under_a_size_the_person_set(tmp_path, monkeypatch):
     ds = _say(tmp_path, "t", 200)
     first = int(ds.heldout_rows("t")[0]["messages"][0]["content"].split()[-1])
     _answers(monkeypatch, right=lambda n: False)
@@ -381,8 +402,10 @@ def test_a_gain_under_five_points_does_not_promote(tmp_path, monkeypatch):
     _answers(monkeypatch, right=lambda n: n == first)  # one more row right out of about a hundred
     evals.run(tmp_path, tmp_path, "t", "cand")
     d = evals.decide(tmp_path, "t", "cand", "base", min_rows=5)
-    assert not d["promote"] and d["candidate_score"] > d["baseline_score"]
-    assert any("gain under 0.05" in r for r in d["reasons"])
+    assert not d["promote"] and d["candidate_score"] > d["baseline_score"] and d["min_gain"] == 0.0
+    assert any("it may be noise" in r for r in d["reasons"])  # no hidden size rule: chance decides
+    sized = evals.decide(tmp_path, "t", "cand", "base", min_rows=5, rule=Rule(min_gain=0.05, gain_set=True))
+    assert any("gain under 0.05" in r for r in sized["reasons"])
 
 
 def test_contains_rejects_a_blank_reference_and_a_short_one_must_stand_alone():

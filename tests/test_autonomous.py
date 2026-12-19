@@ -101,7 +101,8 @@ def test_a_stop_mid_plan_or_a_question_in_text_gets_pushed_on(live):
     assert len(nudges) == 1
 
 
-def test_an_agent_that_keeps_asking_nobody_is_pushed_on_again_but_capped(live):
+def test_an_agent_that_keeps_asking_nobody_gets_one_push_a_turn(live):
+    """What its question says is never read: a reply in words only to the push ends the turn."""
     from opentrain.kernel.plan import approve, set_plan
 
     c, s = _session(live, "a6q", [["Should I start training now?"]] * 12, **AUTO)
@@ -109,7 +110,7 @@ def test_an_agent_that_keeps_asking_nobody_is_pushed_on_again_but_capped(live):
     set_plan(p, s["id"], "sft", [STEP])
     approve(p, s["id"])
     _run(c, s["id"], "go")
-    assert 2 <= len(_synthetic(c, s["id"])) <= 6
+    assert len(_synthetic(c, s["id"])) == 1
 
 
 def test_a_finished_run_with_plan_steps_left_is_reminded_once_not_six_times(live):
@@ -168,14 +169,31 @@ def test_subagents_follow_their_parents_mode(live):
     assert autonomy.is_on(p, child["id"])
 
 
-def test_an_offer_of_more_after_the_work_is_done_is_not_nagged(live):
-    """2026-12-10 audit: "Shipped v2. Anything else you want me to try?" got six reminders a turn. A closing
-    offer of more work is not a question anyone is waiting on."""
+def test_a_closing_question_gets_one_push_a_turn_never_six(live):
+    """2026-12-10 audit: "Shipped v2. Anything else you want me to try?" got six reminders a turn. No phrase list
+    tells an offer from a question: one push, and the reply in words to it ends the turn."""
     c, s = _session(live, "a10", [["Shipped v2. Anything else you want me to try?"]] * 20, **AUTO)
     _run(c, s["id"], "go")
     _run(c, s["id"], "and now?")
-    assert _synthetic(c, s["id"]) == []
-    assert len(ScriptedProvider.named("a10").requests) == 2
+    assert len(_synthetic(c, s["id"])) == 2
+    assert len(ScriptedProvider.named("a10").requests) == 4
+
+
+def test_stopping_a_job_does_not_end_an_autonomous_run(live):
+    """A stuck run stopped with `job_stop` is a step of the work: the plan's steps left still get a push."""
+    from opentrain.kernel.plan import approve, set_plan
+    from opentrain.kernel.tool import Tool, schema
+
+    c, s = _session(live, "a10s", [[{"tool": "job_stop", "input": {"job_id": "j1"}}],
+                                   ["Stopped it; relaunching with a lower learning rate."], ["ok"]], **AUTO)
+    p, _ = _register(live, live.proj)
+    p.services["tools"].add(Tool("job_stop", "Stop.", schema({"job_id": {"type": "string"}}, ["job_id"]),
+                                 lambda ctx, job_id: {"stopped": job_id}))
+    set_plan(p, s["id"], "sft", [STEP])
+    approve(p, s["id"])
+    _run(c, s["id"], "go")
+    said = _synthetic(c, s["id"])
+    assert len(said) == 1 and "Autonomous mode is on" in said[0] and "say so in one line" not in said[0]
 
 
 def _fake_promote(live):

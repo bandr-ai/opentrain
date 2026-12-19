@@ -103,7 +103,7 @@ class Recipe:
     options: list[dict[str, Any]] = field(default_factory=list)
     """Choices only a measurement on this task settles, each with runnable candidates:
     ``{"choice": "base model" | "data" | "teacher style" | "method" | "framework" | <a setting>, "values": [...],
-    "why": ..., "compare": how to tell them apart cheaply}``. The recipe's own pick is the first value. The train
+    "why": ..., "compare": how to tell them apart}``. The recipe's own pick is the first value. The train
     agent pilots them when time allows, else trains the first; nothing here is run on its own."""
     unread: dict[str, str] = field(default_factory=dict)
     """Fields the recipe gave that the executor does not read (``training.reward``, a dataset's ``format``), each
@@ -373,6 +373,9 @@ def check(payload: dict[str, Any]) -> Recipe:
         asked_for = {"what": text(af.get("what"), "asked_for.what", "asked_for.what"), "main": main,
                      "instead": text(af.get("instead"), "asked_for.instead", "asked_for.instead", required=not main),
                      "url": link(af.get("url"), "asked_for.url") if af.get("url") else ""}
+        q = af.get("quotes")
+        if q:
+            asked_for["quotes"] = [str(x).strip() for x in ([q] if isinstance(q, str) else q) if str(x).strip()]
     bl = payload.get("baseline") or {}
     if bl and not isinstance(bl, dict):
         bl = {"option": _flat(bl)}

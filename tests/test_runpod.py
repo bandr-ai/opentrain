@@ -76,7 +76,8 @@ def test_recipes_pick_a_method_plan():
     gsm = ["Natalia sold 48/2 = <<48/2=24>>24 clips in May. Altogether she sold 48+24 = 72 clips. #### 72"] * 20
     assert task_kind({"type": "number"}, gsm) == "reason"
     r = recipe("reason", 7000, "Qwen/Qwen3-1.7B", grader={"type": "number"})
-    assert r["plan"] == ["sft", "opd", "rl", "rejection"] and r["method"] == "sft"
+    assert r["plan"] == ["sft", "opd", "rejection", "rl"] and r["method"] == "sft"  # what can run, not a ranking
+    assert r["defaulted"]["method"] == "sft"
     rl = recipe("reason", 7000, "Qwen/Qwen3-1.7B", grader={"type": "number"}, method="rl")
     assert rl["extra"]["grader"] == {"type": "number"} and rl["learning_rate"] < 1e-4
     assert recipe("reason", 7000, "Qwen/Qwen3-1.7B", method="opd")["extra"]["teacher"] == "Qwen/Qwen3-8B"
@@ -204,5 +205,25 @@ def test_a_chosen_train_gpu_list_launches_and_is_priced(keys, tmp_path, monkeypa
     spec = lambda g: TrainSpec(base_model="Qwen/Qwen3-1.7B", data=data, method="sft", extra={"gpu": g})  # noqa: E731
     job = b.launch(spec(["H100"]))
     assert json.loads(b.store.path(job).read_text())["gpu"] == ["H100"]
-    h100, l4 = b.estimate(spec(["H100"])), b.estimate(spec(["L4"]))
-    assert h100 / l4 == pytest.approx(rb.HOURLY["H100"] / rb.HOURLY["L4"], rel=0.05)
+    both = {o["gpu"]: o for o in rb.quote(spec(["H100", "L4"]))["options"]}  # each GPU priced for its own time
+    assert both["L4"]["minutes"] >= both["H100"]["minutes"]  # a lower published peak than the estimate's GPU: slowed
+    for g in ("H100", "L4"):
+        assert both[g]["usd"] == pytest.approx(rb.HOURLY[g] * both[g]["minutes"] / 60, rel=0.05)
+
+
+def test_with_no_gpu_chosen_and_nothing_measured_a_pod_starts_on_the_highest_published_peak(keys, tmp_path, monkeypatch):
+    data = tmp_path / "t.jsonl"
+    data.write_text("\n".join(json.dumps({"messages": [{"role": "user", "content": "q " * 60},
+                                                       {"role": "assistant", "content": "a " * 100}]})
+                              for _ in range(50)))
+    b = get_backend("runpod", tmp_path)
+    monkeypatch.setattr(b, "available", lambda: (True, "ok"))
+    monkeypatch.setattr(b.store, "spawn", lambda *a, **k: None)
+    spec = TrainSpec(base_model="Qwen/Qwen3.5-0.8B", data=data, method="sft", max_tokens=4096)
+    q = rb.quote(spec)
+    peaks = [o["peak_tflops"] or 0 for o in q["options"]]
+    assert q["gpus"] == [o["gpu"] for o in q["options"]] and peaks == sorted(peaks, reverse=True)
+    assert "L4" in q["gpus"] and "fewer than two measured: the highest published peak" in q["note"]
+    job = b.launch(spec)
+    assert json.loads(b.store.path(job).read_text())["gpu"] == q["gpus"]
+    assert b.estimate(spec) == q["usd"]

@@ -1322,21 +1322,27 @@ def _status(s: str, outcomes: list[list[dict] | Exception], kept: list[dict]) ->
     if clipped := sum(1 for r in kept if str(r.get("tldr") or r.get("snippet") or "").endswith("…")):
         out["clipped"] = clipped
     if notes := sorted({x for o in rows for x in getattr(o, "notes", [])}):
-        out["notes"] = [_clip(x, 120) for x in notes[:3]]
+        out["notes"] = [_clip(x, 120) for x in notes]
     return out
+
+
+MAX_QUERIES = 4
+"""Queries one search runs (each fans out to every source); the rest are dropped and named (``queries_dropped``)."""
 
 
 def search(queries: list[str], sources: list[str] | None = None, limit: int = 10, since: int | None = None,
            fetch: dict[str, Callable] | None = None, chase: Callable | None = None) -> dict[str, Any]:
     """Every query on every source at once; papers merged and ranked, then the papers most of them cite
     (``foundations``); practice kept as diverse leads (``_practice``). ``providers``: each source's status and
-    counts; ``unavailable`` (each source that failed a query, and why) and ``practice_dropped`` say what is missing."""
+    counts; ``unavailable`` (each source that failed a query, and why), ``practice_dropped`` and ``queries_dropped``
+    (past ``MAX_QUERIES``) say what is missing."""
     if chase is None and fetch is None:
         chase = foundations
     fetch = fetch or FETCH
     srcs = [s for s in (sources or DEFAULT) if s in fetch]
     per = max(5, min(12, limit))
-    jobs = [(s, qi, q) for qi, q in enumerate(queries[:4]) for s in srcs]
+    queries, over = list(queries[:MAX_QUERIES]), list(queries[MAX_QUERIES:])
+    jobs = [(s, qi, q) for qi, q in enumerate(queries) for s in srcs]
     found: dict[str, list[dict]] = {}
     buckets: dict[tuple[str, int], list[dict]] = {}
     outcomes: dict[str, list[list[dict] | Exception]] = {s: [] for s in srcs}
@@ -1372,7 +1378,8 @@ def search(queries: list[str], sources: list[str] | None = None, limit: int = 10
     providers = {s: _status(s, outcomes[s], [p for p in papers if s in p["sources"]] if s in PAPERS
                             else [x for x in practice if x["source"] == s]) for s in srcs}
     return {"papers": papers, "foundations": base or None, "practice": practice,
-            "practice_dropped": dropped or None, "providers": providers, "unavailable": errors or None}
+            "practice_dropped": dropped or None, "providers": providers, "unavailable": errors or None,
+            **({"queries_dropped": {"count": len(over), "queries": over}} if over else {})}
 
 
 # ---------------------------------------------------------------- read: outline first, then sections

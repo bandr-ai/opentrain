@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from opentrain.kernel import walls
-from opentrain.kernel.loop_guard import LoopGuard
+from opentrain.kernel.loop_guard import FAILS_ALLOWED, LoopGuard
 from opentrain.kernel.tools.command import unmeasured_cost
 
 
@@ -304,6 +304,59 @@ def test_the_shell_marks_a_wall_in_its_output(tmp_path):
     said = asyncio.run(_shell(ctx, "echo 'Error: The API key you provided is invalid.' >&2; exit 1"))
     assert said.metadata["wall"] == "key"
     assert "wall" not in asyncio.run(_shell(ctx, "python3 -c 'print(1)'")).metadata
+    # a warning in the output of a command that exited 0 is not a failure
+    ok = asyncio.run(_shell(ctx, "echo 'Warning: HF_TOKEN is not set; downloading anonymously'; echo 'accuracy 0.71'"))
+    assert "wall" not in ok.metadata and ok.metadata["exit"] == 0
+
+
+def test_a_shell_call_repeating_a_failure_is_refused_until_a_file_it_reads_changes(tmp_path):
+    """A key wall in a shell command whose error carries a timestamp ran 30 times with no refusal: shell was exempt
+    from the repeat guard because its script can be edited. Now the same command with the same files is refused
+    after the usual count, and an edit to a file it reads makes it a new input."""
+    import os
+
+    script = tmp_path / "train.py"
+    script.write_text("print(1)\n")
+    g = LoopGuard(root=tmp_path)
+    call = {"command": "python train.py 2>&1 | tail -50"}
+    ran = 0
+    for i in range(30):
+        if g.refusal("shell", call) is None:
+            ran += 1
+            g.record("shell", call, f"[12:00:{i:02d}] OPENAI_API_KEY is not set", failed=True)
+    assert ran == FAILS_ALLOWED and g.stop  # refused after the usual count; asking again ends the turn
+    g = LoopGuard(root=tmp_path)
+    for i in range(4):  # train.py edited between runs: each fails on another line, never refused
+        assert g.refusal("shell", call) is None
+        g.record("shell", call, f"Traceback: line {i}: NameError", failed=True)
+        script.write_text(f"print({i + 2})\n")
+        os.utime(script, ns=(10**18 + i, 10**18 + i))
+    (tmp_path / "data").mkdir()
+    (tmp_path / "run.sh").write_text("python train.py | tee run.log\n")
+    g.record("job_command", {"title": "t", "command": "bash run.sh"}, "Error: bad", failed=True)
+    g.record("job_command", {"title": "t", "command": "bash run.sh"}, "Error: bad", failed=True)
+    assert "already failed 2 times" in g.refusal("job_command", {"title": "t", "command": "bash run.sh"})
+    # what a failing run writes in its tree (a log, an output) does not make the same call new
+    (tmp_path / "run.log").write_text("Error: bad")
+    (tmp_path / "data" / "rows.jsonl").write_text("{}")
+    os.utime(tmp_path / "data" / "rows.jsonl", ns=(2 * 10**18, 2 * 10**18))
+    assert "already failed 2 times" in g.refusal("job_command", {"title": "t", "command": "bash run.sh"})
+    (tmp_path / "run.sh").write_text("python train.py --fixed | tee run.log\n")  # the script it names changed
+    os.utime(tmp_path / "run.sh", ns=(3 * 10**18, 3 * 10**18))
+    assert g.refusal("job_command", {"title": "t", "command": "bash run.sh"}) is None
+    for _ in range(2):
+        g.record("data_build", {"name": "x"}, "Error: bad", failed=True)
+    assert "already failed 2 times" in g.refusal("data_build", {"name": "x"})  # a tool call is refused as before
+
+
+def test_a_refused_key_is_a_wall_whatever_the_exit_code_a_missing_one_only_on_failure():
+    from opentrain.kernel.walls import shell_wall
+
+    assert shell_wall("python train.py 2>&1 | tail -5", "openai.AuthenticationError: 401 invalid api key",
+                      failed=False) == "key"
+    assert shell_wall("python eval.py", "Warning: HF_TOKEN is not set; downloading anonymously",
+                      failed=False) is None
+    assert shell_wall("python eval.py", "Error: HF_TOKEN is not set", failed=True) == "key"
 
 
 # ------------------------------------------------------------------ spend matches the bill

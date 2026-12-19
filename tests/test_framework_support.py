@@ -58,7 +58,7 @@ def test_an_unknown_model_gets_a_smoke_run_first_never_a_guess():
     s = S.support("acme/new-arch-7b", "modal")
     assert s.status == "check"
     said = s.said()
-    assert "smoke run is the cheap first look" in said and "auto_map" in said and "5.40.0" in said
+    assert "smoke run (a few steps) shows whether it does" in said and "auto_map" in said and "5.40.0" in said
     assert S.pinned_transformers() in said
     assert S.support("acme/nothing-known", "modal").status == "check"  # no size, no facts: a smoke run, not "works"
 

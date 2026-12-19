@@ -260,7 +260,7 @@ def check_target(target: str, state: Path | None = None) -> None:
                               "outside OpenTrain (a Hugging Face model or LoRA adapter, an adapter on the opentrain "
                               "Modal volume) become a version with `ship register` (source=, base_model=)")
     if "/" not in t:
-        raise CompletionError(f"{t!r} is not a model: use provider/model (e.g. modal/Qwen/Qwen3.5-4B) or a version (v3)")
+        raise CompletionError(f"{t!r} is not a model: use provider/model (e.g. modal/<org>/<model>) or a version (v3)")
     provider = t.split("/", 1)[0]
     if provider[:1].isupper() or provider in ("meta-llama", "mistralai", "deepseek-ai", "openai-community"):
         # a Hugging Face id (Qwen/..., meta-llama/...): no provider is named like that

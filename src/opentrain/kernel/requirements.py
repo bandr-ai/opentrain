@@ -11,8 +11,10 @@ One file per project, ``<state>/requirements.json``. Each entry is one thing the
 - ``ambiguous``: whether the words can fairly be read more than one way.
 - ``checks``: how the delivered model is tested against the words. Agents add checks; only OpenTrain's own
   checker records a result (``record_result``): ``check_delivered``, run when the report is built, compares each
-  check that carries a structured ``measure`` (``{metric, op, value}``, op one of < <= > >= or beats_base, value
-  in the recorded metric's own units) with the delivered model's recorded score of that metric. A check in words
+  check that carries a structured ``measure`` (``{metric, op, value, unit}``, op one of < <= > >= or beats_base,
+  value in the recorded metric's own units) with the delivered model's recorded score of that metric. Units are
+  compared as written, never converted or guessed: a value is compared only when the check and the test state the
+  same unit, else the check stays UNVERIFIED, saying why, so "under 5" in percent never passes against a fraction. A check in words
   only needs a judgment and stays UNVERIFIED; its words are never parsed for numbers.
 - ``built``: what each filed recipe builds for these words (``asked_for``/``meant``), so a recipe that builds
   another kind shows as an alternative against the quote, never as the thing asked for. Whether it was built
@@ -213,15 +215,13 @@ def swaps(asked_for: dict[str, Any] | None) -> bool:
 
 
 def built(project: Any, chat: str, recipe: str, asked_for: dict[str, Any], meant: dict[str, str],
-          by: str = "recipe") -> list[dict[str, Any]]:
-    """A filed recipe, against the quotes it answers: those that hold ``meant``'s term, else every current quote
-    of the chat. Each gets what the recipe builds (as asked, or an alternative) and its reading of the term."""
+          by: str = "recipe", ids: list[str] | None = None) -> list[dict[str, Any]]:
+    """A filed recipe, against the quotes it answers: the entries it names by id (``ids``, the recipe's
+    ``asked_for.quotes``). A recipe that names none answers none. Each gets what the recipe builds (as asked, or
+    an alternative) and its reading of the term."""
     rec = load(project)
-    current = [e for e in rec["entries"] if e.get("chat") == chat and not e.get("superseded_by")]
-    term = " ".join(_words((meant or {}).get("term", "")))
-    if term == "none":
-        term = ""
-    hit = [e for e in current if term and f" {term} " in f" {' '.join(_words(e['quote']))} "] or current
+    want = set(ids or [])
+    hit = [e for e in rec["entries"] if e.get("chat") == chat and not e.get("superseded_by") and e["id"] in want]
     now = time.time()
     for e in hit:
         if asked_for:
@@ -229,7 +229,7 @@ def built(project: Any, chat: str, recipe: str, asked_for: dict[str, Any], meant
             e["built"].append({"recipe": recipe, "what": asked_for.get("what", ""), "as_asked": not alt,
                                "instead": str(asked_for.get("instead") or "") if alt else "",
                                "url": asked_for.get("url", ""), "at": now})
-        if meant and meant.get("means") and term:
+        if meant and meant.get("means") and meant.get("term"):
             e["readings"].append({"reading": f"\u201c{meant['term']}\u201d: {meant['means']}",
                                   "source": meant.get("url", ""), "by": by, "at": now})
     if hit:
@@ -244,7 +244,8 @@ OPS = ("<", "<=", ">", ">=", "beats_base")
 
 
 def _measure(m: Any) -> dict[str, Any]:
-    """A check's structured measure: ``{metric, op, value}`` (``value`` not needed for beats_base)."""
+    """A check's structured measure: ``{metric, op, value, unit, test}`` (``value`` not needed for beats_base;
+    ``unit``, optional, what ``value`` is counted in; ``test``, optional, the frozen test it is read on)."""
     if not isinstance(m, dict) or not str(m.get("metric") or "").strip() or m.get("op") not in OPS:
         raise RequestError(f"measure is {{metric, op, value}}: op one of {', '.join(OPS)}, value a number in the "
                            "recorded metric's own units (not needed for beats_base)")
@@ -254,19 +255,22 @@ def _measure(m: Any) -> dict[str, Any]:
         if not isinstance(v, (int, float)) or isinstance(v, bool):
             raise RequestError("measure.value: a number in the recorded metric's own units")
         out["value"] = float(v)
+    if str(m.get("test") or "").strip():
+        out["test"] = str(m["test"]).strip()
+    if str(m.get("unit") or "").strip():
+        out["unit"] = " ".join(str(m["unit"]).split())[:40]
     return out
 
 
-_ROW_METRICS = {"pass rate": "pass_rate", "pass_rate": "pass_rate", "accuracy": "pass_rate", "score": "mean_score",
-                "mean_score": "mean_score"}
-"""What a per-row test's final records, by the names a measure may use."""
+_ROW_METRICS = {"pass_rate": "pass_rate", "mean_score": "mean_score"}
+"""What a per-row test's final records, by the names it records them under (no aliases: a measure names the
+recorded field)."""
 
 
 def _delivered(project: Any, chat: str) -> list[dict[str, Any]]:
-    """The delivered model's recorded scores: each frozen final's pick(s), with that final's bases; else
-    OpenTrain's own held-out evals of trained versions and its task evals in this chat."""
+    """The delivered model's recorded scores: each scored frozen final's pick(s), with that final's bases. Nothing
+    else stands in for them (another version's eval is not the delivered model's)."""
     from opentrain.evals.frozen import report
-    from opentrain.kernel.complete import is_version
 
     r = report(Path(project.state), chat)
     out = []
@@ -278,52 +282,80 @@ def _delivered(project: Any, chat: str) -> list[dict[str, Any]]:
         for m in f["picks"]:
             if s := f["scores"].get(m):
                 out.append({"model": m, "test": t["id"], "score": s, "bases": bases})
-    if not out:
-        for e in r["recorded"]["evals"]:
-            if is_version(e["model"]):
-                out.append({"model": e["model"], "test": e["dataset"], "score": e, "bases": {}})
-        for k in r["recorded"]["tasks"]:
-            out.append({"model": k["model"], "test": "tasks", "score": {"pass_rate": k["pass_rate"]}, "bases": {}})
     return out
 
 
-def _metrics(score: dict[str, Any]) -> dict[str, tuple[float, bool | None]]:
-    """A recorded score's metrics by name: (value, higher is better, or None when the record does not say)."""
+def _metrics(score: dict[str, Any]) -> dict[str, tuple[float, bool | None, str | None]]:
+    """A recorded score's metrics by name: (value, higher is better or None when the record does not say, the unit
+    the test records it in or None). A per-row test's pass rate and mean score are fractions from 0 to 1."""
+    if score.get("mismatch") or score.get("comparable") is False:
+        return {}  # a run that printed another metric or direction than the test froze: never compared
     if score.get("metric"):
         hib = score.get("higher_is_better")
-        return {str(score["metric"]).lower(): (float(score["value"]), hib if isinstance(hib, bool) else None)}
-    return {name: (float(score[k]), True) for name, k in _ROW_METRICS.items() if score.get(k) is not None}
+        return {str(score["metric"]).lower(): (float(score["value"]), hib if isinstance(hib, bool) else None,
+                                               score.get("unit") or None)}
+    return {name: (float(score[k]), True, "fraction") for name, k in _ROW_METRICS.items() if score.get(k) is not None}
+
+
+def _unit_clash(m: dict[str, Any], recorded: str | None) -> str | None:
+    """Why this check's value cannot be compared with this record: the check and the test do not state the same
+    unit (as written). Nothing is converted or guessed."""
+    if not recorded:
+        return (f"the test does not state the unit it records {m['metric']} in (a scorer test states it at the "
+                "freeze: scorer.unit)")
+    if not m.get("unit"):
+        return f"the check does not state its unit: the test records {m['metric']} in {recorded}"
+    if m["unit"].casefold() != recorded.casefold():
+        return (f"the check is in {m['unit']}, the test records {m['metric']} in {recorded}: restate the check's "
+                f"value in {recorded}")
+    return None
 
 
 def judge_check(check: Any, delivered: list[dict[str, Any]]) -> tuple[str, str]:
     """One check against the delivered model's recorded scores: (``pass``|``fail``|``unverified``, the numbers).
-    Only a check's structured ``measure`` is compared, on the recorded metric of exactly that name; a check in
+    Only a check's structured ``measure`` is compared, on the recorded metric of exactly that name (on its
+    ``test`` when it names one; else on every delivered test that records it, all of which must hold); a check in
     words, or a measure no recorded metric matches, stays unverified, saying so."""
     m = check.get("measure") if isinstance(check, dict) else None
     if not m:
         return "unverified", "needs a judgment: this check is in words, with no structured measure"
     if not delivered:
         return "unverified", "not checkable yet: no recorded score of a delivered model (no final scored)"
+    if m.get("test"):
+        delivered = [d for d in delivered if d["test"] == m["test"]]
+    if m["op"] != "beats_base":
+        thr, said, oks = m["value"], [], []
+        for d in delivered:
+            if (got := _metrics(d["score"]).get(m["metric"])) is None:
+                continue
+            if clash := _unit_clash(m, got[2]):
+                return "unverified", f"{d['model']} {m['metric']} {got[0]:.4g} on {d['test']}: {clash}"
+            value, unit = got[0], got[2]
+            oks.append({"<=": value <= thr, ">=": value >= thr, "<": value < thr, ">": value > thr}[m["op"]])
+            said.append(f"{d['model']} {m['metric']} {value:.4g} on {d['test']}")
+        if oks:
+            return ("pass" if all(oks) else "fail"), (f"{'; '.join(said)} (recorded), against {m['op']} {thr:g} "
+                                                      f"{unit}")
+        return "unverified", f"no recorded score of the delivered model names the metric {m['metric']!r}"
+    said, oks = [], []
     for d in delivered:
         mine = _metrics(d["score"])
         if m["metric"] not in mine:
             continue
-        value, way = mine[m["metric"]]
-        if m["op"] != "beats_base":
-            thr = m["value"]
-            ok = {"<=": value <= thr, ">=": value >= thr, "<": value < thr, ">": value > thr}[m["op"]]
-            return ("pass" if ok else "fail"), (f"{d['model']} {m['metric']} {value:.4g} on {d['test']} "
-                                                f"(recorded), against {m['op']} {thr:g}")
+        value, way, _ = mine[m["metric"]]
         if way is None:
             return "unverified", f"{m['metric']}: the record does not say whether higher or lower is better"
         from opentrain.evals.frozen import better
 
         res = [(b, bv[0], better(value, bv[0], way)) for b, s in d["bases"].items()
                if (bv := _metrics(s).get(m["metric"])) is not None]
-        if res and all(r[2] is not None for r in res):
-            ok = all(r[2] for r in res)
-            return ("pass" if ok else "fail"), (f"{d['model']} {m['metric']} {value:.4g} on {d['test']} against "
-                                                + ", ".join(f"{b} {v:.4g}" for b, v, _ in res))
+        if not res or any(r[2] is None for r in res):
+            continue
+        oks.append(all(r[2] for r in res))
+        said.append(f"{d['model']} {m['metric']} {value:.4g} on {d['test']} against "
+                    + ", ".join(f"{b} {v:.4g}" for b, v, _ in res))
+    if oks:  # every delivered pick, on every test that records it, must beat its bases
+        return ("pass" if all(oks) else "fail"), "; ".join(said)
     return "unverified", f"no recorded score of the delivered model names the metric {m['metric']!r}"
 
 

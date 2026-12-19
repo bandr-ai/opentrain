@@ -44,13 +44,13 @@ EXPLAIN = {
     "framework": "Whose training loop runs on the trainer: left out, the trainer's own; on modal also trl, art or skyrl.",
     "heldout": "Share of your tasks kept sealed: used only to score models, never trained on.",
     "eval cap": "How many times one chat may score a model on the sealed tasks (so nothing is tuned to them).",
-    "promote": "When a trained model may replace the current one. By default: higher on the sealed rows by at least 5 points (a quarter of the room left above a baseline past 80%), by more than chance gives 1 time in 20, lost rows weighed against fixed ones. Say 'no row may regress', 'chance 1 in 100' or 'gain of at least 2 points' to change it.",
+    "promote": "When a trained model may replace the current one. By default: higher on the sealed rows by more than chance gives 1 time in 20, lost rows weighed against fixed ones, with no size floor. Say 'no row may regress', 'chance 1 in 100' or 'gain of at least 2 points' to change it.",
     "data": "Whether your data may leave this machine.",
     "runtime": "What runs the coding agent during attempts: claude, codex or direct.",
     "provider": "For the direct runtime: an OpenAI-compatible URL or a named provider.",
     "serve": "Where a trained version answers.",
-    "serve gpu": "The default GPU that serves a chat's model for scoring and use (Modal, RunPod): one name or a fallback list, e.g. L40S or H100. A chat may pick its own. Left out: picked by model size.",
-    "train gpu": "The default GPU that trains (Modal, RunPod): one name or a fallback list, e.g. H100. A chat may pick its own. On Modal an H100 named here is that GPU exactly, never upgraded to an H200. Left out: picked by model size and method.",
+    "serve gpu": "The default GPU that serves a chat's model for scoring and use (Modal, RunPod): one name or a fallback list, e.g. L40S or H100. A chat may pick its own. Left out: the GPUs that hold the model, highest published peak first.",
+    "train gpu": "The default GPU that trains (Modal, RunPod): one name or a fallback list, e.g. H100. A chat may pick its own. On Modal an H100 named here is that GPU exactly, never upgraded to an H200. Left out: every GPU that holds the run is listed with its minutes and $, by published peak until two are measured, then by measured $ x minutes.",
     "watch": "Start a run by itself when this happens.",
 }
 ORDER = ("goal", "base model", "trainer", "models", "heldout", "eval cap", "promote", "data", "runtime",
@@ -136,10 +136,10 @@ class Trainfile:
     watch: Watch | None = None
     serve: str | None = None
     serve_gpu: str | None = None
-    """The GPU(s) that serve the model, in order of preference (``L40S or H100``); None: picked by model size.
+    """The GPU(s) that serve the model, in order of preference (``L40S or H100``); None: the GPUs that hold it, highest published peak first.
     ``serve_gpus`` gives the list."""
     train_gpu: str | None = None
-    """The GPU(s) that train, in order of preference (``H100``); None: picked by model size and method."""
+    """The GPU(s) that train, in order of preference (``H100``); None: every GPU that holds the run, by published peak until two are measured, then by measured $ x minutes."""
     provider: str | None = None
     """For the direct runtime: an OpenAI-compatible base URL or a named provider."""
     path: str | None = None
@@ -359,7 +359,7 @@ def for_project(directory: Path) -> Trainfile:
 
 def chat_choice(project: Any, session_id: str | None) -> dict[str, str]:
     """The trainer, base model and GPUs a chat chose (a subagent shares its parent's); empty before it chooses.
-    A GPU of ``auto`` means picked by model size, whatever the Trainfile's default."""
+    A GPU of ``auto`` means none chosen (the GPUs that hold it, in hardware.options' order), whatever the Trainfile's default."""
     if not session_id:
         return {}
     try:
@@ -394,7 +394,8 @@ def for_chat(project: Any, session_id: str | None) -> Trainfile:
 
 
 AUTO_GPU = ("auto", "default", "by size", "by model size")
-"""A chat's GPU choice that means: picked by model size (it overrides the Trainfile's default)."""
+"""A chat's GPU choice that means: none chosen, the GPUs that hold it in hardware.options' order (it overrides the Trainfile's
+default)."""
 
 
 NO_BASE_MODEL = ("no base model is chosen: in a chat, `recipe design` picks it; on the command line, name it with a "

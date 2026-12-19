@@ -8,7 +8,7 @@ Objectives:
     speed  median seconds on tasks both versions pass, with pass rate not lower
     cost   median tokens on tasks both pass, with pass rate not lower
     fix    the flagged tasks now pass, pass rate not lower
-    quality  the held-out pass rate rises by at least ``rule.floor`` (5 points, less near the top) and the exact
+    quality  the held-out pass rate rises by at least ``rule.floor`` (0 unless the person set a size) and the exact
            paired test (a sign test on the tasks that changed: fixed against regressed) says chance alone gives a gain
            this size at most as often as the bar allows (1 time in 20 by default); coding runs and any
            ``custom`` goal decide this way
@@ -194,13 +194,18 @@ def decide(
         summary[f"median_{attr}"] = b
         summary[f"current_median_{attr}"] = a
         if a is None or b is None:
-            gained = len(fixed) > 0
-            reasons.append(f"no {attr} on shared passes; " + ("more tasks pass" if gained else "nothing gained"))
+            gained = False  # no number to compare: a speed or cost gain is not shown (more passing tasks are quality)
+            reasons.append(f"no {attr} on shared passes: nothing to compare"
+                           + (f" ({len(fixed)} more tasks pass: a quality change, not {goal})" if fixed else ""))
         else:
             gain = (a - b) / a if a else 0.0
             summary["gain"] = round(gain, 4)
-            gained = gain >= min_gain or (len(fixed) > 0 and gain >= 0)
-            reasons.append(f"median {attr} {a:.4g} -> {b:.4g} ({gain:+.0%})")
+            # faster (or cheaper) beyond chance, by the paired test on each task's own numbers; a size floor only
+            # when the person set one
+            faster = paired_test([-y for _, y in pairs], [-x for x, _ in pairs], chance=rule.bar(tries))
+            summary.update(p=faster["p"], chance_bar=rule.bar(tries))
+            gained = gain > 0 and gain >= min_gain and faster["better"]
+            reasons.append(f"median {attr} {a:.4g} -> {b:.4g} ({gain:+.0%}; {luck(faster['p'])})")
         if not gained:
             ok = False
             reasons.append(f"not better on {goal}")

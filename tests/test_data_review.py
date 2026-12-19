@@ -109,7 +109,7 @@ def test_a_training_plan_starts_one_review_whose_verdict_lands_on_the_plan_and_w
     assert "Same data as the last review" in again["data_review"] and "not ready" in again["data_review"]
     assert len(_reviewers(project, s["id"])) == 1 and _review(c, s["id"])["verdict"] == "not_ready"
 
-    # new rows: a new review replaces the old verdict (here it only replies, and its reply is read)
+    # new rows: a new review replaces the old verdict (here it only replies: no verdict is read out of its words)
     from opentrain.data.datasets import Datasets
 
     Datasets(project.state).add("qa", _rows(10, start=100), heldout=0.0)
@@ -117,8 +117,10 @@ def test_a_training_plan_starts_one_review_whose_verdict_lands_on_the_plan_and_w
     ScriptedProvider.register("main", [[{"tool": "plan_set", "input": {"recipe": "sft", "steps": TRAIN}}], ["ok"]])
     c.post(f"/api/session/{s['id']}/prompt", {"text": "new data"})
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
-    new = _until(lambda: _review(c, s["id"]).get("verdict") == "ready" and _review(c, s["id"]))
-    assert "0 of 40 stub answers" in new["numbers"][0] and len(_reviewers(project, s["id"])) == 2
+    new = _until(lambda: _review(c, s["id"]).get("state") == "done" and _review(c, s["id"]).get("reply")
+                 and _review(c, s["id"]))
+    assert new.get("verdict") is None and "0 of 40 stub answers" in new["reply"]
+    assert len(_reviewers(project, s["id"])) == 2
 
 
 def test_a_review_that_runs_out_of_time_says_so_and_blocks_nothing(live):
@@ -185,12 +187,14 @@ def test_the_data_fingerprint_moves_with_the_data_not_the_price(tmp_path):
     assert review.fingerprint(p, "ses_a", rec) != before
 
 
-def test_a_reply_without_a_filed_verdict_is_read_from_its_first_line():
-    got = review.parse("**Not ready**\n- reference fails the grader on 6 of 20 rows\nChange: fix the graders' references")
-    assert got == {"verdict": "not_ready", "numbers": ["reference fails the grader on 6 of 20 rows"],
-                   "change": "fix the graders' references"}
-    assert review.parse("Can't tell\n- no base score recorded")["verdict"] == "cant_tell"
-    assert review.parse("I looked at the rows.") is None
+def test_a_reply_without_a_filed_verdict_is_handed_over_as_it_is_never_read_as_one():
+    """The old first-line read took "Not yet ready: 40% empty" for ready, right before paid training."""
+    for reply in ("Not yet ready: 40% of rows have empty answers", "Ready? No. 30% duplicates.",
+                  "I could not tell whether it is ready"):
+        r = {"state": "done", "verdict": None, "reply": reply}
+        assert review.line(r) == f"Data review: the reviewer filed no verdict. Its reply: {reply}"
+        assert "Nothing to change" not in review.for_builder(r) and "blocks nothing" in review.for_builder(r)
+    assert not hasattr(review, "parse")
 
 
 def test_the_verdict_reads_in_plain_words_and_never_says_it_blocks():
