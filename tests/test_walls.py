@@ -79,8 +79,9 @@ def test_a_missing_key_tool_or_dependency_is_a_wall(error, kind):
 
 def test_a_wall_comes_back_with_the_other_routes_this_machine_has(machine):
     h = walls.hint("SOMEVENDOR_API_KEY is not set")
-    assert "not the end of the goal" in h and "ANTHROPIC_API_KEY" in h and "claude-code" in h and "modal/" in h
-    assert "could not run only after these were tried" in h
+    assert "not the end of the step" in h and "ANTHROPIC_API_KEY" in h and "claude-code" in h and "modal/" in h
+    assert "SOMEVENDOR_API_KEY" not in h.split("other routes here:", 1)[1]  # the key that failed is not a route
+    assert "dropping the step is your call" in h and "evidence" not in h
     dep = walls.hint("ResolutionImpossible: x requires transformers<4.50")
     assert "own image" in dep and "run command" in dep  # the existing way to give a step its own environment
     assert walls.hint("ValueError: bad shape") is None
@@ -155,6 +156,154 @@ def test_a_failed_jobs_news_carries_the_routes_and_the_streak(tmp_path, machine)
         assert project.store.get("job", j["id"])["streak"] == {"kind": "import", "n": 3}
     finally:
         jobs.close()
+
+
+# ------------------------------------------------------------------ keys that work
+
+@pytest.fixture
+def keys(machine, monkeypatch):
+    """Three keys: one the provider accepts, one it refuses, one with no known check. The check is faked."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-good")
+    monkeypatch.setenv("FIREWORKS_API_KEY", "fw-dead")
+    from opentrain.kernel import integrations
+
+    on = {"anthropic", "fireworks", "modal"}
+    monkeypatch.setattr(integrations, "status", lambda iid: {"connected": iid in on})
+    asked: list[str] = []
+
+    def check(var, key):
+        asked.append(var)
+        return {"sk-good": "ok", "fw-dead": "invalid"}.get(key, "unchecked")
+
+    monkeypatch.setattr(walls, "check_key", check)
+    walls._checked.clear()
+    return asked
+
+
+def test_a_key_the_provider_refused_is_left_off_the_routes_and_named_invalid(keys):
+    caps = walls.capabilities()
+    text = "\n".join(walls.lines(caps))
+    routes = next(ln for ln in text.splitlines() if ln.startswith("- API keys"))
+    assert "ANTHROPIC_API_KEY" in routes and "FIREWORKS_API_KEY" not in routes
+    assert "SOMEVENDOR_API_KEY (present, unchecked)" in routes  # no known check: listed, marked unchecked
+    assert "FIREWORKS_API_KEY: invalid (the provider said so)" in text
+    assert sorted(keys) == ["ANTHROPIC_API_KEY", "FIREWORKS_API_KEY"]  # a key with no known check is not sent
+
+
+def test_each_key_is_checked_once_per_process_and_kept_on_disk_by_a_hash(keys):
+    walls.capabilities()
+    walls._cache.clear()  # the list is built again: the keys are not asked about again
+    walls.capabilities()
+    assert len(keys) == 2
+    from opentrain.kernel.home import home
+
+    kept = (home() / "key-checks.json").read_text()
+    assert "sk-good" not in kept and "fw-dead" not in kept and '"invalid"' in kept and '"ok"' in kept
+    walls._checked.clear()
+    walls._cache.clear()  # a new process: the answers come from disk
+    walls.capabilities()
+    assert len(keys) == 2  # a new process reads both answers from disk
+
+
+def test_a_slow_check_never_holds_the_list_up(machine, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
+    from opentrain.kernel import integrations
+
+    monkeypatch.setattr(integrations, "status", lambda iid: {"connected": iid == "openai"})
+    monkeypatch.setattr(walls, "KEY_WAIT_S", 0.2)
+    monkeypatch.setattr(walls, "check_key", lambda var, key: time.sleep(2) or "invalid")
+    walls._checked.clear()
+    t0 = time.monotonic()
+    caps = walls.capabilities()
+    assert time.monotonic() - t0 < 1.5 and "OPENAI_API_KEY" in caps["keys"] and "OPENAI_API_KEY" in caps["unchecked"]
+
+
+def test_the_real_check_reads_a_refusal_as_invalid_and_anything_else_as_unchecked(monkeypatch):
+    import io
+    import urllib.error
+
+    def refuse(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b""))
+
+    def down(req, timeout):
+        raise OSError("offline")
+
+    monkeypatch.setattr(walls.urllib.request, "urlopen", refuse)
+    assert walls.ask_provider("FIREWORKS_API_KEY", "fw") == "invalid"
+    monkeypatch.setattr(walls.urllib.request, "urlopen", down)
+    assert walls.ask_provider("FIREWORKS_API_KEY", "fw") == "unchecked"
+    assert walls.ask_provider("SOMEVENDOR_API_KEY", "x") == "unchecked"  # no known check: no call
+
+
+def test_the_claude_subscription_token_is_a_login_not_a_key(machine, monkeypatch):
+    from opentrain.kernel import integrations
+    from opentrain.kernel.engines import agents
+
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "tok")
+    monkeypatch.setitem(agents.AGENTS, "claude-code", SimpleNamespace(connected=lambda: (False, "")))
+    monkeypatch.setattr(integrations, "status", lambda iid: {"connected": iid == "claude_subscription"})
+    caps = walls.capabilities()
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in caps["keys"] and "claude-code (subscription token)" in caps["logins"]
+
+
+# ------------------------------------------------------------------ reroute, don't drop
+
+def test_a_refused_key_gets_the_steps_other_routes_without_it(keys):
+    h = walls.hint("HTTP 401 from api.fireworks.ai: The API key you provided is invalid")
+    assert "FIREWORKS_API_KEY, which the provider refused" in h
+    routes = h.split("other routes here:", 1)[1]
+    assert "FIREWORKS_API_KEY" not in routes and "ANTHROPIC_API_KEY" in routes
+    assert "claude-code" in routes and "modal/<hf id>" in routes  # a login and an open model on the GPU account
+    assert "one plain sentence" in h
+
+
+def test_a_missing_tool_gets_places_to_run_it_not_model_routes(machine, monkeypatch):
+    monkeypatch.setattr(walls.shutil, "which", lambda name: "/usr/bin/docker")
+    walls._cache.clear()
+    h = walls.hint("bash: sox: command not found")
+    assert "a missing tool (sox)" in h and "`run command` with `image`/`pip` on modal" in h and "Docker" in h
+    assert "API keys" not in h and "coding-agent logins" not in h
+
+
+# ------------------------------------------------------------------ shell output counts as a wall
+
+@pytest.mark.parametrize(("command", "output", "kind"), [
+    ("python gen.py", "openai.AuthenticationError: The API key you provided is invalid.", "key"),
+    ("curl -s https://api.example.com/v1/x", '{"error": {"code": 401, "message": "Unauthorized: bad token"}}', "key"),
+    ("python gen.py", "Traceback ...\nRuntimeError: FIREWORKS_API_KEY is not set", "key"),
+    ("python gen.py", "HTTP 403 Forbidden: this key cannot access the model", "key"),
+    ("sox a.wav b.wav", "bash: sox: command not found", "tool"),
+    ("python train.py", "step 401/500 loss 0.31", None),
+    ("python train.py", "reading OPENAI_API_KEY from the environment", None),
+    ("grep -rn 'invalid' src | head", "src/x.py:3: raise ValueError('The API key you provided is invalid')", None),
+    ("cat notes.md", "If you see 401 Unauthorized, the token expired.", None),
+])
+def test_auth_and_missing_key_errors_in_shell_output_are_walls(command, output, kind):
+    assert walls.shell_wall(command, output) == kind
+
+
+def test_streaks_group_by_the_key_not_the_wording():
+    g = LoopGuard()
+    outs = ["Error code: 401 - FIREWORKS_API_KEY invalid", "fireworks.ai answered 403: token unauthorized",
+            "The API key you provided is invalid (api.fireworks.ai, request 8f3a)"]
+    notes = [g.record("shell", {"command": f"python gen.py --n {i}"}, o, failed=True) for i, o in enumerate(outs)]
+    assert notes[:2] == [None, None] and "(key: FIREWORKS_API_KEY)" in notes[2]
+    assert walls.signature("bash: sox: command not found") == walls.signature("/bin/sh: 1: sox: not found")
+    assert walls.signature("bash: sox: command not found") != walls.signature("bash: ffmpeg: command not found")
+
+
+def test_the_shell_marks_a_wall_in_its_output(tmp_path):
+    import asyncio
+
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.tools.general import _shell
+
+    project = Project(tmp_path, state=tmp_path / "state")
+    ctx = SimpleNamespace(project=project, agent=SimpleNamespace(name="train"), progress=lambda **k: None,
+                          session_id="s", call_id="c")
+    said = asyncio.run(_shell(ctx, "echo 'Error: The API key you provided is invalid.' >&2; exit 1"))
+    assert said.metadata["wall"] == "key"
+    assert "wall" not in asyncio.run(_shell(ctx, "python3 -c 'print(1)'")).metadata
 
 
 # ------------------------------------------------------------------ spend matches the bill

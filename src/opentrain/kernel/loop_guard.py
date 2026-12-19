@@ -11,9 +11,10 @@ Three things, per turn:
 - Watching a running job (its status or log while it still runs, or ``sleep`` in the shell) gets one reminder
   at the third check and ends the turn at the sixth: the job wakes the agent when it ends. On 2026-12-08 an
   engine checked one eval 84 times, re-sending ~100k tokens each time.
-- Failures of the same kind in a row from one tool (``walls.signature``: same failure class, or the same error
-  with only numbers, paths or names changed) get one note at the ``walls.STREAK``th: change approach. The streak
-  is kept in ``streak_hits`` for the loop to record. The call still runs; nothing is refused for it.
+- Failures of the same kind in a row from one tool (``walls.signature``: the same key or missing tool, the same
+  failure class, or the same error with only numbers, paths or names changed; a wall in shell output counts as a
+  failure) get one note at the ``walls.STREAK``th: change approach. The streak is kept in ``streak_hits`` for
+  the loop to record. The call still runs; nothing is refused for it.
 """
 
 from __future__ import annotations

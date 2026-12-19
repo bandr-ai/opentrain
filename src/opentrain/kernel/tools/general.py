@@ -95,8 +95,14 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
         out += (f"\n[this command left processes running in the background; OpenTrain follows them as job {left}: "
                 "it shows in Live and Runs, `jobs stop` ends them, and you are told when they finish. Do not poll it. "
                 "Next time start long work with `run command`, which also tracks progress and cost]")
+    from opentrain.kernel.walls import shell_wall
+
+    # a refused or missing key, or a missing command, in the output is a wall like a tool's: the loop gives the
+    # other routes and counts it toward a failure streak (``walls.shell_wall``)
+    wall = shell_wall(command, out)
     return ToolResult(out + (f"\n[exit code {code}]" if code else ""), title=description or command[:80],
-                      metadata={"exit": code, "timed_out": timed_out, **({"job_id": left} if left else {})})
+                      metadata={"exit": code, "timed_out": timed_out, **({"job_id": left} if left else {}),
+                                **({"wall": wall} if wall else {})})
 
 
 def reaches_sealed(project: Any, command: str, cwd: Path) -> bool:
