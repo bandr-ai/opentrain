@@ -354,12 +354,17 @@ def test_the_custom_rung_trains_on_decontaminated_rows_and_declares_them_to_the_
     declared with the version, so the gate checks the held-out rows against it (not "trained outside OpenTrain,
     unknown")."""
     from opentrain.data.datasets import Datasets, prompt_text
+    from opentrain.evals import graders
     from opentrain.evals.registry import Registry
     from opentrain.kernel.tools import data as D
     from opentrain.kernel.tools import train as T
     from opentrain.recipes.service import _freeze_declared
 
     monkeypatch.setattr(complete_mod, "_provider", _provider("Be brief."))
+    # rows this long are scored by a judge: a fake one (exact match), so no judge model needs to be installed
+    monkeypatch.setattr(graders, "_judge", lambda spec, prompt, answer, reference, thr, default_model: graders.Grade(
+        float((answer or "").strip() == (reference or "").strip()),
+        (answer or "").strip() == (reference or "").strip(), ""))
     _file_design(ladder)
     ds = Datasets(ladder.project.state)
     rows = [{"question": f"item {i}: " + " ".join(f"word{i}x{j}" for j in range(16)), "answer": f"yes-{i}"}

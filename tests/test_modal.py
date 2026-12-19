@@ -18,8 +18,9 @@ def test_sizes_pick_gpus():
     assert mb.device_gpu("NVIDIA A100-SXM4-80GB") == "A100-80GB" and mb.device_gpu("NVIDIA L40S") == "L40S"
     small = mb.serve_gpu("Qwen/Qwen2.5-1.5B-Instruct")
     assert small[0] == "B200" and small[-1] == "L4"  # fastest first; the cheap ones that hold it stay listed
-    with pytest.raises(mb.ModalError):
-        mb.train_gpu("meta-llama/Llama-3.3-70B-Instruct")
+    # the memory estimate is a rule of thumb: past one GPU it warns and runs on the biggest, never refuses
+    assert mb.train_gpu("meta-llama/Llama-3.3-70B-Instruct") == [mb.TRAIN_GPUS[-1]]
+    assert "rule of thumb" in mb.fit_warning("meta-llama/Llama-3.3-70B-Instruct", "sft")
 
 
 def test_examples_become_prompt_completion_pairs():

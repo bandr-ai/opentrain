@@ -35,6 +35,8 @@ from opentrain.serve.gpus import ModalWatch
 
 TAIL = 15  # log lines handed to the agent when the job ends
 REMOTE_POLL = 60.0  # seconds between looks at what a detached launch left running on the provider
+REMOTE_UP = "remote_up"
+"""The warning kind for a finished command whose app is still up on the provider (said once)."""
 
 
 def _alive(pid: int, group: bool) -> bool:
@@ -266,6 +268,41 @@ def _ended_remote(rem: dict[str, Any], seconds: float) -> str:
             "relying on it")
 
 
+def measured_cost(cost_usd: Any, usd_per_hour: Any, expected_minutes: Any, seconds: float) -> tuple[float, str]:
+    """What a finished job is booked at before the provider's bill can be read: its run time at ``usd_per_hour``,
+    else at the hourly price its own quote implies (``cost_usd`` over ``expected_minutes``), so a job that crashed
+    in a minute is not booked at its whole estimate. With neither rate, the estimate. Returns the dollars and how
+    they were counted."""
+    took = f"{seconds / 60:.1f} min"
+    if isinstance(usd_per_hour, (int, float)) and usd_per_hour > 0:
+        return round(usd_per_hour * seconds / 3600, 4), f"{took} at ${usd_per_hour:g}/h"
+    if isinstance(cost_usd, (int, float)) and cost_usd > 0 and isinstance(expected_minutes, (int, float)) \
+            and expected_minutes > 0:
+        per_h = cost_usd / expected_minutes * 60
+        return (round(per_h * seconds / 3600, 4),
+                f"{took} at ${per_h:.2f}/h, the rate its ${cost_usd:g} quote for {expected_minutes:g} min implies")
+    return round(float(cost_usd or 0.0), 4), "its estimate (no rate to measure it by)"
+
+
+def _billed_seconds(t0: float, done_at: float | None, busy_at_done: float, watch: ModalWatch | None) -> float:
+    """The seconds a finished job is booked for: while its command ran, all of them; after it finished (what it
+    left on the provider was held), only those its apps had containers running, when its watch saw them (a deployed
+    server idle at zero containers bills nothing), else all of them."""
+    now = time.time()
+    if done_at is None:
+        return now - t0
+    if watch is not None and watch.claimed and watch.sampled_at is not None:
+        return (done_at - t0) + max(0.0, watch.busy_s - busy_at_done)
+    return now - t0
+
+
+def _remote_up(job: JobContext, apps: str, seconds: float, cancel_command: str | None) -> None:
+    """The command finished but what it started on the provider is still up: said once, in plain words."""
+    stop = (f"`jobs stop {job.job_id}` (runs its cancel_command)" if cancel_command else f"`jobs stop {job.job_id}`")
+    job.warn(REMOTE_UP, f"its command finished after {seconds / 60:.0f} min; {apps} it started is still up on the "
+                        f"provider and bills until it stops. {stop} or `opentrain gpus --stop` ends it")
+
+
 def _late(job: JobContext, expected_minutes: Any, seconds: float) -> None:
     """Past its expected run time (and 2x, 4x): the agent and the person are told once each. Never a stop."""
     from opentrain.kernel.failures import over_time
@@ -359,7 +396,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     lin = mj.lineage(cwd, fp, found, parent, where_)
     remote_ckpt = f"{output_dir} on the {mj.VOLUME} Modal volume" if managed else None
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
-    step = _plan_step(ctx, "command") if paid else None
+    step = _plan_step(ctx, "command", command=command, cwd=cwd) if paid else None
     ledger, rid = _record(ctx, cost_usd, title)
     # ``cost_source`` names who bills it (the provider); the figure is still OpenTrain's estimate until something
     # measures it (cost_command, the provider's bill). Marking it with the provider's name made it look billed,
@@ -400,6 +437,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         stop_meter = job.meter(usd_per_hour / 3600) if usd_per_hour and not cost_command else (lambda: None)
         t0, code, pos = time.time(), None, 0
         remote: tuple[str, str] | None = None
+        done_at: float | None = None
+        busy_at_done = 0.0
 
         def _cancel(pid: int, group: bool) -> None:
             try:
@@ -414,7 +453,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             _bill()
             if watch is not None:
                 watch.check()
-            _late(job, expected_minutes, time.time() - t0)
+            if done_at is None:  # once the command finished, it is not running late: what it left up is said apart
+                _late(job, expected_minutes, time.time() - t0)
             if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
                 job.stop(f"stopped at its timeout ({timeout_minutes:g} min) {where(job.jobs.get(job.job_id))}. "
                          "Raise timeout_minutes and run it again, or resume it from its last save.")
@@ -459,6 +499,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     # cancel_command stops it). Only the first ends it well, and only when it can be seen.
                     job.log("the command finished; what it started keeps running until it stops on the provider, "
                             "the timeout or a cancel (then cancel_command stops it)")
+                    done_at = time.time()
+                    busy_at_done = watch.busy_s if watch is not None else 0.0
+                    job.note(command_done_at=done_at)  # not "running" any more: no quiet or late warnings
                     looked = time.time()
                     while not job.cancel_event.is_set():
                         _check()
@@ -470,6 +513,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                                 remote = st
                                 job.log(f"{st[0]} is {st[1]} on the provider")
                                 break
+                            if st:
+                                _remote_up(job, f"Modal app {st[0]} ({st[1]})", done_at - t0, cancel_command)
                         time.sleep(1)
                     if job.cancel_event.is_set():
                         cancel_remote(cancel_command, cwd, job.log)
@@ -503,14 +548,17 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     job.note(modal_apps=watch.claimed)  # the billing reconcile replaces the estimate with their bill
             if billed:  # what the biller says, not the estimate
                 spent = round(billed[0], 4)
-            elif usd_per_hour:
-                spent = round(usd_per_hour * (time.time() - t0) / 3600, 4)
-            else:  # apps it started still bill after it: the whole estimate stands for them
-                spent = (cost_usd or 0.0) if still_up else unmeasured_cost(cost_usd, expected_minutes, time.time() - t0)
+            else:  # measured here: an estimate until the provider's bill is read (billing.reconcile)
+                spent, how = measured_cost(cost_usd, usd_per_hour, expected_minutes,
+                                           _billed_seconds(t0, done_at, busy_at_done, watch))
+                if spent and paid:
+                    job.log(f"booked ${spent:.2f} for now: {how}. It is an estimate; the provider's bill replaces "
+                            "it once it can be read")
             if spent:
-                job.cost(spent, (cost_source or "billed") if billed else (source or "estimate"), final=True)
+                # the agent's cost_source names who reports cost_command's figure; anything else is an estimate
+                job.cost(spent, (cost_source or "billed") if billed else "estimate", final=True)
             if ledger is not None and rid:
-                ledger.settle(rid, spent)
+                ledger.settle(rid, spent, estimate=not billed)
         prog.tick()
         if code:
             raise RuntimeError(_with_report(f"exit code {code}. Last log lines:\n"
@@ -571,6 +619,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                        "it ends." if managed else f" Its output folder ($OT_OUT) is {local_out}.")
     if missing := unsafe_image(command, cwd):
         started.output += " " + missing
+    if paid and (builtin := builtin_note(ctx)):
+        started.output += " " + builtin
     return started
 
 
@@ -644,6 +694,66 @@ def _checkpoint(output_dir: str | None, local_out: Path, cwd: Path) -> str | Non
         return str(local_out) if any(local_out.iterdir()) else None
     except OSError:
         return None
+
+
+NOTE_KEY = "builtin_trainer_note"
+"""Session metadata: the recipe the built-in-trainer note was last given for, so a chat hears it once per recipe."""
+
+
+def builtin_note(ctx: ToolContext) -> str | None:
+    """Paid script work in a chat whose filed recipe ``run dataset`` trains on this trainer: what the built-in
+    trainer already handles, once per chat and recipe. A fact beside the result, never a refusal: the script runs."""
+    try:
+        return _builtin_note(ctx)
+    except Exception:  # noqa: BLE001 - a note beside a result is never why the result fails
+        return None
+
+
+def _builtin_note(ctx: ToolContext) -> str | None:
+    from opentrain.kernel.plan import root_session
+    from opentrain.kernel.tools.data import _tf, designed_framework, filed_design
+    from opentrain.recipes import frameworks as F
+
+    design = filed_design(ctx)
+    if not design:
+        return None
+    t = design.get("training") or {}
+    method = str(t.get("method") or design.get("method") or "").lower()
+    tf = _tf(ctx)
+    fw = designed_framework(t) or str(getattr(tf, "framework", "") or "") or F.NATIVE.get(tf.trainer, "own")
+    try:
+        cap = F.capabilities(fw, tf.trainer)
+    except ValueError:  # a framework OpenTrain has no spec for: run dataset cannot train it
+        return None
+    if cap is None or method not in cap.methods:
+        return None
+    base = str(design.get("base_model") or tf.base_model or "")
+    key = "|".join((str(design.get("id") or ""), method, base, fw, tf.trainer))
+    root = root_session(ctx.project, ctx.session_id)
+    meta = (ctx.project.session(root) or {}).get("metadata") or {}
+    if meta.get(NOTE_KEY) == key:
+        return None
+    ctx.project.store.update("session", root, {"metadata": {NOTE_KEY: key}})
+    opts = [o for o in cap.options.get(method, ()) if o not in ("packages", "kernels")]
+    every = F.EVERY_RUN.get(tf.trainer, ())
+    handles = [f"the known-crash settings (`{SAFE_ENV_CODE}`)",
+               "a LoRA adapter the evaluator and vLLM load",
+               "a smoke run first (`smoke: true`: seconds per step and memory, for cents)"]
+    if every:
+        handles.append("pinned package versions and the kernel check")
+    pick = F.DEFAULT.get(tf.trainer)
+    if pick and not (designed_framework(t) or getattr(tf, "framework", "")) and (dc := F.capabilities(pick, tf.trainer)) and method in dc.methods:
+        handles.append(f"{pick} as the default framework, set up as its docs say, with the own loop as fallback")
+    if opts:
+        handles.append("the recipe settings " + ", ".join(opts))
+    who = f", framework {fw}" if fw != F.NATIVE.get(tf.trainer) else ""
+    from opentrain.recipes.models import turn_end_fact
+
+    fact = turn_end_fact(base, tf.trainer) if base else None  # measured on the base model's own weights
+    return (f"Note: this recipe's method ({method} on {base or 'the chat model'}{who}) runs on trainer {tf.trainer} "
+            f"with `run dataset`, which already handles {'; '.join(handles)}. A script has to do these itself; if it "
+            f"does, put the same settings in its image and check its adapter loads on the served model. The script "
+            "runs as asked." + (f" {fact}" if fact else ""))
 
 
 def _report(j: dict[str, Any], cwd: Path, project: Any) -> str:
@@ -760,7 +870,11 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                         remote = st
                         job.log(f"{st[0]} is {st[1]} on the provider")
                         break
-                _late(job, j.get("expected_minutes"), time.time() - t0)
+                    if st:
+                        job.note(command_done_at=j.get("command_done_at") or time.time())
+                        _remote_up(job, f"Modal app {st[0]} ({st[1]})", time.time() - t0, j.get("cancel_command"))
+                if _alive(pid, group):  # a finished command whose app is still up is not running late
+                    _late(job, j.get("expected_minutes"), time.time() - t0)
                 if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
                     # also when it passed while the server was down: the first look stops it
                     job.stop(f"stopped at its timeout {where(j)}. Raise timeout_minutes and run "
@@ -780,14 +894,13 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
             prog.tick()
         finally:
             stop_meter()
-            spent = (round(per_hour * (time.time() - t0) / 3600, 4)
-                     if per_hour else unmeasured_cost(estimate, j.get("expected_minutes"), time.time() - t0))
+            spent, _how = measured_cost(estimate, per_hour, j.get("expected_minutes"), time.time() - t0)
             if spent:
-                job.cost(spent, "estimate", final=True)
+                job.cost(spent, "estimate", final=True)  # measured here: the provider's bill replaces it
             if j.get("reservation"):
                 from opentrain.kernel.spend import Ledger
 
-                Ledger(project.state).settle(j["reservation"], spent)
+                Ledger(project.state).settle(j["reservation"], spent, estimate=True)
         return {"exit": None, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
                 **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
 

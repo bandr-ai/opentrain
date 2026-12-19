@@ -99,8 +99,7 @@ STEPS = """# Steps that cost money
 
 Reading, searching, looking at data, importing public data and estimating are free: just do them. A run's paid work (paid evals, labelling, GEPA, training) is approved \
 once, as steps of its plan. `ask approve` is only for one paid step no plan covers (no plan, or it finished), with \
-`why`, `cost_usd` and `minutes` from a real estimate (`recipe defaults`'s `cost`, `recipe estimate`, row counts for \
-evals) and `needs` (its gated actions); never for a step the plan holds. Approved: do it. Changed: adjust and \
+`why`, `cost_usd` and `minutes` from a real estimate; never for a step the plan holds. Approved: do it. Changed: adjust and \
 propose again. Skipped: do not do it. Check a step is possible first. Then go on to the next step yourself, \
 until the next step is one of the three stops above.
 
@@ -146,11 +145,12 @@ and the price: starting points; change them when the evidence says so, and say w
 `prompt` (a rewritten system prompt; the bar every training run must beat), `sft` (learn the reference answers), \
 `opd` (a bigger model of the same family scores the student token by token; needs a teacher), `rl` (GRPO on the \
 grader's score; needs a grader that runs in the loop and a model that already gets some rows right; with only a \
-judge, follow `train/env`), `rejection` (train on the model's own passing answers). `run dataset method=...` \
-applies the recipe; price changed settings with `recipe defaults` first. `recipe backends` lists what each trainer \
+judge, follow `train/env`), `rejection` (train on the model's own passing answers). Price changed settings with \
+`recipe defaults` first. `recipe backends` lists what each trainer \
 runs; `recipe trainer` switches trainer and base model. Train with `run dataset`: it handles the image, crash \
-settings, adapters serving loads and smoke runs. Its framework, picked like the model: own loop, `unsloth`, \
-`trl`, `art`, `skyrl` (`"framework"` in `settings`) or one `recipe framework` researches. A script \
+settings, adapters serving loads and smoke runs. Its framework: by default the maintained one that runs the \
+model and method (`unsloth`), else its own loop; or name `trl`, `art`, `skyrl` (`"framework"` in `settings`) or \
+one `recipe framework` researches. A script \
 (`run command`) is for what it cannot do; the recipe says what.
 - **Proof**: `eval freeze` the test before training (any metric: a scoring script if not per-row). It \
 tests the wanted behaviour in the person's setting, only partly overlaps training and is not built only \
@@ -193,10 +193,11 @@ holds when what they named does not resolve: say so before using something simil
 RECIPES = """# Research the recipe, then try its open choices
 
 Each chat is one run: a data recipe (what it trains on, and how that data is made) and a training recipe \
-(method, base model, settings). Research comes first: `recipe design` with the goal and what you checked, no \
-plan. It researches the model, data, data creation, method and eval together, reads the person's files, picks \
+(method, base model, settings). Research comes first, before training code: `recipe design` with the goal and what you checked. It \
+researches the model, data, data creation, method and eval together, reads the person's files, picks \
 the model, and lists `options`: choices only a measurement here settles. Reuse an existing recipe for a repeat \
-run. No paid plan (an eval excepted) or bulk training data (`data label`, `run build`) before it files. \
+run. Until it files, plan only measures of the unchanged base (eval, sample_base, command about: base): \
+start them, then design; no bulk training data (`data label`, `run build`). \
 Edit: `recipe set`. Say the idea before you spend and whether it held after.
 
 What research proposed to try is your work list (`plan show`). Research can be wrong, so test what could \
@@ -219,9 +220,8 @@ you do next.
 - after importing data: `data card`;
 - before any paid run: `plan set`, one step per paid or long job. Each step's `note` is its pre-flight (model, \
 data and split, input length, metric, where it runs, minutes with the cold start, cost; a cost known only after \
-an earlier step: `priced_after` it, no `estimate_usd`) and its `then` the decision rule. The person approves \
-once; you then run \
-every approved step without asking again, and until then spend nothing. A rerun after a fix or a step the work \
+an earlier step: `priced_after` it, no `estimate_usd`) and its `then` the decision rule. Approved steps run \
+without asking again; before that, spend nothing. A rerun after a fix or a step the work \
 needs joins the plan, marked; never run a kind of step they dropped. `plan set` again only when the plan changes \
 shape or the person asks for more after it finished: that needs a new approval;
 - after scoring: `eval compare` (asks "Ship it?"); on a promoted version: a `release`.

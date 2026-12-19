@@ -162,7 +162,7 @@ def _with_library(module: str, package: str, code: str, path: Path, limit: int,
 
 def _parsed(out: str) -> tuple[list[dict[str, Any]], int]:
     """A reader's output: how many rows the table has, then one row a line."""
-    lines = [ln for ln in jsonl.lines(out) if ln.strip()]
+    lines = [ln for ln in jsonl.lines(out) if ln.strip()]  # newlines only: a row may hold U+2028
     return [json.loads(ln) for ln in lines[1:]], int(json.loads(lines[0])) if lines else 0
 
 

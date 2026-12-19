@@ -338,6 +338,30 @@ STEP_FIELDS = ("id", "kind", "label", "title", "note", "estimate_usd", "minutes"
 result's ``ignored``, never dropped silently."""
 ABOUT = ("base", "version")
 TRAINS = ("train", "ladder", "prompt", "sample_version")
+MEASURES = ("eval", "sample_base")
+"""Step kinds that only measure a model as it is (a score, the untrained base model's attempts): never training."""
+
+
+def measures(step: dict[str, Any], steps: list[dict[str, Any]] | None = None) -> bool:
+    """The step only measures the unchanged base model, or scores a model: an eval, the base model trying training
+    tasks, or a command step planned ``about: base`` (a script that scores or samples the untrained model: its
+    baseline, how many usable samples a prompt format gives). Read from what the step is, never its label; a step
+    added to run one again is what the step it runs again is (``of``). Nothing that trains is one."""
+    kind = step.get("kind")
+    if kind in TRAINS:
+        return False
+    if kind in MEASURES or (kind == "command" and step.get("about") == "base"):
+        return True
+    of = next((x for x in steps or [] if x.get("id") == step.get("of") and x is not step), None)
+    return of is not None and measures(of, [x for x in steps or [] if x is not step])
+
+
+def step_measures(project: Any, sid: str, step_id: str) -> bool:
+    """The chat's plan step ``step_id`` only measures (``measures``)."""
+    rec = _record(project, sid) or {}
+    steps = rec.get("steps") or []
+    step = next((s for s in steps if s.get("id") == step_id), None)
+    return step is not None and measures(step, steps)
 GOES_OUT = re.compile(r"^(promote|serve|publish(?: public)? [\w.-]+/[\w.-]+)$")
 
 
@@ -826,8 +850,9 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
     from opentrain.kernel import review
 
     checked = review.shown(rec.get("review"))
+    for_ids = set((rec.get("review") or {}).get("steps") or ())  # the steps it reviewed, a paid script's included
     for st in steps:  # the data review's verdict sits beside each step that trains on the data
-        if checked and st["kind"] in review.TRAINING_KINDS and not st.get("skipped"):
+        if checked and not st.get("skipped") and (st["kind"] in review.TRAINING_KINDS or st["id"] in for_ids):
             st["review"] = checked
     for st in steps:  # each planned step's cost over all its runs (its own and its reruns'), beside its estimate
         if not st.get("of"):

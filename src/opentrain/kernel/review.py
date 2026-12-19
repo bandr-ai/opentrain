@@ -1,9 +1,12 @@
 """A second look at the training data before paid training, by an agent that did not build it.
 
-When the agent sets a plan with a paid training step, a review starts by itself: the ``review`` agent, in a
-session of its own with fresh context, gets the recipe, where the training and eval data are, and how answers
-are graded, decides what to measure (free checks only: ``data measure``, reading rows, grading a few answers)
-and files a verdict: ready, not ready or can't tell, with its numbers and one line on what to change.
+When the agent sets a plan with a paid training step and there is training data to look at (a dataset, tasks,
+traces, or a data file a training step names), a review starts by itself: the ``review`` agent, in a session of
+its own with fresh context, gets the recipe, where the training and eval data are, and how answers are graded,
+decides what to measure (free checks only: ``data measure``, reading rows, grading a few answers) and files a
+verdict: ready, not ready or can't tell, with its numbers and one line on what to change. With no data yet
+(a script will build it), the review waits and starts when the first training step runs, with the files and
+the command that step names, instead of reporting that there is nothing to see.
 
 The verdict is put on the plan, beside each training step, and reaches the builder as a reminder when the
 review ends. It never blocks anything: the plan's approval works as it always did, nobody waits for it, and a
@@ -46,8 +49,34 @@ def minutes(project: Any) -> float:
         return MINUTES
 
 
-def training_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [s for s in steps or [] if s.get("kind") in TRAINING_KINDS and not s.get("skipped")]
+SCRIPT_KIND = "command"
+"""A plan step that runs a script: when it is paid and the chat's recipe trains a model, it trains on the data too."""
+
+
+def training_steps(steps: list[dict[str, Any]], scripts_train: bool = False) -> list[dict[str, Any]]:
+    """The plan's steps that train on the data; with ``scripts_train`` (the chat's recipe trains a model) also its
+    paid script steps, the way a script that trains the recipe's model gets the same look as ``run dataset``."""
+    return [s for s in steps or [] if not s.get("skipped") and (
+        s.get("kind") in TRAINING_KINDS
+        or (scripts_train and s.get("kind") == SCRIPT_KIND and float(s.get("estimate_usd") or 0) > 0))]
+
+
+def recipe_trains(project: Any, root: str) -> bool:
+    """The chat's filed recipe trains a model: its method is a training one (not ``prompt``, which trains no
+    weights), a built-in one or its own script's."""
+    from opentrain.recipes.defaults import METHODS
+
+    try:
+        design = (((project.session(root) or {}).get("metadata") or {}).get("recipe_design") or {}).get("recipe") or {}
+    except Exception:  # noqa: BLE001 - no chat behind it: nothing filed
+        return False
+    method = str((design.get("training") or {}).get("method") or design.get("method") or "").lower()
+    return bool(method) and method != "prompt" and (method in METHODS or method == "custom")
+
+
+def reviewed_steps(project: Any, root: str, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The steps a review is for in this chat."""
+    return training_steps(steps, scripts_train=recipe_trains(project, root))
 
 
 # ------------------------------------------------------------------ what data the plan trains on
@@ -99,6 +128,54 @@ def data_signature(project: Any, root: str, rec: dict[str, Any]) -> dict[str, An
 def fingerprint(project: Any, root: str, rec: dict[str, Any]) -> str:
     sig = json.dumps(data_signature(project, root, rec), sort_keys=True, default=str)
     return hashlib.sha256(sig.encode()).hexdigest()[:16]
+
+
+DATA_FILES = (".jsonl", ".json", ".csv", ".tsv", ".parquet", ".arrow", ".txt")
+"""What a data file a training step names looks like: rows in a file, not the script that reads them."""
+
+
+def named_files(project: Any, texts: list[str], cwd: Path | None = None) -> list[str]:
+    """The data files in the project these texts name (a step's label or note, a command line), as paths
+    relative to the project folder, read from where the text points (``cwd``, else the project folder). Sealed
+    files and OpenTrain's own record are never among them."""
+    import re
+
+    from opentrain.kernel.tools.paths import sealed
+
+    root = Path(project.directory).resolve()
+    out = []
+    for text in texts:
+        for tok in re.findall(r"[\w~./-][\w~./=-]*", text or ""):
+            tok = tok.split("=", 1)[-1].rstrip(".,;:")
+            if Path(tok).suffix.lower() not in DATA_FILES:
+                continue
+            for base in dict.fromkeys([Path(cwd).resolve() if cwd else root, root]):
+                p = (base / Path(tok).expanduser()).resolve()
+                try:
+                    rel = p.relative_to(root)
+                except ValueError:
+                    continue
+                if p.is_file() and not sealed(project, p) and rel.parts[:1] != (Path(project.state).name,):
+                    out.append(str(rel))
+                    break
+    return list(dict.fromkeys(out))
+
+
+def step_files(project: Any, rec: dict[str, Any], steps: list[dict[str, Any]]) -> list[str]:
+    """The data files the plan's training steps (their label and note) and its brief's data line name."""
+    texts = [str(s.get(k) or "") for s in steps for k in ("label", "note")]
+    texts.append(str((rec.get("brief") or {}).get("data") or ""))
+    return named_files(project, texts)
+
+
+def has_data(project: Any, root: str, rec: dict[str, Any]) -> bool:
+    """There is training data to review: a dataset with rows, coding tasks, the person's traces, or a data file
+    a training step names. A plan set before any of these exist has nothing a review could look at."""
+    sig = data_signature(project, root, rec)
+    if any((v.get("train") or [0])[0] for v in sig["datasets"].values()) or any(sig["tasks"].values()) \
+            or (sig.get("traces") or [0])[0]:
+        return True
+    return bool(step_files(project, rec, reviewed_steps(project, root, rec.get("steps") or [])))
 
 
 # ------------------------------------------------------------------ the record on the plan
@@ -163,6 +240,9 @@ def line(review: dict[str, Any] | None) -> str:
     state = review.get("state")
     if state == "running":
         return "Data review running: a separate agent is checking the training data. Nothing waits for it."
+    if state == "waiting":
+        return ("Data review waits for the training data: none exists yet, so it starts by itself when the first "
+                "training step runs, with the files that step names.")
     if state == "failed":
         return f"Review could not run: {review.get('why') or 'no reason recorded'}."
     if review.get("verdict") not in VERDICTS:
@@ -177,7 +257,7 @@ def line(review: dict[str, Any] | None) -> str:
 def for_builder(review: dict[str, Any] | None) -> str:
     """What the builder reads when the review ends (the job's reminder) or in the plan's tool result."""
     text = line(review)
-    if not review or review.get("state") == "running":
+    if not review or review.get("state") in ("running", "waiting"):
         return text
     if review.get("state") == "failed":
         return text + " Nothing is blocked: the plan goes on as it is."
@@ -217,13 +297,20 @@ def on_plan(project: Any, sid: str) -> str | None:
 def _on_plan(project: Any, root: str) -> str | None:
     """Under the start lock: the same data keeps its review; changed data replaces a running one."""
     rec = _plan(project, root)
-    if rec is None or not training_steps(rec.get("steps") or []):
+    if rec is None or not reviewed_steps(project, root, rec.get("steps") or []):
         return None
     limit = minutes(project)
     if limit <= 0:
         return None
-    fp = fingerprint(project, root, rec)
     old = rec.get("review") or {}
+    if not has_data(project, root, rec):  # nothing to look at yet: the first training step starts it
+        if old.get("state") in ("running", "done"):
+            return for_builder(old)
+        waiting = {"state": "waiting", "at": time.time(), "token": f"wt{time.time_ns()}",
+                   "steps": [s["id"] for s in reviewed_steps(project, root, rec.get("steps") or [])]}
+        _put(project, root, waiting)
+        return for_builder(waiting)
+    fp = fingerprint(project, root, rec)
     if old.get("fingerprint") == fp and old.get("state") in ("running", "done"):
         return ("Same data as the last review, so it was not reviewed again. " + for_builder(old))
     if old.get("state") == "running" and old.get("job_id"):  # the data changed under it: it is replaced
@@ -234,7 +321,39 @@ def _on_plan(project: Any, root: str) -> str | None:
     return start(project, root, rec, fp, limit)
 
 
-def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float) -> str:
+def on_step(project: Any, sid: str, step_id: str, command: str | None = None, cwd: Path | None = None) -> str | None:
+    """A paid job is starting for plan step ``step_id``: when it trains and the plan's review waited for data
+    (the plan was set before any existed), the review starts now, with the data files and the command this step
+    names. Returns a line for the job's result, or None. Never raises, never waits."""
+    from opentrain.kernel.plan import root_session
+    from opentrain.kernel.store import lock_for
+
+    try:
+        root = root_session(project, sid)
+        with lock_for(f"review-start:{root}"):
+            rec = _plan(project, root)
+            old = (rec or {}).get("review") or {}
+            if rec is None or old.get("state") != "waiting":
+                return None
+            steps = reviewed_steps(project, root, rec.get("steps") or [])
+            step = next((s for s in steps if s["id"] == step_id), None)
+            if step is None:
+                of = next((s for s in rec.get("steps") or [] if s["id"] == step_id), {})
+                step = next((s for s in steps if s["id"] == of.get("of")), None)
+            limit = minutes(project)
+            if step is None or limit <= 0:
+                return None
+            files = named_files(project, [command or "", str(step.get("label") or ""), str(step.get("note") or "")],
+                                cwd)
+            at = {"label": step.get("label") or step["kind"], "command": (command or "")[:600], "files": files}
+            return start(project, root, rec, fingerprint(project, root, rec), limit, at)
+    except Exception as exc:  # noqa: BLE001 - a review is never a reason a job fails
+        log.exception("data review did not start at the training step")
+        return f"Review could not run: {type(exc).__name__}: {exc}. Nothing is blocked."
+
+
+def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float,
+          at_step: dict[str, Any] | None = None) -> str:
     agents = project.services["agents"]
     a = agents.find(AGENT)
     if a is None:
@@ -244,9 +363,9 @@ def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float) -
                                    parent_id=root)
     token = f"rv{time.time_ns()}"
     review = {"state": "running", "fingerprint": fp, "token": token, "session_id": child["id"], "at": time.time(),
-              "steps": [s["id"] for s in training_steps(rec.get("steps") or [])], "minutes": limit}
+              "steps": [s["id"] for s in reviewed_steps(project, root, rec.get("steps") or [])], "minutes": limit}
     _put(project, root, review)
-    text = brief(project, root, rec)
+    text = brief(project, root, rec, at_step)
 
     def work(job: Any) -> dict[str, Any]:
         return follow(project, root, token, child["id"], text, limit, job)
@@ -330,7 +449,7 @@ def cut_by_restart(project: Any, job: dict[str, Any]) -> None:
 # ------------------------------------------------------------------ the brief
 
 
-def brief(project: Any, root: str, rec: dict[str, Any]) -> str:
+def brief(project: Any, root: str, rec: dict[str, Any], at_step: dict[str, Any] | None = None) -> str:
     """What the reviewer starts from: the plan's training, the recipe and what it needs from the data, where
     the training and eval data are and how answers are graded. What to check is the reviewer's call."""
     from opentrain.data.datasets import Datasets
@@ -343,7 +462,7 @@ def brief(project: Any, root: str, rec: dict[str, Any]) -> str:
     design = (meta.get("recipe_design") or {}).get("recipe") or {}
     training = (get(project, root).get("training") or {})
     tf = trainfile.for_chat(project, root)
-    steps = training_steps(rec.get("steps") or [])
+    steps = reviewed_steps(project, root, rec.get("steps") or [])
     lines = ["Data review brief. Training is planned; check the data it trains on, then file your verdict.", ""]
     if rec.get("goal"):
         lines.append(f"Goal: {rec['goal']}")
@@ -375,5 +494,14 @@ def brief(project: Any, root: str, rec: dict[str, Any]) -> str:
     if train.ids() or sealed.ids():
         lines.append(f"Coding tasks: {len(train.ids())} training tasks, {len(sealed.ids())} sealed; each is graded "
                      "by its tests")
-    lines += ["", "Start with `data measure` (free). File with `data review_file`, then reply in under 120 words."]
+    files = list(dict.fromkeys([*(at_step or {}).get("files", []), *step_files(project, rec, steps)]))
+    if at_step:
+        lines.append(f"The first training step is starting now: {at_step['label']}"
+                     + (f"; it runs: {at_step['command']}" if at_step.get("command") else "")
+                     + ". Its data is what this command reads: find it from the command and the scripts it runs.")
+    if files:
+        lines.append("Training data files the plan names (read them yourself: `read`, `grep`; `data measure` "
+                     "covers imported datasets only): " + ", ".join(files))
+    lines += ["", "Start with `data measure` (free) for imported data. File with `data review_file`, then reply in "
+              "under 120 words."]
     return "\n".join(lines)

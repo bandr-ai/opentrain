@@ -279,11 +279,104 @@ def describe_thinking(model_id: str, thinking: bool | None) -> str:
 
 
 def request_extra(model_id: str, thinking: bool | None = False) -> dict[str, Any]:
-    """Chat-request fields for this model on vLLM (``chat_template_kwargs``). Reasoning models run with
-    thinking off unless asked: a version is served with the thinking setting it was trained and scored with
-    (``version_thinking``); the coding student is trained on transcripts without a thinking block."""
+    """Chat-request fields for this model on vLLM (``chat_template_kwargs``, ``stop_token_ids``). Reasoning models run
+    with thinking off unless asked: a version is served with the thinking setting it was trained and scored with
+    (``version_thinking``); the coding student is trained on transcripts without a thinking block. A model whose
+    tokenizer does not stop at its own turn end (base models) stops there too (``turn_end_ids``)."""
     kw = chat_template_kwargs(model_id, thinking)
-    return {"chat_template_kwargs": kw} if kw else {}
+    stops = turn_end_ids(model_id)
+    return {**({"chat_template_kwargs": kw} if kw else {}), **({"stop_token_ids": stops} if stops else {})}
+
+
+def turn_end_ids(model_id: str) -> list[int]:
+    """The token the model's chat template ends a turn with, when its tokenizer's end token is another one (a base
+    model ends text, not turns): read once from the Hub's tokenizer_config.json and cached. ``[]`` when they are
+    the same, or nothing could be read."""
+    from opentrain.recipes.backends.gpu_train import turn_end
+
+    model_id = (model_id or "").split(":")[0].strip().strip("/")
+    if not model_id or "/" not in model_id:
+        return []
+    path = _cache(model_id, "turn_end")
+    if path.is_file():
+        try:
+            return list(json.loads(path.read_text()))
+        except ValueError:
+            pass
+    try:
+        cfg = _fetch(f"{HF}/{urllib.parse.quote(model_id, safe='/')}/resolve/main/tokenizer_config.json")
+    except (urllib.error.HTTPError, OSError, ValueError):
+        return []
+    added = (cfg or {}).get("added_tokens_decoder") or {}
+    specials = {int(i): str(t.get("content") or "") for i, t in added.items() if isinstance(t, dict) and t.get("special")}
+    eos = cfg.get("eos_token")
+    eos = eos.get("content") if isinstance(eos, dict) else eos
+    eos_ids = {i for i, t in specials.items() if t == eos}
+    out = turn_end(cfg.get("chat_template") or "", specials, eos_ids)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out))
+    return out
+
+
+def turn_end_row(model_id: str) -> dict[str, Any] | None:
+    """Whether the model's chat-template turn-end token has an untrained output row (``gpu_train.measure_turn_end``:
+    its norm against the vocabulary's median, and whether it is a copy of a never-used row), measured from the Hub
+    without downloading the model: the safetensors index and header, then HTTP range reads of only the rows it
+    needs. Cached like ``turn_end_ids``. None when the template has no turn-end token or nothing could be read."""
+    from opentrain.recipes.backends import gpu_train
+
+    model_id = (model_id or "").split(":")[0].strip().strip("/")
+    if not model_id or "/" not in model_id:
+        return None
+    path = _cache(model_id, "turn_end_row")
+    if path.is_file():
+        try:
+            return json.loads(path.read_text()) or None
+        except ValueError:
+            pass
+    try:
+        cfg = _fetch(f"{HF}/{urllib.parse.quote(model_id, safe='/')}/resolve/main/tokenizer_config.json")
+    except (urllib.error.HTTPError, OSError, ValueError):
+        return None
+    added = (cfg or {}).get("added_tokens_decoder") or {}
+    specials = {int(i): str(t.get("content") or "") for i, t in added.items() if isinstance(t, dict) and t.get("special")}
+    eos = cfg.get("eos_token")
+    eos = eos.get("content") if isinstance(eos, dict) else eos
+    turn = gpu_train.turn_end(cfg.get("chat_template") or "", specials, set())
+    facts = {"specials": specials, "eos": next((i for i, t in specials.items() if t == eos), None),
+             "turn_end": turn[0] if turn else None, "regular": min((int(i) for i in added), default=0)}
+    try:
+        get_json, get_bytes = gpu_train.hub_reader(model_id)
+        out = gpu_train.measure_turn_end(facts, get_json=get_json, get_bytes=get_bytes)
+    except (OSError, ValueError, KeyError, IndexError) as exc:  # unreachable, or a checkpoint it cannot read
+        if isinstance(exc, OSError):
+            return None  # not cached: the next look tries again
+        out = None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out or {}))
+    return out
+
+
+def turn_end_fact(model_id: str, trainer: str | None = None) -> str | None:
+    """One line for the agent when the base model's turn-end row is untrained (``turn_end_row``), else None: what
+    was measured and the two known fixes, for scripts that train it their own way. Only for a self-hosted trainer
+    (``trainer``: None means unknown, so checked), whose loops apply the eos fix and read the Hub's checkpoint."""
+    if trainer is not None and trainer not in SELF_HOSTED:
+        return None
+    try:
+        v = turn_end_row(model_id)
+    except Exception:  # noqa: BLE001 - a fact beside a result, never the reason it fails
+        return None
+    from opentrain.recipes.backends.gpu_train import turn_end_note
+
+    note = turn_end_note(v)
+    if not note:
+        return None
+    fixes = (f"`run dataset` ends answers' targets on {v['eos']} instead; a script must do the same, or train that "
+             "row" if v.get("eos_trained") else "a script must train that row")
+    return (f"Measured: {note[0].upper()}{note[1:]}, so LoRA alone rarely learns to emit it and generations run "
+            f"on to max tokens. {fixes} (e.g. PEFT trainable tokens; vLLM then needs merged weights). Check a few "
+            "generations stop before a long run.")
 
 
 def version_thinking(version: Any) -> bool | None:

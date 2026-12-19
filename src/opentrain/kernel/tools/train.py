@@ -55,22 +55,45 @@ def need_model(ctx: ToolContext) -> Any:
     return tf
 
 
-NOT_RECIPE_FIRST = ("eval",)
-"""The one paid step kind that does not wait for the recipe: an eval only measures a model. Everything else
-(training, data a model or teacher writes, a command or script, a server) comes after the recipe, which picks the
-model, the data and the method; a command is in that list because a script can train."""
+MEASURE_FIRST = ("Before it files, a plan holds only steps that measure the unchanged base model: an eval, "
+                 "sample_base, or a command step with about: base (a script that scores or samples the untrained "
+                 "model, such as its baseline or which prompt format gives usable samples). Plan and run those now "
+                 "so they run while the research does, and plan the rest after the recipe files")
 
 
-def needs_recipe_first(ctx: ToolContext, kinds: list[str]) -> str | None:
-    """Why these steps cannot be planned or proposed yet (the chat has no designed recipe), else None."""
-    early = sorted({k for k in kinds if k and k not in NOT_RECIPE_FIRST})
+def needs_recipe_first(ctx: ToolContext, steps: list[Any]) -> str | None:
+    """Why these steps cannot be planned or proposed yet (the chat has no designed recipe), else None. A step that
+    only measures the unchanged base model does not wait (``plan.measures``): its numbers are what the recipe and
+    the run start from. Everything else (training, data a model or teacher writes, a command or script not
+    declared about the base, a server) comes after the recipe, which picks the model, the data and the method; a
+    command is in that list because a script can train. ``steps``: plan steps, or bare kinds."""
+    from opentrain.kernel.plan import measures
+
+    rows = [s if isinstance(s, dict) else {"kind": str(s or "")} for s in steps or []]
+    early = [s for s in rows if s.get("kind") and not measures(s)]
     sid = getattr(ctx, "session_id", None)
     if not early or not sid or has_recipe(ctx.project, sid):
         return None
     from opentrain.kernel import trainfile
 
-    return f"Not planned: {', '.join(early)} {'comes' if len(early) == 1 else 'come'} after the recipe. " + \
-        trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + "."
+    names = list(dict.fromkeys(f"{s['kind']}" + (f" ({s.get('label') or s.get('title')})"
+                                                  if s.get("label") or s.get("title") else "") for s in early))
+    return (f"Not planned: {', '.join(names)} {'comes' if len(names) == 1 else 'come'} after the recipe. "
+            + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ". " + MEASURE_FIRST + ".")
+
+
+def measures_only(ctx: ToolContext, step: str) -> None:
+    """Before the chat's recipe files, a paid job runs only for a plan step that measures (``plan.measures``):
+    the plan gate's half of ``needs_recipe_first``, so a step planned some other way never trains early."""
+    from opentrain.kernel.plan import step_measures
+
+    sid = getattr(ctx, "session_id", None)
+    if not step or not sid or has_recipe(ctx.project, sid) or step_measures(ctx.project, sid, step):
+        return
+    from opentrain.kernel import trainfile
+
+    raise ToolError("Not run: this job is for a plan step that is not a measurement, and it comes after the "
+                    "recipe. " + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ". " + MEASURE_FIRST)
 
 
 def after_recipe(ctx: ToolContext, what: str) -> None:
@@ -110,11 +133,13 @@ def tf_run_id(ctx: ToolContext) -> str | None:
 
 
 def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | None = None,
-               spend: str | None = None, usd: float | None = None) -> str:
+               spend: str | None = None, usd: float | None = None, command: str | None = None,
+               cwd: Any = None) -> str:
     """The approved plan step this paid or long job is for; refuses (to the agent, never a prompt) when the
     plan is missing, not approved, or the person dropped that step. A rung of a recipe ladder is covered by the
     ladder's own step (""). ``spend``: a job run from a worker thread asks for its spend here (``usd``, when it
-    is known up front), checked against the step (``plan.covers``)."""
+    is known up front), checked against the step (``plan.covers``). A training step whose data review waited for
+    data starts that review here (``review.on_step``), with the files ``command`` names, read from ``cwd``."""
     from opentrain.kernel.plan import PlanError, require
 
     if getattr(ctx, "under_ladder", False):
@@ -126,7 +151,13 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
         step = require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about,
                        prefer=worklist.step_for(ctx.project, ctx.session_id, getattr(ctx, "for_item", None)))
     except PlanError as exc:
-        raise ToolError(str(exc)) from None
+        sid = getattr(ctx, "session_id", None)
+        early = sid and not has_recipe(ctx.project, sid)
+        raise ToolError(str(exc) + (f". {MEASURE_FIRST}" if early else "")) from None
+    measures_only(ctx, step)
+    from opentrain.kernel import review
+
+    review.on_step(ctx.project, ctx.session_id, step, command, cwd)  # never raises, never waits
     ctx.plan_step = step  # the asks that follow (spend, upload to the trainer) are this approved step's
     if spend is not None:
         from opentrain.kernel.tools.data import _ask_now
@@ -172,7 +203,7 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
     from opentrain.kernel.plan import PlanError, set_plan
     from opentrain.kernel.tools.data import plan_differs
 
-    if (early := needs_recipe_first(ctx, [str(s.get("kind") or "") for s in steps or [] if isinstance(s, dict)])):
+    if (early := needs_recipe_first(ctx, [s for s in steps or [] if isinstance(s, dict)])):
         raise ToolError(early)
     try:
         differs = plan_differs(ctx, steps)
@@ -199,6 +230,12 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
 
         out = {**(show(ctx.project, ctx.session_id) or out), **{k: out[k] for k in ("note", "ignored") if k in out},
                "data_review": said}
+    if any(isinstance(s, dict) and s.get("kind") == "command" and not s.get("skipped")
+           and float(s.get("estimate_usd") or 0) > 0 for s in steps or []):
+        from opentrain.kernel.tools.command import builtin_note
+
+        if isinstance(out, dict) and (builtin := builtin_note(ctx)):
+            out = {**out, "built_in_trainer": builtin}
     return out
 
 
@@ -599,6 +636,10 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
             note = "" if sup.status == "ready" else " " + sup.said()
         except Exception:  # noqa: BLE001 - a note, never a reason the pick fails
             note = ""
+        from opentrain.recipes.models import turn_end_fact
+
+        if fact := turn_end_fact(pick.get("base_model") or tf.base_model or "", pick.get("trainer") or tf.trainer):
+            note += " " + fact
     return ToolResult("This chat now uses " + " and ".join(told) + " (the project default is unchanged). "
                       "dataset_recipe shows the new cost." + note, title="trainer")
 
@@ -761,8 +802,33 @@ def backends(ctx: ToolContext) -> Any:
             row["also_runs"] = others
         if m:
             row["trains_base_model"] = n in m.trainers
+        if d := _default_loop(n):
+            row["default_framework"] = d
+        elif n == "local" and ok:  # this machine: Unsloth where its package trains, else why not
+            from opentrain.recipes.backends.local import unsloth_here
+
+            try:
+                use, said = unsloth_here()
+                row["default_framework"] = {"name": "unsloth" if use else "own", "why": said}
+            except ImportError:
+                pass
         out.append(row)
     return out
+
+
+def _default_loop(trainer: str) -> dict[str, Any] | None:
+    """What a job on ``trainer`` that names no framework trains with, and what happens when that fails."""
+    from opentrain.recipes.frameworks import DEFAULT, NATIVE, capabilities
+
+    pick = DEFAULT.get(trainer)
+    cap = capabilities(pick, trainer) if pick else None
+    if not cap:
+        return None
+    return {"name": pick, "methods": list(cap.methods),
+            "when": f"a job names no framework and {pick} runs its method and recipe settings on {trainer}; "
+                    f"else {NATIVE.get(trainer, 'own')}'s loop. A job or recipe naming a framework always wins",
+            "fallback": f"if {pick} fails before its first training step (install, import, load, compile), the job "
+                        "runs once more on OpenTrain's own loop and says so"}
 
 
 def _marked(cap: dict[str, Any]) -> dict[str, Any]:
@@ -775,7 +841,10 @@ def _marked(cap: dict[str, Any]) -> dict[str, Any]:
     native = fw == NATIVE.get(str(cap.get("trainer") or ""), "")
     n = sum(1 for r in measured.load() if ((r.get("shape") or {}).get("framework") or "") in ((fw, "") if native
                                                                                                 else (fw,)))
-    return {**cap, "measured_runs": n}
+    from opentrain.recipes.frameworks import DEFAULT
+
+    return {**cap, "measured_runs": n, **({"default": True} if DEFAULT.get(str(cap.get("trainer") or "")) == fw
+                                          else {})}
 
 
 def record_query(ctx: ToolContext, run_id: str | None = None, last: int = 5) -> Any:
@@ -1689,6 +1758,8 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
                    learning_rate: float | None = None) -> Any:
     need_model(ctx)  # a price comes from the recipe: the model, data and method it picks
     extra = _with_train_gpu(ctx, extra, gpu)
+    if max_minutes:  # the person's time: the cheapest GPU that finishes within it (``hardware.pick``)
+        extra = {**(extra or {}), "max_minutes": float(max_minutes)}
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.kernel.spend import chat_summary
     from opentrain.recipes.backends import get_backend
@@ -1725,13 +1796,22 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
             q = backend.quote(spec, smoke)
             out["estimate_usd"] = round(q["usd"], 2)
             out["estimate"] = {k: q[k] for k in ("note", "basis", "breakdown")}
+            if q.get("warning"):  # a rule-of-thumb memory estimate past one GPU: said, never refused
+                out["warning"] = q["warning"]
             if smoke:
                 out["measured"] = smoke
             out["hardware"] = {"options": q["options"], "starts_on": q["gpus"][0],
                                "why": "the GPU chosen" if q.get("gpu_chosen") else
                                "no GPU chosen: the GPUs that hold it, by published peak until two are measured, then by measured $ x minutes; pass gpu= to choose another"}
+            if q.get("memory"):
+                out["hardware"]["memory"] = q["memory"]
+            if q.get("framework"):  # the loop that trains: named, or the default where it runs the job as asked
+                out["framework"] = q["framework"]
+                framework = framework or (q["framework"]["name"] if q["framework"].get("default") else "")
         else:
             out["estimate_usd"] = round(backend.estimate(spec), 2)
+        if hasattr(backend, "advice"):  # this machine: Unsloth where its package trains, else why not and the cloud
+            out["framework"] = backend.advice(spec)
     if tf.trainer in NATIVE:  # what this trainer's loop runs, so a refused method or setting is no surprise
         runs = capabilities(framework or NATIVE[tf.trainer], tf.trainer)
         if runs is None:
@@ -2466,8 +2546,9 @@ def tools() -> list[Tool]:
           "then?, needs?, about?, priced_after?, approves?, "
           "method? (train steps: what it trains with, default the chat's recipe), rungs? (ladder steps), "
           "implements? (command steps: which parts of the filed design it runs: method, data, eval)}. "
-          "`about` (eval steps): base (the untrained model) or version (a trained or prompt version); left out, an "
-          "eval before any training step is the base and one after it a version. `priced_after`: the step whose "
+          "`about` (eval and command steps): base (the untrained model) or version (a trained or prompt version); left "
+          "out, an eval before any training step is the base and one after it a version. Before the recipe files, "
+          "only steps that measure the unchanged base plan: eval, sample_base, or command with about: base. `priced_after`: the step whose "
           "result prices this one (leave estimate_usd out): when it comes due, the person is asked once with the "
           "real price. `approves`: what else approving this step allows, by name: promote (put a version live), "
           "serve (change what opentrain serve answers), publish owner/name or publish public owner/name (upload "

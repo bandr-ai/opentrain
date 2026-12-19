@@ -42,6 +42,7 @@ def shipped(runner: str) -> dict[str, Path]:
             "windows.py": BACKENDS.parent / "data" / "windows.py",
             "graders.py": BACKENDS.parents[1] / "evals" / "graders.py", "skyrl_env.py": RUNNERS / "skyrl_env.py",
             "trl_run.py": RUNNERS / "trl_run.py",
+            "adapter_names.py": BACKENDS / "adapter_names.py",  # the adapter's layers against the served checkpoint
             "opentrain_reward.py": RUNNERS / "opentrain_reward.py"}  # a researched framework's RL reward  # its GRPO and GKD settings, for runners that load models their own way
 
 
@@ -72,10 +73,12 @@ class External:
             return None
         return Capabilities(self.name, "modal", self.methods, self.options, traces=self.traces, note=self.note)
 
-    def gpus(self, spec: TrainSpec) -> list[str]:
-        """GPUs to ask Modal for, in order: one GPU sized like OpenTrain's own loop, or ``extra["gpus"]`` of
-        them for a framework that spreads over several (``H100:2``)."""
-        from opentrain.recipes.backends.modal_backend import loop_gpu
+    def gpus(self, spec: TrainSpec, jobs: list[dict[str, Any]] | None = None) -> list[str]:
+        """GPUs to ask Modal for, in order: the ones that hold one run of this framework (``hardware.train_memory``
+        with its own memory, or what a run of it measured in this project: ``jobs``), or ``extra["gpus"]`` of them
+        for a framework that spreads over several (``H100:2``)."""
+        from opentrain.recipes.backends.modal_backend import _seq_tokens, loop_gpu
+        from opentrain.recipes.hardware import measured_need
 
         extra = spec.extra or {}
         n = int(extra.get("gpus") or self.gpus_per_job)
@@ -92,7 +95,9 @@ class External:
 
             one = hardware.by_peak(["H100", "H200", "B200"])
         else:
-            one = loop_gpu(spec.base_model, spec.method, extra.get("teacher"))
+            one = loop_gpu(spec.base_model, spec.method, extra.get("teacher"), spec.max_tokens, _seq_tokens(spec),
+                           framework=self.name,
+                           measured=measured_need(jobs, spec.base_model, spec.method, self.name, spec.max_tokens))
         return [g if ":" in g or n == 1 else f"{g}:{n}" for g in one]
 
     def image(self) -> dict[str, Any]:

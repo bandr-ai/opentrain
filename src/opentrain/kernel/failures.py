@@ -53,12 +53,18 @@ SIGNS: list[tuple[str, str]] = [
                r"No matching distribution|version (?:conflict|mismatch)|requires [\w.-]+\s*[<>=]="),
     ("data", r"KeyError|JSONDecodeError|no training (?:set|rows|examples)|empty (?:dataset|training set)|"
              r"column|could not render|missing (?:field|key|messages)|ValueError: .*(?:format|shape|field)"),
-    ("timeout", r"stopped at its timeout|timed? ?out|Timeout|FunctionTimeoutError|time cap|deadline exceeded|"
-                r"max(?:imum)? runtime"),
+    # a connection error's own "Deadline exceeded" or "timed out" is a lost link (``connection``), not a time cap
+    ("timeout", r"^(?!.*(?:\bConnection\w*Error\b|ConnectTimeout))"
+                r".*(?:stopped at its timeout|timed? ?out|Timeout|FunctionTimeoutError|time cap|deadline exceeded|"
+                r"max(?:imum)? runtime)"),
     ("cold_start", r"did not come up|waiting for the model|never answered|cold start|no attempt reached the model|"
                    r"not among \["),
-    ("infrastructure", r"connection (?:reset|refused|aborted)|ECONNRESET|Name or service not known|" +
-                       _HTTP + r"50[0234]\b|\b50[234] (?:Server Error|Bad Gateway|Service Unavailable|Gateway)|"
+    # the link to the provider dropped: the run did not fail on its own
+    ("connection", r"\bConnection(?:Reset|Refused|Aborted)?Error\b|ConnectTimeout|RemoteDisconnected|"
+                   r"connection (?:reset|refused|aborted|lost|closed|dropped)|lost (?:the )?connection|ECONNRESET|"
+                   r"ECONNREFUSED|Name or service not known|Temporary failure in name resolution|"
+                   r"StreamTerminatedError|\bUNAVAILABLE\b.*(?:grpc|stream|connect)"),
+    ("infrastructure", _HTTP + r"50[0234]\b|\b50[234] (?:Server Error|Bad Gateway|Service Unavailable|Gateway)|"
                        r"Bad Gateway|Service Unavailable|preempt|container (?:exited|failed)|worker (?:died|lost)|"
                        r"server restarted"),
 ]
@@ -108,6 +114,15 @@ FIXES: dict[str, str] = {
                   "choosing: steady progress (downloading, loading weights, capturing graphs) means it was slow, so "
                   "retry once with a longer wait or a warm server; an error or traceback there means it broke, and "
                   "waiting longer will not help; no lines at all means nothing is known yet, so say that.",
+    "connection": "The connection between this machine and the provider dropped (the network or the provider's "
+                  "client), not the run's own code, data or time cap. Rerun it unchanged; if it was cut part-way, "
+                  "resume from its last save. If the provider's CLI can launch detached (e.g. `modal run "
+                  "--detach`), a dropped client then no longer stops the remote work. If it drops again, check the "
+                  "network and the provider's status and say so.",
+    "own_code": "The command's own inline code (a `python -c` or a heredoc in the command) failed, not the data or "
+                "the run: read its failing line. A missing key there usually means what it parsed (often a tool's "
+                "own output, such as a CLI's --json) has other fields than assumed: print what it parsed, then fix "
+                "the lookup.",
     "infrastructure": "The provider or the network failed, not the run. Retry once; if it fails the same way again, "
                       "check the provider's status and say so.",
     "other": "Read the failing line in the log before changing anything.",
@@ -119,18 +134,35 @@ def classify(lines: list[str], error: str | None = None) -> dict[str, str]:
     (a known crash, out of memory, a refusal, the job's own limit) wins wherever it is; otherwise the newest
     line that matches a sign does."""
     for source in ((error or "").splitlines(), lines):
-        hits = []  # (rank, line), newest line first
-        for line in reversed(source):
-            rank = next((i for i, (_, rx) in enumerate(_SIGNS) if line.strip() and rx.search(line)), None)
+        hits = []  # (rank, kind, line), newest line first
+        for i in range(len(source) - 1, -1, -1):
+            line = source[i]
+            rank = next((r for r, (_, rx) in enumerate(_SIGNS) if line.strip() and rx.search(line)), None)
             if rank is not None:
-                hits.append((rank, line))
+                kind = _SIGNS[rank][0]
+                if kind == "data" and _inline_exception(source, i):  # the command's own glue, not the rows
+                    kind = "own_code"
+                hits.append((rank, kind, line))
         if hits:
-            decisive = [h for h in hits if _SIGNS[h[0]][0] in DECISIVE]
-            rank, line = min(decisive, key=lambda h: h[0]) if decisive else hits[0]
-            kind = _SIGNS[rank][0]
+            decisive = [h for h in hits if h[1] in DECISIVE]
+            _, kind, line = min(decisive, key=lambda h: h[0]) if decisive else hits[0]
             return {"kind": kind, "evidence": line.strip()[:300], "fix": _fix(kind)}
     tail = next((ln.strip() for ln in [*(error or "").splitlines()[::-1], *lines[::-1]] if ln.strip()), "")
     return {"kind": "other", "evidence": tail[:300], "fix": _fix("other")}
+
+
+_INLINE_FRAME = re.compile(r'^\s*File "<(?:string|stdin)>", line \d+')
+"""A traceback frame of code given inline (``python -c "..."``, a heredoc on stdin), not a file."""
+
+
+def _inline_exception(lines: list[str], i: int) -> bool:
+    """Line ``i`` is the exception a traceback ends in, and that traceback's innermost frame is inline code."""
+    if not _EXC.match(lines[i].strip()):
+        return False
+    for j in range(i - 1, max(-1, i - 6), -1):
+        if lines[j].strip().startswith("File "):
+            return bool(_INLINE_FRAME.match(lines[j]))
+    return False
 
 
 def _fix(kind: str) -> str:
@@ -240,7 +272,8 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
     now = now or time.time()
     out: list[dict[str, str]] = []
     moved = job.get("moved_at") or (job.get("time") or {}).get("started") or now
-    if now - moved > QUIET_MINUTES * 60:
+    # a command that finished is not quiet: what it left up on the provider is said apart (``remote_up``)
+    if now - moved > QUIET_MINUTES * 60 and not job.get("command_done_at"):
         out.append({"kind": "quiet", "text": f"no new step, loss or progress for {int((now - moved) // 60)} min"})
     loss = status.get("loss")
     curve = [p[1] for p in job.get("curve") or [] if isinstance(p[1], (int, float))]

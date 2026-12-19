@@ -76,12 +76,16 @@ opentrain run "make Qwen3.5-4B better at USMLE-style questions"
 3. **Builds a check.** A grader for every row, or your repo's tests for every coding task. Each task is
    proved: the reference answer passes and doing nothing fails.
 4. **Measures the base model.**
-5. **Plans the cheapest route.** It chooses its own steps (prompt optimization first, then SFT, rejection
-   sampling, distillation or RL), each with an estimate, and says why. You approve the plan once.
-6. **Trains on your account** and scores each version.
-7. **Ships only a winner.** The gate promotes a version only when it beats the base by more than chance,
+5. **Researches the recipe.** Research agents read papers and practitioners' write-ups on the model, the
+   data, how to make the data, the method and the eval. The recipe cites a source it opened for every
+   choice, and lists the open choices only a cheap measurement here can settle.
+6. **Plans the run.** The method is the one the research picks: a better prompt, SFT, rejection sampling,
+   distillation or RL. It trains with a maintained framework (Unsloth by default where it runs the model),
+   each step with an estimate. You approve the plan once.
+7. **Trains on your account** and scores each version.
+8. **Ships only a winner.** The gate promotes a version only when it beats the base by more than chance,
    with its regressions weighed against its fixes. Otherwise it says so, and prices what to try next.
-8. **Serves or exports it.** An endpoint on your GPU account, or the weights to Hugging Face.
+9. **Serves or exports it.** An endpoint on your GPU account, or the weights to Hugging Face.
 
 The strategy is the agent's; the guards are code. Spend stays within what you
 approved, and a model the gate rejects is never promoted, whatever the agent decides.

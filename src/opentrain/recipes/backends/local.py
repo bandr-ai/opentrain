@@ -12,6 +12,14 @@ Docs relied on (read 2026-11-25): TRL 1.18 SFTTrainer, including tool-calling da
 https://huggingface.co/docs/trl/sft_trainer and https://huggingface.co/docs/trl/dataset_formats
 (``Dataset.from_list(rows, on_mixed_types="use_json")`` needs datasets>=4.7 for the tool schemas).
 
+Unsloth: on a GPU its Python package trains on (NVIDIA through CUDA, AMD through ROCm, Intel through XPU:
+unsloth.ai/docs/get-started/install, /basics/amd, /get-started/install/intel), with ``unsloth`` installed, SFT loads
+the model with Unsloth's loader and the settings its guides give and OpenTrain's Modal runner uses
+(``frameworks/runners/unsloth_run``: 16-bit LoRA, its projections, dropout 0, no bias, Unsloth's gradient
+checkpointing, the loss on the answers only). Elsewhere (Apple silicon: Unsloth trains on a Mac only through its
+Studio/Desktop app on MLX, not the package; CPU) the TRL path below, and the estimate says what Unsloth runs on and
+what the same run costs on Modal with it (``LocalBackend.advice``). A job that names the own loop keeps TRL.
+
 Not run end to end here (no GPU, and the extras are not installed in this environment).
 Unverified: ``assistant_only_loss=True`` needs a chat template with generation markers; TRL
 patches known families such as Qwen3 and errors otherwise (set ``extra assistant_only_loss=false``
@@ -36,9 +44,44 @@ def device() -> str:
 
     if torch.cuda.is_available():
         return "cuda"
+    if getattr(torch, "xpu", None) is not None and torch.xpu.is_available():
+        return "xpu"
     if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
         return "mps"
     return "cpu"
+
+
+UNSLOTH_RUNS_ON = ("NVIDIA GPUs (CUDA), AMD GPUs (ROCm: Radeon RX 5000 to 9000, Instinct MI100 to MI350) and Intel "
+                   "GPUs (XPU); on a Mac it trains only through the Unsloth Studio/Desktop app (MLX), not the Python "
+                   "package OpenTrain runs")
+"""Where Unsloth's Python package trains, per its docs (install, AMD and Intel pages, read 2026-12-18)."""
+
+
+def gpu_kind(dev: str | None = None) -> str:
+    """nvidia, amd, intel, apple or cpu: whose accelerator this machine trains on."""
+    dev = dev or device()
+    if dev == "cuda":
+        import torch
+
+        return "amd" if getattr(torch.version, "hip", None) else "nvidia"
+    return {"xpu": "intel", "mps": "apple"}.get(dev, "cpu")
+
+
+def unsloth_here(spec: TrainSpec | None = None, dev: str | None = None) -> tuple[bool, str]:
+    """Whether local SFT trains with Unsloth here, and why: a GPU its package trains on, the package installed, and
+    no job or recipe naming another loop."""
+    from opentrain.recipes.frameworks import named
+
+    if spec is not None and named(spec) and named(spec) != "unsloth":
+        return False, f"the job names {named(spec)}"
+    kind = gpu_kind(dev)
+    if kind not in ("nvidia", "amd", "intel"):
+        what = {"apple": "Apple silicon (MPS)", "cpu": "a CPU"}[kind]
+        return False, f"this machine trains on {what}; Unsloth's package trains on {UNSLOTH_RUNS_ON}"
+    if missing_modules("unsloth"):
+        return False, (f"this {kind} GPU is one Unsloth trains on, but it is not installed: `pip install unsloth` "
+                       "and local SFT uses it")
+    return True, f"Unsloth on this {kind} GPU (default)"
 
 
 class LocalBackend:
@@ -62,6 +105,32 @@ class LocalBackend:
         check("local", spec)
         return 0.0
 
+    def advice(self, spec: TrainSpec) -> dict[str, Any]:
+        """What trains this job here (Unsloth or TRL, and why), and when it is not Unsloth, the same run on Modal
+        with it: time and price, from Modal's own estimate."""
+        try:
+            dev = device()
+        except ImportError:
+            dev = "cpu"
+        ok, why = unsloth_here(spec, dev)
+        out: dict[str, Any] = {"framework": "unsloth" if ok else "own", "why": why, "device": dev}
+        if ok:
+            return out
+        out["unsloth_runs_on"] = UNSLOTH_RUNS_ON
+        try:
+            from dataclasses import replace
+
+            from opentrain.recipes.backends.modal_backend import quote
+
+            q = quote(replace(spec, framework="unsloth"))
+            out["cloud"] = {"trainer": "modal", "framework": "unsloth", "gpu": q["gpus"][0],
+                            "minutes": q["minutes"], "usd": round(q["usd"], 2),
+                            "note": f"the same run on Modal with Unsloth: ~{q['minutes']:.0f} min on {q['gpus'][0]}, "
+                                    f"~${q['usd']:.2f} (estimate; set the trainer to modal)"}
+        except Exception as exc:  # noqa: BLE001 - advice only
+            out["cloud"] = {"trainer": "modal", "note": f"Modal's estimate could not be made here ({exc})"}
+        return out
+
     def launch(self, spec: TrainSpec) -> str:
         check("local", spec)
         ok, why = self.available()
@@ -69,7 +138,9 @@ class LocalBackend:
             raise RuntimeError(f"local backend unavailable: {why}")
         if not Path(spec.data).is_file():
             raise FileNotFoundError(f"training data {spec.data} does not exist")
-        job = self.store.new(self.name, spec, detail="starting worker")
+        use, why = unsloth_here(spec)
+        job = self.store.new(self.name, spec, detail="starting worker", framework="unsloth" if use else "own",
+                             **({"framework_default": why} if use else {}))
         out = self.state / "models" / job["job_id"]
         self.store.update(job["job_id"], output_dir=str(out))
         self.store.spawn("opentrain.recipes.backends.local", job["job_id"])
@@ -95,7 +166,37 @@ class LocalBackend:
                 self.store.update(job["job_id"], state="cancelled", detail="cancelled before the first step")
 
 
+def _unsloth_parts(spec: TrainSpec, rows: list[dict[str, Any]]) -> tuple[Any, Any, dict[str, Any], list[dict[str, Any]]]:
+    """The model, tokenizer, settings and answer-only examples from the Modal runner's own code
+    (``unsloth_run.load``, ``common.answer_only``), so a local Unsloth run is configured exactly as a cloud one."""
+    from opentrain.recipes.backends import spec_to_dict
+    from opentrain.recipes.frameworks.remote import BACKENDS, RUNNERS
+
+    if str(RUNNERS) not in sys.path:
+        sys.path.insert(0, str(RUNNERS))
+    if str(BACKENDS) not in sys.path:
+        sys.path.append(str(BACKENDS))  # gpu_train and its helpers as loose modules, after every installed package
+    import common
+    import unsloth  # noqa: F401 - first: it patches transformers, TRL and PEFT as it loads
+    import unsloth_run
+
+    sd = spec_to_dict(spec)
+    model, tok, how = unsloth_run.load(sd, {})
+    data = common.answer_only(sd, rows, getattr(tok, "tokenizer", tok), model=model)
+    return model, tok, how, data
+
+
 def run(store: JobStore, job: dict[str, Any]) -> None:
+    jid = job["job_id"]
+    spec = spec_from_dict(job["spec"])
+    use, why = unsloth_here(spec)
+    if use:
+        try:
+            import unsloth  # noqa: F401 - before transformers and TRL, which it patches
+        except Exception as exc:  # noqa: BLE001 - said, and TRL trains instead
+            use, why = False, f"unsloth failed before training: {type(exc).__name__}: {exc}; retried with own loop"
+            store.log(jid, why)
+            store.update(jid, framework="own", framework_fallback={"from": "unsloth", "to": "own", "note": why})
     from datasets import Dataset
     from peft import LoraConfig
     from transformers import TrainerCallback
@@ -103,8 +204,6 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
 
     from opentrain.recipes.backends.tinker import hf_messages, read_examples
 
-    jid = job["job_id"]
-    spec = spec_from_dict(job["spec"])
     out = Path(job["output_dir"])
     dev = device()
     store.log(jid, f"device {dev}; base {spec.base_model}; LoRA rank {spec.lora_rank}")
@@ -113,6 +212,18 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
 
     rows = template_rows(spec, [{"messages": hf_messages(r["messages"]), "tools": r.get("tools") or []}
                                 for r in read_examples(spec.data)])
+    model = tok = None
+    if use:
+        try:
+            model, tok, how, examples = _unsloth_parts(spec, rows)
+            rows = examples
+            store.log(jid, f"Unsloth: {how}")
+        except Exception as exc:  # noqa: BLE001 - before any step: TRL trains instead, and says so
+            use = False
+            why = f"unsloth failed before training: {type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}; retried with own loop"
+            store.log(jid, why)
+            store.update(jid, framework="own", framework_fallback={"from": "unsloth", "to": "own", "note": why})
+    store.log(jid, f"trains with {'unsloth' if use else 'TRL'}: {why}")
     dataset = Dataset.from_list(rows, on_mixed_types="use_json")
 
     import torch
@@ -148,7 +259,10 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         gradient_accumulation_steps=batch["accumulation"],
         learning_rate=spec.learning_rate,
         max_length=spec.max_tokens,
-        assistant_only_loss=bool(spec.extra.get("assistant_only_loss", True)),
+        # Unsloth's rows are already masked to the answers (labels); TRL masks them itself
+        assistant_only_loss=False if use else bool(spec.extra.get("assistant_only_loss", True)),
+        packing=False,
+        **({"gradient_checkpointing": False} if use else {}),  # Unsloth checkpoints the model itself
         bf16=bf16,
         use_cpu=dev == "cpu",
         logging_steps=1,
@@ -182,8 +296,12 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
 
     saves = trainer_callback(Cadence(every["every_steps"], every["every_minutes"]), Deadline(None),
                              on_saved=saved, on_cap=lambda step: None)  # this machine has no hard time limit
-    trainer = SFTTrainer(model=spec.base_model, args=config, train_dataset=dataset, peft_config=lora,
-                         callbacks=[Report(), saves])
+    if use:
+        trainer = SFTTrainer(model=model, processing_class=tok, args=config, train_dataset=dataset,
+                             callbacks=[Report(), saves])
+    else:
+        trainer = SFTTrainer(model=spec.base_model, args=config, train_dataset=dataset, peft_config=lora,
+                             callbacks=[Report(), saves])
     resume = latest(str(out.parent / spec.extra["resume_from"] / "checkpoints")) if spec.extra.get("resume_from") \
         else None
     if resume:
@@ -198,8 +316,20 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
     adapter = out / "adapter"
     trainer.save_model(str(adapter))
     store.log(jid, f"adapter saved: {adapter}")
-    store.update(jid, state="succeeded", progress=1.0, checkpoint=str(adapter), cost_usd=0.0,
-                 detail=f"done on {dev}; adapter at {adapter}")
+    from opentrain.recipes.backends.adapter_names import align
+
+    try:
+        layers = align(adapter, spec.base_model)
+    except Exception as exc:  # noqa: BLE001 - a check, never a reason to lose the adapter
+        layers = {"ok": None, "note": f"the adapter's layer names were not checked ({exc})"}
+    store.log(jid, layers["note"])
+    said = "trained with unsloth (default)" if use else "trained with own loop" + (
+        f" ({why})" if why.startswith("unsloth failed") else "")
+    warn = f"Warning: {layers['note']} · " if layers.get("ok") is False else ""
+    store.update(jid, state="succeeded", progress=1.0, checkpoint=str(adapter), cost_usd=0.0, trained_with=said,
+                 adapter_layers=layers,
+                 detail=f"{warn}done on {dev}; adapter at {adapter} · {said}"
+                        + (f" · {layers['note']}" if layers.get("ok") else ""))
 
 
 if __name__ == "__main__":

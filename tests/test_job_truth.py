@@ -43,14 +43,20 @@ def _wait(env, jid, timeout=30.0):
     end = time.time() + timeout
     while time.time() < end:
         j = env.jobs.get(jid)
-        if j["state"] in DONE and any(f"Job {jid}" in t and "still running" not in t for t in env.told):
+        if j["state"] in DONE and any(_end_message(t, jid) for t in env.told):
             return j
         time.sleep(0.05)
     raise AssertionError(f"job {jid} did not end: {env.jobs.get(jid)}")
 
 
+def _end_message(text, jid):
+    """The message that says how job ``jid`` ended: not a warning while it ran, nor that its command finished and
+    left an app up."""
+    return f"Job {jid}" in text and "still running" not in text and "): its command finished" not in text
+
+
 def _ended(env, jid):
-    return next(t for t in env.told if f"Job {jid}" in t and "still running" not in t)
+    return next(t for t in env.told if _end_message(t, jid))
 
 
 # ------------------------------------------------------------------ a crash inside a script
@@ -122,7 +128,7 @@ def test_a_step_counter_is_not_an_http_status_and_a_crash_beats_a_later_line():
     assert failures.classify(["503 Server Error: Service Unavailable for url"])["kind"] == "infrastructure"
     assert failures.classify(["HTTP/1.1 502"])["kind"] == "infrastructure"
     # without a decisive kind the newest line still wins
-    assert failures.classify(["KeyError: 'x'", "connection reset by peer"])["kind"] == "infrastructure"
+    assert failures.classify(["KeyError: 'x'", "connection reset by peer"])["kind"] == "connection"
 
 
 def test_a_flashinfer_crash_names_the_image_env_to_add():
@@ -276,7 +282,7 @@ def test_a_plan_whose_last_step_ended_unverified_is_not_finished(monkeypatch):
     shown = {"approved": True, "steps": [{"id": "s1", "state": "succeeded"},
                                          {"id": "s2", "state": "succeeded", "verified": False}]}
     monkeypatch.setattr(plan, "show", lambda project, sid: shown)
-    runner = SimpleNamespace(project=SimpleNamespace(services={}), _working=lambda sid: False)
+    runner = SimpleNamespace(project=SimpleNamespace(services={}), _working=lambda sid: [])
     assert Runner._plan_done(runner, "ses") is False  # its output needs a look first
     shown["steps"][1].pop("verified")
     assert Runner._plan_done(runner, "ses") is True

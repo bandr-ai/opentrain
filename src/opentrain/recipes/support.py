@@ -133,12 +133,7 @@ def _size_limit(trainer: str, method: str, size: float, teacher: str | None = No
     from opentrain.recipes.backends import modal_backend as mb
 
     probe = f"probe/model-{size:g}B"  # sized by name: the GPU rule reads the size from it
-    try:
-        if method == "sft":
-            mb.train_gpu(probe)
-        else:
-            mb.loop_gpu(probe, method, (teacher or "probe/teacher-8B") if method == "opd" else None)
-    except mb.ModalError:  # the GPU rule's own answer: past one GPU. Any other error is a bug, and is raised
+    if mb.fit_warning(probe, method, (teacher or "probe/teacher-8B") if method == "opd" else None):
         return f"about {size:g}B is more than one GPU holds for the built-in {method} loop"
     return None
 

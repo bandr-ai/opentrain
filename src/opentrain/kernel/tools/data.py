@@ -2078,7 +2078,11 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
         r = {**r, "extra": {**r["extra"], "grader": {k: v for k, v in r["extra"]["grader"].items() if k != "source"}}}
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
     r = with_inference(r, _ds(ctx).meta(name).get("inference"), _tf(ctx).base_model, name, settings)
-    return {**r, "cost": recipe_cost(ctx, name, r)}
+    from opentrain.recipes.models import turn_end_fact
+
+    tf = _tf(ctx)
+    fact = turn_end_fact(tf.base_model or "", tf.trainer)  # measured: a base model that may never stop
+    return {**r, "cost": recipe_cost(ctx, name, r), **({"model_note": fact} if fact else {})}
 
 
 def with_overrides(r: dict[str, Any], epochs: int | None, lora_rank: int | None, learning_rate: float | None,
@@ -2837,7 +2841,10 @@ def tools() -> list[Tool]:
           "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them; a "
           "trained version must also beat the best prompt version. Records the run in the recipe ledger. on: judge "
           "on another dataset's held-out rows (your own evaluation set) when they share nothing with what the "
-          "version was trained on; by default the training dataset's own, or the one other you evaluated it on.",
+          "version was trained on; by default the training dataset's own, or the one other you evaluated it on. "
+          "The version you ship is trained on everything you held out only to choose the recipe (your own dev slice "
+          "of training rows, held-out units), with the chosen settings; held-out rows of a dataset and sealed rows "
+          "never train. Say in the report which rows went back in.",
           S({"version": {"type": "string"}, "baseline": {"type": "string"}, "on": {"type": "string"}}, ["version"]),
           dataset_promote,
           permission=lambda a: [("promote", a["version"])], changes_state=True),

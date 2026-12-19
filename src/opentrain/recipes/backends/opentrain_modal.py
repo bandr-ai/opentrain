@@ -132,6 +132,18 @@ def _saves_of(job_id: str) -> str:
     return f"{ADAPTERS}/{job_id}/checkpoints"
 
 
+def _layers(out: str, base: str) -> dict:
+    """The saved adapter's layer names against the served checkpoint, renamed when only a module prefix differs
+    (``adapter_names.align``); {} when the check cannot run. Never fails the run."""
+    try:
+        import adapter_names
+
+        r = adapter_names.align(out, base)
+    except Exception as e:  # noqa: BLE001 - a check, never a reason to lose the adapter
+        r = {"ok": None, "note": f"the adapter's layer names were not checked ({type(e).__name__}: {e})"}
+    return {"adapter_layers": r}
+
+
 def _kept(job_id: str) -> str:
     """What an error should say about the job's last save, so nothing paid for is lost to it."""
     import sys
@@ -241,6 +253,8 @@ if MODE == "train":
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkpoints.py"),
                         "/root/checkpoints.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtime.py"), "/root/runtime.py")
+        .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "adapter_names.py"),
+                        "/root/adapter_names.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fastpath.py"),
                         "/root/fastpath.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data",
@@ -344,18 +358,26 @@ if MODE == "train":
                                         "loss": logs["loss"], "seconds": round(time.time() - t0, 1),
                                         **({"tokens": int(tokens)} if tokens else {}), **runtime.memory()})
 
-                if any("messages" in r for r in rows):
+                import sys
+
+                from transformers import AutoTokenizer
+
+                sys.path.insert(0, "/root")
+                from gpu_train import end_with_eos, turn_end_fix, windowed
+
+                tok = AutoTokenizer.from_pretrained(spec["base_model"])
+
+                def said(note: str) -> None:
+                    events.put({"event": "log", "note": note})
+
+                # a base model whose turn-end row is untrained (measured from its files: SFTTrainer loads it
+                # later) ends its answers' targets on eos, so its rows are tokenized here
+                swap = turn_end_fix(tok, said, model_id=spec["base_model"])
+                if swap or any("messages" in r for r in rows):
                     # Agent traces: one example per trace, loss on every assistant turn (not only the last).
-                    import sys
-
-                    from transformers import AutoTokenizer
-
-                    sys.path.insert(0, "/root")
-                    from gpu_train import windowed
-
-                    tok = AutoTokenizer.from_pretrained(spec["base_model"])
-                    data = Dataset.from_list(windowed(tok, rows, spec["max_tokens"],
-                                                      lambda note: events.put({"event": "log", "note": note})))
+                    examples = windowed(tok, rows, spec["max_tokens"], said)
+                    end_with_eos(examples, swap)
+                    data = Dataset.from_list(examples)
                 notices = runtime.Notices(lambda text: events.put({"event": "notice", "text": text})).start()
                 trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
                                      callbacks=[Report(), saves])
@@ -382,6 +404,7 @@ if MODE == "train":
                     resume_from_checkpoint=resume[1] if resume else None), note, said)
                 out = f"{ADAPTERS}/{job_id}"
                 trainer.save_model(out)
+                layers = _layers(out, spec["base_model"])
                 vol.commit()
                 step = trainer.state.global_step
                 if capped:
@@ -390,7 +413,7 @@ if MODE == "train":
                             "step": step, "total": int(getattr(trainer.state, "max_steps", 0) or 0),
                             **({"stopped_at_cap": True} if capped else {}),
                             **({"stopped_early": True} if Report.asked[0] else {}),
-                            **({"resumed_from": resume[0]} if resume else {})})
+                            **({"resumed_from": resume[0]} if resume else {}), **layers})
             except Exception as e:  # noqa: BLE001 - the caller records it
                 events.put({"event": "error", "error": f"{type(e).__name__}: {e}{_kept(job_id)}"})
 
@@ -424,6 +447,7 @@ if MODE == "train":
         .add_local_file(os.path.join(os.path.dirname(HERE), "defaults.py"), "/root/defaults.py")
         .add_local_file(os.path.join(HERE, "checkpoints.py"), "/root/checkpoints.py")
         .add_local_file(os.path.join(HERE, "runtime.py"), "/root/runtime.py")
+        .add_local_file(os.path.join(HERE, "adapter_names.py"), "/root/adapter_names.py")
         .add_local_file(os.path.join(HERE, "fastpath.py"), "/root/fastpath.py")
         .add_local_file(os.path.join(os.path.dirname(HERE), "data", "windows.py"), "/root/windows.py")
         .add_local_file(os.path.join(os.path.dirname(os.path.dirname(HERE)), "evals", "graders.py"), "/root/graders.py")
@@ -463,6 +487,7 @@ if MODE == "train":
                                         gpu_train.grader_fn(extra.get("grader")), should_stop=keep.stop_requested,
                                         time_cap_s=LOOP_TIMEOUT_S - (time.time() - t0),
                                         on_saved=lambda step, path: vol.commit())
+                summary = {**summary, **_layers(out, spec["base_model"])}
                 vol.commit()
                 events.put({"event": "done", "adapter": out, **summary, "seconds": round(time.time() - t0, 1)})
             except Exception as e:  # noqa: BLE001 - the caller records it

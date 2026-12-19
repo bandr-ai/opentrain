@@ -374,7 +374,10 @@ def test_the_fingerprint_follows_the_base_model_and_settings_not_a_reworded_line
 def test_two_plans_set_at_once_start_one_review_and_a_filed_verdict_is_never_written_over(tmp_path):
     import threading
 
+    from opentrain.data.datasets import Datasets
+
     p, sid = _real(tmp_path)
+    Datasets(p.state).add("qa", _rows(10))  # data to review
     started = []
     p.services["agents"] = SimpleNamespace(find=lambda name: SimpleNamespace(model=None))
     p.services["jobs"] = SimpleNamespace(
@@ -395,3 +398,70 @@ def test_two_plans_set_at_once_start_one_review_and_a_filed_verdict_is_never_wri
     assert not review.fail(p, sid, rv["token"], "late timeout")  # the verdict stays
     assert not review._patch(p, sid, rv["token"], {"state": "running"}, running=True)
     assert plan._record(p, sid)["review"]["verdict"] == "ready"
+
+
+SCRIPT = [{"kind": "eval", "label": "Score the base", "estimate_usd": 1.0},
+          {"kind": "command", "label": "Train with my script", "estimate_usd": 4.0}]
+
+
+def _with_recipe(p, method):
+    p.store.update("session", "ses_a", {"metadata": {"recipe_design": {"recipe": {
+        "method": method, "training": {"method": method, "settings": {}}}, "at": 1}}})
+
+
+def test_a_paid_script_step_is_reviewed_when_the_recipe_trains_a_model(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(review, "start", lambda p, root, rec, fp, limit: started.append(rec) or "started")
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "own script", SCRIPT)
+    assert review.on_plan(p, "ses_a") is None  # no recipe: a script step alone is not known to train
+    _with_recipe(p, "prompt")
+    assert review.on_plan(p, "ses_a") is None  # a prompt-only recipe trains no weights
+    _with_recipe(p, "sft")
+    (tmp_path / "rows.jsonl").write_text('{"prompt": "q", "answer": "a"}\n')
+    plan.set_plan(p, "ses_a", "own script", [SCRIPT[0], {**SCRIPT[1], "note": "reads rows.jsonl"}])
+    assert review.on_plan(p, "ses_a") == "started" and len(started) == 1
+    assert [s["label"] for s in review.reviewed_steps(p, "ses_a", started[0]["steps"])] == ["Train with my script"]
+    plan.set_plan(p, "ses_a", "own script", [SCRIPT[0], {**SCRIPT[1], "estimate_usd": 0}])
+    assert review.on_plan(p, "ses_a") is None  # a free script step: not the paid work a review is for
+
+
+def test_a_plan_set_before_any_data_waits_and_the_first_training_step_starts_the_review(tmp_path, monkeypatch):
+    """Planned before a script builds its data, a review has nothing to look at: it waits instead of reporting
+    "0 datasets, can't tell", and the first training job starts it with the files its command names."""
+    started = []
+    monkeypatch.setattr(review, "start", lambda p, root, rec, fp, limit, at=None: started.append(at) or "started")
+    p = _project(tmp_path)
+    _with_recipe(p, "sft")
+    plan.set_plan(p, "ses_a", "own script", SCRIPT)
+    said = review.on_plan(p, "ses_a")
+    assert "waits for the training data" in said and not started
+    assert plan._record(p, "ses_a")["review"]["state"] == "waiting"
+    assert review.on_step(p, "ses_a", "s1") is None  # the base eval trains nothing: still waiting
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "sft.jsonl").write_text('{"prompt": "q", "answer": "a"}\n')
+    (tmp_path / "train.py").write_text("print(1)")
+    assert review.on_step(p, "ses_a", "s2", command="python train.py --data data/sft.jsonl", cwd=tmp_path) == "started"
+    assert started == [{"label": "Train with my script", "command": "python train.py --data data/sft.jsonl",
+                        "files": ["data/sft.jsonl"]}]
+
+
+def test_a_review_brief_at_the_training_step_names_its_command_and_files(tmp_path):
+    p = _project(tmp_path)
+    _with_recipe(p, "sft")
+    plan.set_plan(p, "ses_a", "own script", SCRIPT)
+    text = review.brief(p, "ses_a", plan._record(p, "ses_a"),
+                        {"label": "Train", "command": "python train.py --data d.jsonl", "files": ["d.jsonl"]})
+    assert "python train.py --data d.jsonl" in text and "d.jsonl" in text.split("plan names")[1]
+
+
+def test_data_files_a_step_names_are_found_and_sealed_ones_never(tmp_path):
+    p = _project(tmp_path)
+    (tmp_path / "a.jsonl").write_text("{}\n")
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s" / "b.csv").write_text("x\n")
+    (tmp_path / ".opentrain" / "heldout").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".opentrain" / "heldout" / "c.jsonl").write_text("{}\n")
+    got = review.named_files(p, ["train on a.jsonl --data=b.csv .opentrain/heldout/c.jsonl missing.jsonl run.py"],
+                             cwd=tmp_path / "s")
+    assert got == ["a.jsonl", "s/b.csv"]

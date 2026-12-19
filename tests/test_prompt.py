@@ -102,8 +102,8 @@ def test_the_recipe_gets_the_persons_words_and_the_agents_plan_as_an_idea():
     text = " ".join(prompt.DEFAULT.split())
     assert "`recipe design` with the goal and what they said" not in text
     assert "preliminary recipe estimate" not in text  # a price waits for the recipe like training does
-    for rule in ("`recipe design` with the goal and what you checked, no plan. It researches",
-                 "No paid plan (an eval excepted) or bulk training data",
+    for rule in ("`recipe design` with the goal and what you checked. It researches",
+                 "Until it files, plan only measures of the unchanged base (eval, sample_base, command about: base)",
                  "A choice they left open goes in `assumes` with its tradeoff", "price and time from `research price`",
 "undoing it would waste data generation or training",
                  "the options mean substantially different work", "nothing you can check settles it"):

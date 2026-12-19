@@ -23,7 +23,7 @@ from opentrain.recipes import hardware
     ("modal.exception.FunctionTimeoutError: function timed out", "timeout"),
     ("https://x.modal.run/v1 did not come up: connection refused", "cold_start"),
     ("ToolError: refused by the plan: the person removed this step", "refused"),
-    ("ConnectionResetError: [Errno 54] connection reset by peer", "infrastructure"),
+    ("ConnectionResetError: [Errno 54] connection reset by peer", "connection"),
 ])
 def test_a_failed_jobs_log_names_its_kind_with_the_line_and_a_fix(line, kind):
     f = failures.classify(["step 3/40 loss=1.2", line, ""], None)
@@ -37,7 +37,7 @@ def test_the_newest_line_wins_and_out_of_memory_gets_the_ladder():
     assert "train_estimate" in f["fix"] and "→ H100" not in f["fix"]  # the options table, no size order
     assert all("max_tokens" not in rung and "shorten" not in rung for rung in failures.OOM_LADDER)
     assert failures.classify(["all quiet"], None)["kind"] == "other"
-    assert failures.classify(["connection refused"], None)["kind"] == "infrastructure"  # not a server refusal
+    assert failures.classify(["connection refused"], None)["kind"] == "connection"  # not a server refusal
     assert "smoke run" not in failures.classify(["403 Forbidden"], None)["fix"]  # a refusal is not retried cheaply
     assert failures.note(None) is None and failures.note(failures.classify(["exit code 137"])).startswith("Failure: oom")
 

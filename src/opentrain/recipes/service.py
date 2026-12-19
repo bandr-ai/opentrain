@@ -56,6 +56,19 @@ def training_token_cap(base_model: str, trainer: str, requested: int | None = No
     return value
 
 
+def _with_framework(spec: TrainSpec, trainer: str, chosen: dict[str, Any]) -> TrainSpec:
+    """The spec with the framework its estimate settled on by default (``frameworks.resolved``), so the launch,
+    the worker and the run's record all name the loop that trains."""
+    from dataclasses import replace
+
+    from opentrain.recipes.frameworks import NATIVE, named
+
+    name = chosen.get("name")
+    if named(spec) or not chosen.get("default") or not name or name == NATIVE.get(trainer, "own"):
+        return spec
+    return replace(spec, framework=name, extra={**spec.extra, "framework_default": chosen.get("why") or "default"})
+
+
 def _manifest(data: Path) -> dict[str, Any]:
     try:
         m = json.loads(data.with_name("manifest.json").read_text())
@@ -487,6 +500,8 @@ class RunService:
                                    "method": method, "extra": settings if extra is not None else None,
                                    "batch_size": batch_size}.items()
                  if v is not None}}
+        if "learning_rate" not in kw and self.tf.trainer == "modal":  # none set: a framework may use its docs' rate
+            kw["extra"] = {**(kw.get("extra") or {}), "learning_rate_default": True}
         meta = _manifest(data)
         if (kw.get("extra") or {}).get("thinking") and not meta.get("dataset"):
             raise ToolError("thinking is off for coding runs: their tasks are scored (pi, thinking off) and the "
@@ -525,6 +540,7 @@ class RunService:
                     from dataclasses import replace
 
                     spec = replace(spec, extra={**spec.extra, "gpu_order": list(q["gpus"])})
+                spec = _with_framework(spec, self.tf.trainer, q.get("framework") or {})
             else:
                 est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
@@ -660,7 +676,8 @@ class RunService:
                 spec = launched.get("spec") or {}
                 rank = int(spec.get("lora_rank") or 32)
                 thinking = launched.get("thinking")  # None: the model does not think (or a job from before)
-                # the model this job trained, as its launch recorded it: the poller has no chat, so not self.tf's
+                # the model this job trained, as its launch recorded it: the poller has no chat, so not self.tf's;
+                # it may have been switched since launch, and an adapter served on another base is scored wrong
                 v = Registry(self.state).add(run_id=self.run.run_id, base_model=spec.get("base_model") or self._base_model(),
                                              backend=launched["backend"], checkpoint=st.checkpoint, training_job_id=job_id,
                                              dataset=launched.get("dataset"),

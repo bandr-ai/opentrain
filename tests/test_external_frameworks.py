@@ -688,11 +688,20 @@ def test_unsloth_sft_is_16bit_lora_unpacked_on_adamw_with_unsloth_imported_first
     load = made["load"]
     assert load["load_in_16bit"] is True and load["load_in_4bit"] is False and load["full_finetuning"] is False
     assert "fast_inference" not in load and load["max_seq_length"] == 1024
-    assert made["lora"]["r"] == 8 and made["lora"]["lora_alpha"] == 16 and made["lora"]["target_modules"] == "all-linear"
+    # Unsloth's LoRA guide: every attention and MLP projection, alpha 2r, no dropout or bias, its own checkpointing
+    assert made["lora"]["r"] == 8 and made["lora"]["lora_alpha"] == 16
+    assert made["lora"]["target_modules"] == "all-linear"
+    assert made["lora"]["lora_dropout"] == 0.0 and made["lora"]["bias"] == "none"
+    assert made["lora"]["use_gradient_checkpointing"] == "unsloth" and made["args"].gradient_checkpointing is False
     assert "finetune_vision_layers" not in made["lora"]  # SFT trains the adapter where OpenTrain's own does
     assert made["model"] == "peft-model" and made["args"].packing is False  # Unsloth would pack by default
     assert made["args"].optim == "adamw_torch_fused"  # not the 8-bit AdamW Unsloth's config switches to
-    assert made["data"][0]["completion"] == [{"role": "assistant", "content": "2"}]
+    assert made["args"].weight_decay == 0.01 and made["args"].learning_rate == 1e-4  # the recipe's rate stands
+    # the loss on the answer only, masked from the chat template's own render (train_on_responses_only's job)
+    ex = made["data"][0]
+    text = "".join(chr(t) for t in ex["input_ids"])
+    learned = "".join(chr(t) for t, lab in zip(ex["input_ids"], ex["labels"]) if lab != -100)
+    assert "1+1" in text and "1+1" not in learned and "2" in learned
     events = _events(capsys)
     assert any(e["event"] == "settings" and e["settings"]["framework"] == "unsloth 2026.12.10" for e in events)
 
@@ -707,7 +716,7 @@ def test_unsloth_rl_is_trls_grpo_sampling_on_unsloths_vllm_engine(runners, monke
     unsloth_run.run(spec, ROWS, str(tmp_path / "out"))
     load, a = made["load"], made["args"]
     assert load["fast_inference"] is True and load["max_lora_rank"] == 16  # one copy of the weights
-    assert made["lora"]["target_modules"] == "all-linear"  # a text model: every linear layer, as elsewhere
+    assert made["lora"]["target_modules"] == "all-linear"  # the recipe default, as on every loop
     assert (a.num_generations, a.per_device_train_batch_size, a.gradient_accumulation_steps) == (4, 4, 2)
     assert a.scale_rewards == "none" and a.loss_type == "dapo" and a.beta == 0.0  # the same GRPO as TRL's runner
     assert a.optim == "adamw_torch_fused" and made["model"] == "peft-model"
