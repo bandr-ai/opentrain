@@ -23,6 +23,10 @@ log = logging.getLogger(__name__)
 SETTLE_AFTER = 15 * 60
 """Seconds after a job ends before its last hour is asked for (Modal reports complete hours, minutes late)."""
 GIVE_UP_AFTER = 48 * 3600
+LAG_ACCEPT = 6 * 3600
+"""Modal's report can lag hours. Until it has an hour at or past the job's last one, what it shows may be part of
+the bill, so it is not taken as final (the job keeps the figure measured from its run time); after this long with
+nothing later reported (an idle workspace), what is there is taken."""
 
 
 def _hour(ts: float) -> dt.datetime:
@@ -60,13 +64,18 @@ def _overlap(a0: float, a1: float, b0: float, b1: float) -> float:
 
 
 def modal_cost(*, start: float, end: float, app_name: str | None = None, app_id: str | None = None,
-               others: list[tuple[float, float]] | None = None, report=None) -> float | None:
+               others: list[tuple[float, float]] | None = None, report=None,
+               complete_by: float | None = None, now: float | None = None) -> float | None:
     """What Modal charged one job for an app it used between ``start`` and ``end``. Each hour's bill is
     split among the jobs that used the app in that hour (``others``: their start and end), by how long
     each used it; a job alone in an hour pays all of it (the server's start and idle minutes included).
-    None when the report cannot be read."""
+    None when the report cannot be read, or, with ``complete_by`` (a time), when it does not yet reach the hour
+    holding ``end`` and that time has not passed: the bill may still be coming in (``LAG_ACCEPT``)."""
     rows = _rows(start, end, report)
     if rows is None:
+        return None
+    if complete_by is not None and (now or time.time()) < complete_by and end > start \
+            and not any(r["hour"] >= _hour(end - 1).timestamp() for r in rows):
         return None
     total = 0.0
     for r in rows:
@@ -132,9 +141,13 @@ def _correct(project: Any, j: dict[str, Any], usd: float, source: str) -> None:
     estimate = float(j.get("estimate_usd_was", j.get("cost_usd")) or 0.0)
     from opentrain.kernel.spend import Ledger
 
-    Ledger(project.state).correct(
-        f"bill:{j['id']}", round(usd - estimate, 6),
-        f"{source} bill for {j.get('title') or j['id']} (correction of the estimate)", j.get("run_id"))
+    ledger = Ledger(project.state)
+    rid = j.get("reservation")  # a command job's own entry: its chat's run is there, not on the job
+    run_id = j.get("run_id") or ((ledger.entry(rid) or {}).get("run_id") if rid else None)
+    ledger.correct(f"bill:{j['id']}", round(usd - estimate, 6),
+                   f"{source} bill for {j.get('title') or j['id']} (correction of the estimate)", run_id)
+    if rid and source != "estimate":
+        ledger.billed(rid)
     project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": source, "estimate_usd_was": estimate})
 
 
@@ -187,7 +200,9 @@ def reconcile(project: Any, now: float | None = None, report=None, apps: Any = .
             last = max([end, *stopped.values()])
             if None not in stops.values() and now - last > GIVE_UP_AFTER:
                 continue
-            costs = [modal_cost(start=start, end=stops[a] or now, app_id=a, report=report) for a in j["modal_apps"]]
+            final = None not in stops.values()
+            costs = [modal_cost(start=start, end=stops[a] or now, app_id=a, report=report,
+                                complete_by=last + LAG_ACCEPT if final else None, now=now) for a in j["modal_apps"]]
             if None in costs:
                 continue
             usd = round(sum(c or 0.0 for c in costs), 4)
@@ -218,7 +233,8 @@ def reconcile(project: Any, now: float | None = None, report=None, apps: Any = .
             continue
         others = [((o.get("time") or {}).get("started") or 0, (o.get("time") or {}).get("ended") or now)
                   for o in jobs if o["id"] != j["id"] and app_name and o.get("serving_app") == app_name]
-        usd = modal_cost(start=start, end=end, app_name=app_name, app_id=app_id, others=others, report=report)
+        usd = modal_cost(start=start, end=end, app_name=app_name, app_id=app_id, others=others, report=report,
+                         complete_by=end + LAG_ACCEPT, now=now)
         if usd is None:
             continue
         done += _try_correct(project, j, usd, "modal")

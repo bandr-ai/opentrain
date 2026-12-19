@@ -32,6 +32,8 @@ from opentrain.serve.gpus import ModalWatch
 
 TAIL = 15  # log lines handed to the agent when the job ends
 REMOTE_POLL = 60.0  # seconds between looks at what a detached launch left running on the provider
+REMOTE_UP = "remote_up"
+"""The warning kind for a finished command whose app is still up on the provider (said once)."""
 
 
 def _alive(pid: int, group: bool) -> bool:
@@ -242,6 +244,41 @@ def _ended_remote(rem: dict[str, Any], seconds: float) -> str:
             "relying on it")
 
 
+def measured_cost(cost_usd: Any, usd_per_hour: Any, expected_minutes: Any, seconds: float) -> tuple[float, str]:
+    """What a finished job is booked at before the provider's bill can be read: its run time at ``usd_per_hour``,
+    else at the hourly price its own quote implies (``cost_usd`` over ``expected_minutes``), so a job that crashed
+    in a minute is not booked at its whole estimate. With neither rate, the estimate. Returns the dollars and how
+    they were counted."""
+    took = f"{seconds / 60:.1f} min"
+    if isinstance(usd_per_hour, (int, float)) and usd_per_hour > 0:
+        return round(usd_per_hour * seconds / 3600, 4), f"{took} at ${usd_per_hour:g}/h"
+    if isinstance(cost_usd, (int, float)) and cost_usd > 0 and isinstance(expected_minutes, (int, float)) \
+            and expected_minutes > 0:
+        per_h = cost_usd / expected_minutes * 60
+        return (round(per_h * seconds / 3600, 4),
+                f"{took} at ${per_h:.2f}/h, the rate its ${cost_usd:g} quote for {expected_minutes:g} min implies")
+    return round(float(cost_usd or 0.0), 4), "its estimate (no rate to measure it by)"
+
+
+def _billed_seconds(t0: float, done_at: float | None, busy_at_done: float, watch: ModalWatch | None) -> float:
+    """The seconds a finished job is booked for: while its command ran, all of them; after it finished (what it
+    left on the provider was held), only those its apps had containers running, when its watch saw them (a deployed
+    server idle at zero containers bills nothing), else all of them."""
+    now = time.time()
+    if done_at is None:
+        return now - t0
+    if watch is not None and watch.claimed and watch.sampled_at is not None:
+        return (done_at - t0) + max(0.0, watch.busy_s - busy_at_done)
+    return now - t0
+
+
+def _remote_up(job: JobContext, apps: str, seconds: float, cancel_command: str | None) -> None:
+    """The command finished but what it started on the provider is still up: said once, in plain words."""
+    stop = (f"`jobs stop {job.job_id}` (runs its cancel_command)" if cancel_command else f"`jobs stop {job.job_id}`")
+    job.warn(REMOTE_UP, f"its command finished after {seconds / 60:.0f} min; {apps} it started is still up on the "
+                        f"provider and bills until it stops. {stop} or `opentrain gpus --stop` ends it")
+
+
 def _late(job: JobContext, expected_minutes: Any, seconds: float) -> None:
     """Past its expected run time (and 2x, 4x): the agent and the person are told once each. Never a stop."""
     from opentrain.kernel.failures import over_time
@@ -342,6 +379,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         stop_meter = job.meter(usd_per_hour / 3600) if usd_per_hour and not cost_command else (lambda: None)
         t0, code, pos = time.time(), None, 0
         remote: tuple[str, str] | None = None
+        done_at: float | None = None
+        busy_at_done = 0.0
 
         def _cancel(pid: int, group: bool) -> None:
             try:
@@ -356,7 +395,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             _bill()
             if watch is not None:
                 watch.check()
-            _late(job, expected_minutes, time.time() - t0)
+            if done_at is None:  # once the command finished, it is not running late: what it left up is said apart
+                _late(job, expected_minutes, time.time() - t0)
             if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
                 job.stop(f"stopped at its timeout ({timeout_minutes:g} min) {where(job.jobs.get(job.job_id))}. "
                          "Raise timeout_minutes and run it again, or resume it from its last save.")
@@ -401,6 +441,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     # cancel_command stops it). Only the first ends it well, and only when it can be seen.
                     job.log("the command finished; what it started keeps running until it stops on the provider, "
                             "the timeout or a cancel (then cancel_command stops it)")
+                    done_at = time.time()
+                    busy_at_done = watch.busy_s if watch is not None else 0.0
+                    job.note(command_done_at=done_at)  # not "running" any more: no quiet or late warnings
                     looked = time.time()
                     while not job.cancel_event.is_set():
                         _check()
@@ -412,6 +455,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                                 remote = st
                                 job.log(f"{st[0]} is {st[1]} on the provider")
                                 break
+                            if st:
+                                _remote_up(job, f"Modal app {st[0]} ({st[1]})", done_at - t0, cancel_command)
                         time.sleep(1)
                     if job.cancel_event.is_set():
                         cancel_remote(cancel_command, cwd, job.log)
@@ -444,13 +489,17 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     job.note(modal_apps=watch.claimed)  # the billing reconcile replaces the estimate with their bill
             if billed:  # what the biller says, not the estimate
                 spent = round(billed[0], 4)
-            else:
-                spent = (round(usd_per_hour * (time.time() - t0) / 3600, 4)
-                         if usd_per_hour else (cost_usd or 0.0))
+            else:  # measured here: an estimate until the provider's bill is read (billing.reconcile)
+                spent, how = measured_cost(cost_usd, usd_per_hour, expected_minutes,
+                                           _billed_seconds(t0, done_at, busy_at_done, watch))
+                if spent and paid:
+                    job.log(f"booked ${spent:.2f} for now: {how}. It is an estimate; the provider's bill replaces "
+                            "it once it can be read")
             if spent:
-                job.cost(spent, (cost_source or "billed") if billed else (source or "estimate"), final=True)
+                # the agent's cost_source names who reports cost_command's figure; anything else is an estimate
+                job.cost(spent, (cost_source or "billed") if billed else "estimate", final=True)
             if ledger is not None and rid:
-                ledger.settle(rid, spent)
+                ledger.settle(rid, spent, estimate=not billed)
         prog.tick()
         if code:
             raise RuntimeError(_with_report(f"exit code {code}. Last log lines:\n"
@@ -664,7 +713,11 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                         remote = st
                         job.log(f"{st[0]} is {st[1]} on the provider")
                         break
-                _late(job, j.get("expected_minutes"), time.time() - t0)
+                    if st:
+                        job.note(command_done_at=j.get("command_done_at") or time.time())
+                        _remote_up(job, f"Modal app {st[0]} ({st[1]})", time.time() - t0, j.get("cancel_command"))
+                if _alive(pid, group):  # a finished command whose app is still up is not running late
+                    _late(job, j.get("expected_minutes"), time.time() - t0)
                 if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
                     # also when it passed while the server was down: the first look stops it
                     job.stop(f"stopped at its timeout {where(j)}. Raise timeout_minutes and run "
@@ -684,14 +737,13 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
             prog.tick()
         finally:
             stop_meter()
-            spent = (round(per_hour * (time.time() - t0) / 3600, 4)
-                     if per_hour else float(estimate or 0.0))
+            spent, _how = measured_cost(estimate, per_hour, j.get("expected_minutes"), time.time() - t0)
             if spent:
-                job.cost(spent, j.get("provider") or "estimate", final=True)
+                job.cost(spent, "estimate", final=True)  # measured here: the provider's bill replaces it
             if j.get("reservation"):
                 from opentrain.kernel.spend import Ledger
 
-                Ledger(project.state).settle(j["reservation"], spent)
+                Ledger(project.state).settle(j["reservation"], spent, estimate=True)
         return {"exit": None, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
                 **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
 

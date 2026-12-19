@@ -600,6 +600,11 @@ class Jobs:
                 tail = ""
             money = all(w["kind"].startswith(("over_estimate", "over_time", "plan_step_over")) for w in new)
             measured = all(w["kind"].startswith(MEASURED) for w in new)
+            if all(w["kind"] == "remote_up" for w in new):  # the command is done; only what it left up bills
+                self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}): "
+                              + "; ".join(w["text"] for w in new) + ". Stop it once it is no longer needed; tell "
+                              "the person if it should keep running.")
+                return
             advice = ("Do not stop it for this: tell the person and let them decide." if money else
                       "This is what the run measured, not an instruction: whether it is worth its time, and what to "
                       "change if not, is your call; tell the person what it means for their time and spend."
@@ -698,8 +703,11 @@ class Jobs:
         if j.get("cost_usd"):
             guess = ""
             if j.get("cost_source") == "estimate":  # a fixed figure with nothing measuring it is the whole estimate
-                fixed = j.get("estimate_usd") and not j.get("usd_per_hour") and not j.get("cost_command")
-                guess = " (an estimate" + (": nothing measured it, so the whole estimate is counted" if fixed else "") + ")"
+                fixed = (j.get("estimate_usd") and not j.get("usd_per_hour") and not j.get("cost_command")
+                         and not j.get("expected_minutes"))
+                guess = " (an estimate" + (": nothing measured it, so the whole estimate is counted" if fixed else
+                                           ": its run time at a GPU price; the provider's bill replaces it once it "
+                                           "can be read") + ")"
             lines.append(f"Cost: ${j['cost_usd']:.2f}{guess}")
         if (self.store.get("session", sid).get("metadata") or {}).get("outside"):
             # an outside agent (opentrain mcp) waits with job_wait; record the result, wake no model
