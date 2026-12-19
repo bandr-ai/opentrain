@@ -543,8 +543,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         if ledger is not None and rid:
             ledger.release(rid)
         raise
-    if step:
-        _plan_link(ctx, step, job)
+    _plan_link(ctx, step, job, hint=entry or "")  # the item it names (or is named for), paid or not
     started = _started(job, title[:80])
     started.output += (f" Its output folder ($OT_OUT) is {remote_ckpt}; small files come back to {local_out} when "
                        "it ends." if managed else f" Its output folder ($OT_OUT) is {local_out}.")
