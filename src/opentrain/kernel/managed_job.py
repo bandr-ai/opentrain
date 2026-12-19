@@ -132,7 +132,7 @@ def check_predictions(path: Path) -> dict[str, Any] | None:
                 problems.append(f"line {n} is not JSON")
                 continue
             if not isinstance(row, dict) or "id" not in row or ("answer" not in row and "prediction" not in row):
-                problems.append(f"line {n} has no id or no prediction")
+                problems.append(f"line {n} has no id or no answer")
                 continue
             key = json.dumps(row["id"], sort_keys=True)
             if key in ids:

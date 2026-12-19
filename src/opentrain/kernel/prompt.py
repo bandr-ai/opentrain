@@ -155,7 +155,8 @@ settings, adapters serving loads and smoke runs. Its framework, picked like the 
 `trl`, `art`, `skyrl` (`"framework"` in `settings`) or one `recipe framework` researches. A script \
 (`run command`) is for what it cannot do; the recipe says what. If it does not beat the baseline, \
 `if_it_does_not_beat_the_baseline` says what usually helps.
-- **Proof**: `eval freeze` the test before training; screen the base on practice (its mistakes aim data). \
+- **Proof**: `eval freeze` the test before training (any metric: a scoring script for metrics that aren't \
+per-row answers); screen the base on practice (its mistakes aim data). \
 Practice returns answers; final scores your pick and the base once. Report score, rows fixed and regressed.
 - **Shipping**: `ship promote`; the gate decides. With nothing live yet, name the baseline (`baseline=`)."""
 

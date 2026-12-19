@@ -268,10 +268,16 @@ FIRST_WAIT = 75.0   # the first search: some sources time out, the rest still co
 FIRST_RESULTS = 24  # leads shown to the lead and the researchers
 
 
+def searched(asked: list[str]) -> list[str]:
+    """The quotes that leave this machine as searches: the first few, each one sentence at most (``ASKED_WORDS``)."""
+    return [q for q in asked if q.strip() and len(_words(q)) <= ASKED_WORDS][:SEARCHED]
+
+
 def first_queries(asked: list[str], terms: dict[str, list[str]]) -> list[list[str]]:
-    """What the code searches before anyone plans, in batches of at most four: the person's own sentences, each
-    term in them as a model kind, and how the models carrying the term were trained."""
-    own = [q for q in asked if q.strip()][:3]
+    """What the code searches before anyone plans, in batches of at most four: the person's own sentences (the
+    first few, ``searched``), each term in them as a model kind, and how the models carrying the term were
+    trained."""
+    own = searched(asked)
     named = [f"{t} model" for t in terms][:2]
     made = []
     for urls in list(terms.values())[:2]:
@@ -508,6 +514,7 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
 
 
 ASKED_WORDS = 40   # one sentence of theirs at most: it leaves this machine as a query
+SEARCHED = 3       # of their sentences, the ones searched as written (asked_for's first); all go on the record
 TERM_WAIT = 30.0
 TERM_MODELS = 4    # models listed per term: enough to see what the term names today
 _STOP = frozenset("""a an the and or but if so to of in on for with at by from as is are was were be been being it its
@@ -589,26 +596,38 @@ def _terms(asked: list[str]) -> dict[str, list[dict[str, str]]]:
     return {p: rows for p, rows in zip(phrases, found) if len(rows) >= 2}
 
 
-def _asked(ctx, asked_for: Any) -> list[str]:
-    """The person's own words for what they want, as the main agent copied them: each must appear, word for word,
-    in one of their messages, so the search below is of what they said, not of anyone's reading of it."""
-    asked = [" ".join(str(a).split()) for a in ([asked_for] if isinstance(asked_for, str) else asked_for or [])]
-    asked = list(dict.fromkeys(a for a in asked if a))[:3]
+def own_sentences(messages: list[str]) -> list[str]:
+    """Each sentence of the person's messages, as they wrote it (three words or more: "ok, go" asks for nothing),
+    in order. A message withheld for repeating a sealed task gives none."""
+    out = []
+    for m in messages:
+        if m == WITHHELD:
+            continue
+        for part in re.split(r"(?<=[.!?])\s+|\n+", m):
+            if len(_words(q := " ".join(part.split()))) >= 3:
+                out.append(q)
+    return list(dict.fromkeys(out))
+
+
+def _asked(ctx, asked_for: Any) -> tuple[list[str], list[str]]:
+    """The person's own words for what they want: every sentence of their messages in this chat, filled in by the
+    code, with the ones the agent named (``asked_for``) first. A named quote that is not their words, word for word,
+    is left out with a note: the agent writes readings, never the quotes. Returns (quotes, notes)."""
+    given = [" ".join(str(a).split()) for a in ([asked_for] if isinstance(asked_for, str) else asked_for or [])]
     heard = person_words(ctx)
     if not heard:
-        return []
-    if not asked:
-        raise ToolError("asked_for: copy, word for word from their messages, what they asked for: the sentence "
-                        "that says what they want and their own name for it (\"a small spam filter for my inbox\")")
-    bad = [a for a in asked if not quoted(heard, a)]
-    if bad:
-        raise ToolError(f"asked_for must be the person's own words, copied exactly from their messages; not "
-                        f"found word for word: {'; '.join(bad)}")
-    if long := [a for a in asked if len(_words(a)) > ASKED_WORDS]:
-        raise ToolError(f"asked_for: one sentence at most ({ASKED_WORDS} words) each; too long: {long[0][:60]}…")
-    if R.leaks(asked, _sealed_texts(ctx)):
-        raise ToolError("asked_for repeats text from a sealed task: copy only what they asked for")
-    return asked
+        return [], []
+    notes, kept = [], []
+    sealed = _sealed_texts(ctx)
+    for a in dict.fromkeys(a for a in given if a):
+        if not quoted(heard, a):
+            notes.append(f"asked_for \"{a[:80]}\" is not in their messages word for word: left out (their "
+                         "sentences are quoted as they wrote them)")
+        elif R.leaks([a], sealed):
+            notes.append("an asked_for quote repeats text from a sealed task: left out")
+        else:
+            kept.append(a)
+    return list(dict.fromkeys([*kept, *own_sentences(heard)])), notes
 
 
 async def meaning(asked: list[str], find=None) -> tuple[list[str], dict[str, list[str]]]:
@@ -641,12 +660,12 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     goal = _goal(ctx, goal)
     if R.leaks([goal, tried or "", observations or ""], _sealed_texts(ctx)):
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
-    asked = _asked(ctx, asked_for)
+    asked, asked_notes = _asked(ctx, asked_for)
     chat = _chat(ctx)
     for q in asked:  # their words go on the record before anyone reads them
         REQ.lock(ctx.project, chat, q, by="main")
     started = time.time()
-    lines, terms = await meaning(asked)
+    lines, terms = await meaning(searched(asked))
     from opentrain.recipes.recipe import write_meta
 
     write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}, "recipe_map": {},
@@ -673,12 +692,13 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     filed = _meta(ctx, chat).get("recipe_design") or {}
     if not filed or filed.get("at", 0) < started:
         return ToolResult(res.output + "\n\nNo recipe was filed: these are notes, not a recipe. Say so, and do not "
-                          "build a plan step on them.", title="recipe: none filed", metadata=res.metadata)
+                          "build a plan step on them." + "".join(f"\n{n}" for n in asked_notes),
+                          title="recipe: none filed", metadata=res.metadata)
     fit = filed.get("fit") or {}
     from opentrain.kernel import worklist
 
     work = worklist.shown(ctx.project, chat)
-    out = {"recipe": filed["recipe"], "page": filed["page"],
+    out = {"recipe": filed["recipe"], "page": filed["page"], **({"asked_for": asked_notes} if asked_notes else {}),
            **({"work": {"items": [f"{i['id']} {i['title']}: {i['status']}" for i in work["items"]],
                         "note": "Research proposed these: lean toward trying them, cheaply and in parallel when "
                                 "there is room. Research can be wrong too: disagree by a quick pilot and record "
@@ -1433,15 +1453,15 @@ def tools() -> list[Tool]:
           "with its source. The recipe becomes this chat's data and training recipe (its settings the starting points "
           "for its method's rung) and a page on the Live tab. "
           "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "
-          "`asked_for`: what they asked for, copied word for word from their messages: the sentence that says "
-          "what they want, and their own name for it (\"a small spam filter for my inbox\"), 1 to 3 quotes; they are "
-          "searched as written before the design starts. Never a project, company or person's name. "
+          "Every sentence of theirs goes on the request record as they wrote it. `asked_for` (optional): the "
+          "sentence(s) that say what they want, copied word for word (\"a small spam filter for my inbox\"); these "
+          "are searched as written first. Never a project, company or person's name. "
           "`goal`: what the model should do, in a line (defaults to the chat's goal), keeping their name for the "
           "thing. Never a plan of your own: it researches first. `observations`: what you checked, each "
           "with where (a file, a run, a tool's result). Never their code, repo names or data rows. `tried`: after "
           "a run fell short, what ran and the numbers.",
           S({"asked_for": {"type": "array", "items": {"type": "string"}}, "goal": {"type": "string"},
-             "observations": {"type": "string"}, "tried": {"type": "string"}}, ["asked_for"]), recipe_design,
+             "observations": {"type": "string"}, "tried": {"type": "string"}}), recipe_design,
           title=lambda a: "recipe: " + (a.get("goal") or "design")[:60]),
         T("explore_file", "File the map of approaches (explorer only). `approaches` [{approach, how, evidence: "
           "[links you opened], measured, fit}], at least two distinct ones (or `only_one`: why only one exists, with "

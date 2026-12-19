@@ -153,9 +153,10 @@ def test_a_recipe_that_builds_what_they_asked_shows_as_asked(tmp_path):
     ctx, payload = _designed(tmp_path)
     out = RD.recipe_file(ctx, **{**payload, "asked_for": {"what": "an option chooser", "main": True,
                                                          "instead": "n/a"}}).output
-    assert "\u201ca small option chooser\u201d: an option chooser, as asked." in out
+    # "as asked" comes from the checks on the delivered model, never from the recipe's own fields
+    assert "\u201ca small option chooser\u201d: an option chooser; as asked: UNVERIFIED" in out
     shown = RD.recipe_show(ctx)
-    assert "an option chooser, as asked" in shown["asked_versus_built"][0]
+    assert "an option chooser; as asked: UNVERIFIED" in shown["asked_versus_built"][0]
 
 
 def test_the_request_tool_locks_words_and_nudges_a_reading_without_a_source(tmp_path):
@@ -184,3 +185,31 @@ def test_the_final_report_asks_for_asked_versus_built_from_the_record(tmp_path):
     REQ.lock(ctx.project, ctx.session_id, "an option picker", by="main")
     said = autonomy.asked_line(ctx.project, ctx.session_id)
     assert "**Asked versus built:**" in said and "\u201can option picker\u201d" in said and "UNVERIFIED" in said
+
+
+def test_each_check_runs_against_the_delivered_models_recorded_scores(tmp_path):
+    from opentrain.evals import frozen
+
+    ctx = _chat(tmp_path)
+    _said(ctx, "make my scorer better than the base model and keep the error rate under 20%")
+    p, chat = ctx.project, ctx.session_id
+    e = REQ.lock(p, chat, "make my scorer better than the base model", by="main")
+    for check in ("error rate under 20%", "beats the base model", "error rate below 0.05",
+                  "answers read naturally"):
+        e = REQ.note(p, chat, e["id"], by="recipe", check=check)
+    state = p.state
+    (tmp_path / "s.py").write_text("import json,os\nwho=os.environ['OPENTRAIN_CANDIDATE']\nprint(json.dumps("
+                                   "{'metric':'error rate','value':{'v2':0.12}.get(who,0.3),'higher_is_better':False}))")
+    (tmp_path / "d.jsonl").write_text("{}\n")
+    frozen.freeze(state, tmp_path, "err", scorer={"command": "python3 s.py", "files": ["d.jsonl"]}, session_id=chat)
+    line = REQ.asked_lines(p, chat)[0]
+    assert "error rate under 20%: UNVERIFIED (not checkable yet" in line  # nothing delivered yet
+    frozen.claim_final(state, "err", "v2", ["base"])
+    ids = {m: frozen.score_command(state, tmp_path, "err", "final", label=m, candidate=m)["id"] for m in ("base", "v2")}
+    frozen.note_final(state, "err", evals=ids, scored=1.0)
+    line = REQ.asked_lines(p, chat)[0]
+    assert "error rate under 20%: PASS (v2 error rate 0.12" in line and "against < 0.2" in line
+    assert "beats the base model: PASS (v2 error rate 0.12 on test_" in line and "base 0.3" in line
+    assert "error rate below 0.05: FAIL" in line
+    assert "answers read naturally: UNVERIFIED (not checkable from the record" in line
+    assert "as asked" not in line  # no recipe filed: nothing claims it was built as asked

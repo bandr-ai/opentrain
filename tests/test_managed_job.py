@@ -149,7 +149,7 @@ def test_the_predictions_check_says_what_is_wrong_and_never_scores(tmp_path):
     p.write_text('{"id": 1, "prediction": "a"}\n{"id": 1, "prediction": "b"}\nnot json\n{"prediction": 3}\n')
     r = mj.check_predictions(p)
     assert not r["ok"] and r["rows"] == 4
-    assert r["problems"] == ["line 2 repeats id 1", "line 3 is not JSON", "line 4 has no id or no prediction"]
+    assert r["problems"] == ["line 2 repeats id 1", "line 3 is not JSON", "line 4 has no id or no answer"]
     assert "not in the fixed format" in mj.predictions_line(r)
     assert "score" not in json.dumps(r)
 

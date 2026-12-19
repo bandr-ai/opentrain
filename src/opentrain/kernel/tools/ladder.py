@@ -420,25 +420,26 @@ class _Climb:
         out = {"dataset": self.name, "base": self.pm, "goal": self.goal, "stopped": stopped or "every rung ran",
                "winner": winner and {"rung": winner["rung"], "version": winner["version"], "dev_score": winner["score"]}}
         if winner:
-            job.progress(0.95, f"held-out eval of {winner['version']}")
+            job.progress(0.95, f"scoring {winner['version']} past the dev slice")
             out["heldout"] = self.heldout(winner["version"])
         self.note()
         return {**out, "rungs": [{k: v for k, v in r.items() if k != "scores"} for r in self.rows],
                 "cost_usd": self.spent()}
 
     def heldout(self, version: str) -> dict[str, Any]:
-        """The winner (and the base, if it has none yet) on the sealed held-out rows, and what the gate would say."""
+        """The winner (and the base, if it has none yet) on the sealed held-out rows, and what the gate would say.
+        On a frozen test, on its practice slice instead: the final is scored once, on the pick(s) the agent names,
+        so the ladder never spends it on its own winner."""
         from opentrain.evals.datasets import decide, latest
         from opentrain.evals.frozen import test_of
         from opentrain.kernel.tools import data as D
 
         state = self.ctx.project.state
+        if test_of(state, self.name):
+            return self.practice(version)
         targets = [version] + ([self.pm] if latest(state, self.name, self.pm) is None else [])
         try:
-            if test_of(state, self.name):  # a frozen test: the winner and the base on its final slice, once
-                ids = [D.dataset_eval(self.ctx, self.name, version, split="final", base=[self.pm]).metadata["job_id"]]
-            else:
-                ids = [D.dataset_eval(self.ctx, self.name, t).metadata["job_id"] for t in targets]
+            ids = [D.dataset_eval(self.ctx, self.name, t).metadata["job_id"] for t in targets]
             for i in ids:
                 self.wait(i)
         except (RuntimeError, ToolError) as exc:
@@ -446,6 +447,27 @@ class _Climb:
         d = decide(state, self.name, version, self.pm, rule=D._tf(self.ctx).gate)
         return {"candidate_score": d.get("candidate_score"), "baseline_score": d.get("baseline_score"),
                 "gate_would_pass": bool(d.get("promote")), "reasons": d.get("reasons") or []}
+
+    def practice(self, version: str) -> dict[str, Any]:
+        """The winner and the base on the frozen test's practice slice (the base only if not screened there yet)."""
+        from opentrain.evals.frozen import _evals
+        from opentrain.kernel.tools import data as D
+
+        state = self.ctx.project.state
+
+        def newest(model: str) -> dict[str, Any] | None:
+            return next((r for r in _evals(state, self.name) if r["target"] == model
+                         and r.get("slice") == "practice"), None)
+
+        targets = [version] + ([self.pm] if newest(self.pm) is None else [])
+        try:
+            for t in targets:
+                self.wait(D.dataset_eval(self.ctx, self.name, t, split="practice").metadata["job_id"])
+        except (RuntimeError, ToolError) as exc:
+            return {"error": str(exc)[:400], "practice": True}
+        c, b = newest(version), newest(self.pm)
+        return {"practice": True, "candidate_score": c and c["summary"]["mean_score"],
+                "baseline_score": b and b["summary"]["mean_score"]}
 
     def summary(self, res: dict[str, Any]) -> str:
         from opentrain.recipes.ladder import table
@@ -466,7 +488,13 @@ class _Climb:
             lines.append(f"No rung beat {self.pm} beyond noise on the dev slice, so nothing was scored on the held-out "
                          "rows. Run `eval doctor`, or `recipe design` with `tried` before another rung.")
         elif h.get("error"):
-            lines.append(f"Winner {w['version']} ({w['rung']}); its held-out eval failed: {h['error']}")
+            lines.append(f"Winner {w['version']} ({w['rung']}); its {'practice' if h.get('practice') else 'held-out'} "
+                         f"eval failed: {h['error']}")
+        elif h.get("practice"):
+            lines.append(f"Winner {w['version']} ({w['rung']}, dev {w['dev_score']:.3f}); practice slice "
+                         f"{h['candidate_score']} against {self.pm} at {h['baseline_score']}. The final slice was "
+                         f"not used: `eval dataset name={self.name} model={w['version']} split=final` scores your "
+                         "pick(s) and the base once, when you choose.")
         else:
             lines.append(f"Winner {w['version']} ({w['rung']}, dev {w['dev_score']:.3f}); held-out {h['candidate_score']} "
                          f"against {self.pm} at {h['baseline_score']}: the gate would "
@@ -514,7 +542,8 @@ def tools() -> list[Tool]:
         "rung is an ordinary job scored on a dev slice of training rows kept out of every rung's training (never the "
         "held-out rows; size it with dev_rows). The climb stops when a rung meets the goal; a training rung that "
         "does not beat the best so far stops it too unless on_no_gain is continue, but the filed design's own rung "
-        "still runs. Only the winner is scored on the held-out rows. Needs an approved plan step of kind ladder, its "
+        "still runs. Only the winner is scored on the held-out rows (on a frozen test: its practice slice; the final "
+        "is your own call). Needs an approved plan step of kind ladder, its "
         "estimate every rung's price added up. You are woken once per rung.",
         S({"name": {"type": "string"},
            "model": {"type": "string", "description": "how the base model is called (default modal/<base> on Modal)"},
