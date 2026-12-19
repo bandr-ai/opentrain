@@ -222,7 +222,7 @@ def gpu_seconds(spec: TrainSpec, rows: list[dict[str, Any]]) -> float:
 
 def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[str, Any]] | None = None, *,
           gpus: list[str] | None = None, price: Any = None, extra_setup_s: float = 0.0,
-          jobs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+          jobs: list[dict[str, Any]] | None = None, trainer: str = "modal") -> dict[str, Any]:
     """What the run should cost, and why: the time breakdown, and minutes and dollars on each GPU that holds it
     (``hardware.options``: measured on a GPU when this run's pace was measured there, else estimated, and each row
     says which), in ``hardware.options``' order (by published peak, or by measured $ x minutes once two GPUs are
@@ -244,8 +244,8 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
             is_trace(r) or r.get("tools") or any(m.get("tool_calls") for m in r.get("messages") or []) for r in rows):
         raise ValueError(f"{spec.method} samples single-turn answers; this training set has agent traces or tool "
                          "calls, which train with sft (or rebuild the set from single-turn rows)")
-    spec, fw = resolved(spec, "modal", rows, jobs)
-    fw_name = framework_of(spec, "modal")
+    spec, fw = resolved(spec, trainer, rows, jobs)  # ``trainer``: whose frameworks it may default to (RunPod's)
+    fw_name = framework_of(spec, trainer)
     measured_mem = hardware.measured_need(jobs, spec.base_model, spec.method, fw_name, spec.max_tokens)
     b = breakdown(spec, rows)
     weighted = spec.method == "sft" and any("advantage" in row for row in rows)

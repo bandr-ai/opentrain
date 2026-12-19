@@ -62,10 +62,12 @@ def rungs(plan: list[str], asked: list[str] | None, custom: bool = False) -> lis
     return list(asked)
 
 
-def dev_slice(ids: list[str], size: int | None = None) -> list[str]:
+def dev_slice(ids: list[str], size: int | None = None, prompts: dict[str, str] | None = None) -> list[str]:
     """Training rows kept out of every rung's training to decide between rungs: the same rows on every run of the
-    ladder on this dataset (picked by a hash of the id, not by position). ``size``: how many, as given; else a
-    quarter of the rows within ``DEV_ROWS``, leaving at least ``MIN_DEV`` to train on."""
+    ladder on this dataset (picked by a hash, not by position). ``size``: how many, as given; else a
+    quarter of the rows within ``DEV_ROWS``, leaving at least ``MIN_DEV`` to train on. ``prompts``: each id's
+    prompt key; rows sharing a prompt (several answers to one question) go to the same side, so no rung is
+    decided on a question it trained on."""
     if size:
         n = int(size)
         if n < 1 or len(ids) - n < 1:
@@ -77,7 +79,11 @@ def dev_slice(ids: list[str], size: int | None = None) -> list[str]:
         if len(ids) - n < MIN_DEV or n < MIN_DEV:
             raise LadderError(f"only {len(ids)} training rows: a default dev slice of {n} leaves too few to train "
                               f"on (aim for {lo + 4 * MIN_DEV} or more, or set dev_rows)")
-    return sorted(ids, key=lambda i: hashlib.sha256(f"ladder:{i}".encode()).hexdigest())[:n]
+    group = (lambda i: prompts.get(i, i)) if prompts else (lambda i: i)
+    picked = sorted(ids, key=lambda i: (hashlib.sha256(f"ladder:{group(i)}".encode()).hexdigest(), i))[:n]
+    keys = {group(i) for i in picked}
+    return [i for i in sorted(ids, key=lambda i: (hashlib.sha256(f"ladder:{group(i)}".encode()).hexdigest(), i))
+            if group(i) in keys]
 
 
 def goal_from(brief: dict[str, Any] | None) -> float | None:

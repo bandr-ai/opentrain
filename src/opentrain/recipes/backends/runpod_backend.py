@@ -211,7 +211,7 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None) -> dict[str, Any
     ``hardware.options``' order (``modal_backend.quote``, with the pod's 10 GB image pull added to the start-up)."""
     from opentrain.recipes.backends import modal_backend
 
-    return modal_backend.quote(spec, smoke, gpus=_job_gpus(spec), price=_rate, extra_setup_s=300)
+    return modal_backend.quote(spec, smoke, gpus=_job_gpus(spec), price=_rate, extra_setup_s=300, trainer="runpod")
 
 
 def _rate(gpu: str) -> float:

@@ -145,7 +145,9 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
     designed, how = D.designed_method(ctx)
     try:
         climb = L.rungs(plan, rungs, custom=designed == CUSTOM)
-        dev = L.dev_slice([r["id"] for r in rows], dev_rows)
+        from opentrain.data.datasets import prompt_key
+
+        dev = L.dev_slice([r["id"] for r in rows], dev_rows, {r["id"]: prompt_key(r) for r in rows})
     except L.LadderError as exc:
         raise ToolError(str(exc)) from None
     if not (why or "").strip():

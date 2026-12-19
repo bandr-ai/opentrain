@@ -371,11 +371,11 @@ def test_the_custom_rung_trains_on_decontaminated_rows_and_declares_them_to_the_
             for i in range(80)]
     ds.add("long", rows, heldout=0.3)
     ladder.c.patch("/api/dataset/long", {"grader": {"type": "exact"}})  # graded here, not by a judge model CI lacks
-    held = ds.heldout_rows("long")[:3]
+    held = ds.heldout_rows("long")[:12]  # enough that some fall outside the dev slice, whatever its hash
     near = ds.add("long", [{"question": prompt_text(r) + " Please be quick about it.", "answer": "yes-0"}
                            for r in held], heldout=0.0)
     copies = {r["id"] for r in ds.rows("long") if r["messages"][0]["content"].endswith("quick about it.")}
-    assert len(copies) == 3, near
+    assert len(copies) == 12, near
     versions = []
 
     def register(ctx, source, base_model=None, kind="auto", dataset=None, data=None):

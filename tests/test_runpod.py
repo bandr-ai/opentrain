@@ -227,3 +227,21 @@ def test_with_no_gpu_chosen_and_nothing_measured_a_pod_starts_on_the_highest_pub
     job = b.launch(spec)
     assert json.loads(b.store.path(job).read_text())["gpu"] == q["gpus"]
     assert b.estimate(spec) == q["usd"]
+
+
+def test_a_runpod_quote_never_defaults_to_a_framework_runpod_cannot_run(tmp_path):
+    """RunPod's estimate goes through Modal's quote: it once settled the framework as if the trainer were Modal
+    (Unsloth), and the launch then refused it."""
+    import json
+
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends import runpod_backend as rb
+    from opentrain.recipes.frameworks import check
+
+    data = tmp_path / "t.jsonl"
+    data.write_text("\n".join(json.dumps({"messages": [{"role": "user", "content": f"q{i}"},
+                                                        {"role": "assistant", "content": "a"}]}) for i in range(50)))
+    spec = TrainSpec(base_model="Qwen/Qwen3-1.7B", data=data, method="sft")
+    q = rb.quote(spec)
+    assert q["framework"]["name"] == "own" and "unsloth" not in q["note"]
+    check(spec, "runpod")  # no error: the run would start

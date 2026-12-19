@@ -484,11 +484,12 @@ def test_subagents_adding_to_one_dataset_at_once_lose_nothing(tmp_path, monkeypa
 
 
 def test_a_tie_on_a_small_eval_says_what_gain_it_cannot_see_and_what_a_bigger_one_costs():
-    """A run read 82-83 on 100 rows as its ceiling and stopped with time left. An inconclusive comparison now says
-    the gain those rows cannot show, and the rows and dollars (at the eval's own cost per row) for half of it."""
-    small = evals._unseen(100, 0.82, {"rows": [{}] * 100, "cost_usd": 0.05}, "held-out rows")
-    assert "on 100 held-out rows a gain under about 13 points does not show" in small
-    assert "takes about 397" in small and "$0.20 at this eval's cost per row" in small
-    big = evals._unseen(2000, 0.82, {"rows": [{}] * 2000}, "rows")
-    assert "under about 4 points" in big and "$" not in big  # no cost recorded: no dollars invented
-    assert evals._unseen(100, 1.0, {}, "rows") == ""  # nothing above it to gain
+    """A run read 82 vs 83 on 100 rows (6 better, 7 worse) as its ceiling and stopped with time left. An inconclusive
+    comparison now says the gain those rows cannot show, from the rows that changed, and what half of it takes:
+    rows scored on both models, at the eval's own cost per row."""
+    small = evals._unseen(100, 13, {"rows": [{}] * 100, "cost_usd": 0.05}, "held-out rows")
+    assert "on 100 held-out rows, with 13 changing between them, a gain under about 10 points does not show" in small
+    assert "a 5-point one takes about 401 rows on both" in small and "about $0.30 more" in small
+    big = evals._unseen(2000, 260, {"rows": [{}] * 2000}, "rows")
+    assert "under about 2 points" in big and "$" not in big  # no cost recorded: no dollars invented
+    assert "under about 3 points" in evals._unseen(100, 0, {}, "rows")  # none changed: counted as one, never zero
