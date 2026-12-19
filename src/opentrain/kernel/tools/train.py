@@ -118,11 +118,13 @@ def tf_run_id(ctx: ToolContext) -> str | None:
 
 
 def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | None = None,
-               spend: str | None = None, usd: float | None = None) -> str:
+               spend: str | None = None, usd: float | None = None, command: str | None = None,
+               cwd: Any = None) -> str:
     """The approved plan step this paid or long job is for; refuses (to the agent, never a prompt) when the
     plan is missing, not approved, or the person dropped that step. A rung of a recipe ladder is covered by the
     ladder's own step (""). ``spend``: a job run from a worker thread asks for its spend here (``usd``, when it
-    is known up front), checked against the step (``plan.covers``)."""
+    is known up front), checked against the step (``plan.covers``). A training step whose data review waited for
+    data starts that review here (``review.on_step``), with the files ``command`` names, read from ``cwd``."""
     from opentrain.kernel.plan import PlanError, require
 
     if getattr(ctx, "under_ladder", False):
@@ -135,6 +137,9 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
         early = sid and not has_recipe(ctx.project, sid)
         raise ToolError(str(exc) + (f". {MEASURE_FIRST}" if early else "")) from None
     measures_only(ctx, step)
+    from opentrain.kernel import review
+
+    review.on_step(ctx.project, ctx.session_id, step, command, cwd)  # never raises, never waits
     ctx.plan_step = step  # the asks that follow (spend, upload to the trainer) are this approved step's
     if spend is not None:
         from opentrain.kernel.tools.data import _ask_now

@@ -304,7 +304,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     cwd, log_file = command_checks(ctx, command, workdir, cost_usd, usd_per_hour, progress_regex, log_path,
                                    cancel_command, cost_command, expected_minutes, attach_pid)
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
-    step = _plan_step(ctx, "command") if paid else None
+    step = _plan_step(ctx, "command", command=command, cwd=cwd) if paid else None
     ledger, rid = _record(ctx, cost_usd, title)
     source = cost_source or ("estimate" if paid else None)
 
