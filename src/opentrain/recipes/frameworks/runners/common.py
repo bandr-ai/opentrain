@@ -159,20 +159,32 @@ def sft_examples(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=Non
     OpenTrain's own SFT uses, so the two loops learn the same thing from a trace, on any chat template (TRL's
     ``assistant_only_loss`` needs ``{% generation %}`` markers that many templates lack)."""
     data = [sft_row(r) for r in rows]
-    if not any("messages" in x for x in data):
-        return data
     import gpu_train
 
+    traces = any("messages" in x for x in data)
     if tokenizer is None:
-        from transformers import AutoTokenizer
+        try:
+            from transformers import AutoTokenizer
 
-        tokenizer = AutoTokenizer.from_pretrained(spec["base_model"])
+            tokenizer = AutoTokenizer.from_pretrained(spec["base_model"])
+        except Exception as e:  # noqa: BLE001 - prompt-answer pairs train without it, as TRL tokenizes them
+            if traces:
+                raise
+            log(f"the turn-end token's row was not measured (no tokenizer: {type(e).__name__}: {e})")
+            return data
+    # a base model whose turn-end row is untrained: measured from its files (TRL loads the model later), and the
+    # answers' targets end on eos, so the rows are tokenized here rather than by TRL's template
+    swap = gpu_train.turn_end_fix(tokenizer, log, model_id=spec["base_model"])
+    if not swap and not traces:
+        return data
     out = [ex for x in data for ex in gpu_train.trace_tokens(tokenizer, x, int(spec["max_tokens"]))]
-    log(f"agent traces: {len(data)} rows as {len(out)} tokenized examples, loss on every assistant turn")
+    gpu_train.end_with_eos(out, swap)
+    log(f"{'agent traces: ' if traces else ''}{len(data)} rows as {len(out)} tokenized "
+        "examples, loss on every assistant turn")
     return out
 
 
-def answer_only(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=None) -> list[dict[str, Any]]:
+def answer_only(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=None, model=None) -> list[dict[str, Any]]:
     """Every SFT row as ``input_ids`` + ``labels``, the loss on the assistant's tokens only: prompt-answer pairs
     and agent traces alike, rendered by the model's own chat template and masked where the template put each
     assistant turn (``gpu_train.trace_tokens``: found from the template's renders, so no family's marker strings
@@ -188,7 +200,10 @@ def answer_only(spec: dict[str, Any], rows: list[dict[str, Any]], tokenizer=None
     # A turn too long for any window is left out whole and said, as our own loop does (``gpu_train.windowed``):
     # one long row must not stop a run whose GPU is already paid for.
     out = gpu_train.windowed(tokenizer, data, int(spec["max_tokens"]), log)
-    seen = sum(len(ex["labels"]) for ex in out)
+    # a base model whose turn-end row is untrained ends its answers' targets on eos (``gpu_train.end_with_eos``):
+    # measured on the loaded ``model`` when given, else from the checkpoint's files
+    gpu_train.end_with_eos(out, gpu_train.turn_end_fix(tokenizer, log, model=model, model_id=spec["base_model"]))
+    seen =sum(len(ex["labels"]) for ex in out)
     learned = sum(1 for ex in out for t in ex["labels"] if t != -100)
     if not learned:
         raise ValueError("no answer tokens to learn from: the chat template left no assistant turn in any row")

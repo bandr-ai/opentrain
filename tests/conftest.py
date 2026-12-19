@@ -90,6 +90,17 @@ def _offline_model_hub(monkeypatch):
         raise OSError("offline in tests")
 
     monkeypatch.setattr(models, "_fetch", offline)
+    import urllib.request
+
+    real = urllib.request.urlopen
+
+    def no_hub(req, *a, **kw):  # the trainers' own checkpoint reads (gpu_train.hub_reader) too
+        url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+        if url.startswith("https://huggingface.co/"):
+            raise OSError("offline in tests")
+        return real(req, *a, **kw)
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_hub)
 
 
 @pytest.fixture(autouse=True)

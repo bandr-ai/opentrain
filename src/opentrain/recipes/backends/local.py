@@ -182,7 +182,7 @@ def _unsloth_parts(spec: TrainSpec, rows: list[dict[str, Any]]) -> tuple[Any, An
 
     sd = spec_to_dict(spec)
     model, tok, how = unsloth_run.load(sd, {})
-    data = common.answer_only(sd, rows, getattr(tok, "tokenizer", tok))
+    data = common.answer_only(sd, rows, getattr(tok, "tokenizer", tok), model=model)
     return model, tok, how, data
 
 

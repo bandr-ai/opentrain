@@ -358,18 +358,26 @@ if MODE == "train":
                                         "loss": logs["loss"], "seconds": round(time.time() - t0, 1),
                                         **({"tokens": int(tokens)} if tokens else {}), **runtime.memory()})
 
-                if any("messages" in r for r in rows):
+                import sys
+
+                from transformers import AutoTokenizer
+
+                sys.path.insert(0, "/root")
+                from gpu_train import end_with_eos, turn_end_fix, windowed
+
+                tok = AutoTokenizer.from_pretrained(spec["base_model"])
+
+                def said(note: str) -> None:
+                    events.put({"event": "log", "note": note})
+
+                # a base model whose turn-end row is untrained (measured from its files: SFTTrainer loads it
+                # later) ends its answers' targets on eos, so its rows are tokenized here
+                swap = turn_end_fix(tok, said, model_id=spec["base_model"])
+                if swap or any("messages" in r for r in rows):
                     # Agent traces: one example per trace, loss on every assistant turn (not only the last).
-                    import sys
-
-                    from transformers import AutoTokenizer
-
-                    sys.path.insert(0, "/root")
-                    from gpu_train import windowed
-
-                    tok = AutoTokenizer.from_pretrained(spec["base_model"])
-                    data = Dataset.from_list(windowed(tok, rows, spec["max_tokens"],
-                                                      lambda note: events.put({"event": "log", "note": note})))
+                    examples = windowed(tok, rows, spec["max_tokens"], said)
+                    end_with_eos(examples, swap)
+                    data = Dataset.from_list(examples)
                 notices = runtime.Notices(lambda text: events.put({"event": "notice", "text": text})).start()
                 trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
                                      callbacks=[Report(), saves])
