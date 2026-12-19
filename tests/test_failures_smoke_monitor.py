@@ -177,7 +177,7 @@ def test_quiet_failures_warn_once_each_and_a_smoke_run_reports_itself(jobs, monk
     assert j.refresh(smoke["id"])
     rec = j.get(smoke["id"])
     assert rec["smoke_result"]["passed"] and rec["smoke_result"]["seconds_per_step"] == 10.0
-    assert runner.said[-1].endswith("Smoke run passed: the full run may go ahead (10.0 s/step, loss 2.000 → 1.800).")
+    assert "\nSmoke run passed: the full run may go ahead (10.0 s/step, loss 2.000 → 1.800)." in runner.said[-1]
 
 
 # ------------------------------------------------------------------ smoke runs through the plan and the launch

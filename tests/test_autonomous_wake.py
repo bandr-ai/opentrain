@@ -19,21 +19,23 @@ def isolated(tmp_path, monkeypatch):
 
 
 RECIPE = {"id": "r", "training": {"method": "sft"}, "options": [{"choice": "data", "values": ["a", "b"]}]}
-FINAL = {"id": "w9", "kind": "final", "title": "Ship step: train the winner on all the data", "status": "proposed",
-         "evidence": [], "jobs": []}
+def _ship(p, sid):
+    """The ship step the work list adds to every recipe (kind ``final``)."""
+    return next(i for i in worklist.record(p, sid)["items"] if i.get("kind") == "final")
 
 
-def _done_plan(live, name, turns, final=False, done=None):
-    """A chat whose approved plan has every step dropped, with a work list (and its ship step, ``final``)."""
+def _done_plan(live, name, turns, shipped=False, done=None):
+    """A chat whose approved plan has every step dropped, with a work list; its ship step is open unless
+    ``shipped`` (then it is skipped with a sentence, so only the other items are open)."""
     from opentrain.kernel.plan import approve, set_plan
 
     c, s = _session(live, name, turns, **AUTO)
     p, _ = _register(live, live.proj)
     plan = set_plan(p, s["id"], "sft", [STEP], **({"brief": {"done": done}} if done else {}))
     approve(p, s["id"], skip=[st["id"] for st in plan["steps"]])
-    rec = worklist.build(p, s["id"], RECIPE)
-    if final:
-        p.store.update("work", rec["id"], {"items": [*worklist.record(p, s["id"])["items"], FINAL]})
+    worklist.build(p, s["id"], RECIPE)
+    if shipped:
+        worklist.update(p, s["id"], _ship(p, s["id"])["id"], "not_run", reason="the pilot is the final model here")
     return c, s, p
 
 
@@ -44,12 +46,13 @@ def _room(monkeypatch, limit=None, left=None, spent=2.75):
 
 def test_the_wake_up_leads_with_spend_and_room_then_the_ship_step_and_the_next_things_to_try(live, monkeypatch):
     _room(monkeypatch, limit=15.0, left=12.25)
-    c, s, _ = _done_plan(live, "w1", [["Trained the pick; done."]] * 6, final=True)
+    c, s, p = _done_plan(live, "w1", [["Trained the pick; done."]] * 6)
     _run(c, s["id"], "go")
     said = _synthetic(c, s["id"])
     assert said and said[0].startswith("Not finished: $2.75 spent, $12.25 of the $15.00 limit left.")
     first = said[0]
-    assert first.index("Ship step open: w9") < first.index("Next to try:") and "w2 Try data: b" in first
+    ship = _ship(p, s["id"])["id"]
+    assert first.index(f"Ship step open: {ship}") < first.index("Next to try:") and "w2 Try data: b" in first
     assert "record why" not in first.lower() and "lean toward" not in first.lower()
 
 
@@ -57,13 +60,13 @@ def test_with_a_limit_it_keeps_waking_while_there_is_room_and_hands_over_when_th
     _room(monkeypatch, limit=15.0, left=12.25)
     turns = [["Trained."], [{"tool": "echo", "input": {"text": "pilot"}}], ["Piloted."],
              [{"tool": "echo", "input": {"text": "more"}}], ["Done."], ["Done."], ["unused"]]
-    c, s, _ = _done_plan(live, "w2", turns)
+    c, s, _ = _done_plan(live, "w2", turns, shipped=True)
     _run(c, s["id"], "go")
     # work between wake-ups keeps it going; two in a row answered with words only end it
     assert len(_synthetic(c, s["id"])) == 4
 
     _room(monkeypatch, limit=15.0, left=0.5)
-    c, s, p = _done_plan(live, "w3", [["Trained."]] * 4)
+    c, s, p = _done_plan(live, "w3", [["Trained."]] * 4, shipped=True)
     _run(c, s["id"], "go")
     assert _synthetic(c, s["id"]) == []
     assert "budget is nearly spent" in worklist.record(p, s["id"])["handed_over"]["label"]
@@ -74,15 +77,15 @@ def test_with_no_limit_a_flat_last_step_ends_it_but_leaves_the_ship_step(live, m
     flat = {"gain": 0.004, "beyond": False, "interval": (-0.02, 0.03), "level": 0.9, "dataset": "qa",
             "eval": "eval_2", "against": "eval_1"}
     monkeypatch.setattr(autonomy, "last_gain", lambda project, sid: flat)
-    c, s, _ = _done_plan(live, "w4", [["Trained."]] * 4)
+    c, s, _ = _done_plan(live, "w4", [["Trained."]] * 4, shipped=True)
     _run(c, s["id"], "go")
     assert _synthetic(c, s["id"]) == []  # nothing gained beyond noise: the next things to try do not keep it going
 
-    c, s, _ = _done_plan(live, "w5", [["Trained."]] * 4, final=True)
+    c, s, p = _done_plan(live, "w5", [["Trained."]] * 4)
     _run(c, s["id"], "go")
     said = _synthetic(c, s["id"])
     assert said and "no spend limit; the last step gained +0.004 on qa (within noise)" in said[0]
-    assert "Ship step open: w9" in said[0] and "Next to try" not in said[0]
+    assert f"Ship step open: {_ship(p, s['id'])['id']}" in said[0] and "Next to try" not in said[0]
 
 
 def test_saying_nothing_worth_trying_remains_or_the_person_saying_stop_ends_it(live, monkeypatch):
@@ -122,7 +125,8 @@ def test_a_rule_that_names_no_score_is_not_read_as_one(live):
 
 
 def test_the_work_nudge_text_names_items_and_next_once():
-    items = [{"id": "w2", "kind": "option", "title": "Try lr: 1e-4"}, FINAL]
+    items = [{"id": "w2", "kind": "option", "title": "Try lr: 1e-4"},
+             {"id": "w9", "kind": "final", "title": "Ship step: train the winner on all the data"}]
     text = autonomy.work_nudge(items, "$1.00 spent, no spend limit", buys="$9 buys ~20 runs.",
                                next_up=[{"title": "Try lr: 1e-4"}, {"title": "Bigger model"}])
     assert text.startswith("Not finished: $1.00 spent, no spend limit. $9 buys ~20 runs. Ship step open: w9")
