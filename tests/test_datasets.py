@@ -335,7 +335,7 @@ def test_rows_that_errored_are_ungraded_and_left_out_of_the_score(tmp_path, monk
     assert s["grader_errors"] == 0 and "left out of both" in s["errors_note"]
 
 
-def test_rows_the_grader_failed_on_count_as_failures_in_both_scores_and_are_said(tmp_path, monkeypatch):
+def test_rows_the_grader_failed_on_are_left_out_counted_apart_with_the_error(tmp_path, monkeypatch):
     """A model whose answers crash a script grader on a third of the rows reported its pass rate on the rest."""
     from opentrain.evals.graders import GraderError
 
@@ -350,10 +350,11 @@ def test_rows_the_grader_failed_on_count_as_failures_in_both_scores_and_are_said
 
     monkeypatch.setattr(evals, "grade", grade)
     s = evals.run(tmp_path, tmp_path, "g", "m")["summary"]
-    assert s["grader_errors"] > 0 and s["errors"] == 0 and s["graded"] == s["rows"]
-    # a failure, score 0, in both scores: the answers that crash the grader never raise either
-    assert s["mean_score"] == s["pass_rate"] == round((s["rows"] - s["grader_errors"]) / s["rows"], 4) < 1.0
-    assert "counted as failures (score 0) in both scores" in s["errors_note"]
+    # no verdict either way (the crash may be the grader's own setup): left out of both, counted apart, error kept
+    assert s["grader_errors"] == s["errors"] > 0 and s["graded"] == s["rows"] - s["errors"]
+    assert s["mean_score"] == s["pass_rate"] == 1.0
+    assert "rows the grader failed on, left out of both scores" in s["errors_note"]
+    assert "the scoring script crashed on this answer" in s["errors_note"]
 
 
 def test_a_cancelled_eval_is_not_saved_and_an_old_one_never_speaks_for_a_model(tmp_path):
@@ -486,3 +487,19 @@ def test_several_answers_to_one_training_question_are_all_kept_and_held_out_keep
     # ids taken by a different row are kept under their own id
     again = ds.add("gsm", [{"id": train[0]["id"], "prompt": "q-new", "completion": "x"}], heldout=0)
     assert again["added_train"] == 1 and again["duplicates"] == 0
+
+
+def test_answers_that_differ_only_in_case_are_two_rows(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    out = ds.add("a", [{"prompt": "name the var", "completion": "Foo"}, {"prompt": "name the var", "completion": "foo"},
+                       {"prompt": "  NAME the var ", "completion": "Foo"}], heldout=0.0)
+    assert out["added_train"] == 2 and out["dropped"] == {"same_row_in_training": 1}  # the question normalized, never the answer
+
+
+def test_a_second_import_with_another_split_share_never_puts_a_question_on_both_sides(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    ds.add("b", [{"prompt": f"q{i}", "completion": "x"} for i in range(100)], heldout=0.3)
+    ds.add("b", [{"prompt": f"q{i}", "completion": "y"} for i in range(100)], heldout=0.6)
+    keys = lambda rs: {dsm.prompt_key(r) for r in rs}  # noqa: E731
+    assert not keys(ds.rows("b")) & keys(ds.heldout_rows("b"))
+    assert len(ds.rows("b")) == 2 * len(keys(ds.rows("b")))  # every new answer joined its question's side

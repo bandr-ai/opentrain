@@ -378,3 +378,8 @@ def test_the_base_score_is_found_when_the_base_was_scored_through_its_provider(t
     monkeypatch.setattr(dsm, "_records", lambda state: recs)
     got = plan.base_score(p, "ses_a")
     assert got["eval"] == "eval_b" and got["score"] == 0.55  # never the teacher's number
+
+
+def test_the_base_is_matched_by_its_full_name_only_the_provider_dropped():
+    assert plan.is_base("modal/org/model", "org/model") and plan.is_base("org/model", "org/model")
+    assert not plan.is_base("other/model", "org/model") and not plan.is_base("modal/other/model", "org/model")

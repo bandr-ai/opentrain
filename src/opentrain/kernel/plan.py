@@ -268,9 +268,10 @@ def base_model_of(project: Any, sid: str) -> str | None:
 
 
 def is_base(target: Any, base: str | None) -> bool:
-    """Whether an eval's ``target`` scored ``base`` untrained-as-named: ``base`` itself or ``<provider>/<base>``."""
+    """Whether an eval's ``target`` scored ``base`` as named: ``base`` itself or ``<provider>/<base>`` (only the
+    provider part is dropped, never the organization: ``other/model`` is not ``org/model``)."""
     t = str(target or "")
-    return bool(base) and (t == base or t.split("/", 1)[-1] in (base, base.split("/", 1)[-1]))
+    return bool(base) and (t == base or ("/" in t and t.split("/", 1)[1] == base))
 
 
 def base_score(project: Any, sid: str, target: Any = None) -> dict[str, Any] | None:

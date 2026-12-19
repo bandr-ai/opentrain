@@ -11,10 +11,10 @@ seeing a held-out prompt or answer. The same code runs on training rows (``split
 quick look at a model's outputs, which may be shown.
 
 A row that never reached a verdict about the model (the model's server failed, the completion or the
-judge could not be reached or gave no score) is ungraded: it keeps its error, has no score, and is left out of
-both scores, counted on its own (``errors``). One the grader failed on (``grader_errors``: a script grader that
-crashed on the answer) is a failure, score 0, in ``pass_rate``, ``mean_score`` and every comparison, so an answer
-that breaks the grader never raises a score; ``errors_note`` says how each kind was treated. A cancelled eval is not saved: its rows are not a result.
+judge could not be reached or gave no score, a script grader crashed) is ungraded: it keeps its error, has no
+score, and is left out of both scores and every comparison. ``grader_errors`` counts the rows the grader itself
+failed on, apart from the rest (``errors``): a crash may be the answer or the grader's own setup, and the record
+says which rows and the error, never which it was. ``errors_note`` says how each kind was treated. A cancelled eval is not saved: its rows are not a result.
 
 The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded, by the bar the
 Trainfile's promote line sets (``opentrain.evals.rule``): by default any higher mean (a size floor only when the person set
@@ -327,8 +327,8 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             out.update(score=None, passed=None, error=str(exc)[:300])
         except JudgeUnavailable as exc:  # the judge could not be reached or gave no score: left out of both
             out.update(score=None, passed=None, error=str(exc)[:300])
-        except GraderError as exc:  # the grader failed on this answer: a failure, score 0, in every score
-            out.update(score=0.0, passed=False, grader_error=str(exc)[:300])
+        except GraderError as exc:  # the grader failed on this answer: no verdict, counted apart, error kept
+            out.update(score=None, passed=None, error=str(exc)[:300], grader_error=True)
         except CompletionError as exc:  # no answer from the model: ungraded, never a 0
             out.update(score=None, passed=None, error=str(exc)[:300])
         finally:
@@ -415,15 +415,15 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                "errors": len(errors), "median_seconds": round(statistics.median(secs), 3) if secs else None,
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results) + st["gpu_usd"], 4),
                "wall_seconds": round(time.time() - t0, 1), **({"of_rows": of} if len(rows) < of else {})}
-    graded_err = sum(1 for r in graded if r.get("grader_error"))
-    summary["grader_errors"] = graded_err
+    crashed = [r for r in errors if r.get("grader_error")]
+    summary["grader_errors"] = len(crashed)
     summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
-    if errors or graded_err:
+    if errors:
         summary["errors_note"] = "; ".join(x for x in (
-            f"{graded_err} rows the grader failed on, counted as failures (score 0) in both scores"
-            if graded_err else "",
-            f"{len(errors)} got no verdict (no answer from the model, or no judge), left out of both"
-            if errors else "") if x)
+            f"{len(crashed)} rows the grader failed on, left out of both scores (first error: "
+            f"{crashed[0]['error'][:160]})" if crashed else "",
+            f"{len(errors) - len(crashed)} got no verdict (no answer from the model, or no judge), left out of both"
+            if len(errors) > len(crashed) else "") if x)
     toks = [r["tokens"] for r in graded if r.get("tokens")]
     passed_toks = [r["tokens"] for r in results if r.get("tokens") and r.get("passed")]
     # what an answer costs in tokens (reasoning included): for goals like "same accuracy, fewer tokens"

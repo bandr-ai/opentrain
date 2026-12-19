@@ -246,12 +246,15 @@ def prompt_key(row: dict[str, Any]) -> str:
 
 
 def row_key(row: dict[str, Any]) -> str:
-    """The whole row as a hash: every turn (answers, tool calls) and its tools, text normalized as for
-    ``prompt_key`` (lowercased, spacing collapsed). Two training rows are the same row only when this matches:
-    several answers to one question are several rows."""
-    turns = [{**m, "content": norm_text(m["content"]) if isinstance(m.get("content"), str) else m.get("content")}
-             for m in row.get("messages") or [] if isinstance(m, dict)]
-    return _sha({"messages": turns, "tools": row.get("tools")})[:16]
+    """The whole row as a hash: its question as ``prompt_key`` has it (lowercased, spacing collapsed), then every
+    other turn (answers, tool calls) and its tools exactly as written: two answers that differ in case or spacing
+    are two rows. Two training rows are the same row only when this matches: several answers to one question are
+    several rows."""
+    shown = prompt_of(row)
+    # the question's turns past their words (which prompt_key has): roles, tool calls, system text, exactly
+    turns = [m if m.get("role") == "system" else {k: v for k, v in m.items() if k != "content"} for m in shown]
+    rest = (row.get("messages") or [])[len(shown):]
+    return _sha({"question": prompt_key(row), "turns": turns, "rest": rest, "tools": row.get("tools")})[:16]
 
 
 # ---------------------------------------------------------------------- reading sources
@@ -1116,7 +1119,8 @@ class Datasets:
                 continue
             if row["id"] in train_ids or row["id"] in held_ids:
                 row = {**row, "id": f"{row['id'][:60]}-{whole[:8]}"}  # another row's id: kept under its own
-            to_held = _side(key, seed) < heldout
+            # a question already on one side keeps every new answer there, whatever this call's share
+            to_held = key in move_keys or key in held_keys or (key not in train_keys and _side(key, seed) < heldout)
             (held_ids if to_held else train_ids).add(row["id"])
             (held_keys if to_held else train_keys).add(key)
             if not to_held:

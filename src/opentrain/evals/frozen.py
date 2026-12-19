@@ -427,8 +427,8 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=g.cost)
         except JudgeUnavailable as exc:  # the judge could not be reached: no verdict on the answer, left out
             out.update(score=None, passed=None, error=str(exc)[:300])
-        except GraderError as exc:  # the grader failed on this answer: a failure, score 0, in every score
-            out.update(score=0.0, passed=False, grader_error=str(exc)[:300])
+        except GraderError as exc:  # the grader failed on this answer: no verdict, counted apart, error kept
+            out.update(score=None, passed=None, error=str(exc)[:300], grader_error=True)
         finally:
             if rid is not None:
                 meter.settle(rid, out.get("cost", 0.0))

@@ -2622,7 +2622,8 @@ def tools() -> list[Tool]:
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"},
              "gpu": {"type": "string", "description": "The GPU to train on, exactly: one name or a fallback list "
                      "(L4, A10, L40S, A100-40GB, A100-80GB, H100, H200, B200; 'H100 or H200'). When the person names a GPU, pass it: "
-                     "on Modal an H100 is pinned, never upgraded. Left out: the chat's `train gpu`, else "
+                     "on Modal an H100 is pinned, never upgraded. Otherwise yours to choose: the quote lists each GPU that "
+                     "holds the run with its $/h and its time and $ range. Left out: the chat's `train gpu`, else "
                      "the GPUs that hold the run, by published peak until two are measured, then by measured $ x minutes."},
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens (at most the base model's context); default: the trainer's usual length, or the full context for Inkling models on tinker"}}), train_estimate),
         T("job_start", "Launch training on the Trainfile's trainer and base model: a `train` step of the approved "
@@ -2633,7 +2634,8 @@ def tools() -> list[Tool]:
           S({"epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "smoke": {"type": "boolean"}, "gpu": {"type": "string", "description": "The GPU to train on, exactly: one name or a fallback list "
                      "(L4, A10, L40S, A100-40GB, A100-80GB, H100, H200, B200; 'H100 or H200'). When the person names a GPU, pass it: "
-                     "on Modal an H100 is pinned, never upgraded. Left out: the chat's `train gpu`, else "
+                     "on Modal an H100 is pinned, never upgraded. Otherwise yours to choose: the quote lists each GPU that "
+                     "holds the run with its $/h and its time and $ range. Left out: the chat's `train gpu`, else "
                      "the GPUs that hold the run, by published peak until two are measured, then by measured $ x minutes."},
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"}}),
           job_start, permission=lambda a: []),
