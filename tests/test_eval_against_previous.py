@@ -28,7 +28,9 @@ def test_a_one_row_lead_on_a_small_set_is_called_noise(tmp_path):
     rec = _save(tmp_path, "e2", "tuned", [1] * 12 + [0] * 4, 2)
     said = ds.against_previous(tmp_path, rec)
     assert "base (eval_0001_e1)" in said and "16 rows both graded" in said and "1 rows better, 0 worse" in said
-    assert "inconclusive" in said and "two-sided p 1.00" in said and "need ~" in said
+    assert "inconclusive" in said and "two-sided p 1.00" in said and "needs ~" in said
+    # the gap it saw is the one sized (6 points), never a stand-in size, and what 16 rows can tell apart is said
+    assert "observed 6.2-point gap needs ~" in said and "16 rows compared, which tell apart a gap of about" in said
 
 
 def test_a_clear_gain_on_enough_rows_is_beyond_noise(tmp_path):

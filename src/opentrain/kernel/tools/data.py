@@ -322,11 +322,17 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
                           else "; pass limit to take more (up to 50,000)"))
     elif path and limit and total > int(limit):
         out["note"] = f"sampled {limit} of the file's {total} rows, spread across it"
-    dup = int(r.get("duplicates") or 0)
-    if dup and dup >= int(r.get("added_train") or 0) + int(r.get("added_heldout") or 0):
-        out["warning"] = (f"{dup} rows were dropped as duplicates: they share a prompt with a row already kept. If "
-                          "each row is its own record, import again under a new name with input_template naming the "
-                          "fields that tell them apart")
+    dropped = r.get("dropped") or {}
+    if dropped:  # every row not kept, by reason, whatever the count
+        out["dropped"] = (
+            "; ".join(x for x in (
+                f"{dropped['same_row_in_training']} the same whole row (question and answer) as a training row"
+                if dropped.get("same_row_in_training") else "",
+                f"{dropped['question_already_held_out']} with a question already on the held-out side (one row per "
+                "question there; never trained on)" if dropped.get("question_already_held_out") else "") if x)
+            + ". Several answers to one training question are all kept"
+            + (". If fields outside the prompt and answer tell rows apart, import again under a new name with "
+               "input_template naming them" if dropped.get("same_row_in_training") else "") + ".")
     grader = _ds(ctx).meta(name).get("grader") or {}
     if grader.get("type", "judge") == "judge" and len(grader) <= 1:  # still the default judge
         hint = suggest_grader(_ds(ctx).rows(name))

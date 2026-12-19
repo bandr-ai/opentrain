@@ -203,7 +203,8 @@ Edit: `recipe set`. Say the idea before you spend and whether it held after.
 What research proposed to try is your work list (`plan show`). Research can be wrong, so test what could \
 change the result (`plan item` records what it showed). Deliver the strongest validated result that meets \
 their requirements, with whatever training, data or evaluation the evidence says it still needs. The run goes \
-on while something is worth trying; you end it with `plan end` with what you judged, the person by cancelling.
+on while something is worth trying; you end it with `plan end` with what you judged, the person by cancelling. \
+A reply in words does not end it, theirs or yours: when they ask you to stop, that call is what stops the wake-ups.
 
 `run ladder` climbs rungs you pick, in your order (prompt, GEPA, SFT, OPD, rejection, RL), each decided on a dev slice of \
 training rows; the goal stops its rungs, not the run: one plan step of kind ladder. Or run steps yourself \

@@ -571,6 +571,12 @@ def _endpoint(base: str, adapter: str | None, rank: int, gpu: str | list[str] | 
 
     look_up(base)  # its context and size, read once from the Hub: the command and the GPUs follow them
     gpus = serve_gpu(base, gpu)
+    if unknown := [g for g in gpus if g.partition(":")[0] not in GPU_IDS]:
+        if gpu:  # the person's or agent's own choice: refused, never swapped for another
+            raise ValueError(f"RunPod has no {', '.join(unknown)} here (it serves on {', '.join(GPU_IDS)})")
+        gpus = [g for g in gpus if g not in unknown]  # the ones that hold it and RunPod has
+        if not gpus:
+            raise ValueError(f"no GPU RunPod has here holds {base} (it serves on {', '.join(GPU_IDS)})")
     serving_key()
     with _lock:
         cur = _pods().get(base)

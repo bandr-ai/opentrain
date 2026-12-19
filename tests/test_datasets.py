@@ -80,27 +80,6 @@ def test_split_is_deterministic_and_sealed(tmp_path):
     assert set(other.heldout_ids("math")) == set(ds.heldout_ids("math"))
 
 
-def test_several_answers_to_one_training_prompt_all_train_and_a_held_out_prompt_never_does(tmp_path):
-    """An import of several correct answers per question (sampled solutions, rephrasings) once kept only the first:
-    the rest were counted as duplicates. Only the same answer again is a duplicate, and a held-out prompt still
-    never reaches training, whatever its answer."""
-    ds = dsm.Datasets(tmp_path)
-    rows = [{"prompt": f"what is {i} plus {i}?", "completion": c} for i in range(20)
-            for c in (f"{i} + {i} = {2 * i}", f"Twice {i} is {2 * i}.")]
-    r = ds.add("math", rows, heldout=0.3)
-    train, held = ds.rows("math"), ds.heldout_rows("math")
-    assert r["added_train"] == len(train) and r["added_heldout"] == len(held) and held
-    held_prompts = {dsm.prompt_key(x) for x in held}
-    assert all(sum(dsm.prompt_key(x) == dsm.prompt_key(t) for x in train) == 2 for t in train)  # both answers
-    assert not held_prompts & {dsm.prompt_key(x) for x in train}  # a question is on one side only
-    assert len({x["id"] for x in train}) == len(train)  # each answer has an id of its own
-    assert r["duplicates"] == len(held)  # the held-out side keeps one row per question
-    again = ds.add("math", rows + [{"prompt": "what is 1 plus 1?", "completion": "It is 2."}])
-    assert again["added_train"] == (1 if dsm.prompt_key({"messages": [{"role": "user", "content": "what is 1 plus 1?"}]})
-                                    not in held_prompts else 0)
-    assert again["added_heldout"] == 0 and again["duplicates"] == len(rows) + 1 - again["added_train"]
-
-
 def test_label_remove_and_training_file(tmp_path):
     ds = dsm.Datasets(tmp_path)
     ds.add("q", [{"prompt": f"p{i}"} for i in range(10)], heldout=0.0)
@@ -353,10 +332,10 @@ def test_rows_that_errored_are_ungraded_and_left_out_of_the_score(tmp_path, monk
     assert bad and all(r["score"] is None and r["passed"] is None for r in bad)
     assert (s["errors"], s["graded"], s["rows"]) == (len(bad), len(rec["rows"]) - len(bad), len(rec["rows"]))
     assert s["mean_score"] == 1.0 and s["pass_rate"] == 1.0  # every row the model answered was right
-    assert s["grader_errors"] == 0 and "got no answer from the model, left out of both" in s["errors_note"]
+    assert s["grader_errors"] == 0 and "left out of both" in s["errors_note"]
 
 
-def test_rows_the_grader_failed_on_count_as_failures_in_the_pass_rate_and_are_said(tmp_path, monkeypatch):
+def test_rows_the_grader_failed_on_are_left_out_counted_apart_with_the_error(tmp_path, monkeypatch):
     """A model whose answers crash a script grader on a third of the rows reported its pass rate on the rest."""
     from opentrain.evals.graders import GraderError
 
@@ -371,9 +350,11 @@ def test_rows_the_grader_failed_on_count_as_failures_in_the_pass_rate_and_are_sa
 
     monkeypatch.setattr(evals, "grade", grade)
     s = evals.run(tmp_path, tmp_path, "g", "m")["summary"]
-    assert s["grader_errors"] == s["errors"] > 0 and s["mean_score"] == 1.0  # the mean is over graded rows, said
-    assert s["pass_rate"] == round(s["graded"] / (s["graded"] + s["grader_errors"]), 4) < 1.0
-    assert "counted as failures in pass_rate" in s["errors_note"] and "left out of mean_score" in s["errors_note"]
+    # no verdict either way (the crash may be the grader's own setup): left out of both, counted apart, error kept
+    assert s["grader_errors"] == s["errors"] > 0 and s["graded"] == s["rows"] - s["errors"]
+    assert s["mean_score"] == s["pass_rate"] == 1.0
+    assert "rows the grader failed on, left out of both scores" in s["errors_note"]
+    assert "the scoring script crashed on this answer" in s["errors_note"]
 
 
 def test_a_cancelled_eval_is_not_saved_and_an_old_one_never_speaks_for_a_model(tmp_path):
@@ -483,13 +464,42 @@ def test_subagents_adding_to_one_dataset_at_once_lose_nothing(tmp_path, monkeypa
     assert ds.meta("d")["counts"]["train"] == len(rows)
 
 
-def test_a_tie_on_a_small_eval_says_what_gain_it_cannot_see_and_what_a_bigger_one_costs():
-    """A run read 82 vs 83 on 100 rows (6 better, 7 worse) as its ceiling and stopped with time left. An inconclusive
-    comparison now says the gain those rows cannot show, from the rows that changed, and what half of it takes:
-    rows scored on both models, at the eval's own cost per row."""
-    small = evals._unseen(100, 13, {"rows": [{}] * 100, "cost_usd": 0.05}, "held-out rows")
-    assert "on 100 held-out rows, with 13 changing between them, a gain under about 10 points does not show" in small
-    assert "a 5-point one takes about 401 rows on both" in small and "about $0.30 more" in small
-    big = evals._unseen(2000, 260, {"rows": [{}] * 2000}, "rows")
-    assert "under about 2 points" in big and "$" not in big  # no cost recorded: no dollars invented
-    assert "under about 3 points" in evals._unseen(100, 0, {}, "rows")  # none changed: counted as one, never zero
+def test_several_answers_to_one_training_question_are_all_kept_and_held_out_keeps_one(tmp_path):
+    """27,000 sampled solutions with several per problem lost 10,672 on import: a training row is a duplicate
+    only when the whole row (question and answer) repeats. The held-out side keeps one row per question, and a
+    question that is held out is never trained on."""
+    from opentrain.data.datasets import Datasets, prompt_key
+
+    ds = Datasets(tmp_path / "state")
+    rows = [{"prompt": f"q{q}", "completion": f"solution {a} of {q}"} for q in range(20) for a in range(3)]
+    rows += [{"prompt": "q0", "completion": "solution 0 of 0"}]  # the same whole row again
+    r = ds.add("gsm", rows, heldout=0.3)
+    train, held = ds.rows("gsm"), ds.heldout_rows("gsm")
+    assert r["dropped"].get("same_row_in_training", 0) + r["dropped"].get("question_already_held_out", 0) == r["duplicates"]
+    held_q = {prompt_key(x) for x in held}
+    assert len(held) == len(held_q)  # one row per held-out question
+    assert not held_q & {prompt_key(x) for x in train}  # never both sides
+    per_q = {}
+    for x in train:
+        per_q[prompt_key(x)] = per_q.get(prompt_key(x), 0) + 1
+    assert per_q and all(n == 3 for n in per_q.values())  # every answer to a training question kept
+    assert len(train) + len(held) + r["duplicates"] == len(rows)
+    # ids taken by a different row are kept under their own id
+    again = ds.add("gsm", [{"id": train[0]["id"], "prompt": "q-new", "completion": "x"}], heldout=0)
+    assert again["added_train"] == 1 and again["duplicates"] == 0
+
+
+def test_answers_that_differ_only_in_case_are_two_rows(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    out = ds.add("a", [{"prompt": "name the var", "completion": "Foo"}, {"prompt": "name the var", "completion": "foo"},
+                       {"prompt": "  NAME the var ", "completion": "Foo"}], heldout=0.0)
+    assert out["added_train"] == 2 and out["dropped"] == {"same_row_in_training": 1}  # the question normalized, never the answer
+
+
+def test_a_second_import_with_another_split_share_never_puts_a_question_on_both_sides(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    ds.add("b", [{"prompt": f"q{i}", "completion": "x"} for i in range(100)], heldout=0.3)
+    ds.add("b", [{"prompt": f"q{i}", "completion": "y"} for i in range(100)], heldout=0.6)
+    keys = lambda rs: {dsm.prompt_key(r) for r in rs}  # noqa: E731
+    assert not keys(ds.rows("b")) & keys(ds.heldout_rows("b"))
+    assert len(ds.rows("b")) == 2 * len(keys(ds.rows("b")))  # every new answer joined its question's side

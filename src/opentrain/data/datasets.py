@@ -239,18 +239,22 @@ def norm_text(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip().lower()
 
 
-def _row_sig(row: dict[str, Any]) -> str:
-    """The whole row as a hash (its turns and tools, text normalized): two answers to one prompt differ here."""
-    turns = [[m.get("role"), norm_text(m.get("content") if isinstance(m.get("content"), str)
-                                       else json.dumps(m.get("content"), sort_keys=True)),
-              json.dumps(m.get("tool_calls"), sort_keys=True) if m.get("tool_calls") else ""]
-             for m in row.get("messages") or []]
-    return _sha([turns, row.get("tools")])
-
-
 def prompt_key(row: dict[str, Any]) -> str:
-    """The row's prompt as a hash (normalized): what the split and de-duplication go by, not the id."""
+    """The row's prompt as a hash (normalized): what the split, the held-out side's one-row-per-question and the
+    contamination check go by, not the id."""
     return hashlib.sha256(norm_text(prompt_text(row)).encode()).hexdigest()[:16]
+
+
+def row_key(row: dict[str, Any]) -> str:
+    """The whole row as a hash: its question as ``prompt_key`` has it (lowercased, spacing collapsed), then every
+    other turn (answers, tool calls) and its tools exactly as written: two answers that differ in case or spacing
+    are two rows. Two training rows are the same row only when this matches: several answers to one question are
+    several rows."""
+    shown = prompt_of(row)
+    # the question's turns past their words (which prompt_key has): roles, tool calls, system text, exactly
+    turns = [m if m.get("role") == "system" else {k: v for k, v in m.items() if k != "content"} for m in shown]
+    rest = (row.get("messages") or [])[len(shown):]
+    return _sha({"question": prompt_key(row), "turns": turns, "rest": rest, "tools": row.get("tools")})[:16]
 
 
 # ---------------------------------------------------------------------- reading sources
@@ -1066,11 +1070,13 @@ class Datasets:
         """Normalize, de-duplicate and split rows into a dataset (created if new).
 
         New rows are split train/held-out by a seeded hash of their prompt (lowercased, spacing collapsed),
-        so the same prompt always lands on the same side, whatever its id. A prompt already held out is skipped
-        (it never trains). On the training side a row is skipped only when the same prompt has the same answer:
-        another answer to a training prompt is kept, since several correct answers per prompt is data, not a
-        duplicate. A training row asked for again with ``heldout=1`` moves to the held-out side: a cutoff that
-        moved, or a benchmark re-added as eval-only.
+        so the same prompt always lands on the same side, whatever its id: every answer to a question is on one
+        side. Skipped, and counted by reason in ``dropped``: on the held-out side a second row for a question
+        already there (one row per question); on the training side only the same whole row again
+        (``row_key``: same question and same answer), so several answers to one question are all kept; and any
+        row whose question is held out (it is never trained on). A training row asked for again with
+        ``heldout=1`` moves to the held-out side: a cutoff that moved, or a benchmark re-added as eval-only.
+        A new row whose id is taken by a different row gets its content hash appended to the id.
         """
         d = self._dir(name)
         meta = self.meta(name) if self.exists(name) else {
@@ -1082,10 +1088,11 @@ class Datasets:
         old_held = self.heldout_rows(name) if self.exists(name) else []
         held_ids, held_keys = {r["id"] for r in old_held}, {prompt_key(r) for r in old_held}
         train_ids, train_keys = {r["id"] for r in old_train}, {prompt_key(r) for r in old_train}
-        train_rows = {_row_sig(r) for r in old_train}
+        train_rows = {row_key(r) for r in old_train}
         move_ids: set[str] = set()
         move_keys: set[str] = set()
         train, held, errors, dup, skipped = [], [], [], 0, 0
+        dropped = {"same_row_in_training": 0, "question_already_held_out": 0}
         for i, raw in enumerate(raw_rows):
             if len(held_ids) + len(train_ids) >= MAX_ROWS:
                 errors.append(f"stopped at {MAX_ROWS} rows")
@@ -1098,33 +1105,27 @@ class Datasets:
                     errors.append(f"row {i + 1}: {msg}")
                 skipped += 1
                 continue
-            key = prompt_key(row)
-            if row["id"] in held_ids or key in held_keys:
-                dup += 1
+            key, whole = prompt_key(row), row_key(row)
+            if key in held_keys or (row["id"] in held_ids and heldout >= 1):
+                dup += 1  # a held-out question: one row per question there, and never a training row
+                dropped["question_already_held_out"] += 1
                 continue
-            sig = _row_sig(row)
-            if row["id"] in train_ids or key in train_keys:
-                if heldout < 1:
-                    if sig in train_rows or key not in train_keys:  # the same answer again, or an id reused
-                        dup += 1
-                        continue
-                    # another answer to a training prompt: it trains too, under an id of its own
-                    row = {**row, "id": row["id"] if row["id"] not in train_ids else sig[:16]}
-                    if row["id"] in train_ids:
-                        dup += 1
-                        continue
-                    train_ids.add(row["id"])
-                    train_rows.add(sig)
-                    train.append(row)
-                    continue
+            if key in train_keys and heldout >= 1:
                 move_ids.add(row["id"])  # asked for on the sealed side: it leaves training
                 move_keys.add(key)
-            to_held = _side(key, seed) < heldout
+            elif whole in train_rows:
+                dup += 1  # the same whole row again
+                dropped["same_row_in_training"] += 1
+                continue
+            if row["id"] in train_ids or row["id"] in held_ids:
+                row = {**row, "id": f"{row['id'][:60]}-{whole[:8]}"}  # another row's id: kept under its own
+            # a question already on one side keeps every new answer there, whatever this call's share
+            to_held = key in move_keys or key in held_keys or (key not in train_keys and _side(key, seed) < heldout)
             (held_ids if to_held else train_ids).add(row["id"])
             (held_keys if to_held else train_keys).add(key)
-            (held if to_held else train).append(row)
             if not to_held:
-                train_rows.add(sig)
+                train_rows.add(whole)
+            (held if to_held else train).append(row)
         if not train and not held and not self.exists(name):
             raise DatasetError("no usable rows" + (f" ({errors[0].split(': ', 1)[1]})" if errors else ""))
         d.mkdir(parents=True, exist_ok=True)
@@ -1140,6 +1141,7 @@ class Datasets:
             meta.setdefault("sources", []).append({**source, "rows": len(train) + len(held), "time": time.time()})
         meta = self._write_meta(name, meta)
         return {"dataset": name, "added_train": len(train), "added_heldout": len(held), "duplicates": dup,
+                "dropped": {k: v for k, v in dropped.items() if v},
                 "skipped": skipped, "errors": errors, "counts": meta["counts"],
                 **({"moved_to_heldout": moved} if moved else {})}
 

@@ -11,10 +11,10 @@ seeing a held-out prompt or answer. The same code runs on training rows (``split
 quick look at a model's outputs, which may be shown.
 
 A row that never reached a verdict about the model (the model's server failed, the completion or the
-judge errored) is ungraded: it keeps its error, has no score, and is left out of the mean, counted on its own
-(``errors``). One the grader failed on (``grader_errors``: a script grader that crashed on the answer, a judge that
-errored) also counts as a failure in ``pass_rate``, so an answer that breaks the grader never raises it;
-``errors_note`` says how each kind was treated. A cancelled eval is not saved: its rows are not a result.
+judge could not be reached or gave no score, a script grader crashed) is ungraded: it keeps its error, has no
+score, and is left out of both scores and every comparison. ``grader_errors`` counts the rows the grader itself
+failed on, apart from the rest (``errors``): a crash may be the answer or the grader's own setup, and the record
+says which rows and the error, never which it was. ``errors_note`` says how each kind was treated. A cancelled eval is not saved: its rows are not a result.
 
 The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded, by the bar the
 Trainfile's promote line sets (``opentrain.evals.rule``): by default any higher mean (a size floor only when the person set
@@ -327,7 +327,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             out.update(score=None, passed=None, error=str(exc)[:300])
         except JudgeUnavailable as exc:  # the judge could not be reached or gave no score: left out of both
             out.update(score=None, passed=None, error=str(exc)[:300])
-        except GraderError as exc:  # the grader failed on this answer: ungraded, counted as a failure in pass_rate
+        except GraderError as exc:  # the grader failed on this answer: no verdict, counted apart, error kept
             out.update(score=None, passed=None, error=str(exc)[:300], grader_error=True)
         except CompletionError as exc:  # no answer from the model: ungraded, never a 0
             out.update(score=None, passed=None, error=str(exc)[:300])
@@ -415,16 +415,15 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                "errors": len(errors), "median_seconds": round(statistics.median(secs), 3) if secs else None,
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results) + st["gpu_usd"], 4),
                "wall_seconds": round(time.time() - t0, 1), **({"of_rows": of} if len(rows) < of else {})}
-    graded_err = sum(1 for r in errors if r.get("grader_error"))
-    summary["grader_errors"] = graded_err
-    summary["pass_rate"] = round(summary["passed"] / (summary["graded"] + graded_err), 4)
+    crashed = [r for r in errors if r.get("grader_error")]
+    summary["grader_errors"] = len(crashed)
+    summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
     if errors:
-        summary["errors_note"] = (
-            f"{len(errors)} rows ungraded and left out of mean_score"
-            + (f"; {graded_err} of them the grader failed on, counted as failures in pass_rate "
-               f"({summary['passed']}/{summary['graded'] + graded_err})" if graded_err else "")
-            + (f"; {len(errors) - graded_err} got no answer from the model, left out of both"
-               if len(errors) > graded_err else ""))
+        summary["errors_note"] = "; ".join(x for x in (
+            f"{len(crashed)} rows the grader failed on, left out of both scores (first error: "
+            f"{crashed[0]['error'][:160]})" if crashed else "",
+            f"{len(errors) - len(crashed)} got no verdict (no answer from the model, or no judge), left out of both"
+            if len(errors) > len(crashed) else "") if x)
     toks = [r["tokens"] for r in graded if r.get("tokens")]
     passed_toks = [r["tokens"] for r in results if r.get("tokens") and r.get("passed")]
     # what an answer costs in tokens (reasoning included): for goals like "same accuracy, fewer tokens"
@@ -820,7 +819,8 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows
     t = paired_test([c_rows[i]["score"] for i in common], [b_rows[i]["score"] for i in common], chance=bar)
     low, high = t["interval"]
     hint = noise_hint(len(common), b_mean, c_mean - b_mean, "held-out rows",
-                      "add held-out rows (a new dataset with heldout=1; evaluate both there)", floor=need)
+                      "add held-out rows (a new dataset with heldout=1; evaluate both there)", floor=need,
+                      diffs=[c_rows[i]["score"] - b_rows[i]["score"] for i in common], usd_per_row=_per_row(cand, base))
     regressed = [i for i in common if b_rows[i]["passed"] and not c_rows[i]["passed"]]
     fixed = [i for i in common if c_rows[i]["passed"] and not b_rows[i]["passed"]]
     worse = "worse" if t["kind"] == "pass/fail" else "lower"
@@ -866,29 +866,6 @@ NOISE_P = 0.05
 ``worklist.within_noise``): a stated parameter, shown with the outcome it decides."""
 
 
-def _unseen(n: int, changed: int, rec: dict[str, Any], what: str) -> str:
-    """The gain a paired comparison on ``n`` rows cannot show (95% two-sided, 80% power), from the share of rows
-    whose verdict changed between the two (``changed``: fixed plus regressed, measured here), and the rows and
-    dollars that would show half of it: both models score the extra rows, at this eval's own cost per row. A tie on
-    a small set read as a ceiling stops a run that a bigger set would have told apart."""
-    import math
-
-    if n <= 0:
-        return ""
-    q = max(changed, 1) / n  # the discordant share: what a paired difference's spread comes from
-    d = (1.96 + 0.84) * math.sqrt(q / n)
-    if d >= 1:
-        return f"; on {n} {what} no gain up to the top shows"
-    line = f"; on {n} {what}, with {changed} changing between them, a gain under about {d * 100:.0f} points does not show"
-    half = d / 2
-    need = math.ceil((1.96 + 0.84) ** 2 * q / (half * half))
-    rows = len(rec.get("rows") or []) or n
-    per = (rec.get("cost_usd") or 0) / rows
-    line += (f"; a {half * 100:.0f}-point one takes about {need} rows on both"
-             + (f", about ${per * (need - n) * 2:.2f} more at this eval's cost per row" if per > 0 else ""))
-    return line
-
-
 def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None = None) -> str:
     """One eval against another on the same dataset and split, in one line: which conditions differ, or the paired
     result on the rows both graded with a two-sided test (so swapping the two keeps the strength of evidence and
@@ -919,8 +896,7 @@ def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None 
     if p <= NOISE_P and abs(gain) > 1e-12:
         verdict = f"a {'gain' if gain > 0 else 'loss'} beyond noise"
     else:
-        verdict = (f"inconclusive: {len(common)} {what} cannot tell them apart (which is not evidence they are equal"
-                   + _unseen(len(common), up["fixed"] + up["regressed"], rec, what) + ")")
+        verdict = f"inconclusive: {len(common)} {what} cannot tell them apart (which is not evidence they are equal)"
     mixed = ""
     if up["fixed"] != up["regressed"] and abs(gain) > 1e-12 and (up["fixed"] > up["regressed"]) != (gain > 0):
         mixed = (f"; more rows {'better' if up['fixed'] > up['regressed'] else 'worse'}, yet the mean "
@@ -934,7 +910,21 @@ def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None 
     return (f"Against {other} on the {len(common)} {what} both graded, with the same grader and settings: "
             f"{gain:+.3f} mean ({up['fixed']} rows better, {up['regressed']} worse{mixed}), two-sided p {p:.2f}: "
             f"{verdict}.{cover} " + noise_hint(len(common), base, abs(gain), what, "more rows, or a bigger check "
-                                               "set built from the training data, would tell them apart") + ".")
+                                               "set built from the training data, would tell them apart",
+                                               diffs=[x - y for x, y in zip(ca, cb)], usd_per_row=_per_row(rec, prev))
+            + ".")
+
+
+def _per_row(*recs: dict[str, Any]) -> float | None:
+    """What one row cost to score, summed over the evals given (their recorded cost over their rows), or None."""
+    total = 0.0
+    for r in recs:
+        s = (r or {}).get("summary") or {}
+        rows = s.get("rows") or len((r or {}).get("rows") or [])
+        if not rows or not isinstance(s.get("cost_usd"), (int, float)):
+            return None
+        total += float(s["cost_usd"]) / rows
+    return total or None
 
 
 def against_previous(state: Path, rec: dict[str, Any]) -> str | None:

@@ -102,7 +102,7 @@ def _setting_numbers(settings: dict[str, Any]) -> list[dict[str, Any]]:
             n = float(v) if not isinstance(v, bool) else None
         except (TypeError, ValueError):
             n = None
-        if n is not None and n >= 1:
+        if n is not None:  # every number, lr and shares included: no size decides which are shown
             out.append({"what": _unit(k), "value": int(n) if n == int(n) else n})
     return out
 

@@ -135,8 +135,8 @@ def test_a_recipe_that_quotes_the_persons_choice_fixes_the_model(tmp_path):
 
 
 def test_an_import_that_drops_most_rows_as_duplicates_says_so_and_a_wrong_one_can_be_deleted(tmp_path):
-    """Several rows per key collapse to one on import: the import says how many it dropped, and a dataset
-    imported wrong can be deleted."""
+    """Rows that are the same whole row (same question, same answer) are kept once on import: the import says how
+    many it dropped and why, and a dataset imported wrong can be deleted."""
     import json
 
     from opentrain.kernel.tools.data import dataset_edit, dataset_import
@@ -151,8 +151,9 @@ def test_an_import_that_drops_most_rows_as_duplicates_says_so_and_a_wrong_one_ca
     (tmp_path / "attempts.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     out = asyncio.run(dataset_import(ctx, "attempts", path=str(tmp_path / "attempts.jsonl"), input_key="task",
                                      output_key="passed", heldout=0))
-    # same prompt and same answer is a duplicate; each task's two different answers (passed or not) both stay
-    assert out["duplicates"] == 18 and "input_template" in out["warning"]
+    # 3 tasks x 8 attempts, each answer True or False: 6 distinct rows, 18 the same whole row again
+    assert out["duplicates"] == 18 and out["added_train"] == 6
+    assert "18 the same whole row" in out["dropped"] and "input_template" in out["dropped"]
     assert dataset_edit(ctx, "attempts", delete=True) == {"deleted": "attempts"}
     from opentrain.data.datasets import Datasets
 

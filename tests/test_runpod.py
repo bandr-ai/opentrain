@@ -245,3 +245,18 @@ def test_a_runpod_quote_never_defaults_to_a_framework_runpod_cannot_run(tmp_path
     q = rb.quote(spec)
     assert q["framework"]["name"] == "own" and "unsloth" not in q["note"]
     check(spec, "runpod")  # no error: the run would start
+
+
+def test_serving_offers_only_gpus_runpod_has(monkeypatch):
+    """Modal's serving list has A10 and A100-40GB, which RunPod does not: a chosen one is refused, and a default
+    list keeps only RunPod's."""
+    from opentrain.recipes import models
+    from opentrain.recipes.backends import modal_backend
+    from opentrain.recipes.backends import runpod_backend as rp
+
+    monkeypatch.setattr(models, "look_up", lambda base: None)
+    with pytest.raises(ValueError, match="RunPod has no A10 here"):
+        rp._endpoint("org/m", None, 0, "A10")
+    monkeypatch.setattr(modal_backend, "serve_gpu", lambda base, gpu=None: ["A100-40GB", "A10"])
+    with pytest.raises(ValueError, match="no GPU RunPod has here holds org/m"):
+        rp._endpoint("org/m", None, 0)

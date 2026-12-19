@@ -195,8 +195,11 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
     return ToolResult(
         f"Started job {job['id']}: the recipe ladder on {name}, rungs {', '.join(climb)} (estimates: {priced}; about "
         f"${total:.2f} in all), goal {goal if goal is not None else 'none'}, "
-        f"{'stopping at' if on_no_gain == 'stop' else 'going on past'} a training rung that adds nothing, dev slice of "
-        f"{len(dev)} training rows kept out of every rung's training"
+        f"{'stopping at' if on_no_gain == 'stop' else 'going on past'} a training rung whose interval rules out a gain "
+        f"(an undecided one goes on), dev slice of {len(dev)} training rows kept out of every rung's training, "
+        f"{len(rows) - len(dev)} left to train on"
+        + f" ({len(dev)} rows tell apart rungs about {_smallest_gap(len(dev)):.0f} points apart at a 50% pass rate, "
+          "95%/80%: closer rungs read as a tie that is not evidence they are equal)"
         + ("" if dev_rows else f" (defaulted, not chosen: a quarter of the rows within {L.DEV_ROWS[0]}-"
            f"{L.DEV_ROWS[1]}; pass dev_rows to size it yourself)")
         + (f". The filed design's rung {designed} runs even when a rung before it stops the climb"
@@ -541,8 +544,9 @@ def tools() -> list[Tool]:
         "prompt rungs, when asked for, run first and together as the bar; the training rungs run in your order. Each "
         "rung is an ordinary job scored on a dev slice of training rows kept out of every rung's training (never the "
         "held-out rows; size it with dev_rows). Each rung's result is reported and the climb goes on through your "
-        "rungs; it stops early when a rung meets the goal, or, with on_no_gain stop, at a training rung that does "
-        "not beat the best so far (the filed design's own rung still runs). Only the winner is scored on the held-out rows (on a frozen test: its practice slice; the final "
+        "rungs; it stops early when a rung meets the goal, or, with on_no_gain stop, at a training rung whose paired "
+        "interval against the best so far rules out a gain (one the dev rows cannot tell from noise goes on; the "
+        "filed design's own rung still runs). Only the winner is scored on the held-out rows (on a frozen test: its practice slice; the final "
         "is your own call). Needs an approved plan step of kind ladder, its "
         "estimate every rung's price added up. You are woken once per rung.",
         S({"name": {"type": "string"},
@@ -552,8 +556,9 @@ def tools() -> list[Tool]:
                      "description": "the rungs to climb, training rungs in the order to run them"},
            "why": {"type": "string", "description": "why these rungs, in this order, suit this dataset and base "
                    "model"},
-           "on_no_gain": {"type": "string", "enum": list(ON_NO_GAIN), "description": "a training rung that adds "
-                          "nothing: continue to the next (default) or stop the climb"},
+           "on_no_gain": {"type": "string", "enum": list(ON_NO_GAIN), "description": "a training rung whose "
+                          "interval rules out a gain over the best so far: continue to the next (default) or stop "
+                          "the climb (an undecided rung always goes on)"},
            "goal": {"type": "number", "description": "mean dev score that is good enough (default: the plan "
                     "brief's target score, if it set one)"},
            "dev_rows": {"type": "integer", "description": "training rows in the dev slice (default a quarter, 30-100; "
@@ -564,3 +569,10 @@ def tools() -> list[Tool]:
                            "(the person's words, or what was measured); recorded with each run"}},
           ["name", "rungs", "why"]),
         dataset_ladder, permission=lambda a: [], group="data")]
+
+
+def _smallest_gap(n: int, rate: float = 0.5) -> float:
+    """The smallest gap in points ``n`` rows per side can tell from noise (95% two-sided, 80% power)."""
+    from opentrain.evals.gate import Z_POWER
+
+    return Z_POWER * (2 * rate * (1 - rate) / max(n, 1)) ** 0.5 * 100
