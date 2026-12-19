@@ -544,10 +544,13 @@ def _builtin_note(ctx: ToolContext) -> str | None:
     if opts:
         handles.append("the recipe settings " + ", ".join(opts))
     who = f", framework {fw}" if fw != F.NATIVE.get(tf.trainer) else ""
+    from opentrain.recipes.models import turn_end_fact
+
+    fact = turn_end_fact(base, tf.trainer) if base else None  # measured on the base model's own weights
     return (f"Note: this recipe's method ({method} on {base or 'the chat model'}{who}) runs on trainer {tf.trainer} "
             f"with `run dataset`, which already handles {'; '.join(handles)}. A script has to do these itself; if it "
             f"does, put the same settings in its image and check its adapter loads on the served model. The script "
-            "runs as asked.")
+            "runs as asked." + (f" {fact}" if fact else ""))
 
 
 def _report(j: dict[str, Any], cwd: Path, project: Any) -> str:

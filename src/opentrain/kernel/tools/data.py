@@ -1688,7 +1688,11 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
         r = {**r, "extra": {**r["extra"], "grader": {k: v for k, v in r["extra"]["grader"].items() if k != "source"}}}
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
     r = with_inference(r, _ds(ctx).meta(name).get("inference"), _tf(ctx).base_model, name, settings)
-    return {**r, "cost": recipe_cost(ctx, name, r)}
+    from opentrain.recipes.models import turn_end_fact
+
+    tf = _tf(ctx)
+    fact = turn_end_fact(tf.base_model or "", tf.trainer)  # measured: a base model that may never stop
+    return {**r, "cost": recipe_cost(ctx, name, r), **({"model_note": fact} if fact else {})}
 
 
 def with_overrides(r: dict[str, Any], epochs: int | None, lora_rank: int | None, learning_rate: float | None,

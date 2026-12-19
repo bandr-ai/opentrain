@@ -549,6 +549,10 @@ def trainer_set(ctx: ToolContext, trainer: str | None = None, base_model: str | 
             note = "" if sup.status == "ready" else " " + sup.said()
         except Exception:  # noqa: BLE001 - a note, never a reason the pick fails
             note = ""
+        from opentrain.recipes.models import turn_end_fact
+
+        if fact := turn_end_fact(pick.get("base_model") or tf.base_model or "", pick.get("trainer") or tf.trainer):
+            note += " " + fact
     return ToolResult("This chat now uses " + " and ".join(told) + " (the project default is unchanged). "
                       "dataset_recipe shows the new cost." + note, title="trainer")
 

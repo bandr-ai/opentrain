@@ -212,6 +212,308 @@ def turn_end(template: Any, specials: dict[int, str], eos: Any) -> list[int]:
     return [best] if best is not None and best not in stops else []  # already a stop token: nothing to add
 
 
+# ---------------------------------------------------------------------------- an untrained turn-end row
+#
+# A base model's tokenizer may carry its chat template's turn-end token without the model ever having seen it in
+# pretraining: that token's output row (the embedding row, when the embeddings are tied) keeps its initial value.
+# LoRA on the linear layers moves only the hidden state, so a model trained to end its answers with that token
+# rarely emits it, and the push toward that row lifts every other never-seen row with it (they all kept the same
+# value): greedy decoding writes junk tokens after the answer until max_tokens. Measured, not assumed: the row's
+# norm against the median of the vocabulary's rows, and whether it is a copy of another never-used row (another
+# special token, or a padding row past the tokenizer). An instruct model's turn-end row can be small too, but it is
+# its own vector; an untrained one is the same vector as the rows no text ever reached.
+
+UNTRAINED_NORM = 0.5
+"""A row under this fraction of the median row norm is small enough to be untrained..."""
+TWIN_COS = 0.98
+"""...when it is (nearly) the same vector as another never-used row (cosine at least this)."""
+TINY_NORM = 0.1
+"""A row under this fraction of the median is untrained whatever it resembles (zeroed rows)."""
+
+
+def _norm(v: list[float]) -> float:
+    return math.sqrt(sum(x * x for x in v))
+
+
+def _cos(a: list[float], b: list[float]) -> float:
+    na, nb = _norm(a), _norm(b)
+    return sum(x * y for x, y in zip(a, b)) / (na * nb) if na and nb else 0.0
+
+
+def row_plan(rows: int, regular: int, target: int, eos: int | None, specials: Any) -> dict[str, Any]:
+    """Which rows of the output matrix the check reads: ``sample`` (8 runs of 16 ordinary-token rows spread over
+    ``[0, regular)``, for the median norm), ``twins`` (the other special tokens nearest ``target``, and the last
+    padding row when the matrix is larger than the tokenizer), ``target`` and ``eos``."""
+    regular = max(1, min(int(regular), int(rows)))
+    block = min(16, regular)
+    starts = sorted({min(regular - block, max(0, int(regular * (k + 0.5) / 8) - block // 2)) for k in range(8)})
+    sample = sorted({i for s in starts for i in range(s, s + block)})
+    others = sorted((int(i) for i in specials if int(i) not in (target, eos) and 0 <= int(i) < rows),
+                    key=lambda i: abs(i - target))[:16]
+    known = max([target, *(int(i) for i in specials), *([eos] if eos is not None else [])])
+    if rows - 1 > known:  # rows past every token the tokenizer has: never seen in any text
+        others.append(rows - 1)
+    return {"sample": sample, "twins": sorted(set(others)), "target": int(target),
+            "eos": int(eos) if eos is not None and 0 <= int(eos) < rows else None}
+
+
+def row_stats(v: list[float], median: float, twins: list[list[float]]) -> dict[str, Any]:
+    """One row against the vocabulary: its norm, the median's, the nearest never-used row's cosine, untrained or
+    not (``UNTRAINED_NORM``, ``TWIN_COS``, ``TINY_NORM``)."""
+    n = _norm(v)
+    ratio = n / median if median else 0.0
+    twin = max((_cos(v, t) for t in twins), default=0.0)
+    return {"norm": round(n, 4), "ratio": round(ratio, 3), "twin_cos": round(twin, 3),
+            "untrained": ratio < UNTRAINED_NORM and (twin >= TWIN_COS or ratio < TINY_NORM)}
+
+
+def row_verdict(vectors: dict[int, list[float]], plan: dict[str, Any]) -> dict[str, Any]:
+    """The measured verdict on ``plan``'s target (the turn-end token) and eos, from the rows read
+    (``{id: vector}``, the output matrix's)."""
+    norms = sorted(_norm(vectors[i]) for i in plan["sample"] if i in vectors)
+    median = norms[len(norms) // 2] if len(norms) % 2 else (norms[len(norms) // 2 - 1] + norms[len(norms) // 2]) / 2
+    twins = {i: vectors[i] for i in plan["twins"] if i in vectors}
+    t, e = plan["target"], plan["eos"]
+    out = {"id": t, "median": round(median, 4), **row_stats(vectors[t], median, list(twins.values()))}
+    if e is not None and e in vectors and e != t:
+        others = [v for i, v in twins.items() if i != e] + [vectors[t]]
+        es = row_stats(vectors[e], median, others)
+        out.update(eos_id=e, eos_norm=es["norm"], eos_trained=not es["untrained"])
+    return out
+
+
+def _decode(raw: bytes, dtype: str, dim: int) -> list[list[float]]:
+    """Rows of a safetensors tensor from their bytes: BF16, F16 or F32."""
+    import struct
+
+    if dtype == "BF16":
+        ints = struct.unpack(f"<{len(raw) // 2}H", raw)
+        flat = list(struct.unpack(f"<{len(ints)}f", struct.pack(f"<{len(ints)}I", *(x << 16 for x in ints))))
+    elif dtype == "F16":
+        flat = list(struct.unpack(f"<{len(raw) // 2}e", raw))
+    elif dtype == "F32":
+        flat = list(struct.unpack(f"<{len(raw) // 4}f", raw))
+    else:
+        raise ValueError(f"cannot read {dtype} rows")
+    return [flat[i:i + dim] for i in range(0, len(flat), dim)]
+
+
+OUTPUT_TENSORS = ("lm_head.weight", "embed_out.weight")
+INPUT_TENSORS = ("embed_tokens.weight", "wte.weight", "word_embeddings.weight", "tok_embeddings.weight")
+
+
+def checkpoint_rows(get_json: Callable[[str], Any], get_bytes: Callable[[str, int, int], bytes],
+                    ids_of: Callable[[int], dict[str, Any]]) -> tuple[dict[int, list[float]], dict[str, Any], str]:
+    """Rows of a checkpoint's output matrix (its own output layer, else the tied input embeddings), read from the
+    safetensors files without loading them: the index, one file's header, then only the rows ``ids_of(rows)`` names
+    (``row_plan``), in a few contiguous reads. ``get_json(file)`` raises ``FileNotFoundError`` for a file that is not
+    there; ``get_bytes(file, start, end)`` reads bytes ``start..end`` inclusive."""
+    import struct
+
+    try:
+        files = dict(get_json("model.safetensors.index.json")["weight_map"])
+    except FileNotFoundError:
+        files = None
+    names = list(files) if files else None
+    header: dict[str, Any] | None = None
+    if names is None:  # one file: its header names the tensors
+        n = struct.unpack("<Q", get_bytes("model.safetensors", 0, 7))[0]
+        header = json.loads(get_bytes("model.safetensors", 8, 8 + n - 1))
+        names, files = [k for k in header if k != "__metadata__"], {}
+    pick = next((k for suffix in (*OUTPUT_TENSORS, *INPUT_TENSORS) for k in sorted(names, key=len)
+                 if k.endswith(suffix)), None)
+    if pick is None:
+        raise ValueError("no embedding or output tensor in the checkpoint")
+    fname = (files or {}).get(pick, "model.safetensors")
+    if header is None or fname != "model.safetensors":
+        n = struct.unpack("<Q", get_bytes(fname, 0, 7))[0]
+        header = json.loads(get_bytes(fname, 8, 8 + n - 1))
+    t = header[pick]
+    rows, dim = int(t["shape"][0]), int(t["shape"][1])
+    size = {"BF16": 2, "F16": 2, "F32": 4}.get(t["dtype"])
+    if len(t["shape"]) != 2 or size is None:
+        raise ValueError(f"{pick} is {t['dtype']} {t['shape']}: not rows this check reads")
+    plan = ids_of(rows)
+    want = sorted({*plan["sample"], *plan["twins"], plan["target"], *([plan["eos"]] if plan["eos"] is not None else [])})
+    runs: list[list[int]] = []
+    for i in want:  # contiguous reads: a gap of a few rows is cheaper read than asked for again
+        if runs and i - runs[-1][1] <= 4:
+            runs[-1][1] = i
+        else:
+            runs.append([i, i])
+    base = 8 + n + int(t["data_offsets"][0])
+    out: dict[int, list[float]] = {}
+    for a, b in runs:
+        raw = get_bytes(fname, base + a * dim * size, base + (b + 1) * dim * size - 1)
+        for k, row in enumerate(_decode(raw, t["dtype"], dim)):
+            out[a + k] = row
+    return out, plan, pick
+
+
+def tokenizer_facts(tok) -> dict[str, Any]:
+    """What the check needs from a loaded tokenizer: its special tokens, eos, the template's turn end and how many
+    ordinary tokens come before the added ones."""
+    specials = {int(i): t.content for i, t in (getattr(tok, "added_tokens_decoder", None) or {}).items()
+                if getattr(t, "special", False)}
+    eos = getattr(tok, "eos_token_id", None)
+    turn = turn_end(getattr(tok, "chat_template", None) or "", specials, set())
+    return {"specials": specials, "eos": eos, "turn_end": turn[0] if turn else None,
+            "regular": int(getattr(tok, "vocab_size", 0) or (min(specials) if specials else 0))}
+
+
+def measure_turn_end(facts: dict[str, Any], *, model=None, get_json=None, get_bytes=None) -> dict[str, Any] | None:
+    """The turn-end row's verdict (``row_verdict``) with its token's text, from the loaded ``model``'s output matrix
+    when there is one (no extra read: the weights are on the GPU), else from the checkpoint's files
+    (``checkpoint_rows``). None when the template has no turn-end token."""
+    t = facts.get("turn_end")
+    if t is None:
+        return None
+
+    def ids_of(rows: int) -> dict[str, Any]:
+        return row_plan(rows, facts.get("regular") or rows, t, facts.get("eos"), facts.get("specials") or {})
+
+    if model is not None:
+        out_emb = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
+        w = (out_emb if out_emb is not None else model.get_input_embeddings()).weight
+        plan = ids_of(int(w.shape[0]))
+        ids = sorted({*plan["sample"], *plan["twins"], t, *([plan["eos"]] if plan["eos"] is not None else [])})
+        vectors = {i: w[i].detach().float().cpu().tolist() for i in ids}
+    else:
+        vectors, plan, _ = checkpoint_rows(get_json, get_bytes, ids_of)
+    specials = facts.get("specials") or {}
+    v = row_verdict(vectors, plan)
+    v["token"] = specials.get(t, str(t))
+    if v.get("eos_id") is not None:
+        v["eos"] = specials.get(v["eos_id"], str(v["eos_id"]))
+    return v
+
+
+def hub_reader(model_id: str, timeout: float = 20) -> tuple[Callable[[str], Any], Callable[[str, int, int], bytes]]:
+    """``(get_json, get_bytes)`` over a local checkpoint folder, or the Hub's files by HTTP range reads (with the
+    person's token when one is set): what ``checkpoint_rows`` reads."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    if os.path.isdir(model_id):
+        def local_json(name: str) -> Any:
+            p = os.path.join(model_id, name)
+            if not os.path.isfile(p):
+                raise FileNotFoundError(p)
+            with open(p) as f:
+                return json.load(f)
+
+        def local_bytes(name: str, a: int, b: int) -> bytes:
+            with open(os.path.join(model_id, name), "rb") as f:
+                f.seek(a)
+                return f.read(b - a + 1)
+
+        return local_json, local_bytes
+    root = f"https://huggingface.co/{urllib.parse.quote(model_id, safe='/')}/resolve/main/"
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+
+    def get(name: str, rng: tuple[int, int] | None = None) -> bytes:
+        headers = {"User-Agent": "opentrain", **({"Authorization": f"Bearer {token}"} if token else {}),
+                   **({"Range": f"bytes={rng[0]}-{rng[1]}"} if rng else {})}
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(root + name, headers=headers),  # noqa: S310
+                                            timeout=timeout) as r:
+                    return r.read()
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    raise FileNotFoundError(name) from None
+                if attempt == 2:
+                    raise
+            except OSError:
+                if attempt == 2:
+                    raise
+            time.sleep(1 + attempt)
+        raise OSError(name)
+
+    return (lambda name: json.loads(get(name))), (lambda name, a, b: get(name, (a, b)))
+
+
+def turn_end_note(v: dict[str, Any] | None) -> str | None:
+    """One plain line for the job log or the agent when the turn-end row is untrained, else None."""
+    if not v or not v.get("untrained"):
+        return None
+    eos = (f"; eos {v['eos']} is {v['eos_norm']:.2f}" + ("" if v.get("eos_trained") else ", untrained too")) \
+        if v.get("eos") else ""
+    return (f"the base model's turn-end token {v['token']} is untrained here (norm {v['norm']:.2f} against a "
+            f"{v['median']:.2f} median row{eos})")
+
+
+def eos_target(v: dict[str, Any] | None) -> tuple[int, int] | None:
+    """``(turn-end id, eos id)`` when answers should end on eos instead: the turn-end row is untrained and eos is
+    a trained row, so a model can learn to emit it; every inference path already stops on eos."""
+    if v and v.get("untrained") and v.get("eos_trained") and v.get("eos_id") is not None:
+        return int(v["id"]), int(v["eos_id"])
+    return None
+
+
+def end_with_eos(examples: list[dict[str, Any]], swap: tuple[int, int] | None) -> int:
+    """Make each answer's target end on eos where it ended on the untrained turn-end token (``eos_target``), in
+    place; returns how many targets changed.
+
+    Why this and not training the token's row: PEFT's ``trainable_token_indices`` (peft 0.22, pinned) would train
+    it, but the adapter then carries ``trainable_tokens_delta`` weights that vLLM (0.34, pinned) refuses to load as
+    a LoRA ("unsupported LoRA weight"), and vLLM is both the server and the RL sampler, which reloads the adapter
+    every step; serving merged full weights instead would change how every version is stored and served. Ending
+    the target on eos needs no new weights: eos is a row the model already emits, every inference path stops on it,
+    and the inputs keep the template's turn-end token, so later turns read as the template renders them.
+
+    An example is a masked trace (``labels``: the turn-end label becomes eos, the input stays) or a prompt-answer
+    item (``a``: its last token, input and target at once, as nothing follows it)."""
+    if not swap:
+        return 0
+    turn, eos = swap
+    changed = 0
+    for ex in examples:
+        if "labels" in ex:
+            labels = ex["labels"]
+            for k, t in enumerate(labels):
+                if t == turn:
+                    labels[k] = eos
+                    changed += 1
+        elif ex.get("a") and ex["a"][-1] == turn:
+            ex["a"] = [*ex["a"][:-1], eos]
+            changed += 1
+        elif isinstance(ex.get("trace"), dict):
+            changed += end_with_eos([ex["trace"]], swap)
+    return changed
+
+
+def turn_end_fix(tok, log: Callable[[str], None], *, model=None, model_id: str | None = None) -> tuple[int, int] | None:
+    """Measure the turn-end row (on ``model`` when loaded, else from ``model_id``'s files) and say what it found in
+    one plain line; ``(turn-end, eos)`` to retarget with (``end_with_eos``), or None. A check that cannot run says
+    so and changes nothing."""
+    try:
+        facts = tokenizer_facts(tok)
+    except Exception:  # noqa: BLE001 - a tokenizer without these facts: nothing to measure
+        return None
+    if facts["turn_end"] is None or facts["turn_end"] == facts["eos"]:
+        return None  # the template ends turns on eos, or has no turn-end token: inference stops on what it learns
+    try:
+        if model is not None:
+            v = measure_turn_end(facts, model=model)
+        else:
+            get_json, get_bytes = hub_reader(str(model_id))
+            v = measure_turn_end(facts, get_json=get_json, get_bytes=get_bytes)
+    except Exception as e:  # noqa: BLE001 - a check, never the reason a paid run fails
+        log(f"the turn-end token's row was not measured ({type(e).__name__}: {e})")
+        return None
+    note = turn_end_note(v)
+    if not note:
+        return None
+    swap = eos_target(v)
+    if swap:
+        log(f"{note}: ending each answer's target on {v['eos']} instead, which inference stops on")
+    else:
+        log(f"{note}: no trained end token to end answers on; check a few generations stop before a long run")
+    return swap
+
+
 def too_long_note(skipped: list[dict[str, Any]], max_tokens: int) -> str:
     """What was left out because a single turn did not fit any window: said out loud, never truncated."""
     biggest = max(t["tokens"] for t in skipped)
@@ -748,7 +1050,10 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
         # Keep every window sampled from the same policy in one optimizer update.
         spec = {**spec, "batch_size": len(items), "epochs": 1}
     pol = Policy(spec, out_dir, log, tok=tok)
-    pol.stop = _stopper(should_stop, log, checkpoints.Deadline(time_cap_s, started=t0))
+    # measured on the loaded weights: a base model whose turn-end row is untrained learns to end on eos instead
+    if getattr(pol, "model", None) is not None:
+        end_with_eos(items, turn_end_fix(tok, log, model=pol.model))
+    pol.stop =_stopper(should_stop, log, checkpoints.Deadline(time_cap_s, started=t0))
     pol.sync()
     every = checkpoints.plan(spec.get("extra"))
 

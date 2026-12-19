@@ -159,7 +159,7 @@ def sft(spec, rows, s, model, tokenizer, batch):
     from datasets import Dataset
     from trl import SFTConfig, SFTTrainer
 
-    data = common.answer_only(spec, rows, getattr(tokenizer, "tokenizer", tokenizer))
+    data = common.answer_only(spec, rows, getattr(tokenizer, "tokenizer", tokenizer), model=model)
     cfg = SFTConfig(num_train_epochs=spec["epochs"], per_device_train_batch_size=batch["device_batch"],
                     gradient_accumulation_steps=batch["accumulation"], lr_scheduler_type="cosine",
                     warmup_steps=0.05, max_length=int(spec["max_tokens"]), packing=False,
