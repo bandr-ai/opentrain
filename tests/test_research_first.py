@@ -250,3 +250,61 @@ def test_estimate_is_provisional_before_a_recipe_and_does_not_unlock_training(tm
     with pytest.raises(ToolError, match="no recipe"):
         need_model(ctx)
 
+
+def test_research_lead_and_researchers_read_the_task_files_goal_and_observations(tmp_path, monkeypatch):
+    """The lead once said "I haven't read BRIEF.md" and researched a whole public benchmark: the person's files
+    that describe the task, and the main agent's goal and observations, reach every research brief."""
+    import types
+
+    from opentrain.kernel.tools import general
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _filing(tmp_path)
+    (tmp_path / "BRIEF.md").write_text("Score: mean over three slices: single, multiple, parallel calls.")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "rules.txt").write_text("Only the base checkpoint may be shipped.")
+    (tmp_path / "rows.jsonl").write_text('{"x": 1}\n')  # data, not a description
+    (tmp_path / "huge.md").write_text("x" * (RD.TEXT_BYTES + 1))
+    _said(ctx, "Read BRIEF.md and docs/rules.txt. Improve the model.")
+    seen = []
+
+    async def fake(c, agent, text, description="", session_id=None):
+        seen.append((agent, text))
+        sid = ctx.project.store.create("session", {"title": agent, "metadata": {
+            "research_plan": [{"question": "q1", "goal": "g"}, {"question": "q2", "goal": "g"}],
+            "research_found": {"findings": []}}})["id"]
+        return types.SimpleNamespace(metadata={"session_id": sid}, output="")
+
+    async def no_search(*a, **k):
+        return []
+
+    monkeypatch.setattr(general, "_subagent", fake)
+    monkeypatch.setattr(RD, "first_search", no_search)
+    asyncio.run(RD.research(ctx, ctx.session_id, [], {}, ["Improve the model."], goal="call tools on live requests",
+                            observations="dev has 42 rows"))
+    briefs = [t for a, t in seen if a in ("lead", "researcher") and not t.startswith("Review brief")]  # the review
+    # continues the lead's own session, which already holds its brief
+    assert {a for a, _ in seen} >= {"lead", "researcher"} and len(briefs) >= 3
+    for t in briefs:
+        assert "single, multiple, parallel" in t and "Only the base checkpoint" in t and "project:docs/rules.txt" in t
+        assert "call tools on live requests" in t and "dev has 42 rows" in t
+        assert '{"x": 1}' not in t and "x" * 100 not in t
+    text, _ = RD.brief(ctx, "call tools")
+    assert "project:BRIEF.md" in text and "single, multiple, parallel" in text
+
+
+def test_asked_for_that_is_not_their_words_says_which_of_their_sentences_to_copy(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _filing(tmp_path)
+    _said(ctx, "Read BRIEF.md in this folder. Improve the model as much as possible using your own research "
+               "judgment. Work autonomously.")
+    with pytest.raises(ToolError) as e:
+        RD._asked(ctx, ["Post-train the base model to call tools"])
+    msg = str(e.value)
+    assert "put that in goal or observations" in msg
+    import json
+    import re
+    picks = json.loads(re.search(r"for example: (\[.*\])", msg).group(1))
+    assert picks and RD._asked(ctx, picks) == picks  # the suggestion passes as it is: fixed in one try
+

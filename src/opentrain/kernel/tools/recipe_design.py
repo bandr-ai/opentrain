@@ -136,7 +136,8 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "",
     choices that are theirs), the main agent's goal summary and observations, what was tried, the model and
     trainer, and the data here. The recipes that already exist are left out on purpose: the agent searches first,
     then compares with them (``recipe_library``), so a past recipe does not decide what it looks for. Never the
-    person's code, data rows or task text from the project: only shapes and sizes."""
+    person's code or data rows: only shapes and sizes; of their files, only the prose that describes the task
+    (``project_texts``)."""
     base, trainer = _model(ctx)
     kind = _kind(ctx)
     facts: dict[str, Any] = {"goal": goal, "base_model": base, "trainer": trainer, "kind": kind}
@@ -189,6 +190,7 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "",
                      + "; ".join(f"{k} ({v})" for k, v in here.items()) + ".")
     lines.append("The person's project folder is open to read, glob and grep; cite a file or folder in it as "
                  "project:<path>, imported or not.")
+    lines += task_lines(ctx)
     if tried:
         lines.append(f"Tried so far: {tried}")
     known = what_is_known(goal, kind, base)
@@ -409,7 +411,8 @@ def _found_lines(plan: list[dict[str, str]], answers: list[dict[str, Any]]) -> l
     return out
 
 
-async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list[str]], asked: list[str]) -> list[str]:
+async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list[str]], asked: list[str],
+                   goal: str = "", observations: str = "") -> list[str]:
     """The research before the design: the code searches the person's words, the lead splits the work into
     questions, the researchers answer them at the same time, and the lead reviews everything they found, sending
     focused follow-ups while a gap could change the recipe. Returns the brief's lines."""
@@ -424,7 +427,8 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
         return dict((ctx.project.session(sid) or {}).get("metadata") or {}).get(key) if sid else None
 
     first = await first_search(ctx, asked, terms)
-    common = [*_heard(person_words(ctx)), *([""] + terms_lines if terms_lines else []),
+    scope = task_lines(ctx, goal, observations)
+    common = [*_heard(person_words(ctx)), *([""] + scope if scope else []), *([""] + terms_lines if terms_lines else []),
               *([""] + first if first else []), f"Task kind: {_kind(ctx)}."]
     lead = await _subagent(ctx, LEAD_AGENT, "\n".join(["Research lead brief", *common]),
                            description="recipe: research plan")
@@ -452,7 +456,9 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
         text = ["Review brief: what the researchers found, from every round so far.", *_found_lines(asked_qs, answers),
                 "", "Review with `research review`: for each gap that could change the recipe, a follow-up a source "
                 "could settle (at most three), what only a measurement on their task can settle, and a summary. No "
-                "follow-ups when nothing left would change the recipe."]
+                "follow-ups when nothing left would change the recipe. A finding's size, amount or cost is never "
+                "cut on a belief about time or budget: nobody priced it here, so it goes under measure, with a "
+                "subset to try and the finding's numbers."]
         rev = await _subagent(ctx, LEAD_AGENT, "\n".join(text), description=f"recipe: research review {n + 1}",
                               session_id=lead_sid)
         review = meta(rev, "research_review") or {}
@@ -465,7 +471,8 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
     write_meta(ctx.project, chat, {"recipe_found": {"links": links}}, keys=("recipe_found",))
     out = _found_lines(asked_qs, answers)
     if review.get("summary"):
-        out.append(f"The lead's review: {review['summary']}")
+        out.append(f"The lead's review: {review['summary']} (where it cuts an amount a finding gave, for a time or "
+                   "cost nobody measured or priced, the finding's amount stays an option to measure on a subset)")
     if review.get("measure"):
         out.append("Only a measurement on their task can settle (propose the comparison in the recipe): "
                    + "; ".join(review["measure"]))
@@ -569,16 +576,36 @@ def _asked(ctx, asked_for: Any) -> list[str]:
         return []
     if not asked:
         raise ToolError("asked_for: copy, word for word from their messages, what they asked for: the sentence "
-                        "that says what they want and their own name for it (\"a cheap invoice tagger\")")
+                        "that says what they want and their own name for it (\"a cheap invoice tagger\")"
+                        + _copy_from(heard))
     bad = [a for a in asked if not quoted(heard, a)]
     if bad:
         raise ToolError(f"asked_for must be the person's own words, copied exactly from their messages; not "
-                        f"found word for word: {'; '.join(bad)}")
+                        f"found word for word: {'; '.join(bad)}. A summary, a paraphrase or text from a file is "
+                        f"not their words: put that in goal or observations instead." + _copy_from(heard))
     if long := [a for a in asked if len(_words(a)) > ASKED_WORDS]:
-        raise ToolError(f"asked_for: one sentence at most ({ASKED_WORDS} words) each; too long: {long[0][:60]}…")
+        raise ToolError(f"asked_for: one sentence at most ({ASKED_WORDS} words) each; too long: {long[0][:60]}…"
+                        + _copy_from(heard))
     if R.leaks(asked, _sealed_texts(ctx)):
         raise ToolError("asked_for repeats text from a sealed task: copy only what they asked for")
     return asked
+
+
+def sentences(text: str) -> list[str]:
+    """A message cut into its sentences (or lines), each as the person wrote it."""
+    parts = re.split(r"(?<=[.!?。！？])\s+|\n+", text or "")
+    return [" ".join(p.split()) for p in parts if p.strip()]
+
+
+def _copy_from(heard: list[str]) -> str:
+    """How to fix ``asked_for`` in one try: up to three sentences of theirs, newest message first, each short
+    enough to pass as it is, to copy exactly (one to three of them, each a separate item)."""
+    picks = [x for m in reversed(heard) if m != WITHHELD for x in sentences(m) if len(_words(x)) <= ASKED_WORDS][:3]
+    if not picks:
+        return ""
+    return (" Copy one to three of their sentences exactly as they wrote them, each its own item (case, spacing and "
+            "punctuation are ignored; the words and their order are not), for example: "
+            + json.dumps(picks, ensure_ascii=False))
 
 
 async def meaning(asked: list[str], find=None) -> tuple[list[str], dict[str, list[str]]]:
@@ -620,7 +647,7 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}, "recipe_map": {},
                                    "recipe_found": {}}, keys=("recipe_terms", "recipe_map", "recipe_found"))
     if research_on():
-        lines = [*lines, *([""] if lines else []), *await research(ctx, chat, lines, terms, asked)]
+        lines = [*lines, *([""] if lines else []), *await research(ctx, chat, lines, terms, asked, goal, observations)]
     elif explore_on():
         from opentrain.kernel.tools.research import EXPLORE_AGENT
 
@@ -1121,6 +1148,77 @@ def project_data(ctx) -> dict[str, str]:
     except OSError:
         pass
     return out
+
+
+PROSE = (".md", ".markdown", ".txt", ".rst", ".adoc", ".org")
+"""Text files at the project root that describe things in words: read whole into the research briefs."""
+TEXT_CHARS, TEXTS_BUDGET, TEXT_BYTES = 6000, 16_000, 64_000
+"""Each of the person's task files is shown up to ``TEXT_CHARS``, all of them up to ``TEXTS_BUDGET``; a file over
+``TEXT_BYTES`` is data, not a description, and is left out."""
+
+
+def _pointed_at(ctx, messages: list[str]) -> list[Path]:
+    """Files in the project folder the person named in their messages ("read BRIEF.md", "see docs/task.txt")."""
+    root = Path(ctx.project.directory).resolve()
+    out = []
+    for m in messages:
+        for tok in re.findall(r"[\w][\w./-]*", m or ""):
+            tok = tok.rstrip("./-")
+            if ("." in tok or "/" in tok) and local_path(ctx, tok) and (root / tok).is_file():
+                out.append((root / tok).resolve())
+    return list(dict.fromkeys(out))
+
+
+def project_texts(ctx, messages: list[str] | None = None) -> list[tuple[str, str]]:
+    """The person's own files that describe the task, as (path, text): the files they pointed at in their
+    messages, then the small prose files at the project root (a readme, a brief, notes), chosen by what they are
+    (text, small, at the root, or named by the person), never by name. Sealed files, a file repeating a sealed
+    task's text, OpenTrain's own code and files that do not read as text are left out; each is clipped to ``TEXT_CHARS``, all to ``TEXTS_BUDGET``."""
+    root = Path(ctx.project.directory).resolve()
+    picked = _pointed_at(ctx, person_messages(ctx, _chat(ctx)) if messages is None else messages)
+    try:
+        here = sorted(p for p in root.iterdir() if p.is_file() and not p.name.startswith(".")
+                      and p.suffix.lower() in PROSE)
+    except OSError:
+        here = []
+    picked += [p.resolve() for p in here if local_path(ctx, p.name)]
+    out, left, sealed = [], TEXTS_BUDGET, _sealed_texts(ctx)
+    for p in dict.fromkeys(picked):
+        try:
+            if p.stat().st_size > TEXT_BYTES:
+                continue
+            text = p.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        text = text.strip()
+        if not text or "\x00" in text or left <= 0 or R.leaks([text], sealed):  # a sealed task's text stays out
+            continue
+        cut = min(TEXT_CHARS, left)
+        shown = text if len(text) <= cut else text[:cut] + "… (clipped; the file reads on)"
+        left -= len(shown)
+        out.append((str(p.relative_to(root)), shown))
+    return out
+
+
+def task_lines(ctx, goal: str = "", observations: str = "") -> list[str]:
+    """The brief's lines with what the task is, beyond the person's messages: the main agent's goal and
+    observations, and the person's own files that describe it (``project_texts``), so research is scoped to what
+    they will measure, not to what a name suggests."""
+    lines = []
+    if goal:
+        lines.append(f"Goal summary (the main agent's reading of the request, not their choice): {goal}")
+    if observations:
+        lines.append(f"Observations (the main agent's; unverified unless one names the record it comes from): "
+                     f"{observations}")
+    texts = project_texts(ctx)
+    if texts:
+        lines += ["", "The person's files that describe the task (what is measured, what is in and out of scope, "
+                  "the rules; they outrank what a benchmark or task name suggests). Research what they measure; "
+                  "never put their text in a query:"]
+        for path, text in texts:
+            lines += [f"--- project:{path}", text]
+        lines.append("---")
+    return lines
 
 
 def local_path(ctx, name: str) -> bool:
