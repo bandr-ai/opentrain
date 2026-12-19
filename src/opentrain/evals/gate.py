@@ -21,6 +21,7 @@ still listed.
 
 from __future__ import annotations
 
+import math
 import statistics
 from dataclasses import dataclass, field
 from typing import Any
@@ -60,15 +61,34 @@ class Decision:
         return f"{head}: " + "; ".join(self.reasons)
 
 
-def noise_hint(n: int, base: float, gain: float, what: str, more: str, floor: int = 0) -> str:
-    """What it takes to tell a gain from noise: about how many ``what`` (per side, 95% two-sided, 80% power)
-    detect a gain of this size from ``base``, or of 10 points when there is no gain to size it by."""
+Z_POWER = 1.96 + 0.84
+"""95% two-sided, 80% power: the usual sample-size convention, stated wherever a size is given."""
+
+
+def noise_hint(n: int, base: float, gain: float, what: str, more: str, floor: int = 0,
+               diffs: list[float] | None = None, usd_per_row: float | None = None) -> str:
+    """What this many ``what`` can tell apart, in numbers, never a verdict: the gap the evals actually showed
+    (``gain``, never replaced by another size) and about how many ``what`` would tell a gap that size from noise
+    (95% two-sided, 80% power); and the smallest gap ``n`` of them can tell apart. Paired from the per-row
+    differences when ``diffs`` (candidate minus base, row by row) are given, else per side from ``base``.
+    ``usd_per_row``: what one more row costs both models, when known."""
     from opentrain.recipes.doctor import tasks_needed
 
-    d = min(gain if gain >= 0.05 else 0.10, 1.0 - base)
-    need = max(tasks_needed(base, base + d) or 0, floor)
-    size = f"need ~{need} {what} to detect a {d * 100:.0f}-point gain" if d > 0 else "nothing above it to gain"
-    return f"{n} {what} compared; {size} from {base:.0%}: {more}"
+    g = abs(gain)
+    sd = statistics.pstdev(diffs) if diffs and len(diffs) > 1 else None
+    pv = base * (1 - base)
+    how = ("paired, from the row-by-row differences" if sd else "per side"
+           + ("" if pv else ", at a 50% pass rate: the base's own rate has no spread to size it by"))
+    pv = pv or 0.25
+    smallest = Z_POWER * (sd / max(n, 1) ** 0.5 if sd else (2 * pv / max(n, 1)) ** 0.5)
+    parts = [f"{n} {what} compared, which tell apart a gap of about {smallest * 100:.1f} points ({how}, 95%/80%)"]
+    if g > 1e-9:
+        need = max(math.ceil((Z_POWER * sd / g) ** 2) if sd else (tasks_needed(base, min(1.0, base + g)) or 0), floor)
+        parts.append(f"the observed {g * 100:.1f}-point gap needs ~{need} {what} to detect a gap that size"
+                     + (f" (~${need * usd_per_row:.2f} to score both on that many)" if usd_per_row else ""))
+    elif floor:
+        parts.append(f"at least {floor} are needed to decide")
+    return "; ".join(parts) + f": {more}"
 
 
 def _by_id(scores: list[Score]) -> dict[str, Score]:

@@ -195,6 +195,8 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
         f"${total:.2f} in all), goal {goal if goal is not None else 'none'}, "
         f"{'stopping at' if on_no_gain == 'stop' else 'going on past'} a training rung that adds nothing, dev slice of "
         f"{len(dev)} training rows kept out of every rung's training"
+        + f" ({len(dev)} rows tell apart rungs about {_smallest_gap(len(dev)):.0f} points apart at a 50% pass rate, "
+          "95%/80%: closer rungs read as a tie that is not evidence they are equal)"
         + ("" if dev_rows else f" (defaulted, not chosen: a quarter of the rows within {L.DEV_ROWS[0]}-"
            f"{L.DEV_ROWS[1]}; pass dev_rows to size it yourself)")
         + (f". The filed design's rung {designed} runs even when a rung before it stops the climb"
@@ -562,3 +564,10 @@ def tools() -> list[Tool]:
                            "(the person's words, or what was measured); recorded with each run"}},
           ["name", "rungs", "why"]),
         dataset_ladder, permission=lambda a: [], group="data")]
+
+
+def _smallest_gap(n: int, rate: float = 0.5) -> float:
+    """The smallest gap in points ``n`` rows per side can tell from noise (95% two-sided, 80% power)."""
+    from opentrain.evals.gate import Z_POWER
+
+    return Z_POWER * (2 * rate * (1 - rate) / max(n, 1)) ** 0.5 * 100

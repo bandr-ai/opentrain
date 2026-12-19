@@ -460,3 +460,28 @@ def test_subagents_adding_to_one_dataset_at_once_lose_nothing(tmp_path, monkeypa
     assert len({r["id"] for r in rows}) == len(rows)
     assert len(ds.meta("d")["sources"]) == 6 * 5
     assert ds.meta("d")["counts"]["train"] == len(rows)
+
+
+def test_several_answers_to_one_training_question_are_all_kept_and_held_out_keeps_one(tmp_path):
+    """27,000 sampled solutions with several per problem lost 10,672 on import: a training row is a duplicate
+    only when the whole row (question and answer) repeats. The held-out side keeps one row per question, and a
+    question that is held out is never trained on."""
+    from opentrain.data.datasets import Datasets, prompt_key
+
+    ds = Datasets(tmp_path / "state")
+    rows = [{"prompt": f"q{q}", "completion": f"solution {a} of {q}"} for q in range(20) for a in range(3)]
+    rows += [{"prompt": "q0", "completion": "solution 0 of 0"}]  # the same whole row again
+    r = ds.add("gsm", rows, heldout=0.3)
+    train, held = ds.rows("gsm"), ds.heldout_rows("gsm")
+    assert r["dropped"].get("same_row_in_training", 0) + r["dropped"].get("question_already_held_out", 0) == r["duplicates"]
+    held_q = {prompt_key(x) for x in held}
+    assert len(held) == len(held_q)  # one row per held-out question
+    assert not held_q & {prompt_key(x) for x in train}  # never both sides
+    per_q = {}
+    for x in train:
+        per_q[prompt_key(x)] = per_q.get(prompt_key(x), 0) + 1
+    assert per_q and all(n == 3 for n in per_q.values())  # every answer to a training question kept
+    assert len(train) + len(held) + r["duplicates"] == len(rows)
+    # ids taken by a different row are kept under their own id
+    again = ds.add("gsm", [{"id": train[0]["id"], "prompt": "q-new", "completion": "x"}], heldout=0)
+    assert again["added_train"] == 1 and again["duplicates"] == 0

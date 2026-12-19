@@ -819,7 +819,8 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows
     t = paired_test([c_rows[i]["score"] for i in common], [b_rows[i]["score"] for i in common], chance=bar)
     low, high = t["interval"]
     hint = noise_hint(len(common), b_mean, c_mean - b_mean, "held-out rows",
-                      "add held-out rows (a new dataset with heldout=1; evaluate both there)", floor=need)
+                      "add held-out rows (a new dataset with heldout=1; evaluate both there)", floor=need,
+                      diffs=[c_rows[i]["score"] - b_rows[i]["score"] for i in common], usd_per_row=_per_row(cand, base))
     regressed = [i for i in common if b_rows[i]["passed"] and not c_rows[i]["passed"]]
     fixed = [i for i in common if c_rows[i]["passed"] and not b_rows[i]["passed"]]
     worse = "worse" if t["kind"] == "pass/fail" else "lower"
@@ -909,7 +910,21 @@ def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None 
     return (f"Against {other} on the {len(common)} {what} both graded, with the same grader and settings: "
             f"{gain:+.3f} mean ({up['fixed']} rows better, {up['regressed']} worse{mixed}), two-sided p {p:.2f}: "
             f"{verdict}.{cover} " + noise_hint(len(common), base, abs(gain), what, "more rows, or a bigger check "
-                                               "set built from the training data, would tell them apart") + ".")
+                                               "set built from the training data, would tell them apart",
+                                               diffs=[x - y for x, y in zip(ca, cb)], usd_per_row=_per_row(rec, prev))
+            + ".")
+
+
+def _per_row(*recs: dict[str, Any]) -> float | None:
+    """What one row cost to score, summed over the evals given (their recorded cost over their rows), or None."""
+    total = 0.0
+    for r in recs:
+        s = (r or {}).get("summary") or {}
+        rows = s.get("rows") or len((r or {}).get("rows") or [])
+        if not rows or not isinstance(s.get("cost_usd"), (int, float)):
+            return None
+        total += float(s["cost_usd"]) / rows
+    return total or None
 
 
 def against_previous(state: Path, rec: dict[str, Any]) -> str | None:
