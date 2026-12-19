@@ -55,22 +55,45 @@ def need_model(ctx: ToolContext) -> Any:
     return tf
 
 
-NOT_RECIPE_FIRST = ("eval",)
-"""The one paid step kind that does not wait for the recipe: an eval only measures a model. Everything else
-(training, data a model or teacher writes, a command or script, a server) comes after the recipe, which picks the
-model, the data and the method; a command is in that list because a script can train."""
+MEASURE_FIRST = ("Before it files, a plan holds only steps that measure the unchanged base model: an eval, "
+                 "sample_base, or a command step with about: base (a script that scores or samples the untrained "
+                 "model, such as its baseline or which prompt format gives usable samples). Plan and run those now "
+                 "so they run while the research does, and plan the rest after the recipe files")
 
 
-def needs_recipe_first(ctx: ToolContext, kinds: list[str]) -> str | None:
-    """Why these steps cannot be planned or proposed yet (the chat has no designed recipe), else None."""
-    early = sorted({k for k in kinds if k and k not in NOT_RECIPE_FIRST})
+def needs_recipe_first(ctx: ToolContext, steps: list[Any]) -> str | None:
+    """Why these steps cannot be planned or proposed yet (the chat has no designed recipe), else None. A step that
+    only measures the unchanged base model does not wait (``plan.measures``): its numbers are what the recipe and
+    the run start from. Everything else (training, data a model or teacher writes, a command or script not
+    declared about the base, a server) comes after the recipe, which picks the model, the data and the method; a
+    command is in that list because a script can train. ``steps``: plan steps, or bare kinds."""
+    from opentrain.kernel.plan import measures
+
+    rows = [s if isinstance(s, dict) else {"kind": str(s or "")} for s in steps or []]
+    early = [s for s in rows if s.get("kind") and not measures(s)]
     sid = getattr(ctx, "session_id", None)
     if not early or not sid or has_recipe(ctx.project, sid):
         return None
     from opentrain.kernel import trainfile
 
-    return f"Not planned: {', '.join(early)} {'comes' if len(early) == 1 else 'come'} after the recipe. " + \
-        trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + "."
+    names = list(dict.fromkeys(f"{s['kind']}" + (f" ({s.get('label') or s.get('title')})"
+                                                  if s.get("label") or s.get("title") else "") for s in early))
+    return (f"Not planned: {', '.join(names)} {'comes' if len(names) == 1 else 'come'} after the recipe. "
+            + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ". " + MEASURE_FIRST + ".")
+
+
+def measures_only(ctx: ToolContext, step: str) -> None:
+    """Before the chat's recipe files, a paid job runs only for a plan step that measures (``plan.measures``):
+    the plan gate's half of ``needs_recipe_first``, so a step planned some other way never trains early."""
+    from opentrain.kernel.plan import step_measures
+
+    sid = getattr(ctx, "session_id", None)
+    if not step or not sid or has_recipe(ctx.project, sid) or step_measures(ctx.project, sid, step):
+        return
+    from opentrain.kernel import trainfile
+
+    raise ToolError("Not run: this job is for a plan step that is not a measurement, and it comes after the "
+                    "recipe. " + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ". " + MEASURE_FIRST)
 
 
 def has_recipe(project: Any, session_id: str) -> bool:
@@ -108,7 +131,10 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
     try:
         step = require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about)
     except PlanError as exc:
-        raise ToolError(str(exc)) from None
+        sid = getattr(ctx, "session_id", None)
+        early = sid and not has_recipe(ctx.project, sid)
+        raise ToolError(str(exc) + (f". {MEASURE_FIRST}" if early else "")) from None
+    measures_only(ctx, step)
     ctx.plan_step = step  # the asks that follow (spend, upload to the trainer) are this approved step's
     if spend is not None:
         from opentrain.kernel.tools.data import _ask_now
@@ -144,7 +170,7 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
     from opentrain.kernel.plan import PlanError, set_plan
     from opentrain.kernel.tools.data import plan_differs
 
-    if (early := needs_recipe_first(ctx, [str(s.get("kind") or "") for s in steps or [] if isinstance(s, dict)])):
+    if (early := needs_recipe_first(ctx, [s for s in steps or [] if isinstance(s, dict)])):
         raise ToolError(early)
     try:
         differs = plan_differs(ctx, steps)
@@ -2427,8 +2453,9 @@ def tools() -> list[Tool]:
           "then?, needs?, about?, priced_after?, approves?, "
           "method? (train steps: what it trains with, default the chat's recipe), rungs? (ladder steps), "
           "implements? (command steps: which parts of the filed design it runs: method, data, eval)}. "
-          "`about` (eval steps): base (the untrained model) or version (a trained or prompt version); left out, an "
-          "eval before any training step is the base and one after it a version. `priced_after`: the step whose "
+          "`about` (eval and command steps): base (the untrained model) or version (a trained or prompt version); left "
+          "out, an eval before any training step is the base and one after it a version. Before the recipe files, "
+          "only steps that measure the unchanged base plan: eval, sample_base, or command with about: base. `priced_after`: the step whose "
           "result prices this one (leave estimate_usd out): when it comes due, the person is asked once with the "
           "real price. `approves`: what else approving this step allows, by name: promote (put a version live), "
           "serve (change what opentrain serve answers), publish owner/name or publish public owner/name (upload "

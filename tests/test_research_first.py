@@ -31,17 +31,49 @@ def test_a_model_without_a_recipe_still_waits_for_the_recipe(tmp_path):
     assert need_model(ctx).base_model == "Qwen/Qwen3.5-4B"
 
 
-def test_every_paid_plan_step_but_an_eval_waits_for_the_recipe(tmp_path):
-    """A script can train too: a `command` step waits like `train` does, so no paid step skips research."""
+def test_only_steps_that_measure_the_unchanged_base_run_before_the_recipe(tmp_path):
+    """A script can train too: a `command` step waits like `train` does, unless it is planned about the base
+    model, a measurement (its baseline, a sampling check), which runs while the research does."""
     from opentrain.kernel.plan import KINDS
     from opentrain.kernel.tools.train import needs_recipe_first, plan_set
 
     ctx = _chat(tmp_path, agent="train")
-    for kind in set(KINDS) - {"eval"}:
+    for kind in set(KINDS) - {"eval", "sample_base"}:
         assert "after the recipe" in needs_recipe_first(ctx, [kind]), kind
-    assert needs_recipe_first(ctx, ["eval"]) is None
-    with pytest.raises(ToolError, match="Not planned: command comes after the recipe"):
+        assert "about: base" in needs_recipe_first(ctx, [{"kind": kind}]), kind  # says what can run now
+    assert needs_recipe_first(ctx, ["eval", "sample_base"]) is None
+    assert needs_recipe_first(ctx, [{"kind": "command", "about": "base", "label": "baseline script"}]) is None
+    with pytest.raises(ToolError, match=r"Not planned: command \(their train.py\) comes after the recipe"):
         plan_set(ctx, "r", [{"kind": "eval", "label": "base"}, {"kind": "command", "label": "their train.py"}])
+    for kind in ("train", "ladder", "prompt", "sample_version", "teach"):
+        with pytest.raises(ToolError, match="after the recipe"):
+            plan_set(ctx, "r", [{"kind": kind, "about": "base", "label": "x"}])  # about base never makes it one
+    out = plan_set(ctx, "r", [{"kind": "command", "about": "base", "label": "Baseline: my eval script",
+                               "estimate_usd": 0.15}, {"kind": "sample_base", "label": "Sampling yield"}])
+    assert [s["kind"] for s in out["steps"]] == ["command", "sample_base"]
+
+
+def test_a_measurement_runs_before_the_recipe_and_a_training_job_still_waits(tmp_path):
+    from opentrain.kernel import plan
+    from opentrain.kernel.tools.train import _plan_step, plan_set
+
+    ctx = _chat(tmp_path, agent="train")
+    plan_set(ctx, "r", [{"kind": "command", "about": "base", "label": "Baseline", "estimate_usd": 0.15}])
+    plan.approve(ctx.project, ctx.session_id)
+    assert _plan_step(ctx, "command") == "s1"  # the baseline runs now, while research does
+    with pytest.raises(ToolError, match="after the recipe"):  # a step taken some other way never trains early
+        rec = plan._record(ctx.project, ctx.session_id)
+        ctx.project.store.update("plan", rec["id"], {"steps": [*rec["steps"], {
+            "id": "s2", "kind": "train", "label": "SFT", "estimate_usd": 1.0, "skipped": False, "then": []}]})
+        _plan_step(ctx, "train")
+
+
+def test_the_plan_gate_says_what_can_run_before_the_recipe(tmp_path):
+    from opentrain.kernel.tools.train import _plan_step
+
+    ctx = _chat(tmp_path, agent="train")
+    with pytest.raises(ToolError, match="Not run \\(plan gate\\).*command step with about: base"):
+        _plan_step(ctx, "command")
 
 
 def test_propose_never_starts_training_before_the_recipe(tmp_path):
@@ -217,3 +249,4 @@ def test_estimate_is_provisional_before_a_recipe_and_does_not_unlock_training(tm
     assert train_estimate(ctx)["provisional"]
     with pytest.raises(ToolError, match="no recipe"):
         need_model(ctx)
+

@@ -125,9 +125,8 @@ Establish each of these as far as the request needs it:
 Kaggle (`kaggle=owner/name`), rows you write with them (`data add`), or answers from a teacher (`data label`). \
 Imports sample 2,000 rows across the source unless you set `limit`. A benchmark used only to measure goes in with \
 `heldout=1`. The recipe's `data_steps` say how the data is made: build them as the method needs (`data generate` for \
-teacher calls, a GPU generation script via `run command`, then `data import`). Look at what you got (`data show`, `data peek`) and check it against the real inputs, not only \
-the method: data much shorter than the real inputs is a \
-finding to put to the person before training. When you write data yourself, write the evaluation rows first, \
+teacher calls, a GPU generation script via `run command`, then `data import`). Look at what you got (`data show`) and check it against the real inputs: data much shorter \
+than them is a finding to put to the person before training. When you write data yourself, write the evaluation rows first, \
 from material you will not train on. What goes into training is the data recipe (`recipe set` `data.recipe`; default: \
 exact duplicates, anything close to a held-out row and malformed rows out); add near_dedup for scraped data, \
 `teacher` or `grader` when answers came from a teacher or are unchecked, `mix` to draw on several datasets. \
@@ -145,8 +144,8 @@ points; change them when the evidence says so, and say why. Methods (research pi
 `prompt` (a rewritten system prompt; the bar every training run must beat), `sft` (learn the reference answers), \
 `opd` (a bigger model of the same family scores the student token by token; needs a teacher), `rl` (GRPO on the \
 grader's score; needs a grader that runs in the loop and a model that already gets some rows right; with only a \
-judge, follow `train/env`), `rejection` (train on the model's own passing answers). `run dataset method=...` \
-applies the recipe; price changed settings with `recipe defaults` first. `recipe backends` lists what each trainer \
+judge, follow `train/env`), `rejection` (train on the model's own passing answers). Price changed settings with \
+`recipe defaults` first. `recipe backends` lists what each trainer \
 runs; `recipe trainer` switches trainer and base model. Train with `run dataset`: it handles the image, crash \
 settings, adapters serving loads and smoke runs. Its framework: by default the maintained one that runs the \
 model and method (`unsloth`), else its own loop; or name `trl`, `art`, `skyrl` (`"framework"` in `settings`) or \
@@ -194,10 +193,10 @@ RECIPES = """# Research the recipe, then try its open choices
 
 Each chat is one run: a data recipe (what it trains on, and how that data is made) and a training recipe \
 (method, base model, settings). Research comes first, before you write training code: `recipe design` with \
-the goal and what you checked, no plan. It researches the model, data, data creation, method and eval together, reads the person's files, picks \
+the goal and what you checked. It researches the model, data, data creation, method and eval together, reads the person's files, picks \
 the model, and lists `options`: choices only a measurement here settles. For a price question with a selected \
-model, give a preliminary recipe estimate. Reuse an existing recipe for a repeat run. No paid plan (an eval \
-excepted) before it files. Edit: `recipe set`. Say the idea before you spend and whether it held after.
+model, give a preliminary recipe estimate. Reuse an existing recipe for a repeat run. Until it files, plan only measures of \
+the unchanged base (eval, sample_base, command about: base); start them, then design. Edit: `recipe set`. Say the idea before you spend and whether it held after.
 
 How much of `options` to try is yours, from the time and budget: with room, pilot them cheaply and keep the \
 winners, in parallel; with little, train the recipe's pick and say what went untried.
