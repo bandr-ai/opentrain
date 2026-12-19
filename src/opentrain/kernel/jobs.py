@@ -704,6 +704,7 @@ class Jobs:
                 guess = " (an estimate" + (": nothing measured it, so it is the estimate's share for the time it ran; "
                                            "the provider's bill replaces it when it can be read" if fixed else "") + ")"
             lines.append(f"Cost: ${j['cost_usd']:.2f}{guess}")
+        lines += self._cost_lines(j)
         if (self.store.get("session", sid).get("metadata") or {}).get("outside"):
             # an outside agent (opentrain mcp) waits with job_wait; record the result, wake no model
             msg = self.store.create("message", {"session_id": sid, "role": "synthetic", "time": {"created": time.time()}})
@@ -717,6 +718,19 @@ class Jobs:
                                                    job_news=True)
         except Exception as exc:  # noqa: BLE001 - the job result is recorded either way
             log.warning("could not notify session %s: %s", sid, exc)
+
+    def _cost_lines(self, j: dict[str, Any]) -> list[str]:
+        """What the work measured to cost and what is left buys (``costs.job_lines``), at most once among the job
+        news queued for the chat's next turn. Information only."""
+        try:
+            from opentrain.kernel import costs
+
+            queued = [i.get("text") or "" for i in self.store.find("inbox", session_id=j.get("session_id"))
+                      if i.get("status") == "pending"]
+            return costs.job_lines(self.project, j, queued)
+        except Exception:  # noqa: BLE001 - the job's news goes out either way
+            log.warning("could not read measured costs for %s", j.get("id"), exc_info=True)
+            return []
 
     def _wall_notes(self, j: dict[str, Any]) -> list[str]:
         """For a failed job: the other routes this machine has when it failed on a missing key, tool or dependency

@@ -37,11 +37,11 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
     # ---------------------------------------------------------------- the post-training loop
     "status": ("Where this project and chat stand, its Trainfile and goal, and problems with OpenTrain itself",
                {"show": "status", "init": "init", "goal": "goal_set", "report": "problem_report"}),
-    "research": ("Search papers and practice, read a paper or a page, and what web search uses. For a recipe "
-                 "with its sources, `recipe design`",
+    "research": ("Search papers and practice, read a paper or a page, price a scale, and what web search uses. For "
+                 "a recipe with its sources, `recipe design`",
                  {"search": "research_search", "paper": "paper_read", "page": "page_read",
-                  "engine": "web_search_engine", "plan": "research_plan", "review": "research_review",
-                  "findings": "findings_file"}),
+                  "engine": "web_search_engine", "price": "research_price", "plan": "research_plan",
+                  "review": "research_review", "findings": "findings_file"}),
     "data": ("Datasets: find the best public data for a use case, bring it in, read and shape it, say how answers "
              "are graded, label it or generate new rows with a teacher, and show the data card",
              {"search": "dataset_search", "peek": "dataset_peek", "import": "dataset_import",
@@ -115,6 +115,7 @@ listed as destructive (``kernel/bridge.py``)."""
 
 READS: frozenset[str] = frozenset({
     "plan_show", "deps_check", "artifacts", "artifact_show", "status", "research_search", "paper_read", "page_read",
+    "research_price",
     "dataset_search", "dataset_peek", "datasets", "dataset_show", "data_sample", "data_measure", "traces", "trace_show", "moments", "themes",
     "tasks_list", "task_show", "attempt_show", "recipe_show", "dataset_recipe", "train_estimate", "model_search",
     "backends", "students", "recipe_library", "chat_read", "frameworks_list", "jobs", "job_status", "job_logs",
