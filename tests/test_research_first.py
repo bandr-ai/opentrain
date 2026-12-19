@@ -31,17 +31,49 @@ def test_a_model_without_a_recipe_still_waits_for_the_recipe(tmp_path):
     assert need_model(ctx).base_model == "Qwen/Qwen3.5-4B"
 
 
-def test_every_paid_plan_step_but_an_eval_waits_for_the_recipe(tmp_path):
-    """A script can train too: a `command` step waits like `train` does, so no paid step skips research."""
+def test_only_steps_that_measure_the_unchanged_base_run_before_the_recipe(tmp_path):
+    """A script can train too: a `command` step waits like `train` does, unless it is planned about the base
+    model, a measurement (its baseline, a sampling check), which runs while the research does."""
     from opentrain.kernel.plan import KINDS
     from opentrain.kernel.tools.train import needs_recipe_first, plan_set
 
     ctx = _chat(tmp_path, agent="train")
-    for kind in set(KINDS) - {"eval"}:
+    for kind in set(KINDS) - {"eval", "sample_base"}:
         assert "after the recipe" in needs_recipe_first(ctx, [kind]), kind
-    assert needs_recipe_first(ctx, ["eval"]) is None
-    with pytest.raises(ToolError, match="Not planned: command comes after the recipe"):
+        assert "about: base" in needs_recipe_first(ctx, [{"kind": kind}]), kind  # says what can run now
+    assert needs_recipe_first(ctx, ["eval", "sample_base"]) is None
+    assert needs_recipe_first(ctx, [{"kind": "command", "about": "base", "label": "baseline script"}]) is None
+    with pytest.raises(ToolError, match=r"Not planned: command \(their train.py\) comes after the recipe"):
         plan_set(ctx, "r", [{"kind": "eval", "label": "base"}, {"kind": "command", "label": "their train.py"}])
+    for kind in ("train", "ladder", "prompt", "sample_version", "teach"):
+        with pytest.raises(ToolError, match="after the recipe"):
+            plan_set(ctx, "r", [{"kind": kind, "about": "base", "label": "x"}])  # about base never makes it one
+    out = plan_set(ctx, "r", [{"kind": "command", "about": "base", "label": "Baseline: my eval script",
+                               "estimate_usd": 0.15}, {"kind": "sample_base", "label": "Sampling yield"}])
+    assert [s["kind"] for s in out["steps"]] == ["command", "sample_base"]
+
+
+def test_a_measurement_runs_before_the_recipe_and_a_training_job_still_waits(tmp_path):
+    from opentrain.kernel import plan
+    from opentrain.kernel.tools.train import _plan_step, plan_set
+
+    ctx = _chat(tmp_path, agent="train")
+    plan_set(ctx, "r", [{"kind": "command", "about": "base", "label": "Baseline", "estimate_usd": 0.15}])
+    plan.approve(ctx.project, ctx.session_id)
+    assert _plan_step(ctx, "command") == "s1"  # the baseline runs now, while research does
+    with pytest.raises(ToolError, match="after the recipe"):  # a step taken some other way never trains early
+        rec = plan._record(ctx.project, ctx.session_id)
+        ctx.project.store.update("plan", rec["id"], {"steps": [*rec["steps"], {
+            "id": "s2", "kind": "train", "label": "SFT", "estimate_usd": 1.0, "skipped": False, "then": []}]})
+        _plan_step(ctx, "train")
+
+
+def test_the_plan_gate_says_what_can_run_before_the_recipe(tmp_path):
+    from opentrain.kernel.tools.train import _plan_step
+
+    ctx = _chat(tmp_path, agent="train")
+    with pytest.raises(ToolError, match="Not run \\(plan gate\\).*command step with about: base"):
+        _plan_step(ctx, "command")
 
 
 def test_propose_never_starts_training_before_the_recipe(tmp_path):
@@ -217,3 +249,86 @@ def test_estimate_is_provisional_before_a_recipe_and_does_not_unlock_training(tm
     assert train_estimate(ctx)["provisional"]
     with pytest.raises(ToolError, match="no recipe"):
         need_model(ctx)
+
+
+def test_research_lead_and_researchers_read_the_task_files_goal_and_observations(tmp_path, monkeypatch):
+    """The lead once said "I haven't read BRIEF.md" and researched a whole public benchmark: the person's files
+    that describe the task, and the main agent's goal and observations, reach every research brief."""
+    import types
+
+    from opentrain.kernel.tools import general
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _filing(tmp_path)
+    (tmp_path / "BRIEF.md").write_text("Score: mean over three slices: single, multiple, parallel calls.")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "rules.txt").write_text("Only the base checkpoint may be shipped.")
+    (tmp_path / "rows.jsonl").write_text('{"x": 1}\n')  # data, not a description
+    (tmp_path / "huge.md").write_text("x" * (RD.TEXT_BYTES + 1))
+    _said(ctx, "Read BRIEF.md and docs/rules.txt. Improve the model.")
+    seen = []
+
+    async def fake(c, agent, text, description="", session_id=None):
+        seen.append((agent, text))
+        sid = ctx.project.store.create("session", {"title": agent, "metadata": {
+            "research_plan": [{"question": "q1", "goal": "g"}, {"question": "q2", "goal": "g"}],
+            "research_found": {"findings": []}}})["id"]
+        return types.SimpleNamespace(metadata={"session_id": sid}, output="")
+
+    async def no_search(*a, **k):
+        return []
+
+    monkeypatch.setattr(general, "_subagent", fake)
+    monkeypatch.setattr(RD, "first_search", no_search)
+    asyncio.run(RD.research(ctx, ctx.session_id, [], {}, ["Improve the model."], goal="call tools on live requests",
+                            observations="dev has 42 rows"))
+    briefs = [t for a, t in seen if a in ("lead", "researcher") and not t.startswith("Review brief")]  # the review
+    # continues the lead's own session, which already holds its brief
+    assert {a for a, _ in seen} >= {"lead", "researcher"} and len(briefs) >= 3
+    for t in briefs:
+        assert "single, multiple, parallel" in t and "Only the base checkpoint" in t and "project:docs/rules.txt" in t
+        assert "call tools on live requests" in t and "dev has 42 rows" in t
+        assert '{"x": 1}' not in t and "x" * 100 not in t
+    text, _ = RD.brief(ctx, "call tools")
+    assert "project:BRIEF.md" in text and "single, multiple, parallel" in text
+
+
+def test_asked_for_that_is_not_their_words_says_which_of_their_sentences_to_copy(tmp_path):
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _filing(tmp_path)
+    _said(ctx, "Read BRIEF.md in this folder. Improve the model as much as possible using your own research "
+               "judgment. Work autonomously.")
+    with pytest.raises(ToolError) as e:
+        RD._asked(ctx, ["Post-train the base model to call tools"])
+    msg = str(e.value)
+    assert "put that in goal or observations" in msg
+    import json
+    import re
+    picks = json.loads(re.search(r"for example: (\[.*\])", msg).group(1))
+    assert picks and RD._asked(ctx, picks) == picks  # the suggestion passes as it is: fixed in one try
+
+
+def test_the_recipe_steers_to_measured_numbers_and_the_shipped_model_trains_on_its_own_dev_rows():
+    """Unmeasured beliefs cut data (a finding's 50-100 hours cut to fit a budget nobody priced; 100K+ public rows
+    dismissed as too slow), and a measurement split was shipped untrained: the skills say to measure and to train
+    the shipped model on what the run held out only to choose."""
+    from pathlib import Path
+
+    import opentrain
+
+    agents = Path(opentrain.__file__).parent / "agents"
+    recipe = " ".join((agents / "recipe.md").read_text().split())
+    lead = " ".join((agents / "lead.md").read_text().split())
+    for rule in ("never call it free", "a subset fits any time limit", "sample about 100 prompts in each",
+                 "Do not state which token ends a training target", "goes back into training for the model it ships",
+                 "(`heldout=1` datasets, sealed rows) never trains", "keep the finding's amount as an option"):
+        assert rule in recipe, rule
+    assert "never cut it on that belief" in lead and "Scope first" in lead
+
+
+def test_promote_says_the_shipped_version_trains_on_the_runs_own_dev_rows():
+    from opentrain.kernel.tools.data import tools
+
+    promote = next(t for t in tools() if t.name == "dataset_promote")
+    assert "trained on everything you held out only to choose the recipe" in promote.description

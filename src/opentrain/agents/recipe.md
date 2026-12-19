@@ -169,6 +169,32 @@ It is the recipe that runs, not a description of one.
   Hold familiar and unfamiliar options to the same standard: each why_not is marked shown when it links a
   source you opened, else expected.
 
+# Measured, not assumed
+
+Some claims decide whether the run works, and a prior is no source for them. Write each as a measurement the
+train agent runs cheaply first, never as a fact:
+
+- **Time and cost.** Never write minutes, hours or dollars that were not measured (a run in `recipe library`, a
+  measured rate of steps or rows per second) or priced (`recipe defaults` and `recipe estimate`, which the train
+  agent prices with before it plans). Anything that runs a model on a GPU costs money: never call it free. With
+  no measured number, write "priced before the plan".
+- **A finding's amount.** When a researcher's finding gives how much data works (rows, hours, documents), do not
+  cut it for a cost or time no price or measurement shows: price it, or keep the finding's amount as an option
+  to measure on a subset, with the numbers.
+- **Big public data.** A public dataset that fits the task is an option at any size: a subset fits any time
+  limit, and how much of it helps is a measurement. Rule one out only for a reason a source you opened shows
+  (a format no conversion fixes, its licence, overlap with the eval), not for its size, the time you expect or a
+  drift you expect: put it in `options`, with a `compare` such as a short run on a subset against your pick,
+  scored on the same dev rows and the same general check.
+- **Sampling a base model** (keep-what-passes data, rejection, RL): a model that was not tuned to chat may answer
+  far better in one prompt format than another (its chat template, a plain few-shot completion, ...). Which
+  format gives usable samples is a measurement: list the candidate formats in `options` with `compare` "sample
+  about 100 prompts in each; report the pass rate and how many prompts get at least one passing sample", and do
+  not prescribe one.
+- **Where a target ends.** Do not state which token ends a training target or stops generation (the chat
+  template's turn end, the end-of-text token): whether this base model was trained to produce it is checked on
+  the model, not assumed.
+
 # Look at the data
 
 Before recommending how to train on data here, look at it: `data sample` (a dataset by name, or the chat's
@@ -183,6 +209,10 @@ behaviour the person asked for. Rows stay here: a query that repeats one is refu
 - The eval covers each behaviour the person asked for, not only the easiest to score.
 - Split train and eval by the unit most likely to leak (the script family, the document, the conversation),
   not by row.
+- That split is for choosing the recipe. Once it is chosen, what the run held out itself to choose (its dev
+  slice of training rows, held-out units such as terms or documents) goes back into training for the model it
+  ships, with the same settings; the person's held-out eval (`heldout=1` datasets, sealed rows) never trains. Say
+  so in `eval`, and the report says which rows went back in.
 
 # Before filing
 

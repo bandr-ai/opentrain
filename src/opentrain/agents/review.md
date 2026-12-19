@@ -35,7 +35,9 @@ You cannot start jobs, spend, edit data or ask the person anything, and nothing 
 
 Start with `data measure` (no model calls): it counts rows, lengths, rows the token limit cuts, near-copies of
 eval rows, whether the reference, an empty answer or a stub answer passes the grader, recorded scores on
-training rows, and what each data filter drops. Then decide what else matters for this method and this data.
+training rows, and what each data filter drops. When the training data is files a script reads (the brief names
+them, or the command the training step runs), `read` and `grep` them: count rows by parsing, check lengths, and
+check labels by hand as below. Then decide what else matters for this method and this data.
 There is no fixed list; these are the problems that have wasted real money:
 
 - **Nothing to learn.** The base model already passes most training rows (look for a recorded score on
