@@ -151,7 +151,8 @@ def test_an_import_that_drops_most_rows_as_duplicates_says_so_and_a_wrong_one_ca
     (tmp_path / "attempts.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     out = asyncio.run(dataset_import(ctx, "attempts", path=str(tmp_path / "attempts.jsonl"), input_key="task",
                                      output_key="passed", heldout=0))
-    assert out["duplicates"] == 21 and "input_template" in out["warning"]
+    # same prompt and same answer is a duplicate; each task's two different answers (passed or not) both stay
+    assert out["duplicates"] == 18 and "input_template" in out["warning"]
     assert dataset_edit(ctx, "attempts", delete=True) == {"deleted": "attempts"}
     from opentrain.data.datasets import Datasets
 
@@ -352,7 +353,7 @@ def test_the_recipe_steers_to_measured_numbers_and_the_shipped_model_trains_on_i
                  "Do not state which token ends a training target", "goes back into training for the model it ships",
                  "(`heldout=1` datasets, sealed rows) never trains", "keep the finding's amount as an option"):
         assert rule in recipe, rule
-    assert "never cut it on that belief" in lead and "Scope first" in lead
+    assert "price` before cutting scope for cost" in lead and "Scope first" in lead
 
 
 def test_promote_says_the_shipped_version_trains_on_the_runs_own_dev_rows():

@@ -866,6 +866,29 @@ NOISE_P = 0.05
 ``worklist.within_noise``): a stated parameter, shown with the outcome it decides."""
 
 
+def _unseen(n: int, base: float, rec: dict[str, Any], what: str) -> str:
+    """The gain ``n`` rows cannot show from ``base`` (95% two-sided, 80% power), and the rows and dollars, at this
+    eval's own cost per row, that would show half of it: a tie on a small set read as a ceiling stops a run that
+    a bigger set would have told apart."""
+    from opentrain.recipes.doctor import tasks_needed
+
+    room = 1.0 - base
+    if n <= 0 or room <= 0.01:
+        return ""
+    d = next((x / 100 for x in range(1, int(room * 100) + 1) if (tasks_needed(base, base + x / 100) or 0) <= n), None)
+    if d is None:
+        return f"; on {n} {what} no gain up to the top shows"
+    line = f"; on {n} {what} a gain under about {d * 100:.0f} points does not show"
+    half = max(0.01, round(d / 2, 2))
+    need = tasks_needed(base, min(1.0, base + half)) or 0
+    rows = len(rec.get("rows") or []) or n
+    per = (rec.get("cost_usd") or 0) / rows
+    if need > n:
+        line += (f"; a {half * 100:.0f}-point one takes about {need}"
+                 + (f", about ${per * need:.2f} at this eval's cost per row" if per > 0 else ""))
+    return line
+
+
 def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None = None) -> str:
     """One eval against another on the same dataset and split, in one line: which conditions differ, or the paired
     result on the rows both graded with a two-sided test (so swapping the two keeps the strength of evidence and
@@ -896,7 +919,8 @@ def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None 
     if p <= NOISE_P and abs(gain) > 1e-12:
         verdict = f"a {'gain' if gain > 0 else 'loss'} beyond noise"
     else:
-        verdict = f"inconclusive: {len(common)} {what} cannot tell them apart (which is not evidence they are equal)"
+        verdict = (f"inconclusive: {len(common)} {what} cannot tell them apart (which is not evidence they are equal"
+                   + _unseen(len(common), base, rec, what) + ")")
     mixed = ""
     if up["fixed"] != up["regressed"] and abs(gain) > 1e-12 and (up["fixed"] > up["regressed"]) != (gain > 0):
         mixed = (f"; more rows {'better' if up['fixed'] > up['regressed'] else 'worse'}, yet the mean "

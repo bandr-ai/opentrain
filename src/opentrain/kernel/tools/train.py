@@ -1758,8 +1758,6 @@ def train_estimate(ctx: ToolContext, epochs: int | None = None, lora_rank: int |
                    learning_rate: float | None = None) -> Any:
     need_model(ctx)  # a price comes from the recipe: the model, data and method it picks
     extra = _with_train_gpu(ctx, extra, gpu)
-    if max_minutes:  # the person's time: the cheapest GPU that finishes within it (``hardware.pick``)
-        extra = {**(extra or {}), "max_minutes": float(max_minutes)}
     from opentrain.kernel.plugs import TrainSpec
     from opentrain.kernel.spend import chat_summary
     from opentrain.recipes.backends import get_backend

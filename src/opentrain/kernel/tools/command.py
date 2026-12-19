@@ -398,11 +398,6 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
     step = _plan_step(ctx, "command", command=command, cwd=cwd) if paid else None
     ledger, rid = _record(ctx, cost_usd, title)
-    # ``cost_source`` names who bills it (the provider); the figure is still OpenTrain's estimate until something
-    # measures it (cost_command, the provider's bill). Marking it with the provider's name made it look billed,
-    # so the billing reconcile skipped it and the whole estimate stayed in the spend.
-    source = "estimate" if paid else None
-
     from opentrain.kernel.tools.data import filed_design
 
     design = filed_design(ctx) or {}
@@ -541,9 +536,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         finally:
             stop_meter()
             _bill(final=True)
-            still_up: list[str] = []
             if watch is not None:
-                still_up = watch.finish()
+                watch.finish()
                 if watch.claimed:
                     job.note(modal_apps=watch.claimed)  # the billing reconcile replaces the estimate with their bill
             if billed:  # what the biller says, not the estimate

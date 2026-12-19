@@ -239,6 +239,15 @@ def norm_text(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip().lower()
 
 
+def _row_sig(row: dict[str, Any]) -> str:
+    """The whole row as a hash (its turns and tools, text normalized): two answers to one prompt differ here."""
+    turns = [[m.get("role"), norm_text(m.get("content") if isinstance(m.get("content"), str)
+                                       else json.dumps(m.get("content"), sort_keys=True)),
+              json.dumps(m.get("tool_calls"), sort_keys=True) if m.get("tool_calls") else ""]
+             for m in row.get("messages") or []]
+    return _sha([turns, row.get("tools")])
+
+
 def prompt_key(row: dict[str, Any]) -> str:
     """The row's prompt as a hash (normalized): what the split and de-duplication go by, not the id."""
     return hashlib.sha256(norm_text(prompt_text(row)).encode()).hexdigest()[:16]
@@ -1057,9 +1066,11 @@ class Datasets:
         """Normalize, de-duplicate and split rows into a dataset (created if new).
 
         New rows are split train/held-out by a seeded hash of their prompt (lowercased, spacing collapsed),
-        so the same prompt always lands on the same side, whatever its id. Rows already present (same id
-        or same prompt) are skipped, except that a training row asked for again with ``heldout=1`` moves
-        to the held-out side: a cutoff that moved, or a benchmark re-added as eval-only.
+        so the same prompt always lands on the same side, whatever its id. A prompt already held out is skipped
+        (it never trains). On the training side a row is skipped only when the same prompt has the same answer:
+        another answer to a training prompt is kept, since several correct answers per prompt is data, not a
+        duplicate. A training row asked for again with ``heldout=1`` moves to the held-out side: a cutoff that
+        moved, or a benchmark re-added as eval-only.
         """
         d = self._dir(name)
         meta = self.meta(name) if self.exists(name) else {
@@ -1071,6 +1082,7 @@ class Datasets:
         old_held = self.heldout_rows(name) if self.exists(name) else []
         held_ids, held_keys = {r["id"] for r in old_held}, {prompt_key(r) for r in old_held}
         train_ids, train_keys = {r["id"] for r in old_train}, {prompt_key(r) for r in old_train}
+        train_rows = {_row_sig(r) for r in old_train}
         move_ids: set[str] = set()
         move_keys: set[str] = set()
         train, held, errors, dup, skipped = [], [], [], 0, 0
@@ -1090,9 +1102,20 @@ class Datasets:
             if row["id"] in held_ids or key in held_keys:
                 dup += 1
                 continue
+            sig = _row_sig(row)
             if row["id"] in train_ids or key in train_keys:
                 if heldout < 1:
-                    dup += 1
+                    if sig in train_rows or key not in train_keys:  # the same answer again, or an id reused
+                        dup += 1
+                        continue
+                    # another answer to a training prompt: it trains too, under an id of its own
+                    row = {**row, "id": row["id"] if row["id"] not in train_ids else sig[:16]}
+                    if row["id"] in train_ids:
+                        dup += 1
+                        continue
+                    train_ids.add(row["id"])
+                    train_rows.add(sig)
+                    train.append(row)
                     continue
                 move_ids.add(row["id"])  # asked for on the sealed side: it leaves training
                 move_keys.add(key)
@@ -1100,6 +1123,8 @@ class Datasets:
             (held_ids if to_held else train_ids).add(row["id"])
             (held_keys if to_held else train_keys).add(key)
             (held if to_held else train).append(row)
+            if not to_held:
+                train_rows.add(sig)
         if not train and not held and not self.exists(name):
             raise DatasetError("no usable rows" + (f" ({errors[0].split(': ', 1)[1]})" if errors else ""))
         d.mkdir(parents=True, exist_ok=True)

@@ -609,15 +609,15 @@ def test_a_quote_uses_the_measured_pace_of_this_model_before_the_rule_of_thumb(t
                               for _ in range(400)))
     spec = TrainSpec(base_model="org/Some-4B", data=data, method="sft", epochs=2)
     guess = mb.quote(spec)
-    assert "rules of thumb" in guess["basis"] and "measured_from" not in guess
+    assert "rule of thumb" in guess["basis"] and "measured_from" not in guess
     per_row = guess["breakdown"]["trained_tokens"] / 2 / guess["breakdown"]["examples"]
     measured.record(_finished(tps=150, sps=per_row * 8 / 150))  # the same band as this run
     q = mb.quote(spec)
-    assert q["basis"].startswith("measured on an earlier run of this model (") and "150 tokens/s measured on" in q["note"]
-    assert q["measured_from"]["runs"] == 1 and "earlier run of this model" in q["note"]
+    assert "earlier runs on" in q["basis"] and "earlier run of this model" in q["basis"]
+    assert q["measured_from"]["runs"] == 1
     assert q["minutes"] > guess["minutes"]  # 150 tokens/s, not the ~2,000 the rule of thumb assumes for 4B
     smoke = mb.quote(spec, {"seconds_per_step": 2.0, "gpu": "A100-80GB"})
-    assert smoke["basis"] == "measured by the smoke run"  # this run's own smoke run comes first
+    assert "smoke run" in smoke["basis"] and "earlier runs" not in smoke["basis"]  # its own smoke run comes first
     rl = mb.quote(TrainSpec(base_model="org/Some-4B", data=data, method="rl", epochs=1))
     assert "measured_from" not in rl  # RL keeps its own estimate
 

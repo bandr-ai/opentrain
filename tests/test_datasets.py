@@ -80,6 +80,27 @@ def test_split_is_deterministic_and_sealed(tmp_path):
     assert set(other.heldout_ids("math")) == set(ds.heldout_ids("math"))
 
 
+def test_several_answers_to_one_training_prompt_all_train_and_a_held_out_prompt_never_does(tmp_path):
+    """An import of several correct answers per question (sampled solutions, rephrasings) once kept only the first:
+    the rest were counted as duplicates. Only the same answer again is a duplicate, and a held-out prompt still
+    never reaches training, whatever its answer."""
+    ds = dsm.Datasets(tmp_path)
+    rows = [{"prompt": f"what is {i} plus {i}?", "completion": c} for i in range(20)
+            for c in (f"{i} + {i} = {2 * i}", f"Twice {i} is {2 * i}.")]
+    r = ds.add("math", rows, heldout=0.3)
+    train, held = ds.rows("math"), ds.heldout_rows("math")
+    assert r["added_train"] == len(train) and r["added_heldout"] == len(held) and held
+    held_prompts = {dsm.prompt_key(x) for x in held}
+    assert all(sum(dsm.prompt_key(x) == dsm.prompt_key(t) for x in train) == 2 for t in train)  # both answers
+    assert not held_prompts & {dsm.prompt_key(x) for x in train}  # a question is on one side only
+    assert len({x["id"] for x in train}) == len(train)  # each answer has an id of its own
+    assert r["duplicates"] == len(held)  # the held-out side keeps one row per question
+    again = ds.add("math", rows + [{"prompt": "what is 1 plus 1?", "completion": "It is 2."}])
+    assert again["added_train"] == (1 if dsm.prompt_key({"messages": [{"role": "user", "content": "what is 1 plus 1?"}]})
+                                    not in held_prompts else 0)
+    assert again["added_heldout"] == 0 and again["duplicates"] == len(rows) + 1 - again["added_train"]
+
+
 def test_label_remove_and_training_file(tmp_path):
     ds = dsm.Datasets(tmp_path)
     ds.add("q", [{"prompt": f"p{i}"} for i in range(10)], heldout=0.0)
@@ -460,3 +481,14 @@ def test_subagents_adding_to_one_dataset_at_once_lose_nothing(tmp_path, monkeypa
     assert len({r["id"] for r in rows}) == len(rows)
     assert len(ds.meta("d")["sources"]) == 6 * 5
     assert ds.meta("d")["counts"]["train"] == len(rows)
+
+
+def test_a_tie_on_a_small_eval_says_what_gain_it_cannot_see_and_what_a_bigger_one_costs():
+    """A run read 82-83 on 100 rows as its ceiling and stopped with time left. An inconclusive comparison now says
+    the gain those rows cannot show, and the rows and dollars (at the eval's own cost per row) for half of it."""
+    small = evals._unseen(100, 0.82, {"rows": [{}] * 100, "cost_usd": 0.05}, "held-out rows")
+    assert "on 100 held-out rows a gain under about 13 points does not show" in small
+    assert "takes about 397" in small and "$0.20 at this eval's cost per row" in small
+    big = evals._unseen(2000, 0.82, {"rows": [{}] * 2000}, "rows")
+    assert "under about 4 points" in big and "$" not in big  # no cost recorded: no dollars invented
+    assert evals._unseen(100, 1.0, {}, "rows") == ""  # nothing above it to gain

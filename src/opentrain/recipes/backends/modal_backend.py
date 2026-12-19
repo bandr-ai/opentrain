@@ -256,7 +256,7 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
     price = price or rate
     b["setup_s"] = b["setup_s"] + extra_setup_s
     picked = bool(spec.extra.get("gpu"))  # the person's or agent's own gpu=
-    chosen = bool(picked or external(framework_of(spec, "modal")))  # its list is kept as given
+    chosen = bool(picked or not ranked(spec))  # its list is kept as given (a multi-GPU framework's own)
     run_s = b["sample_s"] + b["train_s"] + b["teacher_s"]
     sps = (smoke or {}).get("seconds_per_step")
     ref, seen, before = None, {}, None
@@ -489,7 +489,7 @@ class ModalBackend:
         if not named(spec):  # the default framework where it runs the job as asked, as the estimate said
             spec, _ = resolved(spec, "modal", _rows(spec.data), jobs)
         gpus = job_gpus(spec, jobs)
-        if not (external(framework_of(spec, "modal")) or spec.extra.get("gpu")):
+        if ranked(spec):
             try:  # the GPUs that hold it, in the order of the quote the run was priced and held by
                 gpus = list(spec.extra.get("gpu_order") or quote(spec, jobs=jobs)["gpus"])
             except ValueError:

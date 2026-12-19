@@ -365,7 +365,7 @@ def test_a_fixed_paid_job_naming_its_biller_stays_an_estimate_for_the_time_it_ra
     j = _wait(env, jid)
     assert j["state"] == "failed" and j["cost_source"] == "estimate" and j["provider"] == "modal"
     assert 0 < j["cost_usd"] < 0.01 and Ledger(env.project.state).committed() == pytest.approx(j["cost_usd"])
-    assert "the estimate's share for the time it ran" in _ended(env, jid)
+    assert "its run time at a GPU price" in _ended(env, jid)
 
 
 # ------------------------------------------------------------------ nothing graded
