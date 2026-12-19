@@ -254,7 +254,7 @@ def test_the_recipe_agent_can_only_read_and_file():
     assert a is not None and a.subagent and not a.primary and a.steps >= 200  # no research cap: the runaway guard
     allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
     assert allowed == {"*_help", "recipe_library", "chat_read", "dataset_search", "dataset_peek", "datasets", "data_sample",
-                       "read", "glob", "grep", "research_search", "paper_read", "page_read", "model_search",
+                       "read", "glob", "grep", "research_search", "research_price", "paper_read", "page_read", "model_search",
                        "recipe_file", "request_lock", "todo"}  # it reads the person's files; it writes nothing of theirs
     assert not allowed & {"write", "edit", "shell", "dataset_import"}
     assert {"action": "*", "resource": "*", "effect": "deny"} in a.permissions

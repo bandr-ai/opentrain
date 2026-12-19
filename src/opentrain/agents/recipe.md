@@ -15,6 +15,7 @@ permissions:
   "glob": allow
   "grep": allow
   "research_search": allow
+  "research_price": allow
   "paper_read": allow
   "page_read": allow
   "model_search": allow
@@ -111,6 +112,8 @@ The tools, in any order:
   model is the strongest evidence there is; a paper's number is someone else's setup. When an existing recipe
   wins, name it in `starts_from` and cite it (`library:<id>`, or a run's `cite` as it is listed). A run that did not gain is a
   warning. It never stands in for a part nobody measured.
+- **Prices.** `research price` what decides scale (data size, a teacher, the run) before cutting scope for cost;
+  estimates can be off, and real job numbers replace them later.
 
 Then pick one recipe: what is most likely to meet the goal with the data and the model in the brief, on the
 evidence. Put what you considered and did not pick, and why, in `alternatives`: they show as "Also considered".
@@ -132,7 +135,9 @@ It is the recipe that runs, not a description of one.
   near_dedup:0.9, decontaminate, format, min_chars:N, grader, teacher, rejection; coding filters: dedup,
   drop_tool_loops, max_turns:N, in_repo, edits_only, ended_well. Leave it out for the default.
 - `training`: `method` (prompt, sft, rejection, opd, rl; or custom with `how` when OpenTrain has no built-in
-  for it, such as a speech model), `settings` as the source states them, `why` in two sentences. Write each
+  for it, such as a speech model), `settings`, `why` in two sentences. A setting or cost copied from a source
+  states the source's setup (data size, model, GPU, budget) next to ours in `why`, adjusted for the difference,
+  with the range worth trying in `options`. Write each
   setting under a plain name with a number or a word as its value (lr: 5e-5, epochs: 2, lora_rank: 64,
   batch_size: 16, max_tokens: 32768, lora_target: all-linear). Leave a setting out to use OpenTrain's
   default: never write "default" as a value. Design what the evidence says, even what OpenTrain does not run
@@ -162,7 +167,8 @@ It is the recipe that runs, not a description of one.
   of the agent's own is for what none of them can do, and the recipe says what that is.
 - `options`: `{choice, values, why, compare}` for each choice a measurement settles (see above). `compare` says
   the cheap check that tells them apart (the base models' scores with the best prompt on dev rows, a short run
-  on each data build, measured steps per second).
+  on each data build, measured steps per second). A sourced number the lead's review changed stays here as a
+  pilot option next to the lead's value ("12 h vs 50 h, +$2").
 - `eval`: held-out data and the score that says it worked.
 - `alternatives`: what you considered and did not pick, and why.
 - `suggest_model`: optional, `{model, why, url}`: another model the evidence favours.
@@ -181,7 +187,7 @@ It is the recipe that runs, not a description of one.
 
 Before recommending how to train on data here, look at it: `data sample` (a dataset by name, or the chat's
 training set with no name). Say what an example looks like, what supervision it has (a reference answer, a test, a score, nothing), what is missing, and whether it teaches the
-behaviour the person asked for. Rows stay here: a query that repeats one is refused.
+behaviour the person asked for.
 
 # The eval
 

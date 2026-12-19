@@ -9,6 +9,7 @@ permissions:
   "dataset_peek": allow
   "datasets": allow
   "research_search": allow
+  "research_price": allow
   "paper_read": allow
   "page_read": allow
   "model_search": allow
@@ -23,7 +24,8 @@ method and experiments, not just the abstract. A long page reads on: when it is 
 read on with `offset` or jump with `find` (e.g. "Training"). When a model, paper or post points at a repository,
 open its training code and configs (raw.githubusercontent.com files): how something is built is there. Search with several queries at once, follow what you read to the
 next search, and use about ten tool calls. Things newer than you know are probably real: check before you dismiss
-them. Keep numbers, sizes, datasets and dates exactly as the source gives them.
+them. Keep numbers, sizes, datasets and dates exactly as the source gives them, with the setup they
+came from (data size, model, GPU, budget).
 
 When a finding is a way to do something (a teacher, a generator, a tool), say the goal it serves and the tools
 that do it as examples, using what your brief says this machine can use, not one named provider.
