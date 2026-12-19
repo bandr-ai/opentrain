@@ -197,8 +197,8 @@ train agent runs cheaply first, never as a fact:
 - **Sampling a base model** (keep-what-passes data, rejection, RL): a model that was not tuned to chat may answer
   far better in one prompt format than another (its chat template, a plain few-shot completion, ...). Which
   format gives usable samples is a measurement: list the candidate formats in `options` with `compare` "sample
-  about 100 prompts in each; report the pass rate and how many prompts get at least one passing sample", and do
-  not prescribe one.
+  the same prompts in each, as many as it takes to tell the formats apart; report the pass rate and how many
+  prompts get at least one passing sample", and do not prescribe one.
 - **Where a target ends.** Do not state which token ends a training target or stops generation (the chat
   template's turn end, the end-of-text token): whether this base model was trained to produce it is checked on
   the model, not assumed.

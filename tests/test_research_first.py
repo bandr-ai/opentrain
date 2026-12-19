@@ -350,7 +350,7 @@ def test_the_recipe_steers_to_measured_numbers_and_the_shipped_model_trains_on_i
     agents = Path(opentrain.__file__).parent / "agents"
     recipe = " ".join((agents / "recipe.md").read_text().split())
     lead = " ".join((agents / "lead.md").read_text().split())
-    for rule in ("never call it free", "a subset fits any time limit", "sample about 100 prompts in each",
+    for rule in ("never call it free", "a subset fits any time limit", "as many as it takes to tell the formats apart",
                  "Do not state which token ends a training target", "goes back into training for the model it ships",
                  "(`heldout=1` datasets, sealed rows) never trains", "keep the finding's amount as an option"):
         assert rule in recipe, rule
