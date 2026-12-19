@@ -200,6 +200,8 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
         f"{len(rows) - len(dev)} left to train on"
         + f" ({len(dev)} rows tell apart rungs about {_smallest_gap(len(dev)):.0f} points apart at a 50% pass rate, "
           "95%/80%: closer rungs read as a tie that is not evidence they are equal)"
+        + (f" ({dev_rows} asked for: {len(dev)} is the nearest split that keeps every answer to one prompt on one "
+           "side)" if dev_rows and len(dev) != int(dev_rows) else "")
         + ("" if dev_rows else f" (defaulted, not chosen: a quarter of the rows within {L.DEV_ROWS[0]}-"
            f"{L.DEV_ROWS[1]}; pass dev_rows to size it yourself)")
         + (f". The filed design's rung {designed} runs even when a rung before it stops the climb"

@@ -80,11 +80,28 @@ def dev_slice(ids: list[str], size: int | None = None, prompts: dict[str, str] |
             raise LadderError(f"only {len(ids)} training rows: a default dev slice of {n} leaves too few to train "
                               f"on (aim for {lo + 4 * MIN_DEV} or more, or set dev_rows)")
     group = (lambda i: prompts.get(i, i)) if prompts else (lambda i: i)
-    picked = sorted(ids, key=lambda i: (hashlib.sha256(f"ladder:{group(i)}".encode()).hexdigest(), i))[:n]
-    keys = {group(i) for i in picked}
-    return [i for i in sorted(ids, key=lambda i: (hashlib.sha256(f"ladder:{group(i)}".encode()).hexdigest(), i))
-            if group(i) in keys]
-
+    groups: dict[str, list[str]] = {}
+    for i in ids:
+        groups.setdefault(group(i), []).append(i)
+    order = sorted(groups, key=lambda k: (hashlib.sha256(f"ladder:{k}".encode()).hexdigest(), k))
+    least = 1 if size else MIN_DEV
+    keys, taken = set(), 0
+    for k in order:  # whole questions, as close to n as they allow without going over
+        if taken + len(groups[k]) <= n:
+            keys.add(k)
+            taken += len(groups[k])
+    for k in order:  # too few: the next whole questions, past n
+        if taken >= least:
+            break
+        if k not in keys:
+            keys.add(k)
+            taken += len(groups[k])
+    left = len(ids) - taken
+    if left < least or len(keys) == len(groups):
+        raise LadderError(f"{len(ids)} training rows on {len(groups)} distinct prompts: no dev slice of whole "
+                          f"prompts near {n} rows leaves " + (f"{least} or more" if least > 1 else "a row")
+                          + " to train on (every answer to one prompt stays on one side); add rows or set dev_rows")
+    return [i for k in order if k in keys for i in groups[k]]
 
 def goal_from(brief: dict[str, Any] | None) -> float | None:
     """The score to reach from the plan brief's structured ``target`` ({score, metric}), if it set one. Never read
