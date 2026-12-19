@@ -181,6 +181,9 @@ def _read(ctx: ToolContext, path: str, offset: int = 1, limit: int = MAX_READ_LI
             raise ToolError(f"{path} is an image larger than {images.MAX_BYTES // (1024 * 1024)} MB")
         return ToolResult(images.describe(p, data, mime), title=rel(ctx.project, p),
                           metadata={"image": {"path": str(p), "mime": mime, "bytes": len(data)}})
+    if data.startswith(b"%PDF-"):
+        raise ToolError(f"{path} is a PDF ({len(data)} bytes): `read` opens text and images, so extract its text "
+                        "with bash (`pdftotext`, or Python with pypdf)")
     if b"\0" in data[:8000]:
         raise ToolError(f"{path} is a binary file ({len(data)} bytes)")
     lines = data.decode(errors="replace").splitlines()

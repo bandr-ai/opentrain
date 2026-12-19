@@ -1,5 +1,5 @@
-"""Images the person attaches to a chat: kept in the project, named on the message, opened by ``read``, and handed
-to an engine as a picture."""
+"""Files the person attaches to a chat: kept in the project, named on the message, opened by ``read``, and (an
+image) handed to an engine as a picture."""
 
 from __future__ import annotations
 
@@ -24,16 +24,22 @@ def _until(fn, timeout=5.0):
     raise AssertionError("timed out")
 
 
-def test_only_real_images_are_kept_and_only_ones_this_project_attached_are_named(tmp_path):
+def test_attached_files_are_kept_and_only_ones_this_project_attached_are_named(tmp_path):
     class P:
         state = tmp_path / "state"
 
     assert images.sniff(PNG) == "image/png" and images.sniff(b"\xff\xd8\xff\xe0") == "image/jpeg"
     assert images.sniff(b"RIFF\0\0\0\0WEBPVP8 ") == "image/webp" and images.sniff(b'{"a": 1}') is None
-    with pytest.raises(ValueError, match="only PNG"):
-        images.save(P, b"not an image")
     with pytest.raises(ValueError, match="5 MB"):
         images.save(P, PNG + b"\0" * images.MAX_BYTES)
+    with pytest.raises(ValueError, match="30 MB"):
+        images.save(P, b"x" * (images.MAX_FILE + 1), "big.log")
+    with pytest.raises(ValueError, match="empty"):
+        images.save(P, b"", "x.txt")
+    trace = images.save(P, b'{"role": "user"}\n', "../../My Trace.JSONL")
+    assert trace.parent == P.state / "attachments" and trace.suffix == ".jsonl" and "Trace" not in trace.name
+    assert images.save(P, b"%PDF-1.7", "paper").suffix == ""  # no extension given, none made up
+    assert images.label("a [b]\n(c).txt") == "a  b   c .txt"
     kept = images.save(P, PNG)
     assert kept.parent == P.state / "attachments" and kept.suffix == ".png"
     assert images.attached(P, str(kept)) == kept.resolve()
@@ -139,9 +145,9 @@ def test_an_attached_image_is_named_on_the_message_and_what_was_typed_stays_thei
     up = c.post("/api/attachment", {"data": base64.b64encode(PNG).decode()})
     assert up["mime"] == "image/png"
     with pytest.raises(ClientError):
-        c.post("/api/attachment", {"data": base64.b64encode(b"hello").decode()})
-    with pytest.raises(ClientError):
         c.post(f"/api/session/{s['id']}/prompt", {"text": "look", "images": ["/etc/hosts"]})
+    with pytest.raises(ClientError):
+        c.post(f"/api/session/{s['id']}/prompt", {"text": "look", "files": [{"path": "/etc/hosts", "name": "hosts"}]})
 
     c.post(f"/api/session/{s['id']}/prompt", {"text": "what is wrong here?", "images": [up["path"]]})
     store = live.hub.project(live.proj).store
@@ -152,3 +158,48 @@ def test_an_attached_image_is_named_on_the_message_and_what_was_typed_stays_thei
     # an image alone, with no words, is a message too
     c.post(f"/api/session/{s['id']}/prompt", {"text": "", "images": [up["path"]]})
     _until(lambda: len(store.find("inbox", session_id=s["id"])) == 2)
+
+
+def test_any_file_can_be_attached_and_the_agent_is_told_how_to_open_it(live):
+    from opentrain.kernel.tool import ToolContext
+    from opentrain.kernel.tools import general
+
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "scripted/none"})
+    log = c.post("/api/attachment", {"data": base64.b64encode(b"step 1 loss 2.3\n").decode(), "name": "train.log"})
+    pdf = c.post("/api/attachment", {"data": base64.b64encode(b"%PDF-1.7\n...").decode(), "name": "paper.pdf"})
+    pic = c.post("/api/attachment", {"data": base64.b64encode(PNG).decode()})
+    assert log["mime"] is None and log["path"].endswith(".log") and pdf["path"].endswith(".pdf")
+
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "why?", "files": [
+        {"path": log["path"], "name": "train.log"}, {"path": pdf["path"], "name": "paper.pdf"}, pic["path"]]})
+    store = live.hub.project(live.proj).store
+    item = _until(lambda: (store.find("inbox", session_id=s["id"]) or [None])[0])
+    assert f"[File attached: {log['path']} (train.log)]" in item["text"]
+    assert f"[File attached: {pdf['path']} (paper.pdf)]" in item["text"]
+    assert f"[Image attached: {pic['path']}]" in item["text"] and "bash" in item["text"]
+    assert item["said"] == "why?" and item["files"] == [log["path"], pdf["path"], pic["path"]]
+
+    p = live.hub.project(live.proj)
+    ctx = ToolContext(p, s["id"], "", "c1", p.services["agents"].get("train"))
+    assert "loss 2.3" in general._read(ctx, log["path"]).output
+    with pytest.raises(Exception, match="PDF"):
+        general._read(ctx, pdf["path"])
+
+
+def test_an_attached_file_downloads_and_an_image_shows(live):
+    import urllib.request
+
+    c = live.client(live.proj)
+    page = c.post("/api/attachment", {"data": base64.b64encode(b"<script>alert(1)</script>").decode(), "name": "x.html"})
+    pic = c.post("/api/attachment", {"data": base64.b64encode(PNG).decode()})
+
+    def headers(path):
+        with urllib.request.urlopen(urllib.request.Request(c._url("/api/attachment", {"path": path}), headers=c.headers)) as r:
+            return r.headers
+
+    got = headers(page["path"])
+    assert got["Content-Type"].startswith("application/octet-stream")
+    assert got["Content-Disposition"].startswith("attachment;")  # saved, never shown as a page
+    shown = headers(pic["path"])
+    assert shown["Content-Type"] == "image/png" and "Content-Disposition" not in shown
