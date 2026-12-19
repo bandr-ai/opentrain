@@ -107,6 +107,7 @@ def load(spec: dict[str, Any], s: dict[str, Any]):
             fast = False
     if not fast:
         model, tokenizer = _from_pretrained(kw)
+    _keep_template(spec["base_model"], tokenizer)
     if four and (why := _qlora_warning(spec["base_model"], _model_type(model))):
         common.log(f"warning: 4-bit QLoRA as asked; {why}")
         common.emit("notice", text=why)
@@ -129,6 +130,27 @@ def load(spec: dict[str, Any], s: dict[str, Any]):
     if fell_back:
         how["fast_inference_failed"] = fell_back
     return model, tokenizer, how
+
+
+def _keep_template(base: str, tokenizer: Any) -> None:
+    """Unsloth's loader can hand back a base model's tokenizer without the chat template the model's own repo
+    ships (it loads its own copy of some models): training, serving and evals all render with the model's own
+    template, so it is taken from there when the loaded one has none."""
+    tok = getattr(tokenizer, "tokenizer", tokenizer)
+    if not hasattr(tok, "chat_template") or tok.chat_template:
+        return
+    try:
+        from transformers import AutoTokenizer
+
+        own = AutoTokenizer.from_pretrained(base).chat_template
+    except Exception as e:  # noqa: BLE001 - said; the run then fails on the missing template as before
+        common.log(f"the loaded tokenizer has no chat template and {base}'s could not be read: {type(e).__name__}: {e}")
+        return
+    if own:
+        tok.chat_template = own
+        if tok is not tokenizer and hasattr(tokenizer, "chat_template"):
+            tokenizer.chat_template = own
+        common.log(f"Unsloth's tokenizer had no chat template: using {base}'s own")
 
 
 def _free() -> None:

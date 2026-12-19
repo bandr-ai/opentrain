@@ -331,6 +331,9 @@ def test_a_failed_start_relaunches_once_on_the_own_loop_and_says_so(tmp_path, mo
     assert fb["note"] == ("unsloth failed before training: ImportError: libcuda mismatch in unsloth_zoo; retried "
                           "with own loop")
     assert j["framework"] == "own" and "framework_default" not in j["spec"]["extra"]
+    # the rerun's spec resolves to the own loop, not to the default that just failed
+    assert j["spec"]["extra"].get("own_loop") is True
+    assert frameworks.default_for(mb.spec_from_dict(j["spec"]), "modal")[0] == "own"
     assert mb._trained_with(mb.spec_from_dict(j["spec"]), j) == f"trained with own loop ({fb['note']})"
     # a failure on the data is not retried
     store2, job2 = _job(tmp_path / "b")
@@ -456,3 +459,20 @@ def test_unsloth_is_the_default_wherever_it_runs_and_says_when_the_own_loop_woul
     # asking for the own loop is how to get it
     own = replace(_spec(tmp_path), extra={"own_loop": True})
     assert frameworks.default_for(own, "modal")[0] == "own"
+
+
+def test_unsloth_keeps_the_models_own_chat_template_when_its_loader_drops_it(runner, monkeypatch):
+    unsloth_run, _ = runner
+
+    class Tok:
+        chat_template = None
+
+    fake = types.ModuleType("transformers")
+    fake.AutoTokenizer = types.SimpleNamespace(from_pretrained=lambda base: types.SimpleNamespace(chat_template="T"))
+    monkeypatch.setitem(sys.modules, "transformers", fake)
+    tok = Tok()
+    unsloth_run._keep_template("org/base", tok)
+    assert tok.chat_template == "T"
+    kept = types.SimpleNamespace(chat_template="mine")
+    unsloth_run._keep_template("org/base", kept)
+    assert kept.chat_template == "mine"  # one it has is never replaced

@@ -768,8 +768,10 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         from dataclasses import replace
 
         spec = spec_from_dict(now["spec"])
-        own = replace(spec, framework="", extra={k: v for k, v in spec.extra.items()
-                                                 if k not in ("framework", "framework_default")})
+        # An empty framework means "the default" again, which would pick the framework that just failed: the rerun
+        # asks for the own loop by name.
+        own = replace(spec, framework="", extra={**{k: v for k, v in spec.extra.items()
+                                                    if k not in ("framework", "framework_default")}, "own_loop": True})
         gpus = job_gpus(own, store.jobs())
         if ranked(own):
             try:
