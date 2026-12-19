@@ -101,10 +101,11 @@ def default_for(spec: TrainSpec, trainer: str, rows: list[dict[str, Any]] | None
         check(replace(spec, framework=pick), trainer)
     except ValueError as exc:
         return native, f"own loop: {pick} does not run this job as asked ({exc})"
+    # The maintained framework is the default wherever it runs the job; the time against the own loop is said, so
+    # a person or agent who wants the shorter start on a tiny job names `own_loop` (or another framework).
     sooner, how = _sooner(spec, rows, jobs, pick, native)
-    if not sooner:
-        return native, f"own loop: {how}"
-    return pick, f"{pick} (default): it runs {spec.method} on {trainer} with the recipe's settings; {how}"
+    note = "" if sooner else f"; {native} loop would finish sooner here (framework own_loop to use it)"
+    return pick, f"{pick} (default): it runs {spec.method} on {trainer} with the recipe's settings; {how}{note}"
 
 
 START_EXTRA_S = {"unsloth": 230.0}

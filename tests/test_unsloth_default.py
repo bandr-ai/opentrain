@@ -7,6 +7,7 @@ import json
 import struct
 import sys
 import types
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -438,18 +439,20 @@ def test_one_row_too_long_is_left_out_and_said_not_a_failed_run(runner, capsys):
     assert "too long for any 100-token window" in capsys.readouterr().out  # said, not a failed run
 
 
-def test_the_default_is_whichever_finishes_this_job_sooner(tmp_path):
+def test_unsloth_is_the_default_wherever_it_runs_and_says_when_the_own_loop_would_be_sooner(tmp_path):
     (tmp_path / "s").mkdir()
     short = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=_data(tmp_path / "s", ROWS), max_tokens=2048)
     name, why = frameworks.default_for(short, "modal")
-    assert name == "own" and "rule of thumb" in why  # a short job: Unsloth's compile outweighs its faster steps
-    assert frameworks.default_for(_spec(tmp_path), "modal")[0] == "unsloth"  # a long one: its steps win
-    # this project's own clocks replace the rule: an Unsloth that measured slower than the own loop loses
+    assert name == "unsloth" and "would finish sooner" in why and "own_loop" in why  # a short job: said, not switched
+    name, why = frameworks.default_for(_spec(tmp_path), "modal")
+    assert name == "unsloth" and "would finish sooner" not in why  # a long one: its steps win
+    # this project's own clocks are what the note reads once it has run both
     def job(fw, first, tps):
         return {"framework": fw, "spec": {"base_model": "Qwen/Qwen3.5-4B", "method": "sft"},
                 "runtime": {"clock": {"first": [first, 1, 0], "last": [first + 100, 5, int(100 * tps)]}}}
     slow = [job("own", 60, 9000), job("unsloth", 290, 3000)]
     name, why = frameworks.default_for(_spec(tmp_path), "modal", jobs=slow)
-    assert name == "own" and "measured in this project" in why
-    fast = [job("own", 60, 3000), job("unsloth", 290, 12000)]
-    assert frameworks.default_for(_spec(tmp_path), "modal", jobs=fast)[0] == "unsloth"
+    assert name == "unsloth" and "measured in this project" in why and "would finish sooner" in why
+    # asking for the own loop is how to get it
+    own = replace(_spec(tmp_path), extra={"own_loop": True})
+    assert frameworks.default_for(own, "modal")[0] == "own"
