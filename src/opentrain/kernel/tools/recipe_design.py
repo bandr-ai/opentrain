@@ -428,8 +428,13 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
 
     first = await first_search(ctx, asked, terms)
     scope = task_lines(ctx, goal, observations)
+    known = [r for r in L.existing(" ".join(asked), _kind(ctx), "").get("saved") or [] if r.get("how")][:2]
+    shelf = (["Recipes OpenTrain already has that may fit (a lead: check that its inputs, outputs, data and budget "
+              "transfer; it never replaces researching):"]
+             + [f"- library:{r['id']}: {r['goal']} How: {r['how']} Result: {r['result']} Code: {r.get('source')}"
+                for r in known]) if known else []
     common = [*_heard(person_words(ctx)), *([""] + scope if scope else []), *([""] + terms_lines if terms_lines else []),
-              *([""] + first if first else []), f"Task kind: {_kind(ctx)}."]
+              *([""] + first if first else []), *([""] + shelf if shelf else []), f"Task kind: {_kind(ctx)}."]
     lead = await _subagent(ctx, LEAD_AGENT, "\n".join(["Research lead brief", *common]),
                            description="recipe: research plan")
     lead_sid = (lead.metadata or {}).get("session_id")
