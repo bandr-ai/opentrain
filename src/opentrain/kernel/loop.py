@@ -86,7 +86,6 @@ class Turn:
     withdrawn: set = field(default_factory=set)  # those cancelled because the turn ended
     interjected: Any = None  # an asyncio.Event set when the person writes while a tool call runs
     walls: set = field(default_factory=set)  # kinds of wall (``walls.wall``) whose routes this turn was given
-    person: bool = False  # the person wrote what started this turn (not a reminder or a job's result)
 
 
 # outside agents get no system reminders: tell them to check instead of waiting for one
@@ -958,7 +957,7 @@ class Runner:
             return
         before = self._progress_mark(sid)
         try:
-            await self._run_turn(sid, person=person)
+            await self._run_turn(sid)
         finally:
             if not person:
                 moved = job_news or self._progress_mark(sid) != before
@@ -990,7 +989,7 @@ class Runner:
         states = sorted((j.get("id") or "", j.get("state") or "") for j in jobs.list(sid)) if jobs is not None else []
         return states, written, plan_mark
 
-    async def _run_turn(self, sid: str, person: bool = False) -> None:
+    async def _run_turn(self, sid: str) -> None:
         from opentrain.kernel.engines import get as get_provider
 
         session = self.project.session(sid)
@@ -998,7 +997,7 @@ class Runner:
         agent = agents.get(session.get("agent"))
         ref = self.resolve_model(session, agent)
         provider = get_provider(ref)
-        turn = Turn(sid, person=person)
+        turn = Turn(sid)
         self.turns[sid] = turn
         if getattr(provider, "kind", "step") == "agent":
             try:
