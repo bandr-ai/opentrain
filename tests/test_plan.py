@@ -224,16 +224,16 @@ def test_a_target_may_be_relative_to_the_base_about_any_metric_or_words(tmp_path
     shown = plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "5 points over the base", "target": rel})
     assert shown["brief"]["target"] == rel  # no base scored yet: kept as written, nothing refused
     graded = {"id": "eval_1", "summary": {"graded": 10, "mean_score": 0.6}}  # a per-row test: higher is better
-    monkeypatch.setattr(plan, "base_score", lambda project, sid: {"score": 0.6, "eval": "eval_1", "target": "m",
+    monkeypatch.setattr(plan, "base_score", lambda project, sid, target=None: {"score": 0.6, "eval": "eval_1", "target": "m",
                                                                   "record": graded})
     t = plan.show(p, "ses_a")["brief"]["target"]
     assert t["score"] == 0.65 and t["base"] == {"score": 0.6, "eval": "eval_1"}
     # the record's direction decides the sign: a lower-is-better metric's target is below the base
     wer = {"id": "eval_2", "summary": {"metric": "wer", "value": 0.3, "mean_score": 0.3, "higher_is_better": False}}
-    monkeypatch.setattr(plan, "base_score", lambda project, sid: {"score": 0.3, "eval": "eval_2", "target": "m",
+    monkeypatch.setattr(plan, "base_score", lambda project, sid, target=None: {"score": 0.3, "eval": "eval_2", "target": "m",
                                                                   "record": wer})
     assert plan.resolve_target(p, "ses_a", {"over_base": 0.05, "metric": "wer"})["score"] == 0.25
-    monkeypatch.setattr(plan, "base_score", lambda project, sid: {"score": 0.6, "eval": "eval_1", "target": "m",
+    monkeypatch.setattr(plan, "base_score", lambda project, sid, target=None: {"score": 0.6, "eval": "eval_1", "target": "m",
                                                                   "record": graded})
     fast = plan.set_plan(p, "ses_a", "r", STEPS, brief={"target": {"score": 120, "metric": "ms p95",
                                                                    "direction": "lower"}})["brief"]["target"]

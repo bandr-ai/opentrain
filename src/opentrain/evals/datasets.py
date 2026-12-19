@@ -11,10 +11,10 @@ seeing a held-out prompt or answer. The same code runs on training rows (``split
 quick look at a model's outputs, which may be shown.
 
 A row that never reached a verdict about the model (the model's server failed, the completion or the
-judge errored) is ungraded: it keeps its error, has no score, and is left out of the mean, counted on its own
-(``errors``). One the grader failed on (``grader_errors``: a script grader that crashed on the answer, a judge that
-errored) also counts as a failure in ``pass_rate``, so an answer that breaks the grader never raises it;
-``errors_note`` says how each kind was treated. A cancelled eval is not saved: its rows are not a result.
+judge could not be reached or gave no score) is ungraded: it keeps its error, has no score, and is left out of
+both scores, counted on its own (``errors``). One the grader failed on (``grader_errors``: a script grader that
+crashed on the answer) is a failure, score 0, in ``pass_rate``, ``mean_score`` and every comparison, so an answer
+that breaks the grader never raises a score; ``errors_note`` says how each kind was treated. A cancelled eval is not saved: its rows are not a result.
 
 The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded, by the bar the
 Trainfile's promote line sets (``opentrain.evals.rule``): by default any higher mean (a size floor only when the person set
@@ -327,8 +327,8 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
             out.update(score=None, passed=None, error=str(exc)[:300])
         except JudgeUnavailable as exc:  # the judge could not be reached or gave no score: left out of both
             out.update(score=None, passed=None, error=str(exc)[:300])
-        except GraderError as exc:  # the grader failed on this answer: ungraded, counted as a failure in pass_rate
-            out.update(score=None, passed=None, error=str(exc)[:300], grader_error=True)
+        except GraderError as exc:  # the grader failed on this answer: a failure, score 0, in every score
+            out.update(score=0.0, passed=False, grader_error=str(exc)[:300])
         except CompletionError as exc:  # no answer from the model: ungraded, never a 0
             out.update(score=None, passed=None, error=str(exc)[:300])
         finally:
@@ -415,16 +415,15 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                "errors": len(errors), "median_seconds": round(statistics.median(secs), 3) if secs else None,
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results) + st["gpu_usd"], 4),
                "wall_seconds": round(time.time() - t0, 1), **({"of_rows": of} if len(rows) < of else {})}
-    graded_err = sum(1 for r in errors if r.get("grader_error"))
+    graded_err = sum(1 for r in graded if r.get("grader_error"))
     summary["grader_errors"] = graded_err
-    summary["pass_rate"] = round(summary["passed"] / (summary["graded"] + graded_err), 4)
-    if errors:
-        summary["errors_note"] = (
-            f"{len(errors)} rows ungraded and left out of mean_score"
-            + (f"; {graded_err} of them the grader failed on, counted as failures in pass_rate "
-               f"({summary['passed']}/{summary['graded'] + graded_err})" if graded_err else "")
-            + (f"; {len(errors) - graded_err} got no answer from the model, left out of both"
-               if len(errors) > graded_err else ""))
+    summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
+    if errors or graded_err:
+        summary["errors_note"] = "; ".join(x for x in (
+            f"{graded_err} rows the grader failed on, counted as failures (score 0) in both scores"
+            if graded_err else "",
+            f"{len(errors)} got no verdict (no answer from the model, or no judge), left out of both"
+            if errors else "") if x)
     toks = [r["tokens"] for r in graded if r.get("tokens")]
     passed_toks = [r["tokens"] for r in results if r.get("tokens") and r.get("passed")]
     # what an answer costs in tokens (reasoning included): for goals like "same accuracy, fewer tokens"

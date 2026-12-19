@@ -200,7 +200,8 @@ def _target_reads(project: Any, sid: str, t: dict[str, Any]) -> list[dict[str, A
             continue  # this test does not record the target's metric: never read another number in its place
         value = got[0] if got else float(d["score"].get("value", d["score"]["mean_score"]))
         out.append({"value": value, "eval": d["score"]["eval"], "test": d["test"],
-                    "record": get(project.state, d["score"]["eval"])})
+                    "unit": got[2] if got else (d["score"].get("unit") if d["score"].get("metric") else "fraction"),
+                    "record": get(project.state, d["score"]["eval"]), "bases": d.get("bases") or {}})
     if not name and not (t.get("test") or t.get("dataset")) and len({d["test"] for d in out}) != 1:
         return []  # several tests and nothing says which one the target is read on
     return out
@@ -215,21 +216,40 @@ def target_check(project: Any, sid: str) -> dict[str, Any] | None:
     words are never parsed, and no other eval stands in for the pick."""
     try:
         from opentrain.kernel import metric
-        from opentrain.kernel.plan import resolve_target, show
+        from opentrain.kernel.plan import base_model_of, is_base, resolve_target, show
+        from opentrain.kernel.requirements import _metrics, _unit_clash
 
         brief = (show(project, sid) or {}).get("brief") or {}
-        t = resolve_target(project, sid, brief.get("target"))
-        if not isinstance(t, dict) or not isinstance(t.get("score"), (int, float)):
+        written = brief.get("target") if isinstance(brief.get("target"), dict) else {}
+        relative = written.get("over_base") is not None and written.get("score") is None
+        t = written if relative else resolve_target(project, sid, brief.get("target"))
+        if not isinstance(t, dict) or not (relative or isinstance(t.get("score"), (int, float))):
             return None
         reads = _target_reads(project, sid, t)
         ways = {metric.higher_better(r["record"], t) for r in reads}
         if not reads or len(ways) != 1 or None in ways:
             return None
         higher = ways.pop()
-        rule = t.get("text") or (f"{t.get('metric') or 'score'} {'≥' if higher else '≤'} {t['score']:g}")
-        want = float(t["score"])
-        met = all(metric.meets(r["value"], want, higher) for r in reads)
-        worst = (min if higher else max)(reads, key=lambda r: r["value"])
+        if relative:  # against the base scored on the same final, read the same way: no other eval stands in
+            base = base_model_of(project, sid)
+            name = " ".join(str(t.get("metric") or "").split()).lower()
+            for r in reads:
+                b = next((v for m, v in r["bases"].items() if is_base(m, base)), None)
+                got = _metrics(b).get(name) if b and name else None
+                bv = got[0] if got else (float(b.get("value", b.get("mean_score"))) if b and not name else None)
+                if bv is None:
+                    return None  # the base was not scored on this final, or not on the target's metric
+                r["want"] = bv + (1.0 if higher else -1.0) * float(t["over_base"])
+        if any(_unit_clash({"metric": t.get("metric") or "score", "unit": t.get("unit")}, r["unit"]) for r in reads):
+            return None  # as for a check: compared only when the target and the test state the same unit
+        for r in reads:
+            r.setdefault("want", float(t.get("score", 0.0)))
+        rule = t.get("text") or (f"{t.get('metric') or 'score'} {'≥' if higher else '≤'} "
+                                 + (f"base {'+' if higher else '-'} {t['over_base']:g}" if relative
+                                    else f"{t['score']:g}"))
+        met = all(metric.meets(r["value"], r["want"], higher) for r in reads)
+        worst = min(reads, key=lambda r: (r["value"] - r["want"]) * (1 if higher else -1))
+        want = worst["want"]
     except Exception:  # noqa: BLE001 - no check: the report says so in words
         return None
     return {"rule": rule, "want": want, "have": worst["value"], "eval": worst["eval"], "met": met}

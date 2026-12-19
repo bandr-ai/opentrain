@@ -143,7 +143,7 @@ def test_the_plans_structured_target_unmet_is_sent_back_with_the_room_left(live,
 
     _room(monkeypatch, limit=15.0, left=10.0)
     c, s, p = _done_plan(live, "w8", [["Trained."]] * 4, done="at least 80% on the test",
-                         target={"score": 0.8, "metric": "pass_rate"})
+                         target={"score": 0.8, "metric": "pass_rate", "unit": "fraction"})
     rec = worklist.record(p, s["id"])  # every item has an outcome: only the target keeps it going
     p.store.update("work", rec["id"], {"items": [{**i, "status": "not_run"} for i in rec["items"]]})
     # only the model picked on the scored final counts, never another model's or another test's best
@@ -182,9 +182,9 @@ def _target(live, name, target):
 
 
 def test_a_lower_is_better_target_is_compared_the_right_way(live, monkeypatch):
-    p, sid = _target(live, "w11", {"score": 5.0, "metric": "wer", "direction": "lower"})
+    p, sid = _target(live, "w11", {"score": 5.0, "metric": "wer", "direction": "lower", "unit": "points"})
     for got, met in ((0.9, True), (1.1, True), (6.0, False)):  # percentage points throughout: never rescaled
-        _final(monkeypatch, [("t", "speech", {"v1": _score("e", got, metric="wer", value=got)})],
+        _final(monkeypatch, [("t", "speech", {"v1": _score("e", got, metric="wer", value=got, unit="points")})],
                {"e": {"id": "e", "summary": {"mean_score": got, "metric": "wer", "value": got}}})
         assert autonomy.target_check(p, sid)["met"] is met
 
@@ -196,19 +196,23 @@ def test_the_target_is_read_on_the_test_recording_its_metric(live, monkeypatch):
                                       "higher_is_better": False}}
     tests = [("acc", "qa", {"v1": _score("e_acc", 0.71, pass_rate=0.71)}),
              ("lat", "speed", {"v1": _score("e_lat", 0.95, metric="latency ms", value=0.95,
-                                            higher_is_better=False)})]
-    p, sid = _target(live, "w12", {"score": 0.8, "metric": "pass_rate"})
+                                            higher_is_better=False, unit="ms")})]
+    p, sid = _target(live, "w12", {"score": 0.8, "metric": "pass_rate", "unit": "fraction"})
     _final(monkeypatch, tests, {"e_lat": lat})
     c = autonomy.target_check(p, sid)
     assert c["met"] is False and c["have"] == pytest.approx(0.71) and c["eval"] == "e_acc"
-    p, sid = _target(live, "w13", {"score": 300, "metric": "latency ms"})  # no direction given: the record's
+    p, sid = _target(live, "w13", {"score": 300, "metric": "latency ms", "unit": "ms"})  # direction: the record's
     assert autonomy.target_check(p, sid)["met"] is True and "≤ 300" in autonomy.target_check(p, sid)["rule"]
+    # a target in another unit than the test records, or in none, is not compared: never converted
+    for unit in ("s", None):
+        p, sid = _target(live, f"w13{unit}", {"score": 300, "metric": "latency ms", **({"unit": unit} if unit else {})})
+        assert autonomy.target_check(p, sid) is None
     p, sid = _target(live, "w14", {"score": 50, "metric": "tokens/s"})
     assert autonomy.target_check(p, sid) is None
     assert "not measured by the record" in autonomy.targets(p, sid)
     p, sid = _target(live, "w15", {"score": 0.5})  # no metric, no test, two tests: not measured
     assert autonomy.target_check(p, sid) is None
-    p, sid = _target(live, "w16", {"score": 0.9, "test": "lat"})  # the test it names
+    p, sid = _target(live, "w16", {"score": 0.9, "test": "lat", "unit": "ms"})  # the test it names
     assert autonomy.target_check(p, sid)["eval"] == "e_lat"
 
 
@@ -217,11 +221,11 @@ def test_the_records_direction_comes_before_the_targets(live, monkeypatch):
     wrongly says higher."""
     rec = {"e": {"id": "e", "summary": {"mean_score": 0.1, "metric": "wer", "value": 0.1,
                                         "higher_is_better": False}}}
-    for i, target in enumerate(({"score": 0.2, "metric": "wer"},
-                                {"score": 0.2, "metric": "wer", "direction": "higher"})):
+    for i, target in enumerate(({"score": 0.2, "metric": "wer", "unit": "points"},
+                                {"score": 0.2, "metric": "wer", "direction": "higher", "unit": "points"})):
         p, sid = _target(live, f"w2{i}", target)
         _final(monkeypatch, [("t", "speech", {"v1": _score("e", 0.1, metric="wer", value=0.1,
-                                                            higher_is_better=False)})], rec)
+                                                            higher_is_better=False, unit="points")})], rec)
         assert autonomy.target_check(p, sid)["met"] is True
     # nothing on the record or the target says which way: not measured
     p, sid = _target(live, "w23", {"score": 0.2, "metric": "wer"})
@@ -312,3 +316,25 @@ def test_last_gain_on_a_lower_is_better_metric_counts_a_drop_as_the_gain(monkeyp
     monkeypatch.setattr(autonomy, "_chat_evals", lambda p, s: [v2, base])
     g = autonomy.last_gain(None, "s")
     assert g["against"] == "e_base" and g["gain"] == pytest.approx(0.5) and g["beyond"]
+
+
+def test_a_target_over_the_base_is_read_against_the_base_on_the_same_final_and_metric(live, monkeypatch):
+    """The base scored 0.62 accuracy on one test and WER 0.40 on another: a WER target 0.1 over the base is
+    WER <= 0.30, from the base's WER on the same final, never its accuracy."""
+    from opentrain.kernel import plan
+
+    monkeypatch.setattr(plan, "base_model_of", lambda project, sid: "org/base")
+    wer = {"metric": "wer", "higher_is_better": False, "unit": "fraction"}
+    for pick, met in ((0.1, True), (0.35, False)):
+        p, sid = _target(live, f"wb{int(pick * 100)}", {"over_base": 0.1, "metric": "wer", "unit": "fraction"})
+        _final(monkeypatch, [("acc", "qa", {"v1": _score("e_a", 0.7, pass_rate=0.7),
+                                            "modal/org/base": _score("e_ab", 0.62, pass_rate=0.62)}),
+                             ("asr", "speech", {"v1": _score("e_w", pick, value=pick, **wer),
+                                                "modal/org/base": _score("e_wb", 0.4, value=0.4, **wer)})],
+               {"e_w": {"id": "e_w", "summary": {"mean_score": pick, "value": pick, **wer}}})
+        c = autonomy.target_check(p, sid)
+        assert c["met"] is met and c["want"] == pytest.approx(0.30) and c["eval"] == "e_w"
+    # the base not scored on that final: not measured, nothing else stands in
+    _final(monkeypatch, [("asr", "speech", {"v1": _score("e_w", 0.1, value=0.1, **wer)})],
+           {"e_w": {"id": "e_w", "summary": {"mean_score": 0.1, "value": 0.1, **wer}}})
+    assert autonomy.target_check(p, sid) is None

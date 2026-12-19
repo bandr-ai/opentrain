@@ -18,7 +18,7 @@ session may have written it: its fix gets the same check as a mined answer. A ti
 short is reported and filled from the other tiers of real work; judged tasks never enter the eval.
 
 ``pick_levels`` is the other way: the eval comes from level 1 (generated
-bugs) and level 2 (small real commits undone at HEAD), half each unless the caller sets the share. Same seen-in-training check; one task per function, spread across files;
+bugs) and level 2 (small real commits undone at HEAD), 47% level 2 unless the caller sets `level_two_share`. Same seen-in-training check; one task per function, spread across files;
 never chosen by how any model scored. Once picked, the split is file-disjoint: every training task that targets a
 file a sealed task targets is set aside (``WithheldStore``, the count reported), and generation after the pick
 leaves those files alone (``sealed_files``).

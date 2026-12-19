@@ -247,7 +247,7 @@ def _target(t: Any) -> dict[str, Any]:
         out["score"] = score
     if (over := _num(t.get("over_base"))) is not None:
         out["over_base"] = over
-    for k in ("metric", "text", "test", "dataset"):
+    for k in ("metric", "text", "test", "dataset", "unit"):
         if str(t.get(k) or "").strip():
             out[k] = " ".join(str(t[k]).split())
     if (way := str(t.get("direction") or "").strip().lower()) in ("higher", "lower"):
@@ -257,33 +257,65 @@ def _target(t: Any) -> dict[str, Any]:
     return out
 
 
-def base_score(project: Any, sid: str) -> dict[str, Any] | None:
-    """The base model's newest recorded score in this chat: ``{score, eval, metric}`` from the newest held-out eval
-    of the chat's base model (the Trainfile's ``base_model``: never a teacher or another untrained model), or
-    None. (Seam: the scoring work may record the base score itself.)"""
+def base_model_of(project: Any, sid: str) -> str | None:
+    """The chat's base model: the Trainfile's ``base_model`` (never a teacher or another untrained model)."""
     try:
-        from opentrain.evals.datasets import _records
         from opentrain.kernel import trainfile
 
+        return trainfile.for_chat(project, root_session(project, sid)).base_model or None
+    except Exception:  # noqa: BLE001 - no Trainfile: no base model
+        return None
+
+
+def is_base(target: Any, base: str | None) -> bool:
+    """Whether an eval's ``target`` scored ``base`` untrained-as-named: ``base`` itself or ``<provider>/<base>``."""
+    t = str(target or "")
+    return bool(base) and (t == base or t.split("/", 1)[-1] in (base, base.split("/", 1)[-1]))
+
+
+def base_score(project: Any, sid: str, target: Any = None) -> dict[str, Any] | None:
+    """The base model's newest recorded value for ``target`` in this chat: ``{score, eval, target, record}`` from
+    the newest held-out eval of the chat's base model that records the target's ``metric`` (a scorer test's named
+    metric, or a per-row test's ``pass_rate``/``mean_score``) on the target's ``dataset`` (or the frozen ``test``'s
+    dataset), or None. With no metric named, the eval's mean score, and only when the base was scored on one
+    dataset (else nothing says which). Never another metric or test in place of the target's."""
+    t = target if isinstance(target, dict) else {}
+    try:
+        from opentrain.evals.datasets import _records
+        from opentrain.kernel.requirements import _metrics
+
         root = root_session(project, sid)
-        base = trainfile.for_chat(project, root).base_model
+        base = base_model_of(project, sid)
         chats = {root, sid} | {s["id"] for s in project.store.find("session") if s.get("parent_id") == root}
-        rec = next((r for r in _records(project.state) if r.get("session_id") in chats
-                    and r.get("split") == "heldout" and base
-                    and str(r.get("target") or "").split("/", 1)[-1] in (base, base.split("/", 1)[-1])
-                    and (r.get("target") == base or r.get("untrained"))), None)  # modal/<base> scores the base
+        recs = [r for r in _records(project.state) if r.get("session_id") in chats and r.get("split") == "heldout"
+                and is_base(r.get("target"), base) and (r.get("target") == base or r.get("untrained"))]
+        if t.get("test"):
+            from opentrain.evals.frozen import report
+
+            on = {x["dataset"] for x in report(project.state, sid)["tests"] if x["id"] == t["test"]}
+            recs = [r for r in recs if r.get("dataset") in on]
+        if t.get("dataset"):
+            recs = [r for r in recs if r.get("dataset") == t["dataset"]]
+        name = " ".join(str(t.get("metric") or "").split()).lower()
+        if not name and len({r.get("dataset") for r in recs}) > 1:
+            return None  # scored on several datasets and nothing says which one the target is read on
+        for rec in recs:
+            summary = rec.get("summary") or {}
+            got = _metrics(summary).get(name) if name else None
+            score = got[0] if got else (None if name else _num(summary.get("mean_score")))
+            if score is not None:
+                return {"score": score, "eval": rec["id"], "target": rec.get("target"), "record": rec,
+                        "unit": got[2] if got else None}
     except Exception:  # noqa: BLE001 - no records: no base score
         return None
-    score = _num(((rec or {}).get("summary") or {}).get("mean_score"))
-    return ({"score": score, "eval": rec["id"], "target": rec.get("target"), "record": rec}
-            if rec and score is not None else None)
+    return None
 
 
 def resolve_target(project: Any, sid: str, target: Any) -> Any:
     """A relative target with its score worked out from the base model's recorded score; as written without one."""
     if not isinstance(target, dict) or target.get("over_base") is None or target.get("score") is not None:
         return target
-    base = base_score(project, sid)
+    base = base_score(project, sid, target)
     if base is None:
         return target
     from opentrain.kernel import metric

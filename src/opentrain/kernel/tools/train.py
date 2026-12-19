@@ -2391,7 +2391,7 @@ def tools() -> list[Tool]:
           tasks_generate),
         T("tasks_pick", "Seal the eval, after the training data is built from every trace. A task whose answer the "
           "training data already holds (its session, or most of its added lines) stays in training. n: how many to seal. levels "
-          "\"1,2\": up to n from generated bugs and small commits undone at HEAD (half each level), one per "
+          "\"1,2\": up to n from generated bugs and small commits undone at HEAD (47% from small commits), one per "
           "function, files spread; then training tasks that copy a sealed one (the same function, or most of its "
           "answer's lines) are set aside, and those that only share a file are counted. No levels: mined tasks at "
           "the default tier mix (15% easy, 70% medium, 15% hard), newest first. Says what is short. dry_run=true only reports. Free; no model.",
@@ -2503,7 +2503,10 @@ def tools() -> list[Tool]:
                      "score": {"type": "number"}, "over_base": {"type": "number"},
                      "metric": {"type": "string", "description": "the name the frozen test records it under: "
                                 "pass_rate or mean_score for a per-row test, a scorer test's own metric"},
-                     "test": {"type": "string"}, "direction": {"type": "string", "enum": ["higher", "lower"]}, "text": {"type": "string"}}}}},
+                     "test": {"type": "string"}, "direction": {"type": "string", "enum": ["higher", "lower"]},
+                     "unit": {"type": "string", "description": "the unit score/over_base are in, as the test states "
+                              "it (a per-row test: fraction); compared only when it is the test's"},
+                     "text": {"type": "string"}}}}},
              "assumes": {"type": "array", "items": {"type": "string"}}, "differs_why": {"type": "string"},
              "steps": {"type": "array", "items": {"type": "object"}}}, ["recipe", "steps"]), plan_set,
              changes_state=True),
@@ -2534,7 +2537,8 @@ def tools() -> list[Tool]:
              "built": {"type": "string"}},
             ["id", "status"]), work_item, changes_state=True),
         T("plan_end", "End this run yourself, with `reason`: what you judged from the evidence (in your own words). "
-          "OpenTrain stops waking you after the plan is done; a job you start later reopens the run.",
+          "OpenTrain stops waking you after the plan is done; a job you start later reopens the run. A reply in words "
+          "does not end the run, so when the person asks you to stop, this is what stops it.",
           S({"reason": {"type": "string"}}, ["reason"]), work_end, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
           "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "

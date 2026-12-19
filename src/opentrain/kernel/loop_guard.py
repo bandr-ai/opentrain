@@ -5,8 +5,8 @@ Three things, per turn:
 - A call identical (same tool, same arguments) to one that already failed twice is refused before it runs:
   the same input fails the same way, and a third try only spends a step. The refusal says so and what to do
   instead. For a call whose input includes files (``FILE_INPUT``: a shell command, a script run as a job) the
-  input is its arguments and the files it could read (``inputs``: the files its command names, and the newest
-  change in the project tree), so an edit between two runs makes them different calls and is never refused.
+  input is its arguments and the files it could read (``inputs``: the files its command names, but not the ones it
+  writes by shell syntax such as ``> out.log``), so an edit between two runs makes them different calls and is never refused.
 - A cycle of two to five calls repeated back to back (A, B, A, B) gets one reminder, added to the result of
   the call that closed the cycle. If the cycle comes round again after that, the turn stops.
 - The existing last resort stays: the same call returning the same result again and again ends the turn.
@@ -73,8 +73,9 @@ def _key(name: str, args: dict[str, Any]) -> str:
 
 def inputs(args: dict[str, Any], root: Path | None) -> str:
     """What a shell command or job script reads, as a fingerprint: each file its command names (size and
-    modification time). Changes when one of them is edited. Not the rest of the tree: a failing command that
-    writes a log or an output there would otherwise look new every time."""
+    modification time). Changes when one of them is edited. Not the rest of the tree, and not the files the
+    command writes by shell syntax (``> f``, ``>> f``, ``2> f``, ``tee f``): a failing command that writes a log
+    would otherwise look new every time."""
     import os
     import shlex
 
@@ -86,8 +87,24 @@ def inputs(args: dict[str, Any], root: Path | None) -> str:
         words = shlex.split(command)
     except ValueError:
         words = command.split()
-    seen = []
+    seen, writes, teeing, redirect = [], set(), False, False
     for w in words:
+        if redirect:
+            writes.add(w)
+            redirect = False
+        elif m := re.fullmatch(r"\d*&?>>?(.*)", w):
+            if m.group(1) and not m.group(1).startswith("&"):
+                writes.add(m.group(1))
+            redirect = not m.group(1)
+        elif w in ("|", ";", "&&", "||", "&"):
+            teeing = False
+        elif teeing and not w.startswith("-"):
+            writes.add(w)
+        elif w == "tee" or w.endswith("/tee"):
+            teeing = True
+    for w in words:
+        if w in writes:
+            continue
         for part in {w, w.split("=", 1)[-1]}:
             try:
                 f = (cwd / part) if not os.path.isabs(part) else Path(part)

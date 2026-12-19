@@ -427,8 +427,8 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=g.cost)
         except JudgeUnavailable as exc:  # the judge could not be reached: no verdict on the answer, left out
             out.update(score=None, passed=None, error=str(exc)[:300])
-        except GraderError as exc:  # the grader failed on this answer: counted as a failure in pass_rate
-            out.update(score=None, passed=None, error=str(exc)[:300], grader_error=True)
+        except GraderError as exc:  # the grader failed on this answer: a failure, score 0, in every score
+            out.update(score=0.0, passed=False, grader_error=str(exc)[:300])
         finally:
             if rid is not None:
                 meter.settle(rid, out.get("cost", 0.0))
@@ -443,7 +443,7 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
                "extra_ids": sum(1 for i in answers if i not in known),
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results), 4), "median_seconds": None}
     summary["grader_errors"] = sum(1 for r in results if r.get("grader_error"))
-    summary["pass_rate"] = round(summary["passed"] / (summary["graded"] + summary["grader_errors"]), 4)
+    summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     record = {"id": eid, "dataset": dataset, "target": label, "split": "heldout" if sealed else which,
               **({"slice": which, "test": t["id"]} if t else {}), "untrained": bool(untrained),

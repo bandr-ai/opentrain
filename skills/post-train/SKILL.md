@@ -57,8 +57,9 @@ What this means here:
   reasoning out. Each rung
   is decided on a dev slice of training rows (size it with `dev_rows`; left out, a quarter of the rows, 30 to
   100, shown as defaulted: under 30 rows most comparisons come back undecided); the climb stops at the goal
-  (one plan step of kind ladder, its estimate the sum of its rungs). A training rung that adds nothing is
-  reported and the climb goes on to the next planned rung, unless you pass `on_no_gain: stop`. Only the winner is scored on held-out rows. Money never picks
+  (one plan step of kind ladder, its estimate the sum of its rungs). A training rung whose paired interval
+  rules out a gain over the best so far is reported and the climb goes on to the next planned rung, unless you pass
+  `on_no_gain: stop`; a rung the dev rows cannot tell from noise always goes on. Only the winner is scored on held-out rows. Money never picks
   the method: the recipe's method, chosen on the evidence, is where the climb starts.
 - **`recipe design` comes first and sets the climb.** Its method is where the climb starts, its
   settings that rung's starting points, its `options` the candidates worth piloting, its sources part of your

@@ -227,3 +227,18 @@ def test_with_no_gpu_chosen_and_nothing_measured_a_pod_starts_on_the_highest_pub
     job = b.launch(spec)
     assert json.loads(b.store.path(job).read_text())["gpu"] == q["gpus"]
     assert b.estimate(spec) == q["usd"]
+
+
+def test_serving_offers_only_gpus_runpod_has(monkeypatch):
+    """Modal's serving list has A10 and A100-40GB, which RunPod does not: a chosen one is refused, and a default
+    list keeps only RunPod's."""
+    from opentrain.recipes import models
+    from opentrain.recipes.backends import modal_backend
+    from opentrain.recipes.backends import runpod_backend as rp
+
+    monkeypatch.setattr(models, "look_up", lambda base: None)
+    with pytest.raises(ValueError, match="RunPod has no A10 here"):
+        rp._endpoint("org/m", None, 0, "A10")
+    monkeypatch.setattr(modal_backend, "serve_gpu", lambda base, gpu=None: ["A100-40GB", "A10"])
+    with pytest.raises(ValueError, match="no GPU RunPod has here holds org/m"):
+        rp._endpoint("org/m", None, 0)

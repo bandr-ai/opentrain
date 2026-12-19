@@ -82,7 +82,7 @@ def params_b(model: str) -> float | None:
 
 
 TRAIN_GPUS = ("L4", "A10", "L40S", "A100-40GB", "A100-80GB", "H100", "H200", "B200")
-"""Every GPU Modal sells that OpenTrain's own loop can train on (bf16), by hourly price; ``quote`` lists the
+"""Every GPU Modal sells that OpenTrain's own loop can train on (bf16), cheapest per hour first; ``quote`` lists the
 ones that hold a run in ``hardware.options``' order."""
 
 
@@ -262,7 +262,9 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
         gpus = [o["gpu"] for o in opts]  # hardware.options' order: by peak, or by measured $ x minutes
     first = next(o for o in opts if o["gpu"] == gpus[0])
     usd = round(first["usd"] * PAD, 4)
-    work = (f"{b['steps']} steps at {sps} s/step, measured by the smoke run" if sps else _work_line(spec, b))
+    work = (f"{b['steps']} steps at {sps} s/step, measured by the smoke run" if sps else
+            _work_line(spec, b) + (f" at {before['tokens_per_s']:,} tokens/s measured on {before['gpu']} "
+                                   f"({before['evidence']})" if before else ""))
     method = "Agent RL" if weighted else spec.method
     if weighted:
         work = f"{len(rows)} trajectories, one reward-weighted update"

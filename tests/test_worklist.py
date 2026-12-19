@@ -188,8 +188,9 @@ def test_planned_settings_show_beside_what_was_built_and_no_number_is_read_from_
               "training": {**RECIPE["training"], "settings": {"lr": 1e-4, "epochs": 3, "rows": 2000}}}
     worklist.build(p, "ses_a", recipe)
     main = worklist.record(p, "ses_a")["items"][0]
-    # from the structured settings only (lr is a rate); "2,000 rows" in a data step's words is not read
-    assert main["planned"] == [{"what": "epoch", "value": 3}, {"what": "row", "value": 2000}]
+    # from the structured settings only, every number (lr too); "2,000 rows" in a data step's words is not read
+    assert main["planned"] == [{"what": "lr", "value": 0.0001}, {"what": "epoch", "value": 3},
+                               {"what": "row", "value": 2000}]
     job = p.store.create("job", {"session_id": "ses_a", "kind": "command", "state": "succeeded",
                                  "result": {"rows": 1990}, "summary": "built 5 epochs"})
     worklist.job_started(p, "ses_a", "w1", job["id"])

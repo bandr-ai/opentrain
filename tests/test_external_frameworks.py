@@ -87,7 +87,7 @@ def test_the_dry_run_says_what_would_run_and_starts_nothing():
     assert plan["image"]["pip"] == ["trl[vllm,peft]==1.19.0", f"vllm=={SERVE_VLLM}", "datasets==5.2.0"]
     assert plan["settings"]["steps"] == 5
     assert "grader" not in plan["settings"]
-    assert external("skyrl").gpus(_spec(framework="skyrl", gpus=2)) == ["H100:2", "H200:2", "B200:2"]
+    assert external("skyrl").gpus(_spec(framework="skyrl", gpus=2)) == ["B200:2", "H200:2", "H100:2"]  # by published peak, nothing measured
     assert external("own") is None and external("tinker") is None
 
 

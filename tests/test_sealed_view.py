@@ -284,3 +284,17 @@ def test_the_agents_shell_cannot_read_the_cookie_key(live):
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
     t = [p["tool"] for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"] if p["type"] == "tool"][0]
     assert key.read_bytes().hex() not in t["output"], t["output"][-400:]
+
+
+def test_on_linux_the_confined_command_can_read_and_write_its_own_scratch(tmp_path, monkeypatch):
+    # the scratch lives under the hidden evaluator folder (and often /tmp): its bind comes after both
+    state = tmp_path / "state"
+    scratch = state / "evaluator" / "predict-1"
+    scratch.mkdir(parents=True)
+    sandbox.register(state)
+    monkeypatch.setattr(sandbox, "kind", lambda: "bwrap")
+    argv = sandbox.confine(["true"], scratch)
+    s = str(scratch.resolve())
+    at = argv.index("--bind")
+    assert argv[at:at + 3] == ["--bind", s, s] and argv[-1] == "true"
+    assert at > argv.index("--tmpfs") and at > argv.index(str((state / "evaluator").resolve()))

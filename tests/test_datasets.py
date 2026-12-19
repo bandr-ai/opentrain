@@ -332,10 +332,10 @@ def test_rows_that_errored_are_ungraded_and_left_out_of_the_score(tmp_path, monk
     assert bad and all(r["score"] is None and r["passed"] is None for r in bad)
     assert (s["errors"], s["graded"], s["rows"]) == (len(bad), len(rec["rows"]) - len(bad), len(rec["rows"]))
     assert s["mean_score"] == 1.0 and s["pass_rate"] == 1.0  # every row the model answered was right
-    assert s["grader_errors"] == 0 and "got no answer from the model, left out of both" in s["errors_note"]
+    assert s["grader_errors"] == 0 and "left out of both" in s["errors_note"]
 
 
-def test_rows_the_grader_failed_on_count_as_failures_in_the_pass_rate_and_are_said(tmp_path, monkeypatch):
+def test_rows_the_grader_failed_on_count_as_failures_in_both_scores_and_are_said(tmp_path, monkeypatch):
     """A model whose answers crash a script grader on a third of the rows reported its pass rate on the rest."""
     from opentrain.evals.graders import GraderError
 
@@ -350,9 +350,10 @@ def test_rows_the_grader_failed_on_count_as_failures_in_the_pass_rate_and_are_sa
 
     monkeypatch.setattr(evals, "grade", grade)
     s = evals.run(tmp_path, tmp_path, "g", "m")["summary"]
-    assert s["grader_errors"] == s["errors"] > 0 and s["mean_score"] == 1.0  # the mean is over graded rows, said
-    assert s["pass_rate"] == round(s["graded"] / (s["graded"] + s["grader_errors"]), 4) < 1.0
-    assert "counted as failures in pass_rate" in s["errors_note"] and "left out of mean_score" in s["errors_note"]
+    assert s["grader_errors"] > 0 and s["errors"] == 0 and s["graded"] == s["rows"]
+    # a failure, score 0, in both scores: the answers that crash the grader never raise either
+    assert s["mean_score"] == s["pass_rate"] == round((s["rows"] - s["grader_errors"]) / s["rows"], 4) < 1.0
+    assert "counted as failures (score 0) in both scores" in s["errors_note"]
 
 
 def test_a_cancelled_eval_is_not_saved_and_an_old_one_never_speaks_for_a_model(tmp_path):

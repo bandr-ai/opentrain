@@ -246,9 +246,12 @@ def prompt_key(row: dict[str, Any]) -> str:
 
 
 def row_key(row: dict[str, Any]) -> str:
-    """The whole row as a hash: every turn (answers, tool calls) and its tools. Two training rows are the same
-    row only when this matches: several answers to one question are several rows."""
-    return _sha({"messages": row.get("messages"), "tools": row.get("tools")})[:16]
+    """The whole row as a hash: every turn (answers, tool calls) and its tools, text normalized as for
+    ``prompt_key`` (lowercased, spacing collapsed). Two training rows are the same row only when this matches:
+    several answers to one question are several rows."""
+    turns = [{**m, "content": norm_text(m["content"]) if isinstance(m.get("content"), str) else m.get("content")}
+             for m in row.get("messages") or [] if isinstance(m, dict)]
+    return _sha({"messages": turns, "tools": row.get("tools")})[:16]
 
 
 # ---------------------------------------------------------------------- reading sources

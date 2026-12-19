@@ -163,7 +163,7 @@ def options(gpus: list[str], seconds: float, *, rate: Any, ref: str | None = Non
         else:
             ratio = (PEAK_TFLOPS.get(ref) or 0) / peak if peak and PEAK_TFLOPS.get(ref) else 1.0
             lo_s, hi_s = sorted((seconds, seconds * ratio))
-            said = (f"not measured: from {basis or 'the trainer throughput rule of thumb'} on {ref}"
+            said = (f"not measured: from {basis or f'the trainer throughput rule of thumb on {ref}'}"
                     + (", between the published-peak speed ratio and none" if k != ref else ""))
             seen = False
         out.append({"gpu": g, "usd_per_hour": round(rate(g) * 3600, 2), "peak_tflops": peak, "measured": seen,
