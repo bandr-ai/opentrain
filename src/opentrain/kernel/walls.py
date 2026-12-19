@@ -66,7 +66,8 @@ KEY_CHECKS: dict[str, tuple[str, Any]] = {
     "OPENROUTER_API_KEY": ("https://openrouter.ai/api/v1/key", _bearer),
     "TOGETHER_API_KEY": ("https://api.together.xyz/v1/models", _bearer),
     "GROQ_API_KEY": ("https://api.groq.com/openai/v1/models", _bearer),
-    "FIREWORKS_API_KEY": ("https://api.fireworks.ai/inference/v1/models", _bearer),
+    # not inference/v1/models: it answers 200 with an empty list for a key it does not accept
+    "FIREWORKS_API_KEY": ("https://api.fireworks.ai/v1/accounts/fireworks/models?pageSize=1", _bearer),
     "HF_TOKEN": ("https://huggingface.co/api/whoami-v2", _bearer),
 }
 """A free call per provider that needs a valid key and spends no tokens: its model list or account."""
