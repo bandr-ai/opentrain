@@ -231,6 +231,23 @@ def test_training_data_a_teacher_or_a_build_makes_waits_for_the_recipe(tmp_path)
         data.dataset_generate(ctx, "d", "write questions about the product")
 
 
+def test_a_small_probe_of_a_teacher_goes_through_before_the_recipe(tmp_path):
+    """The recipe needs evidence about a teacher (does it work, what does it cost): a call on a few rows is a
+    probe, open before the recipe; bulk labelling still waits, and the refusal says how to probe."""
+    from opentrain.kernel.tools import data
+    from opentrain.kernel.tools.train import PROBE_ROWS
+
+    ctx = _chat(tmp_path, agent="train")
+    with pytest.raises(Exception) as got:
+        data.dataset_label(ctx, "d", limit=PROBE_ROWS)
+    assert "after the recipe" not in str(got.value)  # past the gate: it fails only because there is no dataset d
+    with pytest.raises(Exception) as got:
+        data.dataset_generate(ctx, "d", "write questions about the product", limit=20, per_call=5)
+    assert "after the recipe" not in str(got.value)
+    with pytest.raises(ToolError, match=f"probe it on up to {PROBE_ROWS} rows"):
+        data.dataset_label(ctx, "d", limit=PROBE_ROWS + 1)
+
+
 def test_naming_a_design_in_recipe_set_does_not_open_the_gate(tmp_path):
     from opentrain.kernel.tools.train import has_recipe, recipe_set
 

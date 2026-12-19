@@ -103,7 +103,7 @@ def test_the_recipe_gets_the_persons_words_and_the_agents_plan_as_an_idea():
     assert "`recipe design` with the goal and what they said" not in text
     assert "preliminary recipe estimate" not in text  # a price waits for the recipe like training does
     for rule in ("`recipe design` with the goal and what you checked, no plan. It researches",
-                 "No price, paid plan (an eval excepted) or training data built",
+                 "No paid plan (an eval excepted) or bulk training data",
                  'A choice they left open goes in `assumes` with its tradeoff ("Assumed 9B; 4B costs half and runs 2× '
                  'faster; say 4B to switch")', "undoing it would waste data generation or training",
                  "the options mean substantially different work", "nothing you can check settles it"):
@@ -139,3 +139,17 @@ def test_what_the_model_reads_names_each_call_once_and_no_internal_names(tmp_pat
     for where, text in texts.items():
         assert not twice.search(text), f"{where}: {twice.search(text).group(0)}"
         assert not leak.search(text), f"{where}: {leak.search(text).group(0)}"
+
+
+def test_no_line_tells_the_agent_to_stop_early_or_hold_back():
+    """Round 5: these lines told the agent to stop at a pilot, skip training or keep the Claude login for a few
+    rows. The goal stops the ladder's rungs, not the run; a shared topic with the test is not a leak."""
+    text = " ".join(prompt.DEFAULT.split())
+    for gone in ("Finishing early is fine", "A baseline alone can be the answer", "20 rows or fewer",
+                 "until the goal is met", "stopping at the goal", "makes every later score meaningless"):
+        assert gone not in text, gone
+    for kept in ("train the winner properly with what is left", "the goal stops its rungs, not the run",
+                 "Sharing a term, name or topic with the test is fine", "comparisons include noise",
+                 "an open model on their GPU account is the better bulk route"):
+        assert kept in text, kept
+    assert text.count("Lean toward trying what research proposed") == 1

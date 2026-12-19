@@ -10,8 +10,12 @@ In it:
 - when the agent stops with approved steps left, or ends its reply by asking the person something, it is told
   to make the call and carry on: once, and again only while it keeps asking (``Runner.AUTO_NUDGES`` times a
   chat at most, not per turn). An answer in words to the reminder is a
-  decision and ends the turn. Finished work is left alone: once a version shipped through the gate, or the
-  approved plan has no steps left, the run ends there, and a closing offer ("Anything else?") is not a question.
+  decision and ends the turn. Once a version shipped through the gate, or the approved plan has no steps left,
+  the run ends there unless its work list still has open items (the ship step among them) or its own "done" rule
+  is not met: then it is woken with the spend, the room left and what to run next (``work_nudge``), while a
+  spend limit leaves room, or, with no limit, while the last step gained beyond noise (``last_gain``). Replies
+  with no work in them, the agent saying nothing worth trying remains, or the person saying stop end it. A
+  closing offer ("Anything else?") is not a question.
 
 A time limit (``metadata.auto_minutes``, chosen beside the switch: 1h, 4h, 24h, any number of minutes, or none
 for "until done") changes when the run ends. Until ``metadata.auto_until`` (stamped when the mode is turned on in a chat
@@ -28,6 +32,7 @@ is recorded with ``by: autonomous`` so the person can see what was decided for t
 from __future__ import annotations
 
 import fnmatch
+import re
 import time
 from typing import Any
 
@@ -56,16 +61,170 @@ REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are of
           "**Spent:** {spent}\n"
           "**Next:** the one thing you would do next with more time\n"
           "You may add a few short lines after them.")
-WORK_NUDGE = ("Research proposed {n} item{s} that have no outcome yet ({names}), and {left}. Worth a quick pilot? "
-              "Try them cheaply, in parallel where you can, and keep what wins. Where one is not worth it, record "
-              "why with `plan item` and the result that shows it (a pilot, a score, a failed job); research can be "
-              "wrong, and a tested no is a fine outcome.")
+WORK_NUDGE = ("Not finished: {room}.{buys}{rule}{ship}{next} Run the next of these now. To end instead, say in one "
+              "sentence what showed that nothing worth trying remains.")
 WORK_REPORT = "\nThe work list, from the record (show it in the report as it stands):\n{lines}"
 
 
-def work_nudge(items: list[dict[str, Any]], left: str) -> str:
-    names = "; ".join(f"{i['id']} {i['title']}" for i in items[:6]) + ("; ..." if len(items) > 6 else "")
-    return WORK_NUDGE.format(n=len(items), s="" if len(items) == 1 else "s", names=names, left=left)
+def work_nudge(items: list[dict[str, Any]], left: str, *, buys: str = "", rule: str = "",
+               next_up: list[dict[str, Any]] | None = None) -> str:
+    """The wake-up once the plan is done with work open: the spend and the room left first (``room_text``), what
+    that buys, the agent's own rule when the record says it is not met, the open ship step (an item of kind
+    ``final``), then the next things to try (open items, and the work list's next-to-try)."""
+    ship = [i for i in items if i.get("kind") == "final"]
+    titles = [f"{i['id']} {i['title']}" for i in items if i.get("kind") != "final"]
+    titles += [e["title"] for e in next_up or [] if not any(e["title"] in t for t in titles)]
+    return WORK_NUDGE.format(
+        room=left, buys=f" {buys.strip()}" if buys and buys.strip() else "", rule=f" {rule}" if rule else "",
+        ship=(" Ship step open: " + "; ".join(f"{i['id']} {i['title']}" for i in ship) + ".") if ship else "",
+        next=(" Next to try: " + "; ".join(titles[:6]) + ("; ..." if len(titles) > 6 else "") + ".") if titles else "")
+
+
+def room_text(r: dict[str, Any], gain: dict[str, Any] | None = None) -> str:
+    """Spend so far and the room left (``worklist.room``); with no limit, what the last step gained."""
+    spent = f"${float(r.get('spent') or 0):.2f} spent"
+    if r.get("usd_limit") is not None:
+        return f"{spent}, ${float(r.get('usd_left') or 0):.2f} of the ${float(r['usd_limit']):.2f} limit left"
+    out = f"{spent}, no spend limit"
+    if gain:
+        out += (f"; the last step gained {gain['gain']:+.3f} on {gain['dataset']} "
+                f"({'beyond noise' if gain['beyond'] else 'within noise'})")
+    return out
+
+
+def buys(project: Any, sid: str) -> str:
+    """What the room left buys, from the costs work when it is there (a seam: ``kernel.costs.buys_line``)."""
+    try:
+        from opentrain.kernel.costs import buys_line  # type: ignore[attr-defined]
+
+        return str(buys_line(project, sid) or "")
+    except (ImportError, AttributeError):
+        return ""
+    except Exception:  # noqa: BLE001 - the wake-up goes without it
+        return ""
+
+
+def _chat_evals(project: Any, sid: str) -> list[dict[str, Any]]:
+    """The chat's evals (its subagents' too), whole records, newest first, cancelled ones left out."""
+    from opentrain.evals.datasets import _cancelled, _records
+    from opentrain.kernel.plan import root_session
+
+    root = root_session(project, sid)
+    chat = {root} | {s["id"] for s in project.store.find("session", parent_id=root)}
+    return [r for r in _records(project.state) if r.get("session_id") in chat and not _cancelled(r)
+            and isinstance((r.get("summary") or {}).get("mean_score"), (int, float))]
+
+
+def _paired(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any] | None:
+    """``new`` against ``old`` on the rows both graded (``stats.paired_test``), or None when none were."""
+    from opentrain.evals.datasets import _graded
+    from opentrain.evals.harness.decisions.stats import paired_test
+
+    a, b = _graded(new), _graded(old)
+    common = sorted(set(a) & set(b))
+    if not common:
+        return None
+    return paired_test([a[i]["score"] for i in common], [b[i]["score"] for i in common])
+
+
+def last_gain(project: Any, sid: str) -> dict[str, Any] | None:
+    """What the chat's newest eval gained over the best earlier eval of another model on the same rows (same
+    dataset and split), paired, with whether that is beyond noise. None when nothing can be compared yet."""
+    try:
+        evals = _chat_evals(project, sid)
+        if not evals:
+            return None
+        new = evals[0]
+        pool = [r for r in evals[1:] if r["dataset"] == new["dataset"] and r.get("split") == new.get("split")
+                and r.get("target") != new.get("target")]
+        if not pool:
+            return None
+        old = max(pool, key=lambda r: r["summary"]["mean_score"])
+        t = _paired(new, old)
+    except Exception:  # noqa: BLE001 - unreadable records: no claim either way
+        return None
+    if t is None:
+        return None
+    return {"gain": t["gain"], "beyond": bool(t["better"]), "interval": t["interval"], "level": t["level"],
+            "dataset": new["dataset"], "eval": new["id"], "against": old["id"]}
+
+
+_RULE = re.compile(r"(?i)(>=|≥|at least|over|above|more than|>)\s*(\d+(?:\.\d+)?)\s*(%|percent\b)?")
+
+
+def target_check(project: Any, sid: str) -> dict[str, Any] | None:
+    """The plan's own "done" read against the record, where it names a score to reach ("≥ 80% on the test",
+    "at least 0.7"): the best recorded score (the final slice's pick when it was scored, else the chat's best
+    eval) against it. None when the rule names no score this can read (a latency, a size) or nothing is scored."""
+    try:
+        from opentrain.kernel.plan import show
+
+        done = str(((show(project, sid) or {}).get("brief") or {}).get("done") or "")
+        m = _RULE.search(done)
+        if not m:
+            return None
+        want = float(m.group(2))
+        tail = done[m.end():m.end() + 9].strip().lower()
+        if m.group(3):
+            want /= 100
+        elif want > 1 or re.match(r"(ms|s|sec|seconds?|min|h|hours?|[kmg]b|tokens?|x|×)\b", tail):
+            return None  # a count or a unit (ms, GB, tokens): not a score on the eval scale
+        have = None
+        try:
+            from opentrain.evals.frozen import report
+
+            for t in report(project.state, sid)["tests"]:
+                f = t["final"]
+                if f["scored"] and f.get("pick") in f["scores"]:
+                    s = f["scores"][f["pick"]]
+                    have = {"score": s["mean_score"], "eval": s["eval"]}
+        except Exception:  # noqa: BLE001 - the chat's evals below
+            pass
+        if have is None:
+            evals = _chat_evals(project, sid)
+            if not evals:
+                return None
+            top = max(evals, key=lambda r: r["summary"]["mean_score"])
+            have = {"score": top["summary"]["mean_score"], "eval": top["id"]}
+    except Exception:  # noqa: BLE001 - no check: the report says so in words
+        return None
+    return {"rule": done, "want": want, "have": have["score"], "eval": have["eval"], "met": have["score"] >= want}
+
+
+def rule_unmet(project: Any, sid: str) -> str:
+    """For the wake-up: the agent's own rule, when the record says it is not met (else "")."""
+    c = target_check(project, sid)
+    if not c or c["met"]:
+        return ""
+    return (f"Your own rule isn't met: {c['rule']} (recorded best {c['have']:.3f} against {c['want']:.3f}, "
+            f"{c['eval']}). Fix it, or ship and say in a sentence why.")
+
+
+def intervals(project: Any, sid: str) -> str:
+    """For the final report: each scored final slice's pick against the other models scored there, with the
+    recorded comparison's interval, so a gain called real stands next to its evidence."""
+    out = []
+    try:
+        from opentrain.evals.datasets import get
+        from opentrain.evals.frozen import report
+
+        for t in report(project.state, sid)["tests"]:
+            f = t["final"]
+            pick = f["scores"].get(f.get("pick") or "") if f["scored"] else None
+            if not pick:
+                continue
+            for model, s in f["scores"].items():
+                if model == f["pick"]:
+                    continue
+                r = _paired(get(project.state, pick["eval"]), get(project.state, s["eval"]))
+                if r:
+                    lo, hi = r["interval"]
+                    out.append(f"{f['pick']} vs {model} on {t['id']}: {r['gain']:+.3f} "
+                               f"({r['level']:.0%} interval {lo:+.3f} to {hi:+.3f}, "
+                               f"{'beyond noise' if r['better'] else 'within noise'})")
+    except Exception:  # noqa: BLE001 - the report goes without it
+        return ""
+    return "; ".join(out)
 
 
 OUT_OF_TIME = "Not run: the time limit is up and the work is being stopped. Write your final report instead."
@@ -78,12 +237,21 @@ def scores(project: Any, sid: str) -> str:
         line = report_line(project.state, sid)
     except Exception:  # noqa: BLE001 - the report is written without it
         line = "UNVERIFIED: the eval record could not be read"
+    iv = intervals(project, sid)
+    if iv:
+        return f"{line} · {iv} (copy this line as given: it comes from the eval record; a gain you call real " \
+               "goes with its interval)"
     return f"{line} (copy this line as given: it comes from the eval record)"
 
 
 def targets(project: Any, sid: str) -> str:
     """The final report's targets line: the plan's own "done" (what good enough is), met, missed or not measured,
-    so a run that stopped short of it never reads as finished."""
+    so a run that stopped short of it never reads as finished. Read from the record where the rule names a score
+    (``target_check``)."""
+    c = target_check(project, sid)
+    if c:
+        return (f"the plan's goal ({c['rule']}): {'met' if c['met'] else 'missed'} by the record (best "
+                f"{c['have']:.3f} against {c['want']:.3f}, {c['eval']}); copy this as given")
     try:
         from opentrain.kernel.plan import show
 

@@ -358,20 +358,23 @@ class Runner:
 
     def _auto_nudge(self, turn: Turn) -> bool:
         """Autonomous mode: push the agent on when it stops with approved steps left or asks nobody a real
-        question. Finished work (a version shipped, or an approved plan with no steps left) ends the run: an
-        offer of more ("Anything else?") is not a question to push past."""
+        question. Finished work (a version shipped, or an approved plan with no steps left) ends the run unless
+        improvement work is open (``_work_nudge``): an offer of more ("Anything else?") is not a question to push
+        past."""
         from opentrain.kernel import autonomy
 
         sid = turn.session_id
         if self._timed_root(sid):
             return self._timed_nudge(turn)
-        given = int((self.project.session(sid).get("metadata") or {}).get("auto_nudges") or 0)
-        if given >= self.AUTO_NUDGES or self._stopped_this_turn(turn):
+        if self._stopped_this_turn(turn):
             return False  # it stopped something on purpose: that is a decision, not a pause
         autonomy.settle_waiting(self.project, sid)  # anything it is still waiting on is decided now
         if self._shipped(sid) or self._plan_done(sid):
-            # the plan is finished; research items with no outcome get a nudge while there is room, never a block
+            # the plan's steps are done: the run goes on while improvement work is open and there is room
             return self._work_nudge(turn)
+        given = int((self.project.session(sid).get("metadata") or {}).get("auto_nudges") or 0)
+        if given >= self.AUTO_NUDGES:
+            return False
         asked = self._asked_person(turn) and not self._offered_more(turn)
         if not (asked or self._plan_unfinished(sid, after_failure=True)):
             return False
@@ -380,13 +383,19 @@ class Runner:
         self.store.update("session", sid, {"metadata": {"auto_nudges": given + 1}})
         return self._remind(turn, autonomy.NUDGE, hidden=True)
 
-    WORK_NUDGES = 2  # per chat: reminders that research items have no outcome while budget is left
+    WORK_NUDGES = 24  # per chat: wake-ups after the plan's steps are done (a cap, so it is never endless)
+    WORK_IDLE = 2  # wake-ups in a row answered with no work in them: the run ends
+    ROOM_FLOOR = 0.05  # share of a spend limit under which no room is left
 
     def _work_nudge(self, turn: Turn) -> bool:
-        """The plan is finished but items of the work list have no outcome: while budget and time are left, an
-        encouraging reminder to pilot them or record why not (``WORK_NUDGES`` a chat at most). When the budget is
-        nearly spent, the best usable result so far is handed over, labelled. Either way, when the run ends the
-        work list is shown as the record has it."""
+        """The plan's steps are done (or a version shipped), but the work list has open items (the ship step
+        among them) or the plan's own "done" rule is not met by the record. The agent is woken with the spend,
+        the room left, what it buys and what to run next while there is room: with a spend limit, until less than
+        ``ROOM_FLOOR`` of it is left; with no limit, while the last step gained beyond noise (``autonomy.last_gain``;
+        after a flat step only the ship step stays open). It ends when the agent answers ``WORK_IDLE`` wake-ups in
+        a row with no work, says in a sentence that nothing worth trying remains, or the person says stop; and at
+        ``WORK_NUDGES`` a chat. Out of room with a limit, the best usable result so far is handed over, labelled.
+        When the run ends the work list is shown as the record has it."""
         from opentrain.kernel import autonomy, worklist
         from opentrain.kernel.plan import root_session
 
@@ -394,17 +403,61 @@ class Runner:
         try:
             if root_session(self.project, sid) != sid or worklist.record(self.project, sid) is None:
                 return False
+            turn.idle = turn.idle + 1 if self._declined(turn) else 0
             left = worklist.open_items(self.project, sid)
             r = worklist.room(self.project, sid)
+            gain = autonomy.last_gain(self.project, sid) if r["usd_limit"] is None else None
+            room = self._room_left(r) and not (gain is not None and not gain["beyond"])
+            rule = autonomy.rule_unmet(self.project, sid)
+            if not room and r["usd_limit"] is None:
+                left = [i for i in left if i.get("kind") == "final"]  # flat gains: only the ship step is left
+            open_work = bool(left) or (bool(rule) and room)
             given = int((self.project.session(sid).get("metadata") or {}).get("work_nudges") or 0)
-            if left and not worklist.has_room(r):
+            if open_work and r["usd_limit"] is not None and not self._room_left(r):
                 worklist.hand_over(self.project, sid, "the budget is nearly spent")
-            elif left and given < self.WORK_NUDGES and not self._working(sid) and not self._waiting_on_person(sid):
+            elif (open_work and given < self.WORK_NUDGES and turn.idle < self.WORK_IDLE
+                  and not self._said_nothing_left(turn) and not self._person_said_stop(sid)
+                  and not self._working(sid) and not self._waiting_on_person(sid)):
                 self.store.update("session", sid, {"metadata": {"work_nudges": given + 1}})
-                return self._remind(turn, autonomy.work_nudge(left, worklist.left_text(r)), hidden=True)
+                text = autonomy.work_nudge(left, autonomy.room_text(r, gain), buys=autonomy.buys(self.project, sid),
+                                           rule=rule, next_up=worklist.next_to_try(self.project, sid) if room else [])
+                return self._remind(turn, text, hidden=True)
             self._work_report(sid)
         except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
             log.exception("work list check failed")
+        return False
+
+    def _room_left(self, r: dict[str, Any]) -> bool:
+        """Budget and time are left (``worklist.room``): no spend limit, or more than ``ROOM_FLOOR`` of it."""
+        if r.get("seconds_left") is not None and r["seconds_left"] <= 0:
+            return False
+        return r.get("usd_limit") is None or float(r.get("usd_left") or 0) > self.ROOM_FLOOR * float(r["usd_limit"])
+
+    # the agent saying, in a plain sentence, that nothing worth trying remains
+    NOTHING_LEFT = re.compile(r"(?i)\bnothing\b[^.;]{0,40}\b(worth trying|left to try|more to try|else to try|"
+                              r"worth running)\b")
+
+    def _said_nothing_left(self, turn: Turn) -> bool:
+        text = turn.text
+        if not text.strip() and turn.message_id:
+            parts = [p for p in self.store.find("part", session_id=turn.session_id)
+                     if p.get("message_id") == turn.message_id and p.get("type") == "text"]
+            text = parts[-1].get("text", "") if parts else ""
+        return bool(self.NOTHING_LEFT.search(text or ""))
+
+    # a short message of the person's that tells the run to stop ("stop", "that's enough, wrap up")
+    STOP_SAID = re.compile(r"(?i)(?<!n't )(?<!not )(?<!never )\b(stop|halt|that'?s enough|enough for now|"
+                           r"wrap (it )?up|no more)\b")
+
+    def _person_said_stop(self, sid: str) -> bool:
+        """The person's newest message is a short explicit stop: that always ends the run."""
+        for m in self.store.find("message", session_id=sid, newest_first=True, limit=200):
+            if m.get("role") != "user":
+                continue
+            said = m["said"] if "said" in m else " ".join(
+                p.get("text") or "" for p in self.store.find("part", session_id=sid)
+                if p.get("message_id") == m["id"] and p.get("type") == "text")
+            return len(said.split()) <= 12 and bool(self.STOP_SAID.search(said))
         return False
 
     def _work_report(self, sid: str) -> None:
@@ -460,7 +513,7 @@ class Runner:
             from opentrain.kernel import worklist
 
             if items := worklist.open_items(self.project, sid):
-                text += " " + autonomy.work_nudge(items, worklist.left_text(worklist.room(self.project, sid)))
+                text += " " + autonomy.work_nudge(items, autonomy.room_text(worklist.room(self.project, sid)))
         except Exception:  # noqa: BLE001 - the reminder goes without it
             pass
         return self._remind(turn, text, hidden=True)

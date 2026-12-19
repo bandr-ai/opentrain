@@ -487,7 +487,7 @@ def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_
     """Fill reference answers on training rows with a teacher model (distillation), several rows at a time."""
     from opentrain.kernel.tools.train import after_recipe
 
-    after_recipe(ctx, "labelling training rows with a teacher")
+    after_recipe(ctx, "labelling training rows with a teacher", rows=max(1, int(limit)))
     from opentrain.data.datasets import prompt_of, reference_of, with_system
     from opentrain.data.generate import run_parallel
     from opentrain.kernel.complete import complete
@@ -567,7 +567,10 @@ def dataset_generate(ctx: ToolContext, into: str, instruction: str, mode: str = 
     if float(heldout) < 1:  # training rows follow the recipe; evaluation rows (heldout=1) are written first
         from opentrain.kernel.tools.train import after_recipe
 
-        after_recipe(ctx, "generating training rows with a teacher")
+        planned = int(limit) if mode == "answers" else (
+            (int(calls) if calls else len(seeds or []) or math.ceil(max(1, int(limit)) / max(1, int(per_call))))
+            * max(1, int(per_call)))
+        after_recipe(ctx, "generating training rows with a teacher", rows=max(1, planned))
     ds = _ds(ctx)
     src_rows: list[dict[str, Any]] = []
     src_meta: dict[str, Any] = {}

@@ -680,9 +680,7 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     work = worklist.shown(ctx.project, chat)
     out = {"recipe": filed["recipe"], "page": filed["page"],
            **({"work": {"items": [f"{i['id']} {i['title']}: {i['status']}" for i in work["items"]],
-                        "note": "Research proposed these: lean toward trying them, cheaply and in parallel when "
-                                "there is room. Research can be wrong too: disagree by a quick pilot and record "
-                                "what it showed (`plan item`), not by leaving an item untouched."}}
+                        "note": "Research proposed these; `plan item` records what each one showed."}}
               if work else {}),
            **({"runs_here": {k: fit.get(k) for k in ("summary", "constraints", "options", "next")}}
               if fit and not fit.get("ok") else {}),

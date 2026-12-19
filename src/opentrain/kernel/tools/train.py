@@ -73,16 +73,26 @@ def needs_recipe_first(ctx: ToolContext, kinds: list[str]) -> str | None:
         trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + "."
 
 
-def after_recipe(ctx: ToolContext, what: str) -> None:
-    """Refuses (to the agent) building training data before the recipe: how the training set is made (which rows,
-    which teacher, which filters) is the recipe's decision, so data built first could not follow it. Importing,
-    reading and writing rows (evaluation rows first) stay open: research reads them."""
+PROBE_ROWS = 50
+"""A teacher call on at most this many rows is a probe (does this teacher work, what does it cost), open before the
+recipe: the recipe needs that evidence to be written."""
+
+
+def after_recipe(ctx: ToolContext, what: str, rows: int | None = None) -> None:
+    """Refuses (to the agent) building training data in bulk before the recipe: how the training set is made
+    (which rows, which teacher, which filters) is the recipe's decision, so data built first could not follow it.
+    Importing, reading, inspecting and writing rows (evaluation rows first), price estimates, and probes of at most
+    ``PROBE_ROWS`` rows (``rows``: how many this call makes) stay open: research needs them."""
     sid = getattr(ctx, "session_id", None)
+    if rows is not None and 0 < int(rows) <= PROBE_ROWS:
+        return
     if sid and not has_recipe(ctx.project, sid):
         from opentrain.kernel import trainfile
 
-        raise ToolError(f"Not started: {what} comes after the recipe, which decides how the training data is made. "
-                        + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ".")
+        probe = (f" To test a teacher first, probe it on up to {PROBE_ROWS} rows (`limit={PROBE_ROWS}`)."
+                 if rows is not None else "")
+        raise ToolError(f"Not started: {what} comes after the recipe, which decides how the training data is made."
+                        f"{probe} " + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ".")
 
 
 def has_recipe(project: Any, session_id: str) -> bool:
