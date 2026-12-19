@@ -2400,7 +2400,10 @@ def tools() -> list[Tool]:
           "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them; a "
           "trained version must also beat the best prompt version. Records the run in the recipe ledger. on: judge "
           "on another dataset's held-out rows (your own evaluation set) when they share nothing with what the "
-          "version was trained on; by default the training dataset's own, or the one other you evaluated it on.",
+          "version was trained on; by default the training dataset's own, or the one other you evaluated it on. "
+          "The version you ship is trained on everything you held out only to choose the recipe (your own dev slice "
+          "of training rows, held-out units), with the chosen settings; held-out rows of a dataset and sealed rows "
+          "never train. Say in the report which rows went back in.",
           S({"version": {"type": "string"}, "baseline": {"type": "string"}, "on": {"type": "string"}}, ["version"]),
           dataset_promote,
           permission=lambda a: [("promote", a["version"])], changes_state=True),

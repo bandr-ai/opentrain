@@ -308,3 +308,27 @@ def test_asked_for_that_is_not_their_words_says_which_of_their_sentences_to_copy
     picks = json.loads(re.search(r"for example: (\[.*\])", msg).group(1))
     assert picks and RD._asked(ctx, picks) == picks  # the suggestion passes as it is: fixed in one try
 
+
+def test_the_recipe_steers_to_measured_numbers_and_the_shipped_model_trains_on_its_own_dev_rows():
+    """Unmeasured beliefs cut data (a finding's 50-100 hours cut to fit a budget nobody priced; 100K+ public rows
+    dismissed as too slow), and a measurement split was shipped untrained: the skills say to measure and to train
+    the shipped model on what the run held out only to choose."""
+    from pathlib import Path
+
+    import opentrain
+
+    agents = Path(opentrain.__file__).parent / "agents"
+    recipe = " ".join((agents / "recipe.md").read_text().split())
+    lead = " ".join((agents / "lead.md").read_text().split())
+    for rule in ("never call it free", "a subset fits any time limit", "sample about 100 prompts in each",
+                 "Do not state which token ends a training target", "goes back into training for the model it ships",
+                 "(`heldout=1` datasets, sealed rows) never trains", "keep the finding's amount as an option"):
+        assert rule in recipe, rule
+    assert "never cut it on that belief" in lead and "Scope first" in lead
+
+
+def test_promote_says_the_shipped_version_trains_on_the_runs_own_dev_rows():
+    from opentrain.kernel.tools.data import tools
+
+    promote = next(t for t in tools() if t.name == "dataset_promote")
+    assert "trained on everything you held out only to choose the recipe" in promote.description
