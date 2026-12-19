@@ -10,9 +10,10 @@ One file per project, ``<state>/requirements.json``. Each entry is one thing the
   latest is the current one.
 - ``ambiguous``: whether the words can fairly be read more than one way.
 - ``checks``: how the delivered model is tested against the words. Agents add checks; only OpenTrain's own
-  checker records a result (``record_result``): ``check_delivered``, run when the report is built, checks each one
-  that names a recorded metric and a threshold (or "beats the base") against the delivered model's recorded
-  scores, and marks the rest not checkable from the record. A check with no result shows UNVERIFIED.
+  checker records a result (``record_result``): ``check_delivered``, run when the report is built, compares each
+  check that carries a structured ``measure`` (``{metric, op, value}``, op one of < <= > >= or beats_base, value
+  in the recorded metric's own units) with the delivered model's recorded score of that metric. A check in words
+  only needs a judgment and stays UNVERIFIED; its words are never parsed for numbers.
 - ``built``: what each filed recipe builds for these words (``asked_for``/``meant``), so a recipe that builds
   another kind shows as an alternative against the quote, never as the thing asked for. Whether it was built
   "as asked" is read from the checks' results, never from the recipe's own fields.
@@ -162,7 +163,8 @@ def lock(project: Any, chat: str, quote: str, *, by: str, supersedes: str = "") 
 
 
 def note(project: Any, chat: str, key: str, *, by: str, reading: str = "", source: str = "",
-         ambiguous: bool | None = None, check: str = "", opened: bool | None = None) -> dict[str, Any]:
+         ambiguous: bool | None = None, check: str = "", opened: bool | None = None,
+         measure: dict[str, Any] | None = None) -> dict[str, Any]:
     """Add a reading (with its source) and/or a check to an entry. Nothing already there is changed or removed."""
     rec = load(project)
     e = _find(rec, key, chat)
@@ -174,10 +176,12 @@ def note(project: Any, chat: str, key: str, *, by: str, reading: str = "", sourc
                               **({"opened": opened} if opened is not None and source else {})})
     if ambiguous is not None:
         e["ambiguous"] = bool(ambiguous)
-    if check := " ".join(str(check or "").split()):
+    m = _measure(measure) if measure else None
+    check = " ".join(str(check or "").split()) or (f"{m['metric']} {m['op']} {m.get('value', 'base')}" if m else "")
+    if check:
         if check.lower() not in {c["check"].lower() for c in e["checks"]}:
             e["checks"].append({"id": f"{e['id']}.c{len(e['checks']) + 1}", "check": check, "by": by, "at": now,
-                                "result": None, "evidence": ""})
+                                "result": None, "evidence": "", **({"measure": m} if m else {})})
     _save(project, rec)
     return e
 
@@ -236,15 +240,26 @@ def built(project: Any, chat: str, recipe: str, asked_for: dict[str, Any], meant
 # ------------------------------------------------------------------ checking the delivered model
 
 
-_NUMBER = r"(-?\d+(?:\.\d+)?)\s*(%?)"
-_COMPARE = [(re.compile(r"(?:<=|≤|\bat most\b|\bno more than\b|\bnot above\b)\s*" + _NUMBER, re.I), "<="),
-            (re.compile(r"(?:>=|≥|\bat least\b|\bno less than\b|\bnot below\b)\s*" + _NUMBER, re.I), ">="),
-            (re.compile(r"(?:<|\bunder\b|\bbelow\b|\bless than\b|\blower than\b)\s*" + _NUMBER, re.I), "<"),
-            (re.compile(r"(?:>|\bover\b|\babove\b|\bmore than\b|\bhigher than\b|\bgreater than\b|\bexceeds?\b)\s*"
-                        + _NUMBER, re.I), ">")]
-_BEATS = re.compile(r"\b(?:beats?|better than|outperforms?|improves? (?:on|over)|above)\b[^.;]*\bbase", re.I)
-_ROW_METRICS = {"pass rate": "pass_rate", "accuracy": "pass_rate", "score": "mean_score"}
-"""What a per-row test's final records, by the names a check may use."""
+OPS = ("<", "<=", ">", ">=", "beats_base")
+
+
+def _measure(m: Any) -> dict[str, Any]:
+    """A check's structured measure: ``{metric, op, value}`` (``value`` not needed for beats_base)."""
+    if not isinstance(m, dict) or not str(m.get("metric") or "").strip() or m.get("op") not in OPS:
+        raise RequestError(f"measure is {{metric, op, value}}: op one of {', '.join(OPS)}, value a number in the "
+                           "recorded metric's own units (not needed for beats_base)")
+    out = {"metric": " ".join(str(m["metric"]).split()).lower(), "op": m["op"]}
+    if m["op"] != "beats_base":
+        v = m.get("value")
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            raise RequestError("measure.value: a number in the recorded metric's own units")
+        out["value"] = float(v)
+    return out
+
+
+_ROW_METRICS = {"pass rate": "pass_rate", "pass_rate": "pass_rate", "accuracy": "pass_rate", "score": "mean_score",
+                "mean_score": "mean_score"}
+"""What a per-row test's final records, by the names a measure may use."""
 
 
 def _delivered(project: Any, chat: str) -> list[dict[str, Any]]:
@@ -273,46 +288,43 @@ def _delivered(project: Any, chat: str) -> list[dict[str, Any]]:
 
 
 def _metrics(score: dict[str, Any]) -> dict[str, tuple[float, bool | None]]:
-    """A recorded score's metrics by name: (value, higher is better)."""
+    """A recorded score's metrics by name: (value, higher is better, or None when the record does not say)."""
     if score.get("metric"):
-        return {score["metric"].lower(): (float(score["value"]), score.get("higher_is_better"))}
+        hib = score.get("higher_is_better")
+        return {str(score["metric"]).lower(): (float(score["value"]), hib if isinstance(hib, bool) else None)}
     return {name: (float(score[k]), True) for name, k in _ROW_METRICS.items() if score.get(k) is not None}
 
 
-def judge_check(check: str, delivered: list[dict[str, Any]]) -> tuple[str, str]:
+def judge_check(check: Any, delivered: list[dict[str, Any]]) -> tuple[str, str]:
     """One check against the delivered model's recorded scores: (``pass``|``fail``|``unverified``, the numbers).
-    Code reads only a metric the record has named in the check with a threshold, or "beats the base"; anything
-    else needs a judgment and stays unverified, saying so."""
-    words = f" {' '.join(_words(check))} "
+    Only a check's structured ``measure`` is compared, on the recorded metric of exactly that name; a check in
+    words, or a measure no recorded metric matches, stays unverified, saying so."""
+    m = check.get("measure") if isinstance(check, dict) else None
+    if not m:
+        return "unverified", "needs a judgment: this check is in words, with no structured measure"
     if not delivered:
         return "unverified", "not checkable yet: no recorded score of a delivered model (no final scored)"
     for d in delivered:
         mine = _metrics(d["score"])
-        for name, (value, _way) in mine.items():
-            if f" {' '.join(_words(name))} " not in words:
-                continue
-            for rx, op in _COMPARE:
-                if m := rx.search(check):
-                    thr = float(m.group(1)) / (100 if m.group(2) and abs(value) <= 1 else 1)
-                    ok = {"<=": value <= thr, ">=": value >= thr, "<": value < thr, ">": value > thr}[op]
-                    return ("pass" if ok else "fail"), (f"{d['model']} {name} {value:.4g} on {d['test']} "
-                                                        f"(recorded), against {op} {thr:g}")
-        if _BEATS.search(check) and d["bases"] and mine:
-            from opentrain.evals.frozen import better
+        if m["metric"] not in mine:
+            continue
+        value, way = mine[m["metric"]]
+        if m["op"] != "beats_base":
+            thr = m["value"]
+            ok = {"<=": value <= thr, ">=": value >= thr, "<": value < thr, ">": value > thr}[m["op"]]
+            return ("pass" if ok else "fail"), (f"{d['model']} {m['metric']} {value:.4g} on {d['test']} "
+                                                f"(recorded), against {m['op']} {thr:g}")
+        if way is None:
+            return "unverified", f"{m['metric']}: the record does not say whether higher or lower is better"
+        from opentrain.evals.frozen import better
 
-            name = next(iter(mine))  # the test's own metric (a per-row test: its pass rate)
-            value, way = mine[name]
-            res = []
-            for b, s in d["bases"].items():
-                bv = _metrics(s).get(name)
-                if bv is not None:
-                    res.append((b, bv[0], better(value, bv[0], way)))
-            if res and all(r[2] is not None for r in res):
-                ok = all(r[2] for r in res)
-                return ("pass" if ok else "fail"), (f"{d['model']} {name} {value:.4g} on {d['test']} against "
-                                                    + ", ".join(f"{b} {v:.4g}" for b, v, _ in res))
-    return "unverified", ("not checkable from the record: it names no recorded metric with a threshold, nor "
-                          "the base; it needs a judgment (the check agent)")
+        res = [(b, bv[0], better(value, bv[0], way)) for b, s in d["bases"].items()
+               if (bv := _metrics(s).get(m["metric"])) is not None]
+        if res and all(r[2] is not None for r in res):
+            ok = all(r[2] for r in res)
+            return ("pass" if ok else "fail"), (f"{d['model']} {m['metric']} {value:.4g} on {d['test']} against "
+                                                + ", ".join(f"{b} {v:.4g}" for b, v, _ in res))
+    return "unverified", f"no recorded score of the delivered model names the metric {m['metric']!r}"
 
 
 def check_delivered(project: Any, chat: str) -> list[dict[str, Any]]:
@@ -323,7 +335,7 @@ def check_delivered(project: Any, chat: str) -> list[dict[str, Any]]:
     out = []
     for e in entries(project, chat):
         for c in e.get("checks") or []:
-            result, evidence = judge_check(c["check"], delivered)
+            result, evidence = judge_check(c, delivered)
             want = None if result == "unverified" else result
             if want is None and c.get("result") and c.get("checked_by") != "opentrain":
                 out.append(c)  # a judgment recorded by a checker stands where the numbers cannot decide

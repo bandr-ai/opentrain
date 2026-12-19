@@ -272,6 +272,16 @@ def work_item(ctx: ToolContext, id: str, status: str, reason: str = "", evidence
     return {"item": item, "open": w.get("open"), "next_to_try": w.get("next_to_try")}
 
 
+def work_end(ctx: ToolContext, reason: str) -> Any:
+    from opentrain.kernel import worklist
+
+    try:
+        out = worklist.end(ctx.project, ctx.session_id, reason)
+    except worklist.WorkError as exc:
+        raise ToolError(str(exc)) from None
+    return {"ended": out, "note": "Recorded. No more wake-ups for this run unless a new job starts."}
+
+
 def _refuse(fn):
     """Turn the enforcement server's refusals into ToolErrors the model reads."""
     from opentrain.recipes.service import ToolError as McpToolError
@@ -2489,18 +2499,22 @@ def tools() -> list[Tool]:
           "`quote`: their words. Lowering is immediate; raising or removing it (`usd` left out) asks the person "
           "on a card only they answer. No limit unless they give one.",
           S({"usd": {"type": "number"}, "quote": {"type": "string"}}, []), plan_limit, changes_state=True),
-        T("plan_item", "Record what happened to an item of this chat's work list (the filed recipe's parts and its "
-          "ship step; `plan show` lists them). Jobs set statuses themselves: give a paid call `item: <id>` and its "
-          "item runs, then scores or fails with the job; the ship step closes when its run's version is "
-          "registered or shipped. Set not_run, deferred, replaced, inconclusive or failed yourself with a "
-          "one-sentence `reason`; `evidence` refs are optional. scored needs a recorded eval or a succeeded job "
-          "behind it. `built`: what you actually built (\"598 rows, 1 epoch\"), shown beside the plan's numbers. "
+        T("plan_item", "Record what happened to an item of this chat's work list (what the filed recipe proposed "
+          "and its delivery step; `plan show` lists them). Jobs set statuses themselves: give a paid call "
+          "`item: <id>` and its item runs, then is scored (a recorded eval), done (succeeded, no eval) or failed "
+          "with the job; a job is bound only by `item`, never by its name. The delivery step closes when its run's "
+          "version is registered or shipped. Set any status yourself; not_run, deferred, replaced, inconclusive "
+          "and failed take a one-sentence `reason`; `evidence` refs are optional. scored needs a recorded eval or "
+          "a succeeded job behind it. `built`: what you actually built (\"598 rows, 1 epoch\"), shown beside the plan's numbers. "
           "`outcome`: won, lost, kept...; a loss `against` an eval within noise is recorded as inconclusive.",
           S({"id": {"type": "string"}, "status": {"type": "string", "enum": list(STATUSES)},
              "reason": {"type": "string"}, "evidence": {"type": "array", "items": {"type": "string"}},
              "by": {"type": "string"}, "outcome": {"type": "string"}, "against": {"type": "string"},
              "built": {"type": "string"}},
             ["id", "status"]), work_item, changes_state=True),
+        T("plan_end", "End this run yourself, with `reason`: what you judged from the evidence (in your own words). "
+          "OpenTrain stops waking you after the plan is done; a job you start later reopens the run.",
+          S({"reason": {"type": "string"}}, ["reason"]), work_end, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
           "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "
           "cancelled.", S(), plan_show),

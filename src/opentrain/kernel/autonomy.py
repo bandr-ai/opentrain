@@ -11,11 +11,11 @@ In it:
   to make the call and carry on: once, and again only while it keeps asking (``Runner.AUTO_NUDGES`` times a
   chat at most, not per turn). An answer in words to the reminder is a
   decision and ends the turn. Once a version shipped through the gate, or the approved plan has no steps left,
-  the run ends there unless its work list still has open items (the ship step among them) or its own "done" rule
-  is not met: then it is woken with the spend, the room left and what to run next (``work_nudge``), while a
-  spend limit leaves room, or, with no limit, while the last step gained beyond noise (``last_gain``). Replies
-  with no work in them, the agent saying nothing worth trying remains, or the person saying stop end it. A
-  closing offer ("Anything else?") is not a question.
+  the run ends there unless its work list still has open items (the delivery step among them) or its own target
+  is not met: then it is woken with the spend, the room left, what the last step gained and with what interval,
+  what the room buys and what is untried (``work_nudge``), and it decides what is worth running next. It ends when
+  the agent ends it with ``plan end`` and its reason, when replies carry no work, when a spend limit has no room
+  for another measured job, or when the person cancels. A closing offer ("Anything else?") is not a question.
 
 A time limit (``metadata.auto_minutes``, chosen beside the switch: 1h, 4h, 24h, any number of minutes, or none
 for "until done") changes when the run ends. Until ``metadata.auto_until`` (stamped when the mode is turned on in a chat
@@ -32,7 +32,6 @@ is recorded with ``by: autonomous`` so the person can see what was decided for t
 from __future__ import annotations
 
 import fnmatch
-import re
 import time
 from typing import Any
 
@@ -61,8 +60,9 @@ REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are of
           "**Spent:** {spent}\n"
           "**Next:** the one thing you would do next with more time\n"
           "You may add a few short lines after them.")
-WORK_NUDGE = ("Not finished: {room}.{buys}{rule}{ship}{next} Run the next of these now. To end instead, say in one "
-              "sentence what showed that nothing worth trying remains.")
+WORK_NUDGE = ("Run still open: {room}.{buys}{rule}{ship}{next} Given this evidence, what would most improve the "
+              "result next? Run it. If you judge nothing left is worth running, end the run with `plan end` and "
+              "your reason.")
 WORK_REPORT = "\nThe work list, from the record (show it in the report as it stands):\n{lines}"
 
 
@@ -76,19 +76,21 @@ def work_nudge(items: list[dict[str, Any]], left: str, *, buys: str = "", rule: 
     titles += [e["title"] for e in next_up or [] if not any(e["title"] in t for t in titles)]
     return WORK_NUDGE.format(
         room=left, buys=f" {buys.strip()}" if buys and buys.strip() else "", rule=f" {rule}" if rule else "",
-        ship=(" Ship step open: " + "; ".join(f"{i['id']} {i['title']}" for i in ship) + ".") if ship else "",
-        next=(" Next to try: " + "; ".join(titles[:6]) + ("; ..." if len(titles) > 6 else "") + ".") if titles else "")
+        ship=(" Delivery step open: " + "; ".join(f"{i['id']} {i['title']}" for i in ship) + ".") if ship else "",
+        next=(" Untried or open: " + "; ".join(titles) + ".") if titles else "")
 
 
 def room_text(r: dict[str, Any], gain: dict[str, Any] | None = None) -> str:
-    """Spend so far and the room left (``worklist.room``); with no limit, what the last step gained."""
+    """Spend so far and the room left (``worklist.room``), and what the last step gained, with its interval."""
     spent = f"${float(r.get('spent') or 0):.2f} spent"
     if r.get("usd_limit") is not None:
-        return f"{spent}, ${float(r.get('usd_left') or 0):.2f} of the ${float(r['usd_limit']):.2f} limit left"
-    out = f"{spent}, no spend limit"
+        out = f"{spent}, ${float(r.get('usd_left') or 0):.2f} of the ${float(r['usd_limit']):.2f} limit left"
+    else:
+        out = f"{spent}, no spend limit"
     if gain:
+        lo, hi = gain["interval"]
         out += (f"; the last step gained {gain['gain']:+.3f} on {gain['dataset']} "
-                f"({'beyond noise' if gain['beyond'] else 'within noise'})")
+                f"({gain['level']:.0%} interval {lo:+.3f} to {hi:+.3f})")
     return out
 
 
@@ -139,8 +141,13 @@ def last_gain(project: Any, sid: str) -> dict[str, Any] | None:
                 and r.get("target") != new.get("target")]
         if not pool:
             return None
-        old = max(pool, key=lambda r: r["summary"]["mean_score"])
-        t = _paired(new, old)
+        from opentrain.kernel import metric
+
+        higher = metric.higher_better(new)
+        if higher is None:
+            return None  # no record field says which way is better: no gain to claim
+        old = max(pool, key=lambda r: r["summary"]["mean_score"] if higher else -r["summary"]["mean_score"])
+        t = _paired(new, old) if higher else _paired(old, new)
     except Exception:  # noqa: BLE001 - unreadable records: no claim either way
         return None
     if t is None:
@@ -149,46 +156,34 @@ def last_gain(project: Any, sid: str) -> dict[str, Any] | None:
             "dataset": new["dataset"], "eval": new["id"], "against": old["id"]}
 
 
-_RULE = re.compile(r"(?i)(>=|≥|at least|over|above|more than|>)\s*(\d+(?:\.\d+)?)\s*(%|percent\b)?")
-
-
 def target_check(project: Any, sid: str) -> dict[str, Any] | None:
-    """The plan's own "done" read against the record, where it names a score to reach ("≥ 80% on the test",
-    "at least 0.7"): the best recorded score (the final slice's pick when it was scored, else the chat's best
-    eval) against it. None when the rule names no score this can read (a latency, a size) or nothing is scored."""
+    """The plan's structured target (``brief.target``: ``score``, or ``over_base`` resolved against the base's
+    recorded score, with ``direction``) against the score of the model picked on a scored final slice. None when
+    the plan gives no target score or no final is scored yet: the target's words are never parsed, and no other
+    eval stands in for the pick."""
     try:
-        from opentrain.kernel.plan import show
+        from opentrain.evals.frozen import report
+        from opentrain.kernel import metric
+        from opentrain.kernel.plan import resolve_target, show
 
-        done = str(((show(project, sid) or {}).get("brief") or {}).get("done") or "")
-        m = _RULE.search(done)
-        if not m:
+        brief = (show(project, sid) or {}).get("brief") or {}
+        t = resolve_target(project, sid, brief.get("target"))
+        if not isinstance(t, dict) or not isinstance(t.get("score"), (int, float)):
             return None
-        want = float(m.group(2))
-        tail = done[m.end():m.end() + 9].strip().lower()
-        if m.group(3):
-            want /= 100
-        elif want > 1 or re.match(r"(ms|s|sec|seconds?|min|h|hours?|[kmg]b|tokens?|x|×)\b", tail):
-            return None  # a count or a unit (ms, GB, tokens): not a score on the eval scale
         have = None
-        try:
-            from opentrain.evals.frozen import report
-
-            for t in report(project.state, sid)["tests"]:
-                f = t["final"]
-                if f["scored"] and f.get("pick") in f["scores"]:
-                    s = f["scores"][f["pick"]]
-                    have = {"score": s["mean_score"], "eval": s["eval"]}
-        except Exception:  # noqa: BLE001 - the chat's evals below
-            pass
+        for test in report(project.state, sid)["tests"]:
+            f = test["final"]
+            if f["scored"] and f.get("pick") in f["scores"]:
+                s = f["scores"][f["pick"]]
+                have = {"score": s["mean_score"], "eval": s["eval"]}
         if have is None:
-            evals = _chat_evals(project, sid)
-            if not evals:
-                return None
-            top = max(evals, key=lambda r: r["summary"]["mean_score"])
-            have = {"score": top["summary"]["mean_score"], "eval": top["id"]}
+            return None
+        higher = str(t.get("direction") or "higher").lower() != "lower"
+        rule = t.get("text") or (f"{t.get('metric') or 'score'} {'≥' if higher else '≤'} {t['score']:g}")
     except Exception:  # noqa: BLE001 - no check: the report says so in words
         return None
-    return {"rule": done, "want": want, "have": have["score"], "eval": have["eval"], "met": have["score"] >= want}
+    return {"rule": rule, "want": float(t["score"]), "have": have["score"], "eval": have["eval"],
+            "met": metric.meets(float(have["score"]), float(t["score"]), higher)}
 
 
 def rule_unmet(project: Any, sid: str) -> str:

@@ -201,10 +201,10 @@ the model, and lists `options`: choices only a measurement here settles. Reuse a
 run. No paid plan (an eval excepted) or bulk training data (`data label`, `run build`) before it files. \
 Edit: `recipe set`. Say the idea before you spend and whether it held after.
 
-The recipe's parts are your work list (`plan show`). Lean toward trying what research proposed: pilot \
-options cheaply, in parallel, and keep the winners; research can be wrong, so test it (`plan item` records what \
-it showed). Then train the winner properly with what is left (all the data, holdouts kept only to measure \
-too, at the scale the evidence supports); stop only when more will not help, saying what showed it.
+What research proposed to try is your work list (`plan show`). Research can be wrong, so test what could \
+change the result (`plan item` records what it showed). Deliver the strongest validated result that meets \
+their requirements, with whatever training, data or evaluation the evidence says it still needs. To end the \
+run, `plan end` with what you judged.
 
 `run ladder` climbs rungs you pick (prompt, GEPA, SFT, then OPD, rejection or RL), each decided on a dev slice of \
 training rows; the goal stops its rungs, not the run: one plan step of kind ladder. Or run steps yourself \

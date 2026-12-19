@@ -148,8 +148,11 @@ def test_no_line_tells_the_agent_to_stop_early_or_hold_back():
     for gone in ("Finishing early is fine", "A baseline alone can be the answer", "20 rows or fewer",
                  "until the goal is met", "stopping at the goal", "makes every later score meaningless"):
         assert gone not in text, gone
-    for kept in ("train the winner properly with what is left", "the goal stops its rungs, not the run",
+    for gone in ("in parallel, and keep the winners", "all the data, holdouts kept only to measure"):
+        assert gone not in text, gone  # method left to the agent
+    for kept in ("Deliver the strongest validated result", "`plan end` with what you judged",
+                 "the goal stops its rungs, not the run",
                  "Sharing a term, name or topic with the test is fine", "comparisons include noise",
                  "an open model on their GPU account is the better bulk route"):
         assert kept in text, kept
-    assert text.count("Lean toward trying what research proposed") == 1
+    assert "Lean toward trying" not in text

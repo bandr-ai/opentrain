@@ -1,30 +1,27 @@
-"""A chat's work list: every part of the filed recipe as an item, each ending with a status from the record.
+"""A chat's work list: what the filed recipe proposed to try, each item ending with a status from the record.
 
-When a recipe design is filed (``recipe_file``), its parts become items: the main plan, each candidate of each
-open choice (``options``), each data step, the settings, the baseline, the eval, each gap the recipe admits
-(``gaps``: proposed, like an option), every field the executor cannot apply (``not_run(unsupported: <field>)``,
-set by code, so a dropped part is never silent), and last the ship step (kind ``final``): train the chosen setup
-properly, on all the training data (holdouts kept only to measure come back; the sealed final test stays sealed),
-at the scale the evidence supports, and ship it. The agent chooses the order and the method; OpenTrain records
-what happened to each item.
+When a recipe design is filed (``recipe_file``), its parts become items: the main plan (with the numbers its data
+steps and settings plan, so the report can show planned beside built), each candidate of each open choice
+(``options``), each gap the recipe admits (``gaps``), every field the executor cannot apply
+(``not_run(unsupported: <field>)``, set by code, so a dropped part is never silent), and last the delivery step
+(kind ``final``): deliver the strongest validated result that meets the person's requirements. The agent chooses
+the order, the method and whether more training is worth it; OpenTrain records what happened to each item.
 
-Statuses: proposed, running, scored, failed, not_run, replaced, deferred, inconclusive. They are set from what
-ran: a job bound to an item (the call named it with ``item``, or its name, command or settings name it
-unambiguously) makes it running, then scored when the job succeeds or failed when every job it had failed. The
-ship step closes when a job bound to it succeeds and its version is registered or shipped. The agent can also
-move an item (``plan item``): not_run, deferred, replaced, inconclusive or failed with a plain reason, refs
-optional and never checked. The one refusal: ``scored`` with nothing behind it (no bound job that succeeded and
-no recorded eval or succeeded job it names). A loss within noise of what it lost to is recorded as
-``inconclusive``, not as a loss.
+Statuses: proposed, running, done, scored, failed, not_run, replaced, deferred, inconclusive. A job is bound to an
+item only when its call names the item (``item: <id>``, or a plan step exactly one item runs under); a job is
+never matched to an item by its name or command. A bound job makes its item running, then scored when a succeeded
+job of it has a recorded eval, done when it succeeded with no eval, failed when every job it had failed. The
+delivery step closes when a job bound to it succeeds and its version is registered or shipped. The agent can also
+move an item (``plan item``) with a plain reason, refs optional. The one refusal: ``scored`` with no recorded eval
+or succeeded job behind it. A loss within noise of what it lost to is recorded as ``inconclusive``.
 
-Numbers a data step or setting plans (hours, rows, epochs: any count with its word) are kept on the item; when a
-bound job or the agent reports a built number well short of it, the item and the report say "planned X, built Y".
-Information, never a target or a refusal.
+Numbers the recipe plans (hours, rows, epochs: any count with its word) are kept on the main item and shown beside
+what bound jobs or the agent report as built ("planned 50 hours, built 12"). Information, never a target or a
+refusal.
 
 Items left inconclusive, not run or deferred carry into a "next to try" list that the chat's next recipe and
-the project's next chats see. At the end of a run code walks every item: one with no final status shows as
-"not done", and the report's first line says what shipped. Nothing here blocks the run or asks the person
-anything.
+the project's next chats see. At the end of a run the report lists every item with its status. Nothing here
+blocks the run or asks the person anything.
 
 Seams: ``score_exists`` and ``within_noise`` read scores (the scoring work may replace them).
 """
@@ -35,23 +32,20 @@ import re
 import time
 from typing import Any
 
-STATUSES = ("proposed", "running", "scored", "failed", "not_run", "replaced", "deferred", "inconclusive")
-FINAL = ("scored", "failed", "not_run", "replaced", "deferred", "inconclusive")
+STATUSES = ("proposed", "running", "done", "scored", "failed", "not_run", "replaced", "deferred", "inconclusive")
+FINAL = ("done", "scored", "failed", "not_run", "replaced", "deferred", "inconclusive")
 SHIP_DONE = ("scored", "not_run", "replaced", "deferred")
 """What closes the ship step: shipped (scored), or skipped with a sentence. A failed or inconclusive final run
 leaves it open."""
 NEXT = ("inconclusive", "not_run", "deferred")
 """Statuses whose items carry into the "next to try" list."""
 NEEDS_REASON = ("failed", "not_run", "deferred", "replaced", "inconclusive")
-SHORT = 0.7
-"""A built number under this share of the planned one shows as "planned X, built Y"."""
-PLENTY = 0.25
-"""More than this share of the spend limit left is plenty: the hand-over waits until less is left."""
 BIND = "item"
 """The argument a paid call names its work item (or plan step) with, so its job is bound to what launched it."""
-SHIP_TITLE = "train the chosen setup properly and ship it"
-SHIP_DETAIL = ("All the training data, including anything held out only to measure; the sealed final test stays "
-               "sealed (a small dev split for picking checkpoints may stay); at the scale the evidence supports.")
+SHIP_TITLE = "deliver the strongest validated result"
+SHIP_DETAIL = ("The result that best meets the person's requirements on the evidence so far. Whether it needs more "
+               "training, more or different data, or more evaluation first is your call from that evidence; the "
+               "sealed final test stays sealed.")
 
 BINDS = ("dataset_ladder", "dataset_train", "job_start", "sample_run", "rl_update", "prompt_version", "job_command",
          "dataset_eval", "eval_request", "tasks_teach", "dataset_label", "dataset_generate")
@@ -94,6 +88,10 @@ def _short(v: Any, n: int = 160) -> str:
     return v if len(v) <= n else v[: n - 1].rstrip() + "…"
 
 
+_STOP = frozenset("the and for with from into onto this that then than its their them a an of on in to by as at or "
+                  "try main plan data step settings baseline eval gap instead run job model".split())
+"""Words a counted number is not a count of ("3 of", "2 to")."""
+
 _NUM = re.compile(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)([kKmM])?\b\s*([A-Za-z][A-Za-z-]*)")
 _MULT = {"k": 1e3, "m": 1e6}
 
@@ -130,21 +128,6 @@ def _setting_numbers(settings: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-HOLD = re.compile(r"\b(?:hold(?:s|ing)?[- _]?out|held[- _]?out|heldout|holdout)", re.I)
-
-
-def _holdouts(recipe: dict[str, Any]) -> list[str]:
-    """What the recipe holds out to measure (a data step, a setting, an option that says so), never its eval:
-    the ship step lists them to bring back."""
-    t = recipe.get("training") or {}
-    texts = [*map(str, recipe.get("data_steps") or [])]
-    texts += [f"{k}={_flat(v)}" for k, v in (t.get("settings") or recipe.get("settings") or {}).items()]
-    for o in recipe.get("options") or []:
-        texts += [f"{o.get('choice')}: {_flat(v)}" for v in o.get("values") or []]
-    texts += [f"{k}={_flat(v)}" for k, v in (recipe.get("data_recipe") or {}).items()]
-    return list(dict.fromkeys(_short(x, 120) for x in texts if HOLD.search(x)))[:8]
-
-
 def _gaps(recipe: dict[str, Any]) -> list[str]:
     """What the recipe admits it could not confirm (``gaps``, or ``unknowns``), one entry per line or sentence."""
     out: list[str] = []
@@ -153,7 +136,7 @@ def _gaps(recipe: dict[str, Any]) -> list[str]:
         for part in (v if isinstance(v, list) else re.split(r"[\n;]+|(?<=[.!?])\s+", str(v or ""))):
             if (part := _flat(part).strip(" .-*")) and len(part) > 3:
                 out.append(part)
-    return list(dict.fromkeys(out))[:6]
+    return list(dict.fromkeys(out))
 
 
 def items_from(recipe: dict[str, Any], fit: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -169,32 +152,24 @@ def items_from(recipe: dict[str, Any], fit: dict[str, Any] | None = None) -> lis
 
     t = recipe.get("training") or {}
     method, base = t.get("method") or recipe.get("method") or "", recipe.get("base_model") or "the chat's model"
-    add("main", f"Main plan: {method or 'the recipe'} on {base}", t.get("why") or recipe.get("why") or "")
+    settings = t.get("settings") or recipe.get("settings") or {}
+    planned = [n for d in recipe.get("data_steps") or [] for n in numbers(d)] + _setting_numbers(settings)
+    add("main", f"Main plan: {method or 'the recipe'} on {base}", t.get("why") or recipe.get("why") or "",
+        planned=planned)
     for o in recipe.get("options") or []:
         values = o.get("values") or []
         for v in values[1:]:
             add("option", f"Try {o.get('choice')}: {v} (instead of {values[0]})", o.get("compare") or o.get("why") or "",
                 value=_short(v, 80))
-    for s in recipe.get("data_steps") or []:
-        add("data_step", f"Data step: {s}", planned=numbers(s))
-    settings = t.get("settings") or recipe.get("settings") or {}
-    if settings:
-        add("settings", "Settings: " + ", ".join(f"{k}={_flat(v)}" for k, v in settings.items()),
-            planned=_setting_numbers(settings))
-    bl = recipe.get("baseline") or {}
-    if bl.get("option"):
-        add("baseline", f"Baseline: {bl['option']}", bl.get("why") or "")
-    if recipe.get("eval"):
-        add("eval", f"Eval: {recipe['eval']}")
     for g in _gaps(recipe):
-        add("gap", f"Gap: {g}", "the recipe could not confirm this: a cheap probe or pilot settles it")
+        add("gap", f"Gap: {g}", "the recipe could not confirm this")
     for k, v in (recipe.get("unread") or {}).items():
         add("unsupported", f"{k}: {_short(v, 80)}", status="not_run", reason=f"unsupported: {k}", field=k)
     for n in (fit or {}).get("not_applied") or []:
         k = f"settings.{n.get('setting')}"
         add("unsupported", f"{k}: {_short(n.get('value'), 40)}", n.get("why") or "", status="not_run",
             reason=f"unsupported: {k}", field=k)
-    add("final", SHIP_TITLE, SHIP_DETAIL, holdouts=_holdouts(recipe))
+    add("final", SHIP_TITLE, SHIP_DETAIL)
     return out
 
 
@@ -324,12 +299,12 @@ def _built(project: Any, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _short_of(planned: list[dict[str, Any]], built: list[dict[str, Any]]) -> list[str]:
-    """Each planned count the built ones fall well short of, as "planned X, built Y" (the most built of a kind)."""
+    """Each planned count beside the most built of its kind, as "planned X, built Y": information, no cutoff."""
     most: dict[str, float] = {}
     for b in built:
         most[b["what"]] = max(most.get(b["what"], 0), float(b["value"]))
     return [f"planned {p['value']:g} {p['what']}, built {most[p['what']]:g}" for p in planned
-            if p["what"] in most and most[p["what"]] < SHORT * float(p["value"])]
+            if p["what"] in most]
 
 
 def _synced(project: Any, sid: str) -> dict[str, Any] | None:
@@ -373,8 +348,8 @@ def _from_jobs(project: Any, i: dict[str, Any]) -> dict[str, Any]:
         else:
             new.pop("unshipped", None)
     else:
-        status = "scored" if ok else "failed"
-    if status in ("scored", "failed") and i["status"] in ("proposed", "running", "scored", "failed"):
+        status = ("scored" if any(_job_eval(project, j) for j in ok) else "done") if ok else "failed"
+    if status in ("done", "scored", "failed") and i["status"] in ("proposed", "running", "done", "scored", "failed"):
         new["status"] = status
         new["evidence"] = [{"type": "job", "id": j["id"], "state": j.get("state"),
                             **({"eval": ev} if (ev := _job_eval(project, j)) else {})} for j in jobs[-6:]]
@@ -444,10 +419,6 @@ def room(project: Any, sid: str) -> dict[str, Any]:
     return out
 
 
-def low_budget(r: dict[str, Any]) -> bool:
-    return r["usd_limit"] is not None and (r["usd_left"] or 0.0) <= PLENTY * r["usd_limit"]
-
-
 # ---------------------------------------------------------------- moving an item
 
 def update(project: Any, sid: str, item: str, status: str, reason: str = "", evidence: list[Any] | None = None,
@@ -508,9 +479,9 @@ def update(project: Any, sid: str, item: str, status: str, reason: str = "", evi
 
 
 def job_started(project: Any, sid: str, ref: str | None, job_id: str, step: str = "", hint: str = "") -> str | None:
-    """A job started: bound to the work item its call named (``ref``), else to the one its name, command or
-    settings (``hint``) name unambiguously (``infer``), else to nothing. The item is running from then on, even
-    one the agent had set aside. Returns the item's id, or None."""
+    """A job started: bound to the work item its call named (``ref``: the item's id, or a plan step exactly one
+    item runs under), else to nothing. A job's name or command never binds it (``hint`` is unused, kept for
+    callers). The item is running from then on, even one the agent had set aside. Returns the item's id, or None."""
     from opentrain.kernel.store import lock_for
 
     root = _root(project, sid)
@@ -518,7 +489,8 @@ def job_started(project: Any, sid: str, ref: str | None, job_id: str, step: str 
         rec = record(project, sid)
         items = (rec or {}).get("items") or []
         if not any(i["id"] == ref for i in items):
-            ref = infer(items, hint)
+            under = [i["id"] for i in items if ref and i.get("step") == ref]
+            ref = under[0] if len(under) == 1 else None
         it = next((i for i in items if i["id"] == ref), None)
         if it is None:
             return None
@@ -528,58 +500,6 @@ def job_started(project: Any, sid: str, ref: str | None, job_id: str, step: str 
             new["status"] = "running"
         project.store.update("work", rec["id"], {"items": [new if i["id"] == ref else i for i in items]})
         return ref
-
-
-_STOP = frozenset("the and for with from into onto this that then than its their them a an of on in to by as at or "
-                  "try main plan data step settings baseline eval gap instead run job model".split())
-
-
-def _keywords(text: str) -> set[str]:
-    return {w for w in re.findall(r"[a-z0-9][a-z0-9._/-]*", str(text or "").lower()) if w not in _STOP and
-            (len(w) > 2 or any(c.isdigit() for c in w))}
-
-
-SHIP_WORDS = re.compile(r"\b(?:final|full)[ _-](?:run|model|train\w*)\b|\bship\b", re.I)
-"""What names the ship step in a job's name or command ("final run", "full_train", "ship"); "final test" does
-not."""
-
-
-def infer(items: list[dict[str, Any]], hint: str) -> str | None:
-    """The one work item a job's name, command or settings point at, or None when none or several do. An item's
-    id written as a word ("w3") names it. Otherwise an option is named by its candidate value (every word of
-    it in the hint); the ship step by "final run", "full model", "ship" and the like; any other item by most of
-    its title's words (at least two). One option that matches beats
-    the general items; two that match, or two general ones, bind nothing."""
-    text = str(hint or "")
-    if not text.strip():
-        return None
-    ids = {i["id"] for i in items}
-    said = {m for m in re.findall(r"\bw\d+\b", text.lower()) if m in ids}
-    if len(said) == 1:
-        return said.pop()
-    if said:
-        return None
-    words = _keywords(text)
-    opts, rest = [], []
-    for i in items:
-        if i.get("kind") == "unsupported":
-            continue
-        if i.get("kind") == "option":
-            want = _keywords(i.get("value") or "")
-            if want and want <= words:
-                opts.append(i["id"])
-            continue
-        if i.get("kind") == "final":
-            if SHIP_WORDS.search(text):
-                rest.append(i["id"])
-            continue
-        want = _keywords(i["title"].split(":", 1)[-1])
-        hit = want & words
-        if len(hit) >= 2 and len(hit) >= 0.6 * len(want):
-            rest.append(i["id"])
-    if opts:
-        return opts[0] if len(opts) == 1 else None
-    return rest[0] if len(rest) == 1 else None
 
 
 def step_for(project: Any, sid: str, ref: str | None) -> str | None:
@@ -593,23 +513,46 @@ def step_for(project: Any, sid: str, ref: str | None) -> str | None:
 
 # ---------------------------------------------------------------- the end of a run
 
+def _newest_job(project: Any, sid: str) -> str | None:
+    root = _root(project, sid)
+    chat = {root} | {x["id"] for x in project.store.find("session", parent_id=root)}
+    return next((j["id"] for j in project.store.find("job", newest_first=True) if j.get("session_id") in chat), None)
+
+
+def end(project: Any, sid: str, reason: str) -> dict[str, Any]:
+    """The agent ends the run, in its own words: no more wake-ups until a job of the chat starts after it."""
+    from opentrain.kernel.store import lock_for
+
+    reason = _short(reason, 400)
+    if not reason:
+        raise WorkError("To end the run, say why in a sentence (`reason`)")
+    with lock_for(f"work:{_root(project, sid)}"):
+        rec = record(project, sid)
+        if rec is None:
+            raise WorkError("this chat has no work list yet: there is no run to end")
+        out = {"reason": reason, "at": time.time(), "after_job": _newest_job(project, sid)}
+        project.store.update("work", rec["id"], {"ended": out})
+        return out
+
+
+def ended(project: Any, sid: str) -> dict[str, Any] | None:
+    """The agent's own end of the run, unless a job of the chat started since."""
+    e = (record(project, sid) or {}).get("ended")
+    return e if e and e.get("after_job") == _newest_job(project, sid) else None
+
+
 def open_items(project: Any, sid: str) -> list[dict[str, Any]]:
     """Items with no outcome yet; the ship step stays among them until it is shipped or skipped."""
     return [i for i in (_synced(project, sid) or {}).get("items") or [] if not done(i)]
 
 
-def _lower(project: Any, sid: str, ev: dict[str, Any]) -> bool:
-    """Lower is better for this eval: its own record says so, or the plan's "done" target does."""
-    for d in (ev, ev.get("grader") if isinstance(ev.get("grader"), dict) else {}, ev.get("summary") or {}):
-        if str(d.get("direction") or "").lower() == "lower" or d.get("lower_is_better") is True:
-            return True
+def _target(project: Any, sid: str) -> Any:
     try:
         from opentrain.kernel.plan import show
 
-        target = ((show(project, sid) or {}).get("brief") or {}).get("done") or {}
-        return isinstance(target, dict) and target.get("direction") == "lower"
-    except Exception:  # noqa: BLE001 - no plan: higher is better
-        return False
+        return ((show(project, sid) or {}).get("brief") or {}).get("target")
+    except Exception:  # noqa: BLE001 - no plan
+        return None
 
 
 def _test(ev: dict[str, Any]) -> tuple[Any, ...]:
@@ -617,66 +560,65 @@ def _test(ev: dict[str, Any]) -> tuple[Any, ...]:
     return (ev.get("dataset"), ev.get("split"), ev.get("test") or ev.get("slice"), ev.get("heldout_sha"))
 
 
-def best(project: Any, sid: str) -> dict[str, Any] | None:
-    """The best usable result so far: among the scored items' evals on the same test (the test most of them were
-    scored on, the newest on a tie), the one that scored best, higher or lower as the metric reads."""
-    found: list[tuple[dict[str, Any], dict[str, Any], float]] = []
+def best(project: Any, sid: str) -> list[dict[str, Any]]:
+    """The leading scored result on each test the scored items were measured on, newest test first. One per test:
+    which test matters is the agent's and the person's call, so none is chosen here. A test whose direction no
+    record field gives (``kernel.metric``) lists its newest result, marked ``direction: unknown``."""
+    from opentrain.kernel import metric
+
+    target = _target(project, sid)
+    by_test: dict[tuple[Any, ...], list[tuple[dict[str, Any], dict[str, Any], float]]] = {}
     for i in (_synced(project, sid) or {}).get("items") or []:
         if i["status"] != "scored":
             continue
         for e in i.get("evidence") or []:
             ev = score_exists(project, e.get("eval") or e["id"]) if e["type"] in ("eval", "job") else None
-            score = ((ev or {}).get("summary") or {}).get("mean_score")
-            if isinstance(score, (int, float)) and not isinstance(score, bool):
-                found.append((i, ev, float(score)))
-    if not found:
-        return None
-    tests: dict[tuple[Any, ...], list[Any]] = {}
-    for f in found:
-        tests.setdefault(_test(f[1]), []).append(f)
-    same = max(tests.values(), key=lambda fs: (len(fs), max(float(f[1].get("time") or 0) for f in fs)))
-    sign = -1.0 if _lower(project, sid, same[0][1]) else 1.0
-    i, ev, score = max(same, key=lambda f: sign * f[2])
-    return {"item": i["id"], "title": i["title"], "eval": ev["id"], "target": ev.get("target"), "mean_score": score}
+            if ev is not None and (v := metric.value(ev)) is not None:
+                by_test.setdefault(_test(ev), []).append((i, ev, v))
+    out = []
+    for found in by_test.values():
+        higher = metric.higher_better(found[0][1], target)
+        if higher is None:
+            i, ev, v = max(found, key=lambda f: float(f[1].get("time") or 0))
+        else:
+            i, ev, v = max(found, key=lambda f: f[2] if higher else -f[2])
+        out.append({"item": i["id"], "title": i["title"], "eval": ev["id"], "dataset": ev.get("dataset"),
+                    "target": ev.get("target"), "mean_score": v, "time": float(ev.get("time") or 0),
+                    **({"direction": "unknown"} if higher is None else {})})
+    return sorted(out, key=lambda r: -r["time"])
+
+
+def _best_text(tops: list[dict[str, Any]]) -> str:
+    return "; ".join(f"{t['target']} {t['mean_score']:.4g} on {t['dataset']} ({t['title']}, eval {t['eval']}"
+                     + (", direction unknown" if t.get("direction") else "") + ")" for t in tops[:6])
 
 
 def hand_over(project: Any, sid: str, why: str) -> dict[str, Any] | None:
-    """Budget or time is running out: the best usable result so far is what is handed over, labelled as such
-    (only the label when nothing is scored yet). Recorded on the work list."""
+    """Budget or time is running out: the best usable result on each test so far is recorded and labelled as such
+    (only the label when nothing is scored yet)."""
     rec = record(project, sid)
     if rec is None:
         return None
-    top = best(project, sid)
-    label = (f"Best usable result so far ({why}): {top['title']}, {top['target']} scored {top['mean_score']:.3f} "
-             f"(eval {top['eval']})" if top else f"Best usable result so far ({why}): nothing scored yet")
-    out = {"label": label, "why": why, "at": time.time(), **({"best": top} if top else {})}
+    tops = best(project, sid)
+    label = (f"Best usable results so far ({why}): {_best_text(tops)}" if tops else
+             f"Best usable result so far ({why}): nothing scored yet")
+    out = {"label": label, "why": why, "at": time.time(), **({"best": tops} if tops else {})}
     project.store.update("work", rec["id"], {"handed_over": out})
     return out
 
 
-def _bring_back(project: Any, sid: str, it: dict[str, Any]) -> list[str]:
-    """What the ship step brings back into training: the recipe's and the plan's measurement holdouts, and each
-    training dataset's held-out share."""
-    out = list(it.get("holdouts") or [])
-    try:
-        from opentrain.kernel.plan import show
-
-        for s in (show(project, sid) or {}).get("steps") or []:
-            text = f"{s.get('label') or ''} {s.get('note') or ''}"
-            if s.get("kind") != "eval" and HOLD.search(text):
-                out.append(_short(text, 120))
-    except Exception:  # noqa: BLE001 - no plan
-        pass
+def _held_back(project: Any) -> list[str]:
+    """A fact for the delivery step: the share of each training dataset held out on import (the Trainfile)."""
     try:
         from opentrain.kernel.trainfile import for_project
 
         share = for_project(project.directory).heldout_fraction
         if share:
-            out.append(f"the {share:.0%} of each training dataset held out on import, unless that dataset is the "
-                       "final test")
+            return [f"{share:.0%} of each training dataset is held out on import (not trained on) unless that "
+                    "dataset is the final test"]
     except Exception:  # noqa: BLE001 - no Trainfile here
         pass
-    return list(dict.fromkeys(out))
+    return []
 
 
 def shown(project: Any, sid: str) -> dict[str, Any] | None:
@@ -692,8 +634,8 @@ def shown(project: Any, sid: str) -> dict[str, Any] | None:
         row = {k: i[k] for k in keys if i.get(k)} | {"done": done(i)}
         if i.get("kind") == "final":
             row["detail"] = i.get("detail") or SHIP_DETAIL
-            if back := _bring_back(project, sid, i):
-                row["bring_back"] = back
+            if back := _held_back(project):
+                row["held_back"] = back
         items.append(row)
     return {"recipe": rec.get("recipe"), "items": items, "open": sum(1 for i in items if not i["done"]),
             "next_to_try": next_to_try(project, sid), **({"handed_over": rec["handed_over"]}
@@ -706,9 +648,9 @@ def shipped_line(project: Any, sid: str, w: dict[str, Any]) -> str:
     if ship is None:
         return ""
     if ship["status"] == "scored":
-        return "Shipped: final run" + (f" ({ship['version']})" if ship.get("version") else "")
-    top = best(project, sid)
-    pilot = f"pilot {top['item']} {top['title']}" if top else "no scored pilot"
+        return "Delivered: delivery step" + (f" ({ship['version']})" if ship.get("version") else "")
+    tops = best(project, sid)
+    pilot = f"best so far: {_best_text(tops[:2])}" if tops else "nothing scored"
     if ship["done"]:
         why = ship.get("reason") or ship["status"]
     else:
@@ -716,7 +658,7 @@ def shipped_line(project: Any, sid: str, w: dict[str, Any]) -> str:
                else "it is still running",
                "failed": "the final run failed", "inconclusive": ship.get("reason") or "inconclusive"
                }.get(ship["status"], "not started")
-    return f"Shipped: {pilot}; final run not done: {why}"
+    return f"Delivered: {pilot}; delivery step not done: {why}"
 
 
 def report_lines(project: Any, sid: str) -> list[str]:
@@ -745,11 +687,6 @@ def left_text(r: dict[str, Any]) -> str:
     if r["usd_limit"] is not None:
         return f"${r['usd_left'] or 0:.2f} of the ${r['usd_limit']:.2f} limit left"
     return f"${r['spent']:.2f} spent, no spend limit"
-
-
-def has_room(r: dict[str, Any]) -> bool:
-    """Budget and time are not about to run out."""
-    return not low_budget(r) and not (r["seconds_left"] is not None and r["seconds_left"] <= 0)
 
 
 def bind_tools(reg: Any) -> None:

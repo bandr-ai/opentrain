@@ -902,7 +902,7 @@ def against_quotes(ctx, r: D.Recipe, chat: str) -> list[str]:
 
 
 def request_lock(ctx, quote: str = "", reading: str = "", source: str = "", ambiguous: Any = None,
-                 check: str = "", supersedes: str = "") -> Any:
+                 check: str = "", supersedes: str = "", measure: Any = None) -> Any:
     """Lock the person's words on the request record, or add a reading (with its source) or a check to a locked
     quote. A quote is never rewritten or removed; a later message of theirs can replace it (``supersedes``)."""
     chat = _chat(ctx)
@@ -918,9 +918,9 @@ def request_lock(ctx, quote: str = "", reading: str = "", source: str = "", ambi
         opened = was_opened(source, _shown(ctx, chat))
     try:
         e = REQ.lock(ctx.project, chat, quote, by=by, supersedes=supersedes)
-        if reading or check or amb is not None:
+        if reading or check or measure or amb is not None:
             e = REQ.note(ctx.project, chat, e["id"], by=by, reading=reading, source=source.strip(),
-                         ambiguous=amb, check=check, opened=opened)
+                         ambiguous=amb, check=check, opened=opened, measure=measure)
     except REQ.RequestError as exc:
         raise ToolError(f"Not recorded: {exc}.") from None
     nudge = ""
@@ -1525,10 +1525,15 @@ def tools() -> list[Tool]:
           "`quote`: their words, copied from one of their messages (checked; never rewritten or removed); "
           "`reading`: what you take them to mean; `source`: where that reading came from (a model card, paper or "
           "docs you opened; plain words need none); `ambiguous`: true when they can fairly be read more than one "
-          "way; `check`: how the delivered model will be tested against them; `supersedes`: the entry a later "
-          "message of theirs replaces. No quote: the record, with asked versus built.",
+          "way; `check`: how the delivered model will be tested against them, in words; `measure`: the same check "
+          "as numbers OpenTrain compares itself ({metric: the recorded metric's name, op: < <= > >= or beats_base, "
+          "value: in that metric's own units}); `supersedes`: the entry a later message of theirs replaces. No "
+          "quote: the record, with asked versus built.",
           S({"quote": {"type": "string"}, "reading": {"type": "string"}, "source": {"type": "string"},
-             "ambiguous": {"type": "boolean"}, "check": {"type": "string"}, "supersedes": {"type": "string"}}, []),
+             "ambiguous": {"type": "boolean"}, "check": {"type": "string"}, "supersedes": {"type": "string"},
+             "measure": {"type": "object", "properties": {
+                 "metric": {"type": "string"}, "op": {"type": "string", "enum": ["<", "<=", ">", ">=", "beats_base"]},
+                 "value": {"type": "number"}}, "required": ["metric", "op"]}}, []),
           request_lock, title=lambda a: "request: " + (a.get("quote") or "record")[:60]),
         T("recipe_show", "The recipe designed for this chat and what the run has used of it.", S({}, []), recipe_show),
         T("recipe_fit", "How this chat's recipe runs here: the settings that reach the trainer and those that do not, "

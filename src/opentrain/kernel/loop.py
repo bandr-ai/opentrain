@@ -385,17 +385,16 @@ class Runner:
 
     WORK_NUDGES = 24  # per chat: wake-ups after the plan's steps are done (a cap, so it is never endless)
     WORK_IDLE = 2  # wake-ups in a row answered with no work in them: the run ends
-    ROOM_FLOOR = 0.05  # share of a spend limit under which no room is left
 
     def _work_nudge(self, turn: Turn) -> bool:
-        """The plan's steps are done (or a version shipped), but the work list has open items (the ship step
-        among them) or the plan's own "done" rule is not met by the record. The agent is woken with the spend,
-        the room left, what it buys and what to run next while there is room: with a spend limit, until less than
-        ``ROOM_FLOOR`` of it is left; with no limit, while the last step gained beyond noise (``autonomy.last_gain``;
-        after a flat step only the ship step stays open). It ends when the agent answers ``WORK_IDLE`` wake-ups in
-        a row with no work, says in a sentence that nothing worth trying remains, or the person says stop; and at
-        ``WORK_NUDGES`` a chat. Out of room with a limit, the best usable result so far is handed over, labelled.
-        When the run ends the work list is shown as the record has it."""
+        """The plan's steps are done (or a version shipped), but the work list has open items (the delivery step
+        among them) or the plan's structured target is not met by the record. The agent is woken with the spend,
+        the room left, what the last step gained with its interval, what the room buys and what is untried, and
+        decides what is worth running. It ends when the agent ends it (``plan end``, with its reason, recorded),
+        answers ``WORK_IDLE`` wake-ups in a row with no work, when a spend limit has no room for another measured
+        job, at ``WORK_NUDGES`` a chat, or when the person cancels. Out of room with a limit, the best usable
+        result on each test so far is recorded, labelled. When the run ends the work list is shown as the record
+        has it. Nothing here reads the agent's or the person's words."""
         from opentrain.kernel import autonomy, worklist
         from opentrain.kernel.plan import root_session
 
@@ -406,21 +405,19 @@ class Runner:
             turn.idle = turn.idle + 1 if self._declined(turn) else 0
             left = worklist.open_items(self.project, sid)
             r = worklist.room(self.project, sid)
-            gain = autonomy.last_gain(self.project, sid) if r["usd_limit"] is None else None
-            room = self._room_left(r) and not (gain is not None and not gain["beyond"])
+            room = self._room_left(r)
             rule = autonomy.rule_unmet(self.project, sid)
-            if not room and r["usd_limit"] is None:
-                left = [i for i in left if i.get("kind") == "final"]  # flat gains: only the ship step is left
-            open_work = bool(left) or (bool(rule) and room)
+            open_work = bool(left) or bool(rule)
             given = int((self.project.session(sid).get("metadata") or {}).get("work_nudges") or 0)
-            if open_work and r["usd_limit"] is not None and not self._room_left(r):
-                worklist.hand_over(self.project, sid, "the budget is nearly spent")
-            elif (open_work and given < self.WORK_NUDGES and turn.idle < self.WORK_IDLE
-                  and not self._said_nothing_left(turn) and not self._person_said_stop(sid)
+            if open_work and not room and r["usd_limit"] is not None:
+                worklist.hand_over(self.project, sid, "the spend limit has no room for another job")
+            elif (open_work and room and given < self.WORK_NUDGES and turn.idle < self.WORK_IDLE
+                  and not worklist.ended(self.project, sid)
                   and not self._working(sid) and not self._waiting_on_person(sid)):
                 self.store.update("session", sid, {"metadata": {"work_nudges": given + 1}})
+                gain = autonomy.last_gain(self.project, sid)
                 text = autonomy.work_nudge(left, autonomy.room_text(r, gain), buys=autonomy.buys(self.project, sid),
-                                           rule=rule, next_up=worklist.next_to_try(self.project, sid) if room else [])
+                                           rule=rule, next_up=worklist.next_to_try(self.project, sid))
                 return self._remind(turn, text, hidden=True)
             self._work_report(sid)
         except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
@@ -428,37 +425,20 @@ class Runner:
         return False
 
     def _room_left(self, r: dict[str, Any]) -> bool:
-        """Budget and time are left (``worklist.room``): no spend limit, or more than ``ROOM_FLOOR`` of it."""
+        """Time is left, and with a spend limit, enough of it for the cheapest kind of job this project has
+        measured (any amount above zero before anything is measured). No share of the limit is a cutoff."""
         if r.get("seconds_left") is not None and r["seconds_left"] <= 0:
             return False
-        return r.get("usd_limit") is None or float(r.get("usd_left") or 0) > self.ROOM_FLOOR * float(r["usd_limit"])
+        if r.get("usd_limit") is None:
+            return True
+        left = float(r.get("usd_left") or 0)
+        try:
+            from opentrain.kernel.costs import measured
 
-    # the agent saying, in a plain sentence, that nothing worth trying remains
-    NOTHING_LEFT = re.compile(r"(?i)\bnothing\b[^.;]{0,40}\b(worth trying|left to try|more to try|else to try|"
-                              r"worth running)\b")
-
-    def _said_nothing_left(self, turn: Turn) -> bool:
-        text = turn.text
-        if not text.strip() and turn.message_id:
-            parts = [p for p in self.store.find("part", session_id=turn.session_id)
-                     if p.get("message_id") == turn.message_id and p.get("type") == "text"]
-            text = parts[-1].get("text", "") if parts else ""
-        return bool(self.NOTHING_LEFT.search(text or ""))
-
-    # a short message of the person's that tells the run to stop ("stop", "that's enough, wrap up")
-    STOP_SAID = re.compile(r"(?i)(?<!n't )(?<!not )(?<!never )\b(stop|halt|that'?s enough|enough for now|"
-                           r"wrap (it )?up|no more)\b")
-
-    def _person_said_stop(self, sid: str) -> bool:
-        """The person's newest message is a short explicit stop: that always ends the run."""
-        for m in self.store.find("message", session_id=sid, newest_first=True, limit=200):
-            if m.get("role") != "user":
-                continue
-            said = m["said"] if "said" in m else " ".join(
-                p.get("text") or "" for p in self.store.find("part", session_id=sid)
-                if p.get("message_id") == m["id"] and p.get("type") == "text")
-            return len(said.split()) <= 12 and bool(self.STOP_SAID.search(said))
-        return False
+            costs = [m["usd"] for m in measured(self.project).values() if m.get("usd")]
+        except Exception:  # noqa: BLE001 - nothing measured: any room counts
+            costs = []
+        return left >= min(costs) if costs else left > 0
 
     def _work_report(self, sid: str) -> None:
         """The work list as the record has it (every item and its status, then what is next to try), once per

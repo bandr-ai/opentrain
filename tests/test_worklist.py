@@ -1,4 +1,4 @@
-"""The work list: every part of a filed recipe gets an item, and every item ends with a status the record backs."""
+"""The work list: what a filed recipe proposed to try gets an item, and every item ends with a status the record backs."""
 
 from __future__ import annotations
 
@@ -37,19 +37,20 @@ def _say(p, text):
     p.store.create("part", {"session_id": "ses_a", "message_id": m["id"], "type": "text", "text": text})
 
 
-def test_every_part_of_the_recipe_is_an_item_and_unsupported_fields_are_not_run(tmp_path):
+def test_what_the_recipe_proposes_is_an_item_and_unsupported_fields_are_not_run(tmp_path):
     p = _project(tmp_path)
     fit = {"not_applied": [{"setting": "num_generations", "value": 8, "why": "not on this trainer"}]}
     w = worklist.build(p, "ses_a", RECIPE, fit)
     kinds = [(i["kind"], i["status"]) for i in w["items"]]
-    assert kinds == [("main", "proposed"), ("option", "proposed"), ("option", "proposed"), ("data_step", "proposed"),
-                     ("settings", "proposed"), ("baseline", "proposed"), ("eval", "proposed"),
+    # data steps, settings, the baseline and the eval run anyway: they are not items to tick off
+    assert kinds == [("main", "proposed"), ("option", "proposed"), ("option", "proposed"),
                      ("unsupported", "not_run"), ("unsupported", "not_run"), ("final", "proposed")]
-    assert w["items"][7]["reason"] == "unsupported: training.reward"
-    assert w["items"][8]["reason"] == "unsupported: settings.num_generations"
-    assert w["items"][9]["title"] == worklist.SHIP_TITLE
+    assert w["items"][3]["reason"] == "unsupported: training.reward"
+    assert w["items"][4]["reason"] == "unsupported: settings.num_generations"
+    assert w["items"][5]["title"] == worklist.SHIP_TITLE
+    assert "all the" not in worklist.SHIP_DETAIL.lower()  # the delivery step prescribes no method or data share
     lines = worklist.report_lines(p, "ses_a")
-    assert lines[0] == "Shipped: no scored pilot; final run not done: not started"
+    assert lines[0] == "Delivered: nothing scored; delivery step not done: not started"
     assert "w1 Main plan: sft on org/base: not done" in lines[2]
     assert any("not_run (unsupported: training.reward)" in ln for ln in lines)
 
@@ -80,8 +81,9 @@ def test_scored_needs_something_behind_it_and_nothing_else_needs_proof(tmp_path)
     it = worklist.update(p, "ses_a", "w3", "deferred", reason="budget", evidence=["spend", "said:whatever"])
     assert it["status"] == "deferred" and [e["type"] for e in it["evidence"]] == ["note", "note"]
     assert worklist.update(p, "ses_a", "w4", "replaced", reason="their own rows are better")["status"] == "replaced"
-    assert worklist.update(p, "ses_a", "w5", "failed", reason="the trainer rejected the setting")["status"] == "failed"
-    assert worklist.update(p, "ses_a", "w6", "inconclusive", reason="too few rows to tell")["status"] == "inconclusive"
+    assert worklist.update(p, "ses_a", "w1", "failed", reason="the trainer rejected the setting")["status"] == "failed"
+    assert worklist.update(p, "ses_a", "w5", "inconclusive", reason="too few rows to tell")["status"] == "inconclusive"
+    assert worklist.update(p, "ses_a", "w2", "done")["status"] == "done"  # done needs no reason
 
 
 def test_statuses_follow_the_jobs_bound_to_each_item(tmp_path):
@@ -97,23 +99,22 @@ def test_statuses_follow_the_jobs_bound_to_each_item(tmp_path):
     bad = p.store.create("job", {"session_id": "ses_a", "kind": "train", "state": "failed"})
     worklist.job_started(p, "ses_a", "w3", bad["id"])
     assert worklist.shown(p, "ses_a")["items"][2]["status"] == "failed"
-    # an item the agent set aside runs again when a job of its starts
-    worklist.update(p, "ses_a", "w4", "deferred", reason="later")
+    # an item the agent set aside runs again when a job of its starts; a success with no eval is done, not scored
+    worklist.update(p, "ses_a", "w1", "deferred", reason="later")
     again = p.store.create("job", {"session_id": "ses_a", "kind": "command", "state": "succeeded"})
-    worklist.job_started(p, "ses_a", "w4", again["id"])
-    assert worklist.shown(p, "ses_a")["items"][3]["status"] == "scored"
+    worklist.job_started(p, "ses_a", "w1", again["id"])
+    assert worklist.shown(p, "ses_a")["items"][0]["status"] == "done"
     # a bound job that succeeded is enough for the agent's own scored
-    assert worklist.update(p, "ses_a", "w4", "scored", outcome="kept")["status"] == "scored"
+    assert worklist.update(p, "ses_a", "w1", "scored", outcome="kept")["status"] == "scored"
 
 
-def test_the_ship_step_closes_on_a_registered_version_or_a_sentence(tmp_path):
+def test_the_delivery_step_closes_on_a_registered_version_or_a_sentence(tmp_path):
     from opentrain.evals.registry import Registry
 
     p = _project(tmp_path)
-    worklist.build(p, "ses_a", {**RECIPE, "data_steps": ["hold out 80 terms to measure transfer", "generate rows"]})
+    worklist.build(p, "ses_a", RECIPE)
     final = worklist.shown(p, "ses_a")["items"][-1]
-    assert final["kind"] == "final" and not final["done"]
-    assert final["bring_back"] == ["hold out 80 terms to measure transfer"]
+    assert final["kind"] == "final" and not final["done"] and "bring_back" not in final
     assert final["id"] in [i["id"] for i in worklist.open_items(p, "ses_a")]
     job = p.store.create("job", {"session_id": "ses_a", "kind": "train", "state": "succeeded"})
     worklist.job_started(p, "ses_a", final["id"], job["id"])
@@ -123,36 +124,34 @@ def test_the_ship_step_closes_on_a_registered_version_or_a_sentence(tmp_path):
                               training_job_id=job["id"])
     final = worklist.shown(p, "ses_a")["items"][-1]
     assert final["status"] == "scored" and final["done"] and final["version"] == v.version
-    assert worklist.report_lines(p, "ses_a")[0] == f"Shipped: final run ({v.version})"
+    assert worklist.report_lines(p, "ses_a")[0] == f"Delivered: delivery step ({v.version})"
 
 
-def test_a_skipped_ship_step_says_the_pilot_and_why(tmp_path):
+def test_a_skipped_delivery_step_says_the_best_so_far_and_why(tmp_path):
     p = _project(tmp_path)
     worklist.build(p, "ses_a", RECIPE)
     _eval(p, "eval_a", 0.6)
     worklist.update(p, "ses_a", "w2", "scored", evidence=["eval_a"])
     final = worklist.shown(p, "ses_a")["items"][-1]["id"]
-    worklist.update(p, "ses_a", final, "not_run", reason="plateaued at two sizes")
+    worklist.update(p, "ses_a", final, "not_run", reason="the pilot is the best model: more data hurt it")
     assert final not in [i["id"] for i in worklist.open_items(p, "ses_a")]
-    assert worklist.report_lines(p, "ses_a")[0] == ("Shipped: pilot w2 Try base model: org/other (instead of "
-                                                     "org/base); final run not done: plateaued at two sizes")
+    line = worklist.report_lines(p, "ses_a")[0]
+    assert line.startswith("Delivered: best so far: eval_a 0.6 on d (Try base model: org/other")
+    assert line.endswith("delivery step not done: the pilot is the best model: more data hurt it")
 
 
-def test_a_job_binds_to_the_item_its_name_or_command_names_and_nothing_else(tmp_path):
+def test_a_job_binds_only_to_the_item_its_call_names_never_by_its_name_or_command(tmp_path):
     p = _project(tmp_path)
-    items = worklist.build(p, "ses_a", RECIPE)["items"]
-    assert worklist.infer(items, "python train.py --base other/family") == "w3"  # an option by its value
-    assert worklist.infer(items, "rerun of w4 with more rows") == "w4"  # an id written as a word
-    assert worklist.infer(items, "w2 vs w3") is None  # two ids: ambiguous
-    assert worklist.infer(items, "org/other then other/family") is None  # two options: ambiguous
-    assert worklist.infer(items, "generate rows with a big teacher") == "w4"  # most of a data step's words
-    assert worklist.infer(items, "the final run, all the data") == items[-1]["id"]
-    assert worklist.infer(items, "score v3 on the final test") is None
-    assert worklist.infer(items, "python sweep.py") is None
+    worklist.build(p, "ses_a", RECIPE)
+    assert not hasattr(worklist, "infer")
     job = p.store.create("job", {"session_id": "ses_a", "kind": "command", "state": "running"})
-    assert worklist.job_started(p, "ses_a", None, job["id"], hint="python sweep.py") is None
+    # a command naming an option's value, a final run, or an item id binds nothing
+    for hint in ("python train.py --base other/family", "the final run, all the data", "rerun of w3"):
+        assert worklist.job_started(p, "ses_a", None, job["id"], hint=hint) is None
     assert all(not i["jobs"] for i in worklist.record(p, "ses_a")["items"])
-    assert worklist.job_started(p, "ses_a", "s2", job["id"], hint="python t.py --base org/other") == "w2"
+    assert worklist.job_started(p, "ses_a", "w2", job["id"]) == "w2"
+    # a plan step binds the one item that runs under it, and nothing when none or several do
+    assert worklist.job_started(p, "ses_a", "s9", job["id"]) is None
 
 
 def test_planned_numbers_show_beside_what_was_built(tmp_path):
@@ -160,15 +159,15 @@ def test_planned_numbers_show_beside_what_was_built(tmp_path):
     recipe = {**RECIPE, "data_steps": ["generate 2,000 rows with a teacher"],
               "training": {**RECIPE["training"], "settings": {"lr": 1e-4, "epochs": 3}}}
     worklist.build(p, "ses_a", recipe)
-    items = worklist.record(p, "ses_a")["items"]
-    assert items[3]["planned"] == [{"what": "row", "value": 2000}]
-    assert items[4]["planned"] == [{"what": "epoch", "value": 3}]  # lr is a rate, not an amount
+    main = worklist.record(p, "ses_a")["items"][0]
+    assert main["planned"] == [{"what": "row", "value": 2000}, {"what": "epoch", "value": 3}]  # lr is a rate
     job = p.store.create("job", {"session_id": "ses_a", "kind": "command", "state": "succeeded",
-                                 "result": {"rows": 598}})
-    worklist.job_started(p, "ses_a", "w4", job["id"])
-    assert worklist.shown(p, "ses_a")["items"][3]["short"] == ["planned 2000 row, built 598"]
-    it = worklist.update(p, "ses_a", "w5", "scored", evidence=[job["id"]], built="1 epoch")
-    assert it["short"] == ["planned 3 epoch, built 1"]
+                                 "result": {"rows": 1990}})
+    worklist.job_started(p, "ses_a", "w1", job["id"])
+    # shown whatever the gap: information, no cutoff
+    assert worklist.shown(p, "ses_a")["items"][0]["short"] == ["planned 2000 row, built 1990"]
+    it = worklist.update(p, "ses_a", "w1", "scored", evidence=[job["id"]], built="1 epoch")
+    assert it["short"] == ["planned 2000 row, built 1990", "planned 3 epoch, built 1"]
     assert any("planned 3 epoch, built 1" in ln for ln in worklist.report_lines(p, "ses_a"))
 
 
@@ -180,19 +179,24 @@ def test_gaps_the_recipe_admits_become_proposed_items(tmp_path):
                                                          ("Gap: Label noise not measured", "proposed")]
 
 
-def test_best_compares_one_test_and_respects_lower_is_better(tmp_path):
+def test_best_lists_each_tests_leader_and_reads_direction_from_the_record(tmp_path):
     p = _project(tmp_path)
     worklist.build(p, "ses_a", RECIPE)
     d = p.state / "evals"
     d.mkdir(parents=True, exist_ok=True)
-    for eid, ds, score, t in (("eval_a", "test", 0.30, 1), ("eval_b", "test", 0.20, 2), ("eval_c", "other", 0.01, 3)):
+    recs = (("eval_a", "test", 0.30, 1, {"direction": "lower"}), ("eval_b", "test", 0.20, 2, {"direction": "lower"}),
+            # a scorer-command test: its own higher_is_better says lower is better (a word error rate)
+            ("eval_c", "wer", 9.0, 3, {"summary_extra": {"metric": "wer", "higher_is_better": False}}),
+            ("eval_d", "wer", 4.0, 4, {"summary_extra": {"metric": "wer", "higher_is_better": False}}))
+    for eid, ds, score, t, extra in recs:
+        summary = {"mean_score": score, **extra.pop("summary_extra", {})}
         (d / f"{eid}.json").write_text(json.dumps({"id": eid, "dataset": ds, "target": eid, "split": "heldout",
-                                                   "direction": "lower", "time": t,
-                                                   "summary": {"mean_score": score}, "rows": []}))
-    for item, eid in (("w1", "eval_a"), ("w2", "eval_b"), ("w3", "eval_c")):
+                                                   "time": t, "summary": summary, "rows": [], **extra}))
+    for item, eid in (("w1", "eval_a"), ("w2", "eval_b"), ("w3", "eval_c"), ("w5", "eval_d")):
         worklist.update(p, "ses_a", item, "scored", evidence=[eid])
-    top = worklist.best(p, "ses_a")
-    assert top["item"] == "w2" and top["mean_score"] == 0.20  # lower wins, and the other test's 0.01 is not compared
+    tops = {t["dataset"]: t for t in worklist.best(p, "ses_a")}
+    assert tops["test"]["eval"] == "eval_b" and tops["wer"]["eval"] == "eval_d"  # lower wins on both
+    assert [t["dataset"] for t in worklist.best(p, "ses_a")] == ["wer", "test"]  # one per test, none chosen
 
 
 def test_a_loss_within_noise_is_inconclusive_and_carries_to_next_to_try(tmp_path, monkeypatch):
@@ -221,7 +225,9 @@ def test_the_best_scored_result_is_handed_over_labelled(tmp_path):
     worklist.update(p, "ses_a", "w1", "scored", evidence=["eval_a"])
     worklist.update(p, "ses_a", "w2", "scored", evidence=["eval_b"])
     out = worklist.hand_over(p, "ses_a", "the time limit was reached")
-    assert out["best"]["item"] == "w2" and out["label"].startswith("Best usable result so far")
+    # _eval records carry no direction field: nothing says which is better, so the newest is listed, marked
+    assert out["best"][0]["direction"] == "unknown"
+    assert out["label"].startswith("Best usable results so far") and "direction unknown" in out["label"]
     assert out["label"] in worklist.report_lines(p, "ses_a")
 
 

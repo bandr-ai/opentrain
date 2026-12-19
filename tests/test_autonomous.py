@@ -347,7 +347,7 @@ def test_a_finished_plan_with_research_items_open_gets_encouraged_then_ends_with
                                 "options": [{"choice": "data", "values": ["a", "b"]}]})
     _run(c, s["id"], "go")
     nudges = _synthetic(c, s["id"])
-    assert len(nudges) == 2 and all(n.startswith("Not finished: $0.00 spent, no spend limit") for n in nudges)
+    assert len(nudges) == 2 and all(n.startswith("Run still open: $0.00 spent, no spend limit") for n in nudges)
     assert all("record why" not in n.lower() for n in nudges)
     notes = [m["parts"][0]["text"] for m in c.get(f"/api/session/{s['id']}/message") if m.get("agent") == "system"]
     assert notes and "w2 Try data: b (instead of a): not done" in notes[-1]

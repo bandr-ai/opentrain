@@ -74,8 +74,8 @@ clips it, `recipe chat` reads their messages in full.
 Don't assume you know what an unfamiliar term in their words means (a named model kind, method or metric):
 look it up, and cite where the reading came from (`recipe request` records it on their quote, with a check the
 delivered model can be tested by). Research can misread them too, so a reading carries its source and a check.
-You may propose another kind than their words name: record it as an alternative next to their quote, not as
-what they asked for.
+Build the kind their words name. Another kind the evidence favours may be added as an alternative beside it,
+recorded next to their quote, never in its place.
 
 If the evidence says something they named will likely fail, keep it and say so in `gaps`, once, with the
 source.
@@ -167,8 +167,8 @@ It is the recipe that runs, not a description of one.
   of the agent's own is for what none of them can do, and the recipe says what that is.
 - `options`: `{choice, values, why, compare}` for each choice a measurement settles (see above). `compare` says
   the cheap check that tells them apart (the base models' scores with the best prompt on dev rows, a short run
-  on each data build, measured steps per second). A sourced number the lead's review changed stays here as a
-  pilot option next to the lead's value ("12 h vs 50 h, +$2").
+  on each data build, measured steps per second). A sourced number the lead's review changed stays here as an
+  option next to the lead's value, each with its price.
 - `eval`: held-out data and the score that says it worked.
 - `alternatives`: what you considered and did not pick, and why.
 - `suggest_model`: optional, `{model, why, url}`: another model the evidence favours.

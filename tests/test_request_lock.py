@@ -194,9 +194,15 @@ def test_each_check_runs_against_the_delivered_models_recorded_scores(tmp_path):
     _said(ctx, "make my scorer better than the base model and keep the error rate under 20%")
     p, chat = ctx.project, ctx.session_id
     e = REQ.lock(p, chat, "make my scorer better than the base model", by="main")
-    for check in ("error rate under 20%", "beats the base model", "error rate below 0.05",
-                  "answers read naturally"):
-        e = REQ.note(p, chat, e["id"], by="recipe", check=check)
+    for check, measure in (("error rate under 20%", {"metric": "error rate", "op": "<", "value": 0.2}),
+                           ("beats the base model", {"metric": "error rate", "op": "beats_base"}),
+                           ("error rate below 0.05", {"metric": "error rate", "op": "<", "value": 0.05}),
+                           ("answers read naturally", None),
+                           # words alone are never parsed for numbers, even when they name a threshold
+                           ("error rate at most 0.5", None)):
+        e = REQ.note(p, chat, e["id"], by="recipe", check=check, measure=measure)
+    with pytest.raises(REQ.RequestError, match="op one of"):
+        REQ.note(p, chat, e["id"], by="recipe", measure={"metric": "error rate", "op": "under", "value": 20})
     state = p.state
     (tmp_path / "s.py").write_text("import json,os\nwho=os.environ['OPENTRAIN_CANDIDATE']\nprint(json.dumps("
                                    "{'metric':'error rate','value':{'v2':0.12}.get(who,0.3),'higher_is_better':False}))")
@@ -211,5 +217,6 @@ def test_each_check_runs_against_the_delivered_models_recorded_scores(tmp_path):
     assert "error rate under 20%: PASS (v2 error rate 0.12" in line and "against < 0.2" in line
     assert "beats the base model: PASS (v2 error rate 0.12 on test_" in line and "base 0.3" in line
     assert "error rate below 0.05: FAIL" in line
-    assert "answers read naturally: UNVERIFIED (not checkable from the record" in line
+    assert "answers read naturally: UNVERIFIED (needs a judgment" in line
+    assert "error rate at most 0.5: UNVERIFIED (needs a judgment" in line
     assert "as asked" not in line  # no recipe filed: nothing claims it was built as asked
