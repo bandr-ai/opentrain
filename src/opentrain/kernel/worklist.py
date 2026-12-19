@@ -344,7 +344,9 @@ def _from_jobs(project: Any, i: dict[str, Any]) -> dict[str, Any]:
         status = "running"
     elif i.get("kind") == "final":
         shipped = next((v for j in reversed(ok) if (v := _registered(project, j))), None)
-        status = "scored" if shipped else ("running" if ok else "failed")
+        # registered is not evaluated: scored only when an eval of it is recorded, else done (delivered, no eval)
+        status = (("scored" if any(_job_eval(project, j) for j in ok) else "done") if shipped
+                  else ("running" if ok else "failed"))
         if shipped:
             new["version"] = shipped
         if ok and not shipped:

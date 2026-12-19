@@ -123,7 +123,12 @@ def test_the_delivery_step_closes_on_a_registered_version_or_a_sentence(tmp_path
     v = Registry(p.state).add(run_id=None, base_model="org/base", backend="modal", checkpoint="c",
                               training_job_id=job["id"])
     final = worklist.shown(p, "ses_a")["items"][-1]
-    assert final["status"] == "scored" and final["done"] and final["version"] == v.version
+    # registered is not evaluated: delivered and closed, never "scored" without an eval of it
+    assert final["status"] == "done" and final["done"] and final["version"] == v.version
+    assert worklist.report_lines(p, "ses_a")[0] == f"Delivered: delivery step ({v.version}), with no eval of it recorded"
+    p.store.update("job", job["id"], {"result": {"eval": "eval_final"}})  # an eval of it recorded: scored
+    final = worklist.shown(p, "ses_a")["items"][-1]
+    assert final["status"] == "scored" and final["version"] == v.version
     assert worklist.report_lines(p, "ses_a")[0] == f"Delivered: delivery step ({v.version})"
 
 
