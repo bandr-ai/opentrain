@@ -208,6 +208,8 @@ class ModalWatch:
         self.named: set[str] = set()  # app ids and deployed names the job's own output printed
         self.unsure: set[str] = set()  # apps that appeared while other jobs ran too
         self.checked = 0.0
+        self.busy_s = 0.0  # seconds, as sampled at each check, that an app it claimed had containers running
+        self.sampled_at: float | None = None
 
     def start(self) -> ModalWatch:
         apps = _modal_apps()
@@ -236,6 +238,7 @@ class ModalWatch:
             return []
         self.checked = time.time()
         apps = _modal_apps() or []
+        self._sample(apps)
         reg = registry()
         new = []
         for a in apps:
@@ -259,6 +262,16 @@ class ModalWatch:
                      "real bill replaces the estimate")
         return new
 
+    def _sample(self, apps: list[dict[str, Any]]) -> None:
+        """Add the time since the last look to ``busy_s`` when an app this job claimed had containers running
+        (Modal's ``tasks``): what Modal bills, as near as a look a minute can tell."""
+        now = time.time()
+        if self.sampled_at is not None and self.claimed:
+            mine = [a for a in apps if a.get("app_id") in self.claimed]
+            if any(_tasks(a) > 0 for a in mine):
+                self.busy_s += now - self.sampled_at
+        self.sampled_at = now
+
     def finish(self) -> list[str]:
         """The job ended: claim what is left, and say which of its apps still run (leftovers until stopped)."""
         self.check(force=True)
@@ -277,6 +290,13 @@ class ModalWatch:
 
 
 # ---------------------------------------------------------------- stopping, per provider
+
+
+def _tasks(app: dict[str, Any]) -> int:
+    try:
+        return int(str(app.get("tasks") or 0).strip() or 0)
+    except ValueError:
+        return 0
 
 
 def app_not_found(out: str, app_id: str) -> bool:
