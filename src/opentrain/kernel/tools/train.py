@@ -146,16 +146,21 @@ def _metered(job: JobContext, tf: Any, served: bool) -> Any:
     return job.meter(rate(gpus))
 
 
-def _plan_link(ctx: ToolContext, step: str, job: dict[str, Any]) -> None:
-    """The job joins the plan step it runs under and the work item the call named (``item``), if any."""
+def _plan_link(ctx: ToolContext, step: str | None, job: dict[str, Any], hint: str = "") -> None:
+    """The job joins the plan step it runs under (if any) and a work item: the one the call named (``item``),
+    else the one its title, settings or ``hint`` (a command) name unambiguously, else none."""
     from opentrain.kernel.plan import link
 
     if step:
         link(ctx.project, ctx.session_id, step, job["id"])
-    if item := getattr(ctx, "for_item", None):
-        from opentrain.kernel import worklist
+    from opentrain.kernel import worklist
 
-        worklist.job_started(ctx.project, ctx.session_id, item, job["id"], step or "")
+    try:
+        said = " ".join(str(x) for x in (job.get("title"), job.get("settings"), hint) if x)
+        worklist.job_started(ctx.project, ctx.session_id, getattr(ctx, "for_item", None), job["id"], step or "",
+                             hint=said)
+    except Exception as exc:  # noqa: BLE001 - a record beside the job: never a reason the launch fails
+        logging.getLogger("opentrain").warning("work item binding failed: %s", exc)
 
 
 def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: str = "", change: str = "",
@@ -245,12 +250,12 @@ def plan_show(ctx: ToolContext) -> Any:
 
 
 def work_item(ctx: ToolContext, id: str, status: str, reason: str = "", evidence: list[str] | None = None,
-              by: str = "", outcome: str = "", against: str = "") -> Any:
+              by: str = "", outcome: str = "", against: str = "", built: str = "") -> Any:
     from opentrain.kernel import worklist
 
     try:
         item = worklist.update(ctx.project, ctx.session_id, id, status, reason=reason, evidence=evidence, by=by,
-                               outcome=outcome, against=against)
+                               outcome=outcome, against=against, built=built)
     except worklist.WorkError as exc:
         raise ToolError(str(exc)) from None
     w = worklist.shown(ctx.project, ctx.session_id) or {}
@@ -2474,19 +2479,17 @@ def tools() -> list[Tool]:
           "`quote`: their words. Lowering is immediate; raising or removing it (`usd` left out) asks the person "
           "on a card only they answer. No limit unless they give one.",
           S({"usd": {"type": "number"}, "quote": {"type": "string"}}, []), plan_limit, changes_state=True),
-        T("plan_item", "Record what happened to an item of this chat's work list (the filed recipe's parts: its "
-          "main plan, each option, data steps, settings, baseline, eval; `plan show` lists them). status: running, "
-          "scored, failed, not_run, deferred, replaced, inconclusive. `evidence`: what it rests on, as eval:<id>, "
-          "job:<id>, item:<id> (a scored pilot), said:<the person's words>, spend (little of the limit left), time "
-          "(near the time limit). Scored and inconclusive need the eval or job that scored it, failed the job that "
-          "failed. not_run, deferred and replaced need a reason and evidence: your judgment (redundant, a pilot "
-          "already covers it) is yours, cited to the result it comes from; replaced also says `by` what. Research "
-          "can be wrong: a quick pilot and its score is the way to disagree. `outcome`: won, lost, kept...; a loss "
-          "`against` an eval within noise is recorded as inconclusive and stays on the next-to-try list. To bind a "
-          "paid call's job to an item, give that call `item: <id>`.",
+        T("plan_item", "Record what happened to an item of this chat's work list (the filed recipe's parts and its "
+          "ship step; `plan show` lists them). Jobs set statuses themselves: give a paid call `item: <id>` and its "
+          "item runs, then scores or fails with the job; the ship step closes when its run's version is "
+          "registered or shipped. Set not_run, deferred, replaced, inconclusive or failed yourself with a "
+          "one-sentence `reason`; `evidence` refs are optional. scored needs a recorded eval or a succeeded job "
+          "behind it. `built`: what you actually built (\"598 rows, 1 epoch\"), shown beside the plan's numbers. "
+          "`outcome`: won, lost, kept...; a loss `against` an eval within noise is recorded as inconclusive.",
           S({"id": {"type": "string"}, "status": {"type": "string", "enum": list(STATUSES)},
              "reason": {"type": "string"}, "evidence": {"type": "array", "items": {"type": "string"}},
-             "by": {"type": "string"}, "outcome": {"type": "string"}, "against": {"type": "string"}},
+             "by": {"type": "string"}, "outcome": {"type": "string"}, "against": {"type": "string"},
+             "built": {"type": "string"}},
             ["id", "status"]), work_item, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
           "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "
