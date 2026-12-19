@@ -1244,7 +1244,7 @@ class Runner:
             result = await run(tool, ctx, args, begin)
             if not tool.verbatim:  # its own words name operations: say them as verbs
                 result = ToolResult(speak(result.output), title=result.title, metadata=result.metadata)
-            if result.metadata.get("error"):
+            if result.metadata.get("error") or result.metadata.get("wall"):  # a wall in shell output counts too
                 note = self._failed(turn, name, args, result.output)
             else:
                 note = turn.guard.record(name, args, result.output, failed=False)
@@ -1267,8 +1267,9 @@ class Runner:
 
     def _failed(self, turn: Turn, name: str, args: dict[str, Any], error: str) -> str | None:
         """A failed call, recorded with the guard. What rides on its result: the guard's note (a cycle, a streak
-        of the same failure), and when the failure is a missing key, tool or dependency, the other routes this
-        machine has (``walls.hint``), once per kind of wall per turn. Advice only: nothing is refused for it."""
+        of the same failure), and when the failure is a missing key, tool or dependency (shell output included,
+        ``walls.shell_wall``), the other routes this machine has (``walls.hint``), once per kind of wall per turn.
+        Advice only: nothing is refused for it."""
         from opentrain.kernel import walls
 
         notes = [turn.guard.record(name, args, error, failed=True)]

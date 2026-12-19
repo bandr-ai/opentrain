@@ -779,13 +779,57 @@ def _stats(res: Any, max_columns: int = 12) -> dict[str, Any]:
     return out
 
 
+def _named(asked: str | None, names: list[str]) -> str | None:
+    """The asked config or split among ``names``: exact, else the one that differs only in case, else as asked
+    (the viewer then says it does not exist); None when nothing was asked."""
+    if not asked:
+        return None
+    if asked in names:
+        return asked
+    return next((n for n in names if n.lower() == asked.lower()), asked)
+
+
+_WHERE_EQ = re.compile(r"""["`]?(\w+)["`]?\s*(?:==?|\bi?like\b|\bin\b)\s*\(?\s*'([^']*)'""", re.I)
+
+
+def _no_match(where: str | None, looked: dict[str, Any], others: dict[str, Any], configs: list[str],
+              splits: list[str], summary: dict[str, Any]) -> str:
+    """One line for a search or filter that matched nothing: what was looked at, and where else to look."""
+    at = f"config {looked['config']!r}, split {looked['split']!r}"
+    if looked.get("rows") is not None:
+        at += f" ({looked['rows']} rows)"
+    line = f"Matched nothing in {at}"
+    if looked.get("partial"):
+        line += ", and the viewer indexed only the first part of that split, so later rows were not searched"
+    hits = {k: v for k, v in others.items() if v}
+    if hits:
+        line += "; the same filter matches rows in " + ", ".join(f"config {k!r} ({v} rows)" for k, v in hits.items())
+    tries = []
+    if rest := [s for s in splits if s != looked["split"]]:
+        tries.append("other splits: " + ", ".join(rest))
+    if rest := [n for n in configs if n != looked["config"] and n not in hits]:
+        tries.append(("other configs: " + ", ".join(rest))[:300])
+    for col, val in _WHERE_EQ.findall(where or ""):
+        seen = (summary.get(col) or {}).get("values") or {}
+        if same := [v for v in seen if str(v).lower() == val.lower() and str(v) != val]:
+            tries.append(f"{col!r} holds {same[0]!r} here (case differs)")
+        elif seen and val not in seen:
+            tries.append(f"common {col!r} values here: " + ", ".join(map(str, list(seen)[:6])))
+    return line + (". Try " + "; ".join(tries) if tries else "") + \
+        ". No match here does not mean the dataset has no such rows."
+
+
 def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: str | None = None,
             query: str | None = None, where: str | None = None, stats: bool = True) -> dict[str, Any]:
     """Before importing: the start of the card, configs and splits with row counts and columns,
     whether the viewer can search and filter rows, and three example rows. ``query`` searches the rows'
     text, ``where`` filters them (SQL-like: ``"resolved"=1 AND "lang"='en'``); each gives the count that
-    match and a few of them. ``stats`` adds the common values of small categorical columns. Every part
-    but the schema is optional: one that fails says so and the rest still shows."""
+    match and a few of them, and the config, split and rows it looked at. A filter that matches nothing is
+    tried on up to three other configs that have the same columns, and the result says where else to look
+    (other configs and splits, a value that differs only in case, a viewer index that covers only the first
+    part of a large split): the default config of a dataset with many is often not the one holding the rows.
+    ``stats`` adds the common values of small categorical columns. Every part but the schema is optional:
+    one that fails says so and the rest still shows."""
     q = urllib.parse.quote
     dataset = dataset.strip().strip("/")
     d = q(dataset)
@@ -801,14 +845,20 @@ def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: 
         raise DatasetError(f"Hugging Face shows nothing for {dataset!r} ({why})")
     sizes = {(s.get("config"), s.get("split")): s.get("num_rows")
              for s in ((meta.get("size") or {}).get("size") or {}).get("splits") or []}
-    configs = {name: {"splits": {k: sizes.get((name, k), v.get("num_examples")) for k, v in (c.get("splits") or {}).items()},
-                      "columns": {k: _dtype(v) for k, v in (c.get("features") or {}).items()}}
-               for name, c in list(info.items())[:8]}
-    if len(info) > 8:
-        configs["…"] = {"more_configs": len(info) - 8}
-    first = config if config in info else next(iter(info))
+
+    def described(name: str) -> dict[str, Any]:
+        c = info.get(name) or {}
+        return {"splits": {k: sizes.get((name, k), v.get("num_examples")) for k, v in (c.get("splits") or {}).items()},
+                "columns": {k: _dtype(v) for k, v in (c.get("features") or {}).items()}}
+
+    names = list(info)
+    first = _named(config, names) or names[0]
+    shown = names[:8] if first in names[:8] or first not in info else [*names[:7], first]
+    configs = {name: described(name) for name in shown}
+    if len(names) > len(shown):
+        configs["…"] = {"more_configs": len(names) - len(shown), "names": [n for n in names if n not in shown][:40]}
     splits = configs.get(first, {}).get("splits") or {}
-    split = split if split in splits else ("train" if "train" in splits else next(iter(splits), "train"))
+    split = _named(split, list(splits)) or ("train" if "train" in splits else next(iter(splits), "train"))
     valid = meta.get("valid") or {}
     hub = meta.get("hub") or {}
     out: dict[str, Any] = {
@@ -817,7 +867,15 @@ def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: 
         "modified": (hub.get("lastModified") or "")[:10],
         "viewer": {k: bool(valid.get(k)) for k in ("preview", "search", "filter", "statistics")} if valid else None,
         "configs": configs, "card": card_excerpt(meta.get("card"))}
-    base = f"dataset={d}&config={q(first)}&split={q(split)}"
+    if config and first not in info:
+        out["config_note"] = f"no config {config!r} is listed; configs: {', '.join(names)[:300]}"
+    if (meta.get("info") or {}).get("pending") or (meta.get("info") or {}).get("failed"):
+        out["configs_not_ready"] = [*(meta["info"].get("pending") or []), *(meta["info"].get("failed") or [])][:20]
+
+    def at(cfg: str, spl: str) -> str:
+        return f"dataset={d}&config={q(cfg)}&split={q(spl)}"
+
+    base = at(first, split)
     calls = {"rows": f"{HF_ROWS}/first-rows?{base}"}
     if query:
         calls["search"] = f"{HF_ROWS}/search?{base}&query={q(query)}&offset=0&length=3"
@@ -838,16 +896,29 @@ def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: 
         except DatasetError as exc:
             failed["rows"] = str(exc)
     out["sample"] = {"config": first, "split": split, "rows": sample}
-    for key in ("search", "filter"):
-        if key in rows:
-            res = rows[key] or {}
-            out[key] = {("query" if key == "search" else "where"): query if key == "search" else where,
-                        "matching_rows": res.get("num_rows_total"),
-                        "rows": [_cells(r["row"], 200) for r in (res.get("rows") or [])[:3]]}
-            if res.get("error"):
-                out[key]["error"] = str(res["error"])[:200]
     if "stats" in rows:
         out["columns_summary"] = _stats(rows["stats"])
+    for key in ("search", "filter"):
+        if key not in rows:
+            continue
+        res = rows[key] or {}
+        looked = {"config": first, "split": split, "rows": splits.get(split),
+                  **({"partial": True} if res.get("partial") else {})}
+        out[key] = {("query" if key == "search" else "where"): query if key == "search" else where,
+                    "matching_rows": res.get("num_rows_total"), "looked_at": looked,
+                    "rows": [_cells(r["row"], 200) for r in (res.get("rows") or [])[:3]]}
+        if res.get("error"):
+            out[key]["error"] = str(res["error"])[:200]
+        if not res.get("num_rows_total"):
+            others: dict[str, Any] = {}
+            if key == "filter":  # the same filter on up to three other configs that have its columns, a row each
+                cols = set(re.findall(r'"(\w+)"', where or "")) or set(described(first)["columns"])
+                alt = [n for n in names if n != first and set(described(n)["columns"]) >= cols][:3]
+                tried, _ = _parallel({n: f"{HF_ROWS}/filter?{at(n, _named(split, list(described(n)['splits'])) or split)}"
+                                         f"&where={q(where or '')}&offset=0&length=1" for n in alt}, slow, 95)
+                others = {n: (r or {}).get("num_rows_total") for n, r in tried.items()}
+            out[key]["no_match"] = _no_match(where if key == "filter" else None, looked, others, names, list(splits),
+                                             out.get("columns_summary") or {})
     if failed:
         out["unavailable"] = {k: v[:200] for k, v in failed.items()}
     return out
