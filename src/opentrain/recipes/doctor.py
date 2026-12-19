@@ -500,7 +500,7 @@ def rule_failure(s: Signals) -> Finding | None:
     f = t.get("failure") or {}
     if t.get("state") != "failed" or f.get("kind") in (None, "infrastructure", "other"):
         return None
-    kind = "infrastructure" if f["kind"] in ("cold_start", "refused") else "setup"
+    kind = "infrastructure" if f["kind"] in ("cold_start", "refused", "connection") else "setup"
     return Finding(f"failed_{f['kind']}", kind,
                    f"The training job failed: {f['kind'].replace('_', ' ')}. The run says nothing about the recipe.",
                    {"evidence": f.get("evidence"), "error": str(t.get("error") or "")[:160]},
@@ -508,15 +508,15 @@ def rule_failure(s: Signals) -> Finding | None:
 
 
 def rule_smoke_gate(s: Signals) -> Finding | None:
-    """10. Two full runs failed in a row and no smoke run has passed since: the next full run is refused."""
+    """10. Two full runs failed in a row and no smoke run has passed since: the facts, as advice (``smoke_gate``)."""
     from opentrain.kernel.failures import smoke_gate
 
     why = smoke_gate(s.train_jobs)
     if not why:
         return None
     return Finding("needs_smoke_run", "setup", why, {"training_jobs": len(s.train_jobs)},
-                   "job_start (or dataset_train) with smoke=true and the run's own settings; once it passes, the "
-                   "full run.", [], PRIORITY["setup"] + 4)
+                   "a smoke run is job_start (or dataset_train) with smoke=true and the run's own settings.",
+                   [], PRIORITY["setup"] + 4)
 
 
 RULES = (rule_setup, rule_format, rule_budget, rule_failure, rule_smoke_gate, rule_infrastructure, rule_flaky,

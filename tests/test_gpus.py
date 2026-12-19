@@ -787,3 +787,14 @@ def test_concurrent_job_updates_never_lose_each_others_fields(tmp_path):
     for t in threads:
         t.join()
     assert {k: store.load(jid)[k] for k in "abcd"} == {k: 99 for k in "abcd"}
+
+
+def test_a_home_of_its_own_keeps_its_own_gpu_registry(tmp_path, monkeypatch):
+    from opentrain.serve import gpus
+
+    monkeypatch.delenv("OPENTRAIN_GPUS_FILE", raising=False)
+    monkeypatch.setenv("OPENTRAIN_HOME", str(tmp_path / "bench-home"))
+    assert gpus._path() == tmp_path / "bench-home" / "gpus.json"
+    monkeypatch.delenv("OPENTRAIN_HOME")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    assert gpus._path() == tmp_path / "data" / "opentrain" / "gpus.json"  # the default home: as before

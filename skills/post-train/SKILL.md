@@ -1,6 +1,6 @@
 ---
 name: train/post-train
-description: The method for any post-training run, coding agents first. Own the loop, measure before training, one change per run, read every run. Which method when (SFT on good traces with a public warm start, keep-what-passes, on-policy distillation, multi-turn GRPO), roughly how many verified tasks each needs, and how to tell a real gain, a weak run and a broken one apart. Load before planning, launching or judging any training run.
+description: The method for any post-training run, coding agents first. Own the loop, measure before training, try the open choices when there is time, read every run. Which method when (SFT on good traces with a public warm start, keep-what-passes, on-policy distillation, multi-turn GRPO), roughly how many verified tasks each needs, and how to tell a real gain, a weak run and a broken one apart. Load before planning, launching or judging any training run.
 ---
 
 # train/post-train
@@ -12,7 +12,7 @@ skill result printed. `read` the one the moment needs; each cites its sources:
 
 | File | Read it when |
 | --- | --- |
-| `references/recipes.md` | choosing or changing settings: LoRA rank, learning rate by model size, epochs, batch, max tokens; what our own runs measured |
+| `references/recipes.md` | choosing or changing settings: LoRA rank, learning rate, epochs, batch, max tokens; what our own runs measured |
 | `references/students.md` | picking the student: sizes, where each trains, context, price |
 | `references/eval.md` | before claiming anything: sealed split rules, intervals at a given N, regressions, a general-skill check |
 | `references/debug.md` | a run ended short: broken vs weak, mapped to `eval doctor` findings and their fixes |
@@ -23,14 +23,14 @@ skill result printed. `read` the one the moment needs; each cites its sources:
   run worked because it ended, or a setting is right because it is the default.
 - **Eval first.** Before any training spend, know the sealed set that measures the goal and how many
   tasks it holds. Under ~15 sealed tasks no gain can be told from luck; mine more first.
-- **Baseline before training.** Score the untrained student on the sealed set. If it is already good
-  enough, say so and stop. A gain is only ever measured against this number, on the same tasks.
-- **Smoke before scale.** Three tasks, one attempt each, cents: the model serves, the box builds, the
-  tests grade, the attempts edit files. Most failed runs fail here, cheaply.
-- **One change per run.** Data, method, a setting, or the student: one, written with `recipe set` before
-  the run, with what should move and how you will know. Two changes at once teach nothing.
+- **Baseline before training.** Score the untrained student on the sealed set. A gain is only ever measured against this number, on the same tasks.
+- **Smoke runs.** Three tasks, one attempt each, cents: shows the model serves, the box builds, the
+  tests grade, the attempts edit files. Most failed runs failed at one of these.
+- **Know what each run tests.** Before it starts, write what should move and how you will know (`recipe set`).
+  A run that changes one thing says what that thing did; one that changes several cannot tell which change
+  helped: say so.
 - **Watch every run.** After launch: did it start, are the first steps sane (loss falling, not NaN, the
-  example count and settings you meant)? After it ends: `eval doctor`, then read two or three attempts
+  example count and settings you meant)? After it ends: `eval doctor`, then read attempts
   (`tasks attempt`). Numbers say whether to look; trajectories say why (skill train/trajectory-audit).
 - **Skeptical both ways.** A jump of a few tasks is usually noise; so is a drop. A surprising win gets
   the same scrutiny as a loss: contamination, a verifier that passes too much, a changed eval setting.
@@ -38,7 +38,7 @@ skill result printed. `read` the one the moment needs; each cites its sources:
 
 ## The training ladder (coding agents)
 
-Climb only as far as the result needs. Each rung needs more verified tasks, more compute, and a
+Each rung needs more verified tasks, more compute, and a
 student that already does something right. Numbers are the papers' own, on SWE-bench Verified.
 
 | Rung | Learns from | Needs | Evidence |
@@ -50,17 +50,20 @@ student that already does something right. Numbers are the papers' own, on SWE-b
 | 4. Multi-turn GRPO | reward = the task's tests, on whole agent episodes in containers | thousands of container-proven tasks; a policy that passes some; days of GPUs | DeepSWE: 4.5k R2E-Gym tasks, Qwen3-32B from 23% to 42.2%, 64 H100s for 6 days. Golubev et al.: after RFT, DAPO on 7,249 then 2,028 tasks, 65k then 131k context: 20% to 39% |
 
 What this means here:
-- **Rung 0 comes before any paid run**: score the base with a good prompt first; skip it only with a reason.
+- **Rung 0, the base with a good prompt**: in `run ladder` each rung is judged against the best so far, the prompt
+  rungs included when you run them; the gate compares a trained version with the current one.
 - **On a dataset, plan the climb, then `run ladder` runs it**: pick the rungs that suit this data, base model
-  and goal and say why (`rungs`, `why`). A few hundred rows with good answers: prompt, GEPA, SFT. A python
-  grader and answers without reasoning on a thinking model: prompt, then rl or rejection, not SFT. Each rung
-  is decided on a dev slice of training rows (size it with `dev_rows`: under 30 rows most comparisons come
-  back undecided); the climb stops at the goal (one plan step of kind ladder, its estimate the sum of its
-  rungs), and at a training rung that adds nothing unless you pass `on_no_gain: continue` (SFT that adds
-  nothing does not always mean RL will not). Only the winner is scored on held-out rows. Money never picks
+  and goal and say why (`rungs`, `why`). SFT on answers without their reasoning trains a thinking model's
+  reasoning out. Each rung
+  is decided on a dev slice of training rows (size it with `dev_rows`; left out, a quarter of the rows, 30 to
+  100, shown as defaulted: under 30 rows most comparisons come back undecided); the climb stops at the goal
+  (one plan step of kind ladder, its estimate the sum of its rungs). A training rung whose paired interval
+  rules out a gain over the best so far is reported and the climb goes on to the next planned rung, unless you pass
+  `on_no_gain: stop`; a rung the dev rows cannot tell from noise always goes on. Only the winner is scored on held-out rows. Money never picks
   the method: the recipe's method, chosen on the evidence, is where the climb starts.
-- **`recipe design` comes first and sets the climb.** Its method is where the climb starts, its settings
-  that rung's starting points, its sources part of your `why`.
+- **`recipe design` comes first and sets the climb.** Its method is where the climb starts, its
+  settings that rung's starting points, its `options` the candidates worth piloting, its sources part of your
+  `why`.
 - **How it runs here is training's question.** The recipe is designed from the evidence, whatever OpenTrain runs
   today; `recipe fit` reads it against the chat's model and trainer: its `constraints` (each way the run would
   differ: the model, the method, a setting) and its `options` (every action, with the constraints it solves).
@@ -68,19 +71,18 @@ What this means here:
   the person in a line what you chose. The model is on another trainer (River's FP8 build, Tinker):
   switch with `recipe trainer`. A setting applies under another framework: train with it (`extra.framework`).
   Nothing here runs the model or a setting the run depends on: `recipe framework` researches a way and files it,
-  then train with it. The routes are facts; which one, and whether a smoke run comes first (cheap when nothing
-  here has run that model or framework), is your call. A setting the run does not depend on can be left out:
+  then train with it. The routes are facts; which one, and whether a smoke run comes first, is your call. A setting the run does not depend on can be left out:
   say so.
 - **Models.** Any Hugging Face model can be the base: `recipe models` searches the Hub, originals from the labs
   by default (a lab's Base and Instruct releases). Community fine-tunes only when the evidence favours one.
 - **The recipe's numbers are starting points.** `recipe defaults` gives each with the rule of thumb behind it
-  (its starting points); change them when the data says so, one at a time, and say why.
-- **Rung 1 is the default first run.** `run build` takes the person's sessions and verified passes.
+  (its starting points); change them when the data says so, and say why.
+- **Rung 1.** `run build` takes the person's sessions and verified passes.
   A public share (`data public_traces`, weighted by the recipe's mix.public) is your decision per person: more when their own
   good examples are few or the personal eval gap is large, settled by an ablation on the sealed personal eval. Review source
   shares and data diagnostics before `run train`; the data card names each source, share and provider terms. Public
   data fills volume; the person's own data carries their repos and style. The R2E-Gym curve: a 14B student plateaued near 800 trajectories, 32B kept improving to 3,200.
-- **Rung 2 is the default second run**, and the cheapest rung that learns from the student itself:
+- **Rung 2** learns from the student itself:
   `run sample` with `teacher` = the SFT version, n 4 on training tasks; `run build` keeps the shortest
   pass per task; `run train`. Call it "a reinforcement round (keep what passes)", not GRPO. SWE-Gym's
   negative result is why it is a separate, scored run and never assumed to help.
@@ -90,9 +92,6 @@ What this means here:
   registers a version. You decide each round from what the last one showed (`references/recipes.md`,
   "Driving RL rounds"). Rung 3 on a coding agent is still an external harness (rLLM, SkyRL) through
   `run command` as a `command` plan step; `run dataset` runs `opd` and `rl` on single-turn data.
-- **Rough task counts** (starting point, sweep it: no paper measured this split on personal repos):
-  under ~100 verified training tasks, stay on rung 1 and mine or generate more; ~100 to 1,000, rungs
-  1 and 2; thousands of container-proven tasks with mid pass rates before rung 4 is worth its cost.
 - **A small-model alternative**: SWE-Protégé (Kon et al., 2026) trains a 7B to call a strong expert
   only when stuck (about 4 calls, ~11% of tokens per task): 42.4% Verified from Qwen2.5-Coder-7B.
   An idea for `recipe design` after a weak run, not a tool here.
@@ -106,7 +105,7 @@ What this means here:
 - **Generated tasks are real training volume.** SWE-smith's procedurally injected bugs trained about
   as well as mirrored real PRs (8.6% vs 9.2% in a 1,000-instance ablation, inside the error bars);
   R2E-Gym's synthetic problem statements matched real issues (27.8% vs 28.0%). So `tasks generate`
-  feeds training freely; the tier eval stays real work (the coding model in an hour seals levels 1 and 2).
+  feeds training freely; the tier eval stays real work.
 - **Diversity over depth.** SWE-smith: performance rose roughly with the log of the number of repos at
   fixed trajectory count. Spread tasks across every repo the person has; cap any one task's share.
 - **Keep the reasoning text.** R2E-Gym: training with the agent's thoughts gave 34.4% vs 30.4% without.
@@ -121,11 +120,8 @@ What this means here:
 
 ## Settings at a glance
 
-Starting points; `references/recipes.md` has where each comes from and how to move it.
-LoRA on all linear layers, rank 32; learning rate about 1e-4 at batch 8 for 4B to 27B students (the
-Tinker-calibrated rate scaled to our batch); 2 epochs (1 above a few thousand examples, never more
-than 3 on agent traces); max 16,384 tokens per example, raised toward the student's context when
-traces are long. Change one per run.
+`recipe defaults` gives this run's starting points; `references/recipes.md` has where each comes from and how
+to move it.
 
 ## Reading results
 
@@ -143,7 +139,7 @@ traces are long. Change one per run.
 
 `eval doctor` first; it names the most likely cause with evidence and one next change. Broken (setup,
 format, budget (tokens, turns or steps), infrastructure, flaky verifier) means fix and re-run the same step; spend nothing new.
-Weak (noise, overfit, data) means change one thing. `references/debug.md` maps every finding to what
+Weak (noise, overfit, data) means change what the evidence points at. `references/debug.md` maps every finding to what
 it looks like and the fix. Only a weak run that is not noise goes back to `recipe design` with `tried`, which reads what others did.
 
 ## Never

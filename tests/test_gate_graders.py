@@ -294,13 +294,18 @@ def _upload(c, name, n=40):
     c.post(f"/api/dataset/{name}/upload", {"filename": f"{name}.jsonl", "content": rows})
 
 
-def test_dataset_edit_refuses_a_grader_that_fails_its_controls(live):
+def test_dataset_edit_refuses_only_a_grader_that_fails_the_right_answer(live):
+    """A grader that passes any answer (any valid SQL, an abstain task) is set, with what the control saw; one that
+    fails a row's own reference is refused: it can score nothing it is meant to."""
     c = live.client(live.proj)
     _upload(c, "g")
     err, out = _call(c, "dataset_edit", name="g", grader={"type": "command", "command": "echo 1"})
-    assert err and "fails its controls" in out and "empty answer" in out
-    err, out = _call(c, "dataset_edit", name="g", grader={"type": "exact"})
     assert not err, out
+    assert "empty answer" in out["grader_controls"] and "another row's reference" in out["grader_controls"]
+    err, out = _call(c, "dataset_edit", name="g", grader={"type": "command", "command": "echo 0"})
+    assert err and "fails its controls" in out and "own reference" in out
+    err, out = _call(c, "dataset_edit", name="g", grader={"type": "exact"})
+    assert not err and "grader_controls" not in out, out
 
 
 def test_heldout_evals_are_capped_and_aggregate_only(live, monkeypatch):
@@ -673,14 +678,15 @@ def test_the_exact_interval_has_both_ends_right():
         assert abs(got[0] - lo) < 1e-3 and abs(got[1] - hi) < 1e-3, (k, n, got)
 
 
-def test_a_rung_that_only_loses_rows_stops_the_climb():
+def test_a_rung_that_only_loses_rows_is_decided_no_gain_and_stops_the_climb_only_when_asked():
     from opentrain.recipes import ladder
     from opentrain.recipes.ledger import paired
 
     worse = paired({i: 0.0 for i in range(30)}, {i: 1.0 if i < 10 else 0.0 for i in range(30)})
     assert worse["ci"][1] < 0 and worse["decided"]  # 0 fixed, 10 lost: ruled out, not "undecided"
-    _, _, stops = ladder.judge("sft", 0.0, worse, "prompt", None)
-    assert stops
+    said, _, stops = ladder.judge("sft", 0.0, worse, "prompt", None)
+    assert not stops and said.startswith("no gain over prompt")  # reported; the climb goes on by default
+    assert ladder.judge("sft", 0.0, worse, "prompt", None, on_no_gain="stop")[2]
 
 
 def test_a_promote_line_the_gate_cannot_read_is_refused_not_read_as_the_default():

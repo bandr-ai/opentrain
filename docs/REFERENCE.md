@@ -211,8 +211,8 @@ case), so nothing bills on after OpenTrain is gone.
 `trainer modal` in the Trainfile. OpenTrain ships its trainer (TRL + PEFT LoRA) to a Modal GPU,
 streams the loss back, and saves the adapter on a Modal volume. Serving is vLLM on Modal, one app
 per base model with every adapter trained on it, behind a key OpenTrain generates; it scales to
-zero, so the first call after idle waits for a cold start (about two minutes). GPUs are picked by
-model size with fallbacks (an L4 or A10 to serve a small model, an L40S or A100 to train it).
+zero, so the first call after idle waits for a cold start (about two minutes). Every GPU that holds
+the run is listed with its minutes and $: by published peak (highest first) until two GPUs are measured, then by measured $ x minutes; with no GPU chosen it starts on the first.
 Training runs as a detached Modal app: if your laptop loses its connection mid-run, the job goes on
 and OpenTrain picks its progress up again from a log kept on Modal. Costs are measured GPU seconds
 at Modal's list price. A serving cost per answer is its share of
@@ -226,6 +226,7 @@ the GPU while it ran; at real traffic, with many requests batched, it is far low
 | `data` (subagent) | import, write and clean dataset rows, propose graders; mine and repair coding tasks |
 | `recipe` (subagent) | searches datasets and papers for a goal, compares them with the recipes that already exist, and files one recipe with its sources; started by `recipe design` |
 | `check` (subagent) | checks one claim or result (a score, a diagnosis, a cost) against the logs and records before you hear it; read-only |
+| `review` (subagent) | starts by itself when a plan has a training step: looks at the training data with free checks (`data measure`: base scores on training rows, whether the reference or a stub answer passes the grader, rows the token limit cuts, near-copies of eval rows, rows each filter drops; it labels a few rows itself) and puts ready / not ready / can't tell on the plan. It blocks nothing; `review.minutes` in `opentrain.jsonc` sets its time (default 15, 0 turns it off) |
 
 Agents are Markdown files with front matter (description, mode, model, steps, permissions). Add
 or override them in `~/.config/opentrain/agents/` or `.opentrain/agents/`.
@@ -279,8 +280,8 @@ sealed rows. Left as it is, the defaults come from the situation, and no statist
 - **Pass/fail rows** are compared with an exact test on the rows that changed (fixed against lost:
   McNemar's exact test); **scored rows** (a judge's 0.7, a reward) with an exact or many-draw
   sign-flip test of the mean difference. Both hold at a few dozen rows.
-- **A gain counts** when the mean is at least 5 points higher and chance alone would give one that
-  size at most 1 time in 20.
+- **A gain counts** when the mean is higher and chance alone would give one that size at most 1 time
+  in 20. There is no size floor unless the promote line names one; a size there holds whatever the baseline.
 - **Lost rows are weighed against fixed ones**: losing 2 rows and fixing 10 can pass; losing 2 and
   fixing 3 cannot.
 - **Every version scored on the same sealed rows is another try at a lucky draw**, so the 1 in 20
@@ -356,8 +357,8 @@ the rows, the model or the goal call for it. `dataset_train` applies them unless
 
 `run ladder` climbs the rungs the agent planned, in its order, with its reasons (`rungs`, `why`):
 prompt and GEPA first as the bar when asked for, then the training rungs. Each is decided on a dev
-slice of training rows; the climb stops at the goal or the cap, and at a training rung that adds
-nothing unless the plan said to go on (`on_no_gain: continue`). Measured results
+slice of training rows; the climb stops at the goal or the cap. A training rung that adds nothing is
+reported and the climb goes on, unless the plan said to stop there (`on_no_gain: stop`). Measured results
 are in [docs/RECIPES.md](./RECIPES.md).
 
 ### Coding-agent work: recipes are skills

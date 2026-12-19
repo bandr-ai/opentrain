@@ -1,35 +1,25 @@
 # Recipes: what they are and what they measured
 
-A recipe is the settings for one training run, picked from what OpenTrain already knows about the
-dataset (`src/opentrain/recipes/defaults.py`):
+A recipe is the settings for one training run (`src/opentrain/recipes/defaults.py`). A run cannot start
+without a value for each setting, so each method has one plain default, the same for every model size and
+dataset size: common LoRA values, not measured on your data. The recipe lists every setting it filled from
+these defaults as `defaulted`, so nobody takes them for a choice.
 
-| Task kind | Recognised by | LoRA rank | Learning rate | Plan |
-| --- | --- | --- | --- | --- |
-| label | exact / contains grader, a small set of short answers | 16 | 2e-4 | sft, rejection |
-| extract | json / number / regex grader, or long exact answers | 32 | 2e-4 | sft, rejection |
-| reason | number / regex grader on long worked answers (GSM8K-like) | 32 | 2e-4 | sft, opd, rl, rejection |
-| answer | judge, command or python reward | 32 | 1e-4 | opd then sft when a teacher exists, else sft (distil from the best baseline first); then rejection, rl with a python reward |
-
-The plan lists the methods worth trying, in order. `rl` and `rejection` appear only when the grader
-runs inside the training loop (exact, contains, regex, json, number, or a `python` reward); `opd`
-only when a bigger model of the same family is known as a teacher (Qwen3.5 small → 9B, Qwen3 small →
-8B, Qwen3-8B → 14B, Qwen2.5 small → 7B, Llama 3.2 → 3.1-8B, Gemma 3 270m/1b → 4b).
-
-| Method | Settings |
+| Method | Defaults |
 | --- | --- |
-| sft | the kind's rank and learning rate; epochs fall with the data: 4 under 100 rows, 3 under 500, 2 under 5,000, then 1 |
-| rejection | 2 rounds, 8 samples per prompt, keep up to 2 distinct passing answers, half the SFT learning rate, batch 16 |
-| opd | per-token reverse KL to the teacher on the student's own samples; lr 1e-4, 16 prompts × 2 samples per step |
-| rl | GRPO with a group-mean baseline (no std), token-mean loss, one on-policy step per batch; lr 4e-5, 16 prompts × 8 samples, steps = rows / 8, about two passes over the prompts (20 to 100); an answer cut off at max_new_tokens scores 0 and the step log says how many were |
+| sft | rank 32, lr 1e-4, 2 epochs, batch 8 |
+| rejection | rank 32, lr 5e-5, batch 16; 2 rounds, 8 samples per prompt, keep up to 2 distinct passing answers |
+| opd | rank 32, lr 1e-4; per-token reverse KL to a same-family teacher on the student's own samples, 16 prompts × 2 samples per step |
+| rl | rank 32, lr 4e-5; GRPO with a group-mean baseline (no std), token-mean loss, 16 prompts × 8 samples per step, steps = rows / 8 (two passes over the prompts), 20 to 100 when you set none; an answer cut off at max_new_tokens scores 0 and the step log says how many were |
 | agent rl | Harbor tasks, pi in each task's container (Modal or Tinker): `run sample` a batch, then `run rl sample=<job>` for one update from it (lr 4e-5 by default, rank 32); the agent decides each next round; errored attempts are left out, timeouts count as fails by default (`timeouts`); token mean over each small update; the optimizer carries from update to update |
 
-Models over 10B halve the learning rate. Before training, rows without an answer are labelled by a
-strong teacher (distillation). If a run does not beat the baseline: the next method in the plan,
-then more and more varied rows, then a larger base model, then one learning-rate sweep (half and
-double), one change per run. `dataset_recipe` also prices the run on your trainer.
+OPD steps are two passes over the training prompts too, within the same 20 to 100. The plan lists the methods this data and
+model can run, not a ranking: `prompt` when the base model can be called, `sft`, `opd` when a same-family
+teacher is known, and `rejection` and `rl` when the grader runs inside the training loop (exact, contains,
+regex, json, number, or a `python` reward). `dataset_recipe` also prices the run on your trainer.
 
-These are common starting points, not tuned optima. Every run is judged on its dataset's sealed
-held-out rows, so a recipe that does not fit a task shows up as a score, not a surprise.
+Every run is judged on its dataset's sealed held-out rows, so a recipe that does not fit a task shows up
+as a score, not a surprise.
 
 ## Measured
 

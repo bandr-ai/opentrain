@@ -1,5 +1,5 @@
 """Search tools: papers and what practitioners report, one paper's sections, one page (a model or dataset card,
-a README). The recipe agent's reads are counted (none twice, no limit); the main agent uses ``research_search``
+a README), and read-only prices for sizing a recipe (``research_price``). The recipe agent's reads are counted (none twice, no limit); the main agent uses ``research_search``
 for an error it has not seen.
 """
 
@@ -95,19 +95,38 @@ def noting(fn, kind: str | None = None):
     import functools
     import inspect
 
+    opened = fn.__name__ == "dataset_peek"  # a peek opens the dataset; a search only lists leads
     if inspect.iscoroutinefunction(fn):
         @functools.wraps(fn)
         async def run(ctx, *a, **kw):
             out = await fn(ctx, *a, **kw)
-            note_links(ctx, out, kw, kind)
+            note_links(ctx, out, kw, kind, opened=opened)
             return out
     else:
         @functools.wraps(fn)
         def run(ctx, *a, **kw):
             out = fn(ctx, *a, **kw)
-            note_links(ctx, out, kw, kind, opened=fn.__name__ == "dataset_peek")
+            note_links(ctx, out, kw, kind, opened=opened)
             return out
     return run
+
+
+TEAM = ("a recommendation (which method, model, data or recipe) comes from `recipe design`: a lead plans the "
+        "questions, researchers read in parallel and a review checks each claim against a page they opened. This "
+        "read checks one fact.")
+"""Said with the main agent's own reads in a chat with no recipe yet, so research asked for as research goes to the
+team and not to one agent's searches."""
+
+
+def _routed(ctx, out: Any) -> Any:
+    """The main agent's read, with ``TEAM`` beside it while the chat has no recipe."""
+    from opentrain.kernel.tools import train
+
+    if is_reader(ctx) or not getattr(ctx, "session_id", None) or not isinstance(out, dict):
+        return out
+    if train.has_recipe(ctx.project, ctx.session_id):
+        return out
+    return {**out, "research_team": TEAM}
 
 
 def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
@@ -115,7 +134,7 @@ def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
     agent's own reads are not counted here. The read is counted before it runs (so reads in parallel each count,
     and the same read twice in one step is refused) and handed back if it fails."""
     if not is_reader(ctx) or not getattr(ctx, "session_id", None):
-        return read()
+        return _routed(ctx, read())
 
     def take(meta: dict[str, Any]) -> str | None:
         budget = R.Budget.load(meta)
@@ -189,7 +208,7 @@ def research_search(ctx, queries: list[str] | str, sources: list[str] | None = N
                     since_year: int | None = None) -> Any:
     qs = [queries] if isinstance(queries, str) else [q for q in queries if q and q.strip()]
     if not qs:
-        raise ToolError("give one to four queries")
+        raise ToolError(f"give one to {R.MAX_QUERIES} queries")
     if why := leaves(ctx, qs):
         raise ToolError(why)
     bad = [s for s in sources or [] if s not in R.SOURCES]
@@ -200,14 +219,15 @@ def research_search(ctx, queries: list[str] | str, sources: list[str] | None = N
                      lambda: R.search(qs, sources, n, since_year))
 
 
-def paper_read(ctx, paper: str, sections: list[str] | None = None) -> Any:
+def paper_read(ctx, paper: str, sections: list[str] | None = None, offset: int = 0) -> Any:
     def read() -> Any:
         try:
-            return R.read(paper, sections)
+            return R.read(paper, sections, **({"offset": int(offset)} if offset else {}))
         except ValueError as exc:
             raise ToolError(str(exc)) from None
 
-    return _budgeted(ctx, "paper_read", {"paper": paper, "sections": sections}, read)
+    args = {"paper": paper, "sections": sections, **({"offset": int(offset)} if offset else {})}
+    return _budgeted(ctx, "paper_read", args, read)
 
 
 def page_read(ctx, url: str, find: str = "", offset: int = 0) -> Any:
@@ -247,6 +267,78 @@ def page_read(ctx, url: str, find: str = "", offset: int = 0) -> Any:
     return _budgeted(ctx, "page_read", args, read)
 
 
+PRICE_SAMPLE = 20_000
+"""Rows a training quote is worked out on; a larger size is scaled from it (its run time grows with the rows)."""
+PRICE_NOTE = ("Estimates before anything ran, often off by several times either way; a run's real numbers (shown "
+              "in job results) replace them.")
+
+
+def research_price(ctx, base_model: str | None = None, rows: int | None = None, tokens_per_row: int | None = None,
+                   method: str = "sft", epochs: int | None = None, gpu: str | None = None, teacher: str | None = None,
+                   generate_rows: int | None = None, max_tokens: int | None = None) -> Any:
+    """Read-only prices for sizing a recipe: a training run of ``rows`` rows on Modal GPUs, ``generate_rows`` answers
+    from ``teacher``, every GPU's hourly price, and what work in this project measured to cost. Nothing runs, nothing
+    is spent, and it needs no recipe: research prices scale before the recipe picks one."""
+    from opentrain.kernel import costs
+    from opentrain.recipes.backends.modal_backend import RATES, rate
+
+    missing = ([k for k, v in (("tokens_per_row", tokens_per_row), ("epochs", epochs)) if not v]
+               if base_model and rows else []) + (["max_tokens"] if teacher and generate_rows and not max_tokens else [])
+    if missing:  # a quote at a size nobody chose is no price: the agent states every number it prices
+        raise ToolError(f"give {', '.join(missing)}: the quote is priced at exactly the numbers you state")
+    out: dict[str, Any] = {"gpu_usd_per_hour": {g: round(rate(g) * 3600, 2) for g in RATES}}
+    if base_model and rows:
+        out["train"] = _train_price(base_model, int(rows), int(tokens_per_row), method, int(epochs), gpu)
+    if teacher and generate_rows:
+        from opentrain.kernel.tools.data import usd_estimate
+
+        usd = usd_estimate(ctx.project.state, teacher, int(generate_rows), int(max_tokens))
+        out["generate"] = {"teacher": teacher, "rows": int(generate_rows), "max_tokens": int(max_tokens),
+                           "usd": usd, **({"note": "no list price for this model: it cannot be priced before it runs"}
+                                          if usd is None else {})}
+    out["measured_here"] = {costs.name(u): r for u, r in costs.measured(ctx.project).items()}
+    if base_model:
+        from opentrain.recipes import measured
+
+        if seen := measured.best(base_model, method, tokens_per_row):
+            out["measured_pace"] = {k: seen[k] for k in ("tokens_per_s", "gpu", "evidence") if k in seen}
+    out["note"] = PRICE_NOTE
+    return out
+
+
+def _train_price(base_model: str, rows: int, tokens_per_row: int, method: str, epochs: int, gpu: str | None
+                 ) -> dict[str, Any]:
+    """``modal_backend.quote`` for ``rows`` synthetic rows of ``tokens_per_row`` tokens: what a run of that size
+    costs and takes on each GPU that holds it."""
+    from pathlib import Path
+
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends.modal_backend import quote
+
+    n = max(1, min(rows, PRICE_SAMPLE))
+    chars = max(8, tokens_per_row * 4)
+    row = {"messages": [{"role": "user", "content": "x" * (chars // 4)},
+                        {"role": "assistant", "content": "x" * (chars - chars // 4)}]}
+    spec = TrainSpec(base_model=base_model, data=Path("price"), method=method, epochs=max(1, epochs),  # type: ignore[arg-type]
+                     max_tokens=max(2048, tokens_per_row * 2), extra={"gpu": gpu} if gpu else {})
+    try:
+        q = quote(spec, rows=[row] * n)
+    except Exception as exc:  # noqa: BLE001 - a size or model it cannot price is said, not raised
+        return {"error": str(exc)[:300]}
+    scale = rows / n
+    fixed = {o["gpu"]: o["startup_min"] + (q.get("breakdown") or {}).get("setup_s", 0) / 60 for o in q["options"]}
+
+    def scaled(o: dict[str, Any]) -> dict[str, Any]:
+        mins = fixed[o["gpu"]] + (o["minutes"] - fixed[o["gpu"]]) * scale
+        return {"gpu": o["gpu"], "minutes": round(mins, 1), "usd": round(o["usd"] * mins / max(o["minutes"], 1e-9), 2)}
+
+    opts = [scaled(o) for o in q["options"]]
+    return {"base_model": base_model, "method": method, "rows": rows, "tokens_per_row": tokens_per_row,
+            "epochs": epochs, "options": opts, "basis": q.get("basis"),
+            **({"assumed": q["assumed"]} if q.get("assumed") else {}),
+            **({"scaled_from_rows": n} if scale > 1 else {})}
+
+
 def web_search_engine(ctx, on: bool | None = None) -> Any:
     from opentrain.recipes import searxng
 
@@ -267,18 +359,20 @@ def tools() -> list[Tool]:
           "the web, X, Reddit, blogs (Substack) and Bluesky (practice: leads, not evidence). `foundations`: the papers most of the results "
           "cite, which is where the original method paper turns up when the results are its follow-ups. Give up to "
           "four short queries, each for a question that could change the recipe, never the person's code, repo "
-          "names or data. Rows are compact: title, year, venue, citations, code, a "
-          "two-sentence TL;DR. Read abstracts here before reading any paper. `unavailable` lists sources that did "
+          "names or data (more are dropped: `queries_dropped` says which). Rows are compact: title, year, venue, "
+          "citations, code, a two-sentence TL;DR. `unavailable` lists sources that did "
           "not answer; `providers` gives each source's status (ok, empty, failed, challenge: a bot check) with rows "
           "returned and kept; `practice_dropped` says which leads were left out.",
           S({"queries": strs, "sources": strs, "limit": {"type": "integer"},
              "since_year": {"type": "integer"}}, ["queries"]), research_search, verbatim=True,
           title=lambda a: "; ".join(a.get("queries") or []) if isinstance(a.get("queries"), list) else str(a.get("queries") or "")),
-        T("paper_read", "Read one paper cheaply. Without `sections`, its title, abstract, code links and outline "
+        T("paper_read", "Read one paper. Without `sections`, its title, abstract, code links and outline "
           "(section names and sizes); then call again with `sections` (words from the outline: \"method\", "
           "\"ablation\", \"limitations\", \"4.2\") for only those. arXiv ids or URLs, Hugging Face paper URLs; "
-          "OpenReview forums when OpenReview allows it. Ask only for the sections you need.",
-          S({"paper": {"type": "string"}, "sections": strs}, ["paper"]), paper_read, verbatim=True,
+          "OpenReview forums when OpenReview allows it. A long section "
+          "says `next_offset`: read on with `offset`; `unread` names sections asked for that did not fit.",
+          S({"paper": {"type": "string"}, "sections": strs, "offset": {"type": "integer"}}, ["paper"]), paper_read,
+          verbatim=True,
           title=lambda a: str(a.get("paper") or "")),
         T("page_read", "Read one web page as text, 6,000 characters at a time. A model card, a dataset card, a "
           "repository's README or one of its files (a raw.githubusercontent.com link: training code and configs), "
@@ -288,7 +382,17 @@ def tools() -> list[Tool]:
           S({"url": {"type": "string"}, "find": {"type": "string"}, "offset": {"type": "integer"}}, ["url"]),
           page_read, title=lambda a: a.get("url", "") + (f" · {a['find']}" if a.get("find") else ""),
           verbatim=True),
-        T("web_search_engine", "What web search is using, and turn the local SearXNG on or off when the person asks. "
+        T("research_price", "Price a scale before choosing it, free and read-only (nothing runs or is spent, no "
+          "recipe needed). `base_model` + `rows` + `tokens_per_row` + `epochs` (+ `method`, `gpu`): a training run's "
+          "minutes and dollars on each Modal GPU that holds it. `teacher` + `generate_rows` + `max_tokens`: what "
+          "that many teacher answers cost. Always: every GPU's hourly price and what work in this project measured "
+          "to cost. Estimates can be off several times; real job numbers replace them.",
+          S({"base_model": {"type": "string"}, "rows": {"type": "integer"}, "tokens_per_row": {"type": "integer"},
+             "method": {"type": "string"}, "epochs": {"type": "integer"}, "gpu": {"type": "string"},
+             "teacher": {"type": "string"}, "generate_rows": {"type": "integer"}, "max_tokens": {"type": "integer"}},
+            []), research_price,
+          title=lambda a: " · ".join(str(x) for x in (a.get("base_model"), a.get("rows"), a.get("teacher")) if x)),
+        T("web_search_engine","What web search is using, and turn the local SearXNG on or off when the person asks. "
           "SearXNG runs in Docker and asks Google, Bing, Brave and others, plus DuckDuckGo; off stops its container and search goes on with DuckDuckGo alone. Without `on`, only "
           "says what is in use.",
           S({"on": {"type": "boolean"}}, []), web_search_engine),

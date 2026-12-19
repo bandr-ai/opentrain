@@ -79,7 +79,7 @@ def _now() -> str:
 def project_gpu(state: Path | None, base: str) -> list[str] | None:
     """The GPUs the project owning ``state`` serves ``base`` on outside a chat: its Trainfile's ``serve gpu``.
     None when it names none, without a project, or with a Trainfile that does not parse: no preference, so a
-    deployed server keeps the GPU a chat put it on and a new one is placed by model size."""
+    deployed server keeps the GPU a chat put it on and a new one goes on the GPUs that hold it, highest published peak first."""
     if state is None:
         return None
     from opentrain.kernel.home import repo_of
@@ -209,8 +209,21 @@ def _wrapped_endpoint(version: Version, gpu: list[str] | None = None) -> Endpoin
 
 
 def with_system(version: Version, body: dict[str, Any], anthropic: bool = False) -> dict[str, Any]:
-    """A request body with the version's system prompt in front: what was measured is what is served."""
+    """A request body with the version's system prompt in front: what was measured is what is served. A trained
+    version whose examples carried a system prompt (``serving.trained_system``) gets that prompt when the caller
+    sends none, since it was trained and scored with it."""
     p = version.system_prompt
+    trained = str((version.serving or {}).get("trained_system") or "")
+    if not p and trained:
+        own = body.get("system") if anthropic else next(
+            (m for m in body.get("messages") or [] if isinstance(m, dict) and m.get("role") == "system"), None)
+        if own:
+            return body
+        if anthropic:
+            return {**body, "system": trained}
+        if isinstance(body.get("messages"), list):
+            return {**body, "messages": [{"role": "system", "content": trained}, *body["messages"]]}
+        return body
     if not p:
         return body
     if anthropic:

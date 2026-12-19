@@ -101,6 +101,21 @@ def test_a_batched_eval_counts_the_gpu_and_charges_what_it_ran(tmp_path, monkeyp
     assert rec["summary"]["rows"] == 6  # money never stops an eval part-way
 
 
+def test_a_batched_eval_starts_on_the_chats_serve_gpu_and_is_priced_there(tmp_path, monkeypatch):
+    from opentrain.kernel.tools.data import usd_estimate
+
+    _data(tmp_path, 6)
+    fake = FakeModal(monkeypatch)
+    evals.run(tmp_path, tmp_path, "d", "modal/org/model-4B")
+    assert "gpus" not in fake.spec  # no choice: Modal tries the GPUs that hold it, fastest first
+    evals.run(tmp_path, tmp_path, "d", "modal/org/model-4B", serve_gpus=["H100"])
+    assert fake.spec["gpus"] == ["H100"]
+    default = mb.eval_options("org/model-4B", 6, 2048)[0]["gpu"]
+    other = next(g for g in ("H100", "L4") if g != default)
+    assert usd_estimate(tmp_path, "modal/org/model-4B", 6, gpus=[other]) == \
+        mb.eval_estimate("org/model-4B", 6, 2048, [other]) != mb.eval_estimate("org/model-4B", 6, 2048)
+
+
 def test_versions_on_modal_send_their_adapter_prompt_and_the_thinking_switch(tmp_path, monkeypatch):
     _data(tmp_path, 4, inference={"thinking": True, "max_tokens": 4096})
     fake = FakeModal(monkeypatch)
@@ -401,3 +416,24 @@ def test_the_register_tool_records_the_version_and_where_it_came_from(tmp_path, 
     assert any(e["kind"] == "checkpoint" and e["data"]["origin"]["revision"] == "abc123" for e in srv.run.events())
     with pytest.raises(ToolError, match="which base model"):
         srv.t_version_register("me/odd-lora")
+    assert "not known here" in out["next"] and "data" not in out["origin"]
+
+
+def test_registered_weights_keep_the_training_files_they_declare(tmp_path, monkeypatch, hub):
+    from opentrain.kernel.tools.data import trained_on
+    from opentrain.kernel.trainfile import Trainfile
+    from opentrain.recipes.service import RunService, ToolError
+
+    state = tmp_path / ".opentrain"
+    _data(state, 4)
+    f = tmp_path / "used.csv"
+    f.write_text("question,answer\nsay 1,ref-1\nsay 2,ref-2\n")
+    srv = RunService(state, "trainer", None, Trainfile())
+    out = srv.t_version_register("me/qwen-lora", dataset="d", data=[str(f)])
+    assert out["origin"]["data"]["rows"] == 2 and "2 training rows declared" in out["next"]
+    frozen = trained_on(state, Registry(state).get(out["version"]))["files"]
+    assert len(frozen) == 1 and "say 1" in frozen[0].read_text()
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text('{"neither": 1, "of": 2, "them": 3}\n')
+    with pytest.raises(ToolError, match="bad.jsonl, row 1"):
+        srv.t_version_register("me/qwen-lora", data=[str(bad)])

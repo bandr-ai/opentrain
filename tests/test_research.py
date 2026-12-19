@@ -29,6 +29,7 @@ def test_a_paper_found_by_several_sources_is_one_row_ranked_above_a_single_sourc
     assert [p["title"] for p in r["papers"]].count("Unrelated thing") == 1
     assert len(r["practice"]) == 1 and r["practice"][0]["source"] == "hn"
     assert "rate-limited" in r["unavailable"]["s2"]
+    assert "queries_dropped" not in r
 
 
 def test_keyword_engines_get_the_words_that_carry_the_query():
@@ -54,6 +55,49 @@ def test_a_paper_is_read_outline_first_then_only_the_sections_asked_for():
     s = R.read("2501.00001", sections=["method"], get=get)
     assert [x["section"] for x in s["sections"]] == ["3 Method"] and "Sample n=4." in s["sections"][0]["text"]
     assert "From 20%" not in s["sections"][0]["text"]
+
+
+def test_a_long_section_reads_on_with_its_tables_by_row_and_its_formulas_kept():
+    """Sections were cut at 5,000 characters with no way to read on, table cells ran together so a number lost its
+    row's label (3B read as 7B), and formulas were dropped, so a learning rate typeset as math vanished."""
+    table = ('<table class="ltx_tabular"><tr><th>Model</th><th>Accuracy</th></tr>'
+             '<tr><td>3B</td><td>41.2</td></tr><tr><td>7B</td><td>55.8</td></tr></table>')
+    eq = ('<table class="ltx_equation ltx_eqn_table"><tr class="ltx_equation ltx_eqn_row"><td></td><td>'
+          '<math alttext="\\beta=0.04" display="block"><mi>β</mi></math></td><td></td><td>(2)</td></tr></table>')
+    page = ('<title>A paper</title><h2 class="ltx_title ltx_title_section">4 Results</h2>'
+            + "<p>Setup.</p>" + "<p>" + "words " * 1200 + "</p>"
+            + '<p>We use a learning rate of <math alttext="1\\times 10^{-6}"><mn>1</mn></math> and</p>'
+            + eq + table)
+    get = lambda url, timeout=30: page.encode()  # noqa: E731
+    first = R.read("2501.00001", ["results"], get=get, max_chars=5000)["sections"][0]
+    assert first["clipped"] and first["next_offset"] == 5000 and "41.2" not in first["text"]
+    rest = R.read("2501.00001", ["results"], get=get, max_chars=5000, offset=first["next_offset"])["sections"][0]
+    assert rest["offset"] == 5000 and not rest["clipped"] and "next_offset" not in rest
+    assert "learning rate of 1\\times 10^{-6} and" in rest["text"]
+    assert "\\beta=0.04 (2)" in rest["text"]
+    assert "Model | Accuracy\n3B | 41.2\n7B | 55.8" in rest["text"]
+    assert first["text"].startswith("Setup.\nwords words")
+
+
+def test_short_sections_are_charged_what_they_return_so_more_of_them_fit():
+    page = "<title>A paper</title>" + "".join(
+        f'<h2 class="ltx_title ltx_title_section">{i} Part</h2><p>{"x" * 300}</p>' for i in range(1, 6))
+    got = R.read("2501.00001", ["part"], get=lambda url, timeout=30: page.encode(), max_chars=500)
+    # five 300-character sections fit the 1,500 characters a read returns (3x max_chars); none is left unread
+    assert len(got["sections"]) == 5 and "unread" not in got
+    long = "<title>A paper</title>" + "".join(
+        f'<h2 class="ltx_title ltx_title_section">{i} Part</h2><p>{"x" * 900}</p>' for i in range(1, 6))
+    got = R.read("2501.00001", ["part"], get=lambda url, timeout=30: long.encode(), max_chars=500)
+    assert len(got["sections"]) == 3 and got["unread"] == ["4 Part", "5 Part"]
+
+
+def test_paper_read_passes_its_offset_on(monkeypatch):
+    from opentrain.kernel.tools import research as KR
+
+    calls = []
+    monkeypatch.setattr(R, "read", lambda paper, sections, offset=0: calls.append(offset) or {"sections": []})
+    KR.paper_read(None, "2501.00001", ["results"], offset=5000)
+    assert calls == [5000]
 
 
 def test_paper_read_refuses_what_it_cannot_read():

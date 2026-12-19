@@ -33,6 +33,8 @@ POLL = 15.0
 WATCH = 60.0
 """Seconds between looks at a running local job for quiet failures (no output, a NaN loss)."""
 _LOSS = re.compile(r"\bloss\b['\"]?\s*[=:]\s*['\"]?(nan|[-+]?inf|[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?)", re.IGNORECASE)
+MEASURED = ("forecast_", "early_check", "loss_near_zero", "loss_flat")
+"""Warning kinds that report what a run measured (its pace, its loss so far): information, never a nudge to stop."""
 UNDER: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_job_under", default=None)
 """The job (a recipe ladder) starting jobs from this context: they report to it, not to the chat, while it runs."""
 
@@ -204,6 +206,11 @@ class Jobs:
         sid, child = j.get("session_id"), j.get("subagent_session")
         if not sid or self.store.get("session", sid) is None:
             return
+        if j.get("data_review"):  # nobody asked for it, so nobody is told to carry it on: the plan says it was cut
+            from opentrain.kernel import review
+
+            review.cut_by_restart(self.project, j)
+            return
         where = (f" Its work so far is in session {child}; to let it carry on, call subagent with session_id={child} "
                  "and what is left.") if child else ""
         from opentrain.ot import speak
@@ -254,10 +261,10 @@ class Jobs:
         return j
 
     REPEAT_FAILURES = 2
-    """The same job (kind and title) failing with the same error this many times running is not started again
-    until the person has said something: the same input fails the same way, across turns too. When nobody is
-    there to say anything (autonomous mode, ``opentrain run --yes``), a changed input (other arguments, an edited
-    script) is the go-ahead instead."""
+    """The same job (kind and title) failing with the same error this many times running, with its input
+    unchanged (the same arguments and script, ``fingerprint``), is not started again until the person has said
+    something: the same input fails the same way, across turns too. A changed input (other arguments, an edited
+    script) is a real retry and starts."""
     REFUSALS_TO_STOP = 3
     """Refusals of the same unchanged job, with nobody there to answer, before autonomous mode is turned off and
     the agent is told to sum up: past this it only spins on a job that cannot work."""
@@ -266,7 +273,8 @@ class Jobs:
         from opentrain.kernel.tool import ToolError
 
         same = [j for j in self.store.find("job", session_id=session_id, newest_first=True)
-                if j.get("kind") == kind and j.get("title") == title][:self.REPEAT_FAILURES]
+                if j.get("kind") == kind and j.get("title") == title
+                and not j.get("data_review")][:self.REPEAT_FAILURES]  # a data review is OpenTrain's, never a retry
         if len(same) < self.REPEAT_FAILURES or any(j.get("state") != "failed" for j in same):
             return
         if len({(j.get("error") or "")[:300] for j in same}) != 1:
@@ -276,16 +284,16 @@ class Jobs:
                     for i in self.store.find("inbox", session_id=session_id))
         if spoke:
             return  # the person has spoken since: their decision, not a loop
+        if (fingerprint or title) != (same[0].get("fingerprint") or title):
+            return  # the input changed (an edited script, other arguments): a real retry
         error = (same[0].get("error") or "")[:200]
         from opentrain.kernel import autonomy
 
         if not autonomy.approver(self.project, session_id):
             raise ToolError(f"Not started: \"{title}\" failed {self.REPEAT_FAILURES} times in a row with the same "
-                            f"error ({error}). A third run fails the same way. Tell the person in plain words what "
-                            "failed and what it blocks, and ask for the one decision you need; do not start other "
-                            "jobs to work around it.")
-        if (fingerprint or title) != (same[0].get("fingerprint") or title):
-            return  # nobody will answer, and the input changed (an edited script, other arguments): a real retry
+                            f"error ({error}), and its input has not changed, so a third run fails the same way. "
+                            "Change what is wrong (the script, the arguments, the data), or tell the person what "
+                            "failed and what you need from them.")
         key = (session_id, kind, title)
         self._refusals[key] = self._refusals.get(key, 0) + 1
         if self._refusals[key] >= self.REFUSALS_TO_STOP and autonomy.is_on(self.project, session_id):
@@ -591,7 +599,12 @@ class Jobs:
             except (KeyError, OSError):
                 tail = ""
             money = all(w["kind"].startswith(("over_estimate", "over_time", "plan_step_over")) for w in new)
-            measured = all(w["kind"].startswith("forecast_") for w in new)
+            measured = all(w["kind"].startswith(MEASURED) for w in new)
+            if all(w["kind"] == "remote_up" for w in new):  # the command is done; only what it left up bills
+                self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}): "
+                              + "; ".join(w["text"] for w in new) + ". Stop it once it is no longer needed; tell "
+                              "the person if it should keep running.")
+                return
             advice = ("Do not stop it for this: tell the person and let them decide." if money else
                       "This is what the run measured, not an instruction: whether it is worth its time, and what to "
                       "change if not, is your call; tell the person what it means for their time and spend."
@@ -672,6 +685,8 @@ class Jobs:
             lines.append(f"Error: {head}")
         if j["state"] == "failed" and (n := failure_note(j.get("failure"), head)):
             lines.append(n)
+        if j["state"] == "failed":
+            lines += self._wall_notes(j)
         if rest.strip() and j["state"] != "succeeded":
             lines.append(rest)
         from opentrain.kernel.experiments import outcome
@@ -690,9 +705,13 @@ class Jobs:
         if j.get("cost_usd"):
             guess = ""
             if j.get("cost_source") == "estimate":  # a fixed figure with nothing measuring it is the whole estimate
-                fixed = j.get("estimate_usd") and not j.get("usd_per_hour") and not j.get("cost_command")
-                guess = " (an estimate" + (": nothing measured it, so the whole estimate is counted" if fixed else "") + ")"
+                fixed = (j.get("estimate_usd") and not j.get("usd_per_hour") and not j.get("cost_command")
+                         and not j.get("expected_minutes"))
+                guess = " (an estimate" + (": nothing measured it, so the whole estimate is counted" if fixed else
+                                           ": its run time at a GPU price; the provider's bill replaces it once it "
+                                           "can be read") + ")"
             lines.append(f"Cost: ${j['cost_usd']:.2f}{guess}")
+        lines += self._cost_lines(j)
         if (self.store.get("session", sid).get("metadata") or {}).get("outside"):
             # an outside agent (opentrain mcp) waits with job_wait; record the result, wake no model
             msg = self.store.create("message", {"session_id": sid, "role": "synthetic", "time": {"created": time.time()}})
@@ -702,9 +721,46 @@ class Jobs:
         try:
             from opentrain.ot import speak
 
-            self.project.services["runner"].prompt(sid, speak("\n".join(lines)), delivery="queue", synthetic=True)
+            self.project.services["runner"].prompt(sid, speak("\n".join(lines)), delivery="queue", synthetic=True,
+                                                   job_news=True)
         except Exception as exc:  # noqa: BLE001 - the job result is recorded either way
             log.warning("could not notify session %s: %s", sid, exc)
+
+    def _cost_lines(self, j: dict[str, Any]) -> list[str]:
+        """What the work measured to cost and what is left buys (``costs.job_lines``), at most once among the job
+        news queued for the chat's next turn. Information only."""
+        try:
+            from opentrain.kernel import costs
+
+            queued = [i.get("text") or "" for i in self.store.find("inbox", session_id=j.get("session_id"))
+                      if i.get("status") == "pending"]
+            return costs.job_lines(self.project, j, queued)
+        except Exception:  # noqa: BLE001 - the job's news goes out either way
+            log.warning("could not read measured costs for %s", j.get("id"), exc_info=True)
+            return []
+
+    def _wall_notes(self, j: dict[str, Any]) -> list[str]:
+        """For a failed job: the other routes this machine has when it failed on a missing key, tool or dependency
+        (``walls.hint``), and a note to change approach when it is the ``walls.STREAK``th failure of the same kind
+        in a row in this chat, recorded on the job (``streak``). Advice only: nothing is refused for it."""
+        from opentrain.kernel import walls
+
+        out = []
+        try:
+            # the error's first line and the line the failure was classified by: not the whole log tail, where a
+            # warning that names a package or a key is no wall
+            text = "\n".join([(j.get("error") or "").partition("\n")[0], (j.get("failure") or {}).get("evidence") or ""])
+            if h := walls.hint(text):
+                out.append(h)
+            n = walls.job_streak(self.store.find("job"), j)
+            if n >= walls.STREAK:
+                sig = walls.job_signature(j)
+                self.store.update("job", j["id"], {"streak": {"kind": sig, "n": n}})
+                if n % walls.STREAK == 0:
+                    out.append(walls.STREAK_NOTE.format(n=n, kind=walls.say(sig)))
+        except Exception:  # noqa: BLE001 - the job's news goes out either way
+            log.warning("could not read the failure streak for %s", j.get("id"), exc_info=True)
+        return out
 
     def close(self) -> None:
         self._closed = True

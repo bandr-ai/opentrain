@@ -13,8 +13,8 @@ store (`OPENTRAIN_MODAL_KEY`).
 
 | Thing | Modal app name | Kind | GPU |
 | --- | --- | --- | --- |
-| A training job | `opentrain-train` (one per job, started with `detach=True`) | ephemeral app | L40S / A100-80GB / H100 / H200 / B200, by model size |
-| A model server | `opentrain-serve-<base model>` (one per base model; adapters added to it) | deployed app | L4 / A10 / L40S for small models, up to H200 |
+| A training job | `opentrain-train` (one per job, started with `detach=True`) | ephemeral app | the GPUs that hold the run, by published peak until two are measured, then by measured $ x minutes, unless one is chosen |
+| A model server | `opentrain-serve-<base model>` (one per base model; adapters added to it) | deployed app | the GPUs that hold the model, highest published peak first, unless `serve gpu` is set |
 
 Training also writes the adapter to the `opentrain` volume and events to the `opentrain-events` Dict.
 Neither bills for compute.

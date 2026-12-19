@@ -5,6 +5,7 @@ short requests, classifiers with short labels, free-form answers, several answer
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -319,6 +320,50 @@ def test_weights_from_outside_are_judged_with_the_unknown_said(tmp_path):
                    dataset="train", origin={"kind": "adapter", "given": "x"})
     why, note = D.judged_elsewhere(tmp_path, v, "dev")
     assert why is None and "trained outside OpenTrain" in note
+
+
+def _outside(tmp_path, data=None):
+    """Weights registered from outside, judged on their own dataset, with the training files they declared."""
+    from opentrain.evals.registry import Registry
+    from opentrain.recipes.service import _freeze_declared
+
+    origin = {"kind": "adapter", "given": "x", **({"data": _freeze_declared(tmp_path, [str(data)])} if data else {})}
+    reg = Registry(tmp_path)
+    return reg.update(reg.add(run_id=None, base_model="m", backend="fake", checkpoint="hf://x").version,
+                      dataset="dev", origin=origin)
+
+
+def test_outside_weights_on_their_own_dataset_are_checked_against_declared_data_or_caveated(tmp_path, monkeypatch):
+    """A custom script's weights were promoted on their own dataset with no check and no word that their training
+    data was unknown. Declared training files are checked like a build here; without them the verdict says so."""
+    from opentrain.kernel.tools import data as D
+
+    ds = dsm.Datasets(tmp_path)
+    _wrapped(ds, "dev", MESSAGES, 1.0)
+    # the scores are beside the point here: every version beats the base
+    monkeypatch.setattr(evals, "decide", lambda *a, **kw: {"promote": True, "reasons": [], "candidate_score": 1.0,
+                                                           "baseline_score": 0.5})
+    monkeypatch.setattr(D, "best_prompt_version", lambda *a, **kw: None)
+    unknown = _outside(tmp_path)
+    d = D.gate_and_promote(tmp_path, unknown, "base")
+    assert d["promote"] and "trained outside OpenTrain" in d["caveat"]  # promoted, with the unknown said
+
+    leaked = tmp_path / "script_data.jsonl"  # what the script trained on: the public split, held-out rows and all
+    leaked.write_text("".join(json.dumps({"prompt": m, "completion": "done"}) + "\n" for m in MESSAGES))
+    v = _outside(tmp_path, leaked)
+    d = D.gate_and_promote(tmp_path, v, "base")
+    assert not d["promote"] and d["reasons"][0].startswith(f"{len(MESSAGES)} of dev's held-out rows appear in what")
+
+    clean = tmp_path / "clean.jsonl"
+    clean.write_text("".join(json.dumps({"prompt": r, "completion": "done"}) + "\n" for r in requests(20)))
+    ok = _outside(tmp_path, clean)
+    d = D.gate_and_promote(tmp_path, ok, "base")
+    assert "checked against the training files declared" in d["caveat"] and "appear in what" not in str(d)
+    clean.write_text("changed after it was registered")  # the frozen copy is what counts
+    assert D.trained_on(tmp_path, ok)["declared"] == ok.version
+    Path(ok.origin["data"]["snapshot"]).unlink()
+    d = D.gate_and_promote(tmp_path, ok, "base")
+    assert not d["promote"] and "cannot be found" in d["reasons"][0]
 
 
 def test_the_gate_refuses_when_the_training_data_cannot_be_found(tmp_path):

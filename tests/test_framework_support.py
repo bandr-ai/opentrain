@@ -58,7 +58,7 @@ def test_an_unknown_model_gets_a_smoke_run_first_never_a_guess():
     s = S.support("acme/new-arch-7b", "modal")
     assert s.status == "check"
     said = s.said()
-    assert "smoke run is the cheap first look" in said and "auto_map" in said and "5.40.0" in said
+    assert "smoke run (a few steps) shows whether it does" in said and "auto_map" in said and "5.40.0" in said
     assert S.pinned_transformers() in said
     assert S.support("acme/nothing-known", "modal").status == "check"  # no size, no facts: a smoke run, not "works"
 
@@ -492,3 +492,27 @@ def test_the_generic_runner_keeps_the_runs_thinking_switch_in_both_formats(monke
     for fmt in ("messages", "prompt_completion"):
         assert spec_run.data_rows(rows, fmt)[0]["chat_template_kwargs"] == kw
     assert "chat_template_kwargs" not in spec_run.data_rows([{"messages": rows[0]["messages"]}], "messages")[0]
+
+
+def test_the_recipes_framework_trains_or_the_run_says_why_never_dropped(tmp_path):
+    """A recipe that names a framework (`framework: unsloth` in its settings) trains with it: the run's options
+    carry it to the job. One OpenTrain cannot run is refused with the ways forward, never left out quietly."""
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.data import _tf, designed_options
+    from opentrain.recipes.frameworks import capabilities
+
+    ctx = _ctx(tmp_path, "train")
+    trainer = _tf(ctx).trainer
+    if capabilities("unsloth", trainer) is not None:
+        assert designed_options(ctx, {"settings": {"framework": "unsloth"}}, "sft", None)["framework"] == "unsloth"
+    else:
+        with pytest.raises(ToolError, match="does not run on trainer"):
+            designed_options(ctx, {"settings": {"framework": "unsloth"}}, "sft", None)
+    with pytest.raises(ToolError, match="no spec for"):
+        designed_options(ctx, {"settings": {"Framework": "made-up-trainer"}}, "sft", None)
+    # the call's own framework wins over the recipe's
+    assert "framework" not in designed_options(ctx, {"settings": {"framework": "made-up-trainer"}}, "sft",
+                                               {"framework": "own"})
+    f = F.fit({"method": "sft", "settings": {"framework": "unsloth", "lr": 1e-4}}, "Qwen/Qwen3.5-4B", "modal",
+              look=False)
+    assert f["framework"] == "unsloth" and not any(x["setting"] == "framework" for x in f["not_applied"])

@@ -95,8 +95,15 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
         out += (f"\n[this command left processes running in the background; OpenTrain follows them as job {left}: "
                 "it shows in Live and Runs, `jobs stop` ends them, and you are told when they finish. Do not poll it. "
                 "Next time start long work with `run command`, which also tracks progress and cost]")
+    from opentrain.kernel.walls import shell_wall
+
+    # a refused or missing key, or a missing command, in the output of a command that failed is a wall like a
+    # tool's: the loop gives the other routes (``walls.shell_wall``). A refused key counts whatever the exit code
+    # (a pipe into `tail` can hide it); a warning in the output of a command that exited 0 is not a failure.
+    wall = shell_wall(command, out, failed=bool(code or timed_out))
     return ToolResult(out + (f"\n[exit code {code}]" if code else ""), title=description or command[:80],
-                      metadata={"exit": code, "timed_out": timed_out, **({"job_id": left} if left else {})})
+                      metadata={"exit": code, "timed_out": timed_out, **({"job_id": left} if left else {}),
+                                **({"wall": wall} if wall else {})})
 
 
 def reaches_sealed(project: Any, command: str, cwd: Path) -> bool:
@@ -174,6 +181,9 @@ def _read(ctx: ToolContext, path: str, offset: int = 1, limit: int = MAX_READ_LI
             raise ToolError(f"{path} is an image larger than {images.MAX_BYTES // (1024 * 1024)} MB")
         return ToolResult(images.describe(p, data, mime), title=rel(ctx.project, p),
                           metadata={"image": {"path": str(p), "mime": mime, "bytes": len(data)}})
+    if data.startswith(b"%PDF-"):
+        raise ToolError(f"{path} is a PDF ({len(data)} bytes): `read` opens text and images, so extract its text "
+                        "with bash (`pdftotext`, or Python with pypdf)")
     if b"\0" in data[:8000]:
         raise ToolError(f"{path} is a binary file ({len(data)} bytes)")
     lines = data.decode(errors="replace").splitlines()
@@ -546,7 +556,7 @@ it is needed."""
 
 def _running_siblings(ctx: ToolContext) -> list[str]:
     jobs = ctx.project.services["jobs"].list(ctx.session_id, active=True)
-    return [j.get("title") or "" for j in jobs if j.get("kind") == "subagent"]
+    return [j.get("title") or "" for j in jobs if j.get("kind") == "subagent" and not j.get("data_review")]
 
 
 async def _subagent_tool(ctx: ToolContext, agent: str, prompt: str, description: str = "",

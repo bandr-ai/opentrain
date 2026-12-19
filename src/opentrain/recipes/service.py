@@ -15,6 +15,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.data.tasks import HeldoutStore, Store
 from opentrain.evals import gate as gate_mod
 from opentrain.evals.evaluator import EvalCapReached, Evaluator, summarise
@@ -23,7 +24,7 @@ from opentrain.kernel.home import repo_of
 from opentrain.kernel.plugs import TrainSpec
 from opentrain.kernel.record import RunRecord
 from opentrain.kernel.spend import Ledger
-from opentrain.kernel.trainfile import Trainfile, for_project
+from opentrain.kernel.trainfile import NO_BASE_MODEL, Trainfile, for_project
 
 
 class ToolError(Exception):
@@ -55,6 +56,19 @@ def training_token_cap(base_model: str, trainer: str, requested: int | None = No
     return value
 
 
+def _with_framework(spec: TrainSpec, trainer: str, chosen: dict[str, Any]) -> TrainSpec:
+    """The spec with the framework its estimate settled on by default (``frameworks.resolved``), so the launch,
+    the worker and the run's record all name the loop that trains."""
+    from dataclasses import replace
+
+    from opentrain.recipes.frameworks import NATIVE, named
+
+    name = chosen.get("name")
+    if named(spec) or not chosen.get("default") or not name or name == NATIVE.get(trainer, "own"):
+        return spec
+    return replace(spec, framework=name, extra={**spec.extra, "framework_default": chosen.get("why") or "default"})
+
+
 def _manifest(data: Path) -> dict[str, Any]:
     try:
         m = json.loads(data.with_name("manifest.json").read_text())
@@ -63,20 +77,34 @@ def _manifest(data: Path) -> dict[str, Any]:
     return m if isinstance(m, dict) else {}
 
 
+def _trained_with(state: Path, meta: dict[str, Any]) -> dict[str, Any]:
+    """The dataset a launch trains on and the system prompt its examples carry, recorded with the job so its
+    version is served with the same prompt it learned under (``serving.trained_system``)."""
+    name = meta.get("dataset")
+    if not name:
+        return {}
+    try:
+        from opentrain.data.datasets import Datasets
+
+        system = (Datasets(state).meta(str(name)).get("system") or "").strip()
+    except Exception:  # noqa: BLE001 - a record beside the launch, never a reason to fail it
+        system = ""
+    return {"dataset": str(name), **({"trained_system": system} if system else {})}
+
+
 def _unit(data: Path) -> str | None:
     """What one example of a built training set is (``request`` for the person's requests), from its manifest."""
     return _manifest(data).get("unit")
 
 
-def data_check(data: Path, override: str | None = None) -> str | None:
-    """Why a coding training set (built by ``run build``) must not be trained on (``diagnostics.check``), read
-    from the file itself. A dataset's training set (``run dataset``) is not a coding set: no check."""
+def data_check(data: Path) -> str | None:
+    """What a coding training set (built by ``run build``) holds (``diagnostics.check``), read from the file
+    itself, for the launch result. A dataset's training set (``run dataset``) is not a coding set: None."""
     from opentrain.recipes.data.diagnostics import check, report
 
     if _manifest(data).get("format") != "openai-chat-tools":
         return None
-    rows = [json.loads(ln) for ln in data.read_text().splitlines() if ln.strip()] if data.exists() else []
-    return check(report(rows), override)
+    return check(report(jsonl.read(data)))
 
 
 def _freeze_training_data(state: Path, data: Path, manifest: Path, run_id: str) -> tuple[Path, dict[str, Any]]:
@@ -101,6 +129,36 @@ def _freeze_training_data(state: Path, data: Path, manifest: Path, run_id: str) 
     return frozen, snap
 
 
+def _freeze_declared(state: Path, files: list[str]) -> dict[str, Any]:
+    """The training data outside weights were made from, as their registration declared it (``data``): every row
+    of each file read the way a dataset import reads it, frozen as one JSONL of messages under the state, so the
+    gate checks held-out rows against what was declared then, however the files change after."""
+    import hashlib
+
+    from opentrain.data.datasets import DatasetError, normalize, read_file
+
+    rows: list[str] = []
+    for f in files:
+        try:
+            raw = read_file(Path(f))
+        except (DatasetError, ValueError, OSError) as exc:
+            raise ToolError(f"data {f}: {exc}") from None
+        for n, r in enumerate(raw, 1):
+            try:
+                rows.append(json.dumps({"messages": normalize(r)["messages"]}))
+            except DatasetError as exc:
+                raise ToolError(f"data {f}, row {n}: {exc}. Give the training files as rows with messages, or "
+                                "prompt and answer columns") from None
+    if not rows:
+        raise ToolError(f"data {', '.join(files)} holds no rows")
+    body = "\n".join(rows) + "\n"
+    sha = hashlib.sha256(body.encode()).hexdigest()
+    frozen = state / "data" / "outside" / f"{sha[:16]}.jsonl"
+    frozen.parent.mkdir(parents=True, exist_ok=True)
+    frozen.write_text(body)
+    return {"files": [str(f) for f in files], "snapshot": str(frozen), "sha256": sha, "rows": len(rows)}
+
+
 def _smoke_cut(data: Path, kw: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
     """A smoke run's training set and settings: only its length shrinks. SFT and rejection keep the longest
     rows, enough for a few optimizer steps at the real batch size, one epoch (the longest rows are the ones that
@@ -110,7 +168,7 @@ def _smoke_cut(data: Path, kw: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
     method = kw.get("method") or "sft"
     if method in ("rl", "opd"):
         return data, {**kw, "extra": {**(kw.get("extra") or {}), "steps": SMOKE_STEPS}}
-    rows = [ln for ln in data.read_text().splitlines() if ln.strip()]
+    rows = [ln for ln in jsonl.lines(data.read_text()) if ln.strip()]
     keep = sorted(rows, key=len, reverse=True)[: int(kw.get("batch_size") or TrainSpec.batch_size) * SMOKE_STEPS]
     out = data.with_name("smoke.jsonl")
     out.write_text("\n".join(keep) + "\n")
@@ -176,6 +234,11 @@ def _with_hints(spec: TrainSpec, breakdown: dict[str, Any]) -> TrainSpec:
         per_row = breakdown["trained_tokens"] / max(1, spec.epochs) / breakdown["examples"]
     found = measured.hints(spec.base_model, "sft", spec.batch_size, per_row, measured.shape(spec))
     return replace(spec, extra={**spec.extra, "runtime_hint": found}) if found else spec
+
+
+def _smoke(launched: dict[str, Any]) -> bool:
+    """Whether a launched job was a smoke run (launches before the flag was kept say it in the job's name)."""
+    return bool(launched.get("smoke")) or str((launched.get("spec") or {}).get("name") or "").endswith("-smoke")
 
 
 class RunService:
@@ -402,20 +465,18 @@ class RunService:
                        learning_rate: float | None = None, method: str | None = None,
                        extra: dict[str, Any] | None = None, batch_size: int | None = None,
                        smoke: bool = False, max_tokens: int | None = None,
-                       measured: dict[str, Any] | None = None, override_data_check: str | None = None, check_sha: str | None = None) -> Any:
+                       measured: dict[str, Any] | None = None) -> Any:
         """``measured``: what a passed smoke run of these settings measured (its ``seconds_per_step`` and ``gpu``);
-        a trainer that can (``quote``) prices the run from it instead of its throughput estimate.
-        ``override_data_check``: the reason to train on a set that fails the data check (``data_check``)."""
+        a trainer that can (``quote``) prices the run from it instead of its throughput estimate."""
         from opentrain.data.tasks import store_lock
 
         with store_lock(self.state):
             return self._train_launch(epochs, lora_rank, learning_rate, method, extra, batch_size, smoke, max_tokens,
-                                      measured, override_data_check, check_sha)
+                                      measured)
 
     def _train_launch(self, epochs: int | None, lora_rank: int | None, learning_rate: float | None,
                       method: str | None, extra: dict[str, Any] | None, batch_size: int | None,
-                      smoke: bool, max_tokens: int | None, measured: dict[str, Any] | None = None,
-                      override_data_check: str | None = None, check_sha: str | None = None) -> Any:
+                      smoke: bool, max_tokens: int | None, measured: dict[str, Any] | None = None) -> Any:
         from opentrain.kernel.runspace import training_set
         from opentrain.recipes.backends import get_backend
 
@@ -426,12 +487,6 @@ class RunService:
         leaked = used & set(HeldoutStore(self.state).ids())
         if leaked or not manifest.exists():
             raise ToolError("the training set is stale (built before the held-out split changed); run data_build again")
-        if (method or "sft") == "sft" and self.tf.trainer != "fake":  # the fake trainer trains nothing
-            why = data_check(data, override_data_check)
-            if why:
-                raise ToolError(why)
-            if override_data_check and data_check(data):
-                self.run.add("note", what="trained on a set that fails the data check", reason=override_data_check.strip())
         backend = get_backend(self.tf.trainer, self.state)
         ok, why = backend.available()
         if not ok:
@@ -445,6 +500,8 @@ class RunService:
                                    "method": method, "extra": settings if extra is not None else None,
                                    "batch_size": batch_size}.items()
                  if v is not None}}
+        if "learning_rate" not in kw and self.tf.trainer == "modal":  # none set: a framework may use its docs' rate
+            kw["extra"] = {**(kw.get("extra") or {}), "learning_rate_default": True}
         meta = _manifest(data)
         if (kw.get("extra") or {}).get("thinking") and not meta.get("dataset"):
             raise ToolError("thinking is off for coding runs: their tasks are scored (pi, thinking off) and the "
@@ -457,12 +514,11 @@ class RunService:
         if smoke:  # the real run cut short: same GPU, batch and sequence length, a few steps
             data, kw = _smoke_cut(data, kw)
             name += "-smoke"
-        spec = TrainSpec(base_model=self.tf.base_model, data=data, name=name, framework=framework,
-                         max_tokens=training_token_cap(self.tf.base_model, self.tf.trainer, max_tokens, data=manifest_data),
+        base = self._base_model()
+        spec = TrainSpec(base_model=base, data=data, name=name, framework=framework,
+                         max_tokens=training_token_cap(base, self.tf.trainer, max_tokens, data=manifest_data),
                          **kw)
         recipe = _recipe(spec)
-        if check_sha and snapshot["data_sha256"] != check_sha:
-            raise ToolError("Training data changed after the warning. Check the new set before training.")
         resumed, fresh_note = (None, None) if smoke else self._resume_candidate(spec, snapshot)  # smoke: fresh
         if resumed:
             from dataclasses import replace
@@ -480,20 +536,37 @@ class RunService:
                 q = backend.quote(spec, measured)
                 est, note, minutes = q["usd"], q["note"], q.get("minutes")
                 spec = _with_hints(spec, q.get("breakdown") or {})
+                if q.get("gpus") and not spec.extra.get("gpu"):  # launch starts where this quote (and hold) said
+                    from dataclasses import replace
+
+                    spec = replace(spec, extra={**spec.extra, "gpu_order": list(q["gpus"])})
+                spec = _with_framework(spec, self.tf.trainer, q.get("framework") or {})
             else:
                 est = backend.estimate(spec)
         except (ValueError, RuntimeError) as exc:
             raise ToolError(str(exc)) from None
-        rid, allocation = self.ledger.reserve_budget(est, f"training on {self.tf.trainer}", self.run.run_id)
-        if allocation is not None and self.tf.trainer == "modal":
+        rid, left = self.ledger.reserve_budget(est, f"training on {self.tf.trainer}", self.run.run_id)
+        # the person's limit: the run stops itself, adapter kept, when its real cost reaches what this chat had
+        # left under it; never at its own estimate
+        stops_at = left if left is not None and self.tf.trainer == "modal" else None
+        if stops_at is not None:
             from dataclasses import replace
 
-            spec = replace(spec, extra={**spec.extra, "spend_limit_usd": allocation})
+            spec = replace(spec, extra={**spec.extra, "spend_limit_usd": stops_at})
         try:
             job_id = backend.launch(spec)
         except Exception as exc:  # noqa: BLE001 - nothing started: nothing was spent, then report
             self.ledger.release(rid)  # nothing started: nothing was spent
             raise ToolError(f"could not start training: {exc}") from None
+        if self.tf.trainer == "modal":
+            # the run's chat and reservation: its spend guard checks the chat's live total against the person's
+            # limit, so runs going at once never pass it together (modal_backend._at_limit)
+            from opentrain.recipes.backends import JobStore
+
+            try:
+                JobStore(self.state).update(job_id, spend={"run_id": self.run.run_id, "reservation": rid})
+            except (KeyError, OSError):
+                pass  # a backend that keeps no job file here
         from opentrain.recipes.frameworks import framework_of
         from opentrain.recipes.models import thinking_for
 
@@ -502,11 +575,12 @@ class RunService:
                      # the one thinking setting it is trained with: its version is scored and served with it
                      thinking=thinking_for(spec.base_model, spec.extra.get("thinking")),
                      reservation=rid, spec={k: str(v) for k, v in asdict(spec).items()}, data_snapshot=snapshot,
-                     recipe=recipe)
+                     recipe=recipe, **({"spend_limit_usd": stops_at} if stops_at is not None else {}),
+                     **({"smoke": True} if smoke else {}), **_trained_with(self.state, meta))
         from opentrain.recipes.measured import shape
 
         return {"job_id": job_id, "estimate_usd": est, **({"estimate": note} if note else {}),
-                "shape": shape(spec),
+                "shape": shape(spec), "batch_size": spec.batch_size,
                 **({"estimate_minutes": round(float(minutes), 1)} if minutes else {}),
                 **({"smoke": True} if smoke else {}),
                 **({"time_limit": long_note} if long_note else {}),
@@ -562,7 +636,23 @@ class RunService:
         out: dict[str, Any] = {"state": st.state, "progress": st.progress, "cost_usd": st.cost_usd,
                                "detail": st.detail, "logs": st.logs[-10:], "loss": st.loss,
                                "reward": st.reward, "metrics": dict(st.metrics or {}),
-                               "runtime": dict(getattr(st, "runtime", None) or {})}
+                               "runtime": dict(getattr(st, "runtime", None) or {}),
+                               **({"spend_limit_usd": launched["spend_limit_usd"]}
+                                  if launched.get("spend_limit_usd") is not None else {})}
+        if st.done and st.state == "succeeded":  # a saved adapter that fell short of its planned steps says so
+            try:
+                from opentrain.recipes.backends import JobStore
+
+                part = JobStore(self.state).load(job_id).get("partial")
+            except (OSError, ValueError, KeyError):
+                part = None
+            if part:
+                out["partial"] = part
+                at = f"step {part.get('step')}/{part.get('of')}" if part.get("step") and part.get("of") else \
+                    f"step {part.get('step')}" if part.get("step") else "an early step"
+                out["detail"] = (f"PARTIAL: stopped at {at}" + (f" ({part['why']})" if part.get("why") else "")
+                                 + "; the adapter trained so far is kept and becomes a version marked partial. "
+                                 + str(st.detail or ""))
         why = self._note(job_id, "cancel")
         if why and st.done:
             # who ended it and how, for the agent and the user: said only once the job has ended, so it is true
@@ -582,13 +672,20 @@ class RunService:
             self.ledger.settle(launched["reservation"], st.cost_usd)
             self.run.add("spend", usd=st.cost_usd, what=f"training job {job_id}")
             self.run.add("job", job_id=job_id, backend=launched["backend"], state=st.state)
-            if st.state == "succeeded" and st.checkpoint:
-                rank = int((launched.get("spec") or {}).get("lora_rank") or 32)
+            if st.state == "succeeded" and st.checkpoint and not _smoke(launched):  # a smoke run checks, it is no version
+                spec = launched.get("spec") or {}
+                rank = int(spec.get("lora_rank") or 32)
                 thinking = launched.get("thinking")  # None: the model does not think (or a job from before)
-                v = Registry(self.state).add(run_id=self.run.run_id, base_model=self.tf.base_model,
+                # the model this job trained, as its launch recorded it: the poller has no chat, so not self.tf's;
+                # it may have been switched since launch, and an adapter served on another base is scored wrong
+                v = Registry(self.state).add(run_id=self.run.run_id, base_model=spec.get("base_model") or self._base_model(),
                                              backend=launched["backend"], checkpoint=st.checkpoint, training_job_id=job_id,
+                                             dataset=launched.get("dataset"),
                                              serving={"lora_rank": rank,
-                                                      **({"thinking": thinking} if thinking is not None else {})})
+                                                      **({"thinking": thinking} if thinking is not None else {}),
+                                                      **({"trained_system": launched["trained_system"]}
+                                                         if launched.get("trained_system") else {}),
+                                                      **({"partial": out["partial"]} if out.get("partial") else {})})
                 self.run.add("checkpoint", version=v.version, checkpoint=st.checkpoint)
                 out["version"] = v.version
         return out
@@ -646,17 +743,23 @@ class RunService:
         # served on the GPU this run's Trainfile names (the chat's pick in a scoring process), as the base was
         return specialist_runner(version, state=self.state, gpus=serve_gpu(version.base_model, self.tf.serve_gpus))
 
+    def _base_model(self) -> str:
+        """The base model this run trains and scores; refuses, saying how to pick one, when none is chosen."""
+        if not self.tf.base_model:
+            raise ToolError(NO_BASE_MODEL[0].upper() + NO_BASE_MODEL[1:])
+        return self.tf.base_model
+
     def _base_runner(self):
         """The untrained student (the Trainfile's base model) on its trainer's serving, as a coding agent."""
         from opentrain.evals.runtime import DirectRunner
         from opentrain.serve.serving import ServingError
 
-        base, trainer = self.tf.base_model, self.tf.trainer
+        base, trainer = self._base_model(), self.tf.trainer
         try:
             if trainer in ("modal", "runpod"):
                 from opentrain.recipes.backends.modal_backend import serve_gpu
 
-                gpu = serve_gpu(base, self.tf.serve_gpus)  # the Trainfile's `serve gpu`, else by model size
+                gpu = serve_gpu(base, self.tf.serve_gpus)  # the Trainfile's `serve gpu`, else the GPUs that hold it, highest published peak first
             if trainer == "modal":
                 from opentrain.recipes.backends import modal_backend
 
@@ -787,9 +890,11 @@ class RunService:
         return probe
 
     def t_version_register(self, source: str, base_model: str | None = None, kind: str = "auto",
-                           dataset: str | None = None) -> Any:
+                           dataset: str | None = None, data: list[str] | None = None) -> Any:
         """Weights made outside OpenTrain as a version: checked to be there first, with where they came from
-        recorded, so `eval dataset` and the gate work on them like on a version trained here."""
+        recorded, so `eval dataset` and the gate work on them like on a version trained here. ``data``: the
+        files they were trained on (what a job_command script read), frozen with the version (``origin.data``):
+        the gate checks held-out rows against them. Without it the verdict says what was trained on is unknown."""
         from opentrain.evals.registry import RegistryError, resolve_outside
 
         if dataset:
@@ -799,16 +904,22 @@ class RunService:
                 Datasets(self.state).meta(dataset)
             except DatasetError as exc:
                 raise ToolError(str(exc)) from None
+        declared = _freeze_declared(self.state, list(data)) if data else None
         try:
             found = resolve_outside(source, base_model, kind)
         except RegistryError as exc:
             raise ToolError(str(exc)) from None
+        if declared:
+            found = {**found, "origin": {**found["origin"], "data": declared}}
         v = Registry(self.state).add_outside(found, dataset=dataset)
         self.run.add("checkpoint", version=v.version, checkpoint=v.checkpoint, origin=v.origin)
         what = "LoRA adapter" if found["origin"]["kind"] == "adapter" else "model"
         return {"version": v.version, "base_model": v.base_model, "checkpoint": v.checkpoint, "origin": v.origin,
                 "next": f"{what} registered as {v.version}: `eval dataset` with model {v.version} scores it on a "
-                        "dataset's held-out rows (in one batch on Modal); then the gate compares it like any version"}
+                        "dataset's held-out rows (in one batch on Modal); then the gate compares it like any version"
+                        + (f", after checking its held-out rows against the {declared['rows']} training rows declared"
+                           if declared else "; what it was trained on is not known here, so its verdict says so "
+                           "(data=[its training files] has the gate check them)")}
 
     def t_eval_request(self, version: str) -> Any:
         from opentrain.evals.personal import repo_scores
@@ -832,7 +943,7 @@ class RunService:
         if not reg.current() and name.startswith("frontier:"):
             # Nothing is live: the bar is the base model's saved score. Claude or Codex is never run on the
             # sealed tasks to make one (it would eat the person's plan limits); the base is scored once, in the plan.
-            name = f"base:{self.tf.base_model}"
+            name = f"base:{reg.get(version).base_model}"  # the model this version was trained from
             base = ev.scores_for(name)
             if base is None or {s.task_id for s in base} != set(HeldoutStore(self.state).ids()):
                 raise ToolError("the base model has no score on the current sealed tasks: eval_request base "

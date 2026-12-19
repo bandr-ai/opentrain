@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from opentrain.recipes.defaults import DEFAULTS
+
 JobState = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 
 
@@ -27,10 +29,11 @@ class TrainSpec:
     data: Path
     method: Literal["sft", "rejection", "opd", "rl"] = "sft"
     """sft, rejection sampling, on-policy distillation or RL (GRPO); see ``opentrain.recipes.backends.gpu_train``."""
-    lora_rank: int = 32
-    epochs: int = 2
-    learning_rate: float = 1e-4
-    batch_size: int = 8
+    lora_rank: int = DEFAULTS["sft"]["lora_rank"]
+    epochs: int = DEFAULTS["sft"]["epochs"]
+    learning_rate: float = DEFAULTS["sft"]["learning_rate"]
+    batch_size: int = DEFAULTS["sft"]["batch_size"]
+    """Unset settings: ``recipes.defaults.DEFAULTS``, the one table (launches fill a method's own from it)."""
     max_tokens: int = 16384
     name: str = "opentrain"
     extra: dict[str, Any] = field(default_factory=dict)

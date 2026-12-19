@@ -38,9 +38,10 @@ def test_set_writes_it_explained_and_removes_it(tmp_path):
 
 
 def test_serve_gpu_default_and_override():
-    assert mb.serve_gpu(SMALL) == ["L40S", "A100-80GB", "H100"]
-    assert mb.serve_gpu("Qwen/Qwen3-8B") == ["L40S", "A100-80GB", "H100"]
-    assert mb.serve_gpu("Qwen/Qwen3-32B") == ["H200", "H100"]
+    small = mb.serve_gpu(SMALL)  # every GPU that holds it, fastest first: the cheap ones included
+    assert small[0] == "B200" and small[-1] == "L4"
+    assert not {"L4", "A10"} & set(mb.serve_gpu("Qwen/Qwen3-8B"))  # 24 GB GPUs do not hold its weights and cache
+    assert mb.serve_gpu("Qwen/Qwen3-32B") == ["B200", "H200"]  # 64 GB of weights and its KV cache pass 80 GB
     assert mb.serve_gpu(SMALL, ["L4"]) == ["L4"]
     assert mb.serve_gpu(SMALL, "B200 or H100") == ["B200", "H100"]
 

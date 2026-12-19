@@ -25,6 +25,7 @@ def add_all(reg: Any) -> Any:
         ops,
         recipe_design,
         research,
+        review,
         train,
     )
 
@@ -38,7 +39,10 @@ def add_all(reg: Any) -> Any:
     reg.add(*research.tools())
     reg.add(*recipe_design.tools())
     reg.add(*framework_design.tools())
+    reg.add(*review.tools())
     from opentrain import ot
+    from opentrain.kernel import worklist
 
+    worklist.bind_tools(reg)
     ot.register(reg)
     return reg

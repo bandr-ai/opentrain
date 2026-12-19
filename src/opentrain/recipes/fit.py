@@ -72,7 +72,10 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
         return out
     sup = support(base_model, trainer, method if method != "prompt" else "sft", look=look)
     out["model"] = {**sup.public(), "said": sup.said()}
-    fw = framework or F.NATIVE.get(trainer, "own")
+    named = next((str(v).strip().lower() for k, v in settings.items()
+                  if str(k).lower() == "framework" and isinstance(v, str) and v.strip()), "")
+    settings = {k: v for k, v in settings.items() if str(k).lower() != "framework"}  # the choice, not a setting
+    fw = framework or named or F.NATIVE.get(trainer, "own")
     try:
         cap = F.capabilities(fw, trainer)
     except ValueError:
@@ -95,6 +98,13 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
                                            "takes the core settings; sampling settings belong to `run sample`"})
             else:
                 out["applied"][k] = value
+            continue
+        if k in applies and k == "lora_target":  # applied as the loop takes it: a list stays a list, or is refused
+            got, why = F.lora_target_fit(value, fw)
+            if why:
+                out["not_applied"].append({"setting": key, "value": value, "why": why})
+            else:
+                out["applied"][k] = got
             continue
         if k in applies:
             out["applied"][k] = value
@@ -163,6 +173,9 @@ def options(f: dict[str, Any], base_model: str, trainer: str, method: str, sup: 
     model_c = ["model"] if "model" in ids else []
     out: list[dict[str, Any]] = []
     for r in sup.routes if sup.status == "route" else []:
+        if r["how"] == "custom":
+            out.append({"action": "train it with a custom recipe: its own script, run as it is (`run command`)",
+                        "do": "method=custom", "solves": model_c})
         if r["how"] == "trainer":
             runs, sets = _native_solves(r["trainer"], method, lost)
             out.append({"action": f"switch the trainer to {r['trainer']}" + (f" (as {r['id']})" if r["id"] != base_model
@@ -194,12 +207,12 @@ def options(f: dict[str, Any], base_model: str, trainer: str, method: str, sup: 
             if (do := f"extra.framework={name}" + ("" if on == trainer else f" on trainer {on}")) not in seen:
                 seen.add(do)
                 out.append({"action": f"train {method} with {name} on {on}", "do": do, "solves": ["method"]})
-    researchable = model_c if sup.status == "route" else []
+    researchable = model_c if sup.status == "route" and {"how": "custom"} not in sup.routes else []
     if researchable or lost:
         out.append({"action": f"research a framework for {base_model}" + (f" with {', '.join(lost)}" if lost else ""),
                     "do": "recipe framework", "solves": researchable + [f"setting:{k}" for k in lost]})
     if "model" in ids and sup.status == "check":
-        out.append({"action": "a smoke run first: the cheap look at a model nothing here has trained",
+        out.append({"action": "a smoke run (a few steps) on a model nothing here has trained",
                     "do": "run train smoke=true", "solves": ["model"]})
     if lost:
         out.append({"action": f"train without {', '.join(lost)}", "do": "train as is",

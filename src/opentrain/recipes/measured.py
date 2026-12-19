@@ -35,7 +35,8 @@ PER_CONFIG = 5
 SAME_RUNS = 5
 """The newest comparable runs a quote takes the median of, so one slow (or fast) run does not set the price."""
 
-IGNORED = ("device_batch", "runtime_hint", "resume_from", "thinking", "save_every_s", "keep_saves", "seed")
+IGNORED = ("device_batch", "runtime_hint", "resume_from", "thinking", "save_every_s", "keep_saves", "seed",
+           "framework_default", "learning_rate_default")
 """Spec settings that do not change what a micro-batch costs in memory; every other one is part of the shape."""
 
 FRESH_DAYS = 30

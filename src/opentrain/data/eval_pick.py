@@ -17,12 +17,11 @@ commits small enough to be easy are rare. A generated bug's answer restores code
 session may have written it: its fix gets the same check as a mined answer. A tier still
 short is reported and filled from the other tiers of real work; judged tasks never enter the eval.
 
-``pick_levels`` is the other way, for the coding model built in an hour: the eval comes from level 1 (generated
-bugs) and level 2 (small real commits undone at HEAD), about half each, because mined commits (level 3) are too
-big for a 4B model to show a difference. Same seen-in-training check; one task per function, spread across files;
+``pick_levels`` is the other way: the eval comes from level 1 (generated
+bugs) and level 2 (small real commits undone at HEAD), 47% level 2 unless the caller sets `level_two_share`. Same seen-in-training check; one task per function, spread across files;
 never chosen by how any model scored. Once picked, the split is file-disjoint: every training task that targets a
-file a sealed task targets is set aside (``WithheldStore``), and generation after the pick leaves those files
-alone (``sealed_files``).
+file a sealed task targets is set aside (``WithheldStore``, the count reported), and generation after the pick
+leaves those files alone (``sealed_files``).
 """
 
 from __future__ import annotations
@@ -32,6 +31,8 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Any
+
+from opentrain import jsonl
 
 MIN_LINE = 24
 """Shorter added lines (``return x``, ``}``) are too common to show where a change came from."""
@@ -49,7 +50,7 @@ def training_index(state: Path) -> tuple[set[str], str]:
     sessions: set[str] = set()
     calls: list[str] = []
     for f in training_files(state):
-        for line in f.read_text().splitlines():
+        for line in jsonl.lines(f.read_text()):
             try:
                 row = json.loads(line)
             except json.JSONDecodeError:
@@ -148,13 +149,12 @@ def withhold(state: Path) -> list[str]:
     return moved
 
 
-LEVEL_TWO_SHARE = 0.47
-"""Of an eval of 15: 7 level 2 tasks, 8 level 1."""
-
-
-def pick_levels(state: Path, n: int = 15, levels: tuple[int, ...] = (1, 2), dry_run: bool = False) -> dict[str, Any]:
-    """Seal up to ``n`` unseen tasks from ``levels`` (about 7 level 2 and 8 level 1 of 15; a short level is filled
-    from the other), then set aside the training tasks that share a file with them. The order inside a level is
+def pick_levels(state: Path, n: int, levels: tuple[int, ...] = (1, 2), dry_run: bool = False,
+                level_two_share: float = 0.47) -> dict[str, Any]:
+    """Seal up to ``n`` unseen tasks from ``levels`` (with levels 1 and 2, ``level_two_share`` of them level 2:
+    0.47 by default, 7 level 2 and 8 level 1 of 15 as in earlier rounds, so scores stay comparable; the caller may
+    set it; a short level is filled from the other), then set aside
+    the training tasks that share a file with them (``withhold``). The order inside a level is
     fixed by the tasks themselves (newest commit first, then by id), one task per function and files taken in turn,
     never by any model's score."""
     from opentrain.data.tasks import HeldoutStore, Store, is_judged_task
@@ -185,7 +185,7 @@ def pick_levels(state: Path, n: int = 15, levels: tuple[int, ...] = (1, 2), dry_
     already = len(held.ids())
     room = max(0, n - already)
     if 1 in levels and 2 in levels:
-        two = round(LEVEL_TWO_SHARE * room)
+        two = round(max(0.0, min(1.0, float(level_two_share))) * room)
         want = {lv: two if lv == 2 else room - two if lv == 1 else 0 for lv in levels}
     else:  # one level (or an odd mix): the first takes the room, the rest fill
         want = {lv: room if i == 0 else 0 for i, lv in enumerate(levels)}
@@ -235,6 +235,7 @@ def pick_levels(state: Path, n: int = 15, levels: tuple[int, ...] = (1, 2), dry_
             "short": {str(k): v for k, v in short.items()}, "already_sealed": already,
             "eligible": {str(lv): len(v) for lv, v in pools.items()}, "seen_in_training": seen_rows,
             "left_out": left_out, "duplicates": duplicates, "set_aside_for_shared_files": set_aside,
+            "set_aside_count": len(set_aside), "training_pool": len(train.ids()),
             "dry_run": dry_run}
 
 

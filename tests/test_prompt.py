@@ -90,8 +90,8 @@ def test_the_facts_are_worked_out_once_per_chat(tmp_path, monkeypatch):
 
 def test_rules_for_the_agents_own_code_and_the_turn_state():
     text = prompt.DEFAULT
-    for rule in ("renamed or removed", "disk is gone when the job ends", "Do not compile flash-attention",
-                 "No placeholders", "`[Now: ...]`", "a forecast, not a limit",
+    for rule in ("renamed or removed", "disk is gone when the job ends", "building flash-attention in a job",
+                 "Every value in what you run is real", "`[Now: ...]`", "a forecast, not a limit",
                  "check it against the real inputs", "`status report`"):
         assert rule in text, rule
 
@@ -101,10 +101,11 @@ def test_the_recipe_gets_the_persons_words_and_the_agents_plan_as_an_idea():
     recipe kept that plan as the person's."""
     text = " ".join(prompt.DEFAULT.split())
     assert "`recipe design` with the goal and what they said" not in text
-    for rule in ("`recipe design` with the goal and what you checked, no plan. It researches",
-                 "give a preliminary recipe estimate", "No paid plan (an eval excepted) before it files",
-                 'A choice they left open goes in `assumes` with its tradeoff ("Assumed 9B; 4B costs half and runs 2× '
-                 'faster; say 4B to switch")', "undoing it would waste data generation or training",
+    assert "preliminary recipe estimate" not in text  # a price waits for the recipe like training does
+    for rule in ("`recipe design` with the goal and what you checked. It researches",
+                 "Until it files, plan only measures of the unchanged base (eval, sample_base, command about: base)",
+                 "A choice they left open goes in `assumes` with its tradeoff", "price and time from `research price`",
+"undoing it would waste data generation or training",
                  "the options mean substantially different work", "nothing you can check settles it"):
         assert rule in text, rule
 
@@ -138,3 +139,52 @@ def test_what_the_model_reads_names_each_call_once_and_no_internal_names(tmp_pat
     for where, text in texts.items():
         assert not twice.search(text), f"{where}: {twice.search(text).group(0)}"
         assert not leak.search(text), f"{where}: {leak.search(text).group(0)}"
+
+
+def test_no_line_tells_the_agent_to_stop_early_or_hold_back():
+    """Round 5: these lines told the agent to stop at a pilot, skip training or keep the Claude login for a few
+    rows. The goal stops the ladder's rungs, not the run; a shared topic with the test is not a leak."""
+    text = " ".join(prompt.DEFAULT.split())
+    for gone in ("Finishing early is fine", "A baseline alone can be the answer", "20 rows or fewer",
+                 "until the goal is met", "stopping at the goal", "makes every later score meaningless"):
+        assert gone not in text, gone
+    for gone in ("in parallel, and keep the winners", "all the data, holdouts kept only to measure"):
+        assert gone not in text, gone  # method left to the agent
+    for kept in ("Deliver the strongest validated result", "`plan end` with what you judged",
+                 "the goal stops its rungs, not the run",
+                 "Sharing a term, name or topic with the test is fine", "comparisons include noise"):
+        assert kept in text, kept
+    assert "Lean toward trying" not in text
+
+
+def test_one_stop_rule_the_agent_ends_the_run_the_person_cancels():
+    """Round 6: the prompt said both "stop paid work only when the person says so" and "`plan end`". One rule:
+    the run goes on while something is worth trying; the agent ends it with `plan end`, the person by cancelling."""
+    text = " ".join(prompt.DEFAULT.split())
+    assert "Stop paid work only when the person says so" not in text
+    assert text.count("`plan end`") == 1 and "the person by cancelling" in text
+    assert "No spend limit unless the person sets one" in text and "money left or spent is never a reason to stop" in text
+    for gone in ("only the parts of the work it needs", "read only the relevant source", "a few cents per eval",
+                 "the better bulk route", "methods in order", "for cents", "Assumed 9B", "4B costs half",
+                 "then OPD, rejection or RL"):
+        assert gone not in text, gone  # minimising, a fixed order, a size anchor or an unmeasured price
+
+
+def test_agents_and_skills_read_as_much_as_needed_and_carry_no_run_examples():
+    """The recipe agent and the researchers read a source as far as the question needs (no "abstracts first",
+    no tool-call budget); no example model, task kind or size anchor taken from a past run steers a choice."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    files = [*(root / "src/opentrain/agents").glob("*.md"),
+             *(p for p in (root / "skills").rglob("*.md") if p.name not in ("recipes.md", "students.md"))]
+    text = {p.name if "agents" in p.parts else str(p.relative_to(root)): " ".join(p.read_text().split())
+            for p in files}
+    for where, body in text.items():
+        for gone in ("Read abstracts first", "Stop reading a source", "about ten tool calls", "two or three",
+                     "when time allows", "Assumed 9B", "4B costs half", "a TTS model", "such as a speech model",
+                     "a speech model, another framework", "SWE-Master", "Qwen3.5-4B", "the cheap check",
+                     "the coding model in an hour", "is the default first run", "Prefer a small one first"):
+            assert gone not in body, (where, gone)
+    assert "as much of a source as your question needs" in text["recipe.md"]
+    assert "as much of it as your question needs" in text["researcher.md"]

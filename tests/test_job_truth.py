@@ -43,14 +43,20 @@ def _wait(env, jid, timeout=30.0):
     end = time.time() + timeout
     while time.time() < end:
         j = env.jobs.get(jid)
-        if j["state"] in DONE and any(f"Job {jid}" in t and "still running" not in t for t in env.told):
+        if j["state"] in DONE and any(_end_message(t, jid) for t in env.told):
             return j
         time.sleep(0.05)
     raise AssertionError(f"job {jid} did not end: {env.jobs.get(jid)}")
 
 
+def _end_message(text, jid):
+    """The message that says how job ``jid`` ended: not a warning while it ran, nor that its command finished and
+    left an app up."""
+    return f"Job {jid}" in text and "still running" not in text and "): its command finished" not in text
+
+
 def _ended(env, jid):
-    return next(t for t in env.told if f"Job {jid}" in t and "still running" not in t)
+    return next(t for t in env.told if _end_message(t, jid))
 
 
 # ------------------------------------------------------------------ a crash inside a script
@@ -76,6 +82,39 @@ def test_a_traceback_cut_to_its_tail_still_counts_as_a_crash():
     assert failures.crash_in_log(["Training complete. Error: 0.1"]) is None
 
 
+IGNORED_AT_SHUTDOWN = [
+    "Exception ignored in: <function _MultiProcessingDataLoaderIter.__del__ at 0x7f2a1c3b5e40>",
+    "Traceback (most recent call last):",
+    '  File "/usr/lib/python3.11/site-packages/torch/utils/data/dataloader.py", line 1479, in __del__',
+    "    self._shutdown_workers()",
+    "AttributeError: '_MultiProcessingDataLoaderIter' object has no attribute '_workers_status'",
+]
+
+
+def test_an_error_python_printed_and_ignored_at_shutdown_is_not_a_crash():
+    assert failures.crash_in_log(["step 100/100", "saved adapter to out/", *IGNORED_AT_SHUTDOWN]) is None
+    atexit = ["Error in atexit._run_exitfuncs:", "Traceback (most recent call last):",
+              '  File "/x/wandb/sdk/wandb_run.py", line 2310, in _atexit_cleanup', "    self._on_finish()",
+              "ValueError: I/O operation on closed file", "During handling of the above exception, another "
+              "exception occurred:", "Traceback (most recent call last):", '  File "/x/a.py", line 1, in f',
+              "OSError: broken pipe"]
+    assert failures.crash_in_log(["done", *atexit]) is None
+    assert failures.crash_in_log(["done", "Exception ignored in: <object repr() failed>",
+                                  "TypeError: 'NoneType' object is not callable"]) is None
+    # a real crash still fails, before or after the ignored one
+    crash = ["Traceback (most recent call last):", '  File "/root/train.py", line 88, in <module>', "    main()",
+             "ValueError: bad shape"]
+    assert failures.crash_in_log(["step 3", *crash, *IGNORED_AT_SHUTDOWN]) == "ValueError: bad shape"
+    assert failures.crash_in_log(["step 3", *IGNORED_AT_SHUTDOWN, *crash]) == "ValueError: bad shape"
+
+
+def test_a_run_that_exits_0_with_an_ignored_shutdown_error_succeeds(env):
+    script = env.dir / "noise.txt"
+    script.write_text("\n".join(["step 10/10", *IGNORED_AT_SHUTDOWN]) + "\n")
+    jid = _run(env, title="train", command=f"cat {script}")
+    assert _wait(env, jid)["state"] == "succeeded"
+
+
 # ------------------------------------------------------------------ why it failed
 
 def test_a_step_counter_is_not_an_http_status_and_a_crash_beats_a_later_line():
@@ -89,7 +128,7 @@ def test_a_step_counter_is_not_an_http_status_and_a_crash_beats_a_later_line():
     assert failures.classify(["503 Server Error: Service Unavailable for url"])["kind"] == "infrastructure"
     assert failures.classify(["HTTP/1.1 502"])["kind"] == "infrastructure"
     # without a decisive kind the newest line still wins
-    assert failures.classify(["KeyError: 'x'", "connection reset by peer"])["kind"] == "infrastructure"
+    assert failures.classify(["KeyError: 'x'", "connection reset by peer"])["kind"] == "connection"
 
 
 def test_a_flashinfer_crash_names_the_image_env_to_add():
@@ -156,6 +195,19 @@ def test_an_overrun_is_named_by_the_highest_multiple_passed():
     assert failures.over_estimate(None, 100.0) == [] and failures.over_estimate(0, 100.0) == []
 
 
+def test_an_alert_says_where_a_run_under_the_persons_limit_stops():
+    free = failures.over_estimate(2.0, 6.5)[0]["text"]
+    assert "keeps running." in free and "limit" not in free  # no limit: only the person stops it
+    # a training run under the person's limit goes past its own estimate, up to what the chat had left
+    status = {"cost_usd": 6.5, "spend_limit_usd": 12.0}
+    job = {"estimate_usd": 2.0, "backend_job": "b", "estimate_minutes": 10, "time": {"started": 0.0}}
+    said = {w["kind"]: w["text"] for w in failures.warnings(job, status, now=45 * 60)}
+    for kind in ("over_estimate_3x", "over_time_4x"):
+        assert "keeps running" in said[kind] and "reaches the person's spend limit" in said[kind]
+        assert "at most the $12.00 this chat had left" in said[kind]
+    assert "until they say stop or it reaches that limit" in said["over_time_4x"]
+
+
 def test_a_metered_job_past_its_estimate_warns_and_runs_to_the_end(env):
     # 10 cents a second; estimate $0.05: it passes 1.5x and 3x of it and is never stopped for money
     jid = _run(env, title="sft", command="for i in $(seq 1 30); do echo step $i/30; sleep 0.1; done",
@@ -201,7 +253,7 @@ def test_a_persons_cancel_of_detached_work_is_a_cancel(env):
 def test_detached_work_that_stops_on_the_provider_ends_the_job_without_claiming_success(env, monkeypatch):
     looks: list[str] = []
 
-    def fake(cmd, lines, cwd):
+    def fake(cmd, lines, started=()):
         looks.append(cmd)
         return ("ap-abc123", "stopped") if len(looks) > 1 else ("ap-abc123", "ephemeral (detached)")
 
@@ -211,28 +263,109 @@ def test_detached_work_that_stops_on_the_provider_ends_the_job_without_claiming_
     jid = _run(env, title="detached", command="echo 'modal run --detach app.py; View run at .../ap-abc123'",
                cost_usd=0.5, expected_minutes=30, timeout_minutes=5, cancel_command=f"touch {stopped}")
     j = _wait(env, jid)
-    assert j["state"] == "succeeded" and j["result"]["remote"] == {"app": "ap-abc123", "state": "stopped"}
+    assert j["state"] == "succeeded"
+    assert j["result"]["remote"] == {"app": "ap-abc123", "state": "stopped", "verified": False}
     msg = _ended(env, jid)
-    assert "Exit code 0" not in msg and "modal app logs ap-abc123" in msg and "not seen here" in msg
+    assert "Exit code 0" not in msg and "modal app logs ap-abc123" in msg and "unverified" in msg
     assert not stopped.exists()  # it stopped by itself: nothing to stop
+    step = next(s for s in plan.show(env.project, env.ctx.session_id)["steps"] if s.get("job_id") == jid)
+    assert step["verified"] is False  # it ended; whether it worked was not seen, so it is not a step done well
+    assert "read its own output" in step["check"]
+    from opentrain.kernel.turn_state import turn_state
+
+    assert "0 of 4 steps done (1 more ended unverified)" in turn_state(env.project, env.ctx.session_id)
 
 
-def test_remote_state_reads_modal_app_list(monkeypatch, tmp_path):
-    import subprocess
+def test_a_plan_whose_last_step_ended_unverified_is_not_finished(monkeypatch):
+    from opentrain.kernel.loop import Runner
 
-    rows = '[{"App ID": "ap-abc123", "Description": "trainer", "State": "stopped"}]'
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=rows, stderr=""))
+    shown = {"approved": True, "steps": [{"id": "s1", "state": "succeeded"},
+                                         {"id": "s2", "state": "succeeded", "verified": False}]}
+    monkeypatch.setattr(plan, "show", lambda project, sid: shown)
+    runner = SimpleNamespace(project=SimpleNamespace(services={}), _working=lambda sid: [])
+    assert Runner._plan_done(runner, "ses") is False  # its output needs a look first
+    shown["steps"][1].pop("verified")
+    assert Runner._plan_done(runner, "ses") is True
+
+
+def _modal_lists(monkeypatch, rows):
+    """`modal app list --json` as modal>=1.6 prints it: snake_case keys, "stopping..." with its dots."""
+    import json
+
+    from opentrain.serve import gpus
+
+    out = json.dumps(rows)
+    monkeypatch.setattr(gpus, "_modal_apps", lambda *a: json.loads(out))
+
+
+def _app(app_id, name, state):
+    return {"app_id": app_id, "description": name, "state": state, "tasks": "0",
+            "created_at": "2026-12-18 10:00:00+00:00", "stopped_at": None}
+
+
+def test_remote_state_reads_modal_app_list(monkeypatch):
+    _modal_lists(monkeypatch, [_app("ap-abc123", "trainer", "stopped"), _app("ap-zzz999", "other", "deployed")])
     cmd = "modal run --detach app.py"
-    assert command.remote_state(cmd, ["View run at https://modal.com/apps/me/main/ap-abc123"], tmp_path) == (
+    assert command.remote_state(cmd, ["View run at https://modal.com/apps/me/main/ap-abc123"]) == (
         "ap-abc123", "stopped")
-    assert command.remote_state(cmd, ["nothing printed"], tmp_path) is None
-    assert command.remote_state("sky launch x.yaml", ["ap-abc123"], tmp_path) is None
+    assert command.remote_state(cmd, ["nothing printed"]) is None
+    assert command.remote_state("sky launch x.yaml", ["ap-abc123"]) is None
+    assert command.remote_state("modal deploy app.py", ["View Deployment: https://modal.com/apps/me/main/deployed/other"]
+                                ) == ("ap-zzz999", "deployed")
+
+
+def test_detached_work_has_stopped_only_when_every_app_it_started_has(monkeypatch):
+    cmd = "modal run --detach app.py"
+    printed = ["View run at https://modal.com/apps/me/main/ap-abc123"]
+    _modal_lists(monkeypatch, [_app("ap-abc123", "trainer", "stopping..."), _app("ap-def456", "worker", "ephemeral")])
+    assert command.remote_state(cmd, printed) == ("ap-abc123", "stopped")
+    assert command.remote_state(cmd, printed, ["ap-def456"]) == ("ap-def456", "ephemeral")  # its watch saw it start
+    _modal_lists(monkeypatch, [_app("ap-abc123", "trainer", "stopped"), _app("ap-def456", "worker", "stopped")])
+    assert command.remote_state(cmd, printed, ["ap-def456"]) == ("ap-abc123, ap-def456", "stopped")
+
+
+def test_detached_work_that_stopped_while_the_server_was_down_ends_on_resume(tmp_path, monkeypatch):
+    from test_spend_truth import _fake_jobs
+
+    monkeypatch.setattr(command, "remote_state", lambda cmd, lines, started=(): ("ap-abc123", "stopped"))
+    jobs = _fake_jobs(tmp_path)
+    j = {"id": "job_3", "kind": "command", "pid": 999_999, "title": "detached", "session_id": "s",
+         "workdir": str(tmp_path), "command": "modal run --detach app.py", "cancel_command": "touch stopped"}
+    assert command.resume(jobs, j)
+    assert jobs.done.wait(15)
+    assert jobs.result["remote"] == {"app": "ap-abc123", "state": "stopped", "verified": False}
+    assert not (tmp_path / "stopped").exists()  # it stopped on its own: nothing to stop
+
+
+def test_a_command_job_claims_the_modal_app_its_output_names_while_another_job_runs(env, monkeypatch):
+    from opentrain.serve import gpus
+
+    calls: list[int] = []
+    apps = [_app("ap-mine01", "my-run", "ephemeral (detached)"), _app("ap-theirs", "their-run", "ephemeral")]
+    monkeypatch.setattr(gpus, "_modal_apps", lambda *a: [] if not calls.append(1) and len(calls) <= 2 else apps)
+    other = gpus.ModalWatch("job_other", str(env.project.state)).start()  # another job running at the same time
+    jid = _run(env, title="launch", command="echo 'View run at https://modal.com/apps/me/main/ap-mine01'")
+    assert _wait(env, jid)["state"] == "succeeded"
+    assert env.project.store.get("job", jid)["modal_apps"] == ["ap-mine01"]  # not the other job's app
+    other.finish()
 
 
 def test_a_fixed_paid_job_says_its_cost_is_an_estimate(env):
     jid = _run(env, title="eval harness", command="echo ok", cost_usd=0.3, timeout_minutes=5)
     _wait(env, jid)
     assert "Cost: $0.30 (an estimate: nothing measured it" in _ended(env, jid)
+
+
+def test_a_fixed_paid_job_naming_its_biller_stays_an_estimate_for_the_time_it_ran(env):
+    """The agent passes cost_source as who bills it; that made a fixed estimate look billed, so the bill never
+    replaced it and the whole estimate was counted even for a job that failed in two minutes of forty."""
+    from opentrain.kernel.spend import Ledger
+
+    jid = _run(env, title="prep", command="echo ok; exit 1", cost_usd=0.4, expected_minutes=40, cost_source="modal")
+    j = _wait(env, jid)
+    assert j["state"] == "failed" and j["cost_source"] == "estimate" and j["provider"] == "modal"
+    assert 0 < j["cost_usd"] < 0.01 and Ledger(env.project.state).committed() == pytest.approx(j["cost_usd"])
+    assert "its run time at a GPU price" in _ended(env, jid)
 
 
 # ------------------------------------------------------------------ nothing graded

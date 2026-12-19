@@ -32,7 +32,7 @@ from opentrain.kernel import ids
 
 GENESIS = "0" * 64
 PROJECTED = ("session", "message", "part", "inbox", "job", "todo", "approval", "question", "permission", "proposal",
-             "plan", "problem", "grant", "repeat")
+             "plan", "problem", "grant", "repeat", "work")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS event (

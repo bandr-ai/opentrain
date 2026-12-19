@@ -2,6 +2,7 @@
 cannot start."""
 
 import subprocess
+import types
 
 from opentrain.recipes import deps
 from opentrain.recipes.backends import modal_backend
@@ -198,6 +199,9 @@ def test_the_guard_stops_the_app_on_cancel_and_at_the_limit_between_events(monke
         def cancel_requested(self, jid):
             return self.cancel
 
+        def load(self, jid):
+            return {}  # no record of its chat: the room it started with
+
         def log(self, jid, line):
             pass
 
@@ -211,12 +215,100 @@ def test_the_guard_stops_the_app_on_cancel_and_at_the_limit_between_events(monke
     assert stops == ["j2"] and released == ["j2"] and "spend limit" in st["limit_failure"]
 
 
-def test_running_jobs_cannot_share_the_same_budget(tmp_path):
+def test_two_runs_at_once_never_take_the_chat_past_the_persons_limit(monkeypatch, tmp_path):
+    import threading
+    import time
+
+    from opentrain.kernel.spend import Ledger, set_limit
+    from opentrain.kernel.state import ensure
+    from opentrain.recipes.backends import JobStore
+
+    released, stops, said = [], [], []
+    monkeypatch.setattr(modal_backend, "GUARD_S", 0.01)
+    monkeypatch.setattr(modal_backend, "release", lambda st, store, jid: released.append(jid) or st.update(released=True))
+    monkeypatch.setattr(modal_backend, "request_stop", lambda jid: stops.append(jid) or True)
+    state = ensure(tmp_path)
+    store, ledger = JobStore(state), Ledger(state)
+    monkeypatch.setattr(store, "log", lambda jid, line: said.append(line))
+    set_limit(state, "r", 10)
+    a, room_a = ledger.reserve_budget(4, "A", "r")
+    b, room_b = ledger.reserve_budget(4, "B", "r")
+    assert (room_a, room_b) == (10, 6)
+    for jid, rid in (("A", a), ("B", b)):
+        store.save({"job_id": jid, "state": "running", "spend": {"run_id": "r", "reservation": rid}})
+    # B has cost $2; A has run past its $4 estimate to $7: $9 in all, under the limit, so neither stops
+    assert modal_backend._at_limit(store, "B", {}, 2.0, room_b) is None
+    assert modal_backend._at_limit(store, "A", {}, 7.0, room_a) is None
+    # A at $8 (its own room was $10): with B's $2 the chat is at the person's $10, so A stops, adapter kept
+    st = {"started": time.time() - 8, "per_s": 1.0, "pre_usd": 0.0}
+    modal_backend._guard(store, "A", st, room_a, threading.Event())
+    assert stops == ["A"] and released == ["A"] and "$10.00 spend limit" in st["limit_failure"]
+    assert any("spend limit the person set" in line for line in said)
+    # A settles at what it cost; B at $2 more is now the one at the limit
+    ledger.settle(a, 8.0)
+    assert modal_backend._at_limit(store, "B", {}, 1.9, room_b) is None
+    assert modal_backend._at_limit(store, "B", {}, 2.0, room_b) == (10.0, 10.0)
+    # no limit: nothing stops for money
+    set_limit(state, "r", None)
+    assert modal_backend._at_limit(store, "B", {}, 50.0, room_b) is None
+
+
+def test_a_job_may_spend_what_the_chat_has_left_under_the_limit_not_its_own_estimate(tmp_path):
     from opentrain.kernel.spend import Ledger, set_limit
 
     ledger = Ledger(tmp_path)
+    assert ledger.reserve_budget(4, "no limit", "free")[1] is None  # no limit: nothing but the person stops it
     set_limit(tmp_path, "r", 10)
     first, a = ledger.reserve_budget(4, "first", "r")
     second, b = ledger.reserve_budget(4, "second", "r")
-    assert first != second and a == b == 4
-    assert ledger.committed("r") == a + b
+    # each may run past its $4 estimate, up to the room it started with: the second leaves the first its $4
+    assert first != second and a == 10 and b == 6
+    assert ledger.committed("r") == 8
+
+
+def test_a_modal_launch_under_a_limit_stops_at_the_chats_room_and_says_so(tmp_path, monkeypatch):
+    import json
+
+    from opentrain.kernel import trainfile
+    from opentrain.kernel.runspace import training_set
+    from opentrain.kernel.spend import set_limit
+    from opentrain.kernel.state import ensure
+    from opentrain.recipes import service
+    from opentrain.recipes.backends import JobStore, caps
+
+    launched = []
+
+    class Modal:
+        def available(self):
+            return True, ""
+
+        def quote(self, spec, measured=None):
+            return {"usd": 4.0, "note": "about $4"}
+
+        def launch(self, spec):
+            launched.append(spec)
+            JobStore(state).save({"job_id": f"j{len(launched)}", "state": "queued"})
+            return f"j{len(launched)}"
+
+        def status(self, job_id):
+            return types.SimpleNamespace(state="running", progress=0.5, cost_usd=5.0, detail="", logs=[], loss=None,
+                                         reward=None, metrics={}, runtime={}, done=False, checkpoint=None)
+
+    monkeypatch.setattr("opentrain.recipes.backends.get_backend", lambda name, state: Modal())
+    monkeypatch.setattr(service, "data_check", lambda data, override=None: None)
+    monkeypatch.setattr(caps, "fits", lambda trainer, spec: (None, None))
+    state = ensure(tmp_path)
+    srv = service.RunService(state, "trainer", None, trainfile.parse("trainer  modal\nbase model  Qwen/Qwen3.5-2B"))
+    data, manifest = training_set(state, srv.run.run_id)
+    data.parent.mkdir(parents=True, exist_ok=True)
+    data.write_text('{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}\n')
+    manifest.write_text(json.dumps({"tasks": []}))
+    srv.t_train_launch()
+    assert "spend_limit_usd" not in launched[-1].extra  # no limit: only the hang limit applies
+    set_limit(state, srv.run.run_id, 20.0)
+    srv.t_train_launch()  # $4 of the first job is running: $16 left for this one, not its own $4 estimate
+    assert launched[-1].extra["spend_limit_usd"] == 16.0
+    assert srv.t_train_status("j2")["spend_limit_usd"] == 16.0
+    assert "spend_limit_usd" not in srv.t_train_status("j1")
+    # each run's guard knows its chat and reservation: it checks the chat's live total, not just its room
+    assert JobStore(state).load("j2")["spend"]["run_id"] == srv.run.run_id

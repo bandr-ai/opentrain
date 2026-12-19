@@ -55,7 +55,7 @@ async def test_trace_only_sft_launches_with_no_tasks_while_mining_runs(tmp_path,
                         'outcome': {'changed_code': True, 'checks': 'passed', 'committed': False,
                                     'ended_well': True, 'pushback': False, 'interrupted': False}}}
         (traces / 'examples.jsonl').write_text(json.dumps(row) + '\n')
-        srv = RunService(project.state, 'trainer', None, tf=Trainfile(trainer='fake'))
+        srv = RunService(project.state, 'trainer', None, tf=Trainfile(trainer='fake', base_model='Qwen/Qwen3-8B'))
         built = await asyncio.to_thread(srv.t_data_build, [], 'all')
         assert built['examples'] == 1 and built['from_teacher'] == 0
         launched = await asyncio.to_thread(srv.t_train_launch, 1)

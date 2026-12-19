@@ -290,6 +290,8 @@ export type PlanStep = {
   kind: string;
   label: string;
   note?: string;
+  /** Which parts of the filed recipe design a command step runs (method, data, eval). */
+  implements?: string[];
   estimate_usd?: number;
   minutes?: number | null;
   skipped?: boolean;
@@ -303,6 +305,19 @@ export type PlanStep = {
   then?: { if: string; next: string }[];
   started?: number | null;
   ended?: number | null;
+  /** The data review's verdict, on each step that trains on the data. */
+  review?: DataReview;
+};
+
+/** A separate agent's look at the training data before paid training; it never blocks the plan. */
+export type DataReview = {
+  state: "running" | "done" | "failed";
+  verdict?: "ready" | "not_ready" | "cant_tell";
+  numbers?: string[];
+  change?: string;
+  why?: string;
+  session_id?: string;
+  text: string;
 };
 
 export type Plan = {
@@ -327,6 +342,8 @@ export type Plan = {
   brief?: { for?: string; data?: string; limits?: string; done?: string };
   /** What the agent took for granted; each one a click for the person to correct. */
   assumes?: string[];
+  /** How the steps differ from the chat's filed recipe design, and the agent's reason. */
+  differs?: { items: { part: string; design: string; plan: string }[]; why: string } | null;
   /** What the steps need (a trainer, Docker, room for containers), checked when the plan was set and again on approval. */
   readiness?: Readiness | null;
 };

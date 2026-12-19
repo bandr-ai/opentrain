@@ -177,15 +177,47 @@ def serving_key() -> str:
     return serving_key_for(SERVE_KEY_ENV, SERVE_KEY_ID)
 
 
+TRAIN_GPUS = ("RTX4090", "L4", "L40S", "A100-80GB", "H100", "H200", "B200")
+"""Every GPU type here (``GPU_IDS``) OpenTrain's loop can train on."""
+
+
 def _job_gpus(spec: TrainSpec) -> list[str]:
-    """The GPUs a training pod may land on: the person's choice (``train gpu`` or job_start's gpu, one name or a
-    list), else one sized for OpenTrain's loop. Launch and estimate use the same list."""
-    from opentrain.recipes.backends.modal_backend import loop_gpu
+    """The GPUs a training pod may land on: the person's or agent's choice (``train gpu`` or job_start's gpu, one
+    name or a list), else every RunPod GPU that holds the run (``hardware.train_memory``); ``quote`` lists those
+    in ``hardware.options``' order. Launch and estimate use the same list."""
+    from opentrain.recipes import hardware
+    from opentrain.recipes.backends.modal_backend import ModalError, _seq_tokens, loop_gpu
 
     g = spec.extra.get("gpu")
     if g:
-        return list(g) if isinstance(g, (list, tuple)) else [g]
-    return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"))
+        chosen = list(g) if isinstance(g, (list, tuple)) else [g]
+        if unknown := [x for x in chosen if x.partition(":")[0] not in HOURLY]:
+            raise ValueError(f"RunPod has no {', '.join(unknown)} here (it trains on {', '.join(HOURLY)})")
+        return chosen
+    teacher = spec.extra.get("teacher") if spec.method == "opd" else None
+    need = hardware.train_memory(spec.base_model, spec.method, teacher, spec.max_tokens, _seq_tokens(spec))
+    fits = [x for x in TRAIN_GPUS if hardware.train_fits(x, need)]
+    if not fits:
+        try:
+            loop_gpu(spec.base_model, spec.method, teacher, spec.max_tokens)  # raises with what it needs
+        except ModalError as exc:
+            raise RunPodError(str(exc)) from None
+        raise RunPodError(f"{spec.base_model}: no RunPod GPU here holds this run")
+    return fits
+
+
+def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Minutes and dollars on each RunPod GPU that holds the run, at RunPod's prices, in
+    ``hardware.options``' order (``modal_backend.quote``, with the pod's 10 GB image pull added to the start-up)."""
+    from opentrain.recipes.backends import modal_backend
+
+    return modal_backend.quote(spec, smoke, gpus=_job_gpus(spec), price=_rate, extra_setup_s=300, trainer="runpod")
+
+
+def _rate(gpu: str) -> float:
+    """$/s of a pod with ``gpu`` (``H200:2``: two), from ``HOURLY``."""
+    kind, _, n = gpu.partition(":")
+    return HOURLY[kind] * int(n or 1) / 3600  # only GPUs RunPod prices here reach it (_job_gpus)
 
 
 def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "SECURE")) -> dict[str, Any]:
@@ -200,9 +232,10 @@ def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "S
         env["HF_TOKEN"] = os.environ["HF_TOKEN"]
     refusals = []
     for gpu in gpus:
-        for gid in GPU_IDS.get(gpu, [gpu]):
+        kind, count = gpu.split(":")[0], int(gpu.split(":")[1]) if ":" in gpu else 1  # H200:2: two on one pod
+        for gid in GPU_IDS.get(kind, [kind]):
             for cloud in clouds:
-                body = {"name": name[:60], "image": IMAGE, "gpu": {"id": gid, "count": 1}, "cloud": cloud,
+                body = {"name": name[:60], "image": IMAGE, "gpu": {"id": gid, "count": count}, "cloud": cloud,
                         "disk": 80, "ports": ["8000/http"], "env": env, "entrypoint": ["/bin/bash", "-c"],
                         "cmd": ["echo \"$OT_BOOT\" | base64 -d > /opt/ot_agent.py && exec python3 /opt/ot_agent.py"]}
                 for attempt in range(3):
@@ -213,7 +246,7 @@ def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "S
                 if code in (200, 201) and out and out.get("id"):
                     log(f"pod {out['id']} created: {gid} ({cloud.lower()} cloud), ${out.get('cost', '?')}/h")
                     return {"id": out["id"], "gpu": gpu, "gpu_id": gid, "cloud": cloud,
-                            "hourly": float(out.get("cost") or HOURLY.get(gpu, 2.0)),
+                            "hourly": float(out.get("cost") or HOURLY[kind] * count),
                             "url": f"https://{out['id']}-8000.proxy.runpod.net"}
                 if code == 402:
                     raise RunPodError("RunPod says the account balance is too low to start a pod")
@@ -243,13 +276,15 @@ POD_WORK = "/work"
 """The agent's work folder on the pod (``runpod_agent.WORK``): adapters are under ``adapters/<name>``."""
 
 
-def _serve_body(base: str, adapters: dict[str, int]) -> dict[str, Any]:
+def _serve_body(base: str, adapters: dict[str, int], gpu: str | None = None) -> dict[str, Any]:
     """What ``/serve`` takes: the ``vllm serve`` command (``models.serve_command``, the one Modal and a local
-    server run) behind the agent's proxy, eager (a pod restarts vLLM for each new adapter)."""
+    server run) behind the agent's proxy, eager (a pod restarts vLLM for each new adapter); split over the pod's
+    GPUs when it has several (``gpu``: ``H200:2``)."""
+    from opentrain.recipes.backends.modal_backend import gpu_count
     from opentrain.recipes.models import serve_command
 
     cmd = serve_command(base, adapters={n: (f"{POD_WORK}/adapters/{n}", r) for n, r in adapters.items()},
-                        host="127.0.0.1", port=8001, eager=True)
+                        host="127.0.0.1", port=8001, eager=True, tensor_parallel=gpu_count(gpu))
     return {"base": base, "adapters": adapters, "cmd": cmd}
 
 
@@ -305,13 +340,11 @@ class RunPodBackend:
         return True, "ready: GPU pods on your RunPod account (sft, rejection, opd, rl)"
 
     def estimate(self, spec: TrainSpec) -> float:
-        check("runpod", spec)
-        from opentrain.recipes.backends.modal_backend import _rows, gpu_seconds
+        return self.quote(spec)["usd"]
 
-        gpus = _job_gpus(spec)
-        seconds = gpu_seconds(spec, _rows(spec.data)) + 300  # the 10 GB image pull, on top of Modal's startup
-        # the pod lands on whichever GPU has capacity: price the dearest, so the estimate covers it
-        return round(seconds / 3600 * max(HOURLY.get(g, 2.0) for g in gpus) * 1.3, 4)
+    def quote(self, spec: TrainSpec, smoke: dict[str, Any] | None = None) -> dict[str, Any]:
+        check("runpod", spec)
+        return quote(spec, smoke)
 
     def launch(self, spec: TrainSpec) -> str:
         check("runpod", spec)
@@ -321,6 +354,11 @@ class RunPodBackend:
         if not Path(spec.data).is_file():
             raise FileNotFoundError(f"training data {spec.data} does not exist")
         gpus = _job_gpus(spec)
+        if not spec.extra.get("gpu"):
+            try:  # nobody chose: in the quote's order
+                gpus = list(spec.extra.get("gpu_order") or self.quote(spec)["gpus"])
+            except ValueError:
+                pass
         job = self.store.new(self.name, spec, detail=f"creating a RunPod pod ({gpus[0]})", gpu=gpus)
         self.store.spawn("opentrain.recipes.backends.runpod_backend", job["job_id"],
                          env={KEY_ENV: api_key() or "", SERVE_KEY_ENV: serving_key()})
@@ -516,7 +554,7 @@ def _extra(base: str) -> dict | None:
 def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | list[str] | None = None) -> Endpoint:
     """The pod serving ``base`` (and ``adapter``), creating it or adding the adapter when needed. ``gpu``: the
     GPU(s) the project wants it served on (Modal's names, ``modal_backend.serve_gpu``); a pod on another GPU
-    is replaced. None: no preference (a running pod stays; a new one is placed by model size)."""
+    is replaced. None: no preference (a running pod stays; a new one goes on the GPUs that hold it, highest published peak first)."""
     from opentrain.kernel.progress import note_server
 
     ep = _endpoint(base, adapter, rank, gpu)
@@ -529,8 +567,16 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
 
 def _endpoint(base: str, adapter: str | None, rank: int, gpu: str | list[str] | None = None) -> Endpoint:
     from opentrain.recipes.backends.modal_backend import serve_gpu
+    from opentrain.recipes.models import look_up
 
+    look_up(base)  # its context and size, read once from the Hub: the command and the GPUs follow them
     gpus = serve_gpu(base, gpu)
+    if unknown := [g for g in gpus if g.partition(":")[0] not in GPU_IDS]:
+        if gpu:  # the person's or agent's own choice: refused, never swapped for another
+            raise ValueError(f"RunPod has no {', '.join(unknown)} here (it serves on {', '.join(GPU_IDS)})")
+        gpus = [g for g in gpus if g not in unknown]  # the ones that hold it and RunPod has
+        if not gpus:
+            raise ValueError(f"no GPU RunPod has here holds {base} (it serves on {', '.join(GPU_IDS)})")
     serving_key()
     with _lock:
         cur = _pods().get(base)
@@ -565,7 +611,7 @@ def _endpoint(base: str, adapter: str | None, rank: int, gpu: str | list[str] | 
                 if not src.is_file():
                     raise RunPodError(f"the adapter for {name} is not on this machine ({src})")
                 _agent(cur["url"], "POST", f"/adapter?name={name}", src.read_bytes(), timeout=95)
-        _agent(cur["url"], "POST", "/serve", _serve_body(base, want))
+        _agent(cur["url"], "POST", "/serve", _serve_body(base, want, cur.get("gpu")))
         _remember(base, cur, want)
         return Endpoint(base_url=cur["url"] + "/v1", model=adapter or "base", api_key_env=SERVE_KEY_ENV,
                             extra=_extra(base))

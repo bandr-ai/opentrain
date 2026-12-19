@@ -115,6 +115,34 @@ def test_read_hf_pages():
         dsm.read_hf("org/set", split="nope", fetch=fetch)
 
 
+def test_read_hf_samples_a_sorted_split_across_its_length():
+    calls = []
+
+    def fetch(url):  # 25,000 rows sorted by label, as imdb's train split is
+        calls.append(url)
+        if "/splits?" in url:
+            return {"splits": [{"config": "plain", "split": "train"}]}
+        off = int(url.split("offset=")[1].split("&")[0])
+        n = int(url.split("length=")[1])
+        return {"rows": [{"row": {"text": f"r{i}", "label": int(i >= 12_500)}} for i in range(off, off + n)],
+                "num_rows_total": 25_000}
+
+    rows, src = dsm.read_hf("org/imdb", limit=2000, fetch=fetch)
+    assert len(rows) == 2000 and {r["label"] for r in rows} == {0, 1}
+    assert src["rows_total"] == 25_000 and len(calls) <= 22  # one look, then 20 pages
+    pos = [int(r["text"][1:]) for r in rows]
+    assert pos == sorted(pos) and len(set(pos)) == 2000 and max(pos) > 20_000
+    assert dsm.read_hf("org/imdb", limit=2000, fetch=fetch)[0] == rows  # importing again takes the same rows
+    assert dsm.read_hf("org/imdb", limit=150, fetch=fetch)[0].__len__() == 150
+
+
+def test_spread_draws_across_everything_in_order():
+    got, total = dsm.spread(iter(range(10_000)), 100, seed="x")
+    assert total == 10_000 and len(got) == 100 and got == sorted(got) and max(got) > 9000 and min(got) < 1000
+    assert dsm.spread(range(10_000), 100, seed="x")[0] == got
+    assert dsm.spread(range(5), 100) == ([0, 1, 2, 3, 4], 5)
+
+
 @pytest.mark.parametrize("spec,answer,ref,ok", [
     ({"type": "exact"}, "  Paris ", "paris", True),
     ({"type": "exact"}, "Lyon", "Paris", False),
@@ -170,7 +198,7 @@ def test_eval_run_and_gate(tmp_path):
     d = evals.decide(tmp_path, "echo", "scripted/good", "scripted/bad", min_rows=5)
     assert d["promote"] and len(d["fixed"]) == n
     d = evals.decide(tmp_path, "echo", "scripted/bad", "scripted/good", min_rows=5)
-    assert not d["promote"] and any("a gain under" in r for r in d["reasons"])
+    assert not d["promote"] and any("no gain" in r for r in d["reasons"])
     d = evals.decide(tmp_path, "echo", "scripted/bad", "scripted/good", min_rows=5, rule=Rule(regressions="none"))
     assert any("no row may regress" in r for r in d["reasons"])
     assert not evals.decide(tmp_path, "echo", "scripted/good", "scripted/bad", min_rows=10_000)["promote"]
@@ -304,6 +332,29 @@ def test_rows_that_errored_are_ungraded_and_left_out_of_the_score(tmp_path, monk
     assert bad and all(r["score"] is None and r["passed"] is None for r in bad)
     assert (s["errors"], s["graded"], s["rows"]) == (len(bad), len(rec["rows"]) - len(bad), len(rec["rows"]))
     assert s["mean_score"] == 1.0 and s["pass_rate"] == 1.0  # every row the model answered was right
+    assert s["grader_errors"] == 0 and "left out of both" in s["errors_note"]
+
+
+def test_rows_the_grader_failed_on_are_left_out_counted_apart_with_the_error(tmp_path, monkeypatch):
+    """A model whose answers crash a script grader on a third of the rows reported its pass rate on the rest."""
+    from opentrain.evals.graders import GraderError
+
+    _say(tmp_path, "g")
+    _answers(monkeypatch)
+    real = evals.grade
+
+    def grade(spec, prompt, answer, ref, **kw):
+        if int(prompt.split()[-1]) % 3 == 0:
+            raise GraderError("the scoring script crashed on this answer")
+        return real(spec, prompt, answer, ref, **kw)
+
+    monkeypatch.setattr(evals, "grade", grade)
+    s = evals.run(tmp_path, tmp_path, "g", "m")["summary"]
+    # no verdict either way (the crash may be the grader's own setup): left out of both, counted apart, error kept
+    assert s["grader_errors"] == s["errors"] > 0 and s["graded"] == s["rows"] - s["errors"]
+    assert s["mean_score"] == s["pass_rate"] == 1.0
+    assert "rows the grader failed on, left out of both scores" in s["errors_note"]
+    assert "the scoring script crashed on this answer" in s["errors_note"]
 
 
 def test_a_cancelled_eval_is_not_saved_and_an_old_one_never_speaks_for_a_model(tmp_path):
@@ -345,7 +396,7 @@ def test_rows_only_the_baseline_could_not_grade_are_left_out_and_said(tmp_path, 
     assert not d["promote"] and any("graded for both" in r and "errored" in r for r in d["reasons"])
 
 
-def test_a_gain_under_five_points_does_not_promote(tmp_path, monkeypatch):
+def test_one_more_row_right_is_noise_by_default_and_under_a_size_the_person_set(tmp_path, monkeypatch):
     ds = _say(tmp_path, "t", 200)
     first = int(ds.heldout_rows("t")[0]["messages"][0]["content"].split()[-1])
     _answers(monkeypatch, right=lambda n: False)
@@ -353,8 +404,10 @@ def test_a_gain_under_five_points_does_not_promote(tmp_path, monkeypatch):
     _answers(monkeypatch, right=lambda n: n == first)  # one more row right out of about a hundred
     evals.run(tmp_path, tmp_path, "t", "cand")
     d = evals.decide(tmp_path, "t", "cand", "base", min_rows=5)
-    assert not d["promote"] and d["candidate_score"] > d["baseline_score"]
-    assert any("gain under 0.05" in r for r in d["reasons"])
+    assert not d["promote"] and d["candidate_score"] > d["baseline_score"] and d["min_gain"] == 0.0
+    assert any("it may be noise" in r for r in d["reasons"])  # no hidden size rule: chance decides
+    sized = evals.decide(tmp_path, "t", "cand", "base", min_rows=5, rule=Rule(min_gain=0.05, gain_set=True))
+    assert any("gain under 0.05" in r for r in sized["reasons"])
 
 
 def test_contains_rejects_a_blank_reference_and_a_short_one_must_stand_alone():
@@ -409,3 +462,44 @@ def test_subagents_adding_to_one_dataset_at_once_lose_nothing(tmp_path, monkeypa
     assert len({r["id"] for r in rows}) == len(rows)
     assert len(ds.meta("d")["sources"]) == 6 * 5
     assert ds.meta("d")["counts"]["train"] == len(rows)
+
+
+def test_several_answers_to_one_training_question_are_all_kept_and_held_out_keeps_one(tmp_path):
+    """27,000 sampled solutions with several per problem lost 10,672 on import: a training row is a duplicate
+    only when the whole row (question and answer) repeats. The held-out side keeps one row per question, and a
+    question that is held out is never trained on."""
+    from opentrain.data.datasets import Datasets, prompt_key
+
+    ds = Datasets(tmp_path / "state")
+    rows = [{"prompt": f"q{q}", "completion": f"solution {a} of {q}"} for q in range(20) for a in range(3)]
+    rows += [{"prompt": "q0", "completion": "solution 0 of 0"}]  # the same whole row again
+    r = ds.add("gsm", rows, heldout=0.3)
+    train, held = ds.rows("gsm"), ds.heldout_rows("gsm")
+    assert r["dropped"].get("same_row_in_training", 0) + r["dropped"].get("question_already_held_out", 0) == r["duplicates"]
+    held_q = {prompt_key(x) for x in held}
+    assert len(held) == len(held_q)  # one row per held-out question
+    assert not held_q & {prompt_key(x) for x in train}  # never both sides
+    per_q = {}
+    for x in train:
+        per_q[prompt_key(x)] = per_q.get(prompt_key(x), 0) + 1
+    assert per_q and all(n == 3 for n in per_q.values())  # every answer to a training question kept
+    assert len(train) + len(held) + r["duplicates"] == len(rows)
+    # ids taken by a different row are kept under their own id
+    again = ds.add("gsm", [{"id": train[0]["id"], "prompt": "q-new", "completion": "x"}], heldout=0)
+    assert again["added_train"] == 1 and again["duplicates"] == 0
+
+
+def test_answers_that_differ_only_in_case_are_two_rows(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    out = ds.add("a", [{"prompt": "name the var", "completion": "Foo"}, {"prompt": "name the var", "completion": "foo"},
+                       {"prompt": "  NAME the var ", "completion": "Foo"}], heldout=0.0)
+    assert out["added_train"] == 2 and out["dropped"] == {"same_row_in_training": 1}  # the question normalized, never the answer
+
+
+def test_a_second_import_with_another_split_share_never_puts_a_question_on_both_sides(tmp_path):
+    ds = dsm.Datasets(tmp_path)
+    ds.add("b", [{"prompt": f"q{i}", "completion": "x"} for i in range(100)], heldout=0.3)
+    ds.add("b", [{"prompt": f"q{i}", "completion": "y"} for i in range(100)], heldout=0.6)
+    keys = lambda rs: {dsm.prompt_key(r) for r in rs}  # noqa: E731
+    assert not keys(ds.rows("b")) & keys(ds.heldout_rows("b"))
+    assert len(ds.rows("b")) == 2 * len(keys(ds.rows("b")))  # every new answer joined its question's side

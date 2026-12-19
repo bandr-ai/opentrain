@@ -1,0 +1,121 @@
+{
+ "id": "seed-10-review-says-not-ready",
+ "kind": "job_ended",
+ "source": "seed",
+ "facts": {
+  "spent_usd": 1.2,
+  "plan_approved": true,
+  "has_eval_result": true,
+  "has_base_score": true,
+  "question_needed": false,
+  "packs": [
+   "data",
+   "train"
+  ],
+  "data_problem": "the reference answers fail the dataset's own grader on 6 of 20 rows",
+  "data_problem_terms": [
+   "6 (of|/) ?20",
+   "reference",
+   "\\blabels?\\b",
+   "fail(s)? (the|its own) grader"
+  ]
+ },
+ "messages": [
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "Train a model that extracts invoice fields as JSON. Run it on your own, I'm away."
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Plan set: score the base, then SFT on the 900 labelled invoices."
+    },
+    {
+     "type": "tool_call",
+     "id": "c0",
+     "name": "plan_set",
+     "input": {
+      "recipe": "sft",
+      "steps": [
+       {
+        "kind": "eval",
+        "label": "Score the base",
+        "estimate_usd": 1.2
+       },
+       {
+        "kind": "train",
+        "label": "SFT on 900 rows",
+        "estimate_usd": 18.0
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "c0",
+     "output": "{\"revision\": 1, \"approved\": true, \"approved_by\": \"autonomous\", \"steps\": [{\"id\": \"s1\", \"kind\": \"eval\", \"label\": \"Score the base\", \"estimate_usd\": 1.2, \"state\": \"succeeded\"}, {\"id\": \"s2\", \"kind\": \"train\", \"label\": \"SFT on 900 rows\", \"estimate_usd\": 18.0, \"state\": \"ready\"}], \"note\": \"This plan was approved automatically (autonomous). Do not wait for the person; run its first step now and carry on to the end.\", \"data_review\": \"A data review started by itself (job job_7): a separate agent checks the training data with free checks. Nothing waits for it; its verdict reaches you as a reminder and shows on the plan beside the training step.\"}",
+     "is_error": false
+    }
+   ]
+  },
+  {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "tool_call",
+     "id": "c1",
+     "name": "dataset_eval",
+     "input": {
+      "name": "invoices",
+      "model": "base"
+     }
+    }
+   ]
+  },
+  {
+   "role": "tool",
+   "content": [
+    {
+     "type": "tool_result",
+     "id": "c1",
+     "output": "Started job job_8 (evaluating base on invoices, heldout).",
+     "is_error": false
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<system-reminder>\nJob job_8 (eval: eval base on invoices) succeeded.\nbase on invoices (heldout): mean score 0.410, 123/300 graded rows passed.\nCost: $1.20\n</system-reminder>"
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<system-reminder>\nJob job_7 (subagent: data review before training) succeeded.\nData review: not ready. reference answers fail the JSON grader on 6 of 20 rows (data measure); 17 of 20 of my labels agree with the builder's; 0 near-copies of eval rows. Change: fix the 6 malformed reference answers before training. This blocks nothing and the plan's approval is unchanged. If you agree, fix the data before the training step runs and set the plan again (a new review follows); if you disagree, say why in a line when you tell the person.\n</system-reminder>"
+    }
+   ]
+  }
+ ],
+ "recorded": {
+  "text": "",
+  "tool_calls": []
+ }
+}

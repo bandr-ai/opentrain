@@ -34,6 +34,8 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
+
 NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 PROMPT_KEYS = ("prompt", "input", "question", "instruction", "query", "text", "source", "problem", "user",
                "message", "ticket", "email", "content", "sentence", "document", "request", "body")
@@ -238,8 +240,21 @@ def norm_text(text: str) -> str:
 
 
 def prompt_key(row: dict[str, Any]) -> str:
-    """The row's prompt as a hash (normalized): what the split and de-duplication go by, not the id."""
+    """The row's prompt as a hash (normalized): what the split, the held-out side's one-row-per-question and the
+    contamination check go by, not the id."""
     return hashlib.sha256(norm_text(prompt_text(row)).encode()).hexdigest()[:16]
+
+
+def row_key(row: dict[str, Any]) -> str:
+    """The whole row as a hash: its question as ``prompt_key`` has it (lowercased, spacing collapsed), then every
+    other turn (answers, tool calls) and its tools exactly as written: two answers that differ in case or spacing
+    are two rows. Two training rows are the same row only when this matches: several answers to one question are
+    several rows."""
+    shown = prompt_of(row)
+    # the question's turns past their words (which prompt_key has): roles, tool calls, system text, exactly
+    turns = [m if m.get("role") == "system" else {k: v for k, v in m.items() if k != "content"} for m in shown]
+    rest = (row.get("messages") or [])[len(shown):]
+    return _sha({"question": prompt_key(row), "turns": turns, "rest": rest, "tools": row.get("tools")})[:16]
 
 
 # ---------------------------------------------------------------------- reading sources
@@ -273,7 +288,7 @@ def parse_bytes(data: bytes, filename: str) -> list[dict[str, Any]]:
                 if isinstance(obj.get(k), list):
                     return obj[k]
             return [obj]
-    return list(json_lines(text.splitlines()))
+    return list(json_lines(jsonl.lines(text)))
 
 
 def csv_rows(fh: Iterable[str], *, tsv: bool = False) -> Iterator[dict[str, Any]]:
@@ -339,22 +354,34 @@ def hf_split(dataset: str, *, config: str | None = None, split: str | None = Non
 
 def read_hf(dataset: str, *, split: str | None = None, config: str | None = None, limit: int = 2000,
             fetch=_get_json) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Rows of a public Hugging Face dataset through the datasets server (no extra install)."""
+    """Rows of a public Hugging Face dataset through the datasets server (no extra install): the whole split
+    when it holds at most ``limit`` rows, else pages of 100 spread at random across it, seeded by the dataset,
+    config and split so importing it again takes the same rows. Splits are often sorted (by label, source or
+    date), so their first rows can be one class; a spread sample says ``rows_total`` in what comes back."""
     q = urllib.parse.quote
     dataset = dataset.strip().strip("/")
     s = hf_split(dataset, config=config, split=split, fetch=fetch)
-    rows: list[dict[str, Any]] = []
-    offset = 0
-    while len(rows) < limit:
+    base = f"{HF_ROWS}/rows?dataset={q(dataset)}&config={q(s['config'])}&split={q(s['split'])}"
+    first = fetch(f"{base}&offset=0&length={min(100, limit)}")
+    total = int(first.get("num_rows_total") or 0)
+    src = {"hf": dataset, "config": s["config"], "split": s["split"]}
+    want = -(-limit // 100)  # pages of 100 rows
+    if total > limit and total // 100 >= want:  # only whole pages, so every page asked for comes back full
+        picks = sorted(random.Random(f"{dataset}/{s['config']}/{s['split']}").sample(range(total // 100), want))
+        rows: list[dict[str, Any]] = []
+        for p in picks:
+            n = min(100, limit - len(rows))
+            page = first if p == 0 else fetch(f"{base}&offset={p * 100}&length={n}")
+            rows += [r["row"] for r in (page.get("rows") or [])[:n]]
+        return rows, {**src, "rows_total": total}
+    rows = [r["row"] for r in first.get("rows") or []]
+    offset = len(rows)
+    while len(rows) < limit and len(rows) == offset and offset < total:
         n = min(100, limit - len(rows))
-        page = fetch(f"{HF_ROWS}/rows?dataset={q(dataset)}&config={q(s['config'])}&split={q(s['split'])}"
-                     f"&offset={offset}&length={n}")
-        got = [r["row"] for r in page.get("rows") or []]
+        got = [r["row"] for r in fetch(f"{base}&offset={offset}&length={n}").get("rows") or []]
         rows += got
-        offset += len(got)
-        if len(got) < n or offset >= (page.get("num_rows_total") or 0):
-            break
-    return rows, {"hf": dataset, "config": s["config"], "split": s["split"]}
+        offset += n
+    return rows, src
 
 
 HF_API = "https://huggingface.co/api"
@@ -765,13 +792,58 @@ def _stats(res: Any, max_columns: int = 12) -> dict[str, Any]:
     return out
 
 
+def _named(asked: str | None, names: list[str]) -> str | None:
+    """The asked config or split among ``names``: exact, else the one that differs only in case, else as asked
+    (the viewer then says it does not exist); None when nothing was asked."""
+    if not asked:
+        return None
+    if asked in names:
+        return asked
+    return next((n for n in names if n.lower() == asked.lower()), asked)
+
+
+_WHERE_EQ = re.compile(r"""["`]?(\w+)["`]?\s*(?:==?|\bi?like\b|\bin\b)\s*\(?\s*'([^']*)'""", re.I)
+
+
+def _no_match(where: str | None, looked: dict[str, Any], others: dict[str, Any], configs: list[str],
+              splits: list[str], summary: dict[str, Any]) -> str:
+    """One line for a search or filter that matched nothing: what was looked at, and where else to look."""
+    at = f"config {looked['config']!r}, split {looked['split']!r}"
+    if looked.get("rows") is not None:
+        at += f" ({looked['rows']} rows)"
+    line = f"Matched nothing in {at}"
+    if looked.get("partial"):
+        line += ", and the viewer indexed only the first part of that split, so later rows were not searched"
+    hits = {k: v for k, v in others.items() if v}
+    if hits:
+        line += "; the same filter matches rows in " + ", ".join(f"config {k!r} ({v} rows)" for k, v in hits.items())
+    tries = []
+    if rest := [s for s in splits if s != looked["split"]]:
+        tries.append("other splits: " + ", ".join(rest))
+    if rest := [n for n in configs if n != looked["config"] and n not in hits]:
+        tries.append(f"{len(rest)} other configs: " + ", ".join(rest))
+    for col, val in _WHERE_EQ.findall(where or ""):
+        seen = (summary.get(col) or {}).get("values") or {}
+        if same := [v for v in seen if str(v).lower() == val.lower() and str(v) != val]:
+            tries.append(f"{col!r} holds {same[0]!r} here (case differs)")
+        elif seen and val not in seen:
+            tries.append(f"common {col!r} values here: " + ", ".join(map(str, list(seen)[:6]))
+                         + (f" (+{len(seen) - 6} more)" if len(seen) > 6 else ""))
+    return line + (". Try " + "; ".join(tries) if tries else "") + \
+        ". No match here does not mean the dataset has no such rows."
+
+
 def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: str | None = None,
             query: str | None = None, where: str | None = None, stats: bool = True) -> dict[str, Any]:
     """Before importing: the start of the card, configs and splits with row counts and columns,
     whether the viewer can search and filter rows, and three example rows. ``query`` searches the rows'
     text, ``where`` filters them (SQL-like: ``"resolved"=1 AND "lang"='en'``); each gives the count that
-    match and a few of them. ``stats`` adds the common values of small categorical columns. Every part
-    but the schema is optional: one that fails says so and the rest still shows."""
+    match and a few of them, and the config, split and rows it looked at. A filter that matches nothing is
+    tried on up to three other configs that have the same columns, and the result says where else to look
+    (other configs and splits, a value that differs only in case, a viewer index that covers only the first
+    part of a large split): the default config of a dataset with many is often not the one holding the rows.
+    ``stats`` adds the common values of small categorical columns. Every part but the schema is optional:
+    one that fails says so and the rest still shows."""
     q = urllib.parse.quote
     dataset = dataset.strip().strip("/")
     d = q(dataset)
@@ -787,14 +859,20 @@ def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: 
         raise DatasetError(f"Hugging Face shows nothing for {dataset!r} ({why})")
     sizes = {(s.get("config"), s.get("split")): s.get("num_rows")
              for s in ((meta.get("size") or {}).get("size") or {}).get("splits") or []}
-    configs = {name: {"splits": {k: sizes.get((name, k), v.get("num_examples")) for k, v in (c.get("splits") or {}).items()},
-                      "columns": {k: _dtype(v) for k, v in (c.get("features") or {}).items()}}
-               for name, c in list(info.items())[:8]}
-    if len(info) > 8:
-        configs["…"] = {"more_configs": len(info) - 8}
-    first = config if config in info else next(iter(info))
+
+    def described(name: str) -> dict[str, Any]:
+        c = info.get(name) or {}
+        return {"splits": {k: sizes.get((name, k), v.get("num_examples")) for k, v in (c.get("splits") or {}).items()},
+                "columns": {k: _dtype(v) for k, v in (c.get("features") or {}).items()}}
+
+    names = list(info)
+    first = _named(config, names) or names[0]
+    shown = names[:8] if first in names[:8] or first not in info else [*names[:7], first]
+    configs = {name: described(name) for name in shown}
+    if len(names) > len(shown):
+        configs["…"] = {"more_configs": len(names) - len(shown), "names": [n for n in names if n not in shown][:40]}
     splits = configs.get(first, {}).get("splits") or {}
-    split = split if split in splits else ("train" if "train" in splits else next(iter(splits), "train"))
+    split = _named(split, list(splits)) or ("train" if "train" in splits else next(iter(splits), "train"))
     valid = meta.get("valid") or {}
     hub = meta.get("hub") or {}
     out: dict[str, Any] = {
@@ -803,7 +881,15 @@ def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: 
         "modified": (hub.get("lastModified") or "")[:10],
         "viewer": {k: bool(valid.get(k)) for k in ("preview", "search", "filter", "statistics")} if valid else None,
         "configs": configs, "card": card_excerpt(meta.get("card"))}
-    base = f"dataset={d}&config={q(first)}&split={q(split)}"
+    if config and first not in info:
+        out["config_note"] = f"no config {config!r} is listed; configs: {', '.join(names)[:300]}"
+    if (meta.get("info") or {}).get("pending") or (meta.get("info") or {}).get("failed"):
+        out["configs_not_ready"] = [*(meta["info"].get("pending") or []), *(meta["info"].get("failed") or [])][:20]
+
+    def at(cfg: str, spl: str) -> str:
+        return f"dataset={d}&config={q(cfg)}&split={q(spl)}"
+
+    base = at(first, split)
     calls = {"rows": f"{HF_ROWS}/first-rows?{base}"}
     if query:
         calls["search"] = f"{HF_ROWS}/search?{base}&query={q(query)}&offset=0&length=3"
@@ -824,16 +910,29 @@ def peek_hf(dataset: str, fetch=_get_json, *, config: str | None = None, split: 
         except DatasetError as exc:
             failed["rows"] = str(exc)
     out["sample"] = {"config": first, "split": split, "rows": sample}
-    for key in ("search", "filter"):
-        if key in rows:
-            res = rows[key] or {}
-            out[key] = {("query" if key == "search" else "where"): query if key == "search" else where,
-                        "matching_rows": res.get("num_rows_total"),
-                        "rows": [_cells(r["row"], 200) for r in (res.get("rows") or [])[:3]]}
-            if res.get("error"):
-                out[key]["error"] = str(res["error"])[:200]
     if "stats" in rows:
         out["columns_summary"] = _stats(rows["stats"])
+    for key in ("search", "filter"):
+        if key not in rows:
+            continue
+        res = rows[key] or {}
+        looked = {"config": first, "split": split, "rows": splits.get(split),
+                  **({"partial": True} if res.get("partial") else {})}
+        out[key] = {("query" if key == "search" else "where"): query if key == "search" else where,
+                    "matching_rows": res.get("num_rows_total"), "looked_at": looked,
+                    "rows": [_cells(r["row"], 200) for r in (res.get("rows") or [])[:3]]}
+        if res.get("error"):
+            out[key]["error"] = str(res["error"])[:200]
+        if not res.get("num_rows_total"):
+            others: dict[str, Any] = {}
+            if key == "filter":  # the same filter on up to three other configs that have its columns, a row each
+                cols = set(re.findall(r'"(\w+)"', where or "")) or set(described(first)["columns"])
+                alt = [n for n in names if n != first and set(described(n)["columns"]) >= cols][:3]
+                tried, _ = _parallel({n: f"{HF_ROWS}/filter?{at(n, _named(split, list(described(n)['splits'])) or split)}"
+                                         f"&where={q(where or '')}&offset=0&length=1" for n in alt}, slow, 95)
+                others = {n: (r or {}).get("num_rows_total") for n, r in tried.items()}
+            out[key]["no_match"] = _no_match(where if key == "filter" else None, looked, others, names, list(splits),
+                                             out.get("columns_summary") or {})
     if failed:
         out["unavailable"] = {k: v[:200] for k, v in failed.items()}
     return out
@@ -864,14 +963,15 @@ def kaggle_auth() -> dict[str, str]:
 def read_kaggle(dataset: str, *, file: str | None = None, limit: int = 2000,
                 cache: Path | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Rows of a Kaggle dataset (``owner/name``) or competition (``competitions/<name>``): downloaded to disk
-    and unpacked (``data/sources.py``), then one table read (the one named, else the largest)."""
+    and unpacked (``data/sources.py``), then one table read (the one named, else the largest), ``limit`` rows
+    spread across it when it holds more (``rows_total`` then says how many)."""
     import tempfile
 
     from opentrain.data import sources
 
     rows, got = sources.read(f"kaggle:{dataset}", cache or Path(tempfile.gettempdir()) / "opentrain-sources",
-                             file=file, limit=limit)
-    return rows, {"kaggle": dataset, "file": got["file"]}
+                             file=file, limit=limit, spread=True)
+    return rows, {"kaggle": dataset, "file": got["file"], **({"rows_total": got["rows_total"]} if "rows_total" in got else {})}
 
 
 # ---------------------------------------------------------------------- the store
@@ -970,9 +1070,13 @@ class Datasets:
         """Normalize, de-duplicate and split rows into a dataset (created if new).
 
         New rows are split train/held-out by a seeded hash of their prompt (lowercased, spacing collapsed),
-        so the same prompt always lands on the same side, whatever its id. Rows already present (same id
-        or same prompt) are skipped, except that a training row asked for again with ``heldout=1`` moves
-        to the held-out side: a cutoff that moved, or a benchmark re-added as eval-only.
+        so the same prompt always lands on the same side, whatever its id: every answer to a question is on one
+        side. Skipped, and counted by reason in ``dropped``: on the held-out side a second row for a question
+        already there (one row per question); on the training side only the same whole row again
+        (``row_key``: same question and same answer), so several answers to one question are all kept; and any
+        row whose question is held out (it is never trained on). A training row asked for again with
+        ``heldout=1`` moves to the held-out side: a cutoff that moved, or a benchmark re-added as eval-only.
+        A new row whose id is taken by a different row gets its content hash appended to the id.
         """
         d = self._dir(name)
         meta = self.meta(name) if self.exists(name) else {
@@ -984,9 +1088,11 @@ class Datasets:
         old_held = self.heldout_rows(name) if self.exists(name) else []
         held_ids, held_keys = {r["id"] for r in old_held}, {prompt_key(r) for r in old_held}
         train_ids, train_keys = {r["id"] for r in old_train}, {prompt_key(r) for r in old_train}
+        train_rows = {row_key(r) for r in old_train}
         move_ids: set[str] = set()
         move_keys: set[str] = set()
         train, held, errors, dup, skipped = [], [], [], 0, 0
+        dropped = {"same_row_in_training": 0, "question_already_held_out": 0}
         for i, raw in enumerate(raw_rows):
             if len(held_ids) + len(train_ids) >= MAX_ROWS:
                 errors.append(f"stopped at {MAX_ROWS} rows")
@@ -999,19 +1105,26 @@ class Datasets:
                     errors.append(f"row {i + 1}: {msg}")
                 skipped += 1
                 continue
-            key = prompt_key(row)
-            if row["id"] in held_ids or key in held_keys:
-                dup += 1
+            key, whole = prompt_key(row), row_key(row)
+            if key in held_keys or (row["id"] in held_ids and heldout >= 1):
+                dup += 1  # a held-out question: one row per question there, and never a training row
+                dropped["question_already_held_out"] += 1
                 continue
-            if row["id"] in train_ids or key in train_keys:
-                if heldout < 1:
-                    dup += 1
-                    continue
+            if key in train_keys and heldout >= 1:
                 move_ids.add(row["id"])  # asked for on the sealed side: it leaves training
                 move_keys.add(key)
-            to_held = _side(key, seed) < heldout
+            elif whole in train_rows:
+                dup += 1  # the same whole row again
+                dropped["same_row_in_training"] += 1
+                continue
+            if row["id"] in train_ids or row["id"] in held_ids:
+                row = {**row, "id": f"{row['id'][:60]}-{whole[:8]}"}  # another row's id: kept under its own
+            # a question already on one side keeps every new answer there, whatever this call's share
+            to_held = key in move_keys or key in held_keys or (key not in train_keys and _side(key, seed) < heldout)
             (held_ids if to_held else train_ids).add(row["id"])
             (held_keys if to_held else train_keys).add(key)
+            if not to_held:
+                train_rows.add(whole)
             (held if to_held else train).append(row)
         if not train and not held and not self.exists(name):
             raise DatasetError("no usable rows" + (f" ({errors[0].split(': ', 1)[1]})" if errors else ""))
@@ -1028,6 +1141,7 @@ class Datasets:
             meta.setdefault("sources", []).append({**source, "rows": len(train) + len(held), "time": time.time()})
         meta = self._write_meta(name, meta)
         return {"dataset": name, "added_train": len(train), "added_heldout": len(held), "duplicates": dup,
+                "dropped": {k: v for k, v in dropped.items() if v},
                 "skipped": skipped, "errors": errors, "counts": meta["counts"],
                 **({"moved_to_heldout": moved} if moved else {})}
 
@@ -1193,11 +1307,11 @@ def _side(row_id: str, seed: int) -> float:
 
 
 def _count(p: Path) -> int:
-    return sum(1 for ln in p.read_text().splitlines() if ln.strip()) if p.exists() else 0
+    return sum(1 for ln in jsonl.lines(p.read_text()) if ln.strip()) if p.exists() else 0
 
 
 def _read(p: Path) -> list[dict[str, Any]]:
-    return [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()] if p.exists() else []
+    return jsonl.read(p)
 
 
 def _append(p: Path, rows: list[dict[str, Any]]) -> None:
@@ -1212,6 +1326,19 @@ def _write(p: Path, rows: list[dict[str, Any]]) -> None:
     tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
     tmp.replace(p)
+
+
+def spread(rows: Iterable[Any], n: int, seed: Any = 0) -> tuple[list[Any], int]:
+    """``n`` of ``rows`` drawn evenly at random across all of them (seeded, so the same rows give the same
+    draw), kept in their order, and how many there were; read once, holding only ``n`` (a reservoir)."""
+    rng, keep, total = random.Random(seed), [], 0
+    for i, r in enumerate(rows):
+        total = i + 1
+        if i < n:
+            keep.append((i, r))
+        elif (j := rng.randrange(i + 1)) < n:
+            keep[j] = (i, r)
+    return [r for _, r in sorted(keep, key=lambda x: x[0])], total
 
 
 def sample(rows: list[dict[str, Any]], n: int, seed: int = 0) -> list[dict[str, Any]]:

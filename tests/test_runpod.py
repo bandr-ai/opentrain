@@ -76,7 +76,8 @@ def test_recipes_pick_a_method_plan():
     gsm = ["Natalia sold 48/2 = <<48/2=24>>24 clips in May. Altogether she sold 48+24 = 72 clips. #### 72"] * 20
     assert task_kind({"type": "number"}, gsm) == "reason"
     r = recipe("reason", 7000, "Qwen/Qwen3-1.7B", grader={"type": "number"})
-    assert r["plan"] == ["sft", "opd", "rl", "rejection"] and r["method"] == "sft"
+    assert r["plan"] == ["sft", "opd", "rejection", "rl"] and r["method"] == "sft"  # what can run, not a ranking
+    assert r["defaulted"]["method"] == "sft"
     rl = recipe("reason", 7000, "Qwen/Qwen3-1.7B", grader={"type": "number"}, method="rl")
     assert rl["extra"]["grader"] == {"type": "number"} and rl["learning_rate"] < 1e-4
     assert recipe("reason", 7000, "Qwen/Qwen3-1.7B", method="opd")["extra"]["teacher"] == "Qwen/Qwen3-8B"
@@ -108,7 +109,8 @@ def test_kaggle_reads_the_largest_table_in_the_zip(tmp_path, monkeypatch):
     monkeypatch.setenv("KAGGLE_API_TOKEN", "t")
     rows, src = read_kaggle("someone/sums", cache=tmp_path, limit=10)
     assert urls == ["https://www.kaggle.com/api/v1/datasets/download/someone/sums"]
-    assert len(rows) == 10 and rows[0] == {"question": "what is 0+1", "answer": "1"} and src["file"] == "train.csv"
+    assert len(rows) == 10 and src["file"] == "train.csv" and src["rows_total"] == 50
+    assert all(r["answer"] == str(int(r["question"].split()[2].split("+")[0]) + 1) for r in rows)
     assert read_kaggle("someone/sums", file="small.csv", cache=tmp_path)[1]["file"] == "small.csv"
     with pytest.raises(DatasetError):
         read_kaggle("not a dataset id", cache=tmp_path)
@@ -172,7 +174,8 @@ def test_qwen3_8b_distils_from_14b():
     from opentrain.recipes.defaults import teacher_for
 
     assert teacher_for("Qwen/Qwen3-8B") == "Qwen/Qwen3-14B"
-    assert loop_gpu("Qwen/Qwen3-8B", "opd", "Qwen/Qwen3-14B")[0] == "H200"
+    gpus = loop_gpu("Qwen/Qwen3-8B", "opd", "Qwen/Qwen3-14B")
+    assert "H200" in gpus and "H100" not in gpus  # the two and the sampler need a 141 GB GPU
 
 
 def test_the_web_app_signs_in_to_runpod(live, monkeypatch):
@@ -202,5 +205,58 @@ def test_a_chosen_train_gpu_list_launches_and_is_priced(keys, tmp_path, monkeypa
     spec = lambda g: TrainSpec(base_model="Qwen/Qwen3-1.7B", data=data, method="sft", extra={"gpu": g})  # noqa: E731
     job = b.launch(spec(["H100"]))
     assert json.loads(b.store.path(job).read_text())["gpu"] == ["H100"]
-    h100, l4 = b.estimate(spec(["H100"])), b.estimate(spec(["L4"]))
-    assert h100 / l4 == pytest.approx(rb.HOURLY["H100"] / rb.HOURLY["L4"], rel=0.05)
+    both = {o["gpu"]: o for o in rb.quote(spec(["H100", "L4"]))["options"]}  # each GPU priced for its own time
+    assert both["L4"]["minutes"] >= both["H100"]["minutes"]  # a lower published peak than the estimate's GPU: slowed
+    for g in ("H100", "L4"):
+        assert both[g]["usd"] == pytest.approx(rb.HOURLY[g] * both[g]["minutes"] / 60, rel=0.05)
+
+
+def test_with_no_gpu_chosen_and_nothing_measured_a_pod_starts_on_the_highest_published_peak(keys, tmp_path, monkeypatch):
+    data = tmp_path / "t.jsonl"
+    data.write_text("\n".join(json.dumps({"messages": [{"role": "user", "content": "q " * 60},
+                                                       {"role": "assistant", "content": "a " * 100}]})
+                              for _ in range(50)))
+    b = get_backend("runpod", tmp_path)
+    monkeypatch.setattr(b, "available", lambda: (True, "ok"))
+    monkeypatch.setattr(b.store, "spawn", lambda *a, **k: None)
+    spec = TrainSpec(base_model="Qwen/Qwen3.5-0.8B", data=data, method="sft", max_tokens=4096)
+    q = rb.quote(spec)
+    peaks = [o["peak_tflops"] or 0 for o in q["options"]]
+    assert q["gpus"] == [o["gpu"] for o in q["options"]] and peaks == sorted(peaks, reverse=True)
+    assert "L4" in q["gpus"] and "fewer than two measured: the highest published peak" in q["note"]
+    job = b.launch(spec)
+    assert json.loads(b.store.path(job).read_text())["gpu"] == q["gpus"]
+    assert b.estimate(spec) == q["usd"]
+
+
+def test_a_runpod_quote_never_defaults_to_a_framework_runpod_cannot_run(tmp_path):
+    """RunPod's estimate goes through Modal's quote: it once settled the framework as if the trainer were Modal
+    (Unsloth), and the launch then refused it."""
+    import json
+
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.backends import runpod_backend as rb
+    from opentrain.recipes.frameworks import check
+
+    data = tmp_path / "t.jsonl"
+    data.write_text("\n".join(json.dumps({"messages": [{"role": "user", "content": f"q{i}"},
+                                                        {"role": "assistant", "content": "a"}]}) for i in range(50)))
+    spec = TrainSpec(base_model="Qwen/Qwen3-1.7B", data=data, method="sft")
+    q = rb.quote(spec)
+    assert q["framework"]["name"] == "own" and "unsloth" not in q["note"]
+    check(spec, "runpod")  # no error: the run would start
+
+
+def test_serving_offers_only_gpus_runpod_has(monkeypatch):
+    """Modal's serving list has A10 and A100-40GB, which RunPod does not: a chosen one is refused, and a default
+    list keeps only RunPod's."""
+    from opentrain.recipes import models
+    from opentrain.recipes.backends import modal_backend
+    from opentrain.recipes.backends import runpod_backend as rp
+
+    monkeypatch.setattr(models, "look_up", lambda base: None)
+    with pytest.raises(ValueError, match="RunPod has no A10 here"):
+        rp._endpoint("org/m", None, 0, "A10")
+    monkeypatch.setattr(modal_backend, "serve_gpu", lambda base, gpu=None: ["A100-40GB", "A10"])
+    with pytest.raises(ValueError, match="no GPU RunPod has here holds org/m"):
+        rp._endpoint("org/m", None, 0)

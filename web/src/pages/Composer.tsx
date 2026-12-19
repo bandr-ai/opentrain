@@ -16,10 +16,13 @@ export function useCommands() {
   return cmds;
 }
 
-export async function send(sid: string, text: string, commands: Command[], images: string[] = []) {
+/** A file attached to a message: its path on the server and the person's own name for it. */
+export type SentFile = { path: string; name: string };
+
+export async function send(sid: string, text: string, commands: Command[], files: SentFile[] = []) {
   const m = text.match(/^\/(\S+)\s*([\s\S]*)$/);
-  if (images.length) {
-    await api.post(`/api/session/${sid}/prompt`, { text, images, interrupt: true });
+  if (files.length) {
+    await api.post(`/api/session/${sid}/prompt`, { text, files, interrupt: true });
   } else if (m && commands.some((c) => c.name === m[1])) {
     await api.post(`/api/session/${sid}/command`, { name: m[1], arguments: m[2] });
   } else {
@@ -38,30 +41,46 @@ export function fillComposer(text: string, submit = false) {
   fillTarget?.(text, submit);
 }
 
-// ------------------------------------------------------------------ images (pasted, dropped, picked)
+// ------------------------------------------------------------------ attached files (pasted, dropped, picked)
 
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-const MAX_IMAGE = 5 * 1024 * 1024;
+const MAX_IMAGE = 5 * 1024 * 1024; // the largest image the model APIs take
+const MAX_FILE = 30 * 1024 * 1024; // any other file: the most one upload carries
 export const isImage = (f: File) => IMAGE_TYPES.includes(f.type);
 
+/** A file's size the way a person reads it. */
+export function fileSize(n: number) {
+  return n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
 let attachTarget: ((files: File[]) => void) | null = null;
-/** Attach images to the chat box on screen (a drop anywhere on the page lands here). False when there is none. */
+/** Attach files to the chat box on screen (a drop anywhere on the page lands here). False when there is none. */
 export function attachToComposer(files: File[]): boolean {
   if (!attachTarget) return false;
   attachTarget(files);
   return true;
 }
 
-type Attached = { key: string; name: string; preview: string; path?: string; error?: string };
+type Attached = { key: string; name: string; size: number; preview?: string; path?: string; error?: string };
 
 const asBase64 = (f: File) => new Promise<string>((resolve, reject) => {
   const r = new FileReader();
   r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
-  r.onerror = () => reject(r.error || new Error("could not read the image"));
+  r.onerror = () => reject(r.error || new Error(`could not read ${f.name || "the file"}`));
   r.readAsDataURL(f);
 });
 
-/** An attached image's address on the server, for showing it. */
+/** A page with its corner folded: an attached file that is not an image. */
+export function FileGlyph() {
+  return (
+    <svg className="file-glyph" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" />
+    </svg>
+  );
+}
+
+/** An attached file's address on the server, for showing (an image) or downloading it. */
 export function attachmentUrl(path: string) {
   return withDir(`/api/attachment?path=${encodeURIComponent(path)}`);
 }
@@ -254,7 +273,7 @@ function AutoPill({ state, setOn, setMinutes }: {
 
 export function Composer({ onSend, model, setModel, redirect, waiting, onStop, placeholder, commands, autonomous,
   setAutonomous, autoMinutes, autoUntil, setAutoMinutes, auto }: {
-  onSend: (t: string, images: string[]) => Promise<void> | void; model: string; setModel: (m: string) => void;
+  onSend: (t: string, files: SentFile[]) => Promise<void> | void; model: string; setModel: (m: string) => void;
   /** Autonomous mode for this chat (or the next one): shown as a switch when `setAutonomous` is given. */
   autonomous?: boolean; setAutonomous?: (on: boolean) => void;
   /** How long autonomous mode works (minutes; null: until done), and when a running one ends (epoch seconds). */
@@ -278,39 +297,41 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
   const [pick, setPick] = useState(0);
   // a starter offered over the person's own draft, waiting on "Insert starter" or "Keep draft"
   const [offer, setOffer] = useState<string | null>(null);
-  const [images, setImages] = useState<Attached[]>([]);
+  const [attached, setAttached] = useState<Attached[]>([]);
   const picker = useRef<HTMLInputElement>(null);
-  const uploading = images.some((i) => !i.path && !i.error);
-  const ready = images.filter((i) => i.path).map((i) => i.path!);
-  const addImages = (files: File[]) => {
+  const uploading = attached.some((i) => !i.path && !i.error);
+  const ready: SentFile[] = attached.filter((i) => i.path).map((i) => ({ path: i.path!, name: i.name }));
+  const addFiles = (files: File[]) => {
     for (const f of files) {
       const key = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const name = f.name || "pasted image";
-      if (!isImage(f)) { toastError(new Error(`${name} is not an image: PNG, JPEG, GIF or WebP can be attached`)); continue; }
-      if (f.size > MAX_IMAGE) { toastError(new Error(`${name} is larger than 5 MB`)); continue; }
-      setImages((cur) => [...cur, { key, name, preview: URL.createObjectURL(f) }]);
+      const pic = isImage(f);
+      const name = f.name || (pic ? "pasted image" : "pasted file");
+      if (!f.size) { toastError(new Error(`${name} is empty`)); continue; }
+      if (pic && f.size > MAX_IMAGE) { toastError(new Error(`${name} is larger than 5 MB, the most an image can be`)); continue; }
+      if (f.size > MAX_FILE) { toastError(new Error(`${name} is larger than 30 MB: put it in the project folder and name its path instead`)); continue; }
+      setAttached((cur) => [...cur, { key, name, size: f.size, preview: pic ? URL.createObjectURL(f) : undefined }]);
       asBase64(f)
-        .then((data) => api.post<{ path: string }>("/api/attachment", { data }))
-        .then((r) => setImages((cur) => cur.map((i) => i.key === key ? { ...i, path: r.path } : i)))
-        .catch((e) => setImages((cur) => cur.map((i) => i.key === key ? { ...i, error: e instanceof Error ? e.message : String(e) } : i)));
+        .then((data) => api.post<{ path: string }>("/api/attachment", { data, name }))
+        .then((r) => setAttached((cur) => cur.map((i) => i.key === key ? { ...i, path: r.path } : i)))
+        .catch((e) => setAttached((cur) => cur.map((i) => i.key === key ? { ...i, error: e instanceof Error ? e.message : String(e) } : i)));
     }
   };
-  const removeImage = (key: string) => setImages((cur) => {
+  const removeFile = (key: string) => setAttached((cur) => {
     const gone = cur.find((i) => i.key === key);
-    if (gone) URL.revokeObjectURL(gone.preview);
+    if (gone?.preview) URL.revokeObjectURL(gone.preview);
     return cur.filter((i) => i.key !== key);
   });
-  const addRef = useRef(addImages);
-  addRef.current = addImages;
+  const addRef = useRef(addFiles);
+  addRef.current = addFiles;
   useEffect(() => {
     attachTarget = (files) => { addRef.current(files); ta.current?.focus(); };
     return () => { attachTarget = null; };
   }, []);
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = [...e.clipboardData.files].filter(isImage);
+    const files = [...e.clipboardData.files];
     if (!files.length) return; // text pastes as text
     e.preventDefault();
-    addImages(files);
+    addFiles(files);
   };
   const ta = useRef<HTMLTextAreaElement>(null);
   const draft = useRef(text);
@@ -334,15 +355,15 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
   /** `own`: the text is the draft in the box (cleared once sent); a button's text leaves the draft alone. */
   const submitText = async (raw: string, own = true) => {
     const t = raw.trim();
-    const pics = own ? ready : [];
-    if ((!t && !pics.length) || sending || (own && uploading)) return;
+    const files = own ? ready : [];
+    if ((!t && !files.length) || sending || (own && uploading)) return;
     setSending(true);
     try {
-      await onSend(t, pics);
+      await onSend(t, files);
       if (own) {
         setText(""); filled.current = null; setOffer(null);
-        images.forEach((i) => URL.revokeObjectURL(i.preview));
-        setImages([]);
+        attached.forEach((i) => { if (i.preview) URL.revokeObjectURL(i.preview); });
+        setAttached([]);
       }
     } catch (e) {
       toastError(e);
@@ -417,31 +438,39 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
           </span>
         </div>
       )}
-      {/* an image dropped anywhere on the page lands here (the page's DropZone hands it over) */}
+      {/* a file dropped anywhere on the page lands here (the page's DropZone hands it over) */}
       <div className="composer">
         <span className="prompt-mark">&gt;</span>
-        {images.length > 0 && (
-          <div className="composer-images" aria-label="Attached images">
-            {images.map((i) => (
+        {attached.length > 0 && (
+          <div className="composer-images" aria-label="Attached files">
+            {attached.map((i) => i.preview ? (
               <figure key={i.key} className={i.error ? "bad" : i.path ? "" : "loading"} title={i.error || i.name}>
                 <a href={i.preview} target="_blank" rel="noreferrer" title={`Open ${i.name}`}><img src={i.preview} alt={i.name} /></a>
                 {!i.path && !i.error && <span className="spinner" aria-label="Uploading" />}
-                <button type="button" aria-label={`Remove ${i.name}`} onClick={() => removeImage(i.key)}>×</button>
+                <button type="button" aria-label={`Remove ${i.name}`} onClick={() => removeFile(i.key)}>×</button>
               </figure>
+            ) : (
+              <div key={i.key} className={`composer-file${i.error ? " bad" : i.path ? "" : " loading"}`} title={i.error || i.name}>
+                <FileGlyph />
+                <span className="composer-file-t"><span className="composer-file-n">{i.name}</span>
+                  <span className="muted small">{i.error ? "Not attached" : fileSize(i.size)}</span></span>
+                {!i.path && !i.error && <span className="spinner" aria-label="Uploading" />}
+                <button type="button" aria-label={`Remove ${i.name}`} onClick={() => removeFile(i.key)}>×</button>
+              </div>
             ))}
           </div>
         )}
         <textarea id="composer" ref={ta} value={text} rows={1} placeholder={placeholder}
           onChange={(e) => { setText(e.target.value); setPick(0); }} onKeyDown={onKey} onPaste={onPaste} />
         <div className="composer-bar">
-          <button type="button" className="composer-attach" aria-label="Attach an image" title="Attach an image (or paste or drop one)"
+          <button type="button" className="composer-attach" aria-label="Attach files" title="Attach files: images, logs, traces, data (or paste or drop them)"
             onClick={() => picker.current?.click()}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2.5" /><circle cx="9" cy="10" r="1.8" /><path d="m21 16-5-5-9 9" />
+              <path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" />
             </svg>
           </button>
-          <input ref={picker} type="file" accept={IMAGE_TYPES.join(",")} multiple hidden
-            onChange={(e) => { addImages([...(e.target.files || [])]); e.target.value = ""; }} />
+          <input ref={picker} type="file" multiple hidden
+            onChange={(e) => { addFiles([...(e.target.files || [])]); e.target.value = ""; }} />
           {setAutonomous && setAutoMinutes && <AutoPill state={auto ?? { on: !!autonomous, minutes: autoMinutes ?? null, until: autoUntil }}
             setOn={setAutonomous} setMinutes={setAutoMinutes} />}
           <span className="grow" />

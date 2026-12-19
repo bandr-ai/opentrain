@@ -33,6 +33,21 @@ def test_a_command_runs_as_a_job_with_its_log_and_progress(live):
     assert "episode 3/3" in logs
 
 
+def test_a_metric_the_script_prints_is_kept_as_self_scored_against_its_job(live):
+    c = live.client(live.proj)
+    line = json.dumps({"metric": "reward", "value": 0.5, "higher_is_better": True})
+    jid = _job_id(_call(c, "job_command", title="own eval", command=f"echo '{line}'"))
+    job = _wait(c, jid)
+    assert job["state"] == "succeeded", job
+    from opentrain.evals.frozen import report_line, self_scored
+    from opentrain.kernel.state import state_dir
+
+    own = self_scored(state_dir(live.proj))
+    assert [e["job"] for e in own] == [jid] and own[0]["scores"] == [{"metric": "reward", "value": 0.5,
+                                                                     "higher_is_better": True}]
+    assert f"self-scored (not frozen) by job {jid}: reward 0.5" in report_line(state_dir(live.proj))
+
+
 def test_a_failing_command_fails_its_job_with_the_last_lines(live):
     c = live.client(live.proj)
     jid = _job_id(_call(c, "job_command", title="bad", command="echo boom; exit 3"))
@@ -305,3 +320,66 @@ def test_modal_servers_are_remembered_per_account_and_environment(tmp_path, monk
     monkeypatch.setenv("MODAL_TOKEN_ID", "ak-two")
     c = mb._deployments_path()
     assert len({a, b, c}) == 3 and "ak-" not in str(a)
+
+
+# ---------------------------------------------------------------- a paid script beside a recipe run dataset trains
+
+
+def _chat(tmp_path, method="sft"):
+    from types import SimpleNamespace
+
+    from opentrain.kernel.project import Project
+    from opentrain.recipes import recipe as rc
+
+    p = Project(tmp_path)
+    sid = p.store.create("session", {"title": "run"})["id"]
+    if method:
+        rc.write_meta(p, sid, {"recipe_design": {"recipe": {"id": "r1", "method": method, "base_model": "org/base-4b",
+                                                            "training": {"method": method, "settings": {}}},
+                                                 "at": 1}})
+    return p, sid, SimpleNamespace(project=p, session_id=sid)
+
+
+def test_the_built_in_trainer_note_is_said_once_per_recipe_and_only_when_run_dataset_trains_it(tmp_path):
+    from opentrain.kernel.tools.command import builtin_note
+    from opentrain.recipes import recipe as rc
+
+    p, sid, ctx = _chat(tmp_path)
+    first = builtin_note(ctx)
+    assert first and "sft on org/base-4b" in first and "`run dataset`" in first and "runs as asked" in first
+    assert "VLLM_USE_FLASHINFER_SAMPLER" in first and "smoke" in first  # what the trainer already does, said
+    assert builtin_note(ctx) is None  # once per chat
+    rc.write_meta(p, sid, {"recipe_design": {"recipe": {"id": "r2", "method": "rl", "base_model": "org/base-4b",
+                                                        "training": {"method": "rl", "settings": {}}}, "at": 2}})
+    assert "rl on org/base-4b" in (builtin_note(ctx) or "")  # a new recipe: said again
+
+    for method in (None, "prompt", "custom"):  # no recipe, no weights trained, a method run dataset has none for
+        assert builtin_note(_chat(tmp_path / str(method), method)[2]) is None
+
+
+def test_a_paid_script_hears_the_note_once_and_an_unpaid_one_never(live):
+    from opentrain.kernel import plan
+    from opentrain.kernel.engines.scripted import ScriptedProvider
+    from opentrain.recipes import recipe as rc
+
+    project = live.hub.project(live.proj)
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "scripted/main",
+                                "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]})
+    rc.write_meta(project, s["id"], {"recipe_design": {"recipe": {"id": "r1", "method": "sft",
+                                                                  "training": {"method": "sft", "settings": {}}},
+                                                       "at": 1}})
+    plan.set_plan(project, s["id"], "own script", [{"kind": "command", "label": "train", "estimate_usd": 1.0},
+                                                   {"kind": "command", "label": "again", "estimate_usd": 1.0}])
+    plan.approve(project, s["id"])
+    run = {"tool": "job_command", "input": {"title": "train", "command": "echo hi", "cost_usd": 0.5,
+                                            "expected_minutes": 1}}
+    free = {"tool": "job_command", "input": {"title": "look", "command": "echo hi"}}
+    ScriptedProvider.register("main", [[free], [run], [run], ["done"]])
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
+    outs = [p["tool"] for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"]
+            if p["type"] == "tool" and p["tool"]["name"] == "job_command"]
+    assert len(outs) == 3 and all(o["state"] == "completed" for o in outs), outs
+    said = ["`run dataset`" in o["output"] for o in outs]
+    assert said == [False, True, False], [o["output"] for o in outs]

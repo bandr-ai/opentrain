@@ -207,6 +207,44 @@ def test_plan_brief_rows_and_assumptions_round_trip(tmp_path):
         plan.set_plan(p, "ses_a", "r", STEPS, assumes=["a"] * 6)
 
 
+def test_the_brief_records_a_score_to_reach_as_a_number_and_its_metric(tmp_path):
+    p = _project(tmp_path)
+    shown = plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "80% exact match on real tickets",
+                                                          "target": {"score": 0.8, "metric": " exact  match "}})
+    assert shown["brief"]["target"] == {"score": 0.8, "metric": "exact match"}
+    # set again with a brief that leaves the target out: the target stays; target null clears it
+    shown = plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "80% exact match, tickets from May too"})
+    assert shown["brief"]["target"] == {"score": 0.8, "metric": "exact match"}
+    assert "target" not in plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "x", "target": None})["brief"]
+
+
+def test_a_target_may_be_relative_to_the_base_about_any_metric_or_words(tmp_path, monkeypatch):
+    p = _project(tmp_path)
+    rel = {"over_base": 0.05, "metric": "exact match"}
+    shown = plan.set_plan(p, "ses_a", "r", STEPS, brief={"done": "5 points over the base", "target": rel})
+    assert shown["brief"]["target"] == rel  # no base scored yet: kept as written, nothing refused
+    graded = {"id": "eval_1", "summary": {"graded": 10, "mean_score": 0.6}}  # a per-row test: higher is better
+    monkeypatch.setattr(plan, "base_score", lambda project, sid, target=None: {"score": 0.6, "eval": "eval_1", "target": "m",
+                                                                  "record": graded})
+    t = plan.show(p, "ses_a")["brief"]["target"]
+    assert t["score"] == 0.65 and t["base"] == {"score": 0.6, "eval": "eval_1"}
+    # the record's direction decides the sign: a lower-is-better metric's target is below the base
+    wer = {"id": "eval_2", "summary": {"metric": "wer", "value": 0.3, "mean_score": 0.3, "higher_is_better": False}}
+    monkeypatch.setattr(plan, "base_score", lambda project, sid, target=None: {"score": 0.3, "eval": "eval_2", "target": "m",
+                                                                  "record": wer})
+    assert plan.resolve_target(p, "ses_a", {"over_base": 0.05, "metric": "wer"})["score"] == 0.25
+    monkeypatch.setattr(plan, "base_score", lambda project, sid, target=None: {"score": 0.6, "eval": "eval_1", "target": "m",
+                                                                  "record": graded})
+    fast = plan.set_plan(p, "ses_a", "r", STEPS, brief={"target": {"score": 120, "metric": "ms p95",
+                                                                   "direction": "lower"}})["brief"]["target"]
+    assert fast == {"score": 120.0, "metric": "ms p95", "direction": "lower"}
+    from opentrain.recipes.ladder import goal_from
+
+    assert goal_from({"target": fast}) is None  # not a dev score the ladder stops at
+    words = plan.set_plan(p, "ses_a", "r", STEPS, brief={"target": "beat stock"})["brief"]["target"]
+    assert words == {"text": "beat stock"}
+
+
 def test_a_base_rescore_after_a_failure_is_that_step_again_not_the_final_score(tmp_path):
     p = _project(tmp_path)
     plan.set_plan(p, "ses_a", "r", [{"kind": "eval", "label": "Score the base", "estimate_usd": 1.0},
@@ -276,6 +314,18 @@ def test_parallel_group_records_intent_without_starting_jobs(tmp_path):
         plan.set_plan(p, "ses_a", "parallel", [dict(steps[0], parallel_group=True)])
 
 
+def test_how_the_plan_differs_from_the_design_is_shown_and_kept_with_the_approval(tmp_path):
+    p = _project(tmp_path)
+    differs = [{"part": "method", "design": "custom", "plan": "sft"}]
+    shown = plan.set_plan(p, "ses_a", "own-model", [{**STEPS[2], "method": "sft"}], differs=differs,
+                          differs_why="the person asked for SFT first")
+    assert shown["differs"] == {"items": differs, "why": "the person asked for SFT first"}
+    assert shown["steps"][0]["method"] == "sft" and not shown["approved"]  # a record: nothing waits on it
+    approved = plan.approve(p, "ses_a")
+    assert approved["approvals"][-1]["differs"]["items"] == differs
+    assert "differs" not in plan.set_plan(p, "ses_a", "own-model", STEPS)  # the same as the design: nothing shown
+
+
 def test_a_step_keeps_the_agents_own_words_and_unread_fields_are_named(tmp_path):
     # an RL plan written with `title` showed "train on a cluster (SFT or another method)" on every step
     p = _project(tmp_path)
@@ -288,3 +338,48 @@ def test_a_step_keeps_the_agents_own_words_and_unread_fields_are_named(tmp_path)
     assert labels[:2] == ["RL update 1 (from the probe)", "RL round 2: sample the new version"]
     assert "SFT" not in labels[2] and "keep-what-passes" not in plan.KINDS["sample_version"]
     assert shown["ignored"].startswith("step fields not read, so not on the plan: cost (")
+
+
+def test_the_final_report_asks_whether_the_plans_own_goal_was_met(tmp_path):
+    from opentrain.kernel import autonomy
+
+    p = _project(tmp_path)
+    assert autonomy.targets(p, "ses_a").startswith("the goal you worked toward: met, missed or not measured")
+    plan.set_plan(p, "ses_a", "r", [{"kind": "train", "estimate_usd": 1}], brief={"done": "90% on the held-out rows"})
+    assert autonomy.targets(p, "ses_a").startswith("the plan's goal (90% on the held-out rows): met, missed")
+
+
+def test_the_plans_own_words_are_kept_whole(tmp_path):
+    from opentrain.kernel.plan import set_plan, show
+    from opentrain.kernel.project import Project
+
+    p = Project(tmp_path)
+    sid = p.store.create("session", {"title": "t"})["id"]
+    goal, note = "g " * 1000, "n " * 400
+    set_plan(p, sid, "sft", [{"kind": "train", "label": "SFT", "estimate_usd": 1, "note": note}], goal=goal,
+             brief={"for": "f " * 300, "data": "d", "limits": "l", "done": "x"})
+    plan = show(p, sid)
+    assert plan["goal"] == goal and plan["steps"][0]["note"] == note and plan["brief"]["for"] == ("f " * 300).strip()
+
+
+def test_the_base_score_is_found_when_the_base_was_scored_through_its_provider(tmp_path, monkeypatch):
+    """The base is scored as ``modal/<base>`` (the ladder's prompt_model), never as the bare id."""
+    from types import SimpleNamespace
+
+    from opentrain.evals import datasets as dsm
+    from opentrain.kernel import trainfile
+
+    p = _project(tmp_path)
+    monkeypatch.setattr(trainfile, "for_chat", lambda project, sid: SimpleNamespace(base_model="Qwen/Qwen3.5-4B"))
+    recs = [{"id": "eval_t", "session_id": "ses_a", "split": "heldout", "target": "teacher/big", "untrained": True,
+             "summary": {"mean_score": 0.9}},
+            {"id": "eval_b", "session_id": "ses_a", "split": "heldout", "target": "modal/Qwen/Qwen3.5-4B",
+             "untrained": True, "summary": {"mean_score": 0.55, "graded": 5}}]
+    monkeypatch.setattr(dsm, "_records", lambda state: recs)
+    got = plan.base_score(p, "ses_a")
+    assert got["eval"] == "eval_b" and got["score"] == 0.55  # never the teacher's number
+
+
+def test_the_base_is_matched_by_its_full_name_only_the_provider_dropped():
+    assert plan.is_base("modal/org/model", "org/model") and plan.is_base("org/model", "org/model")
+    assert not plan.is_base("other/model", "org/model") and not plan.is_base("modal/other/model", "org/model")

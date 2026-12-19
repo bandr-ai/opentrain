@@ -7,7 +7,7 @@ import { useResource } from "../useResource";
 import { artifactIdOf, PendingDecision } from "./Artifacts";
 import { PermissionAsk, ProposalCard, QuestionAsk } from "./Asks";
 import { AgentHello } from "./AgentHello";
-import { Composer, send, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
+import { Composer, send, SentFile, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
 import { JobCard, MessageView } from "./Transcript";
 import { Working } from "./Working";
 
@@ -165,7 +165,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
     postAuto({ on: true, minutes: m });
   };
 
-  const onSend = async (text: string, images: string[] = []) => {
+  const onSend = async (text: string, files: SentFile[] = []) => {
     let id = sid;
     if (!id) {
       const s = await api.post<Session>("/api/session", {
@@ -178,7 +178,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
       await api.patch(`/api/session/${id}`, { model });
     }
     stick.current = true;
-    await send(id, text, commands, images);
+    await send(id, text, commands, files);
     reloadSessions();
   };
 

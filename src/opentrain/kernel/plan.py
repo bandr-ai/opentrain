@@ -17,6 +17,10 @@ A step's state, cost and result are read from its job as it runs; nobody hand-up
 completes when its job ends. Which eval step a job takes is structural: a step's ``about`` (base or version),
 given or read from where it stands (before any training step: the base), never its label.
 
+Where the chat filed a recipe design, the plan carries how it differs from it (``differs``: the method its steps
+train with, the base model, the data recipe, designed parts left out), worked out when the plan is set and shown
+on the plan the person approves, with the agent's reason in a line. It is a record, never a refusal.
+
 What approving the plan covers (``covers``, checked in ``kernel.permission``): each step's job, its spend
 (the real price joins the plan when it differs from the estimate), and what the step ``sends`` (training rows
 to the person's own trainer, ...). A step planned ``priced_after`` an earlier one gets its price when it comes
@@ -31,6 +35,7 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import json
 import re
 import time
 from typing import Any
@@ -117,19 +122,20 @@ def _rules(i: int, then: Any) -> list[dict[str, str]]:
         return []
     if isinstance(then, str):  # one rule in a sentence ("beats base: promote; within noise: doctor"), the form
         # models write most often: kept as it was written instead of refused and sent again
-        return [{"if": "when it ends", "next": then.strip()[:320]}]
+        return [{"if": "when it ends", "next": then.strip()}]
     if not isinstance(then, list) or len(then) > 4:
         raise PlanError(f"step {i + 1}: then is a list of up to 4 {{if, next}} rules")
     out = []
     for r in then:
         if not isinstance(r, dict) or not str(r.get("if") or "").strip() or not str(r.get("next") or "").strip():
             raise PlanError(f"step {i + 1}: each rule in then is {{if: the result, next: what follows}}")
-        out.append({"if": str(r["if"]).strip()[:160], "next": str(r["next"]).strip()[:160]})
+        out.append({"if": str(r["if"]).strip(), "next": str(r["next"]).strip()})
     return out
 
 
 def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], goal: str = "",
-             change: str = "", brief: dict[str, Any] | None = None, assumes: list[str] | None = None) -> dict[str, Any]:
+             change: str = "", brief: dict[str, Any] | None = None, assumes: list[str] | None = None,
+             differs: list[dict[str, str]] | None = None, differs_why: str = "") -> dict[str, Any]:
     """Replace the chat's plan. A changed plan needs approving again; steps already run keep their job.
 
     ``goal``: what the person wants, in one paragraph that folds in every correction so far. ``change``: what
@@ -137,7 +143,9 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
     what will call the model, ``data``: what it learns from, ``limits``: what it must fit and why, ``done``: good
     enough, checkable by hand). ``assumes``: what the agent took for granted that the person can correct with
     one click. Each step's ``then`` says, before it runs, what each kind of result leads
-    to, so the decision after it is the one agreed in advance."""
+    to, so the decision after it is the one agreed in advance. ``differs``: how the steps differ from the chat's
+    filed design (``{part, design, plan}`` each, worked out by the caller), ``differs_why`` the agent's reason; a
+    plan set again with the same differences and no reason keeps the last one."""
     root = root_session(project, sid)
     old = _record(project, sid)
     # a step keeps its job only when that job is running or succeeded: a cancelled or failed run is history,
@@ -165,13 +173,14 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
             raise PlanError(f"step {i + 1}: parallel_group must be a short name")
         label = s.get("label") or s.get("title")  # models write either; a lost label fell back to the kind's text
         clean.append({"id": sid_, "kind": kind, "label": str(label or KINDS[kind])[:120],
-                      "note": str(s.get("note") or "")[:300],
+                      "note": str(s.get("note") or ""),
                       "estimate_usd": round(float(s.get("estimate_usd") or 0.0), 2),
                       "minutes": s.get("minutes"), "skipped": False, "then": _rules(i, s.get("then")),
-                      "needs": _needs(i, s.get("needs")), "smoke": bool(s.get("smoke")) or _is_smoke(s),
+                      "needs": _needs(i, s.get("needs")), "smoke": bool(s.get("smoke")),
                       **({"about": about} if about else {}),
                       **({"unpriced": True, "priced_after": str(s.get("priced_after") or "")[:60]} if unpriced else {}),
                       **({"approves": _approves(i, s.get("approves"))} if s.get("approves") else {}),
+                      **{k: v for k, v in _designed(i, s).items() if v},
                       **({"parallel_group": parallel.strip()} if parallel else {}),
                       **({"job_id": done[sid_]["job_id"]} if sid_ in done and done[sid_]["kind"] == kind else {})})
     if not clean:
@@ -179,10 +188,10 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
     from opentrain.kernel.readiness import assess
 
     body = {"revision": (old or {}).get("revision", 0) + 1, "session_id": root, "recipe": str(recipe or "")[:80], "steps": clean, "approved": False,
-            "updated": time.time(), "goal": str(goal or (old or {}).get("goal") or "")[:1200],
-            "change": str(change or "")[:240], "brief": _brief(brief, (old or {}).get("brief")),
+            "updated": time.time(), "goal": str(goal or (old or {}).get("goal") or ""),
+            "change": str(change or ""), "brief": _brief(brief, (old or {}).get("brief")),
             "assumes": _assumes(assumes) if assumes is not None else (old or {}).get("assumes") or [],
-            "readiness": assess(project, clean)}
+            "readiness": assess(project, clean), "differs": _differs(differs, differs_why, (old or {}).get("differs"))}
     if old:
         project.store.update("plan", old["id"], body)
     else:
@@ -198,27 +207,194 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
 BRIEF_KEYS = ("for", "data", "limits", "done")
 
 
-def _brief(brief: Any, old: Any) -> dict[str, str]:
-    """The spec as four short rows; a missing row is left out, and a plan set again without one keeps the last."""
+def _brief(brief: Any, old: Any) -> dict[str, Any]:
+    """The spec as four short rows; a missing row is left out, and a plan set again without one keeps the last.
+    ``target``: what ``done`` aims at, if it names anything (``_target``); never read from the words of ``done``.
+    A brief set again keeps the rows and target it leaves out (the stored plan merges it, ``store.merge``);
+    ``target: null`` clears the target."""
     if not brief:
         return old or {}
     if not isinstance(brief, dict):
         raise PlanError("brief is {for, data, limits, done}: one short line each")
-    return {k: " ".join(str(brief[k]).split())[:200] for k in BRIEF_KEYS if str(brief.get(k) or "").strip()}
+    out: dict[str, Any] = {k: " ".join(str(brief[k]).split()) for k in BRIEF_KEYS
+                           if str(brief.get(k) or "").strip()}
+    if brief.get("target") not in (None, "", {}):
+        new = _target(brief["target"])
+        was = old.get("target") if isinstance(old, dict) else None  # replaced whole: the merge drops what it lacks
+        out["target"] = {**{k: None for k in was}, **new} if isinstance(was, dict) else new
+    elif "target" in brief and isinstance(old, dict) and old.get("target"):
+        out["target"] = None  # the merge removes a key set to None
+    return out
+
+
+def _num(v: Any) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _target(t: Any) -> dict[str, Any]:
+    """What ``done`` aims at, in any of three forms, and on any metric (a score, latency, size, cost):
+    absolute (``{score, metric}``), relative to the base model's score (``{over_base, metric}``: "beat the
+    base", "+5 points"), or only words (``{text}``, or a string). ``direction``: higher or lower is better (the
+    eval record's own direction comes first; this is the fallback). ``test`` or ``dataset``: which frozen test it
+    is read on. A relative target is resolved against the base model's recorded score when there is one
+    (``resolve_target``); otherwise it stays as it was written. Nothing is refused: the target is optional."""
+    if isinstance(t, (int, float)) and not isinstance(t, bool):
+        t = {"score": t}
+    if not isinstance(t, dict):
+        return {"text": " ".join(str(t).split())}
+    out: dict[str, Any] = {}
+    if (score := _num(t.get("score"))) is not None:
+        out["score"] = score
+    if (over := _num(t.get("over_base"))) is not None:
+        out["over_base"] = over
+    for k in ("metric", "text", "test", "dataset", "unit"):
+        if str(t.get(k) or "").strip():
+            out[k] = " ".join(str(t[k]).split())
+    if (way := str(t.get("direction") or "").strip().lower()) in ("higher", "lower"):
+        out["direction"] = way
+    if not out:
+        out["text"] = " ".join(json.dumps(t, default=str).split())
+    return out
+
+
+def base_model_of(project: Any, sid: str) -> str | None:
+    """The chat's base model: the Trainfile's ``base_model`` (never a teacher or another untrained model)."""
+    try:
+        from opentrain.kernel import trainfile
+
+        return trainfile.for_chat(project, root_session(project, sid)).base_model or None
+    except Exception:  # noqa: BLE001 - no Trainfile: no base model
+        return None
+
+
+def is_base(target: Any, base: str | None) -> bool:
+    """Whether an eval's ``target`` scored ``base`` as named: ``base`` itself or ``<provider>/<base>`` (only the
+    provider part is dropped, never the organization: ``other/model`` is not ``org/model``)."""
+    t = str(target or "")
+    return bool(base) and (t == base or ("/" in t and t.split("/", 1)[1] == base))
+
+
+def base_score(project: Any, sid: str, target: Any = None) -> dict[str, Any] | None:
+    """The base model's newest recorded value for ``target`` in this chat: ``{score, eval, target, record}`` from
+    the newest held-out eval of the chat's base model that records the target's ``metric`` (a scorer test's named
+    metric, or a per-row test's ``pass_rate``/``mean_score``) on the target's ``dataset`` (or the frozen ``test``'s
+    dataset), or None. With no metric named, the eval's mean score, and only when the base was scored on one
+    dataset (else nothing says which). Never another metric or test in place of the target's."""
+    t = target if isinstance(target, dict) else {}
+    try:
+        from opentrain.evals.datasets import _records
+        from opentrain.kernel.requirements import _metrics
+
+        root = root_session(project, sid)
+        base = base_model_of(project, sid)
+        chats = {root, sid} | {s["id"] for s in project.store.find("session") if s.get("parent_id") == root}
+        recs = [r for r in _records(project.state) if r.get("session_id") in chats and r.get("split") == "heldout"
+                and is_base(r.get("target"), base) and (r.get("target") == base or r.get("untrained"))]
+        if t.get("test"):
+            from opentrain.evals.frozen import report
+
+            on = {x["dataset"] for x in report(project.state, sid)["tests"] if x["id"] == t["test"]}
+            recs = [r for r in recs if r.get("dataset") in on]
+        if t.get("dataset"):
+            recs = [r for r in recs if r.get("dataset") == t["dataset"]]
+        name = " ".join(str(t.get("metric") or "").split()).lower()
+        if not name and len({r.get("dataset") for r in recs}) > 1:
+            return None  # scored on several datasets and nothing says which one the target is read on
+        for rec in recs:
+            summary = rec.get("summary") or {}
+            got = _metrics(summary).get(name) if name else None
+            score = got[0] if got else (None if name else _num(summary.get("mean_score")))
+            if score is not None:
+                return {"score": score, "eval": rec["id"], "target": rec.get("target"), "record": rec,
+                        "unit": got[2] if got else None}
+    except Exception:  # noqa: BLE001 - no records: no base score
+        return None
+    return None
+
+
+def resolve_target(project: Any, sid: str, target: Any) -> Any:
+    """A relative target with its score worked out from the base model's recorded score; as written without one."""
+    if not isinstance(target, dict) or target.get("over_base") is None or target.get("score") is not None:
+        return target
+    base = base_score(project, sid, target)
+    if base is None:
+        return target
+    from opentrain.kernel import metric
+
+    higher = metric.higher_better(base.get("record"), target)  # the record's direction first, then the target's
+    if higher is None:
+        return target  # nothing says which way is better: no score worked out
+    sign = 1.0 if higher else -1.0
+    return {**target, "score": round(base["score"] + sign * float(target["over_base"]), 4),
+            "base": {"score": base["score"], "eval": base["eval"]}}
+
+
+def _differs(items: Any, why: Any, old: Any) -> dict[str, Any] | None:
+    """How the plan differs from the filed design, with the agent's reason (kept from the last plan when the
+    differences are the same and no new reason is given). None when it does not differ."""
+    items = [{k: " ".join(str(d.get(k) or "").split()) for k in ("part", "design", "plan")}
+             for d in items or [] if isinstance(d, dict)]
+    if not items:
+        return None
+    why = " ".join(str(why or "").split())
+    if not why and isinstance(old, dict) and old.get("items") == items:
+        why = old.get("why") or ""
+    return {"items": items, "why": why}
+
+
+def _designed(i: int, s: dict[str, Any]) -> dict[str, Any]:
+    """What a step says it runs of the recipe: a train step's ``method``, a ladder step's ``rungs``, and which
+    parts of the filed design a command step runs (``implements``: method, data, eval or a few words)."""
+    out: dict[str, Any] = {}
+    if s.get("method") is not None:
+        out["method"] = str(s["method"]).strip()[:40]
+    for k in ("rungs", "implements"):
+        v = s.get(k)
+        if v is None:
+            continue
+        v = [v] if isinstance(v, str) else v
+        if not isinstance(v, list) or len(v) > 8:
+            raise PlanError(f"step {i + 1}: {k} is a list of up to 8 short names")
+        out[k] = [str(x).strip()[:60] for x in v if str(x).strip()]
+    return out
 
 
 def _assumes(assumes: Any) -> list[str]:
     if not isinstance(assumes, list) or len(assumes) > 5:
         raise PlanError("assumes is a list of up to 5 short lines")
-    return [" ".join(str(a).split())[:120] for a in assumes if str(a).strip()]
+    return [" ".join(str(a).split()) for a in assumes if str(a).strip()]
 
 
 STEP_FIELDS = ("id", "kind", "label", "title", "note", "estimate_usd", "minutes", "then", "needs", "parallel_group", "about",
-               "priced_after", "approves", "smoke")
+               "priced_after", "approves", "smoke", "method", "rungs", "implements")
 """What a step given to ``set_plan`` may hold (``title`` is read as ``label``). Anything else is named back in the
 result's ``ignored``, never dropped silently."""
 ABOUT = ("base", "version")
 TRAINS = ("train", "ladder", "prompt", "sample_version")
+MEASURES = ("eval", "sample_base")
+"""Step kinds that only measure a model as it is (a score, the untrained base model's attempts): never training."""
+
+
+def measures(step: dict[str, Any], steps: list[dict[str, Any]] | None = None) -> bool:
+    """The step only measures the unchanged base model, or scores a model: an eval, the base model trying training
+    tasks, or a command step planned ``about: base`` (a script that scores or samples the untrained model: its
+    baseline, how many usable samples a prompt format gives). Read from what the step is, never its label; a step
+    added to run one again is what the step it runs again is (``of``). Nothing that trains is one."""
+    kind = step.get("kind")
+    if kind in TRAINS:
+        return False
+    if kind in MEASURES or (kind == "command" and step.get("about") == "base"):
+        return True
+    of = next((x for x in steps or [] if x.get("id") == step.get("of") and x is not step), None)
+    return of is not None and measures(of, [x for x in steps or [] if x is not step])
+
+
+def step_measures(project: Any, sid: str, step_id: str) -> bool:
+    """The chat's plan step ``step_id`` only measures (``measures``)."""
+    rec = _record(project, sid) or {}
+    steps = rec.get("steps") or []
+    step = next((s for s in steps if s.get("id") == step_id), None)
+    return step is not None and measures(step, steps)
 GOES_OUT = re.compile(r"^(promote|serve|publish(?: public)? [\w.-]+/[\w.-]+)$")
 
 
@@ -256,8 +432,9 @@ def approve(project: Any, sid: str, skip: list[str] | None = None, by: str = "pe
     now = time.time()
     history = rec.get("approvals", [])
     if not rec.get("approved"):
+        differs = {"differs": rec["differs"]} if rec.get("differs") else {}
         history = [*history, {"revision": rec.get("revision", 1), "at": now, "steps": steps,
-                              "goal": rec.get("goal", "")}]
+                              "goal": rec.get("goal", ""), **differs}]
     from opentrain.kernel.readiness import assess
 
     # checked again: the machine may have changed since the plan was made (Docker closed, a key added)
@@ -363,19 +540,22 @@ def _held(root: str, step_id: str) -> bool:
     return False
 
 
-def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str | None = None) -> str:
+def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str | None = None,
+            prefer: str | None = None) -> str:
     """The plan step this job is for. Before the person approves the plan nothing paid runs (PlanError,
     shown to the agent). After it, a planned step may run again (a retry after a fix, a smoke run first):
     such a job is added to the plan, marked, so the person sees it with its cost. A kind the approved plan
     never listed, or one the person dropped, is refused. Spend never refuses a job.
 
     The step is taken at once (held until ``link`` names its job): two paid calls of one model step run side by
-    side, and each must get its own step, not both the first open one."""
+    side, and each must get its own step, not both the first open one. ``prefer``: the step the call named (its
+    ``item``, or the step its work item runs under): the job is bound to that step when it is an open step of this
+    kind, never to whichever step of the kind happens to be first."""
     from opentrain.kernel.store import lock_for
 
     root = root_session(project, sid)
     with lock_for(f"plan:{root}"):
-        step = _require(project, sid, kind, smoke, about, root)
+        step = _require(project, sid, kind, smoke, about, root, prefer)
         call = CALL.get()  # a tool call (its context reaches the thread a sync tool runs in)
         if step and call is not None:
             _holds[f"{root}:{step}"] = (call, time.time())
@@ -387,7 +567,8 @@ def _open(s: dict[str, Any], root: str) -> bool:
     return not s.get("skipped") and not s.get("job_id") and not _held(root, s["id"])
 
 
-def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, root: str) -> str:
+def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, root: str,
+             prefer: str | None = None) -> str:
     rec = _record(project, sid)
     proposal = _approved_proposal(project, sid, kind)
     if proposal is not None and (rec is None or not rec.get("approved")):
@@ -435,6 +616,10 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
     keep = [s for s in of_kind if _open(s, root)]
     # a smoke run takes a step planned as one ("Smoke run: ..."), never the real run's step, and the other way round
     keep = [s for s in keep if _is_smoke(s) == smoke]
+    named = [s for s in keep if prefer and s["id"] == prefer
+             and (about is None or _is_base(s, rec["steps"]) == (about == "base"))]
+    if named:  # the step the call is for: bound to it, not to the first open step of the kind
+        return named[0]["id"]
     if about is not None:  # which of the planned steps of this kind: base or a trained version
         fits = [s for s in keep if _is_base(s, rec["steps"]) == (about == "base")]
         if fits:
@@ -493,9 +678,8 @@ def _is_base(step: dict[str, Any], steps: list[dict[str, Any]] | None = None) ->
 
 
 def _is_smoke(step: dict[str, Any]) -> bool:
-    if "smoke" in step:
-        return bool(step["smoke"])
-    return "smoke" in str(step.get("label") or "").lower()
+    """A step planned as a smoke run: its ``smoke`` field (never a word in its label)."""
+    return bool(step.get("smoke"))
 
 
 GATED = ("spend", "upload", "promote", "serve")
@@ -612,14 +796,14 @@ def reprice(project: Any, sid: str, step_id: str, usd: float | None) -> None:
     project.store.update("plan", rec["id"], {"steps": steps})
 
 
-def attach(project: Any, sid: str, kind: str, about: str | None = None) -> str:
+def attach(project: Any, sid: str, kind: str, about: str | None = None, prefer: str | None = None) -> str:
     """For free work of a planned kind (an eval on the person's Claude login): the approved plan's open step it
     is, so the step completes when the job ends; "" when none fits. Never refuses and never adds a step."""
     rec = _active(project, sid)
     if rec is None:
         return ""
     root = root_session(project, sid)
-    for s in rec["steps"]:
+    for s in sorted(rec["steps"], key=lambda s: s["id"] != prefer):  # the step the call named first
         if s["kind"] == kind and _open(s, root) and not _is_smoke(s) \
                 and (about is None or _is_base(s, rec["steps"]) == (about == "base")):
             return s["id"]
@@ -659,6 +843,17 @@ def link(project: Any, sid: str, step_id: str, job_id: str) -> None:
     project.store.update("job", job_id, fields)
 
 
+def unverified(job: dict[str, Any] | None) -> bool:
+    """The job ended without its outcome being seen: detached provider work that stopped on its own (Modal gives
+    no exit status). Its step ran to an end but is not counted as done well."""
+    r = (job or {}).get("result")
+    return isinstance(r, dict) and isinstance(r.get("remote"), dict) and r["remote"].get("verified") is False
+
+
+UNVERIFIED = ("ended without its outcome being seen, so it is not a step done: read its own output (its job's "
+              "result says where) and say what it shows; run the step again if it did not do its work")
+
+
 def show(project: Any, sid: str) -> dict[str, Any] | None:
     """The plan with each step's live state, cost and result, read from its job."""
     rec = _record(project, sid)
@@ -683,7 +878,15 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
         steps.append({**s, "state": state, "cost_usd": cost, **({"sends": SENDS[s["kind"]]} if s["kind"] in SENDS else {}), "cost_source": (job or {}).get("cost_source") or
                       ("estimate" if cost else None), "result": result,
                       "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended"),
+                      **({"verified": False, "check": UNVERIFIED} if unverified(job) else {}),
                       **{k: job[k] for k in ("rungs", "skip_reason") if (job or {}).get(k)}})
+    from opentrain.kernel import review
+
+    checked = review.shown(rec.get("review"))
+    for_ids = set((rec.get("review") or {}).get("steps") or ())  # the steps it reviewed, a paid script's included
+    for st in steps:  # the data review's verdict sits beside each step that trains on the data
+        if checked and not st.get("skipped") and (st["kind"] in review.TRAINING_KINDS or st["id"] in for_ids):
+            st["review"] = checked
     for st in steps:  # each planned step's cost over all its runs (its own and its reruns'), beside its estimate
         if not st.get("of"):
             runs = _runs(project, rec["steps"], st["id"])
@@ -696,11 +899,19 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
             "artifact_id": artifact_id if artifacts.latest(project.state, artifact_id) else None,
             "id": rec["id"], "session_id": rec["session_id"], "recipe": rec.get("recipe"), "steps": steps,
             "goal": rec.get("goal") or "", "change": rec.get("change") or "",
-            "brief": rec.get("brief") or {}, "assumes": rec.get("assumes") or [],
+            "brief": _resolved(project, sid, rec.get("brief") or {}), "assumes": rec.get("assumes") or [],
+            **({"differs": rec["differs"]} if rec.get("differs") else {}),
             "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
             "approved_by": rec.get("approved_by") if rec.get("approved") else None,
             "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2),
-            "readiness": _setup(rec.get("readiness"), bool(rec.get("approved")))}
+            "readiness": _setup(rec.get("readiness"), bool(rec.get("approved"))),
+            **({"data_review": checked} if checked else {})}
+
+
+def _resolved(project: Any, sid: str, brief: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(brief.get("target"), dict):
+        return brief
+    return {**brief, "target": resolve_target(project, sid, brief["target"])}
 
 
 def _setup(readiness: dict[str, Any] | None, approved: bool) -> dict[str, Any] | None:

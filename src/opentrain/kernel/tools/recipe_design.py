@@ -1,4 +1,4 @@
-"""Designing the training recipe: goal in, one recipe out, before the first training run.
+"""Designing the training recipe: goal in, one recipe out (with the open choices worth piloting), before the first training run.
 
 ``recipe_design`` hands a brief to the recipe agent, which works in its own session: it finds datasets
 (``dataset_search``, ``dataset_peek``) and what papers and practice measured (``research_search``,
@@ -16,6 +16,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from opentrain.kernel import requirements as REQ
 from opentrain.kernel.tool import Tool, ToolError, ToolResult, schema
 from opentrain.kernel.tools.research import RECIPE_AGENT, _sealed_texts, is_recipe_agent
 from opentrain.recipes import design as D
@@ -74,7 +75,8 @@ def _models_here(ctx, trainer: str) -> str:
         ok = hosted_models(trainer)
     else:
         ok = [f"{m.id} ({m.total_b:g}B)" for m in CATALOG if not refusal(m.id, trainer)]
-    return (f"OpenTrain has trained on {trainer or 'the trainer'}: " + ", ".join(ok[:24]) + ". Any other model on "
+    more = f" and {len(ok) - 24} more (`recipe models` lists them)" if len(ok) > 24 else ""
+    return (f"OpenTrain has trained on {trainer or 'the trainer'}: " + ", ".join(ok[:24]) + more + ". Any other model on "
             "the Hugging Face Hub is open too (`recipe models` searches it, with sizes; originals from the labs by "
             "default, community fine-tunes only when the evidence favours one): choose what the evidence favours, "
             "whatever its size; training finds the way to run it")
@@ -136,11 +138,14 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "",
     choices that are theirs), the main agent's goal summary and observations, what was tried, the model and
     trainer, and the data here. The recipes that already exist are left out on purpose: the agent searches first,
     then compares with them (``recipe_library``), so a past recipe does not decide what it looks for. Never the
-    person's code, data rows or task text from the project: only shapes and sizes."""
+    person's code or data rows: only shapes and sizes; of their files, only the prose that describes the task
+    (``project_texts``)."""
     base, trainer = _model(ctx)
     kind = _kind(ctx)
     facts: dict[str, Any] = {"goal": goal, "base_model": base, "trainer": trainer, "kind": kind}
     lines = ["Recipe brief", *_heard(person_words(ctx))]
+    if locked := REQ.brief_lines(ctx.project, _chat(ctx)):
+        lines += ["", *locked]
     if steps := person_approvals(ctx, _chat(ctx)):
         lines.append("Plan steps the person approved (each backs an approved:<step words> source; a step they "
                      "dropped backs nothing): " + "; ".join(steps))
@@ -189,8 +194,29 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "",
                      + "; ".join(f"{k} ({v})" for k, v in here.items()) + ".")
     lines.append("The person's project folder is open to read, glob and grep; cite a file or folder in it as "
                  "project:<path>, imported or not.")
+    lines += machine_lines(ctx, data=False)
+    lines += task_lines(ctx)
     if tried:
         lines.append(f"Tried so far: {tried}")
+    try:
+        from opentrain.kernel import worklist
+
+        left = worklist.next_to_try(ctx.project)
+    except Exception:  # noqa: BLE001 - a record beside the brief
+        left = []
+    if left:
+        lines.append("Next to try, left from earlier recipes here (inconclusive, not run or deferred; worth "
+                     "another look): " + "; ".join(f"{e['title']} ({e['status']})" for e in left))
+    try:
+        from opentrain.evals.frozen import screen_lines
+
+        screen = screen_lines(ctx.project.state)
+    except Exception:  # noqa: BLE001 - the brief is written without it
+        screen = []
+    if screen:
+        facts["base_screen"] = screen
+        lines += ["Base screen (OpenTrain's record: untrained models scored on the frozen test's practice slice; "
+                  "aim the data at these mistakes):", *screen]
     known = what_is_known(goal, kind, base)
     facts["known"] = known
     lines += ["", "Known already (decide from this what to search; nothing here is a reason to skip a part "
@@ -245,10 +271,16 @@ FIRST_WAIT = 75.0   # the first search: some sources time out, the rest still co
 FIRST_RESULTS = 24  # leads shown to the lead and the researchers
 
 
+def searched(asked: list[str]) -> list[str]:
+    """The quotes that leave this machine as searches: the first few, each one sentence at most (``ASKED_WORDS``)."""
+    return [q for q in asked if q.strip() and len(_words(q)) <= ASKED_WORDS][:SEARCHED]
+
+
 def first_queries(asked: list[str], terms: dict[str, list[str]]) -> list[list[str]]:
-    """What the code searches before anyone plans, in batches of at most four: the person's own sentences, each
-    term in them as a model kind, and how the models carrying the term were trained."""
-    own = [q for q in asked if q.strip()][:3]
+    """What the code searches before anyone plans, in batches of at most four: the person's own sentences (the
+    first few, ``searched``), each term in them as a model kind, and how the models carrying the term were
+    trained."""
+    own = searched(asked)
     named = [f"{t} model" for t in terms][:2]
     made = []
     for urls in list(terms.values())[:2]:
@@ -285,26 +317,30 @@ async def first_search(ctx, asked: list[str], terms: dict[str, list[str]], searc
     batches = first_queries(asked, terms)
     if not batches:
         return []
-    try:
-        got = await asyncio.wait_for(asyncio.gather(*[asyncio.to_thread(one, b) for b in batches],
-                                                    return_exceptions=True), FIRST_WAIT)
-    except Exception:  # noqa: BLE001 - too slow: the researchers search themselves
-        return []
+    tasks = [asyncio.create_task(asyncio.to_thread(one, b)) for b in batches]
+    await asyncio.wait(tasks, timeout=FIRST_WAIT)  # a slow batch does not throw away the ones that came back
+    late = [b for b, t in zip(batches, tasks) if not t.done()]
+    for t in tasks:
+        if not t.done():
+            t.cancel()
     seen: set[str] = set()
     rows = []
-    for g in got:
-        for r in g if isinstance(g, list) else []:
+    for t in tasks:
+        g = t.result() if t.done() and not t.cancelled() and t.exception() is None else []
+        for r in g:
             if r["url"] not in seen:
                 seen.add(r["url"])
                 rows.append(r)
+    slow = [f"The first search got no answer within {FIRST_WAIT:g} s for: {'; '.join(q for b in late for q in b)}."
+            ] if late else []
     if not rows:
-        return []
-    qs = "; ".join(q for b in batches for q in b)
+        return slow
+    qs = "; ".join(q for b in batches if b not in late for q in b)
     out = [f"What a first search found (queries: {qs}). Leads, not evidence; things newer than you know are "
            "probably real:"]
     out += [f"- {r['title'][:120]} ({r['url']})" + (f": {' '.join(r['text'].split())[:220]}" if r["text"] else "")
             for r in rows[:FIRST_RESULTS]]
-    return out
+    return out + slow
 
 
 def research_plan(ctx, questions: Any = None) -> ToolResult:
@@ -315,8 +351,8 @@ def research_plan(ctx, questions: Any = None) -> ToolResult:
     if getattr(getattr(ctx, "agent", None), "name", "") != LEAD_AGENT:
         raise ToolError("only the research lead files a plan")
     rows = [q for q in questions or [] if isinstance(q, dict) and str(q.get("question") or "").strip()]
-    if not 2 <= len(rows) <= 3:
-        raise ToolError("file two or three questions, each {question, goal}")
+    if not rows:
+        raise ToolError("file at least one question, each {question, goal}")
     plan = [{"question": " ".join(str(q["question"]).split()), "goal": " ".join(str(q.get("goal") or "").split())}
             for q in rows]
     write_meta(ctx.project, ctx.session_id, {"research_plan": plan}, keys=("research_plan",))
@@ -335,7 +371,7 @@ def research_review(ctx, follow_ups: Any = None, measure: Any = None, summary: s
 
     if getattr(getattr(ctx, "agent", None), "name", "") != LEAD_AGENT:
         raise ToolError("only the research lead files a review")
-    rows = [f for f in follow_ups or [] if isinstance(f, dict) and str(f.get("question") or "").strip()][:3]
+    rows = [f for f in follow_ups or [] if isinstance(f, dict) and str(f.get("question") or "").strip()]
     asks = [{k: " ".join(str(f.get(k) or "").split()) for k in ("question", "known", "missing", "affects")}
             for f in rows]
     tests = [" ".join(str(m).split()) for m in measure or [] if str(m).strip()]
@@ -345,29 +381,46 @@ def research_review(ctx, follow_ups: Any = None, measure: Any = None, summary: s
     return ToolResult(f"Review filed: {len(asks)} follow-ups. Reply in one line.", title=f"review: {len(asks)}")
 
 
+def was_opened(url: str, pool: set[str]) -> bool:
+    """Whether a link counts as opened (or seen) in this design: its own key is in ``pool``, or it is a repository
+    or a model's page and a page inside it was read (its README, a file, its releases). The one rule every check
+    uses, so a link one tool takes is never refused by the next."""
+    from opentrain.recipes.research import link_key
+
+    k = link_key(url)
+    return bool(k) and (k in pool or (k.count("/") >= 2 and any(x.startswith(k + "/") for x in pool)))
+
+
+FINDING_KEYS = {"finding": ("finding", "claim", "what", "text", "summary"), "url": ("url", "link", "source"),
+                "quote": ("quote", "excerpt", "says")}
+"""A finding's fields and the names researchers write them under (``recipe file`` sources say ``claim``)."""
+
+
+def _finding(f: dict[str, Any]) -> dict[str, str]:
+    return {k: " ".join(str(next((f[n] for n in names if f.get(n)), "")).split()) for k, names in FINDING_KEYS.items()}
+
+
 def findings_file(ctx, findings: Any = None, unsettled: str = "") -> ToolResult:
     """A researcher's answer: each finding from a link it opened, with a quote."""
     from opentrain.kernel.tools.research import RESEARCHER_AGENT, seen_by
     from opentrain.recipes.recipe import write_meta
-    from opentrain.recipes.research import link_key
 
     if getattr(getattr(ctx, "agent", None), "name", "") != RESEARCHER_AGENT:
         raise ToolError("only a researcher files findings")
-    rows = [f for f in findings or [] if isinstance(f, dict)]
+    rows = [_finding(f) for f in findings or [] if isinstance(f, dict)]
     opened = set(seen_by(ctx).get("opened") or [])
     problems = []
     if not rows:
-        problems.append("file at least one finding")
+        problems.append("file at least one finding: [{finding, url, quote}]")
     for i, f in enumerate(rows):
-        if not str(f.get("finding") or "").strip():
+        if not f["finding"]:
             problems.append(f"findings[{i}] needs finding: what the source shows")
-        if link_key(str(f.get("url") or "")) not in opened:
-            problems.append(f"findings[{i}] url {f.get('url') or '?'} was not opened: open it (`research paper`, "
+        if not was_opened(f["url"], opened):
+            problems.append(f"findings[{i}] url {f['url'] or '?'} was not opened: open it (`research paper`, "
                             "`research page`, `data peek`) first; a search result is a lead, not evidence")
     if problems:
         raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
-    kept = [{"finding": " ".join(str(f["finding"]).split()), "url": str(f["url"]),
-             "quote": " ".join(str(f.get("quote") or "").split())} for f in rows]
+    kept = rows
     write_meta(ctx.project, ctx.session_id, {"research_found": {"findings": kept, "unsettled": unsettled.strip()}},
                keys=("research_found",))
     return ToolResult(f"Filed {len(kept)} findings. Reply in two lines: what you found, and what is unsettled.",
@@ -380,7 +433,7 @@ def _found_lines(plan: list[dict[str, str]], answers: list[dict[str, Any]]) -> l
     for q, a in zip(plan, answers):
         out.append(f"Question: {q['question']}" + (f" (goal: {q['goal']})" if q.get("goal") else ""))
         for f in a.get("findings") or []:
-            out.append(f"- {f['finding']} ({f['url']})" + (f' "{f["quote"][:300]}"' if f.get("quote") else ""))
+            out.append(f"- {f['finding']} ({f['url']})" + (f' "{f["quote"]}"' if f.get("quote") else ""))
         if not a.get("findings"):
             out.append("- (nothing filed)")
         if a.get("unsettled"):
@@ -388,7 +441,8 @@ def _found_lines(plan: list[dict[str, str]], answers: list[dict[str, Any]]) -> l
     return out
 
 
-async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list[str]], asked: list[str]) -> list[str]:
+async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list[str]], asked: list[str],
+                   goal: str = "", observations: str = "") -> list[str]:
     """The research before the design: the code searches the person's words, the lead splits the work into
     questions, the researchers answer them at the same time, and the lead reviews everything they found, sending
     focused follow-ups while a gap could change the recipe. Returns the brief's lines."""
@@ -403,13 +457,17 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
         return dict((ctx.project.session(sid) or {}).get("metadata") or {}).get(key) if sid else None
 
     first = await first_search(ctx, asked, terms)
+    locked = REQ.brief_lines(ctx.project, chat)
+    scope = task_lines(ctx, goal, observations)
     known = [r for r in L.existing(" ".join(asked), _kind(ctx), "").get("saved") or [] if r.get("how")][:2]
     shelf = (["Recipes OpenTrain already has that may fit (a lead: check that its inputs, outputs, data and budget "
               "transfer; it never replaces researching):"]
              + [f"- library:{r['id']}: {r['goal']} How: {r['how']} Result: {r['result']} Code: {r.get('source')}"
                 for r in known]) if known else []
-    common = [*_heard(person_words(ctx)), *([""] + terms_lines if terms_lines else []),
-              *([""] + first if first else []), *([""] + shelf if shelf else []), f"Task kind: {_kind(ctx)}."]
+    common = [*_heard(person_words(ctx)), *([""] + locked if locked else []), *([""] + scope if scope else []), *([""] + terms_lines if terms_lines else []),
+              *([""] + first if first else []), *([""] + shelf if shelf else []), f"Task kind: {_kind(ctx)}.", "",
+
+              *machine_lines(ctx)]
     lead = await _subagent(ctx, LEAD_AGENT, "\n".join(["Research lead brief", *common]),
                            description="recipe: research plan")
     lead_sid = (lead.metadata or {}).get("session_id")
@@ -435,8 +493,10 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
     for n in range(REVIEW_ROUNDS + 1):
         text = ["Review brief: what the researchers found, from every round so far.", *_found_lines(asked_qs, answers),
                 "", "Review with `research review`: for each gap that could change the recipe, a follow-up a source "
-                "could settle (at most three), what only a measurement on their task can settle, and a summary. No "
-                "follow-ups when nothing left would change the recipe."]
+                "could settle, what only a measurement on their task can settle, and a summary. No "
+                "follow-ups when nothing left would change the recipe. A finding's size, amount or cost is never "
+                "cut on a belief about time or budget: price it (`research price`) or put it under measure, with "
+                "a subset to try and the finding's numbers."]
         rev = await _subagent(ctx, LEAD_AGENT, "\n".join(text), description=f"recipe: research review {n + 1}",
                               session_id=lead_sid)
         review = meta(rev, "research_review") or {}
@@ -449,19 +509,16 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
     write_meta(ctx.project, chat, {"recipe_found": {"links": links}}, keys=("recipe_found",))
     out = _found_lines(asked_qs, answers)
     if review.get("summary"):
-        out.append(f"The lead's review: {review['summary']}")
+        out.append(f"The lead's review: {review['summary']} (where it cuts an amount a finding gave, for a time or "
+                   "cost nobody measured or priced, the finding's amount stays an option to measure on a subset)")
     if review.get("measure"):
         out.append("Only a measurement on their task can settle (propose the comparison in the recipe): "
                    + "; ".join(review["measure"]))
-    out.append("The main experiment builds the kind of model their words name, in its strongest version the findings "
-               "show; the conventional option is the baseline the eval compares it with, and `keep` says which one "
-               "wins on what measure. A reason to build something else is shown by a source you opened "
-               "(`asked_for.url`); a cost or difficulty you expect but no source shows is no reason: measure it. "
-               "Familiar and unfamiliar options meet the same standard.")
     return out
 
 
 ASKED_WORDS = 40   # one sentence of theirs at most: it leaves this machine as a query
+SEARCHED = 3       # of their sentences, the ones searched as written (asked_for's first); all go on the record
 TERM_WAIT = 30.0
 TERM_MODELS = 4    # models listed per term: enough to see what the term names today
 _STOP = frozenset("""a an the and or but if so to of in on for with at by from as is are was were be been being it its
@@ -478,7 +535,7 @@ conversational chat instruct small-model fast safetensors gguf transformers pyto
 
 
 def _dictionary() -> frozenset[str]:
-    """The machine's word list, when it has one: a single word outside it ("jev", "rlcd") may be a term."""
+    """The machine's word list, when it has one: a single word outside it ("qlora", "orpo") may be a term."""
     import functools
 
     @functools.cache
@@ -503,7 +560,7 @@ def _plain(w: str, known: frozenset[str]) -> bool:
 
 def candidates(asked: list[str]) -> list[str]:
     """The phrases in the person's words that could be a term: every run of 2 or 3 words between stopwords ("decision
-    model"), and a single word no dictionary has ("jev"). No model chooses them: the code takes every one."""
+    model"), and a single word no dictionary has ("qlora"). No model chooses them: the code takes every one."""
     out: list[str] = []
     known = _dictionary()
     for text in asked:
@@ -543,26 +600,56 @@ def _terms(asked: list[str]) -> dict[str, list[dict[str, str]]]:
     return {p: rows for p, rows in zip(phrases, found) if len(rows) >= 2}
 
 
-def _asked(ctx, asked_for: Any) -> list[str]:
-    """The person's own words for what they want, as the main agent copied them: each must appear, word for word,
-    in one of their messages, so the search below is of what they said, not of anyone's reading of it."""
-    asked = [" ".join(str(a).split()) for a in ([asked_for] if isinstance(asked_for, str) else asked_for or [])]
-    asked = list(dict.fromkeys(a for a in asked if a))[:3]
+def own_sentences(messages: list[str]) -> list[str]:
+    """Each sentence of the person's messages, as they wrote it (three words or more: "ok, go" asks for nothing),
+    in order. A message withheld for repeating a sealed task gives none."""
+    out = []
+    for m in messages:
+        if m == WITHHELD:
+            continue
+        for part in re.split(r"(?<=[.!?])\s+|\n+", m):
+            if len(_words(q := " ".join(part.split()))) >= 3:
+                out.append(q)
+    return list(dict.fromkeys(out))
+
+
+def _asked(ctx, asked_for: Any) -> tuple[list[str], list[str]]:
+    """The quotes the agent named (``asked_for``) as the person's words for what they want. Only what an agent
+    names becomes a request: their messages are kept whole (the first search also reads their own sentences,
+    ``own_sentences``, but those never become requests). A named quote
+    that is not their words, word for word, is left out with a note. Returns (quotes, notes)."""
+    given = [" ".join(str(a).split()) for a in ([asked_for] if isinstance(asked_for, str) else asked_for or [])]
     heard = person_words(ctx)
     if not heard:
-        return []
-    if not asked:
-        raise ToolError("asked_for: copy, word for word from their messages, what they asked for: the sentence "
-                        "that says what they want and their own name for it (\"a small fast decision model\")")
-    bad = [a for a in asked if not quoted(heard, a)]
-    if bad:
-        raise ToolError(f"asked_for must be the person's own words, copied exactly from their messages; not "
-                        f"found word for word: {'; '.join(bad)}")
-    if long := [a for a in asked if len(_words(a)) > ASKED_WORDS]:
-        raise ToolError(f"asked_for: one sentence at most ({ASKED_WORDS} words) each; too long: {long[0][:60]}…")
-    if R.leaks(asked, _sealed_texts(ctx)):
-        raise ToolError("asked_for repeats text from a sealed task: copy only what they asked for")
-    return asked
+        return [], []
+    notes, kept = [], []
+    sealed = _sealed_texts(ctx)
+    for a in dict.fromkeys(a for a in given if a):
+        if not quoted(heard, a):
+            notes.append(f"asked_for \"{a}\" is not in their messages word for word: left out (their "
+                         "sentences are quoted as they wrote them)")
+        elif R.leaks([a], sealed):
+            notes.append("an asked_for quote repeats text from a sealed task: left out")
+        else:
+            kept.append(a)
+    return kept, notes
+
+
+def sentences(text: str) -> list[str]:
+    """A message cut into its sentences (or lines), each as the person wrote it."""
+    parts = re.split(r"(?<=[.!?。！？])\s+|\n+", text or "")
+    return [" ".join(p.split()) for p in parts if p.strip()]
+
+
+def _copy_from(heard: list[str]) -> str:
+    """How to fix ``asked_for`` in one try: up to three sentences of theirs, newest message first, each short
+    enough to pass as it is, to copy exactly (one to three of them, each a separate item)."""
+    picks = [x for m in reversed(heard) if m != WITHHELD for x in sentences(m) if len(_words(x)) <= ASKED_WORDS][:3]
+    if not picks:
+        return ""
+    return (" Copy one to three of their sentences exactly as they wrote them, each its own item (case, spacing and "
+            "punctuation are ignored; the words and their order are not), for example: "
+            + json.dumps(picks, ensure_ascii=False))
 
 
 async def meaning(asked: list[str], find=None) -> tuple[list[str], dict[str, list[str]]]:
@@ -595,16 +682,19 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     goal = _goal(ctx, goal)
     if R.leaks([goal, tried or "", observations or ""], _sealed_texts(ctx)):
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
-    asked = _asked(ctx, asked_for)
+    asked, asked_notes = _asked(ctx, asked_for)
     chat = _chat(ctx)
+    for q in asked:  # the quotes the agent named go on the request record before anyone reads them
+        REQ.lock(ctx.project, chat, q, by="main")
+    words = list(dict.fromkeys([*asked, *own_sentences(person_words(ctx))]))  # what is searched: theirs, named first
     started = time.time()
-    lines, terms = await meaning(asked)
+    lines, terms = await meaning(searched(words))
     from opentrain.recipes.recipe import write_meta
 
     write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}, "recipe_map": {},
                                    "recipe_found": {}}, keys=("recipe_terms", "recipe_map", "recipe_found"))
     if research_on():
-        lines = [*lines, *([""] if lines else []), *await research(ctx, chat, lines, terms, asked)]
+        lines = [*lines, *([""] if lines else []), *await research(ctx, chat, lines, terms, words, goal, observations)]
     elif explore_on():
         from opentrain.kernel.tools.research import EXPLORE_AGENT
 
@@ -614,6 +704,7 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
         if here := project_data(ctx):
             ex.append("Their data here: " + "; ".join(f"{k} ({v})" for k, v in here.items()) + ".")
         ex.append("Their project folder is open to read, glob and grep; never put what is in it in a query.")
+        ex += machine_lines(ctx, data=False)
         await _subagent(ctx, EXPLORE_AGENT, "\n".join(ex), description="recipe: explore")
         lines = [*lines, *([""] if lines else []), *_map_lines(_meta(ctx, chat).get("recipe_map") or {})]
     text, _facts = brief(ctx, goal, tried, observations, lines)
@@ -624,9 +715,16 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     filed = _meta(ctx, chat).get("recipe_design") or {}
     if not filed or filed.get("at", 0) < started:
         return ToolResult(res.output + "\n\nNo recipe was filed: these are notes, not a recipe. Say so, and do not "
-                          "build a plan step on them.", title="recipe: none filed", metadata=res.metadata)
+                          "build a plan step on them." + "".join(f"\n{n}" for n in asked_notes),
+                          title="recipe: none filed", metadata=res.metadata)
     fit = filed.get("fit") or {}
-    out = {"recipe": filed["recipe"], "page": filed["page"],
+    from opentrain.kernel import worklist
+
+    work = worklist.shown(ctx.project, chat)
+    out = {"recipe": filed["recipe"], "page": filed["page"], **({"asked_for": asked_notes} if asked_notes else {}),
+           **({"work": {"items": [f"{i['id']} {i['title']}: {i['status']}" for i in work["items"]],
+                        "note": "Research proposed these; `plan item` records what each one showed."}}
+              if work else {}),
            **({"runs_here": {k: fit.get(k) for k in ("summary", "constraints", "options", "next")}}
               if fit and not fit.get("ok") else {}),
            "next": "Reply with the recommended recipe in two lines (what it trains on, how), what else was considered "
@@ -641,10 +739,22 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                                            if str(d.get("url", "")).startswith("project:")
                                            and local_path(ctx, d["url"][8:])
                                            and d["url"][8:] not in project_data(ctx)]) else "")
-                   + ". Then plan from it: the chat's data and training recipe are set from it, and `run dataset` "
-                     "trains with its method and settings."}
+                   + ". Then plan from it: the chat's data and training recipe are set from it, and "
+                   + _runs_with((filed["recipe"].get("training") or {}).get("method"))}
     return ToolResult(json.dumps(out, indent=1, default=str), title="recipe: designed",
                       metadata={**(res.metadata or {}), "artifact": filed["page"]})
+
+
+def _runs_with(method: Any) -> str:
+    """What runs the filed recipe's method: `run dataset` for a built-in one, the design's own script otherwise (it
+    refuses a custom method, so saying it trains everything sent custom designs back to SFT)."""
+    from opentrain.recipes.defaults import METHODS
+
+    if method in METHODS:
+        return "`run dataset` trains with its method and settings."
+    return (f"its method ({method or 'custom'}) is not a built-in one: its own script runs with `run command`, "
+            "built from the recipe's `how` and `data_steps`, or as the custom rung of `run ladder`, scored on the same "
+            "dev slice as the other rungs; `run dataset` runs only the built-in methods.")
 
 
 def recipe_library(ctx, goal: str | None = None, kind: str | None = None) -> Any:
@@ -667,30 +777,23 @@ def explore_file(ctx, approaches: Any = None, unsettled: str = "", only_one: str
     """The explorer's map: every approach with links it opened. Checked here, so the recipe agent picks from a
     field that was explored, not from what the first search returned."""
     from opentrain.kernel.tools.research import EXPLORE_AGENT, seen_by
-    from opentrain.recipes.research import link_key
 
     if getattr(getattr(ctx, "agent", None), "name", "") != EXPLORE_AGENT:
         raise ToolError("only the explorer files a map")
     chat = _chat(ctx)
     rows = [a for a in approaches or [] if isinstance(a, dict)]
     opened = set(seen_by(ctx).get("opened") or [])
-    terms = ((_meta(ctx, chat).get("recipe_terms") or {}).get("terms")) or {}
     problems: list[str] = []
-    if len(rows) < 2 and not only_one.strip():
-        problems.append("map at least two distinct approaches, or say in only_one why only one exists, with its link")
+    if not rows:
+        problems.append("map at least one approach")
     for i, a in enumerate(rows):
         name = " ".join(str(a.get("approach") or "").split())
         links = [str(u) for u in a.get("evidence") or [] if isinstance(u, str)]
         if not name or not str(a.get("how") or "").strip():
             problems.append(f"approaches[{i}] needs approach (its name) and how (how it works and is trained)")
-        if not any(link_key(u) in opened for u in links):
+        if not any(was_opened(u, opened) for u in links):
             problems.append(f"approaches[{i}] \"{name or '?'}\": evidence needs a link you opened (`research paper`, "
                             "`research page`, `data peek`); a search result is a lead, not evidence")
-    if terms:
-        term_links = {link_key(u) for us in terms.values() for u in us}
-        if not any(link_key(u) in term_links for a in rows for u in a.get("evidence") or [] if isinstance(u, str)):
-            problems.append("the terms in their words (" + ", ".join(f'"{x}"' for x in terms) + ") name an approach "
-                            "today: map it, its evidence one of that term's models you opened")
     if problems:
         raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
     mapped = [{"approach": " ".join(str(a["approach"]).split()), "how": str(a.get("how") or "").strip(),
@@ -729,35 +832,6 @@ def _map_lines(m: dict[str, Any]) -> list[str]:
     return out
 
 
-def unmeant(ctx, r: D.Recipe, chat: str) -> list[str]:
-    """When the person's words hold a term models are tagged with, the recipe says what it took the term to mean,
-    from one of that term's models the design opened or a search returned: the agent's own reading is not enough."""
-    terms = ((_meta(ctx, chat).get("recipe_terms") or {}).get("terms")) or {}
-    if not terms:
-        return []
-    names = ", ".join(f'"{t}"' for t in terms)
-    if not r.meant:
-        return [f"their words hold terms models are tagged with ({names}): file `meant` {{term, means, url}}, what "
-                "the one naming what they want means today, from one of its models you opened; or term \"none\" "
-                "with why, when none of them names what they want"]
-    if r.meant["term"].lower().strip() == "none":  # none of them names what they want: their words are plain
-        return []
-    links = terms.get(r.meant["term"].lower().strip()) or []
-    if not links:
-        return [f"meant.term is one of {names}, as the brief lists it, or \"none\" when none names what they want"]
-    from opentrain.kernel.tools.research import seen_by
-    from opentrain.recipes.research import link_key
-
-    seen = set(seen_by(ctx).get("links") or [])
-    url = r.meant["url"].rstrip("/")
-    if url not in {u.rstrip("/") for u in links}:
-        return [f"meant.url is one of the models the brief lists for \"{r.meant['term']}\": {', '.join(links)}"]
-    explored = _opened_for(ctx, chat)
-    if link_key(url) not in seen | explored:
-        return [f"meant.url {url} was not opened in this design: open it (`model search`, `research page`) first"]
-    return []
-
-
 def _shown(ctx, chat: str) -> set[str]:
     """Links opened in this design, by the recipe agent or its researchers: what can show a reason."""
     from opentrain.kernel.tools.research import seen_by
@@ -775,29 +849,41 @@ def tag_alternatives(ctx, r: D.Recipe, chat: str) -> None:
         a["evidence"] = "shown" if links & shown else "expected"
 
 
-def unasked(ctx, r: D.Recipe, chat: str) -> list[str]:
-    """When their words name what they want, the recipe says whether it builds that kind of model and compares it
-    with the conventional option. Building something else needs a reason a source opened here shows."""
-    if not r.meant or r.meant["term"].lower().strip() == "none":
-        return []
-    out = []
+def against_quotes(ctx, r: D.Recipe, chat: str) -> list[str]:
+    """The filed recipe on the request record: each quote it answers, with what it builds for it (as asked, or an
+    alternative), so a reading that swaps what their words name shows against the words themselves."""
     if not r.asked_for:
-        out.append("file `asked_for` {what, main, instead, url}: the kind of model their words name (as `meant` "
-                   "reads it), main true when this training builds that kind; when it builds another kind, instead "
-                   "is why and url the opened source that shows it")
-    elif not r.asked_for["main"]:
-        url = r.asked_for.get("url") or ""
-        from opentrain.recipes.research import link_key
+        return []
+    hit = REQ.built(ctx.project, chat, r.id, r.asked_for, r.meant, ids=r.asked_for.get("quotes") or [])
+    return [f"\u201c{e['quote']}\u201d: {REQ.built_words(e)}." for e in hit]
 
-        k, shown = link_key(url) if url else "", _shown(ctx, chat)
-        if not k or not (k in shown or (k.count("/") >= 2 and any(x.startswith(k + "/") for x in shown))):
-            out.append("asked_for.main is false, so asked_for.url is a source opened in this design that shows why "
-                       "their kind cannot meet the goal; an expected cost or difficulty is not shown: make their kind "
-                       "the main experiment and measure it against the baseline")
-    if not r.baseline or not r.keep:
-        out.append("`baseline` {option, why}: the conventional option the eval compares the main experiment with, "
-                   "and `keep`: which one is kept and by what measure on their task")
-    return out
+
+def request_lock(ctx, quote: str = "", reading: str = "", source: str = "", ambiguous: Any = None,
+                 check: str = "", supersedes: str = "", measure: Any = None) -> Any:
+    """Lock the person's words on the request record, or add a reading (with its source) or a check to a locked
+    quote. A quote is never rewritten or removed; a later message of theirs can replace it (``supersedes``)."""
+    chat = _chat(ctx)
+    if not str(quote or "").strip():
+        return {"entries": REQ.entries(ctx.project, chat), "asked_versus_built": REQ.asked_lines(ctx.project, chat)}
+    if R.leaks([quote, reading, check], _sealed_texts(ctx)):
+        raise ToolError("the record repeats text from a sealed task: lock only what they asked for")
+    by = getattr(getattr(ctx, "agent", None), "name", "") or "main"
+    amb = None if ambiguous in (None, "") else (ambiguous if isinstance(ambiguous, bool)
+                                               else str(ambiguous).strip().lower() in ("true", "yes", "1"))
+    opened = None
+    if source.startswith(("http://", "https://")):
+        opened = was_opened(source, _shown(ctx, chat))
+    try:
+        e = REQ.lock(ctx.project, chat, quote, by=by, supersedes=supersedes)
+        if reading or check or measure or amb is not None:
+            e = REQ.note(ctx.project, chat, e["id"], by=by, reading=reading, source=source.strip(),
+                         ambiguous=amb, check=check, opened=opened, measure=measure)
+    except REQ.RequestError as exc:
+        raise ToolError(f"Not recorded: {exc}.") from None
+    nudge = ""
+    if opened is False:
+        nudge = " The source was not opened in this design: open it, so the reading rests on what it says."
+    return {"entry": e, "next": "Recorded." + nudge}
 
 
 def recipe_file(ctx, **payload: Any) -> ToolResult:
@@ -835,8 +921,6 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                         "said:<their words> when the person named it)")
     # where the model trains is training's question, not the design's: the fit below says it, never a refusal
     problems += unmixable(ctx, r)
-    problems += unmeant(ctx, r, chat)
-    problems += unasked(ctx, r, chat)
     if missing := unsourced(ctx, r, chat):
         problems.append("; ".join(missing) + ". Cite what you opened or a search returned in this design or the "
                         "person gave, what they said (said:<their words>) or approved in the plan (approved:<step "
@@ -855,9 +939,16 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     from opentrain.app import artifacts as art
     from opentrain.recipes.recipe import intend, write_meta
 
+    if REQ.swaps(r.asked_for):  # another kind than their words name is an alternative, never the thing asked for
+        r.asked_for["main"] = False
+    against = against_quotes(ctx, r, chat)
     fit = recipe_fit_of(ctx, r)
     p = D.page(r)
-    a = art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=with_fit(p["blocks"], fit),
+    blocks = with_fit(p["blocks"], fit)
+    if against:
+        blocks = [{"type": "callout", "tone": "warn" if not r.asked_for.get("main", True) else "info",
+                   "title": "Against their words", "text": " ".join(against)}, *blocks]
+    a = art.save(ctx.project.state, kind=p["kind"], title=p["title"], blocks=blocks,
                  summary=p["summary"], session_id=chat, tab="live")
     pub = r.public()
     meta = _meta(ctx, chat)
@@ -872,9 +963,18 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
                                        "recipe": r.data_recipe, "steps": r.data_steps}, replace=True)
     intend(ctx.project, chat, "training", {"name": r.id, "method": r.method, "settings": r.settings,
                                            "why": r.why, "design": r.id, "base_model": r.base_model}, replace=True)
+    try:
+        from opentrain.kernel import worklist
+
+        worklist.build(ctx.project, chat, pub, fit)
+    except Exception as e:  # noqa: BLE001 - the work list is a record beside the recipe, never a reason filing fails
+        import logging
+
+        logging.getLogger("opentrain").warning("work list not built: %s", e)
     runs = f"\n\nHow it runs here (training reads it; nothing to fix in the recipe): {fit['summary']}" \
         if fit and not fit.get("ok") else ""
-    return ToolResult(D.render(r) + "\n\nFiled on the chat's Live tab and saved to the recipe library." + kept + runs
+    lock = ("\n\n**Against their words:** " + " ".join(against)) if against else ""
+    return ToolResult(D.render(r) + lock + "\n\nFiled on the chat's Live tab and saved to the recipe library." + kept + runs
                       + " Now reply: the recommended recipe (what it trains on, how), what else you considered and why "
                       "not, and what is least certain.",
                       title="recipe filed", metadata={"artifact": a["id"], "recipe": r.id})
@@ -916,7 +1016,11 @@ def recipe_fit(ctx, framework: str | None = None, trainer: str | None = None, ba
     tf = trainfile.for_chat(ctx.project, _chat(ctx))
     t = get(ctx.project, _chat(ctx)).get("training") or {}
     training = {"method": t.get("method") or r.method, "settings": t.get("settings") or r.settings}
-    return fit(training, base_model or tf.base_model or r.base_model, trainer or tf.trainer, kind=r.kind,
+    model = base_model or tf.base_model or r.base_model
+    if not model:  # nothing to fit the recipe to yet: said, not a crash
+        return {"model": None, "trainer": trainer or tf.trainer, "ok": False,
+                "said": trainfile.NO_BASE_MODEL[0].upper() + trainfile.NO_BASE_MODEL[1:]}
+    return fit(training, model, trainer or tf.trainer, kind=r.kind,
                framework=framework or getattr(tf, "framework", "") or "")
 
 
@@ -1064,6 +1168,17 @@ def _words(text: str) -> list[str]:
     return re.findall(r"\w+", (text or "").lower())
 
 
+def machine_lines(ctx, data: bool = True) -> list[str]:
+    """What this machine can use (``walls.capabilities``): keys by name, logins, GPU accounts, open-model serving,
+    the project's datasets (``data``) and the chat's money and time left, as a few lines for a brief."""
+    from opentrain.kernel import walls
+
+    caps = walls.capabilities(ctx.project, _chat(ctx))
+    if not data:
+        caps.pop("data", None)
+    return walls.lines(caps)
+
+
 def project_data(ctx) -> dict[str, str]:
     """The person's own data here, as `project:<name>` sources: each dataset by name, and a coding project's
     traces, agent attempts and mined tasks. Name -> its size, as counts (never rows)."""
@@ -1100,6 +1215,77 @@ def project_data(ctx) -> dict[str, str]:
     return out
 
 
+PROSE = (".md", ".markdown", ".txt", ".rst", ".adoc", ".org")
+"""Text files at the project root that describe things in words: read whole into the research briefs."""
+TEXT_CHARS, TEXTS_BUDGET, TEXT_BYTES = 6000, 16_000, 64_000
+"""Each of the person's task files is shown up to ``TEXT_CHARS``, all of them up to ``TEXTS_BUDGET``; a file over
+``TEXT_BYTES`` is data, not a description, and is left out."""
+
+
+def _pointed_at(ctx, messages: list[str]) -> list[Path]:
+    """Files in the project folder the person named in their messages ("read BRIEF.md", "see docs/task.txt")."""
+    root = Path(ctx.project.directory).resolve()
+    out = []
+    for m in messages:
+        for tok in re.findall(r"[\w][\w./-]*", m or ""):
+            tok = tok.rstrip("./-")
+            if ("." in tok or "/" in tok) and local_path(ctx, tok) and (root / tok).is_file():
+                out.append((root / tok).resolve())
+    return list(dict.fromkeys(out))
+
+
+def project_texts(ctx, messages: list[str] | None = None) -> list[tuple[str, str]]:
+    """The person's own files that describe the task, as (path, text): the files they pointed at in their
+    messages, then the small prose files at the project root (a readme, a brief, notes), chosen by what they are
+    (text, small, at the root, or named by the person), never by name. Sealed files, a file repeating a sealed
+    task's text, OpenTrain's own code and files that do not read as text are left out; each is clipped to ``TEXT_CHARS``, all to ``TEXTS_BUDGET``."""
+    root = Path(ctx.project.directory).resolve()
+    picked = _pointed_at(ctx, person_messages(ctx, _chat(ctx)) if messages is None else messages)
+    try:
+        here = sorted(p for p in root.iterdir() if p.is_file() and not p.name.startswith(".")
+                      and p.suffix.lower() in PROSE)
+    except OSError:
+        here = []
+    picked += [p.resolve() for p in here if local_path(ctx, p.name)]
+    out, left, sealed = [], TEXTS_BUDGET, _sealed_texts(ctx)
+    for p in dict.fromkeys(picked):
+        try:
+            if p.stat().st_size > TEXT_BYTES:
+                continue
+            text = p.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        text = text.strip()
+        if not text or "\x00" in text or left <= 0 or R.leaks([text], sealed):  # a sealed task's text stays out
+            continue
+        cut = min(TEXT_CHARS, left)
+        shown = text if len(text) <= cut else text[:cut] + "… (clipped; the file reads on)"
+        left -= len(shown)
+        out.append((str(p.relative_to(root)), shown))
+    return out
+
+
+def task_lines(ctx, goal: str = "", observations: str = "") -> list[str]:
+    """The brief's lines with what the task is, beyond the person's messages: the main agent's goal and
+    observations, and the person's own files that describe it (``project_texts``), so research is scoped to what
+    they will measure, not to what a name suggests."""
+    lines = []
+    if goal:
+        lines.append(f"Goal summary (the main agent's reading of the request, not their choice): {goal}")
+    if observations:
+        lines.append(f"Observations (the main agent's; unverified unless one names the record it comes from): "
+                     f"{observations}")
+    texts = project_texts(ctx)
+    if texts:
+        lines += ["", "The person's files that describe the task (what is measured, what is in and out of scope, "
+                  "the rules; they outrank what a benchmark or task name suggests). Research what they measure; "
+                  "never put their text in a query:"]
+        for path, text in texts:
+            lines += [f"--- project:{path}", text]
+        lines.append("---")
+    return lines
+
+
 def local_path(ctx, name: str) -> bool:
     """``project:<name>`` names a file or folder of the person's in the project folder (not imported yet)."""
     from opentrain.kernel.tools.paths import reads_own_source, sealed
@@ -1134,7 +1320,6 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
     person did not give, a `said:` that is no choice they made in their messages, data that is not here, a saved
     recipe that does not exist, a measured run `recipe library` never showed. Empty when every source is real."""
     from opentrain.kernel.tools.research import seen_by
-    from opentrain.recipes.research import link_key
 
     seen_meta = seen_by(ctx)
     seen = set(seen_meta.get("links") or [])
@@ -1148,10 +1333,7 @@ def unsourced(ctx, r: D.Recipe, chat: str) -> list[str]:
 
     def bad(url: str) -> str | None:
         if url.startswith(("http://", "https://")):
-            k = link_key(url)
-            # a repo or a model's own page counts when a page inside it was read (its README, its releases)
-            inside = k.count("/") >= 2 and any(x.startswith(k + "/") for x in seen | given)
-            ok = k in seen or k in given or inside
+            ok = was_opened(url, seen | given)  # the same rule as findings and the explorer's map
             return None if ok else "was not returned by a search, opened in this design, or given by the person"
         if url.startswith("said:"):
             return None if quoted(heard, url[5:]) else "is not in any message the person wrote"
@@ -1246,6 +1428,7 @@ def recipe_show(ctx) -> Any:
     r = get(ctx.project, _chat(ctx))
     t = r.get("training") or {}
     return {"recipe": filed["recipe"], "page": filed["page"],
+            **({"asked_versus_built": asked} if (asked := REQ.asked_lines(ctx.project, _chat(ctx))) else {}),
             **({"running": {"variant": t["variant"], "changes": t.get("changes"), "method": t.get("method"),
                             "settings": t.get("settings")}} if t.get("variant") else {}),
             "used": {p: (r.get(p) or {}).get("used") for p in ("data", "training")}}
@@ -1280,34 +1463,37 @@ def tools() -> list[Tool]:
           "with its source. The recipe becomes this chat's data and training recipe (its settings the starting points "
           "for its method's rung) and a page on the Live tab. "
           "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "
-          "`asked_for`: what they asked for, copied word for word from their messages: the sentence that says "
-          "what they want, and their own name for it (\"a small fast decision model\"), 1 to 3 quotes; they are "
-          "searched as written before the design starts. Never a project, company or person's name. "
+          "Their messages are kept whole. `asked_for` (optional): the sentence(s) that say what they want, copied "
+          "word for word; these go on the request record and are searched as written first (then their other "
+          "sentences, and the terms in them on the Hugging Face Hub). Never a project, company or person's name. "
           "`goal`: what the model should do, in a line (defaults to the chat's goal), keeping their name for the "
           "thing. Never a plan of your own: it researches first. `observations`: what you checked, each "
           "with where (a file, a run, a tool's result). Never their code, repo names or data rows. `tried`: after "
           "a run fell short, what ran and the numbers.",
           S({"asked_for": {"type": "array", "items": {"type": "string"}}, "goal": {"type": "string"},
-             "observations": {"type": "string"}, "tried": {"type": "string"}}, ["asked_for"]), recipe_design,
+             "observations": {"type": "string"}, "tried": {"type": "string"}}), recipe_design,
           title=lambda a: "recipe: " + (a.get("goal") or "design")[:60]),
         T("explore_file", "File the map of approaches (explorer only). `approaches` [{approach, how, evidence: "
-          "[links you opened], measured, fit}], at least two distinct ones (or `only_one`: why only one exists, with "
-          "its link), the terms in their words mapped; `unsettled`: what you could not settle.",
+          "[links you opened], measured, fit}] (`only_one`: why only one exists, when you map one); `unsettled`: what you could not settle.",
           S({"approaches": arr, "unsettled": {"type": "string"}, "only_one": {"type": "string"}}, ["approaches"]),
           explore_file, title=lambda a: f"map: {len(a.get('approaches') or [])} approaches"),
-        T("research_plan", "File the research questions (research lead only). `questions` [{question, goal}], two "
-          "or three, each a different angle, one per researcher.",
+        T("research_plan", "File the research questions (research lead only). `questions` [{question, goal}], "
+          "one per researcher.",
           S({"questions": arr}, ["questions"]), research_plan,
           title=lambda a: f"plan: {len(a.get('questions') or [])} questions"),
         T("research_review", "Review all findings so far (research lead only). `follow_ups` [{question, known, "
-          "missing, affects}], at most three, each a gap a source could settle that could change the recipe; "
+          "missing, affects}], each a gap a source could settle that could change the recipe; "
           "`measure`: what only a measurement on their task can settle; `summary`: what you conclude.",
           S({"follow_ups": arr, "measure": {"type": "array", "items": {"type": "string"}},
              "summary": {"type": "string"}}, []), research_review,
           title=lambda a: f"review: {len(a.get('follow_ups') or [])} follow-ups"),
-        T("findings_file", "File your findings (researcher only). `findings` [{finding, url, quote}], each url a link "
-          "you opened, quote a short line from it; `unsettled`: what you could not settle.",
-          S({"findings": arr, "unsettled": {"type": "string"}}, ["findings"]), findings_file,
+        T("findings_file", "File your findings as [{finding, url, quote}] (researcher only). Each url a link you "
+          "opened, quote a short line from it; `unsettled`: what you could not settle.",
+          S({"findings": {"type": "array", "items": {"type": "object", "properties": {
+              "finding": {"type": "string", "description": "what the source shows (claim also works)"},
+              "url": {"type": "string", "description": "a link you opened"},
+              "quote": {"type": "string", "description": "a short line from it"}}, "required": ["finding", "url"]}},
+             "unsettled": {"type": "string"}}, ["findings"]), findings_file,
           title=lambda a: f"findings: {len(a.get('findings') or [])}"),
         T("recipe_library", "The recipes that already exist for a goal: OpenTrain's measured runs, past runs on this "
           "machine with their gain, and the closest saved recipes with how they did. Candidates to compare with "
@@ -1317,12 +1503,14 @@ def tools() -> list[Tool]:
           "`data_recipe` is the data builder's own recipe {filters, mix} and `training` {method: "
           "prompt|sft|rejection|opd|rl|custom, settings, why} is what `run dataset` trains with. Also: goal, kind, "
           "base_model (the chat's model when it has one), datasets [{name, url, size, use}], how (custom: how it "
-          "runs) and data_steps [str] (what is done to the data in words: a custom recipe's script runs them, "
-          "otherwise they are notes), sources [{claim, url}], eval, starts_from (the existing recipe it reuses), "
+          "runs) and data_steps [str] (how the training data is made and prepared, in order, each from a source: the "
+          "train agent builds them before training), options [{choice, values, why, compare}] (choices only a "
+          "measurement settles, its pick first), sources [{claim, url}], eval, starts_from (the existing recipe it reuses), "
           "alternatives [{option, why_not}] (shown as 'Also considered', each marked shown when its why_not links "
           "a source opened here, else expected), "
-          "asked_for {what, main, instead, url} (when `meant` names their term: the kind their words name, whether "
-          "this builds it, and if not why, from an opened source), baseline {option, why} (the conventional option "
+          "meant {term, means, url} (optional: what you took a term of theirs to mean, and where it says so), "
+          "asked_for {what, main, instead, url, quotes} (the kind their words name, whether this builds it, and if "
+          "not why; quotes: the request record ids it answers, from the brief; shown beside those words), baseline {option, why} (the conventional option "
           "the eval compares with), keep (which one is kept, by what measure), "
           "suggest_model {model, why, url} (optional: another model the evidence favours, shown as a suggestion), "
           "model_why {why, url} (when the chat has no model yet: why the recipe chose base_model), "
@@ -1334,6 +1522,7 @@ def tools() -> list[Tool]:
           "at once. No length limits: write each field as short as it can be and as long as it needs.",
           S({"goal": {"type": "string"}, "kind": {"type": "string"}, "base_model": {"type": "string"},
              "datasets": arr, "data_recipe": obj, "data_steps": strs, "training": obj, "how": {"type": "string"},
+             "options": {"type": "array", "items": obj},
              "sources": arr,
              "eval": {"type": "string"}, "starts_from": {"type": "string"}, "alternatives": arr,
              "gaps": {"type": "string"}, "suggest_model": obj, "model_why": obj, "meant": {"type": ["object", "array"]},
@@ -1344,6 +1533,20 @@ def tools() -> list[Tool]:
           "and the plan steps they approved: what the brief left out or clipped. `offset`: the first message's "
           "number; `limit`: how many.",
           S({"offset": {"type": "integer"}, "limit": {"type": "integer"}}, []), chat_read),
+        T("request_lock", "Lock the person's exact words on the request record, or add a reading or a check to them. "
+          "`quote`: their words, copied from one of their messages (checked; never rewritten or removed); "
+          "`reading`: what you take them to mean; `source`: where that reading came from (a model card, paper or "
+          "docs you opened; plain words need none); `ambiguous`: true when they can fairly be read more than one "
+          "way; `check`: how the delivered model will be tested against them, in words; `measure`: the same check "
+          "as numbers OpenTrain compares itself ({op: < <= > >= or beats_base, "
+          "metric: as the test records it, pass_rate or mean_score for a per-row test; value: in that metric's own units; unit: what value is counted in, as the test records it, needed for the check to be compared (a per-row test's pass rate and score are fractions 0-1); a unit that differs from the test's leaves the check unverified}); `supersedes`: the entry a later message of theirs replaces. No "
+          "quote: the record, with asked versus built.",
+          S({"quote": {"type": "string"}, "reading": {"type": "string"}, "source": {"type": "string"},
+             "ambiguous": {"type": "boolean"}, "check": {"type": "string"}, "supersedes": {"type": "string"},
+             "measure": {"type": "object", "properties": {
+                 "metric": {"type": "string"}, "op": {"type": "string", "enum": ["<", "<=", ">", ">=", "beats_base"]},
+                 "value": {"type": "number"}, "unit": {"type": "string"}}, "required": ["metric", "op"]}}, []),
+          request_lock, title=lambda a: "request: " + (a.get("quote") or "record")[:60]),
         T("recipe_show", "The recipe designed for this chat and what the run has used of it.", S({}, []), recipe_show),
         T("recipe_fit", "How this chat's recipe runs here: the settings that reach the trainer and those that do not, "
           "whether the model trains on this trainer, and the next step. It also says where else it trains. Pass "

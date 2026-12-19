@@ -9,7 +9,9 @@ it came from, so the recipe can be checked, trained from and published.
 
 It is the recipe that runs, not a description of one: ``data_recipe`` is the data builder's own recipe (filters
 and mix, ``recipes.data.recipe``) and ``training`` the method and settings ``run dataset`` trains with. Steps in
-words (``data_steps``) are run by a ``custom`` recipe's own script; with a built-in method they are notes.
+words (``data_steps``) are run by a ``custom`` recipe's own script; with a built-in method the train agent builds
+them before training. Each step, and every field the executor cannot apply (``unread``), becomes an item on the
+chat's work list (``kernel.worklist``), so no part of a recipe is dropped without a record.
 """
 
 from __future__ import annotations
@@ -61,8 +63,9 @@ class Recipe:
     base_model: str
     datasets: list[Dataset]
     data_steps: list[str]
-    """What is done to the data, in words: a custom recipe's own script runs them; with a built-in method they are
-    notes beside ``data_recipe`` (shown as such)."""
+    """How the training data is made and prepared, in words, in order: found, generated (a teacher, an open model
+    on GPUs, the student's own samples) or both. The train agent builds them before training, by whatever the
+    method needs; ``data_recipe`` then filters what goes in."""
     method: str
     settings: dict[str, Any]
     why: str
@@ -97,6 +100,14 @@ class Recipe:
     """The data builder's recipe the training set is built with: ``{filters, mix, traces}``; empty for the default."""
     replaces: str = ""
     """The recipe this chat had before this one (set when it is filed): a redesign after a run fell short."""
+    options: list[dict[str, Any]] = field(default_factory=list)
+    """Choices only a measurement on this task settles, each with runnable candidates:
+    ``{"choice": "base model" | "data" | "teacher style" | "method" | "framework" | <a setting>, "values": [...],
+    "why": ..., "compare": how to tell them apart}``. The recipe's own pick is the first value. The train
+    agent pilots them when time allows, else trains the first; nothing here is run on its own."""
+    unread: dict[str, str] = field(default_factory=dict)
+    """Fields the recipe gave that the executor does not read (``training.reward``, a dataset's ``format``), each
+    with its value as text: kept, shown, and put on the work list as not run (unsupported), never dropped."""
 
     def public(self) -> dict[str, Any]:
         d = asdict(self)
@@ -231,6 +242,21 @@ def _flat(x: Any) -> str:
     return " ".join((json.dumps(x, default=str) if isinstance(x, (dict, list)) else str(x)).split())
 
 
+def _option(o: Any) -> dict[str, Any] | None:
+    """One open choice with its candidates, ``{choice, values, why, compare}``, from however it was written. Shown
+    and kept, never refused: an option with fewer than two candidates is not a choice and is dropped."""
+    if not isinstance(o, dict):
+        return None
+    vals = {str(k).lower().replace("-", "_").replace(" ", "_"): v for k, v in o.items() if v not in (None, "")}
+    choice = _flat(next((vals[k] for k in ("choice", "what", "name", "option") if k in vals), ""))
+    raw = next((vals[k] for k in ("values", "candidates", "options", "try") if k in vals), [])
+    values = [_flat(v) for v in (raw if isinstance(raw, list) else [raw]) if _flat(v)]
+    if not choice or len(values) < 2:
+        return None
+    return {"choice": choice, "values": values, "why": _flat(vals.get("why", "")),
+            "compare": _flat(next((vals[k] for k in ("compare", "how", "measure", "test") if k in vals), ""))}
+
+
 def _alternative(a: Any) -> dict[str, str]:
     """One option considered, ``{option, why_not}``, from however it was written: ``{name, why}``, a sentence, or
     any object (its other fields kept as text). Shown on the card only, so nothing is refused here."""
@@ -347,6 +373,9 @@ def check(payload: dict[str, Any]) -> Recipe:
         asked_for = {"what": text(af.get("what"), "asked_for.what", "asked_for.what"), "main": main,
                      "instead": text(af.get("instead"), "asked_for.instead", "asked_for.instead", required=not main),
                      "url": link(af.get("url"), "asked_for.url") if af.get("url") else ""}
+        q = af.get("quotes")
+        if q:
+            asked_for["quotes"] = [str(x).strip() for x in ([q] if isinstance(q, str) else q) if str(x).strip()]
     bl = payload.get("baseline") or {}
     if bl and not isinstance(bl, dict):
         bl = {"option": _flat(bl)}
@@ -408,6 +437,7 @@ def check(payload: dict[str, Any]) -> Recipe:
         claim = text(x.get("claim") if isinstance(x, dict) else None, f"sources[{i}].claim", "sources[].claim")
         sources.append(Source(claim=f"{claim} ({note})" if note else claim, url=link(url, f"sources[{i}].url")))
     alts = [a for a in map(_alternative, _as_list(payload.get("alternatives"))) if a["option"]]
+    opts = [o for o in map(_option, _as_list(payload.get("options"))) if o]
     starts = str(payload.get("starts_from") or "").strip()
     if starts:
         starts = link(starts, "starts_from", DATA_KINDS)
@@ -422,8 +452,30 @@ def check(payload: dict[str, Any]) -> Recipe:
                base_model=base, datasets=datasets, data_steps=steps, method=method, settings=settings,
                why=why, sources=sources, eval=ev, starts_from=starts, alternatives=alts, gaps=gaps, how=how,
                data_recipe=data_recipe, replaces=str(payload.get("replaces") or "")[:80], suggest_model=suggest,
-               model_why=model_why, meant=meant, asked_for=asked_for, baseline=baseline, keep=keep)
+               model_why=model_why, meant=meant, asked_for=asked_for, baseline=baseline, keep=keep, options=opts,
+               unread=_unread(payload))
     return r
+
+
+READ_FIELDS = ("goal", "base_model", "suggest_model", "model_why", "meant", "asked_for", "baseline", "keep",
+               "datasets", "data_steps", "kind", "data_recipe", "training", "how", "sources", "alternatives",
+               "options", "starts_from", "eval", "gaps", "replaces")
+"""The recipe's fields ``check`` reads; ``training`` is read for these keys only."""
+TRAINING_FIELDS = ("method", "settings", "why", "how", "design")
+DATASET_FIELDS = ("name", "url", "size", "use", "license")
+
+
+def _unread(payload: dict[str, Any]) -> dict[str, str]:
+    """Every field of the filing that nothing reads, by its path, with its value as text."""
+    out = {k: _flat(v) for k, v in payload.items() if k not in READ_FIELDS and v not in (None, "", [], {})}
+    t = payload.get("training")
+    if isinstance(t, dict):
+        out |= {f"training.{k}": _flat(v) for k, v in t.items() if k not in TRAINING_FIELDS and v not in (None, "", [], {})}
+    for i, d in enumerate(payload.get("datasets") or []):
+        if isinstance(d, dict):
+            out |= {f"datasets[{i}].{k}": _flat(v) for k, v in d.items()
+                    if k not in DATASET_FIELDS and v not in (None, "", [], {})}
+    return {k: v[:400] for k, v in out.items()}
 
 
 LEAD = 300
@@ -548,18 +600,25 @@ def render(r: Recipe) -> str:
     if r.method != CUSTOM:
         lines += ["", "## Data recipe", "", _data(r.data_recipe)]
     if r.data_steps:
-        head = "## Data steps (its own script)" if r.method == CUSTOM else "## Data notes (not run by OpenTrain)"
+        head = "## Data steps (its own script)" if r.method == CUSTOM else "## How the data is made"
         lines += ["", head, ""] + [f"{i + 1}. {s}" for i, s in enumerate(r.data_steps)]
     lines += ["", "## Training", "", f"**{r.method}**, {_settings(r.settings)}", "", r.why]
     if r.how:
         lines += ["", f"How: {r.how}"]
     lines += ["", "## Eval", "", r.eval, "", "## Sources", ""]
     lines += [f"- {s.claim}: {_source(s.url)}" for s in r.sources]
+    if r.options:
+        lines += ["", "## Open choices (a measurement settles them)", ""] + [
+            f"- **{o['choice']}**: {' · '.join(o['values'])}" + (f". {o['why']}" if o.get("why") else "")
+            + (f" Compare: {o['compare']}" if o.get("compare") else "") for o in r.options]
     if r.alternatives:
         lines += ["", "## Also considered", ""] + [f"- {a['option']}" + (f": {_alt_line(a)}" if a.get("why_not") else "")
                                                    for a in r.alternatives]
     if r.gaps:
         lines += ["", f"**Not confirmed:** {r.gaps}"]
+    if r.unread:
+        lines += ["", "## Not applied by OpenTrain's built-ins (each on the work list, to build another way or record why not)",
+                  ""] + [f"- {k}: {v}" for k, v in r.unread.items()]
     return "\n".join(lines)
 
 
@@ -680,7 +739,7 @@ def page(r: Recipe) -> dict[str, Any]:
         if d.get("preset"):
             data += f'<div class="rc-sub">Preset</div><p class="rc-note">{esc(d["preset"])}</p>'
     if r.data_steps:
-        label = "Steps (its own script)" if r.method == CUSTOM else "Notes (not run by OpenTrain)"
+        label = "Steps (its own script)" if r.method == CUSTOM else "Steps (built before training; each on the work list)"
         data += f'<div class="rc-sub">{label}</div><ol class="rc-steps">' + "".join(
             f"<li>{inline(s)}</li>" for s in r.data_steps) + "</ol>"
 
@@ -704,6 +763,10 @@ def page(r: Recipe) -> dict[str, Any]:
                                f"{model} unless you switch."})
     if r.gaps:
         blocks.append({"type": "callout", "tone": "warn", "title": "Not confirmed", "text": r.gaps[:1].upper() + r.gaps[1:]})
+    if r.unread:
+        blocks.append({"type": "callout", "tone": "warn", "title": "Not applied by the built-ins",
+                       "text": "; ".join(f"{k}: {_short(v, 120)}" for k, v in r.unread.items())
+                               + ". Each is on the work list, to build another way or record why not."})
 
     folds = []
     if r.sources:
@@ -711,6 +774,12 @@ def page(r: Recipe) -> dict[str, Any]:
                      '<ul class="rc-list">' + "".join(
                          f'<li><div class="rc-ds">{inline(s.claim)}</div><div class="rc-meta">{_source_html(s.url)}</div></li>'
                          for s in r.sources) + "</ul></details>")
+    if r.options:
+        folds.append(f'<details class="rc-fold" open><summary>Open choices <span>{len(r.options)}</span></summary>'
+                     '<ul class="rc-list">' + "".join(
+                         f'<li><div class="rc-ds">{inline(o["choice"])}: {inline(" · ".join(o["values"]))}</div>'
+                         f'<div class="rc-muted">{inline(" ".join(x for x in (o.get("why"), o.get("compare") and "Compare: " + o["compare"]) if x))}</div></li>'
+                         for o in r.options) + "</ul></details>")
     if r.alternatives:
         folds.append(f'<details class="rc-fold"><summary>Also considered <span>{len(r.alternatives)}</span></summary>'
                      '<ul class="rc-list">' + "".join(

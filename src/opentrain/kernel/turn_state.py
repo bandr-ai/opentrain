@@ -27,6 +27,7 @@ def turn_state(project: Any, sid: str) -> str:
         parts.append(spend_text(project, sid))
     except Exception:  # noqa: BLE001 - the state line is a help, never a reason to fail a turn
         pass
+    parts += limits_left(project, sid)
     try:
         from opentrain.kernel import idle
 
@@ -42,7 +43,8 @@ def turn_state(project: Any, sid: str) -> str:
             for j in jobs[:5]:
                 started = (j.get("time") or {}).get("started") or now
                 running.append(f"{j.get('title') or j.get('kind')} ({j.get('id')}, {int((now - started) // 60)} min)")
-            parts.append("running: " + "; ".join(running))
+            more = f"; and {len(jobs) - 5} more (`status`)" if len(jobs) > 5 else ""
+            parts.append("running: " + "; ".join(running) + more)
         else:
             parts.append("nothing running")
     except Exception:  # noqa: BLE001
@@ -53,15 +55,49 @@ def turn_state(project: Any, sid: str) -> str:
         p = show(project, sid)
         if p:
             steps = [s for s in p["steps"] if not s.get("skipped")]
-            done = sum(1 for s in steps if s.get("state") == "succeeded")
+            done = sum(1 for s in steps if s.get("state") == "succeeded" and s.get("verified", True))
+            unseen = sum(1 for s in steps if s.get("verified") is False)
             state = "approved" if p.get("approved") else "waiting for approval"
-            parts.append(f"plan {state}, {done} of {len(steps)} steps done, estimated ${p.get('estimate_usd') or 0:.2f}")
+            parts.append(f"plan {state}, {done} of {len(steps)} steps done"
+                         + (f" ({unseen} more ended unverified)" if unseen else "")
+                         + f", estimated ${p.get('estimate_usd') or 0:.2f}")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from opentrain.kernel import worklist
+
+        if w := worklist.shown(project, sid):
+            parts.append(f"work list {w['open']} of {len(w['items'])} items without an outcome")
     except Exception:  # noqa: BLE001
         pass
     return ", ".join(parts) + "]"
 
 
-SEEN_AS_USER = ("user", "synthetic", "compaction")
+def limits_left(project: Any, sid: str) -> list[str]:
+    """Time left of a timed run and money left under a spend limit the person set, only when there is one: with
+    no deadline and no limit nothing is said (there is no default cap)."""
+    out: list[str] = []
+    try:
+        from opentrain.kernel import autonomy
+
+        left = autonomy.time_left(project, sid)
+        if left is not None:
+            out.append("time up" if left <= 0 else f"{autonomy.say_left(left)} left of the time limit")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from opentrain.kernel.spend import chat_run_id, limit, room
+
+        run_id = chat_run_id(project, sid)
+        cap = limit(project.state, run_id)
+        if cap is not None:
+            out.append(f"${room(project.state, run_id) or 0:.2f} left of the ${cap:.2f} spend limit the person set")
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+SEEN_AS_USER =("user", "synthetic", "compaction")
 """Stored message roles the model reads as a user message."""
 
 

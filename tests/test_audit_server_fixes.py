@@ -432,5 +432,5 @@ def test_a_subagent_never_runs_a_held_out_eval(tmp_path):
 
     ctx = SimpleNamespace(session_id="ses_sub",
                           project=SimpleNamespace(session=lambda sid: {"id": sid, "parent_id": "ses_main"}))
-    with pytest.raises(ToolError, match="training rows only"):
+    with pytest.raises(ToolError, match="held-out and final evals are the chat's own agent's"):
         dataset_eval(ctx, "qa", "scripted/m", split="heldout")

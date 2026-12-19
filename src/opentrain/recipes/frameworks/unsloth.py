@@ -9,6 +9,10 @@ resolve with exactly the versions OpenTrain's own images use (torch 2.14.0, tran
 vllm 0.34.0, datasets 5.2.0), so the kernel wheels ``fastpath`` keeps fit here too. The weekly version check
 reports Unsloth's releases; once one has these pins, pin it instead.
 
+The default framework on Modal (``frameworks.DEFAULT``) for every job it runs as asked; the runner configures it as
+Unsloth's docs do (``runners/unsloth_run``), and a job that fails before its first step reruns on OpenTrain's own
+loop (``modal_backend.run``).
+
 OpenTrain's settings, not Unsloth's defaults: 16-bit LoRA unless extra.load_in_4bit; no packing (Unsloth turns
 it on by default, and it changes what each step sees); the AdamW every other path uses (its patched configs
 switch to 8-bit AdamW; extra.optim picks another); its statistics call off. RL and OPD take TRL's runner's
@@ -49,7 +53,9 @@ FRAMEWORK = External(
          "VLLM_ENABLE_V1_MULTIPROCESSING": "0"},
     traces=True,
     resumes=True,
-    note="16-bit LoRA unless extra.load_in_4bit; RL samples on Unsloth's vLLM engine (one copy of the weights); "
-         "OPD's teacher must share the student's tokenizer; a one-off compile before the first step",
+    note="the default on Modal when a job names no framework; configured as Unsloth's docs say (LoRA on every linear layer unless the recipe names "
+         "others, as on every loop; Unsloth checkpointing, loss on the answers only); 16-bit LoRA unless "
+         "extra.load_in_4bit; RL samples on Unsloth's vLLM engine (one copy of the weights) or, where that fails to "
+         "load, TRL's; OPD's teacher must share the student's tokenizer; a one-off compile before the first step",
 )
 capabilities = FRAMEWORK.capabilities

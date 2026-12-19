@@ -311,10 +311,11 @@ def test_gap_in_event_log_does_not_hide_saved_adapter(monkeypatch):
     assert seen == [EVENTS[-1]]
 
 
-def test_remote_deadline_uses_the_highest_total_gpu_rate():
-    gpus = ["L40S", "H100:2"]
-    assert modal_backend._budget_seconds(None, gpus) == ""
-    assert int(modal_backend._budget_seconds(1.0, gpus)) == int(1 / modal_backend.rate("H100:2"))
+def test_remote_deadline_is_the_time_the_room_buys_on_the_cheapest_listed_gpu():
+    gpus = ["H100:2", "L40S"]
+    assert modal_backend._budget_seconds(None, gpus) == ""  # no limit: only the hang limit
+    # Modal picks the GPU after the limit is set: a dearer one reaches the money sooner and the guard stops it
+    assert int(modal_backend._budget_seconds(1.0, gpus)) == int(1 / modal_backend.rate("L40S"))
     with pytest.raises(modal_backend.ModalError):
         modal_backend._budget_seconds(0, gpus)
 

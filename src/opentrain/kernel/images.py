@@ -1,20 +1,23 @@
-"""Images the person attaches to a chat, and images the agent opens with ``read``.
+"""Files the person attaches to a chat, and images the agent opens with ``read``.
 
-An attached image is saved under the project's state folder (``attachments/``) and the message names its path;
-the agent opens it with ``read``, which returns the picture itself to an engine that can show one (Claude Code,
-Codex and Cursor through the MCP bridge, the Anthropic API natively) and a one-line description to any other.
+An attached file is saved under the project's state folder (``attachments/``) and the message names its path.
+The agent opens a text file (a log, a trace, a CSV, code) with ``read``, and inspects any other kind (a PDF, a zip,
+a parquet file) with bash. ``read`` of an image returns the picture itself to an engine that can show one (Claude
+Code, Codex and Cursor through the MCP bridge, the Anthropic API natively) and a one-line description to any other.
 Tool parts keep only the path, never the bytes: the picture is read from disk each time a request carries it.
 """
 
 from __future__ import annotations
 
 import base64
+import re
 import secrets
 import time
 from pathlib import Path
 from typing import Any
 
 MAX_BYTES = 5 * 1024 * 1024  # the largest image the model APIs take
+MAX_FILE = 30 * 1024 * 1024  # any other file: the most one upload carries (the server's MAX_UPLOAD)
 EXT = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
 
 
@@ -35,22 +38,39 @@ def attachments(project: Any) -> Path:
     return Path(project.state) / "attachments"
 
 
-def save(project: Any, data: bytes) -> Path:
-    """Keep an attached image; its name is when it came and a random tag, never the person's file name."""
+def suffix(name: str) -> str:
+    """The extension of the person's file name, kept so the agent knows what it holds ('.jsonl'); '' when it has
+    none or an odd one."""
+    m = re.search(r"\.([A-Za-z0-9]{1,10})$", name or "")
+    return f".{m.group(1).lower()}" if m else ""
+
+
+def save(project: Any, data: bytes, name: str = "") -> Path:
+    """Keep an attached file; its name is when it came and a random tag, never the person's file name (an image
+    takes its type's extension, any other file the extension of ``name``)."""
     mime = sniff(data)
-    if not mime:
-        raise ValueError("only PNG, JPEG, GIF and WebP images can be attached")
-    if len(data) > MAX_BYTES:
+    if mime and len(data) > MAX_BYTES:
         raise ValueError(f"images up to {MAX_BYTES // (1024 * 1024)} MB can be attached")
+    if not data:
+        raise ValueError("the file is empty")
+    if len(data) > MAX_FILE:
+        raise ValueError(f"files up to {MAX_FILE // (1024 * 1024)} MB can be attached")
     folder = attachments(project)
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.{EXT[mime]}"
+    ext = f".{EXT[mime]}" if mime else suffix(name)
+    path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}{ext}"
     path.write_bytes(data)
     return path
 
 
+def label(name: str) -> str:
+    """The person's file name as a message line shows it: one line, no brackets, short."""
+    clean = re.sub(r"[\[\]()\r\n\t]", " ", name or "").strip()
+    return clean[:120]
+
+
 def attached(project: Any, path: str) -> Path | None:
-    """``path`` when it is an image this project's chat attached (anything else a message names is ignored)."""
+    """``path`` when it is a file this project's chat attached (anything else a message names is ignored)."""
     try:
         p = Path(path).expanduser().resolve()
         p.relative_to(attachments(project).resolve())

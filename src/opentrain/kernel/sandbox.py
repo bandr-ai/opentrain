@@ -177,5 +177,7 @@ def confine(argv: list[str], scratch: Path | None = None) -> list[str] | None:
         out = wrap(argv, server=False)
         head = ["bwrap", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "--unshare-net",
                 "--die-with-parent"]
-        return head + out[out.index("--die-with-parent") + 1:]
+        opts = out[out.index("--die-with-parent") + 1:len(out) - len(argv)]
+        own = [] if scratch is None else ["--bind", str(Path(scratch).resolve()), str(Path(scratch).resolve())]
+        return head + opts + own + argv  # its scratch last: writable and seen, past /tmp and the hidden folders
     return None

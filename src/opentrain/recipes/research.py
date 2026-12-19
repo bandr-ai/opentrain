@@ -39,6 +39,8 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
 
+from opentrain import jsonl
+
 UA = "opentrain-research/1.0 (+https://github.com/bandr-ai/opentrain)"
 PAPERS = ("arxiv", "hf", "openalex", "openreview", "s2")
 PRACTICE = ("github", "hn", "web", "x", "reddit", "blogs", "bluesky")
@@ -618,7 +620,7 @@ def _claude_web(q: str, n: int, domains: tuple[str, ...] = ()) -> list[dict]:
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("Claude Code's web search timed out") from exc
     out: list[dict] = []
-    for line in r.stdout.splitlines():
+    for line in jsonl.lines(r.stdout):
         try:
             ev = json.loads(line)
         except ValueError:
@@ -860,8 +862,8 @@ def _arctic_get(url: str, get: Callable = _get) -> Any:
 
 
 def _phrase(q: str) -> str:
-    """The query's first two neighbouring words that carry it ("fine-tune a small decision model": "decision
-    model"), for a title search that needs every word; else its two key words."""
+    """The query's first two neighbouring words that carry it ("fine-tune a small invoice tagger": "invoice
+    tagger"), for a title search that needs every word; else its two key words."""
     toks = re.findall(r"[\w-]+", q)
     keep = [w.lower() not in _STOP and len(w) > 2 for w in toks]
     for a in range(len(toks) - 1):
@@ -871,7 +873,7 @@ def _phrase(q: str) -> str:
 
 
 def _about(text: str, q: str) -> bool:
-    """Whether the text has every word of the query's core phrase (``_phrase``: "decision model"), in any form."""
+    """Whether the text has every word of the query's core phrase (``_phrase``: "invoice tagger"), in any form."""
     need = {_stem(w) for w in re.findall(r"[a-z0-9]+", _phrase(q).lower())}
     return need <= {_stem(w) for w in re.findall(r"[a-z0-9]+", (text or "").lower())}
 
@@ -1320,21 +1322,27 @@ def _status(s: str, outcomes: list[list[dict] | Exception], kept: list[dict]) ->
     if clipped := sum(1 for r in kept if str(r.get("tldr") or r.get("snippet") or "").endswith("…")):
         out["clipped"] = clipped
     if notes := sorted({x for o in rows for x in getattr(o, "notes", [])}):
-        out["notes"] = [_clip(x, 120) for x in notes[:3]]
+        out["notes"] = [_clip(x, 120) for x in notes]
     return out
+
+
+MAX_QUERIES = 4
+"""Queries one search runs (each fans out to every source); the rest are dropped and named (``queries_dropped``)."""
 
 
 def search(queries: list[str], sources: list[str] | None = None, limit: int = 10, since: int | None = None,
            fetch: dict[str, Callable] | None = None, chase: Callable | None = None) -> dict[str, Any]:
     """Every query on every source at once; papers merged and ranked, then the papers most of them cite
     (``foundations``); practice kept as diverse leads (``_practice``). ``providers``: each source's status and
-    counts; ``unavailable`` (each source that failed a query, and why) and ``practice_dropped`` say what is missing."""
+    counts; ``unavailable`` (each source that failed a query, and why), ``practice_dropped`` and ``queries_dropped``
+    (past ``MAX_QUERIES``) say what is missing."""
     if chase is None and fetch is None:
         chase = foundations
     fetch = fetch or FETCH
     srcs = [s for s in (sources or DEFAULT) if s in fetch]
     per = max(5, min(12, limit))
-    jobs = [(s, qi, q) for qi, q in enumerate(queries[:4]) for s in srcs]
+    queries, over = list(queries[:MAX_QUERIES]), list(queries[MAX_QUERIES:])
+    jobs = [(s, qi, q) for qi, q in enumerate(queries) for s in srcs]
     found: dict[str, list[dict]] = {}
     buckets: dict[tuple[str, int], list[dict]] = {}
     outcomes: dict[str, list[list[dict] | Exception]] = {s: [] for s in srcs}
@@ -1370,7 +1378,8 @@ def search(queries: list[str], sources: list[str] | None = None, limit: int = 10
     providers = {s: _status(s, outcomes[s], [p for p in papers if s in p["sources"]] if s in PAPERS
                             else [x for x in practice if x["source"] == s]) for s in srcs}
     return {"papers": papers, "foundations": base or None, "practice": practice,
-            "practice_dropped": dropped or None, "providers": providers, "unavailable": errors or None}
+            "practice_dropped": dropped or None, "providers": providers, "unavailable": errors or None,
+            **({"queries_dropped": {"count": len(over), "queries": over}} if over else {})}
 
 
 # ---------------------------------------------------------------- read: outline first, then sections
@@ -1378,24 +1387,47 @@ def search(queries: list[str], sources: list[str] | None = None, limit: int = 10
 _HEAD = re.compile(r'<h([2-4])[^>]*class="ltx_title[^"]*"[^>]*>(.*?)</h\1>', re.S)
 
 
+def _math(m: re.Match) -> str:
+    """A formula as its LaTeX (``alttext``: "1\\times 10^{-6}"), so a setting typeset as math is not lost."""
+    alt = re.search(r'\balttext="([^"]*)"', m.group(1))
+    return f" {alt.group(1)} " if alt else " "
+
+
+def _row(m: re.Match) -> str:
+    """A table row on its own line, its cells apart ("7B | 42.1 | 38.0"), so a number keeps its row's label."""
+    cells = [re.sub(r"\s+", " ", _strip(c)).strip()
+             for c in re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", m.group(0), re.S)]
+    if "ltx_eqn" in m.group(0)[:200]:  # an equation LaTeXML lays out as a row: the formula and its number
+        text = " ".join(c for c in cells if c)
+    else:
+        text = " | ".join(cells)
+    return f"\n{html.escape(text, quote=False)}\n"
+
+
 def _sections(page: str) -> list[tuple[str, str]]:
-    """(heading, text) per section; a section's text includes its subsections."""
-    page = re.sub(r"<(script|style|math)[^>]*>.*?</\1>", " ", page, flags=re.S)
+    """(heading, text) per section; a section's text includes its subsections. Paragraphs and table rows keep their
+    own lines; formulas are kept as their LaTeX."""
+    page = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", page, flags=re.S)
+    page = re.sub(r"<math\b([^>]*)>.*?</math>", _math, page, flags=re.S)
+    page = re.sub(r"<tr\b[^>]*>.*?</tr>", _row, page, flags=re.S)
     marks = list(_HEAD.finditer(page))
     out = []
     for i, m in enumerate(marks):
         level = int(m.group(1))
         end = next((n.start() for n in marks[i + 1:] if int(n.group(1)) <= level), len(page))
         body = page[m.end(): end]
-        text = re.sub(r"\s+", " ", _strip(re.sub(r"</(p|div|tr|li|figcaption)>", "\n", body))).strip()
+        lines = _strip(re.sub(r"</(p|div|li|figcaption)>", "\n", body)).split("\n")
+        text = "\n".join(t for t in (re.sub(r"[^\S\n]+", " ", x).strip() for x in lines) if t)
         out.append((_clip(_strip(m.group(2)), 120), text))
     return out
 
 
 def read(paper: str, sections: list[str] | None = None, max_chars: int = 5000,
-         get: Callable = _get, get_json: Callable = _json) -> dict[str, Any]:
+         get: Callable = _get, get_json: Callable = _json, offset: int = 0) -> dict[str, Any]:
     """A paper's outline and abstract (cheap), or only the sections asked for. arXiv ids and URLs, Hugging
-    Face paper URLs, and OpenReview forums (which also give the reviewers' ratings and weaknesses)."""
+    Face paper URLs, and OpenReview forums (which also give the reviewers' ratings and weaknesses). A section
+    longer than ``max_chars`` is read in parts: each part says ``next_offset``, and ``offset`` reads on from
+    there, so a results table late in a long section is reachable."""
     paper = paper.strip()
     orid = re.search(r"openreview(?:\.net/forum\?id=|:)([\w-]+)", paper)
     if orid:
@@ -1427,17 +1459,26 @@ def read(paper: str, sections: list[str] | None = None, max_chars: int = 5000,
                 "outline": [{"section": h, "chars": len(t)} for h, t in secs if t],
                 "next": "read only the sections that answer your question (sections=[...])"}
     want = [s.lower() for s in sections]
-    picked, budget = [], max_chars * 3
+    picked, unread, budget = [], [], max_chars * 3
     for h, t in secs:
-        if any(w in h.lower() for w in want) and budget > 0:
-            picked.append({"section": h, "text": _clip(t, min(max_chars, budget))})
-            budget -= len(picked[-1]["text"])
+        if not any(w in h.lower() for w in want):
+            continue
+        if budget <= 0:
+            unread.append(h)
+            continue
+        start = max(0, min(int(offset or 0), len(t)))
+        end = start + min(max_chars, budget)
+        text = t[start:end]
+        picked.append({"section": h, "text": text, "offset": start, "length": len(t),
+                       "clipped": len(t) > end, **({"next_offset": end} if len(t) > end else {})})
+        budget -= len(text)  # what it returned: short sections leave room for more
     if not picked:  # none of the names matched a heading: the abstract and the outline to ask again from
         return {"arxiv": aid, "title": title, "sections": None, "abstract": _clip(abstract, 2000), "code": code or None,
                 "outline": [h for h, t in secs if t][:40],
                 "next": "none of those names is a heading here: ask again with headings from outline"
                         + (", or page_read its code" if code else "")}
-    return {"arxiv": aid, "title": title, "sections": picked, "code": code or None}
+    return {"arxiv": aid, "title": title, "sections": picked, "code": code or None,
+            **({"unread": unread} if unread else {})}
 
 
 def _forum(forum: str, main: dict[str, Any], notes: list[dict]) -> dict[str, Any]:

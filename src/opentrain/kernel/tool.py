@@ -48,6 +48,7 @@ class ToolContext:
     loop: asyncio.AbstractEventLoop | None = None
     plan_step: str | None = None  # the approved plan step this call's job runs under (set by the plan gate)
     plan_view: Any = None  # the plan as this call's last ask read it (``plan.View``), reused while it is unchanged
+    for_item: str | None = None  # the work item or plan step this call's job is for (its ``item`` argument)
 
     def progress(self, **metadata: Any) -> None:
         """Update this call's live metadata (shown by clients while it runs)."""
@@ -76,6 +77,7 @@ class Tool:
     actions: dict[str, Tool] | None = None  # a verb (``opentrain.ot``): its actions, each an internal tool
     verbatim: bool = False  # its result is mostly someone else's words (files, rows, traces, a page): never `speak`-ed
     changes_state: bool = False  # a completed call is progress (files, the plan, data, versions; not reads or jobs)
+    binds: bool = False  # takes ``item``: the work item or plan step its job is for (``kernel.worklist``)
 
     def spec(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "schema": self.schema, "group": self.group}
@@ -258,6 +260,8 @@ async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any],
               begin: Callable[[], None] | None = None) -> ToolResult:
     """``begin`` is called once the call is allowed, as the tool starts its work."""
     args = validate(tool, args)
+    if tool.binds:
+        ctx.for_item = args.pop("item", None) or ctx.for_item
     for action, resource, *more in (tool.permission(args) if tool.permission else [(tool.name, "*")]):
         # a third item adds to what the ask card and the approval check know (a publish's repo and visibility)
         await ctx.ask(action, [resource], metadata={"tool": tool.name, "input": args, **(more[0] if more else {})})

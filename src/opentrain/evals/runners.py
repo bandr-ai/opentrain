@@ -52,6 +52,10 @@ def teacher_runner(tf: Trainfile, *, max_steps: int = 60) -> tuple[AgentRunner, 
 
     prov = parse_provider(tf.provider)
     if prov:
+        if not tf.base_model:
+            from opentrain.kernel.trainfile import NO_BASE_MODEL, TrainfileError
+
+            raise TrainfileError(NO_BASE_MODEL)
         p_in, p_out = provider_prices(tf.provider)
         return DirectRunner(Endpoint(prov[0], tf.base_model, prov[1]), max_steps=max_steps,
                             name=f"base:{tf.base_model}", usd_per_mtok_in=p_in, usd_per_mtok_out=p_out), "base model"
@@ -94,7 +98,7 @@ def baseline_name(tf: Trainfile, registry: Registry) -> str:
     cur = registry.current()
     if cur:
         return cur.version
-    if parse_provider(tf.provider):
+    if parse_provider(tf.provider) and tf.base_model:
         return f"base:{tf.base_model}"
     return f"frontier:{tf.runtime}"
 

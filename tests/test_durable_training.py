@@ -105,21 +105,22 @@ def test_the_trainer_callback_saves_when_due_and_saves_then_stops_at_the_deadlin
 def test_a_launch_planned_past_80_percent_of_the_limit_is_warned_not_refused(monkeypatch):
     # the estimate is rough and a run at the limit saves and can resume: only a run that cannot finish is refused
     spec = types.SimpleNamespace(method="sft", data="x")
-    monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 5.5 * 3600)
+    at = lambda h: lambda trainer, s: (h * 3600, "H100")  # noqa: E731 - the estimate on the GPU it starts on
+    monkeypatch.setattr(caps, "wall_seconds", at(5.5))
     refused, msg = caps.fits("modal", spec)
-    assert refused is None and msg and "5.5 h" in msg and "6 h" in msg and "OT_TRAIN_TIMEOUT_S" in msg
-    assert "resume_from" in msg
-    monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 4 * 3600)
+    assert refused is None and msg and "5.5 h" in msg and "(H100;" in msg and "6 h" in msg and "OT_TRAIN_TIMEOUT_S" in msg
+    assert "resume_from" in msg and "fewer" not in msg  # the cap's facts, never "train on less"
+    monkeypatch.setattr(caps, "wall_seconds", at(4))
     assert caps.fits("modal", spec) == (None, None)
     assert caps.fits("tinker", spec) == (None, None) and caps.fits("local", spec) == (None, None)  # no limit
     monkeypatch.setenv("OT_TRAIN_TIMEOUT_S", str(10 * 3600))
-    monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 5.5 * 3600)
+    monkeypatch.setattr(caps, "wall_seconds", at(5.5))
     assert caps.fits("modal", spec) == (None, None)  # a raised limit fits it
-    monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 48 * 3600)
+    monkeypatch.setattr(caps, "wall_seconds", at(48))
     assert caps.fits("modal", spec)[0] is None  # twice Modal's ceiling: within the estimate's error, so a warning
-    monkeypatch.setattr(caps, "wall_seconds", lambda trainer, s: 300 * 3600)
+    monkeypatch.setattr(caps, "wall_seconds", at(300))
     refused, _ = caps.fits("modal", spec)
-    assert refused and "cannot finish" in refused
+    assert refused and "24 h" in refused and "fewer" not in refused
     assert caps.fits("runpod", spec)[0] is None  # a pod has no ceiling but its own knob
 
 
@@ -343,7 +344,7 @@ def test_a_launch_estimated_past_its_limit_starts_and_says_so(tmp_path, monkeypa
 
     monkeypatch.setenv("OPENTRAIN_FAKE_BACKEND", "1")
     state = ensure(tmp_path)
-    srv = RunService(state, "trainer", None, trainfile.parse("trainer  fake"))
+    srv = RunService(state, "trainer", None, trainfile.parse("trainer  fake\nbase model  Qwen/Qwen3-8B"))
     data, manifest = training_set(state, srv.run.run_id)
     data.parent.mkdir(parents=True, exist_ok=True)
     data.write_text('{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}\n')

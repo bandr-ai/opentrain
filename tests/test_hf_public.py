@@ -175,6 +175,70 @@ def test_peek_without_a_license_or_card_says_so_and_still_shows_the_rest():
     assert set(p["unavailable"]) >= {"valid", "size", "hub", "card"}
 
 
+def _configs_fetch(filters, stats=None, partial=False, n_extra=0):
+    """A dataset with several configs that share columns: the default (first) one is large and its filter index
+    covers only its first part; ``filters`` maps a config to how many rows the filter matches there."""
+    cols = {"text": {"dtype": "string"}, "category": {"dtype": "string"}}
+    names = ["all", "corpus", "corpus-extra", *(f"extra{i}" for i in range(n_extra))]
+    seen: list[dict] = []
+
+    def fetch(url):
+        q = _q(url)
+        if "/info?" in url:
+            return {"dataset_info": {n: {"splits": {"train": {"num_examples": 1000}, "test": {"num_examples": 100}},
+                                         "features": cols} for n in names}}
+        if "/is-valid?" in url:
+            return {"preview": True, "search": True, "filter": True, "statistics": stats is not None}
+        if "/first-rows?" in url:
+            return {"rows": [{"row": {"text": "a", "category": "amend"}}]}
+        if "/statistics?" in url:
+            return {"statistics": stats}
+        if "/filter?" in url:
+            seen.append({k: q[k][0] for k in ("config", "split", "where")})
+            n = filters.get(q["config"][0], 0)
+            return {"num_rows_total": n, "rows": [{"row": {"category": "natural"}}] * min(n, 3),
+                    "partial": partial and q["config"][0] == "all"}
+        raise DatasetError("HTTP 404")
+
+    return fetch, seen
+
+
+def test_a_filter_that_matches_nothing_says_what_it_looked_at_and_where_the_rows_are():
+    fetch, seen = _configs_fetch({"corpus": 120}, partial=True)
+    p = peek_hf("o/d", fetch=fetch, where="\"category\"='natural'")
+    f = p["filter"]
+    assert f["matching_rows"] == 0
+    assert f["looked_at"] == {"config": "all", "split": "train", "rows": 1000, "partial": True}
+    note = f["no_match"]
+    assert "config 'all', split 'train' (1000 rows)" in note and "first part of that split" in note
+    assert "matches rows in config 'corpus' (120 rows)" in note and "other splits: test" in note
+    assert "does not mean the dataset has no such rows" in note
+    assert {s["config"] for s in seen} == {"all", "corpus", "corpus-extra"}  # the same filter on the other configs
+
+
+def test_a_filter_that_matches_nothing_points_at_a_value_that_differs_only_in_case():
+    stats = [{"column_name": "category", "column_type": "string_label",
+              "column_statistics": {"n_unique": 2, "frequencies": {"Natural": 40, "amend": 60}}}]
+    fetch, _ = _configs_fetch({}, stats=stats)
+    note = peek_hf("o/d", fetch=fetch, where="\"category\"='natural'")["filter"]["no_match"]
+    assert "'category' holds 'Natural' here (case differs)" in note and "other configs: corpus, corpus-extra" in note
+
+
+def test_a_filter_that_matches_keeps_its_answer_short():
+    fetch, seen = _configs_fetch({"all": 7})
+    f = peek_hf("o/d", fetch=fetch, where="\"category\"='natural'")["filter"]
+    assert f["matching_rows"] == 7 and "no_match" not in f and len(seen) == 1
+
+
+def test_the_asked_config_and_split_are_used_even_past_the_eighth_config_and_in_another_case():
+    fetch, seen = _configs_fetch({"extra7": 3}, n_extra=9)
+    p = peek_hf("o/d", fetch=fetch, config="EXTRA7", split="test", where="\"category\"='natural'")
+    assert seen[0] == {"config": "extra7", "split": "test", "where": "\"category\"='natural'"}
+    assert p["sample"] == {"config": "extra7", "split": "test", "rows": [{"text": "a", "category": "amend"}]}
+    assert "extra7" in p["configs"] and "extra8" in p["configs"]["…"]["names"]
+    assert p["filter"]["matching_rows"] == 3
+
+
 # ---------------------------------------------------------------------- trajectories: fixtures like the real rows
 
 def _events_row(scaffold, model, events, repo="aallan/vera", resolved=1):

@@ -52,6 +52,7 @@ CATALOGUE: list[Model] = [
     # Fireworks serverless chat models that accept tool calls, so one API key can run the agent loop.
     # Ids are what the inference API expects. Prices are USD per million tokens (models.dev, 2026-12); cached
     # prompt tokens are billed at half the input price (Fireworks' default discount) and writes cost nothing extra.
+    Model("fireworks", "accounts/fireworks/models/deepseek-v4p1-flash-1214", "DeepSeek V4.1 Flash 1214", 1_048_576, 32_000, 0.15, 0.60, True, 0.075, 0.0),
     Model("fireworks", "accounts/fireworks/models/deepseek-v4p1-flash", "DeepSeek V4.1 Flash", 1_048_576, 32_000, 0.30, 1.20, True, 0.15, 0.0),
     Model("fireworks", "accounts/fireworks/models/glm-5p3-flash", "GLM 5.3 Flash", 1_048_573, 32_000, 0.15, 0.50, True, 0.075, 0.0),
     Model("fireworks", "accounts/fireworks/models/minimax-m3", "MiniMax M3", 512_000, 32_000, 0.30, 1.20, True, 0.15, 0.0),
@@ -61,7 +62,7 @@ CATALOGUE: list[Model] = [
 ]
 
 # Cheap tool-calling model: the one a Fireworks key uses when nothing else is connected.
-FIREWORKS_AGENT = "fireworks/accounts/fireworks/models/deepseek-v4p1-flash"
+FIREWORKS_AGENT = "fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214"
 
 
 @dataclass

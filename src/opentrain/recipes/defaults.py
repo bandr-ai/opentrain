@@ -1,18 +1,14 @@
-"""Recipes: tested defaults for training a small model on one narrow task, so nobody guesses.
+"""Recipes: the settings one run needs, and which of them were defaulted rather than chosen.
 
 Four methods (run by ``opentrain.recipes.backends.gpu_train``): ``sft`` on reference answers, ``rejection``
 sampling (train on the model's own graded-correct answers), on-policy distillation (``opd``: a
 same-family teacher scores the student's own tokens) and ``rl`` (GRPO on the grader's score).
 
-A recipe is picked from three things OpenTrain already knows: the kind of task (read from how the
-dataset is graded), how many training rows there are, and the base model's size. It says what to
-do before training (distil when answers are missing), the LoRA settings, and what to try next if
-the first run does not beat the baseline.
-
-The numbers follow common LoRA practice for instruction-tuned models (rank 16-32 on all linear
-layers, a learning rate near 2e-4 for small models and lower for larger ones, more passes over
-small datasets and fewer over large ones). They are starting points measured on our own demo
-tasks (``docs/RECIPES.md``), not guarantees: the held-out score decides, every time.
+A run cannot start without a value for each setting, so each method has one plain default (``DEFAULTS``:
+the same for every model size and dataset size; common LoRA values, not measured on this data). A recipe
+reports every setting it filled from them in ``defaulted``, so the agent sees which values nobody chose. The
+methods listed in ``plan`` are the ones this data and model can run (a grader in the loop, a same-family
+teacher), not a ranking.
 """
 
 from __future__ import annotations
@@ -55,8 +51,8 @@ SAMPLING: dict[str, dict] = {
     "opd": {"steps": 40, "prompts_per_step": 16, "samples": 2, "temperature": 1.0, "max_new_tokens": 512},
     "rl": {"steps": 40, "prompts_per_step": 16, "samples": 8, "temperature": 1.0, "max_new_tokens": 512},
 }
-"""``steps`` here is only the fallback for a spec that names none; ``recipe`` sizes it to the data
-(``sampling_steps``)."""
+"""``steps`` here is only the fallback for a spec that names none; ``recipe`` sets it from the rows
+(``sampling_steps``), reported as defaulted; the agent may set any number."""
 
 ADAM = {"beta1": 0.9, "beta2": 0.99, "grad_clip_norm": 1.0}
 """Adam for the sampling methods (rejection, OPD, RL, ``rl_update``): betas 0.9 and 0.99, gradients clipped at
@@ -64,18 +60,30 @@ norm 1. The GPU loop, Tinker and River all run it. Fireworks' loop passes only t
 SDK's defaults (fireworks-ai 1.2.39: betas 0.9 and 0.95, no clipping)."""
 
 RL_LEARNING_RATE = 4e-5
-"""RL's default learning rate for a model up to 10B (single-turn RL and ``rl_update`` alike); larger models halve
-it. The agent can set its own."""
+"""RL's default learning rate (single-turn RL and ``rl_update`` alike), for any model size."""
+
+DEFAULTS: dict[str, dict[str, Any]] = {
+    "sft": {"epochs": 2, "lora_rank": 32, "learning_rate": 1e-4, "batch_size": 8},
+    "rejection": {"epochs": 2, "lora_rank": 32, "learning_rate": 5e-5, "batch_size": 16},
+    "rl": {"epochs": 2, "lora_rank": 32, "learning_rate": RL_LEARNING_RATE, "batch_size": 8},
+    "opd": {"epochs": 2, "lora_rank": 32, "learning_rate": 1e-4, "batch_size": 8},
+}
+"""One plain value per setting and method, used only when nothing set it; never sized by the model or the data."""
+
+GEN_TOKENS = 512
+"""``max_new_tokens`` for the sampling methods when no answer length was measured."""
 
 
-def rl_learning_rate(params_b: float | None) -> float:
-    return RL_LEARNING_RATE if (params_b or 0) <= 10 else RL_LEARNING_RATE / 2
+STEP_RANGE = (20, 100)
+"""The default's bounds when the agent sets no steps (a stated default, shown as defaulted with its price): two
+passes would grow without bound with the rows (2,500 steps, 29 hours for 20,000 rows)."""
 
 
 def sampling_steps(rows: int, prompts_per_step: int = 16) -> int:
-    """About two passes over the training prompts at ``prompts_per_step`` a step, 20 to 100 steps:
-    ceil(2 * rows / 16) = rows / 8 by default."""
-    return max(20, min(100, -(-2 * rows // max(1, prompts_per_step))))
+    """About two passes over the training prompts at ``prompts_per_step`` a step, kept within ``STEP_RANGE``:
+    ceil(2 * rows / 16) = rows / 8 by default. Only a default: the agent's ``steps`` is used as given."""
+    lo, hi = STEP_RANGE
+    return max(lo, min(hi, -(-2 * rows // max(1, prompts_per_step))))
 
 
 # Student -> same-tokenizer teacher for on-policy distillation (a larger model of the same family,
@@ -129,51 +137,50 @@ def task_kind(grader: dict[str, Any] | None, references: list[str] | None = None
     return "answer"
 
 
-def _params_b(model: str) -> float:
-    from opentrain.recipes.models import size_b
-
-    return size_b(model) or 8.0
+def gen_tokens(kind: str, lengths: list[int] | None = None, source: str | None = None) -> tuple[int, str]:
+    """``max_new_tokens`` for the sampling methods, and why: room for the longest answers measured (``lengths``, in
+    tokens), with headroom: 1.5x the 95th percentile of the model's own answers (``source`` says whose), 2x of
+    reference answers (a model's answers often run longer than its references), rounded up to 32, 64 to 4096.
+    With nothing measured, ``GEN_TOKENS``."""
+    lens = sorted(int(x) for x in lengths or [] if isinstance(x, (int, float)) and x > 0)
+    if not lens:
+        return GEN_TOKENS, f"defaulted to {GEN_TOKENS}: no answer lengths measured"
+    p95 = lens[min(len(lens) - 1, int(0.95 * len(lens)))]
+    head = 2.0 if "reference" in (source or "reference") else 1.5
+    g = min(4096, max(64, -(-int(p95 * head) // 32) * 32))
+    return g, f"{head:g}x the 95th-percentile length of {source or 'the reference answers'} ({p95} tokens)"
 
 
 def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None, method: str | None = None,
            grader: dict[str, Any] | None = None, trainer: str | None = None, prompt_model: str | None = None,
-           reflection_model: str | None = None, priors: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """The settings for one run, and why. ``method`` defaults to the plan's first step. ``prompt_model`` is
-    how the base model is called for inference (``modal/<base>``): with one, the plan starts with ``prompt``.
-    ``priors``: past results for this task kind and model size (``ledger.priors``); when one of this method
-    gained for certain (its interval above zero) with other settings, the recipe starts from those."""
-    p = _params_b(base_model)
+           reflection_model: str | None = None, priors: list[dict[str, Any]] | None = None,
+           answer_tokens: list[int] | None = None, answers_from: str | None = None) -> dict[str, Any]:
+    """The settings for one run. ``method`` defaults to the first method in ``plan`` (and says so in
+    ``defaulted``). ``prompt_model`` is how the base model is called for inference (``modal/<base>``): with
+    one, ``prompt`` can run. ``priors``: past results for this task kind and model size (``ledger.priors``);
+    when one of this method gained for certain (its interval above zero) with other settings, the recipe starts
+    from those and says so (``learned``). ``answer_tokens``: measured answer lengths (``answers_from`` says
+    whose) that size ``max_new_tokens`` (``gen_tokens``). ``defaulted``: each setting filled from ``DEFAULTS``
+    (nobody chose it), with its value."""
     graded_here = (grader or {}).get("type") in GRADED_HERE
     teacher = teacher_for(base_model, trainer)
-    plan = _plan(kind, graded_here, teacher, prompt_ok=bool(prompt_model))
+    plan = _plan(graded_here, teacher, prompt_ok=bool(prompt_model))
+    defaulted: dict[str, Any] = {} if method else {"method": plan[0]}
     if (method or plan[0]) == "prompt":
-        return _prompt_recipe(kind, rows, base_model, plan, prompt_model, reflection_model)
-    epochs = 4 if rows < 100 else 3 if rows < 500 else 2 if rows < 5000 else 1
-    if kind == "label":
-        rank, lr = 16, 2e-4
-    elif kind in ("extract", "reason"):
-        rank, lr = 32, 2e-4
-    else:
-        rank, lr = 32, 1e-4
-    if p > 10:
-        lr /= 2
+        return _prompt_recipe(kind, rows, base_model, plan, prompt_model, reflection_model, defaulted)
     method = method or plan[0]
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r}; one of {', '.join(METHODS)}")
-    gen = 512 if kind == "reason" else 384 if kind == "answer" else 96
+    d = DEFAULTS[method]
+    epochs, rank, lr, batch = d["epochs"], d["lora_rank"], d["learning_rate"], d["batch_size"]
+    gen, gen_why = gen_tokens(kind, answer_tokens, answers_from)
     extra: dict[str, Any] = {}
-    batch = 8
-    if method == "rejection":
-        lr, batch = lr / 2, 16
-        extra = {**SAMPLING["rejection"], "max_new_tokens": gen}
-    elif method == "rl":
-        lr, rank = rl_learning_rate(p), min(rank, 32)
-        extra = {**SAMPLING["rl"], "steps": sampling_steps(rows, SAMPLING["rl"]["prompts_per_step"]),
-                 "max_new_tokens": gen}
-    elif method == "opd":
-        lr = 1e-4 if p <= 10 else 5e-5
-        extra = {**SAMPLING["opd"], "steps": sampling_steps(rows, SAMPLING["opd"]["prompts_per_step"]),
-                 "max_new_tokens": gen, "teacher": teacher}
+    if method in SAMPLING:
+        extra = {**SAMPLING[method], "max_new_tokens": gen}
+        if method != "rejection":
+            extra["steps"] = sampling_steps(rows, SAMPLING[method]["prompts_per_step"])
+        if method == "opd":
+            extra["teacher"] = teacher
     if method in ("rejection", "rl"):
         if not graded_here:
             raise ValueError(f"{method} needs a grader that runs in the training loop ({', '.join(GRADED_HERE)}); "
@@ -188,50 +195,31 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
                                                                   ("epochs", epochs)))
         if "steps" in learned["use"]:
             extra["steps"] = learned["use"]["steps"]
+    used = learned["use"] if learned else {}
+    defaulted.update({k: v for k, v in (("lora_rank", rank), ("learning_rate", lr), ("batch_size", batch))
+                      if k not in used})
+    if method == "sft" and "epochs" not in used:
+        defaulted["epochs"] = epochs
+    defaulted.update({k: v for k, v in extra.items() if k not in ("grader", "teacher") and k not in used
+                      and not (k == "max_new_tokens" and answer_tokens)})
     before = []
-    if p == 8.0 and _size_unknown(base_model):
+    if _size_unknown(base_model):
         before.append(f"{base_model}'s size is unknown (not in the catalog, not read from Hugging Face, none in its "
-                      "name): settings assume 8B; trainer_set reads it from the Hub")
+                      "name): memory and price estimates assume 8B; trainer_set reads it from the Hub")
     if labelled is not None and labelled < rows and method in ("sft", "rejection", "rl"):
-        before.append(f"distil: {rows - labelled} training rows have no answer; label them with a strong model first "
-                      "(dataset_label), then check a few by hand")
-    if rows < 30:
-        before.append(f"only {rows} training rows: add more (aim for 100+) or expect a small gain")
-    if_not = ["more and more varied rows beat more epochs",
-              "try a larger base model before tuning settings",
-              f"one sweep: learning rate {lr / 2:g} and {lr * 2:g}, keep the best held-out score"]
-    nxt = [m for m in plan if m not in (method, "prompt")]
-    if "prompt" in plan:
-        if_not.insert(0, "the bar is the best prompt version, not the bare base: a run that only beats the base "
-                         "is not worth its cost")
-    if nxt:
-        if_not.insert(0, f"next method: {nxt[0]} ({METHODS[nxt[0]]})")
-    if kind == "answer":
-        if_not.insert(0, "distil from the best baseline's answers: a strong teacher's outputs are often better "
-                         "targets than hand-written ones")
-    shown = ", ".join(f"{k} {v}" for k, v in extra.items() if k not in ("grader", "temperature"))
+        before.append(f"{rows - labelled} training rows have no answer")
     seen = [r for r in priors or [] if str(r.get("method") or "").split(":")[0] == method]
-    starting = {"epochs": "by rows: 4 under 100, 3 under 500, 2 under 5,000, else 1",
-                "learning_rate": (f"{RL_LEARNING_RATE:g} for RL, halved above 10B" if method == "rl" else
-                                  "by task kind (2e-4 for labels, extraction and reasoning, else 1e-4), halved "
-                                  "above 10B" + (", halved again for rejection" if method == "rejection" else "")),
-                "lora_rank": "16 for labels, else 32", "batch_size": "8 (16 for rejection)"}
-    if method in SAMPLING:
-        table = ", ".join(f"{k} {v}" for k, v in SAMPLING[method].items() if k not in ("steps", "max_new_tokens"))
-        starting["extra"] = (f"{table} from the {method} table"
-                             + ("; steps about two passes over the rows, 20 to 100" if "steps" in extra else "")
-                             + "; max_new_tokens by task kind")
-    if learned:
-        starting["learned"] = learned["said"]
     return {**({"learned": learned["said"]} if learned else
                {"learned": f"{len(seen)} past runs of {method} on similar work; none gained for certain with "
-                           "other settings, so these are the defaults"} if seen else {}),"kind": kind, "about": KINDS.get(kind, kind), "method": method, "method_about": METHODS[method],
+                           "other settings"} if seen else {}),
+            "kind": kind, "about": KINDS.get(kind, kind), "method": method, "method_about": METHODS[method],
             "plan": plan, "epochs": epochs, "lora_rank": rank, "learning_rate": lr, "batch_size": batch,
-            "extra": extra, "before": before, "if_it_does_not_beat_the_baseline": if_not,
-            "starting_points": {**starting, "yours_to_change": STARTING_NOTE},
-            "why": f"{kind} task, {rows} rows, {p:g}B base, {method}: rank {rank}, lr {lr:g}"
-                   + (f", {epochs} epochs" if method == "sft" else f", {shown}")
-                   + (f"; {learned['said']}" if learned else "")}
+            "extra": extra, "before": before, "defaulted": defaulted,
+            "max_new_tokens_from": gen_why if method in SAMPLING else None,
+            "why": f"{method} on {rows} rows: rank {rank}, lr {lr:g}"
+                   + (f", {epochs} epochs" if method == "sft" else "")
+                   + (f"; {learned['said']}" if learned else "")
+                   + (f"; defaulted, not chosen: {', '.join(k for k in defaulted)}" if defaulted else "")}
 
 
 def _size_unknown(base_model: str) -> bool:
@@ -267,57 +255,32 @@ def _learned(priors: list[dict[str, Any]], method: str, defaults: dict[str, Any]
 
 
 def _prompt_recipe(kind: str, rows: int, base_model: str, plan: list[str], prompt_model: str | None,
-                   reflection_model: str | None) -> dict[str, Any]:
-    from opentrain.recipes.prompt_opt import DEFAULTS, estimate
+                   reflection_model: str | None, defaulted: dict[str, Any]) -> dict[str, Any]:
+    from opentrain.recipes.prompt_opt import DEFAULTS as GEPA
+    from opentrain.recipes.prompt_opt import estimate
 
     if not prompt_model:
         raise ValueError(f"prompt needs the base model callable for inference (e.g. modal/{base_model}); pass "
                          "settings.model")
-    reflection_model = reflection_model or "anthropic/claude-opus-5-5"
-    val = max(3, min(DEFAULTS["val_rows"], rows // 3))
-    budget = max(val * 3, min(400, DEFAULTS["budget"] + 2 * val))
+    if not reflection_model:
+        reflection_model = "anthropic/claude-opus-5-5"
+        defaulted = {**defaulted, "reflection_model": reflection_model}
+    val = max(3, min(GEPA["val_rows"], rows // 3))
+    budget = max(val * 3, min(400, GEPA["budget"] + 2 * val))
     extra = {"model": prompt_model, "reflection_model": reflection_model, "budget": budget,
-             "minibatch": DEFAULTS["minibatch"], "val_rows": val}
-    starting = {"budget": f"{DEFAULTS['budget']} metric calls plus two per validation row, at least three per "
-                          "validation row, at most 400",
-                "val_rows": f"a third of the rows, 3 to {DEFAULTS['val_rows']}",
-                "minibatch": f"{DEFAULTS['minibatch']} rows per reflection step",
-                "reflection_model": "the chat's own model", "yours_to_change": STARTING_NOTE}
-    before = [f"only {rows} training rows: GEPA needs at least 6, and a validation split under ~15 rows is noisy"] \
-        if rows < 30 else []
+             "minibatch": GEPA["minibatch"], "val_rows": val}
+    defaulted = {**defaulted, "budget": budget, "minibatch": GEPA["minibatch"], "val_rows": val}
+    before = [f"{rows} training rows: GEPA needs at least 6"] if rows < 6 else []
     return {"kind": kind, "about": KINDS.get(kind, kind), "method": "prompt", "method_about": METHODS["prompt"],
-            "plan": plan, "extra": extra, "before": before, "starting_points": starting,
+            "plan": plan, "extra": extra, "before": before, "defaulted": defaulted,
             "cost_estimate": estimate(budget, extra["minibatch"], prompt_model, reflection_model),
-            "if_it_does_not_beat_the_baseline": [
-                "hand-write the prompt you would give a careful contractor (prompt_version) and score that",
-                f"train: next method {next((m for m in plan if m != 'prompt'), 'sft')}, gated against the best "
-                "prompt version"],
-            "why": f"{kind} task, {rows} rows: try the base with a better system prompt first ({budget} metric calls "
-                   f"on training rows, {val} of them for validation; reflection by {reflection_model})"}
+            "why": f"prompt: {budget} metric calls on training rows, {val} of them for validation; reflection by "
+                   f"{reflection_model}; defaulted, not chosen: {', '.join(defaulted)}"}
 
 
-STARTING_NOTE = ("these are rules of thumb, not measured on this data: set any of them (run dataset settings and "
-                 "arguments, run ladder settings per rung) when the rows, the model or the goal call for it, and "
-                 "say why; `plan` is the order methods are usually worth trying, not one to follow")
-
-
-def _plan(kind: str, graded_here: bool, teacher: str | None, prompt_ok: bool = False) -> list[str]:
-    """Methods worth trying, in order. ``prompt`` first whenever the base model can be called (no training,
-    the bar to beat); then SFT wherever there are references (cheapest, most stable); RL and rejection
-    sampling only with a grader that runs in the loop; distillation when a same-family teacher exists."""
-    plan = _train_plan(kind, graded_here, teacher)
-    return ["prompt", *plan] if prompt_ok else plan
-
-
-def _train_plan(kind: str, graded_here: bool, teacher: str | None) -> list[str]:
-    if kind == "reason":
-        plan = ["sft", "rl", "rejection"] if graded_here else ["sft"]
-    elif kind == "answer":
-        # free-form answers: a judge or command grader cannot score samples in the loop, but a python
-        # reward can, so then the model also learns from its own scored answers (rejection, then RL)
-        plan = ["sft", "rejection", "rl"] if graded_here else ["sft"]
-    else:
-        plan = ["sft", "rejection"] if graded_here else ["sft"]
-    if teacher:
-        plan.insert(1 if kind != "answer" else 0, "opd")
-    return plan
+def _plan(graded_here: bool, teacher: str | None, prompt_ok: bool = False) -> list[str]:
+    """The methods this data and model can run, not a ranking: ``prompt`` when the base model can be called,
+    ``sft`` (references), ``opd`` with a same-family teacher, ``rejection`` and ``rl`` with a grader that runs in
+    the loop."""
+    return [*(["prompt"] if prompt_ok else []), "sft", *(["opd"] if teacher else []),
+            *(["rejection", "rl"] if graded_here else [])]

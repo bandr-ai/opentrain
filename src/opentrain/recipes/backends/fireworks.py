@@ -38,6 +38,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
 from opentrain.kernel.plugs import JobStatus, TrainSpec
 from opentrain.recipes.backends import JobStore, check
 
@@ -66,7 +67,7 @@ is over rather than under."""
 def refuse_tool_calls(spec: TrainSpec) -> None:
     """Coding data (agent traces, tool calls) is refused before anything is billed: a Fireworks
     snapshot answers in text only here, so the trained model could not be scored on coding tasks."""
-    for line in Path(spec.data).read_text().splitlines():
+    for line in jsonl.lines(Path(spec.data).read_text()):
         if not line.strip():
             continue
         row = json.loads(line)
@@ -181,7 +182,7 @@ class FireworksBackend:
         if spec.method != "sft":
             return loop_estimate(spec, train, sample)
         tokens = 0
-        for line in Path(spec.data).read_text().splitlines():
+        for line in jsonl.lines(Path(spec.data).read_text()):
             if line.strip():
                 tokens += min(int(len(line) / CHARS_PER_TOKEN) + 1, spec.max_tokens)
         return round(tokens * spec.epochs * train / 1e6, 6)

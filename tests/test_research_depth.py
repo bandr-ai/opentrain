@@ -55,7 +55,7 @@ def test_a_mix_in_words_is_share_1_and_the_words_are_kept_as_a_note():
     r = D.check(sft)
     assert r.data_recipe["mix"] == {"a": 1}
     assert r.data_steps == ["a: 20000 queries from v1.1, 1000 held out"]
-    assert "Data notes (not run by OpenTrain)" in D.render(r)
+    assert "How the data is made" in D.render(r)
 
 
 def test_no_field_has_a_length_limit_and_the_card_folds_long_text():
@@ -131,7 +131,7 @@ def test_x_and_reddit_keep_only_their_own_sites(monkeypatch):
     assert [r["url"] for r in R._x("q", 5)][0] == "https://x.com/lab/status/1"
     monkeypatch.setattr(R, "_reddit_archive", lambda q, n, get=None: (_ for _ in ()).throw(RuntimeError("busy")))
     monkeypatch.setattr(R, "_reddit_web", lambda q, n: [])
-    got = R._reddit("decision model", 5)  # the archive is busy, Yandex found none: Claude Code's reddit posts
+    got = R._reddit("invoice tagger", 5)  # the archive is busy, Yandex found none: Claude Code's reddit posts
     assert [r["url"] for r in got] == ["https://old.reddit.com/r/ml/comments/1/"]
     assert any("busy" in x for x in got.notes)
 
@@ -142,13 +142,13 @@ def test_reddit_is_searched_in_the_archive_by_title_across_ml_subreddits(monkeyp
     def arctic(url, get=None):
         asked.append(url)
         sub = url.split("subreddit=")[1].split("&")[0]
-        return {"data": [{"id": f"a{len(asked)}", "title": f"A decision model in {sub}", "subreddit": sub,
+        return {"data": [{"id": f"a{len(asked)}", "title": f"A invoice tagger in {sub}", "subreddit": sub,
                           "score": len(asked), "num_comments": 1, "created_utc": 1795897498, "selftext": "body"}]}
 
     monkeypatch.setattr(R, "_arctic_get", arctic)
     monkeypatch.setattr(R, "_reddit_web", lambda q, n: [])
-    rows = R._reddit("decision model fine-tune", 5)
-    assert len(asked) == len(R.REDDIT_SUBS) and all("title=decision%20model" in u for u in asked)  # the phrase, not "decision fine-tune"
+    rows = R._reddit("invoice tagger fine-tune", 5)
+    assert len(asked) == len(R.REDDIT_SUBS) and all("title=invoice%20tagger" in u for u in asked)  # the phrase, not "invoice fine-tune"
     assert rows[0]["url"] == f"https://www.reddit.com/r/{R.REDDIT_SUBS[-1]}/comments/a3/"  # most upvoted first
     assert rows[0]["thread"] == "reddit:a3" and rows[0]["updated"].startswith("2026-")
 
@@ -157,11 +157,11 @@ def test_a_busy_archive_falls_back_to_its_newest_posts_filtered_by_title(monkeyp
     def arctic(url, get=None):
         if "title=" in url:
             raise RuntimeError("HTTP Error 422: Timeout. Maybe slow down a bit")
-        return {"data": [{"id": "k1", "title": "Fine-tuning a decision model on pairs", "score": 9, "created_utc": 1795897498},
+        return {"data": [{"id": "k1", "title": "Fine-tuning a invoice tagger on pairs", "score": 9, "created_utc": 1795897498},
                          {"id": "k2", "title": "My cat", "score": 99, "created_utc": 1795897498}]}
 
     monkeypatch.setattr(R, "_arctic_get", arctic)
-    rows = R._reddit_archive("decision model fine-tune", 5)
+    rows = R._reddit_archive("invoice tagger fine-tune", 5)
     assert {r["thread"] for r in rows} == {"reddit:k1"} and not rows.notes
 
 
@@ -173,15 +173,15 @@ def test_reddit_threads_from_yandex_are_named_by_their_address(monkeypatch):
     def sx(base, q, n, get=None, page=None, engines=None):
         asked.append((q, engines))
         return R.Rows([{"title": "Link to reddit.com", "snippet": "",
-                        "url": "https://www.reddit.com/r/LocalLLaMA/comments/1abc/grpo_on_a_decision_model/"},
+                        "url": "https://www.reddit.com/r/LocalLLaMA/comments/1abc/grpo_on_an_invoice_tagger/"},
                        {"title": "Link", "snippet": "", "url": "https://www.reddit.com/r/LocalLLaMA/"},
                        {"title": "Link", "snippet": "", "url": "https://old.reddit.com/r/LocalLLaMA/comments/1ABC/"}])
 
     monkeypatch.setattr(searxng, "address", lambda **k: searxng.LOCAL)
     monkeypatch.setattr(R, "_searxng", sx)
-    rows = R._reddit_web("a decision model with grpo", 5)
-    assert asked == [("site:reddit.com decision model grpo", "yandex")]
-    assert [r["title"] for r in rows] == ["r/LocalLLaMA: grpo on a decision model"]  # the post once, no subreddit page
+    rows = R._reddit_web("an invoice tagger with grpo", 5)
+    assert asked == [("site:reddit.com invoice tagger grpo", "yandex")]
+    assert [r["title"] for r in rows] == ["r/LocalLLaMA: grpo on an invoice tagger"]  # the post once, no subreddit page
     assert rows[0]["thread"] == "reddit:1abc"
 
 
@@ -211,13 +211,13 @@ def test_bluesky_posts_with_talk_come_first():
 
     page = {"posts": [
         {"uri": "at://did:plc:1/app.bsky.feed.post/aaa", "author": {"handle": "bot.bsky.social"},
-         "record": {"text": "New decision model upload", "createdAt": "2026-12-10T00:00:00Z"}, "likeCount": 0},
+         "record": {"text": "New invoice tagger upload", "createdAt": "2026-12-10T00:00:00Z"}, "likeCount": 0},
         {"uri": "at://did:plc:2/app.bsky.feed.post/bbb", "author": {"handle": "lab.bsky.social"},
-         "record": {"text": "What we learned training a decision model", "createdAt": "2026-12-11T00:00:00Z"},
+         "record": {"text": "What we learned training a invoice tagger", "createdAt": "2026-12-11T00:00:00Z"},
          "replyCount": 4, "repostCount": 2, "likeCount": 30},
         {"uri": "at://did:plc:3/app.bsky.feed.post/ccc", "author": {"handle": "c.bsky.social"},
          "record": {"text": "lunch"}}]}
-    rows = R._bluesky("decision model", 5, get=lambda url, timeout=20: json.dumps(page).encode())
+    rows = R._bluesky("invoice tagger", 5, get=lambda url, timeout=20: json.dumps(page).encode())
     assert [r["url"] for r in rows] == ["https://bsky.app/profile/lab.bsky.social/post/bbb",
                                         "https://bsky.app/profile/bot.bsky.social/post/aaa"]
     assert "bluesky" in R.PRACTICE and "_talk" not in rows[0]
@@ -240,7 +240,7 @@ def test_blogs_come_from_substack_newest_first():
          "subtitle": "s", "publishedBylines": [{"name": "Ann"}], "reaction_count": 5},
         {"title": "New", "canonical_url": "https://b.substack.com/p/new", "post_date": "2026-12-15T00:00:00Z"},
         {"title": "No link", "canonical_url": None}]}
-    rows = R._blogs("decision model", 5, get=lambda url, timeout=20: json.dumps(page).encode())
+    rows = R._blogs("invoice tagger", 5, get=lambda url, timeout=20: json.dumps(page).encode())
     assert [r["title"] for r in rows] == ["New", "Old"] and rows[1]["snippet"] == "Ann · s"
     assert "blogs" in R.PRACTICE
 
@@ -305,17 +305,17 @@ def test_github_is_signed_with_the_gh_login_when_there_is_no_token(monkeypatch):
 def test_model_cards_are_searched_by_what_they_say(monkeypatch):
     from opentrain.recipes import models
 
-    hit = {"name": "lab/decider-4b", "likes": 3, "updatedAt": 1791599440643,
-           "tags": "transformers, safetensors, qwen3_5, decision-model, jev, en, dataset:lab/bank, "
+    hit = {"name": "lab/tagger-4b", "likes": 3, "updatedAt": 1791599440643,
+           "tags": "transformers, safetensors, qwen3_5, invoice-tagger, en, dataset:lab/bank, "
                    "base_model:Qwen/Qwen3.5-4B, base_model:finetune:Qwen/Qwen3.5-4B, license:apache-2.0",
-           "formatted": {"fileContent": [{"text": "A one-pass "}, {"text": "decision", "type": "highlight"},
-                                         {"text": " model."}]}}
+           "formatted": {"fileContent": [{"text": "A one-pass "}, {"text": "invoice", "type": "highlight"},
+                                         {"text": " tagger."}]}}
     seen = []
     monkeypatch.setattr(models, "_fetch", lambda url, timeout=15: seen.append(url) or {"hits": [hit]})
-    [c] = models.search_cards("decision model", 5)
+    [c] = models.search_cards("invoice tagger", 5)
     assert "full-text" in seen[0] and "type=model" in seen[0]
-    assert c["id"] == "lab/decider-4b" and c["base_model"] == ["Qwen/Qwen3.5-4B"] and c["datasets"] == ["lab/bank"]
-    assert "decision-model" in c["tags"] and "transformers" not in c["tags"] and c["card"] == "A one-pass decision model."
+    assert c["id"] == "lab/tagger-4b" and c["base_model"] == ["Qwen/Qwen3.5-4B"] and c["datasets"] == ["lab/bank"]
+    assert "invoice-tagger" in c["tags"] and "transformers" not in c["tags"] and c["card"] == "A one-pass invoice tagger."
 
 
 def test_an_openreview_forum_behind_a_browser_check_is_read_through_its_search(monkeypatch):

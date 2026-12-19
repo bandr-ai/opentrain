@@ -25,8 +25,10 @@ A dataset names its grader in ``meta.json``::
                                                command it also runs inside the RL and rejection loops:
                                                its source travels with the job to the GPU.
 
-``passed`` is ``score >= threshold`` (default 1.0 for exact kinds, 0.7 for the judge and scripts). A judge
-reply or a script output with no score is no verdict: the row is ungraded, never a 0 or a pass.
+``passed`` is ``score >= threshold`` (default 1.0 for exact kinds, 0.7 for the judge and scripts). A grader that
+fails on an answer (a script that crashes or prints no score) is ``GraderError``: the row is ungraded and counts as
+a failure in ``pass_rate``. A judge that could not be reached or gave no score is ``JudgeUnavailable``: nothing was
+said about the answer, so the row is left out of both, like a model that gave no answer.
 
 ``controls`` tries a grader on answers whose verdict is known (an empty one, another row's reference, the
 row's own reference) before it scores held-out rows.
@@ -75,6 +77,11 @@ DEFAULT_RUBRIC = ("Score 10 when the answer fully and correctly does what the ta
 
 class GraderError(ValueError):
     pass
+
+
+class JudgeUnavailable(GraderError):
+    """The judge model failed (network, rate limit, provider down) or replied with no score: no verdict on the
+    answer, so it is never counted against it."""
 
 
 @dataclass
@@ -236,10 +243,10 @@ def _judge(spec, prompt, answer, reference, thr, default_model) -> Grade:
     try:
         c = complete(model, [{"role": "user", "content": text}], max_tokens=200)
     except CompletionError as exc:
-        raise GraderError(f"the judge ({model}) failed: {exc}") from None
+        raise JudgeUnavailable(f"the judge ({model}) failed: {exc}") from None
     m = re.search(r"SCORE:\s*(\d+(?:\.\d+)?)\s*\|?\s*(.*)", c.text)
     if not m:  # no verdict about the answer: ungraded, like a judge that errored
-        raise GraderError(f"the judge ({model}) gave no score: {c.text[:120]!r}")
+        raise JudgeUnavailable(f"the judge ({model}) gave no score: {c.text[:120]!r}")
     s = max(0.0, min(10.0, float(m.group(1)))) / 10
     return Grade(s, s >= thr, m.group(2).strip()[:200], c.cost)
 
@@ -366,13 +373,19 @@ def uses_reference(spec: dict[str, Any]) -> bool:
     return needs_reference(spec) or is_script(spec)
 
 
-def controls(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *, directory: Path | None = None,
-             heldout_state: Path | None = None) -> list[str]:
-    """What is wrong with a grader on answers whose verdict is known, empty when nothing is: an empty answer
-    and another row's reference must fail, the row's own reference must pass. ``cases``: (label, prompt,
-    reference) for a few rows. A judge is not tried: every call would be a paid model call."""
+OWN_REFERENCE = "fails the row's own reference answer"
+"""The one control that is a truth check: a grader that fails the right answer scores nothing it is meant to."""
+
+
+def control_findings(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *,
+                     directory: Path | None = None, heldout_state: Path | None = None) -> dict[str, list[str]]:
+    """What a grader does on answers whose verdict is often known, by finding, with the rows it happened on: an
+    empty answer passes, another row's reference passes, the row's own reference fails (``OWN_REFERENCE``), or
+    it gives no verdict. ``cases``: (label, prompt, reference) for a few rows. A judge is not tried: every call
+    would be a paid model call. Only ``OWN_REFERENCE`` is wrong for every task; an empty or another row's answer
+    can be right (abstaining, any valid query), so those are what the control saw, for the agent to judge."""
     if spec.get("type") == "judge":
-        return []
+        return {}
     found: dict[str, list[str]] = {}
     refs = [c[2] for c in cases]
     for i, (label, prompt, ref) in enumerate(cases):
@@ -380,18 +393,31 @@ def controls(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *, 
             continue
         tries = [("passes an empty answer", "", False)]
         if ref is not None:
-            tries.append(("fails the row's own reference answer", ref, True))
+            tries.append((OWN_REFERENCE, ref, True))
             other = next((r for r in refs[i + 1:] + refs[:i] if r is not None and _norm(r) != _norm(ref)), None)
             if other is not None and uses_reference(spec):
-                tries.append(("passes another row's reference answer (a wrong answer)", other, False))
+                tries.append(("passes another row's reference answer", other, False))
         for what, answer, should in tries:
             try:
                 ok = grade(spec, prompt, answer, ref, directory=directory, heldout_state=heldout_state).passed == should
             except GraderError as exc:
-                what, ok = f"gives no verdict ({str(exc)[:160]})", False
+                what = (f"{OWN_REFERENCE} (no verdict: {str(exc)[:160]})" if should  # broken on the right answer
+                        else f"gives no verdict on {what.replace('passes ', '')} ({str(exc)[:160]})")
+                ok = False
             if not ok:
                 found.setdefault(what, []).append(label)
-    return [f"it {what} on {len(labels)} of {len(cases)} rows ({', '.join(dict.fromkeys(labels[:3]))})" for what, labels in found.items()]
+    return found
+
+
+def control_lines(found: dict[str, list[str]], rows: int) -> list[str]:
+    return [f"it {what} on {len(labels)} of {rows} rows ({', '.join(dict.fromkeys(labels[:3]))})"
+            for what, labels in found.items()]
+
+
+def controls(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *, directory: Path | None = None,
+             heldout_state: Path | None = None) -> list[str]:
+    """Every control finding in words (``control_findings``), empty when the grader did what is expected."""
+    return control_lines(control_findings(spec, cases, directory=directory, heldout_state=heldout_state), len(cases))
 
 
 def variants(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *,
@@ -483,12 +509,16 @@ def is_script(spec: dict[str, Any] | None) -> bool:
 
 def describe(spec: dict[str, Any]) -> str:
     k = spec.get("type")
+    cut = (f"; a row passes at score >= {float(spec['threshold']):g}" if "threshold" in spec else
+           "; a row passes at score >= 0.7 (OpenTrain's default; set threshold to change it)")
     if k == "judge":
-        return f"judged by {spec.get('model') or 'the default model'}" + (" with a rubric" if spec.get("rubric") else "")
+        return (f"judged by {spec.get('model') or 'the default model'}" + (" with a rubric" if spec.get("rubric") else "")
+                + cut)
     if k == "command":
-        return f"script: {spec.get('command') if isinstance(spec.get('command'), str) else shlex.join(spec['command'])}"
+        return (f"script: {spec.get('command') if isinstance(spec.get('command'), str) else shlex.join(spec['command'])}"
+                + cut)
     if k == "python":
-        return f"reward function in {spec.get('path') or 'the job'}"
+        return f"reward function in {spec.get('path') or 'the job'}" + cut
     if k == "regex" and spec.get("pattern"):
         if "answer" in re.compile(spec["pattern"]).groupindex:
             return f"extracts /{spec['pattern']}/ and compares it with the reference"

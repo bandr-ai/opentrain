@@ -22,8 +22,7 @@ The proof is two numbers on the same sealed rows: accuracy kept, tokens per answ
 
 ## Choices that are yours to make, not the person's
 
-- The base must be a reasoning model (one with a thinking mode). Prefer a small one first; it is the
-  cheapest way to see the recipe work.
+- The base must be a reasoning model (one with a thinking mode).
 - `lora_target: attention` follows that recipe (MLP and experts untouched, so knowledge is kept); use
   `all` if attention alone does not move the token count.
 - Stop when accuracy drops by more than the noise at this many rows, even if tokens fell a lot.

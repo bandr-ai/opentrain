@@ -30,6 +30,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -64,9 +65,18 @@ class Running:
 
 
 def _path() -> Path:
+    """The registry of GPUs this OpenTrain started. A home of its own (``OPENTRAIN_HOME``: a benchmark, a test
+    run, a second install) keeps its own, so its server never prunes or lists another install's GPUs; the
+    default home keeps the machine-wide file it always had."""
     from opentrain.server.service import data_home
 
-    return Path(os.environ.get("OPENTRAIN_GPUS_FILE") or data_home() / "gpus.json")
+    if os.environ.get("OPENTRAIN_GPUS_FILE"):
+        return Path(os.environ["OPENTRAIN_GPUS_FILE"])
+    if os.environ.get("OPENTRAIN_HOME"):
+        from opentrain.kernel.home import home
+
+        return home() / "gpus.json"
+    return data_home() / "gpus.json"
 
 
 @contextlib.contextmanager
@@ -164,11 +174,29 @@ def _mark(rid: str, **info: Any) -> None:
             _write(d)
 
 
+def modal_stopped(state: Any) -> bool:
+    """Whether a state from ``modal app list`` means the app is stopped or on its way there: Modal prints
+    "stopped" and "stopping..." (with the dots, so a check for exactly "stopping" never matches)."""
+    return str(state or "").strip().lower().startswith("stop")
+
+
+MODAL_APP_REF = re.compile(r"\b(ap-[A-Za-z0-9]{6,})\b|/deployed/([\w.-]+)")
+"""How Modal names an app in what it prints: its id (``View run at .../ap-…``) or its deployed name
+(``.../deployed/<name>``)."""
+
+_watching: weakref.WeakSet[ModalWatch] = weakref.WeakSet()
+_watching_lock = threading.Lock()
+
+
 class ModalWatch:
     """The Modal apps a command job starts, whatever the agent named them: the workspace's app list (a free
-    call) is read before the command runs, and every app that appears while it runs is put down to the job,
-    unless another job claimed it first. Apps named ``opentrain-*`` are OpenTrain's own and tracked where they
-    start. Only the Modal workspace and environment this process uses are seen."""
+    call) is read before the command runs, and an app that appears while it runs is put down to the job when the
+    job's own output names it (Modal prints the app's id or deployed name), or, when the output does not, only
+    if no other job's watch was running when it appeared (else it could be either's, and it is billed to
+    neither). Never one another job claimed first. Apps named ``opentrain-*`` are OpenTrain's own and tracked
+    where they start. Only the Modal workspace and environment this process uses, and the watches of this
+    process, are seen: an app a teammate starts in a shared workspace while one job runs alone is still put down
+    to that job."""
 
     EVERY = 60.0
 
@@ -177,20 +205,40 @@ class ModalWatch:
         self.job_id, self.state_dir, self.usd_per_hour, self.log = job_id, state_dir, usd_per_hour, log
         self.before: set[str] | None = None
         self.claimed: list[str] = []
+        self.named: set[str] = set()  # app ids and deployed names the job's own output printed
+        self.unsure: set[str] = set()  # apps that appeared while other jobs ran too
         self.checked = 0.0
+        self.busy_s = 0.0  # seconds, as sampled at each check, that an app it claimed had containers running
+        self.sampled_at: float | None = None
 
     def start(self) -> ModalWatch:
         apps = _modal_apps()
         self.before = {a.get("app_id") for a in apps} if apps is not None else None
         self.checked = time.time()
+        if self.before is not None:
+            with _watching_lock:
+                _watching.add(self)
         return self
 
+    def line(self, text: str) -> None:
+        """A line of the job's own output: the apps it names are this job's."""
+        for app_id, name in MODAL_APP_REF.findall(text):
+            self.named.add(app_id or name)
+
+    def _shared(self, aid: str) -> bool:
+        """Another job's watch is running and ``aid`` is new to it too: it may have started it."""
+        with _watching_lock:
+            others = [w for w in _watching if w is not self]
+        return any(w.before is not None and aid not in w.before for w in others)
+
     def check(self, force: bool = False) -> list[str]:
-        """Claim the apps that appeared since the start (at most once a minute unless ``force``)."""
+        """Claim the apps that appeared since the start and are this job's (at most once a minute unless
+        ``force``)."""
         if self.before is None or (not force and time.time() - self.checked < self.EVERY):
             return []
         self.checked = time.time()
         apps = _modal_apps() or []
+        self._sample(apps)
         reg = registry()
         new = []
         for a in apps:
@@ -199,22 +247,40 @@ class ModalWatch:
                 continue
             if reg.get(aid, {}).get("job_id") not in (None, self.job_id):
                 continue  # another job's command started it
+            if aid not in self.named and name not in self.named and (aid in self.unsure or self._shared(aid)):
+                if aid not in self.unsure:  # once either's, it stays unbilled here unless the output names it
+                    self.unsure.add(aid)
+                    self.log(f"a Modal app{f' named {name}' if name else ''} appeared while other jobs ran too, "
+                             "and this job's output does not name it: it is not billed to this job")
+                continue
             self.claimed.append(aid)
             new.append(aid)
-            if a.get("state") not in ("stopped", "stopping"):
+            if not modal_stopped(a.get("state")):
                 remember("modal", "command", aid, name=name, job_id=self.job_id, state_dir=self.state_dir,
                          usd_per_hour=self.usd_per_hour)
             self.log(f"Modal app {name or aid} [{aid}] was started by this job: `opentrain gpus` lists it, and its "
                      "real bill replaces the estimate")
         return new
 
+    def _sample(self, apps: list[dict[str, Any]]) -> None:
+        """Add the time since the last look to ``busy_s`` when an app this job claimed had containers running
+        (Modal's ``tasks``): what Modal bills, as near as a look a minute can tell."""
+        now = time.time()
+        if self.sampled_at is not None and self.claimed:
+            mine = [a for a in apps if a.get("app_id") in self.claimed]
+            if any(_tasks(a) > 0 for a in mine):
+                self.busy_s += now - self.sampled_at
+        self.sampled_at = now
+
     def finish(self) -> list[str]:
         """The job ended: claim what is left, and say which of its apps still run (leftovers until stopped)."""
         self.check(force=True)
+        with _watching_lock:
+            _watching.discard(self)
         if not self.claimed:
             return []
         apps = {a.get("app_id"): a for a in _modal_apps() or []}
-        up = [aid for aid in self.claimed if aid in apps and apps[aid].get("state") not in ("stopped", "stopping")]
+        up = [aid for aid in self.claimed if aid in apps and not modal_stopped(apps[aid].get("state"))]
         for aid in self.claimed:
             _mark(aid, ended=time.time())
         if up:
@@ -224,6 +290,13 @@ class ModalWatch:
 
 
 # ---------------------------------------------------------------- stopping, per provider
+
+
+def _tasks(app: dict[str, Any]) -> int:
+    try:
+        return int(str(app.get("tasks") or 0).strip() or 0)
+    except ValueError:
+        return 0
 
 
 def app_not_found(out: str, app_id: str) -> bool:
@@ -316,7 +389,7 @@ def modal_gone(app_id: str, timeout: float = 30.0, environment: str | None = Non
         if apps is None:
             return None
         app = next((a for a in apps if a.get("app_id") == app_id or a.get("description") == app_id), None)
-        if app is None or app.get("state") in ("stopped", "stopping"):
+        if app is None or modal_stopped(app.get("state")):
             return True
         if time.time() >= deadline:
             return False
@@ -541,7 +614,7 @@ def _modal_items(apps: list[dict[str, Any]], reg: dict[str, dict[str, Any]]) -> 
     for a in apps:
         name = a.get("description") or ""
         entry = reg.get(a.get("app_id", ""), {})
-        if a.get("state") in ("stopped", "stopping"):
+        if modal_stopped(a.get("state")):
             continue
         if not name.startswith("opentrain-") and not entry:
             continue  # not OpenTrain's, and no job of OpenTrain's started it: none of its business

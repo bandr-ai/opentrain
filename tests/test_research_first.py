@@ -31,17 +31,49 @@ def test_a_model_without_a_recipe_still_waits_for_the_recipe(tmp_path):
     assert need_model(ctx).base_model == "Qwen/Qwen3.5-4B"
 
 
-def test_every_paid_plan_step_but_an_eval_waits_for_the_recipe(tmp_path):
-    """A script can train too: a `command` step waits like `train` does, so no paid step skips research."""
+def test_only_steps_that_measure_the_unchanged_base_run_before_the_recipe(tmp_path):
+    """A script can train too: a `command` step waits like `train` does, unless it is planned about the base
+    model, a measurement (its baseline, a sampling check), which runs while the research does."""
     from opentrain.kernel.plan import KINDS
     from opentrain.kernel.tools.train import needs_recipe_first, plan_set
 
     ctx = _chat(tmp_path, agent="train")
-    for kind in set(KINDS) - {"eval"}:
+    for kind in set(KINDS) - {"eval", "sample_base"}:
         assert "after the recipe" in needs_recipe_first(ctx, [kind]), kind
-    assert needs_recipe_first(ctx, ["eval"]) is None
-    with pytest.raises(ToolError, match="Not planned: command comes after the recipe"):
+        assert "about: base" in needs_recipe_first(ctx, [{"kind": kind}]), kind  # says what can run now
+    assert needs_recipe_first(ctx, ["eval", "sample_base"]) is None
+    assert needs_recipe_first(ctx, [{"kind": "command", "about": "base", "label": "baseline script"}]) is None
+    with pytest.raises(ToolError, match=r"Not planned: command \(their train.py\) comes after the recipe"):
         plan_set(ctx, "r", [{"kind": "eval", "label": "base"}, {"kind": "command", "label": "their train.py"}])
+    for kind in ("train", "ladder", "prompt", "sample_version", "teach"):
+        with pytest.raises(ToolError, match="after the recipe"):
+            plan_set(ctx, "r", [{"kind": kind, "about": "base", "label": "x"}])  # about base never makes it one
+    out = plan_set(ctx, "r", [{"kind": "command", "about": "base", "label": "Baseline: my eval script",
+                               "estimate_usd": 0.15}, {"kind": "sample_base", "label": "Sampling yield"}])
+    assert [s["kind"] for s in out["steps"]] == ["command", "sample_base"]
+
+
+def test_a_measurement_runs_before_the_recipe_and_a_training_job_still_waits(tmp_path):
+    from opentrain.kernel import plan
+    from opentrain.kernel.tools.train import _plan_step, plan_set
+
+    ctx = _chat(tmp_path, agent="train")
+    plan_set(ctx, "r", [{"kind": "command", "about": "base", "label": "Baseline", "estimate_usd": 0.15}])
+    plan.approve(ctx.project, ctx.session_id)
+    assert _plan_step(ctx, "command") == "s1"  # the baseline runs now, while research does
+    with pytest.raises(ToolError, match="after the recipe"):  # a step taken some other way never trains early
+        rec = plan._record(ctx.project, ctx.session_id)
+        ctx.project.store.update("plan", rec["id"], {"steps": [*rec["steps"], {
+            "id": "s2", "kind": "train", "label": "SFT", "estimate_usd": 1.0, "skipped": False, "then": []}]})
+        _plan_step(ctx, "train")
+
+
+def test_the_plan_gate_says_what_can_run_before_the_recipe(tmp_path):
+    from opentrain.kernel.tools.train import _plan_step
+
+    ctx = _chat(tmp_path, agent="train")
+    with pytest.raises(ToolError, match="Not run \\(plan gate\\).*command step with about: base"):
+        _plan_step(ctx, "command")
 
 
 def test_propose_never_starts_training_before_the_recipe(tmp_path):
@@ -103,8 +135,8 @@ def test_a_recipe_that_quotes_the_persons_choice_fixes_the_model(tmp_path):
 
 
 def test_an_import_that_drops_most_rows_as_duplicates_says_so_and_a_wrong_one_can_be_deleted(tmp_path):
-    """Several rows per key collapse to one on import: the import says how many it dropped, and a dataset
-    imported wrong can be deleted."""
+    """Rows that are the same whole row (same question, same answer) are kept once on import: the import says how
+    many it dropped and why, and a dataset imported wrong can be deleted."""
     import json
 
     from opentrain.kernel.tools.data import dataset_edit, dataset_import
@@ -119,7 +151,9 @@ def test_an_import_that_drops_most_rows_as_duplicates_says_so_and_a_wrong_one_ca
     (tmp_path / "attempts.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     out = asyncio.run(dataset_import(ctx, "attempts", path=str(tmp_path / "attempts.jsonl"), input_key="task",
                                      output_key="passed", heldout=0))
-    assert out["duplicates"] == 21 and "input_template" in out["warning"]
+    # 3 tasks x 8 attempts, each answer True or False: 6 distinct rows, 18 the same whole row again
+    assert out["duplicates"] == 18 and out["added_train"] == 6
+    assert "18 the same whole row" in out["dropped"] and "input_template" in out["dropped"]
     assert dataset_edit(ctx, "attempts", delete=True) == {"deleted": "attempts"}
     from opentrain.data.datasets import Datasets
 
@@ -209,11 +243,122 @@ def test_a_project_path_in_the_mix_is_told_to_be_named(monkeypatch):
     assert out and "not its name" in out[0] and "'chats'" in out[0]
 
 
-def test_estimate_is_provisional_before_a_recipe_and_does_not_unlock_training(tmp_path):
-    from opentrain.kernel.tools.train import need_model, train_estimate
+def test_a_price_waits_for_the_recipe(tmp_path):
+    from opentrain.kernel.tools.train import train_estimate
 
     ctx = _filing(tmp_path)
-    _pick(ctx)
-    assert train_estimate(ctx)["provisional"]
-    with pytest.raises(ToolError, match="no recipe"):
-        need_model(ctx)
+    _pick(ctx)  # a model alone prices nothing: the recipe picks the data and the method the price is for
+    with pytest.raises(ToolError, match="no recipe yet"):
+        train_estimate(ctx)
+
+
+def test_training_data_a_teacher_or_a_build_makes_waits_for_the_recipe(tmp_path):
+    """Research comes before paid training data: building the set, labelling or generating training rows with a
+    teacher wait for the recipe at any size; evaluation rows (heldout=1) do not."""
+    from opentrain.kernel.tools import data
+    from opentrain.kernel.tools.train import data_build
+
+    ctx = _chat(tmp_path, agent="train")
+    with pytest.raises(ToolError, match="labelling training rows with a teacher comes after the recipe"):
+        data.dataset_label(ctx, "d", limit=1)
+    with pytest.raises(ToolError, match="building the training set comes after the recipe"):
+        data_build(ctx)
+    with pytest.raises(ToolError, match="generating training rows with a teacher comes after the recipe"):
+        data.dataset_generate(ctx, "d", "write questions about the product", limit=1)
+    with pytest.raises(Exception) as got:
+        data.dataset_generate(ctx, "d", "write questions about the product", heldout=1.0)
+    assert "after the recipe" not in str(got.value)  # evaluation rows come first: past the gate
+
+
+def test_naming_a_design_in_recipe_set_does_not_open_the_gate(tmp_path):
+    from opentrain.kernel.tools.train import has_recipe, recipe_set
+
+    ctx = _chat(tmp_path, agent="train")
+    with pytest.raises(ToolError, match="design is set by `recipe design` only"):
+        recipe_set(ctx, training={"design": "made-up"})
+    assert not has_recipe(ctx.project, ctx.session_id)
+
+def test_research_asked_for_as_research_goes_to_the_team_not_to_the_agents_own_searches(tmp_path, monkeypatch):
+    """The main agent searching by itself in a chat with no recipe is told a recommendation comes from `recipe design`
+    (the lead, researchers and review); nothing is refused. Once a recipe is filed, or for the research team's own
+    reads, the note is not there."""
+    from opentrain.kernel import prompt
+    from opentrain.kernel.tools import research as T
+    from opentrain.kernel.tools import train
+
+    monkeypatch.setattr(T.R, "search", lambda *a, **k: {"results": []})
+    monkeypatch.setattr(T.R, "read_page", lambda url: ("a model card", "hf-raw-card"))
+    main = _chat(tmp_path, agent="train")
+    assert "recipe design" in T.research_search(main, ["speech model fine-tuning"])["research_team"]
+    assert "recipe design" in T.page_read(main, "https://huggingface.co/example/model")["research_team"]
+    assert "research_team" not in T.research_search(_chat(tmp_path, agent="researcher"), ["speech model"])
+    monkeypatch.setattr(train, "has_recipe", lambda project, sid: True)
+    assert "research_team" not in T.research_search(main, ["an error it has not seen"])
+    assert '"Research X", "how should I train X"**: `recipe design`' in prompt.DEFAULT
+
+
+def test_research_lead_and_researchers_read_the_task_files_goal_and_observations(tmp_path, monkeypatch):
+    """The lead once said "I haven't read BRIEF.md" and researched a whole public benchmark: the person's files
+    that describe the task, and the main agent's goal and observations, reach every research brief."""
+    import types
+
+    from opentrain.kernel.tools import general
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _filing(tmp_path)
+    (tmp_path / "BRIEF.md").write_text("Score: mean over three slices: single, multiple, parallel calls.")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "rules.txt").write_text("Only the base checkpoint may be shipped.")
+    (tmp_path / "rows.jsonl").write_text('{"x": 1}\n')  # data, not a description
+    (tmp_path / "huge.md").write_text("x" * (RD.TEXT_BYTES + 1))
+    _said(ctx, "Read BRIEF.md and docs/rules.txt. Improve the model.")
+    seen = []
+
+    async def fake(c, agent, text, description="", session_id=None):
+        seen.append((agent, text))
+        sid = ctx.project.store.create("session", {"title": agent, "metadata": {
+            "research_plan": [{"question": "q1", "goal": "g"}, {"question": "q2", "goal": "g"}],
+            "research_found": {"findings": []}}})["id"]
+        return types.SimpleNamespace(metadata={"session_id": sid}, output="")
+
+    async def no_search(*a, **k):
+        return []
+
+    monkeypatch.setattr(general, "_subagent", fake)
+    monkeypatch.setattr(RD, "first_search", no_search)
+    asyncio.run(RD.research(ctx, ctx.session_id, [], {}, ["Improve the model."], goal="call tools on live requests",
+                            observations="dev has 42 rows"))
+    briefs = [t for a, t in seen if a in ("lead", "researcher") and not t.startswith("Review brief")]  # the review
+    # continues the lead's own session, which already holds its brief
+    assert {a for a, _ in seen} >= {"lead", "researcher"} and len(briefs) >= 3
+    for t in briefs:
+        assert "single, multiple, parallel" in t and "Only the base checkpoint" in t and "project:docs/rules.txt" in t
+        assert "call tools on live requests" in t and "dev has 42 rows" in t
+        assert '{"x": 1}' not in t and "x" * 100 not in t
+    text, _ = RD.brief(ctx, "call tools")
+    assert "project:BRIEF.md" in text and "single, multiple, parallel" in text
+
+
+def test_the_recipe_steers_to_measured_numbers_and_the_shipped_model_trains_on_its_own_dev_rows():
+    """Unmeasured beliefs cut data (a finding's 50-100 hours cut to fit a budget nobody priced; 100K+ public rows
+    dismissed as too slow), and a measurement split was shipped untrained: the skills say to measure and to train
+    the shipped model on what the run held out only to choose."""
+    from pathlib import Path
+
+    import opentrain
+
+    agents = Path(opentrain.__file__).parent / "agents"
+    recipe = " ".join((agents / "recipe.md").read_text().split())
+    lead = " ".join((agents / "lead.md").read_text().split())
+    for rule in ("never call it free", "a subset fits any time limit", "sample about 100 prompts in each",
+                 "Do not state which token ends a training target", "goes back into training for the model it ships",
+                 "(`heldout=1` datasets, sealed rows) never trains", "keep the finding's amount as an option"):
+        assert rule in recipe, rule
+    assert "price` before cutting scope for cost" in lead and "Scope first" in lead
+
+
+def test_promote_says_the_shipped_version_trains_on_the_runs_own_dev_rows():
+    from opentrain.kernel.tools.data import tools
+
+    promote = next(t for t in tools() if t.name == "dataset_promote")
+    assert "trained on everything you held out only to choose the recipe" in promote.description

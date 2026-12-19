@@ -20,6 +20,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from opentrain import jsonl
+
 GENESIS = "0" * 64
 
 # Event kinds, roughly in the order a run writes them (the fields of the plan's run record).
@@ -64,7 +66,7 @@ class Run:
     def events(self) -> list[dict[str, Any]]:
         if not self.events_path.exists():
             return []
-        return [json.loads(line) for line in self.events_path.read_text().splitlines() if line.strip()]
+        return jsonl.loads(self.events_path.read_text())
 
     def add(self, kind: str, **data: Any) -> dict[str, Any]:
         if kind not in KINDS:

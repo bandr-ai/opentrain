@@ -8,8 +8,8 @@ Objectives:
     speed  median seconds on tasks both versions pass, with pass rate not lower
     cost   median tokens on tasks both pass, with pass rate not lower
     fix    the flagged tasks now pass, pass rate not lower
-    quality  the held-out pass rate rises by at least ``min_gain`` (absolute) and the exact paired test
-           (a sign test on the tasks that changed: fixed against regressed) says chance alone gives a gain
+    quality  the held-out pass rate rises by at least ``rule.floor`` (0 unless the person set a size) and the exact
+           paired test (a sign test on the tasks that changed: fixed against regressed) says chance alone gives a gain
            this size at most as often as the bar allows (1 time in 20 by default); coding runs and any
            ``custom`` goal decide this way
 
@@ -21,6 +21,7 @@ still listed.
 
 from __future__ import annotations
 
+import math
 import statistics
 from dataclasses import dataclass, field
 from typing import Any
@@ -60,15 +61,34 @@ class Decision:
         return f"{head}: " + "; ".join(self.reasons)
 
 
-def noise_hint(n: int, base: float, gain: float, what: str, more: str, floor: int = 0) -> str:
-    """What it takes to tell a gain from noise: about how many ``what`` (per side, 95% two-sided, 80% power)
-    detect a gain of this size from ``base``, or of 10 points when there is no gain to size it by."""
+Z_POWER = 1.96 + 0.84
+"""95% two-sided, 80% power: the usual sample-size convention, stated wherever a size is given."""
+
+
+def noise_hint(n: int, base: float, gain: float, what: str, more: str, floor: int = 0,
+               diffs: list[float] | None = None, usd_per_row: float | None = None) -> str:
+    """What this many ``what`` can tell apart, in numbers, never a verdict: the gap the evals actually showed
+    (``gain``, never replaced by another size) and about how many ``what`` would tell a gap that size from noise
+    (95% two-sided, 80% power); and the smallest gap ``n`` of them can tell apart. Paired from the per-row
+    differences when ``diffs`` (candidate minus base, row by row) are given, else per side from ``base``.
+    ``usd_per_row``: what one more row costs both models, when known."""
     from opentrain.recipes.doctor import tasks_needed
 
-    d = min(gain if gain >= 0.05 else 0.10, 1.0 - base)
-    need = max(tasks_needed(base, base + d) or 0, floor)
-    size = f"need ~{need} {what} to detect a {d * 100:.0f}-point gain" if d > 0 else "nothing above it to gain"
-    return f"{n} {what} compared; {size} from {base:.0%}: {more}"
+    g = abs(gain)
+    sd = statistics.pstdev(diffs) if diffs and len(diffs) > 1 else None
+    pv = base * (1 - base)
+    how = ("paired, from the row-by-row differences" if sd else "per side"
+           + ("" if pv else ", at a 50% pass rate: the base's own rate has no spread to size it by"))
+    pv = pv or 0.25
+    smallest = Z_POWER * (sd / max(n, 1) ** 0.5 if sd else (2 * pv / max(n, 1)) ** 0.5)
+    parts = [f"{n} {what} compared, which tell apart a gap of about {smallest * 100:.1f} points ({how}, 95%/80%)"]
+    if g > 1e-9:
+        need = max(math.ceil((Z_POWER * sd / g) ** 2) if sd else (tasks_needed(base, min(1.0, base + g)) or 0), floor)
+        parts.append(f"the observed {g * 100:.1f}-point gap needs ~{need} {what} to detect a gap that size"
+                     + (f" (~${need * usd_per_row:.2f} to score both on that many)" if usd_per_row else ""))
+    elif floor:
+        parts.append(f"at least {floor} are needed to decide")
+    return "; ".join(parts) + f": {more}"
 
 
 def _by_id(scores: list[Score]) -> dict[str, Score]:
@@ -194,13 +214,18 @@ def decide(
         summary[f"median_{attr}"] = b
         summary[f"current_median_{attr}"] = a
         if a is None or b is None:
-            gained = len(fixed) > 0
-            reasons.append(f"no {attr} on shared passes; " + ("more tasks pass" if gained else "nothing gained"))
+            gained = False  # no number to compare: a speed or cost gain is not shown (more passing tasks are quality)
+            reasons.append(f"no {attr} on shared passes: nothing to compare"
+                           + (f" ({len(fixed)} more tasks pass: a quality change, not {goal})" if fixed else ""))
         else:
             gain = (a - b) / a if a else 0.0
             summary["gain"] = round(gain, 4)
-            gained = gain >= min_gain or (len(fixed) > 0 and gain >= 0)
-            reasons.append(f"median {attr} {a:.4g} -> {b:.4g} ({gain:+.0%})")
+            # faster (or cheaper) beyond chance, by the paired test on each task's own numbers; a size floor only
+            # when the person set one
+            faster = paired_test([-y for _, y in pairs], [-x for x, _ in pairs], chance=rule.bar(tries))
+            summary.update(p=faster["p"], chance_bar=rule.bar(tries))
+            gained = gain > 0 and gain >= min_gain and faster["better"]
+            reasons.append(f"median {attr} {a:.4g} -> {b:.4g} ({gain:+.0%}; {luck(faster['p'])})")
         if not gained:
             ok = False
             reasons.append(f"not better on {goal}")
@@ -211,12 +236,14 @@ def decide(
                        f"{len(fixed)} fixed, {len(regressions)} regressed)")
         low, high = test["interval"]
         summary.update(gain_interval=[low, high], interval_level=test["level"], p=test["p"],
-                       chance_bar=rule.bar(tries), bar=rule.describe(tries), tries=tries,
+                       chance_bar=rule.bar(tries), bar=rule.describe(tries, cur_rate), tries=tries,
+                       min_gain=rule.floor(cur_rate),
                        verdict=rule.verdict(f"better on {len(fixed)} tasks, worse on {len(regressions)} of "
                                             f"{len(shared)}", test, tries))
-        if not rule.gained(gain):
+        if not rule.gained(gain, cur_rate):
             ok = False
-            reasons.append(f"gain under {min_gain * 100:.0f} points" if min_gain > 0 else "no gain")
+            need = rule.floor(cur_rate)
+            reasons.append(f"gain under {need * 100:.3g} points" if need > 0 else "no gain")
         elif not test["better"]:
             ok = False
             reasons.append(f"{len(fixed)} fixed against {len(regressions)} regressed: {luck(test['p'])}, more often "

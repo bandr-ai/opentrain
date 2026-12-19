@@ -65,12 +65,12 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_meaning_search(monkeypatch):
-    """`recipe design` looks up the terms in the person's own words on the Hub before the agent starts: offline in
-    tests, finding none, unless a test fakes it."""
-    from opentrain.kernel.tools import recipe_design
+def _no_key_checks(monkeypatch):
+    """No test asks a provider whether a key works: every key is unchecked unless a test fakes the check."""
+    from opentrain.kernel import walls
 
-    monkeypatch.setattr(recipe_design, "_tagged", lambda phrase: [])
+    monkeypatch.setattr(walls, "check_key", lambda var, key: "unchecked")
+    walls._checked.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -90,6 +90,17 @@ def _offline_model_hub(monkeypatch):
         raise OSError("offline in tests")
 
     monkeypatch.setattr(models, "_fetch", offline)
+    import urllib.request
+
+    real = urllib.request.urlopen
+
+    def no_hub(req, *a, **kw):  # the trainers' own checkpoint reads (gpu_train.hub_reader) too
+        url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+        if url.startswith("https://huggingface.co/"):
+            raise OSError("offline in tests")
+        return real(req, *a, **kw)
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_hub)
 
 
 @pytest.fixture(autouse=True)

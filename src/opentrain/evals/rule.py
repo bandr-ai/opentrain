@@ -4,8 +4,9 @@ The defaults need no statistics from the person; each comes from the situation:
 
 - pass/fail rows are tested exactly (a sign test on the rows that changed), continuous scores by a sign-flip
   permutation test of the mean difference; both hold at a few dozen rows (``stats.paired_test``);
-- a gain counts when chance alone would give one this size at most 1 time in 20 (``chance``), and the mean
-  is at least 5 points higher (``min_gain``);
+- a gain counts when chance alone would give one this size at most 1 time in 20 (``chance``); there is no size
+  floor unless the person sets one (``min_gain``): how big a gain is worth shipping is theirs, and the gate reports
+  the size it measured;
 - regressions are weighed against fixes by that test: a row lost costs what a row fixed gains;
 - every version scored on the same held-out rows is another try at a lucky draw, so the 1-in-20 is split over
   the versions tried (Bonferroni): the best of 5 must clear 1 in 100. Picking on training rows (a ladder's dev
@@ -17,8 +18,8 @@ The person overrides any of it in plain words on the ``promote`` line (docs/REFE
     promote  beats current on held-out, regressions allowed         only the net gain counts
     promote  beats current on held-out, chance 1 in 10              lenient on luck
     promote  beats current on held-out, chance 1 in 100             strict on luck
-    promote  beats current on held-out, gain of at least 2 points   a smaller gain is enough
-    promote  beats current on held-out, any gain                    no size, only beyond chance
+    promote  beats current on held-out, gain of at least 2 points   a size floor of 2 points
+    promote  beats current on held-out, any gain                    no size, only beyond chance (the default)
     promote  beats current on held-out, each version on its own     no split over versions tried
 """
 
@@ -33,7 +34,8 @@ LEGACY_DEFAULT = "beats current on held-out, no task regresses"
 """Older Trainfiles' default line, not the person's choice: it reads as ``DEFAULT_TEXT``."""
 
 CHANCE = 0.05
-MIN_GAIN = 0.05
+MIN_GAIN = 0.0
+"""No size floor by default: only a gain beyond chance. A floor is one the person set (``gain_set``)."""
 CHANCE_RANGE = (0.001, 0.25)
 
 
@@ -49,7 +51,9 @@ class Rule:
     chance: float = CHANCE
     """How often chance alone may give the gain, one-sided, before splitting over versions tried."""
     min_gain: float = MIN_GAIN
-    """How much higher the mean must be (0 to 1)."""
+    """How much higher the mean must be (0 to 1): 0 (any gain beyond chance) unless the person set a size."""
+    gain_set: bool = False
+    """The promote line named the size (a gain of N points, any gain): then it holds whatever the baseline."""
     per_try: bool = True
     """Split ``chance`` over the versions scored on the same held-out rows."""
     text: str = DEFAULT_TEXT
@@ -58,10 +62,16 @@ class Rule:
         """The chance a gain must clear after ``tries`` versions were scored on the same rows."""
         return self.chance / max(1, tries) if self.per_try else self.chance
 
-    def describe(self, tries: int = 1) -> str:
-        """The bar in plain words."""
-        parts = [f"a gain of at least {self.min_gain * 100:g} points" if self.min_gain > 0 else "any gain",
-                 f"that chance alone gives at most 1 time in {_n(self.chance)}"]
+    def floor(self, baseline: float | None = None) -> float:
+        """How much higher the mean must be (0 to 1): the size the person set, else 0. ``baseline`` is accepted
+        for callers that pass it; the bar never moves with it."""
+        return self.min_gain
+
+    def describe(self, tries: int = 1, baseline: float | None = None) -> str:
+        """The bar in plain words, the size for a ``baseline`` scoring this (``floor``)."""
+        need = self.floor(baseline)
+        size = f"a gain of at least {need * 100:.3g} points" if need > 0 else "any gain"
+        parts = [size, f"that chance alone gives at most 1 time in {_n(self.chance)}"]
         if self.per_try and tries > 1:
             parts[-1] += f", split over the {tries} versions tried on these rows in this chat (1 in {_n(self.bar(tries))})"
         parts.append({"weigh": "lost rows weighed against fixed ones",
@@ -69,9 +79,10 @@ class Rule:
                       "allow": "lost rows allowed if the net gain holds"}[self.regressions])
         return "; ".join(parts)
 
-    def gained(self, gain: float) -> bool:
-        """Whether a mean ``gain`` is big enough: at least ``min_gain``, and above 0 when any gain will do."""
-        return gain > 0 and gain >= self.min_gain
+    def gained(self, gain: float, baseline: float | None = None) -> bool:
+        """Whether a mean ``gain`` over a ``baseline`` scoring this is big enough: at least ``floor``, and above 0
+        when any gain will do."""
+        return gain > 0 and gain >= self.floor(baseline) - 1e-9
 
     def needs(self, tries: int = 1) -> str:
         """The chance bar in words, naming the versions tried when it was split over them."""
@@ -153,14 +164,14 @@ def parse(text: str | None) -> Rule:
                             "1 in 1000 (strict). The default is 1 in 20")
         rule = replace(rule, chance=chance)
     if re.search(r"\bany\s+(real\s+)?gain\b", low):
-        rule = replace(rule, min_gain=0.0)
+        rule = replace(rule, min_gain=0.0, gain_set=True)
     m = re.search(r"(?:gain|better|higher)\s+(?:of\s+|by\s+)?(?:at\s+least\s+)?(\d+(?:\.\d+)?)\s*(?:points?|pts?|%)", low) \
         or re.search(r"(?:at\s+least|\bby)\s+(\d+(?:\.\d+)?)\s*(?:points?|pts?|%)", low)
     if m:
         gain = float(m.group(1)) / 100
         if not 0 <= gain <= 0.5:
             raise RuleError(f"the promote line asks for a gain of {m.group(1)} points; the gate takes 0 to 50")
-        rule = replace(rule, min_gain=gain)
+        rule = replace(rule, min_gain=gain, gain_set=True)
     if re.search(r"each version on its own|no correction|don'?t (split|correct)", low):
         rule = replace(rule, per_try=False)
     return rule

@@ -113,7 +113,7 @@ is what the numbers show.
 
 Narrow training can cost general behaviour: Thinking Machines saw IF-eval fall from 85% to 45% after
 training Qwen3-8B on internal documents, and on-policy distillation from the original model bring it
-back to 83% [1]. For a coding student, a cheap check is a fixed slice of a public benchmark the
+back to 83% [1]. For a coding student, one check is a fixed slice of a public benchmark the
 training never touched, scored before and after with the same settings (for datasets: import it with
 `heldout=1` and `eval dataset` it). A drop there with a gain on the sealed set is a trade, and the
 person should see both numbers.

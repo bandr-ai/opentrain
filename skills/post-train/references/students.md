@@ -8,8 +8,8 @@ on their own harnesses: they say what is worth trying, not what wins on the pers
 
 | Student | Params | Trains on | Context served/trained | Train price (Tinker, per M tokens) | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Qwen/Qwen3.5-4B | 4B dense | modal, runpod, tinker | 32,768 | $0.737 | cheapest self-hosted student; one L40S on Modal |
-| Qwen/Qwen3.5-9B | 9B dense | modal, runpod, tinker | 32,768 | $1.463 | more headroom on real repos at about twice the cost; H100 on Modal |
+| Qwen/Qwen3.5-4B | 4B dense | modal, runpod, tinker | 32,768 | $0.737 | |
+| Qwen/Qwen3.5-9B | 9B dense | modal, runpod, tinker | 32,768 | $1.463 | |
 | google/gemma-4-E4B-it | 8B total, 4.5B active | modal, runpod | 32,768 | not on Tinker | its tool parser needs a newer vLLM than OpenTrain pins |
 | Qwen/Qwen3.8-27B | 27B dense | tinker, modal, runpod | 65,536 | $4.103 | vendor: SWE-bench Pro 61.7, Terminal-Bench 2.1 73.0 (Claude Code harness); LoRA fits one H200 |
 | Qwen/Qwen3.6-35B-A3B | 35B total, 3B active | tinker, modal, runpod | 65,536 | $1.177 | MoE: fast and cheap to serve for its size; Verified 73.4% (secondary source) |
@@ -25,16 +25,12 @@ bill GPU time: see `recipe estimate`, never a guess.
 ## How to pick
 
 1. **The one they named**, by exact id. A concern gets one line, not a question.
-2. Otherwise the cheapest student `ready_on` a connected trainer that can plausibly do the work:
-   - a first run, or under ~100 verified tasks: Qwen3.5-4B or 9B. Cheap to train, cheap to score, and
-     the R2E-Gym curve suggests small students saturate early (a 14B plateaued near 800 trajectories
-     while a 32B kept improving), so a small one shows quickly whether the data helps;
-   - the base scores near zero on the sealed set: a bigger student, not more training. Keep-what-passes
-     and RL need some passes to learn from;
-   - real repos with long traces: a 65K-context student (Qwen3.8-27B, Qwen3.6-35B-A3B, Inkling-2-Mini).
-     Agent traces run long; 32K truncates many of them;
-   - serving cost matters most: an MoE with few active parameters (Qwen3.6-35B-A3B at 3B active; Tinker
-     prices training by active size too).
+2. Otherwise your call, from the facts: price each candidate with `recipe estimate` / `research price`
+   (every GPU that holds it, minutes and dollars), and weigh what the evidence says about the work:
+   - the R2E-Gym curve: a 14B plateaued near 800 trajectories while a 32B kept improving;
+   - keep-what-passes and RL learn only from passes, so a base that scores near zero gives them nothing;
+   - agent traces run long: a 32K context truncates many of them (the 65K students are listed above);
+   - an MoE with few active parameters serves cheaply for its size (Tinker prices training by active size too).
 3. Say the choice and the reason in one line; ask only what to connect when no trainer can run it.
 
 ## Facts that bite
@@ -48,8 +44,9 @@ bill GPU time: see `recipe estimate`, never a guess.
 - **Same family for distillation.** On-policy distillation needs the teacher's tokenizer to match.
   Known pairs are `TEACHERS` in src/opentrain/recipes/defaults.py (Qwen3.5 0.8/2/4B → Qwen3.5-9B).
   Qwen3.5-9B → Qwen3.8-27B is unverified: check the tokenizers match first (starting point, sweep it).
-- **One GPU on Modal.** LoRA there goes up to about 40B (H200); loops that hold a policy, a sampler
-  and a teacher on one GPU go up to about 30B combined (`loop_gpu`).
+- **One GPU on Modal.** OpenTrain's own loop runs on one GPU, so what fits is set by memory (`loop_gpu`:
+  the policy, for the sampling methods a sampler, for distillation the teacher); past that, a multi-GPU
+  framework.
 - **Learning-rate multipliers** per student are in recipes.md.
 
 ## Sources

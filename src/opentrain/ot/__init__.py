@@ -16,6 +16,7 @@ the plan and the guards read the same records as before; the model's own history
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -29,22 +30,24 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
             {"question": "question", "approve": "propose", "key": "key_request"}),
     "plan": ("This chat's plan: one step per paid or long job, each with its estimate and decision rule; approved "
              "once by the person, then every approved step runs without asking again",
-             {"set": "plan_set", "show": "plan_show", "approve": "plan_approve", "limit": "plan_limit"}),
+             {"set": "plan_set", "show": "plan_show", "approve": "plan_approve", "limit": "plan_limit",
+              "item": "plan_item", "end": "plan_end"}),
     "artifact": ("Pages beside the chat that lead the work (load skill artifact-design before your first make)",
                  {"make": "artifact_make", "list": "artifacts", "show": "artifact_show"}),
     # ---------------------------------------------------------------- the post-training loop
     "status": ("Where this project and chat stand, its Trainfile and goal, and problems with OpenTrain itself",
                {"show": "status", "init": "init", "goal": "goal_set", "report": "problem_report"}),
-    "research": ("Search papers and practice, read a paper or a page, and what web search uses. For a recipe "
-                 "with its sources, `recipe design`",
+    "research": ("Search papers and practice, read a paper or a page, price a scale, and what web search uses. For "
+                 "a recipe with its sources, `recipe design`",
                  {"search": "research_search", "paper": "paper_read", "page": "page_read",
-                  "engine": "web_search_engine", "plan": "research_plan", "review": "research_review",
-                  "findings": "findings_file"}),
+                  "engine": "web_search_engine", "price": "research_price", "plan": "research_plan",
+                  "review": "research_review", "findings": "findings_file"}),
     "data": ("Datasets: find the best public data for a use case, bring it in, read and shape it, say how answers "
-             "are graded, label it with a teacher, and show the data card",
+             "are graded, label it or generate new rows with a teacher, and show the data card",
              {"search": "dataset_search", "peek": "dataset_peek", "import": "dataset_import",
               "public_traces": "coding_data_import", "list": "datasets", "show": "dataset_show", "sample": "data_sample",
-              "add": "dataset_add", "edit": "dataset_edit", "label": "dataset_label", "grade": "dataset_grade",
+              "add": "dataset_add", "edit": "dataset_edit", "label": "dataset_label", "generate": "dataset_generate",
+              "grade": "dataset_grade", "check": "data_check", "measure": "data_measure", "review_file": "review_file",
               "card": "data_card"}),
     "traces": ("The person's own coding-agent logs on this machine (Claude Code, Codex, Cursor, ...): find and "
                "import them, score them as training examples, and name what goes wrong (moments, themes)",
@@ -58,13 +61,14 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
                "lint": "tasks_lint", "rewrite": "tasks_rewrite", "repo_env": "repo_env",
                "attempt": "attempt_show", "teach": "tasks_teach"}),
     "recipe": ("This run's recipe: what it trains on, how, and how to tell it worked. `design` researches one with "
-               "its sources (advice you plan the ladder with); `show`, `export`, `set`, `defaults` (the tested "
+               "its sources (the plan this chat trains from; a step that differs from it says how and why); `show`, `export`, `set`, `defaults` (the tested "
                "starting points and price for a dataset), `estimate`, and which model trains where",
                {"design": "recipe_design", "show": "recipe_show", "export": "recipe_export", "set": "recipe_set",
                 "defaults": "dataset_recipe", "estimate": "train_estimate", "trainer": "trainer_set", "models": "model_search",
                 "backends": "backends", "students": "students", "library": "recipe_library",
                 "file": "recipe_file", "map": "explore_file", "fit": "recipe_fit", "framework": "framework_design",
-                "frameworks": "frameworks_list", "framework_file": "framework_file", "chat": "chat_read", "deps": "deps_check"}),
+                "frameworks": "frameworks_list", "framework_file": "framework_file", "chat": "chat_read", "deps": "deps_check",
+                "request": "request_lock"}),
     "run": ("Run a recipe step as a job: it returns at once and you are woken when it ends. `build` then `train` "
             "is the coding training set and its run. Read an action's `help` before its first paid run: the "
             "pre-flight and the order rules it checks are there",
@@ -74,9 +78,10 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
              "`charts`: choose which of a run's charts the person sees, and on what x axis",
              {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop",
               "charts": "job_charts"}),
-    "eval": ("Measure: score on sealed rows or tasks, past results, the before/after page, one prompt, the "
-             "person's own eval, and why the latest run went the way it did",
-             {"dataset": "dataset_eval", "version": "eval_request", "results": "evals",
+    "eval": ("Measure: freeze a test, score on sealed rows or tasks, past results, the before/after page, one "
+             "prompt, the person's own eval, and why the latest run went the way it did",
+             {"dataset": "dataset_eval", "freeze": "test_freeze", "tests": "tests_show", "version": "eval_request",
+              "results": "evals",
               "compare": "eval_comparison", "try": "model_try", "personal": "personal_eval",
               "doctor": "run_doctor"}),
     "ship": ("Ship through the gate, which decides; versions, what serving answers with, export, and the record "
@@ -93,7 +98,8 @@ DEFAULTS = {"status": "show", "traces": "list", "jobs": "list", "gpus": "list"}
 COSTLY: frozenset[str] = frozenset({
     # start work on a trainer, a GPU or a teacher
     "dataset_ladder", "dataset_train", "data_build", "job_start", "sample_run", "rl_update", "prompt_version",
-    "job_command", "dataset_eval", "eval_request", "model_try", "personal_eval", "dataset_label", "dataset_grade",
+    "job_command", "dataset_eval", "data_check", "test_freeze", "eval_request", "model_try", "personal_eval", "dataset_label", "dataset_generate",
+    "dataset_grade",
     "traces_score", "tasks_mine", "tasks_from_history", "tasks_generate", "tasks_prove", "tasks_teach",
     "recipe_design", "framework_design", "subagent",
     # add, import or delete data
@@ -109,19 +115,21 @@ listed as destructive (``kernel/bridge.py``)."""
 
 READS: frozenset[str] = frozenset({
     "plan_show", "deps_check", "artifacts", "artifact_show", "status", "research_search", "paper_read", "page_read",
-    "dataset_search", "dataset_peek", "datasets", "dataset_show", "data_sample", "traces", "trace_show", "moments", "themes",
+    "research_price",
+    "dataset_search", "dataset_peek", "datasets", "dataset_show", "data_sample", "data_measure", "traces", "trace_show", "moments", "themes",
     "tasks_list", "task_show", "attempt_show", "recipe_show", "dataset_recipe", "train_estimate", "model_search",
     "backends", "students", "recipe_library", "chat_read", "frameworks_list", "jobs", "job_status", "job_logs",
-    "job_wait", "evals", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
+    "job_wait", "evals", "tests_show", "versions", "record_query", "gpus", "skill", "read", "glob", "grep", "webfetch",
 } | {f"{v}_help" for v in VERBS})
 """Operations that only read. For an agent outside OpenTrain a tool is listed read-only only if every action it
 shows is one of these: a verb that also writes (``data`` shows and labels) is listed as writing."""
 
 CHEAP_WRITES: frozenset[str] = frozenset({
     "artifact_make", "data_card", "eval_comparison", "framework_file", "goal_set", "init", "job_charts", "key_request",
-    "plan_set", "plan_limit", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
-    "run_doctor", "tasks_lint", "tasks_pick", "themes_choose", "themes_set", "traces_profile", "traces_scan",
+    "plan_set", "plan_limit", "plan_item", "plan_end", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
+    "review_file", "run_doctor", "tasks_lint", "tasks_pick", "themes_choose", "themes_set", "traces_profile", "traces_scan",
     "trainer_set", "web_search_engine", "research_plan", "research_review", "findings_file", "explore_file",
+    "request_lock",
 })
 """Operations that are neither ``COSTLY`` nor ``READS``: they write the chat's own notes, settings or pages, or look at
 this machine, and cost nothing, so a repeat of one does no harm. Every operation is in exactly one of the three
@@ -166,27 +174,61 @@ def _args(t: Tool) -> str:
 
 def _merge(inner: dict[str, Tool]) -> dict[str, Any]:
     """One object schema for every action: ``action`` plus each action's arguments. A name two actions share
-    keeps the first one's shape; when their descriptions differ, it says what it means for each action, * marking
-    the ones that require it (each action still checks its own arguments)."""
-    props: dict[str, Any] = {}
-    users: dict[str, list[tuple[str, str]]] = {}
+    keeps its shape when they agree; when they disagree (one takes a list, another an object; one allows five
+    methods, another any), it takes what any of them takes, and its description says what each action takes. When
+    the descriptions or shapes differ, it says what it means for each action, * marking the ones that require it
+    (each action still checks its own arguments)."""
+    from opentrain.kernel.tool import _shape
+
+    users: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for action, t in inner.items():
         if "action" in t.schema.get("properties", {}):  # it would replace the verb's own list of actions
             raise ValueError(f"{t.name} takes `action`: rename it, a verb's `action` names the operation")
         req = set(t.schema.get("required", []))
         for k, v in t.schema.get("properties", {}).items():
-            users.setdefault(k, []).append((action + ("*" if k in req else ""), speak(v.get("description", ""))))
-            if k not in props:
-                props[k] = _spoken(v)
-            elif props[k].get("type") != v.get("type"):
-                props[k] = {k2: v2 for k2, v2 in props[k].items() if k2 not in ("type", "enum", "items")}
+            users.setdefault(k, []).append((action + ("*" if k in req else ""), _spoken(v)))
+    props: dict[str, Any] = {}
     for k, used in users.items():
-        if len(used) > 1 and len({d for _, d in used}) > 1:
-            said = [f"{a}: {d}" for a, d in used if d]
-            bare = [a for a, d in used if not d]
-            text = "; ".join(said) + (f"; also {', '.join(bare)}" if bare else "")
-            props[k] = {**props[k], "description": text}
+        shapes = [{k2: v2 for k2, v2 in v.items() if k2 != "description"} for _, v in used]
+        same = len({json.dumps(s, sort_keys=True) for s in shapes}) == 1
+        props[k] = used[0][1] if same else _union(shapes)
+        said = [(a, v.get("description", "")) for a, v in used]
+        if len(used) > 1 and (not same or len({d for _, d in said}) > 1):
+            if not same:  # each action's own shape, since the merged one is wider than some of them
+                said = [(a, f"{d} ({_shape(s)})" if d else _shape(s)) for (a, d), s in zip(said, shapes)]
+            text = "; ".join(f"{a}: {d}" for a, d in said if d)
+            bare = [a for a, d in said if not d]
+            props[k] = {**props[k], "description": text + (f"; also {', '.join(bare)}" if bare else "")}
     return props
+
+
+_FOR_TYPE = {"items": "array", "minItems": "array", "maxItems": "array", "properties": "object",
+             "required": "object", "additionalProperties": "object", "minimum": "number", "maximum": "number",
+             "minLength": "string", "maxLength": "string", "pattern": "string"}
+"""The JSON-schema keywords that only constrain values of one type."""
+
+
+def _union(shapes: list[dict[str, Any]]) -> dict[str, Any]:
+    """A schema that accepts every value any of ``shapes`` accepts: the union of their types, and a keyword (an
+    enum, an item shape, a minimum) only when every shape it could apply to has the same one."""
+
+    def types(s: dict[str, Any]) -> list[str] | None:
+        t = s.get("type")
+        return None if t is None else t if isinstance(t, list) else [t]
+
+    out: dict[str, Any] = {}
+    every = [types(s) for s in shapes]
+    if all(t is not None for t in every):
+        kinds = list(dict.fromkeys(x for t in every for x in t))
+        out["type"] = kinds[0] if len(kinds) == 1 else kinds
+    for key in dict.fromkeys(k for s in shapes for k in s if k != "type"):
+        kind = _FOR_TYPE.get(key)
+        applies = [s for s, t in zip(shapes, every) if kind is None or t is None or kind in t
+                   or (kind == "number" and "integer" in t)]
+        values = {json.dumps(s.get(key), sort_keys=True) for s in applies}
+        if len(values) == 1 and key in applies[0]:
+            out[key] = applies[0][key]
+    return out
 
 
 def _spoken(schema: Any) -> Any:

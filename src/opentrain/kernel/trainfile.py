@@ -44,13 +44,13 @@ EXPLAIN = {
     "framework": "Whose training loop runs on the trainer: left out, the trainer's own; on modal also trl, art or skyrl.",
     "heldout": "Share of your tasks kept sealed: used only to score models, never trained on.",
     "eval cap": "How many times one chat may score a model on the sealed tasks (so nothing is tuned to them).",
-    "promote": "When a trained model may replace the current one. By default: higher on the sealed rows by at least 5 points, by more than chance gives 1 time in 20, lost rows weighed against fixed ones. Say 'no row may regress', 'chance 1 in 100' or 'gain of at least 2 points' to change it.",
+    "promote": "When a trained model may replace the current one. By default: higher on the sealed rows by more than chance gives 1 time in 20, lost rows weighed against fixed ones, with no size floor. Say 'no row may regress', 'chance 1 in 100' or 'gain of at least 2 points' to change it.",
     "data": "Whether your data may leave this machine.",
     "runtime": "What runs the coding agent during attempts: claude, codex or direct.",
     "provider": "For the direct runtime: an OpenAI-compatible URL or a named provider.",
     "serve": "Where a trained version answers.",
-    "serve gpu": "The default GPU that serves a chat's model for scoring and use (Modal, RunPod): one name or a fallback list, e.g. L40S or H100. A chat may pick its own. Left out: picked by model size.",
-    "train gpu": "The default GPU that trains (Modal, RunPod): one name or a fallback list, e.g. H100. A chat may pick its own. On Modal an H100 named here is that GPU exactly, never upgraded to an H200. Left out: picked by model size and method.",
+    "serve gpu": "The default GPU that serves a chat's model for scoring and use (Modal, RunPod): one name or a fallback list, e.g. L40S or H100. A chat may pick its own. Left out: the GPUs that hold the model, highest published peak first.",
+    "train gpu": "The default GPU that trains (Modal, RunPod): one name or a fallback list, e.g. H100. A chat may pick its own. On Modal an H100 named here is that GPU exactly, never upgraded to an H200. Left out: every GPU that holds the run is listed with its minutes and $, by published peak until two are measured, then by measured $ x minutes.",
     "watch": "Start a run by itself when this happens.",
 }
 ORDER = ("goal", "base model", "trainer", "models", "heldout", "eval cap", "promote", "data", "runtime",
@@ -122,7 +122,9 @@ class Trainfile:
     trainer: str = "tinker"
     framework: str = ""
     """Whose training loop runs on the trainer (``opentrain.recipes.frameworks``); empty: the trainer's own."""
-    base_model: str = "Qwen/Qwen3-8B"
+    base_model: str | None = None
+    """None until one is named (a ``base model`` line, or the chat's pick): anything that needs the model then says
+    so (``NO_BASE_MODEL``) instead of training or scoring a model nobody chose."""
     allowed_models: tuple[str, ...] = ()
     """Base models a chat may train; empty: any."""
     chosen: bool = True
@@ -134,10 +136,10 @@ class Trainfile:
     watch: Watch | None = None
     serve: str | None = None
     serve_gpu: str | None = None
-    """The GPU(s) that serve the model, in order of preference (``L40S or H100``); None: picked by model size.
+    """The GPU(s) that serve the model, in order of preference (``L40S or H100``); None: the GPUs that hold it, highest published peak first.
     ``serve_gpus`` gives the list."""
     train_gpu: str | None = None
-    """The GPU(s) that train, in order of preference (``H100``); None: picked by model size and method."""
+    """The GPU(s) that train, in order of preference (``H100``); None: every GPU that holds the run, by published peak until two are measured, then by measured $ x minutes."""
     provider: str | None = None
     """For the direct runtime: an OpenAI-compatible base URL or a named provider."""
     path: str | None = None
@@ -179,7 +181,7 @@ def data_may_leave(text: str) -> bool:
 
 
 def gpu_list(text: str) -> list[str]:
-    """``L40S or H100`` / ``H100, A100-80GB`` / ``l40s`` -> Modal's GPU names, checked against the ones
+    """``L40S or H100`` / ``H100, A100-80GB`` / ``l40s`` / ``H200:2`` -> Modal's GPU names, checked against the ones
     OpenTrain can price (``modal_backend.RATES``)."""
     from opentrain.recipes.backends.modal_backend import RATES
 
@@ -189,7 +191,12 @@ def gpu_list(text: str) -> list[str]:
         part = part.strip()
         if not part:
             continue
+        part, _, count = part.partition(":")  # H100:2: two of them in one container
         name = known.get(part.upper().removeprefix("NVIDIA").strip().replace(" ", "-"))
+        if name and count:
+            if count.strip() not in ("1", "2", "4", "8"):
+                raise TrainfileError(f"serve gpu: {part}:{count} - a count is 1, 2, 4 or 8")
+            name = name if count.strip() == "1" else f"{name}:{count.strip()}"
         if name is None:
             raise TrainfileError(f"serve gpu: {part!r} is not a GPU OpenTrain knows. Known: {', '.join(RATES)} "
                                  "(one name, or a fallback list like 'L40S or H100')")
@@ -297,7 +304,7 @@ def parse(text: str, path: str | None = None) -> Trainfile:
     if "watch" in raw:
         kw["watch"] = _watch(raw["watch"])
     tf = Trainfile(**kw)
-    if "base model" in raw and not tf.allows(tf.base_model):  # the built-in default is only the CLI's
+    if tf.base_model and not tf.allows(tf.base_model):
         raise TrainfileError(f"base model {tf.base_model!r} is not one of the allowed models ({raw['models']})")
     return tf
 
@@ -343,7 +350,7 @@ def for_project(directory: Path) -> Trainfile:
         from dataclasses import replace
 
         tf = replace(tf, trainer=ready_trainer())
-    if "base model" not in tf.raw and not tf.allows(tf.base_model):  # the default must keep the models rule too
+    if not tf.base_model and len(tf.allowed_models) == 1:  # the one model the rules allow: chosen, not guessed
         from dataclasses import replace
 
         tf = replace(tf, base_model=tf.allowed_models[0])
@@ -352,7 +359,7 @@ def for_project(directory: Path) -> Trainfile:
 
 def chat_choice(project: Any, session_id: str | None) -> dict[str, str]:
     """The trainer, base model and GPUs a chat chose (a subagent shares its parent's); empty before it chooses.
-    A GPU of ``auto`` means picked by model size, whatever the Trainfile's default."""
+    A GPU of ``auto`` means none chosen (the GPUs that hold it, in hardware.options' order), whatever the Trainfile's default."""
     if not session_id:
         return {}
     try:
@@ -387,7 +394,12 @@ def for_chat(project: Any, session_id: str | None) -> Trainfile:
 
 
 AUTO_GPU = ("auto", "default", "by size", "by model size")
-"""A chat's GPU choice that means: picked by model size (it overrides the Trainfile's default)."""
+"""A chat's GPU choice that means: none chosen, the GPUs that hold it in hardware.options' order (it overrides the Trainfile's
+default)."""
+
+
+NO_BASE_MODEL = ("no base model is chosen: in a chat, `recipe design` picks it; on the command line, name it with a "
+                 "`base model` line in the Trainfile")
 
 
 NOT_CHOSEN = ("no recipe yet: `recipe design` first. It researches the model, the data, the method and the eval "

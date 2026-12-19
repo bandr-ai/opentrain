@@ -1,14 +1,13 @@
-"""Why a job failed, what to do about it, and when a full run must wait for a smoke run.
+"""Why a job failed, what to do about it, and what a smoke run measured.
 
 A failed training, sampling or eval job is read once, from its own error and then its log: a known crash,
 out-of-memory or a refusal anywhere names the kind of failure (a later "step 503" or a retry warning does not hide
-it); otherwise the newest line that matches a known sign does. Each kind has one fixed note (what to change, and
-to reproduce cheaply before paying for the full run again). Nothing here guesses past the evidence: a log that
+it); otherwise the newest line that matches a known sign does. Each kind has one fixed note (what to look at or change). Nothing here guesses past the evidence: a log that
 matches no sign is ``other``, with the generic note.
 
 ``SMOKE_STEPS``: a smoke run is the real run with only its length cut (same GPU, batch and sequence length),
-so out-of-memory, a bad column or a wrong package shows in a few cents instead of a full run. After two
-failed full runs in a chat, the next full run waits until a smoke run has passed (``smoke_gate``).
+so out-of-memory, a bad column or a wrong package shows in a few cents instead of a full run. After failed full
+runs in a row, ``smoke_gate`` says so with their kinds, as advice: what runs next is the agent's call.
 """
 
 from __future__ import annotations
@@ -54,12 +53,18 @@ SIGNS: list[tuple[str, str]] = [
                r"No matching distribution|version (?:conflict|mismatch)|requires [\w.-]+\s*[<>=]="),
     ("data", r"KeyError|JSONDecodeError|no training (?:set|rows|examples)|empty (?:dataset|training set)|"
              r"column|could not render|missing (?:field|key|messages)|ValueError: .*(?:format|shape|field)"),
-    ("timeout", r"stopped at its timeout|timed? ?out|Timeout|FunctionTimeoutError|time cap|deadline exceeded|"
-                r"max(?:imum)? runtime"),
+    # a connection error's own "Deadline exceeded" or "timed out" is a lost link (``connection``), not a time cap
+    ("timeout", r"^(?!.*(?:\bConnection\w*Error\b|ConnectTimeout))"
+                r".*(?:stopped at its timeout|timed? ?out|Timeout|FunctionTimeoutError|time cap|deadline exceeded|"
+                r"max(?:imum)? runtime)"),
     ("cold_start", r"did not come up|waiting for the model|never answered|cold start|no attempt reached the model|"
                    r"not among \["),
-    ("infrastructure", r"connection (?:reset|refused|aborted)|ECONNRESET|Name or service not known|" +
-                       _HTTP + r"50[0234]\b|\b50[234] (?:Server Error|Bad Gateway|Service Unavailable|Gateway)|"
+    # the link to the provider dropped: the run did not fail on its own
+    ("connection", r"\bConnection(?:Reset|Refused|Aborted)?Error\b|ConnectTimeout|RemoteDisconnected|"
+                   r"connection (?:reset|refused|aborted|lost|closed|dropped)|lost (?:the )?connection|ECONNRESET|"
+                   r"ECONNREFUSED|Name or service not known|Temporary failure in name resolution|"
+                   r"StreamTerminatedError|\bUNAVAILABLE\b.*(?:grpc|stream|connect)"),
+    ("infrastructure", _HTTP + r"50[0234]\b|\b50[234] (?:Server Error|Bad Gateway|Service Unavailable|Gateway)|"
                        r"Bad Gateway|Service Unavailable|preempt|container (?:exited|failed)|worker (?:died|lost)|"
                        r"server restarted"),
 ]
@@ -72,7 +77,8 @@ OOM_LADDER = [
     "keep gradient checkpointing on (OpenTrain's loops turn it on; a custom command must too)",
     "for rejection, OPD and RL: lower the sampler's share, `vllm_memory` (0.3 → 0.25 → 0.2), and `max_model_len` "
     "only down to the longest prompt plus the answer cap",
-    "the next GPU up in the trainer's list (`gpu` in the settings, e.g. L40S → A100-80GB → H100)",
+    "a GPU with more memory (`gpu` in the settings; `train_estimate` lists each GPU that holds the run, with its "
+    "minutes and $)",
 ]
 """In order; stop at the first that fits. Never shorten the inputs or the answer cap, never switch the method:
 each would make the run that succeeds a run of something else."""
@@ -89,15 +95,15 @@ FIXES: dict[str, str] = {
                    "refused one as untrusted. They are not needed: set USE_HUB_KERNELS=0 and HF_HUB_DISABLE_KERNELS=1 "
                    "where the model loads and run again. job_command sets them for the command itself; a Modal (or "
                    f"other remote) image needs `{SAFE_ENV_CODE}`. OpenTrain's own images already set both.",
-    "oom": "Out of memory. Work down the ladder, one rung per smoke run: " + "; then ".join(OOM_LADDER) + ".",
+    "oom": "Out of memory. Ways down the memory ladder: " + "; then ".join(OOM_LADDER) + ".",
     "refused": "The server refused it (the plan, sealed data). A refusal does not change on retry: say what "
                "was refused and why, and change the plan with the person if the work needs it.",
     "auth": "A key or permission was refused. It does not change on retry: check which service, endpoint and key "
             "the job used (`status`), fix that, then try once more.",
     "import": "The trainer's packages do not match what the code calls. Read the failing line and the versions the "
-              "job logged at start, pin or bump that package, then a smoke run before the full run.",
+              "job logged at start, pin or bump that package.",
     "data": "The rows do not have the shape the method needs. Check them against the method (messages for SFT, "
-            "prompts and a grader that runs in the loop for RL), rebuild with `data_build`, then a smoke run.",
+            "prompts and a grader that runs in the loop for RL), rebuild with `data_build`.",
     "timeout": "The run hit its time cap. Estimate its wall clock with the cold start; resume from its last save, "
                "pick a faster GPU, or ask for a longer cap. Do not cut the data or the inputs to make it fit.",
     "server_crash": "The model server's own code failed while starting, before the model ran. A retry or a longer "
@@ -108,11 +114,19 @@ FIXES: dict[str, str] = {
                   "choosing: steady progress (downloading, loading weights, capturing graphs) means it was slow, so "
                   "retry once with a longer wait or a warm server; an error or traceback there means it broke, and "
                   "waiting longer will not help; no lines at all means nothing is known yet, so say that.",
+    "connection": "The connection between this machine and the provider dropped (the network or the provider's "
+                  "client), not the run's own code, data or time cap. Rerun it unchanged; if it was cut part-way, "
+                  "resume from its last save. If the provider's CLI can launch detached (e.g. `modal run "
+                  "--detach`), a dropped client then no longer stops the remote work. If it drops again, check the "
+                  "network and the provider's status and say so.",
+    "own_code": "The command's own inline code (a `python -c` or a heredoc in the command) failed, not the data or "
+                "the run: read its failing line. A missing key there usually means what it parsed (often a tool's "
+                "own output, such as a CLI's --json) has other fields than assumed: print what it parsed, then fix "
+                "the lookup.",
     "infrastructure": "The provider or the network failed, not the run. Retry once; if it fails the same way again, "
                       "check the provider's status and say so.",
     "other": "Read the failing line in the log before changing anything.",
 }
-CHEAP_FIRST = " Reproduce it cheaply (a smoke run) before paying for the full run again."
 
 
 def classify(lines: list[str], error: str | None = None) -> dict[str, str]:
@@ -120,24 +134,39 @@ def classify(lines: list[str], error: str | None = None) -> dict[str, str]:
     (a known crash, out of memory, a refusal, the job's own limit) wins wherever it is; otherwise the newest
     line that matches a sign does."""
     for source in ((error or "").splitlines(), lines):
-        hits = []  # (rank, line), newest line first
-        for line in reversed(source):
-            rank = next((i for i, (_, rx) in enumerate(_SIGNS) if line.strip() and rx.search(line)), None)
+        hits = []  # (rank, kind, line), newest line first
+        for i in range(len(source) - 1, -1, -1):
+            line = source[i]
+            rank = next((r for r, (_, rx) in enumerate(_SIGNS) if line.strip() and rx.search(line)), None)
             if rank is not None:
-                hits.append((rank, line))
+                kind = _SIGNS[rank][0]
+                if kind == "data" and _inline_exception(source, i):  # the command's own glue, not the rows
+                    kind = "own_code"
+                hits.append((rank, kind, line))
         if hits:
-            decisive = [h for h in hits if _SIGNS[h[0]][0] in DECISIVE]
-            rank, line = min(decisive, key=lambda h: h[0]) if decisive else hits[0]
-            kind = _SIGNS[rank][0]
+            decisive = [h for h in hits if h[1] in DECISIVE]
+            _, kind, line = min(decisive, key=lambda h: h[0]) if decisive else hits[0]
             return {"kind": kind, "evidence": line.strip()[:300], "fix": _fix(kind)}
     tail = next((ln.strip() for ln in [*(error or "").splitlines()[::-1], *lines[::-1]] if ln.strip()), "")
     return {"kind": "other", "evidence": tail[:300], "fix": _fix("other")}
 
 
+_INLINE_FRAME = re.compile(r'^\s*File "<(?:string|stdin)>", line \d+')
+"""A traceback frame of code given inline (``python -c "..."``, a heredoc on stdin), not a file."""
+
+
+def _inline_exception(lines: list[str], i: int) -> bool:
+    """Line ``i`` is the exception a traceback ends in, and that traceback's innermost frame is inline code."""
+    if not _EXC.match(lines[i].strip()):
+        return False
+    for j in range(i - 1, max(-1, i - 6), -1):
+        if lines[j].strip().startswith("File "):
+            return bool(_INLINE_FRAME.match(lines[j]))
+    return False
+
+
 def _fix(kind: str) -> str:
-    return FIXES[kind] + ("" if kind in ("refused", "auth", "server_crash", "flashinfer", "hub_kernels",
-                                         "ungraded")
-                          else CHEAP_FIRST)
+    return FIXES[kind]
 
 
 def note(failure: dict[str, str] | None, said: str = "") -> str | None:
@@ -159,9 +188,9 @@ def smoke_passed(job: dict[str, Any]) -> bool:
 
 
 def smoke_gate(jobs: list[dict[str, Any]]) -> str | None:
-    """Why the next full training run must wait for a smoke run, or None. ``jobs``: this chat's training jobs.
-    Two full runs that failed in a row (a refusal or a cancel does not count) and no passing smoke run since
-    the last of them: the next full run waits."""
+    """Advice, never a refusal: the facts when full training runs failed in a row (a refusal or a cancel does
+    not count) with no passing smoke run since, or None. ``jobs``: this chat's training jobs. Whether a smoke
+    run comes next is the agent's call (it may already know the fix)."""
     runs = sorted((j for j in jobs if j.get("kind") == "train"), key=lambda j: (j.get("time") or {}).get("created", 0))
     failed: list[dict[str, Any]] = []
     for j in runs:
@@ -176,9 +205,8 @@ def smoke_gate(jobs: list[dict[str, Any]]) -> str | None:
     if len(failed) < 2:
         return None
     kinds = ", ".join(dict.fromkeys((j.get("failure") or {}).get("kind", "other").replace("_", " ") for j in failed))
-    return (f"{len(failed)} training runs in this chat failed in a row ({kinds}), with no smoke run passing since. "
-            f"Run the same call with smoke=true first: {SMOKE_STEPS} steps on the same GPU, batch and sequence "
-            "length, a few cents. A full run goes ahead once it passes.")
+    return (f"{len(failed)} full training runs in this chat failed in a row ({kinds}), with no smoke run passing "
+            f"since. A smoke run (smoke=true) is {SMOKE_STEPS} steps on the same GPU, batch and sequence length.")
 
 
 STEP = re.compile(r"\bstep (\d+)\s*/\s*(\d+)", re.IGNORECASE)
@@ -208,9 +236,10 @@ def seconds_per_step(clock: dict[str, Any] | None) -> float | None:
 
 def smoke_result(job: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
     """What a finished smoke run says: speed (the worker's own clock when it reports one), memory when the trainer
-    reports it, and whether the loss is sane."""
+    reports it, and whether every loss is a finite number (no ratio of losses: zero and negative losses are normal
+    for some objectives)."""
     losses = [p[1] for p in job.get("curve") or [] if isinstance(p[1], (int, float))]
-    sane = bool(losses) and all(math.isfinite(x) for x in losses) and losses[-1] <= losses[0] * 1.5
+    sane = bool(losses) and all(math.isfinite(x) for x in losses)
     rt = status.get("runtime") or job.get("runtime") or {}
     seen = observe(job) or {}
     out = {"seconds_per_step": seen.get("seconds_per_step") or seconds_per_step(job.get("steps_seen")),
@@ -220,6 +249,8 @@ def smoke_result(job: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
            "gpu": status.get("gpu") or rt.get("device"),
            **{k: seen[k] for k in ("tokens_per_s", "utilization") if seen.get(k) is not None}}
     out["passed"] = status.get("state") == "succeeded" and (sane or not losses)
+    if notes := loss_notes(job):  # a note beside the verdict, never a reason to fail
+        out["loss_note"] = "; ".join(w["text"] for w in notes)
     return out
 
 
@@ -228,8 +259,9 @@ def smoke_note(result: dict[str, Any]) -> str:
     mem = f", peak memory {result['peak_memory_gb']} GB" if result.get("peak_memory_gb") else ""
     loss = (f", loss {result['loss_first']:.3f} → {result['loss_last']:.3f}" if result.get("loss_last") is not None
             else "")
-    verdict = "passed: the full run may go ahead" if result.get("passed") else "did not pass: fix this before the full run"
-    return f"Smoke run {verdict} ({sps}{mem}{loss})."
+    verdict = "passed (it ran, every loss finite)" if result.get("passed") else "did not pass (it failed, or a loss was not finite)"
+    note = f" Note: {result['loss_note']}." if result.get("loss_note") else ""
+    return f"Smoke run {verdict} ({sps}{mem}{loss}).{note}"
 
 
 # ------------------------------------------------------------------ quiet failures while a job runs
@@ -240,7 +272,8 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
     now = now or time.time()
     out: list[dict[str, str]] = []
     moved = job.get("moved_at") or (job.get("time") or {}).get("started") or now
-    if now - moved > QUIET_MINUTES * 60:
+    # a command that finished is not quiet: what it left up on the provider is said apart (``remote_up``)
+    if now - moved > QUIET_MINUTES * 60 and not job.get("command_done_at"):
         out.append({"kind": "quiet", "text": f"no new step, loss or progress for {int((now - moved) // 60)} min"})
     loss = status.get("loss")
     curve = [p[1] for p in job.get("curve") or [] if isinstance(p[1], (int, float))]
@@ -250,17 +283,89 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
         head, tail = sum(curve[:5]) / 5, sum(curve[-5:]) / 5
         if math.isfinite(head) and tail > head * 1.2:
             out.append({"kind": "loss_rising", "text": f"loss rising: {head:.3f} at the start → {tail:.3f} lately"})
-    out += overruns(job, status.get("cost_usd") or job.get("cost_usd"))
+    if not (isinstance(loss, (int, float)) and not math.isfinite(loss)):
+        out += loss_notes(job)
+    out += overruns(job, status.get("cost_usd") or job.get("cost_usd"), status.get("spend_limit_usd"))
     if not is_smoke(job):
         started = (job.get("time") or {}).get("started")
         if job.get("backend_job") and started is not None:  # a trainer's job gets the time alert a command has (command.py)
-            out += over_time(job.get("estimate_minutes"), now - started)
+            out += over_time(job.get("estimate_minutes"), now - started, status.get("spend_limit_usd"))
         # any job that measures its pace: trainer, command, local
         out += forecast(job, observe(job, now), now, spent=status.get("cost_usd") or job.get("cost_usd"))
     saved, every = status.get("last_save_at"), status.get("save_every_s")
     if isinstance(saved, (int, float)) and isinstance(every, (int, float)) and now - saved > 2 * every:
         out.append({"kind": "saves_stopped", "text": f"no save for {int((now - saved) // 60)} min (every "
                                                     f"{int(every // 60)} min expected)"})
+    return out
+
+
+NEAR_ZERO_LOSS = 0.1
+"""A next-token loss is the mean negative log-probability of each right token, so a loss L means the model already
+gives the right token about exp(-L) of its probability: below 0.1 that is over 90% before training, and the rows
+have little left to teach (the answer in the prompt, rows the base model already writes, a mask that leaves only
+easy tokens). The one fixed number here, derived from what the loss means rather than from any model or task."""
+FLAT_SHARE = 0.05
+"""A curve is flat when its start-to-end change is within its own step-to-step noise and under this share of
+where it started: what is left after the noise is too small to call learning."""
+FLAT_AFTER = 10
+"""Loss readings past the warm-up before a curve is judged flat (as for a rising loss): fewer cannot tell a trend
+from noise."""
+WARMUP_SHARE = 0.2
+"""The first share of a run (of its planned steps; of its readings when the plan is unknown) is not judged for
+flatness: while the learning rate warms up the loss may not move yet."""
+
+
+def curve_losses(job: dict[str, Any]) -> tuple[list[float], list[float] | None]:
+    """A job's loss readings and, when its curve knows them, how far into the run each was (0..1)."""
+    pts = [p for p in job.get("curve") or [] if isinstance(p[1], (int, float))]
+    progress = [float(p[0] or 0) for p in pts]
+    return [p[1] for p in pts], (progress if any(x > 0 for x in progress) else None)
+
+
+def loss_notes(job: dict[str, Any]) -> list[dict[str, str]]:
+    """``teaches_little`` for a job's curve when its loss can be a next-token loss: not for a run with a reward
+    curve, one whose own logs show rewards or KL (``rl_like``), or one whose chat designed a method other than
+    SFT (``design_method``)."""
+    if job.get("rl_like") or job.get("reward_curve") or (job.get("design_method") or "sft") != "sft":
+        return []
+    losses, progress = curve_losses(job)
+    return teaches_little(losses, job.get("method"), progress)
+
+
+def teaches_little(losses: list[float], method: str | None = None,
+                   progress: list[float] | None = None) -> list[dict[str, str]]:
+    """Signs the training loss says the data teaches little: it starts near zero, or it stays flat past the
+    warm-up (``WARMUP_SHARE``; judged against the curve's own noise, ``FLAT_SHARE``). A note for the agent, never
+    a stop. Only for a next-token loss: an RL method's loss, or any curve with a negative value, is not one, and
+    nothing is said. ``progress``: how far into the run each reading was, when known."""
+    if method not in (None, "", "sft") or not losses or any(not math.isfinite(x) or x < 0 for x in losses):
+        return []
+    out: list[dict[str, str]] = []
+    k = min(3, len(losses))
+    head = sum(losses[:k]) / k
+    if len(losses) >= 2 and head < NEAR_ZERO_LOSS:
+        out.append({"kind": "loss_near_zero",
+                    "text": f"training loss starts at {head:.3f}: if it is a next-token loss, the model already "
+                            f"gives the right tokens about {math.exp(-head):.0%} of their probability before "
+                            "training, so these rows teach little. Look at a few rows (is the answer in the prompt? "
+                            "does the base model already write them? are only easy tokens trained?)"})
+    if progress is not None and len(progress) == len(losses):
+        later = [x for x, at in zip(losses, progress) if at >= WARMUP_SHARE]
+    else:
+        later = losses[int(len(losses) * WARMUP_SHARE) or 1:] if len(losses) >= 2 * FLAT_AFTER else []
+    if len(later) >= FLAT_AFTER:
+        third = max(3, len(later) // 3)
+        first, last = sum(later[:third]) / third, sum(later[-third:]) / third
+        steps = sorted(abs(b - a) for a, b in zip(later, later[1:]))
+        noise = steps[len(steps) // 2]
+        change = abs(first - last)
+        if first > 0 and change <= noise and change < FLAT_SHARE * first:
+            out.append({"kind": "loss_flat",
+                        "text": f"training loss is flat past the warm-up: {first:.3f} over {third} readings, "
+                                f"{last:.3f} over the last {third}, a change within its own step-to-step noise "
+                                f"({noise:.3f}) and under {FLAT_SHARE:.0%} of where it was. If it is a next-token "
+                                "loss, the data may teach little, or the learning rate or the loss mask leaves "
+                                "nothing to learn"})
     return out
 
 
@@ -419,9 +524,10 @@ def _passed(start: tuple[float, ...], ratio: float) -> float | None:
     return m
 
 
-def over_time(expected_minutes: Any, seconds: float) -> list[dict[str, str]]:
+def over_time(expected_minutes: Any, seconds: float, stops_at: Any = None) -> list[dict[str, str]]:
     """The run-time alert a paid job has reached against what it was expected to take: the highest multiple
-    passed, each its own kind so each is said once. It never stops the job: only the person does."""
+    passed, each its own kind so each is said once. It never stops the job: only the person does, or the spend
+    limit they set (``stops_at``, ``_until``)."""
     if not (isinstance(expected_minutes, (int, float)) and expected_minutes > 0):
         return []
     m = _passed(LATE, seconds / (expected_minutes * 60))
@@ -430,25 +536,36 @@ def over_time(expected_minutes: Any, seconds: float) -> list[dict[str, str]]:
     took = f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
     return [{"kind": f"over_time_{m:g}x",
              "text": f"it has run {took}, past {'its' if m == 1 else f'{m:g}x its'} expected {expected_minutes:g} "
-                     "min, and it keeps running (and billing). Tell the person what it has cost, whether it is "
-                     "still making progress, and that it runs until they say stop"}]
+                     f"min, and it keeps running (and billing){_until(stops_at)}. Tell the person what it has cost, "
+                     "whether it is still making progress, and that it runs until they say stop"
+                     + (" or it reaches that limit" if isinstance(stops_at, (int, float)) else "")}]
 
 
-def over_estimate(est: Any, cost: Any) -> list[dict[str, str]]:
+def _until(stops_at: Any) -> str:
+    """How long a job past its estimate keeps running: until the person stops it, or, for a run that stops itself
+    under their spend limit, until the chat's work reaches it: at most what the chat had left under it when the run
+    started (``stops_at``; None: no limit), less when the chat's other running work spends it first."""
+    if not isinstance(stops_at, (int, float)):
+        return ""
+    return (f" until this chat's work reaches the person's spend limit (at most the ${stops_at:.2f} this chat had left "
+            "under it when the run started, less if its other running work spends it), then saves and stops")
+
+
+def over_estimate(est: Any, cost: Any, stops_at: Any = None) -> list[dict[str, str]]:
     """The overrun warning ``cost`` has reached against ``est``: the highest multiple passed, each multiple a kind
-    of its own so each is said once."""
+    of its own so each is said once. ``stops_at``: the spend the run stops itself at (``_until``)."""
     if not (isinstance(est, (int, float)) and est > 0 and isinstance(cost, (int, float))):
         return []
     m = _passed(OVER, cost / est)
     if m is None:
         return []
     return [{"kind": f"over_estimate_{m:g}x",
-             "text": f"it has cost ${cost:.2f}, more than {m:g}x its ${est:.2f} estimate, and it keeps running. "
+             "text": f"it has cost ${cost:.2f}, more than {m:g}x its ${est:.2f} estimate, and it keeps running{_until(stops_at)}. "
                      "Tell the person, with whether the run is still improving, so they can decide whether to let "
                      "it finish"}]
 
 
-def over_plan_step(job: dict[str, Any], cost: Any) -> list[dict[str, str]]:
+def over_plan_step(job: dict[str, Any], cost: Any, stops_at: Any = None) -> list[dict[str, str]]:
     """A rerun of a planned step, against what the person approved for that step: what all its runs have cost
     together (``plan_prior_usd``: the earlier runs, set when the rerun joined the plan)."""
     est, prior = job.get("plan_estimate_usd"), float(job.get("plan_prior_usd") or 0.0)
@@ -461,13 +578,14 @@ def over_plan_step(job: dict[str, Any], cost: Any) -> list[dict[str, str]]:
     runs = int(job.get("plan_runs") or 1)
     return [{"kind": f"plan_step_over_{m:g}x",
              "text": f"this planned step has now cost ${total:.2f} over {runs} runs, more than {m:g}x the "
-                     f"${est:.2f} the person approved for it, and this run keeps going. Tell the person, with why "
-                     "it was run again and whether it is improving, so they can decide"}]
+                     f"${est:.2f} the person approved for it, and this run keeps going{_until(stops_at)}. Tell the "
+                     "person, with why it was run again and whether it is improving, so they can decide"}]
 
 
-def overruns(job: dict[str, Any], cost: Any) -> list[dict[str, str]]:
-    """Every money alert a job's cost has reached: against its own estimate, and for a rerun, its step's."""
-    return over_estimate(job.get("estimate_usd"), cost) + over_plan_step(job, cost)
+def overruns(job: dict[str, Any], cost: Any, stops_at: Any = None) -> list[dict[str, str]]:
+    """Every money alert a job's cost has reached: against its own estimate, and for a rerun, its step's.
+    ``stops_at``: the spend a run stops itself at under the person's limit (``_until``)."""
+    return over_estimate(job.get("estimate_usd"), cost, stops_at) + over_plan_step(job, cost, stops_at)
 
 
 def where(job: dict[str, Any]) -> str:
@@ -520,13 +638,43 @@ _LAST_EXC = re.compile(r"^(?:[\w.]+\.)?[A-Z]\w*(?:Error|Exception): (?!\s*[-\d.e
 """Python's last traceback line alone ("ValueError: bad shape"), not a metric ("MeanSquaredError: 0.12")."""
 
 
+_HARMLESS = re.compile(r"^Exception ignored\b|^Error in atexit\._run_exitfuncs:")
+"""Python's own heading for an error it printed and then ignored: in a ``__del__`` or an atexit callback at
+interpreter shutdown (common in vLLM, torch and wandb teardown). The process exits as it would have anyway."""
+_CHAINED = re.compile(r"^(?:During handling of the above exception|The above exception was the direct cause)")
+
+
+def _without_harmless(lines: list[str]) -> list[str]:
+    """``lines`` (non-empty) less every traceback Python printed under an "Exception ignored" heading: the
+    heading, its traceback and frames, and its exception line (with any exceptions chained to it)."""
+    out, i = [], 0
+    while i < len(lines):
+        if not _HARMLESS.match(lines[i].strip()):
+            out.append(lines[i])
+            i += 1
+            continue
+        i += 1
+        while i < len(lines):
+            if lines[i].strip().startswith("Traceback (most recent call last)"):
+                i += 1
+            while i < len(lines) and lines[i][:1].isspace():  # its frames and their source lines
+                i += 1
+            i += 1  # its exception line
+            if i < len(lines) and _CHAINED.match(lines[i].strip()):
+                i += 1
+                continue
+            break
+    return out
+
+
 def crash_in_log(lines: list[str], window: int = 40) -> str | None:
     """The exception a log ends in, or None. A job whose process exited 0 can still have crashed: a script that
     catches its own error, or one piped through ``tee``. Only a crash near the end counts (within ``window``
     non-empty lines), so a retried error earlier in a run that then went on is not mistaken for the outcome. A
     tail cut short (``| tail -5``) still counts: frames without their header, a lone last exception line, or
-    the OOM killer's ``Killed``."""
-    tail = [x for x in clean(lines) if x.strip()][-window:]
+    the OOM killer's ``Killed``. A traceback Python printed and ignored ("Exception ignored in: ...", an
+    atexit callback's) is not a crash: the run had ended as it would have."""
+    tail = _without_harmless([x for x in clean(lines) if x.strip()])[-window:]
     starts = [i for i, x in enumerate(tail) if _TRACEBACK.search(x)]
     if not starts:
         last = next((x.strip() for x in reversed(tail[-2:]) if _LAST_EXC.match(x.strip())), None)

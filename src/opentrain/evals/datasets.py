@@ -11,12 +11,14 @@ seeing a held-out prompt or answer. The same code runs on training rows (``split
 quick look at a model's outputs, which may be shown.
 
 A row that never reached a verdict about the model (the model's server failed, the completion or the
-judge errored) is ungraded: it keeps its error, has no score, and is left out of every mean and pass
-rate, counted on its own. A cancelled eval is not saved: its rows are not a result.
+judge could not be reached or gave no score, a script grader crashed) is ungraded: it keeps its error, has no
+score, and is left out of both scores and every comparison. ``grader_errors`` counts the rows the grader itself
+failed on, apart from the rest (``errors``): a crash may be the answer or the grader's own setup, and the record
+says which rows and the error, never which it was. ``errors_note`` says how each kind was treated. A cancelled eval is not saved: its rows are not a result.
 
 The gate (``decide``) compares a candidate with the baseline on the held-out rows both graded, by the bar the
-Trainfile's promote line sets (``opentrain.evals.rule``): by default a mean at least 5 points higher that
-the paired test (exact for pass/fail rows: fixed against regressed) says chance gives at most 1 time in 20,
+Trainfile's promote line sets (``opentrain.evals.rule``): by default any higher mean (a size floor only when the person set
+one) that the paired test (exact for pass/fail rows: fixed against regressed) says chance gives at most 1 time in 20,
 split over the versions tried on these rows in this chat; regressions are weighed by that test unless the Trainfile says no
 row may regress. It needs enough graded rows to mean anything (``OPENTRAIN_MIN_HELDOUT``), both models answered
 the same way where they could have been (``mixed_paths``), and training data free of held-out text.
@@ -31,6 +33,7 @@ dataset, whatever settings each ran with: no best of many. The first held-out ev
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -44,8 +47,9 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
 
-from opentrain.data.datasets import DatasetError, Datasets, norm_text, prompt_of, prompt_text, reference_of, with_system
-from opentrain.evals.graders import DEFAULT_JUDGE, Grade, GraderError, fingerprint, grade, is_script
+from opentrain import jsonl
+from opentrain.data.datasets import DatasetError, Datasets, prompt_of, prompt_text, reference_of, with_system
+from opentrain.evals.graders import DEFAULT_JUDGE, Grade, GraderError, JudgeUnavailable, fingerprint, grade, is_script
 from opentrain.kernel.complete import (
     THINK_OPEN,
     Completion,
@@ -222,20 +226,22 @@ def admit(state: Path, directory: Path, dataset: str, split: str = "heldout") ->
     # How every model answers this dataset, recorded with each eval: the base and a trained version get
     # the same settings, so a change in score or tokens is the model's, not the settings'.
     return {"inference": settings(meta.get("inference")), "grader": spec, "grader_fp": fingerprint(spec, directory),
-            "system": meta.get("system"), "heldout_sha": ds.heldout_hash(dataset) if split == "heldout" else None}
+            "system": meta.get("system"), "heldout_sha": ds.heldout_hash(dataset) if split != "train" else None}
 
 
 def run(state: Path, directory: Path, dataset: str, target: str, *, split: str = "heldout", limit: int | None = None,
         judge_model: str | None = None, meter: Meter | None = None,
         progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
         ids: list[str] | None = None, batched: bool | None = None,
-        admitted: dict[str, Any] | None = None, session_id: str | None = None) -> dict[str, Any]:
+        admitted: dict[str, Any] | None = None, session_id: str | None = None,
+        serve_gpus: list[str] | None = None) -> dict[str, Any]:
     """Answer and grade ``target`` on the dataset's rows and save the eval. An open model on Modal answers every
     row in one batch (``batched``: None picks that when it can, False sends rows to its server one request
     each); any other model gets ``concurrency`` requests at once. Either way the answers are graded here, and
     the eval stops early (nothing saved) when it is cancelled, its server is down or stops answering, or it runs
     past its deadline. It runs with ``admitted`` (``admit`` when it was started): a job that waited runs with what
-    was admitted, and fails if the grader, system prompt or held-out rows changed while it waited."""
+    was admitted, and fails if the grader, system prompt or held-out rows changed while it waited. ``serve_gpus``:
+    the chat's ``serve gpu``, which a batch on Modal starts on."""
     from opentrain.data.datasets import reference_hash
 
     ds = Datasets(state)
@@ -246,15 +252,28 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         raise DatasetError(f"{dataset} changed after this eval was admitted (its {', '.join(changed)}); start it "
                            "again so it runs on the dataset as it is now")
     conf = admitted or now
-    rows = ds.heldout_rows(dataset) if split == "heldout" else ds.rows(dataset)
+    rows = ds.heldout_rows(dataset) if split != "train" else ds.rows(dataset)
+    test = None
+    if split in ("practice", "final"):  # a frozen test's slice (``evals.frozen``): its rows, its hash checked
+        from opentrain.evals import frozen
+
+        test = frozen.check_unchanged(state, directory, dataset)
+        want = set(frozen.slice_ids(state, dataset, split))
+        rows = [r for r in rows if r["id"] in want]
+    sealed = split in ("heldout", "final")  # practice answers are the agent's to read; final ones stay sealed
+    stored = "heldout" if split == "final" else split  # the gate reads a final eval as a held-out one
     if ids:
         want = set(ids)
         rows = [r for r in rows if r["id"] in want]
+    of = len(rows)
     if limit and split == "train" and not ids and int(limit) < len(rows):
         step = len(rows) / int(limit)  # a look at training rows: spread across the set, not its head
         rows = [rows[int(i * step)] for i in range(int(limit))]
-    elif limit:
-        rows = rows[: int(limit)]  # held-out: the same first rows for every model, so they compare
+    elif limit and int(limit) < len(rows):
+        # held-out: the rows first in a fixed hash order of their ids, so every model gets the same rows (and a
+        # larger limit keeps them) spread across the file rather than its head, which may be sorted by label
+        keep = set(sorted((r["id"] for r in rows), key=lambda i: hashlib.sha256(i.encode()).hexdigest())[: int(limit)])
+        rows = [r for r in rows if r["id"] in keep]
     if not rows:
         raise DatasetError(no_rows_said(state, dataset, split))
     spec, held_sha, inference = conf["grader"], conf["heldout_sha"], conf["inference"]
@@ -267,9 +286,14 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     if batched and plan is None:
         raise DatasetError(f"{target} cannot be answered in one batch: that is for open models on Modal (modal/<id>, "
                            "a version trained there or registered with `ship register`); leave batched unset")
-    if split == "heldout":
+    if split != "train":
         _seal(state, directory, dataset, spec, inference)
     max_tokens = int(inference.get("max_tokens") or 2048)
+    from opentrain.kernel.complete import open_base
+    from opentrain.recipes.models import sampling_for
+
+    # greedy unless the dataset samples (thinking models loop under greedy decoding): recorded with the eval
+    decoding = sampling_for(open_base(target, state), inference.get("decoding"))
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     lock = threading.Lock()
     st: dict[str, Any] = {"done": 0, "streak": 0, "answered": None, "over": False, "gpu_usd": 0.0}
@@ -288,7 +312,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                 st["streak"], st["answered"] = 0, time.time()
             out.update(seconds=round(c.seconds, 3), tokens=c.output_tokens, cost=c.cost, answer=c.text)
             g: Grade = grade(spec, prompt_text(row), c.text, reference_of(row), directory=directory,
-                             default_model=judge_model, heldout_state=state if split == "heldout" else None)
+                             default_model=judge_model, heldout_state=state if sealed else None)
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=c.cost + g.cost)
             if split == "train":  # the reference this verdict was graded against, so a later edit makes it stale
                 out["ref"] = reference_hash(row)
@@ -301,7 +325,11 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                 if st["streak"] >= DOWN_AFTER and not down:
                     down.append(f"{target} stopped answering: {st['streak']} requests in a row got no answer ({exc})")
             out.update(score=None, passed=None, error=str(exc)[:300])
-        except (CompletionError, GraderError) as exc:  # no verdict about the model: ungraded, never a 0
+        except JudgeUnavailable as exc:  # the judge could not be reached or gave no score: left out of both
+            out.update(score=None, passed=None, error=str(exc)[:300])
+        except GraderError as exc:  # the grader failed on this answer: no verdict, counted apart, error kept
+            out.update(score=None, passed=None, error=str(exc)[:300], grader_error=True)
+        except CompletionError as exc:  # no answer from the model: ungraded, never a 0
             out.update(score=None, passed=None, error=str(exc)[:300])
         finally:
             if rid is not None:  # what the row cost is recorded whatever happened after it was paid for
@@ -315,7 +343,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
 
     def ask(row: dict[str, Any]) -> Completion:
         return complete(target, prompt_of(with_system(row, conf["system"])), state=state, max_tokens=max_tokens,
-                        thinking=inference.get("thinking"), probe=False)
+                        thinking=inference.get("thinking"), probe=False, sampling=decoding["params"])
 
     def why_stop(deadline: float, stall: float | None) -> str | None:
         """Why the eval must stop now, or None: a cancel, a server down, the deadline, no answer for too long."""
@@ -352,7 +380,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                 convs = [with_prompt(p, c) for c in convs]
             deadline = t0 + deadline_seconds(len(rows), BATCH_ROWS, max_tokens)
             futs, why = _batched(target, plan, rows, convs, inference, pool, one, st, meter,
-                                 deadline=deadline, why_stop=why_stop)
+                                 deadline=deadline, why_stop=why_stop, sampling=decoding["params"], gpus=serve_gpus)
         else:
             deadline = t0 + deadline_seconds(len(rows), workers, max_tokens)
             try:
@@ -386,8 +414,16 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                "mean_score": round(statistics.fmean(r["score"] for r in graded), 4),
                "errors": len(errors), "median_seconds": round(statistics.median(secs), 3) if secs else None,
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results) + st["gpu_usd"], 4),
-               "wall_seconds": round(time.time() - t0, 1)}
+               "wall_seconds": round(time.time() - t0, 1), **({"of_rows": of} if len(rows) < of else {})}
+    crashed = [r for r in errors if r.get("grader_error")]
+    summary["grader_errors"] = len(crashed)
     summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
+    if errors:
+        summary["errors_note"] = "; ".join(x for x in (
+            f"{len(crashed)} rows the grader failed on, left out of both scores (first error: "
+            f"{crashed[0]['error'][:160]})" if crashed else "",
+            f"{len(errors) - len(crashed)} got no verdict (no answer from the model, or no judge), left out of both"
+            if len(errors) > len(crashed) else "") if x)
     toks = [r["tokens"] for r in graded if r.get("tokens")]
     passed_toks = [r["tokens"] for r in results if r.get("tokens") and r.get("passed")]
     # what an answer costs in tokens (reasoning included): for goals like "same accuracy, fewer tokens"
@@ -397,44 +433,56 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         # the grader's code changed while rows were graded: which code gave which verdict is unknown, so none is saved
         raise DatasetError(f"{dataset}'s grader code changed while this eval ran; start it again so every verdict "
                            "comes from one version of the grader")
-    record = {"id": eid, "dataset": dataset, "target": target, "split": split, "grader": spec, "time": time.time(),
+    record = {"id": eid, "dataset": dataset, "target": target, "split": stored, "grader": spec, "time": time.time(),
+              **({"slice": split, "test": test["id"]} if test else {}),
+              **({"untrained": not is_version(target)} if test else {}),
               **({"session_id": session_id} if session_id else {}),  # the chat it ran in: the gate's tries
-              "inference": settings(inference),
+              "inference": settings(inference), "decoding": decoding,
               "answered": "one batch on Modal" if plan else f"{workers} requests at a time",
               "summary": summary, **({"heldout_sha": held_sha} if held_sha else {}),
               # the grader's code as well as its spec: a reward file edited in place makes these verdicts stale
               **({"grader_fingerprint": conf["grader_fp"]} if split == "train" else {}),  # the code that graded
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "seconds", "tokens", "error")}
                        | ({"ref": r["ref"]} if "ref" in r else {})
-                       | ({"reason": r.get("reason")} if split != "heldout" else {}) for r in results]}
+                       | ({"reason": r.get("reason")} if not sealed else {}) for r in results]}
+    save(state, record, results, sealed=sealed)
+    return record
+
+
+def save(state: Path, record: dict[str, Any], results: list[dict[str, Any]], *, sealed: bool) -> None:
+    """Write an eval's record (ids and numbers) and its answers: sealed ones where only OpenTrain reads them."""
+    eid = record["id"]
     _dir(state).mkdir(parents=True, exist_ok=True)
     (_dir(state) / f"{eid}.json").write_text(json.dumps(record, indent=1))
-    answers_dir = _sealed(state) if split == "heldout" else _dir(state) / "answers"
+    answers_dir = _sealed(state) if sealed else _dir(state) / "answers"
     answers_dir.mkdir(parents=True, exist_ok=True)
     with open(answers_dir / f"{eid}.jsonl", "w") as f:
         for r in results:
             f.write(json.dumps({"id": r["id"], "answer": r.get("answer"), "reason": r.get("reason"),
                                 "error": r.get("error")}, ensure_ascii=False) + "\n")
-    return record
 
 
 def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], convs: list[list[dict[str, str]]],
              inference: dict[str, Any], pool: ThreadPoolExecutor, one: Callable[..., dict[str, Any]],
              st: dict[str, Any], meter: Meter | None, *, deadline: float,
-             why_stop: Callable[[float, float | None], str | None]) -> tuple[list[Any], str | None]:
+             why_stop: Callable[[float, float | None], str | None],
+             sampling: dict[str, Any] | None = None, gpus: list[str] | None = None) -> tuple[list[Any], str | None]:
     """Answer every row in one batch on Modal (``modal_backend.batch_generate``) and hand each part of answers to
     ``one`` to be graded here as it arrives. Returns the rows' futures and why it stopped early (None: every row
     was answered). Only prompts go to Modal; references and grading stay here. The GPU's time is recorded as
-    running work before it starts and settled at what it ran."""
+    running work before it starts and settled at what it ran. ``gpus``: the chat's ``serve gpu``, tried in order."""
     from opentrain.recipes.backends import modal_backend as mb
-    from opentrain.recipes.models import serve_context
+    from opentrain.recipes.models import look_up, serve_context, turn_end_ids
 
+    look_up(plan["base"])  # its own context, read once from the Hub: vLLM refuses a longer one
     base, max_tokens = plan["base"], int(inference.get("max_tokens") or 2048)
     spec = {"base": base, "adapter": plan["adapter"], "max_tokens": max_tokens, "max_model_len": serve_context(base),
-            "chat_template_kwargs": template_kwargs(base, inference.get("thinking")), "chunk": BATCH_ROWS}
+            "chat_template_kwargs": template_kwargs(base, inference.get("thinking")), "chunk": BATCH_ROWS,
+            **({"sampling": sampling} if sampling else {}), **({"gpus": mb.serve_gpu(base, gpus)} if gpus else {}),
+            **({"stop_token_ids": stops} if (stops := turn_end_ids(base)) else {})}
     rid = None
     if meter is not None:
-        rid = meter.ledger.reserve(mb.eval_estimate(base, len(rows), max_tokens), f"{meter.what} (Modal GPU)",
+        rid = meter.ledger.reserve(mb.eval_estimate(base, len(rows), max_tokens, spec.get("gpus")), f"{meter.what} (Modal GPU)",
                                    meter.run_id)
     events: queue.Queue = queue.Queue()
 
@@ -452,7 +500,7 @@ def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], conv
     threading.Thread(target=carry(produce), daemon=True).start()
     futs: list[Any] = [None] * len(rows)
     got, started, app, why = 0, None, None, None
-    per_s = mb.rate(mb.eval_gpus(base))
+    per_s = mb.rate(mb.eval_gpus(base, gpus=spec.get("gpus")))
     stall = stall_seconds(max_tokens)
     try:
         while True:
@@ -510,7 +558,7 @@ def answers(state: Path, eval_id: str, *, sealed_ok: bool = False) -> list[dict[
     if rec["split"] == "heldout" and not sealed_ok:
         raise DatasetError("answers on held-out rows are sealed")
     p = (_sealed(state) if rec["split"] == "heldout" else _dir(state) / "answers") / f"{eval_id}.jsonl"
-    return [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()] if p.exists() else []
+    return jsonl.read(p)
 
 
 def get(state: Path, eval_id: str) -> dict[str, Any]:
@@ -547,13 +595,20 @@ def list_evals(state: Path, dataset: str | None = None, target: str | None = Non
 
 
 def settings(inference: dict[str, Any] | None) -> dict[str, Any]:
-    """How a model answered: the same for every model an eval compares (older evals recorded none: the defaults)."""
+    """How a model answered: the same for every model an eval compares (older evals recorded none: the defaults).
+    ``decoding`` only when it is not greedy (``sampled``: the model's own sampling settings with a fixed seed, or a
+    dict of them), so evals from before it was recorded, all greedy, still compare."""
     inference = inference or {}
-    return {"max_tokens": int(inference.get("max_tokens") or 2048), "thinking": bool(inference.get("thinking"))}
+    out = {"max_tokens": int(inference.get("max_tokens") or 2048), "thinking": bool(inference.get("thinking"))}
+    if inference.get("decoding") not in (None, "", "greedy"):
+        out["decoding"] = inference["decoding"]
+    return out
 
 
 def _describe(s: dict[str, Any]) -> str:
-    return f"max_tokens {s['max_tokens']}, thinking {'on' if s['thinking'] else 'off'}"
+    d = s.get("decoding")
+    return (f"max_tokens {s['max_tokens']}, thinking {'on' if s['thinking'] else 'off'}"
+            + (f", decoding {d if isinstance(d, str) else json.dumps(d, sort_keys=True)}" if d else ""))
 
 
 class Scan:
@@ -653,48 +708,23 @@ def contamination(state: Path, dataset: str, training_file: Path, extra_text: st
     """Held-out rows whose prompt or reference appears (13-gram overlap >= 50%) in the training file, and
     held-out prompts that some training prompt equals, normalized, whatever their length. The n-grams come from
     each row's messages as text (``messages_text``), not its JSON. ``extra_text``: more that the model learned
-    from beside the file (a prompt version's own system prompt, with its few-shot examples)."""
-    from opentrain.data.datasets import messages_text
-    from opentrain.kernel.integrity import OVERLAP, Copies, boilerplate, ngrams, own_ngrams, own_run
+    from beside the file (a prompt version's own system prompt, with its few-shot examples). The measure is
+    ``integrity.leaks``, the one the ``decontaminate`` step sheds to."""
+    from opentrain.kernel.integrity import leaks
 
     if not training_file.exists() and not extra_text:
         return []
-    text = training_file.read_text(errors="replace") if training_file.exists() else ""
+    rows = []
+    with training_file.open(errors="replace") if training_file.exists() else open(os.devnull) as lines:
+        for line in lines:
+            try:
+                rows.append(json.loads(line).get("messages") or [])
+            except (ValueError, AttributeError):
+                continue
     held_rows = Datasets(state).heldout_rows(dataset)
-    train = ngrams(extra_text) if extra_text else set()
-    prompts, train_prompts, text_lines = set(), [], [extra_text] if extra_text else []
-    for line in text.splitlines():
-        try:
-            msgs = json.loads(line).get("messages") or []
-        except (ValueError, AttributeError):
-            continue
-        text_lines.append(messages_text(msgs))
-        train |= ngrams(text_lines[-1])
-        train_prompts.append(prompt_text({"messages": msgs}))
-        prompts.add(norm_text(train_prompts[-1]))
-        prompts.update(norm_text(m.get("content") or "") for m in msgs if m.get("role") == "user")
-    # an instruction most prompts share is not a leak: learned from prompts only, ignored only in held-out prompts
-    # each side's own instruction too: an evaluation set wrapped in a prompt the training rows never use
-    held_prompts = [prompt_text(r) for r in held_rows]
-    template = boilerplate([*train_prompts, *held_prompts]) | boilerplate(held_prompts)
-    out, short = [], {}
-    pasted = norm_text(extra_text)  # a system prompt holding whole rows as examples: found as text in it
-    for k, r in enumerate(held_rows):
-        for label, text in (("prompt", prompt_text(r)), ("reference", reference_of(r) or "")):
-            g = own_ngrams(text, template) if label == "prompt" else ngrams(text)
-            if len(g) >= 3 and train and len(g & train) / len(g) >= OVERLAP:
-                out.append({"id": r["id"], "what": label})
-            elif label == "prompt" and norm_text(text) and (norm_text(text) in prompts or norm_text(text) in pasted):
-                out.append({"id": r["id"], "what": label})
-            elif label == "prompt" and len(g) < 3:  # too short for n-grams: its own words, found in a row
-                short[k] = own_run(text, template)
-    copies = Copies(short)
-    if copies.index:
-        hit: set[int] = set()
-        for line in text_lines:
-            hit |= copies.found(line)
-        out += [{"id": held_rows[k]["id"], "what": "prompt"} for k in sorted(hit)]
-    return out
+    rules: dict[tuple[int, str], str] = {}
+    found = leaks([(prompt_text(r), reference_of(r) or "") for r in held_rows], rows, extra_text, rules=rules)
+    return [{"id": held_rows[k]["id"], "what": what, "rule": rules.get((k, what), "")} for k, what in found]
 
 
 def path_of(rec: dict[str, Any]) -> str | None:
@@ -789,7 +819,8 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows
     t = paired_test([c_rows[i]["score"] for i in common], [b_rows[i]["score"] for i in common], chance=bar)
     low, high = t["interval"]
     hint = noise_hint(len(common), b_mean, c_mean - b_mean, "held-out rows",
-                      "add held-out rows (a new dataset with heldout=1; evaluate both there)", floor=need)
+                      "add held-out rows (a new dataset with heldout=1; evaluate both there)", floor=need,
+                      diffs=[c_rows[i]["score"] - b_rows[i]["score"] for i in common], usd_per_row=_per_row(cand, base))
     regressed = [i for i in common if b_rows[i]["passed"] and not c_rows[i]["passed"]]
     fixed = [i for i in common if c_rows[i]["passed"] and not b_rows[i]["passed"]]
     worse = "worse" if t["kind"] == "pass/fail" else "lower"
@@ -800,8 +831,9 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows
                        + (f"; {len(errored)} more errored on one side, fix that and re-evaluate" if errored else "")
                        + f"; {hint}")
     scores = f"{candidate} scores {c_mean:.3f} against {baseline} at {b_mean:.3f}"
-    if not rule.gained(c_mean - b_mean):
-        reasons.append(f"{scores}: a gain under {rule.min_gain:.2f}" if rule.min_gain > 0 else f"{scores}: no gain")
+    if not rule.gained(c_mean - b_mean, b_mean):
+        need = rule.floor(b_mean)
+        reasons.append(f"{scores}: a gain under {need:.2f}" if need > 0 else f"{scores}: no gain")
     elif not t["better"] and len(common) >= need:
         reasons.append(f"{scores} ({counts}), but {luck(t['p'])}, and the bar is {rule.needs(k)}: it may be noise "
                        f"(the gain's {t['level']:.0%} interval is {low:+.3f} to {high:+.3f}); {hint}")
@@ -814,7 +846,8 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows
             "gain_interval": [low, high], "interval_level": t["level"], "p": t["p"], "chance_bar": round(bar, 5),
             "test": "exact sign test on the rows that changed" if t["kind"] == "pass/fail"
                     else "sign-flip permutation test of the mean difference",
-            "versions_tried": len(tried), "bar": rule.describe(k), "verdict": verdict,
+            "versions_tried": len(tried), "bar": rule.describe(k, b_mean), "min_gain": rule.floor(b_mean),
+            "verdict": verdict,
             **({"paths": mixed} if mixed else {}),
             "settings": settings(cand.get("inference")),
             "fixed": fixed, "regressed": regressed, "candidate_eval": cand["id"], "baseline_eval": base["id"]}
@@ -826,6 +859,11 @@ def _graded(rec: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 COVERAGE = 0.9
 """Below this share of the rows either side attempted, a comparison says it covers only part of the set."""
+
+
+NOISE_P = 0.05
+"""The two-sided paired test's bar for "beyond noise" when one eval is compared with another (``compare_paired``,
+``worklist.within_noise``): a stated parameter, shown with the outcome it decides."""
 
 
 def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None = None) -> str:
@@ -855,7 +893,7 @@ def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None 
     base = statistics.fmean(cb)
     gain = statistics.fmean(ca) - base
     what = "held-out rows" if rec.get("split") == "heldout" else "rows"
-    if p <= 0.05 and abs(gain) > 1e-12:
+    if p <= NOISE_P and abs(gain) > 1e-12:
         verdict = f"a {'gain' if gain > 0 else 'loss'} beyond noise"
     else:
         verdict = f"inconclusive: {len(common)} {what} cannot tell them apart (which is not evidence they are equal)"
@@ -872,7 +910,21 @@ def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None 
     return (f"Against {other} on the {len(common)} {what} both graded, with the same grader and settings: "
             f"{gain:+.3f} mean ({up['fixed']} rows better, {up['regressed']} worse{mixed}), two-sided p {p:.2f}: "
             f"{verdict}.{cover} " + noise_hint(len(common), base, abs(gain), what, "more rows, or a bigger check "
-                                               "set built from the training data, would tell them apart") + ".")
+                                               "set built from the training data, would tell them apart",
+                                               diffs=[x - y for x, y in zip(ca, cb)], usd_per_row=_per_row(rec, prev))
+            + ".")
+
+
+def _per_row(*recs: dict[str, Any]) -> float | None:
+    """What one row cost to score, summed over the evals given (their recorded cost over their rows), or None."""
+    total = 0.0
+    for r in recs:
+        s = (r or {}).get("summary") or {}
+        rows = s.get("rows") or len((r or {}).get("rows") or [])
+        if not rows or not isinstance(s.get("cost_usd"), (int, float)):
+            return None
+        total += float(s["cost_usd"]) / rows
+    return total or None
 
 
 def against_previous(state: Path, rec: dict[str, Any]) -> str | None:

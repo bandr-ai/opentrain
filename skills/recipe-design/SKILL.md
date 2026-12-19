@@ -17,7 +17,7 @@ Goal in, one recipe out, then train from it.
 
 ## How
 
-1. `recipe design` with the goal in a line ("a TTS model for support calls"). The agent reads the person's
+1. `recipe design` with the goal in a line. The agent reads the person's
    own messages in the chat; only those make a choice theirs. Hand over no plan of your own (a method, a
    teacher, a model): it researches before it decides. What you checked goes in `observations`, each with where.
    Never their code, repo names, task text or data rows: the agent's searches leave this machine. Without
@@ -37,7 +37,8 @@ Goal in, one recipe out, then train from it.
 3. It files one recipe. Every source must be something the design opened or a search returned, what the
    person said, a saved recipe or measured run, or a default marked as one. The recipe is on the Live tab,
    saved in the recipe library, and set as this chat's data and training recipe (`recipe show`): `run dataset`
-   trains with its method and settings, and builds the data with its data recipe.
+   trains a built-in method with its settings and builds the data with its data recipe; any other method runs
+   as a script with `run command`, from the recipe's `how`.
 4. Reply with the recommended recipe in two lines (what it trains on and how) and what else it considered, in
    a line; the person says if they want another. Plan the run from it. When the run is scored, its gain is
    recorded against the recipe, so the next design compares with real numbers. `recipe export` writes it into
@@ -52,7 +53,8 @@ Goal in, one recipe out, then train from it.
 | Training | method (prompt, sft, rejection, opd, rl, or custom with how) and settings |
 | Sources | what backs each choice: a link it saw or they gave, `said:` their words, `project:<name>` their data here, `library:<id>`, a `run:`/`measured:` the library listed, or `default:` |
 | Eval | held-out data and the score that says it worked |
+| Open choices | what only a measurement here settles (model, data build, teacher style, method, framework), the candidates for each, its pick first |
 | Also considered | what lost, and why: on the page and in the reply |
 | Not confirmed | what the sources did not settle |
 
-A custom method (a speech model, another framework) runs through `run command` as a `command` plan step.
+A custom method (one with no built-in here, another framework) runs through `run command` as a `command` plan step.

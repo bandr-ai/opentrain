@@ -101,7 +101,8 @@ def test_a_stop_mid_plan_or_a_question_in_text_gets_pushed_on(live):
     assert len(nudges) == 1
 
 
-def test_an_agent_that_keeps_asking_nobody_is_pushed_on_again_but_capped(live):
+def test_an_agent_that_keeps_asking_nobody_gets_one_push_a_turn(live):
+    """What its question says is never read: a reply in words only to the push ends the turn."""
     from opentrain.kernel.plan import approve, set_plan
 
     c, s = _session(live, "a6q", [["Should I start training now?"]] * 12, **AUTO)
@@ -109,7 +110,7 @@ def test_an_agent_that_keeps_asking_nobody_is_pushed_on_again_but_capped(live):
     set_plan(p, s["id"], "sft", [STEP])
     approve(p, s["id"])
     _run(c, s["id"], "go")
-    assert 2 <= len(_synthetic(c, s["id"])) <= 6
+    assert len(_synthetic(c, s["id"])) == 1
 
 
 def test_a_finished_run_with_plan_steps_left_is_reminded_once_not_six_times(live):
@@ -168,14 +169,31 @@ def test_subagents_follow_their_parents_mode(live):
     assert autonomy.is_on(p, child["id"])
 
 
-def test_an_offer_of_more_after_the_work_is_done_is_not_nagged(live):
-    """2026-12-10 audit: "Shipped v2. Anything else you want me to try?" got six reminders a turn. A closing
-    offer of more work is not a question anyone is waiting on."""
+def test_a_closing_question_gets_one_push_a_turn_never_six(live):
+    """2026-12-10 audit: "Shipped v2. Anything else you want me to try?" got six reminders a turn. No phrase list
+    tells an offer from a question: one push, and the reply in words to it ends the turn."""
     c, s = _session(live, "a10", [["Shipped v2. Anything else you want me to try?"]] * 20, **AUTO)
     _run(c, s["id"], "go")
     _run(c, s["id"], "and now?")
-    assert _synthetic(c, s["id"]) == []
-    assert len(ScriptedProvider.named("a10").requests) == 2
+    assert len(_synthetic(c, s["id"])) == 2
+    assert len(ScriptedProvider.named("a10").requests) == 4
+
+
+def test_stopping_a_job_does_not_end_an_autonomous_run(live):
+    """A stuck run stopped with `job_stop` is a step of the work: the plan's steps left still get a push."""
+    from opentrain.kernel.plan import approve, set_plan
+    from opentrain.kernel.tool import Tool, schema
+
+    c, s = _session(live, "a10s", [[{"tool": "job_stop", "input": {"job_id": "j1"}}],
+                                   ["Stopped it; relaunching with a lower learning rate."], ["ok"]], **AUTO)
+    p, _ = _register(live, live.proj)
+    p.services["tools"].add(Tool("job_stop", "Stop.", schema({"job_id": {"type": "string"}}, ["job_id"]),
+                                 lambda ctx, job_id: {"stopped": job_id}))
+    set_plan(p, s["id"], "sft", [STEP])
+    approve(p, s["id"])
+    _run(c, s["id"], "go")
+    said = _synthetic(c, s["id"])
+    assert len(said) == 1 and "Autonomous mode is on" in said[0] and "say so in one line" not in said[0]
 
 
 def _fake_promote(live):
@@ -269,8 +287,10 @@ def test_when_the_time_is_up_the_work_is_cut_off_and_reported(live, monkeypatch)
     assert meta["autonomous"] is False and meta["auto_cut"] and "auto_reporting" not in meta
     assert asyncio.run_coroutine_threadsafe(runner.sweep_deadlines(), runner.loop).result(20) == []
     # the report comes in a fixed shape, and its message is marked as the run's report card
-    assert any("**Best:**" in t and "**Spent:** $" in t for t in said)
-    assert msgs[-1].get("auto_report") == {"minutes": 60}
+    assert any("**Best:**" in t and "**Targets:**" in t and "**Spent:** $" in t for t in said)
+    assert any("**Scores:** UNVERIFIED: no frozen test" in t for t in said)  # filled from the eval record
+    card = msgs[-1].get("auto_report")
+    assert card["minutes"] == 60 and card["scores"]["verified"] is False and card["scores"]["tests"] == []
     # turned on again, the run starts over and can be cut off again
     again = c.post(f"/api/session/{s['id']}/autonomous", {"on": True, "minutes": 30})["session"]["metadata"]
     assert again["autonomous"] and "auto_cut" not in again
@@ -329,3 +349,23 @@ def test_subagents_get_the_chats_clock_and_stop_with_it(live):
     assert not runner._out_of_time(child["id"])
     p.store.update("session", s["id"], {"metadata": {"auto_until": time.time() - 1}})
     assert autonomy.time_left(p, child["id"]) == 0 and runner._out_of_time(child["id"])
+
+
+def test_a_finished_plan_with_research_items_open_gets_encouraged_then_ends_with_the_work_list(live):
+    """The plan's steps are done but the work list has items with no outcome: an encouraging reminder (at most
+    two), never a block; then the run ends and the work list shows as the record has it."""
+    from opentrain.kernel import worklist
+    from opentrain.kernel.plan import approve, set_plan
+
+    c, s = _session(live, "a20", [["Trained the pick; done."]] * 6, **AUTO)
+    p, _ = _register(live, live.proj)
+    plan = set_plan(p, s["id"], "sft", [STEP])
+    approve(p, s["id"], skip=[st["id"] for st in plan["steps"]])
+    worklist.build(p, s["id"], {"id": "r", "training": {"method": "sft"},
+                                "options": [{"choice": "data", "values": ["a", "b"]}]})
+    _run(c, s["id"], "go")
+    nudges = _synthetic(c, s["id"])
+    assert len(nudges) == 2 and all(n.startswith("Run still open: $0.00 spent, no spend limit") for n in nudges)
+    assert all("record why" not in n.lower() for n in nudges)
+    notes = [m["parts"][0]["text"] for m in c.get(f"/api/session/{s['id']}/message") if m.get("agent") == "system"]
+    assert notes and "w2 Try data: b (instead of a): not done" in notes[-1]

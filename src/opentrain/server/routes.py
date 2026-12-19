@@ -19,8 +19,9 @@ def _runner(request: web.Request):
 
 @routes.post("/api/attachment")
 async def attach(request: web.Request):
-    """An image the person pasted or dropped into the chat. Body: {data: base64}. It is kept in the project's
-    ``attachments/`` and its path comes back, for the message that sends it (``images`` on a prompt)."""
+    """A file the person pasted, dropped or picked in the chat. Body: {data: base64, name?: their file name}. It is
+    kept in the project's ``attachments/`` and its path comes back, for the message that sends it (``files`` on a
+    prompt)."""
     import base64
     import binascii
 
@@ -30,9 +31,9 @@ async def attach(request: web.Request):
     try:
         data = base64.b64decode(str(b.get("data") or ""), validate=True)
     except (binascii.Error, ValueError):
-        raise ApiError(400, "data must be the image as base64") from None
+        raise ApiError(400, "data must be the file as base64") from None
     try:
-        path = await asyncio.to_thread(images.save, project_of(request), data)
+        path = await asyncio.to_thread(images.save, project_of(request), data, str(b.get("name") or ""))
     except ValueError as exc:
         raise ApiError(400, str(exc)) from None
     return ok({"path": str(path), "mime": images.sniff(data), "bytes": len(data)}, 201)
@@ -40,32 +41,52 @@ async def attach(request: web.Request):
 
 @routes.get("/api/attachment")
 async def attachment(request: web.Request):
-    """An attached image, for the chat to show where the person sent it."""
+    """An attached file, for the chat to show (an image) or download (any other) where the person sent it."""
     from opentrain.kernel import images
 
     p = images.attached(project_of(request), request.query.get("path") or "")
     if not p:
         raise web.HTTPNotFound()
     data = await asyncio.to_thread(p.read_bytes)
-    return web.Response(body=data, content_type=images.sniff(data) or "application/octet-stream",
-                        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+    mime = images.sniff(data)
+    headers = {"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"}
+    if not mime:  # never shown in the page: a file someone attached is saved, not run
+        headers["Content-Disposition"] = f'attachment; filename="{p.name}"'
+    return web.Response(body=data, content_type=mime or "application/octet-stream", headers=headers)
 
 
-def _with_images(request: web.Request, text: str, said: Any, paths: Any) -> tuple[str, Any, list[str]]:
-    """The message with a line naming each attached image, so the agent opens it with ``read``; what the person
-    typed stays what they said."""
+def _head(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read(16)
+
+
+def _with_files(request: web.Request, text: str, said: Any, files: Any) -> tuple[str, Any, list[str]]:
+    """The message with a line naming each attached file, so the agent opens it; what the person typed stays what
+    they said. ``files``: paths from ``/api/attachment``, or {path, name} with the person's file name."""
     from opentrain.kernel import images
 
-    if not isinstance(paths, list) or not paths:
+    if not isinstance(files, list) or not files:
         return text, said, []
     project = project_of(request)
-    kept = [str(p) for p in (images.attached(project, x) for x in paths if isinstance(x, str)) if p]
-    if len(kept) != len(paths):
-        raise ApiError(400, "an attached image is missing: attach it again")
-    lines = "\n".join(f"[Image attached: {p}]" for p in kept)
-    note = f"{lines}\n(The person attached {'this image' if len(kept) == 1 else 'these images'}: open "
-    note += f"{'it' if len(kept) == 1 else 'each'} with `read` to see it.)"
-    return (f"{text}\n\n{note}" if text else note), (text if said is None else said), kept
+    kept: list[tuple[str, str]] = []
+    for f in files:
+        path, name = (f.get("path"), f.get("name")) if isinstance(f, dict) else (f, "")
+        p = images.attached(project, path) if isinstance(path, str) else None
+        if not p:
+            raise ApiError(400, "an attached file is missing: attach it again")
+        kept.append((str(p), images.label(str(name or ""))))
+    pics = [p for p, _ in kept if images.sniff(_head(p))]
+    lines = [f"[Image attached: {p}]" if p in pics else f"[File attached: {p}{f' ({n})' if n else ''}]"
+             for p, n in kept]
+    one = len(kept) == 1
+    if len(pics) == len(kept):
+        note = f"(The person attached {'this image' if one else 'these images'}: open "
+        note += f"{'it' if one else 'each'} with `read` to see it.)"
+    else:
+        note = f"(The person attached {'this file' if one else 'these files'}: open {'it' if one else 'each'} with "
+        note += "`read`; one `read` can't open, such as a PDF or a zip, inspect with bash.)"
+    block = "\n".join(lines) + "\n" + note
+    return (f"{text}\n\n{block}" if text else block), (text if said is None else said), [p for p, _ in kept]
 
 
 @routes.post("/api/session/{sid}/prompt")
@@ -73,7 +94,7 @@ async def prompt(request: web.Request):
     b = await body_of(request)
     text = (b.get("text") or "").strip()
     said = b.get("said")  # what of text the person typed, when not all of it ("" for a button's own words)
-    text, said, files = _with_images(request, text, said, b.get("images"))
+    text, said, files = _with_files(request, text, said, b.get("files") or b.get("images"))
     if not text:
         raise ApiError(400, "text is required")
     sid = request.match_info["sid"]

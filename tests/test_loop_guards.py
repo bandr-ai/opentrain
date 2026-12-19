@@ -280,3 +280,21 @@ def test_the_guards_name_calls_as_the_model_makes_them():
     for i in range(4):
         note = guard.record(["dataset_show", "evals"][i % 2], {}, f"out {i // 2}", failed=False) or note
     assert note and "data show, eval results" in note and "dataset_show" not in note
+
+
+def test_a_file_the_command_writes_by_shell_syntax_is_not_part_of_its_input(tmp_path):
+    """A failing `python train.py > out.log` rewrites its log every run: the log must not make it look new."""
+    from opentrain.kernel.loop_guard import inputs
+
+    (tmp_path / "train.py").write_text("x")
+    for cmd in ("python train.py > out.log", "python train.py >out.log 2>&1", "python train.py 2>> err.log",
+                "python train.py | tee -a train.log", "python train.py | tee train.log | tail -5"):
+        before = inputs({"command": cmd}, tmp_path)
+        for log in ("out.log", "err.log", "train.log"):
+            (tmp_path / log).write_text(cmd * 3)
+        assert inputs({"command": cmd}, tmp_path) == before, cmd
+        for log in ("out.log", "err.log", "train.log"):
+            (tmp_path / log).unlink()
+    before = inputs({"command": "python train.py > out.log"}, tmp_path)
+    (tmp_path / "train.py").write_text("edited")
+    assert inputs({"command": "python train.py > out.log"}, tmp_path) != before  # an edit to what it reads counts

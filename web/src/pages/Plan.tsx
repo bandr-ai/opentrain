@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, Need, Plan, PlanStep, Readiness, ServerEvent } from "../api";
+import { api, DataReview, Need, Plan, PlanStep, Readiness, ServerEvent } from "../api";
 import { useApp } from "../App";
 import { dur, money, toast, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
@@ -159,7 +159,8 @@ const BRIEF_ROWS = [
 function Brief({ plan, rest, pending }: { plan: Plan; rest: string; pending: boolean }) {
   const rows = BRIEF_ROWS.filter(([k]) => plan.brief?.[k]);
   const assumptions = plan.assumes || [];
-  if (!rows.length && !assumptions.length && !plan.change && !rest && !plan.recipe) return null;
+  const differs = plan.differs?.items || [];
+  if (!rows.length && !assumptions.length && !differs.length && !plan.change && !rest && !plan.recipe) return null;
   return (
     <div className="plan-body">
       {rows.length > 0 && <dl className="plan-facts">
@@ -175,6 +176,10 @@ function Brief({ plan, rest, pending }: { plan: Plan; rest: string; pending: boo
         ))}
       </dl>}
       {plan.change && <div><h3>What changed</h3><p>{plan.change}</p></div>}
+      {differs.length > 0 && <div className="plan-differs"><h3>Differs from the recipe design</h3>
+        <ul>{differs.map((d) => <li key={d.part}><b>{d.part}</b>: {d.design} in the design, {d.plan} in the plan</li>)}</ul>
+        <p className="small muted">{plan.differs!.why ? `Why: ${plan.differs!.why}` : "No reason given"}</p>
+      </div>}
       {assumptions.length > 0 && <section className="plan-review">
         <h3>{pending ? "Review before approving" : "Assumptions"} <span>{assumptions.length}</span></h3>
         <ul>{assumptions.map((a, i) => <li key={i}>
@@ -286,13 +291,15 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
           : <span className="pstep-mark" title={STATE_LABEL[state] || state}>{MARK[st] || n}</span>}
         <span className="pstep-n">{n}</span>
         <span className="pstep-label">{s.label}
+          {s.implements && s.implements.length > 0 && <small className="plan-parallel">Runs the design's {s.implements.join(", ")}</small>}
           {parallel && state !== "skipped" && <small className="plan-parallel">Planned in parallel · {s.parallel_group}</small>}
         </span>
         <span className={`pstep-nums${over ? " over" : ""}`} title={costText(s, running, finished)}>{[cost, time].filter(Boolean).join(" · ") || STATE_LABEL[state]}</span>
       </div>
-      {(out || shown.length > 0 || group.runs.length > 0 || s.job_id || s.note || (s.then?.length ?? 0) > 0) && (
+      {(out || shown.length > 0 || group.runs.length > 0 || s.job_id || s.note || s.review || (s.then?.length ?? 0) > 0) && (
         <div className="pstep-sub">
           {out && <p className={failed ? "err" : ""}>{out.slice(0, 220)}</p>}
+          {s.review && <Review r={s.review} />}
           {!finished && shown.length > 0 && <p>{shown.map((x) => `${x.name}: ${NEED_LABEL[x.state]}`).join(" · ")}</p>}
           <div className="pstep-links">
             {group.runs.length > 0 && <span className="plan-runs" aria-label={`${group.runs.length} more runs`}>
@@ -309,6 +316,20 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
         </div>
       )}
     </li>
+  );
+}
+
+const REVIEW_LABEL: Record<string, string> = { ready: "Data ready", not_ready: "Data not ready", cant_tell: "Data: can't tell" };
+
+/** The data review beside a training step: its verdict, its numbers and what to change. It blocks nothing. */
+function Review({ r }: { r: DataReview }) {
+  if (r.state !== "done") return <p className="pstep-review muted">{r.text}</p>;
+  return (
+    <details className={`pstep-review rv-${r.verdict}`}>
+      <summary><b>{REVIEW_LABEL[r.verdict || "cant_tell"]}</b>{r.change ? ` · ${r.change}` : ""}</summary>
+      {(r.numbers?.length ?? 0) > 0 && <ul>{r.numbers!.map((x, i) => <li key={i}>{x}</li>)}</ul>}
+      {r.session_id && <a href={`#/c/${encodeURIComponent(r.session_id)}`}>the review ↗</a>}
+    </details>
   );
 }
 
