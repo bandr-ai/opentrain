@@ -2638,7 +2638,7 @@ def tools() -> list[Tool]:
           "give gpu (and image, pip, apt as it needs) and the command is your entry point run on Modal; OpenTrain "
           "writes the Modal app, prices it, and you write only the script. Every job gets an output folder, $OT_OUT "
           "(on Modal a volume folder; its small files come back here at the end). Write predictions there as "
-          "predictions.jsonl, one {\"id\", \"prediction\"} object a line per input item, for OpenTrain to score. "
+          "predictions.jsonl, one {\"id\", \"answer\"} object a line per input item, for OpenTrain to score. "
           "Several jobs run at once; each one's end reaches you. Name its inputs and parent so the result traces "
           "back to its data and code.",
           S({"title": {"type": "string", "description": "a few words, shown in Live and Runs"},

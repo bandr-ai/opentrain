@@ -205,3 +205,130 @@ def test_the_eval_tool_runs_practice_then_the_final_once(live):
     assert r["is_error"] and "scored on scripted/ftm" in r["output"]
     _, shown = _call(c, "tests_show", name="ft")
     assert shown["final"]["scored"] and shown["practice"] and "final" not in str(shown.get("practice"))
+
+
+def test_an_empty_reference_does_not_make_the_setup_check_contradict_itself(tmp_path):
+    state = tmp_path / "state"
+    ds = dsm.Datasets(state)
+    ds.add("abstain", [{"prompt": f"q {i}", "completion": "" if i == 0 else f"a {i}"} for i in range(6)], heldout=1.0)
+    ds.update_meta("abstain", grader={"type": "exact"})
+    t = frozen.freeze(state, tmp_path, "abstain")  # row 0's right answer is empty: "an empty answer fails" is skipped
+    assert t["setup"]["passed"], t["setup"]["problems"]
+
+
+# a scoring script for a metric that is not a per-row answer (lower is better here): it reads the data and the
+# candidate OpenTrain hands it, and prints the metric line last
+SCORE_PY = """import json, os, sys
+items = [json.loads(l) for p in os.environ["OPENTRAIN_DATA"].split(os.pathsep) if p for l in open(p)]
+who = os.environ["OPENTRAIN_CANDIDATE"] or os.environ["OPENTRAIN_CANDIDATE_COMMAND"]
+err = {"good": 0.1, "base": 0.4}.get(who, 0.9)
+print("scoring", len(items), "items")
+print(json.dumps({"metric": "error rate", "value": err, "higher_is_better": False,
+                  "items": {i["id"]: err for i in items}}))
+"""
+
+
+def _scorer_test(tmp_path):
+    state = tmp_path / "state"
+    (tmp_path / "score.py").write_text(SCORE_PY)
+    (tmp_path / "final.jsonl").write_text("".join(json.dumps({"id": f"f{i}"}) + "\n" for i in range(3)))
+    (tmp_path / "dev.jsonl").write_text(json.dumps({"id": "d0"}) + "\n")
+    t = frozen.freeze(state, tmp_path, "err", scorer={"command": "python3 score.py", "files": ["final.jsonl"],
+                                                      "practice_files": ["dev.jsonl"]})
+    return state, t
+
+
+def test_a_scorer_command_test_is_hashed_with_its_script_and_data_and_refuses_changes(tmp_path):
+    state, t = _scorer_test(tmp_path)
+    assert t["kind"] == "scorer" and t["setup"]["script"] == ["score.py"]
+    rec = frozen.score_command(state, tmp_path, "err", "practice", label="base", candidate="base", untrained=True)
+    assert rec["slice"] == "practice" and rec["summary"]["metric"] == "error rate" and len(rec["rows"]) == 1
+    other = frozen.score_command(state, tmp_path, "err", "practice", label="good", candidate="good",
+                                 data=[str(tmp_path / "final.jsonl")])  # practice runs on any slice it is given
+    assert len(other["rows"]) == 3 and frozen.better(0.1, 0.4, False)
+    (tmp_path / "score.py").write_text(SCORE_PY.replace("0.1", "0.0"))  # the script changed after the freeze
+    with pytest.raises(frozen.FrozenError, match="changed since it was frozen"):
+        frozen.score_command(state, tmp_path, "err", "practice", label="good", candidate="good")
+    with pytest.raises(frozen.FrozenError, match="is a dataset"):
+        dsm.Datasets(state).add("taken", [{"prompt": "p", "completion": "c"}], heldout=0.0)
+        frozen.freeze(state, tmp_path, "taken", scorer={"command": "true", "files": ["dev.jsonl"]})
+
+
+def test_a_scorer_final_scores_several_picks_once_and_the_report_counts_it(tmp_path):
+    state, t = _scorer_test(tmp_path)
+    frozen.claim_final(state, "err", "good", ["base"], picks=["small"])
+    evals = {}
+    for m in ("base", "good", "small"):
+        evals[m] = frozen.score_command(state, tmp_path, "err", "final", label=m, candidate=m,
+                                        untrained=m == "base")["id"]
+    frozen.note_final(state, "err", evals=evals, scored=1.0)
+    with pytest.raises(frozen.FrozenError, match="scored on good, small"):
+        frozen.claim_final(state, "err", "other", ["base"])
+    line = frozen.report_line(state)
+    assert "good (pick) error rate 0.1, lower is better" in line and "small (pick) error rate 0.9" in line
+    assert "base error rate 0.4" in line and "UNVERIFIED" not in line and frozen.report(state)["verified"]
+
+
+def test_scores_a_script_printed_itself_are_self_scored_and_offer_the_freeze_once(tmp_path):
+    state = tmp_path / "state"
+    (tmp_path / "eval.py").write_text("print('hi')")
+    lines = ["step 3 loss=0.2", json.dumps({"metric": "reward", "value": 0.61, "higher_is_better": True}),
+             json.dumps({"metric": "reward", "value": 0.64, "higher_is_better": True})]
+    e = frozen.record_self_scored(state, "job_1", lines, command="python3 eval.py --n 5", files=["env.json"],
+                                  directory=tmp_path, session_id="ses_1")
+    assert e["scores"] == [{"metric": "reward", "value": 0.64, "higher_is_better": True}]
+    assert e["offer"] == {"command": "python3 eval.py --n 5", "files": ["env.json", "eval.py"]}
+    shown = frozen.self_scored_line(e, "eval-score")
+    assert shown.startswith("Self-scored (not frozen): reward 0.64") and "eval freeze name=eval-score" in shown
+    again = frozen.record_self_scored(state, "job_2", lines[1:], command="python3 eval.py --n 5", directory=tmp_path)
+    assert again["offer"] is None and "eval freeze" not in frozen.self_scored_line(again)  # once per script
+    assert frozen.record_self_scored(state, "job_3", ["no metric here"]) is None
+    line = frozen.report_line(state, "ses_1")
+    assert line.startswith("UNVERIFIED") and "self-scored (not frozen) by job job_1: reward 0.64" in line
+
+
+def test_opentrains_own_held_out_evals_count_as_recorded_scores(tmp_path):
+    state = tmp_path / "state"
+    ds = dsm.Datasets(state)
+    ds.add("own", [{"prompt": f"q {i}", "completion": "done"} for i in range(4)], heldout=1.0)
+    ds.update_meta("own", grader={"type": "exact"})
+    ScriptedProvider.register("own", [])
+    rec = evals.run(state, tmp_path, "own", "scripted/own", split="heldout", session_id="ses_9")
+    line = frozen.report_line(state, "ses_9")
+    assert "recorded held-out eval (no frozen test) scripted/own on own" in line and rec["id"] in line
+    assert "UNVERIFIED" not in line and frozen.report(state, "ses_9")["verified"]
+    assert frozen.report_line(state, "ses_other").startswith("UNVERIFIED")
+
+
+def test_predictions_read_answer_and_prediction_alike(tmp_path):
+    p = tmp_path / "p.jsonl"
+    p.write_text(json.dumps({"id": 1, "answer": "a"}) + "\n" + json.dumps({"id": 2, "prediction": "b"}) + "\n")
+    assert frozen.read_predictions(p) == {"1": "a", "2": "b"}
+
+
+def test_the_final_scores_a_command_run_base_and_pick_and_never_asks_to_publish(live):
+    c = live.client(live.proj)
+    content = "".join(json.dumps({"question": f"q{i}", "answer": "done"}) + "\n" for i in range(12))
+    c.post("/api/dataset/fc/upload", {"filename": "fc.jsonl", "content": content})
+    c.patch("/api/dataset/fc", {"grader": {"type": "exact"}})
+    ds = dsm.Datasets(state_dir(live.proj))
+    if not ds.heldout_ids("fc"):
+        pytest.skip("the upload put no rows in held-out")
+    r, _ = _call(c, "test_freeze", name="fc")
+    assert not r["is_error"], r["output"]
+    cmd = ("python3 -c \"import json,os;f=open(os.environ['OPENTRAIN_PREDICTIONS'],'w');"
+           "[f.write(json.dumps({'id':json.loads(l)['id'],'answer':'done'})+chr(10)) "
+           "for l in open(os.environ['OPENTRAIN_INPUTS'])]\"")
+    r, _ = _call(c, "dataset_eval", name="fc", model="my-local-base", command=cmd, untrained=True)
+    assert not r["is_error"], r["output"]
+    assert _wait(c, r)["result"]["split"] == "practice"
+    # a pick OpenTrain cannot ask, with no command: refused with the command route, not a publishing step
+    r, _ = _call(c, "dataset_eval", name="fc", model="my-local-pick", split="final")
+    assert r["is_error"] and "commands=" in r["output"] and "register" not in r["output"]
+    if sandbox.kind() == "none":
+        pytest.skip("the final runs a command only inside an OS sandbox")
+    r, _ = _call(c, "dataset_eval", name="fc", model="my-local-pick", split="final", commands={"my-local-pick": cmd})
+    assert not r["is_error"], r["output"]
+    res = _wait(c, r)
+    # the base reused the command that scored it on practice
+    assert set((res.get("result") or {}).get("final") or {}) == {"my-local-base", "my-local-pick"}, res

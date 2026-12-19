@@ -441,3 +441,33 @@ def test_the_plan_records_how_it_differs_from_the_filed_design(ladder, monkeypat
     from opentrain.kernel.autonomy import differs_line
 
     assert "method: custom in the design" in differs_line(ladder.project, ladder.sid)
+
+
+def test_on_a_frozen_test_the_ladder_scores_its_winner_on_practice_and_leaves_the_final_alone(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from opentrain.data import datasets as dsm
+    from opentrain.evals import frozen
+    from opentrain.kernel.tool import ToolResult
+    from opentrain.kernel.tools import data as D
+    from opentrain.kernel.tools import ladder as LT
+
+    state = tmp_path / "state"
+    ds = dsm.Datasets(state)
+    ds.add("t", [{"prompt": f"q {i}", "completion": f"a {i}"} for i in range(6)], heldout=1.0)
+    ds.update_meta("t", grader={"type": "exact"})
+    frozen.freeze(state, tmp_path, "t")
+    calls = []
+
+    def dataset_eval(ctx, name, model, split=None, **kw):
+        calls.append((model, split, kw))
+        frozen.score_predictions(state, tmp_path, name, {}, which="practice", label=model)
+        return ToolResult("started", metadata={"job_id": f"job_{model}"})
+
+    monkeypatch.setattr(D, "dataset_eval", dataset_eval)
+    climb = SimpleNamespace(ctx=SimpleNamespace(project=SimpleNamespace(state=state)), name="t", pm="modal/base",
+                            wait=lambda jid: None)
+    climb.practice = lambda v: LT._Climb.practice(climb, v)
+    out = LT._Climb.heldout(climb, "v3")
+    assert [(m, s) for m, s, _ in calls] == [("v3", "practice"), ("modal/base", "practice")]
+    assert out["practice"] and out["candidate_score"] == 0.0 and frozen.final_of(state, "t") is None

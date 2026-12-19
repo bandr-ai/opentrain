@@ -10,9 +10,12 @@ One file per project, ``<state>/requirements.json``. Each entry is one thing the
   latest is the current one.
 - ``ambiguous``: whether the words can fairly be read more than one way.
 - ``checks``: how the delivered model is tested against the words. Agents add checks; only OpenTrain's own
-  checker records a result (``record_result``). A check with no result shows UNVERIFIED.
+  checker records a result (``record_result``): ``check_delivered``, run when the report is built, checks each one
+  that names a recorded metric and a threshold (or "beats the base") against the delivered model's recorded
+  scores, and marks the rest not checkable from the record. A check with no result shows UNVERIFIED.
 - ``built``: what each filed recipe builds for these words (``asked_for``/``meant``), so a recipe that builds
-  another kind shows as an alternative against the quote, never as the thing asked for.
+  another kind shows as an alternative against the quote, never as the thing asked for. Whether it was built
+  "as asked" is read from the checks' results, never from the recipe's own fields.
 
 The record is hashed. A record whose hash does not match was changed outside OpenTrain: it is marked so for good,
 and every quote is checked against the person's messages again.
@@ -181,7 +184,7 @@ def note(project: Any, chat: str, key: str, *, by: str, reading: str = "", sourc
 
 def record_result(project: Any, check_id: str, result: str, evidence: str, *, by: str) -> dict[str, Any]:
     """OpenTrain's checker records a check's result (``pass``, ``fail`` or ``unverified``) with the record it rests
-    on. For code that runs the checks, never for an agent's own claim: no tool calls it."""
+    on. For code that runs the checks (``check_delivered``), never for an agent's own claim: no tool calls it."""
     result = str(result).lower().strip()
     if result not in ("pass", "fail", "unverified"):
         raise RequestError("result is pass, fail or unverified")
@@ -230,6 +233,107 @@ def built(project: Any, chat: str, recipe: str, asked_for: dict[str, Any], meant
     return hit
 
 
+# ------------------------------------------------------------------ checking the delivered model
+
+
+_NUMBER = r"(-?\d+(?:\.\d+)?)\s*(%?)"
+_COMPARE = [(re.compile(r"(?:<=|≤|\bat most\b|\bno more than\b|\bnot above\b)\s*" + _NUMBER, re.I), "<="),
+            (re.compile(r"(?:>=|≥|\bat least\b|\bno less than\b|\bnot below\b)\s*" + _NUMBER, re.I), ">="),
+            (re.compile(r"(?:<|\bunder\b|\bbelow\b|\bless than\b|\blower than\b)\s*" + _NUMBER, re.I), "<"),
+            (re.compile(r"(?:>|\bover\b|\babove\b|\bmore than\b|\bhigher than\b|\bgreater than\b|\bexceeds?\b)\s*"
+                        + _NUMBER, re.I), ">")]
+_BEATS = re.compile(r"\b(?:beats?|better than|outperforms?|improves? (?:on|over)|above)\b[^.;]*\bbase", re.I)
+_ROW_METRICS = {"pass rate": "pass_rate", "accuracy": "pass_rate", "score": "mean_score"}
+"""What a per-row test's final records, by the names a check may use."""
+
+
+def _delivered(project: Any, chat: str) -> list[dict[str, Any]]:
+    """The delivered model's recorded scores: each frozen final's pick(s), with that final's bases; else
+    OpenTrain's own held-out evals of trained versions and its task evals in this chat."""
+    from opentrain.evals.frozen import report
+    from opentrain.kernel.complete import is_version
+
+    r = report(Path(project.state), chat)
+    out = []
+    for t in r["tests"]:
+        f = t["final"]
+        if not f["scored"]:
+            continue
+        bases = {m: s for m, s in f["scores"].items() if m not in f["picks"]}
+        for m in f["picks"]:
+            if s := f["scores"].get(m):
+                out.append({"model": m, "test": t["id"], "score": s, "bases": bases})
+    if not out:
+        for e in r["recorded"]["evals"]:
+            if is_version(e["model"]):
+                out.append({"model": e["model"], "test": e["dataset"], "score": e, "bases": {}})
+        for k in r["recorded"]["tasks"]:
+            out.append({"model": k["model"], "test": "tasks", "score": {"pass_rate": k["pass_rate"]}, "bases": {}})
+    return out
+
+
+def _metrics(score: dict[str, Any]) -> dict[str, tuple[float, bool | None]]:
+    """A recorded score's metrics by name: (value, higher is better)."""
+    if score.get("metric"):
+        return {score["metric"].lower(): (float(score["value"]), score.get("higher_is_better"))}
+    return {name: (float(score[k]), True) for name, k in _ROW_METRICS.items() if score.get(k) is not None}
+
+
+def judge_check(check: str, delivered: list[dict[str, Any]]) -> tuple[str, str]:
+    """One check against the delivered model's recorded scores: (``pass``|``fail``|``unverified``, the numbers).
+    Code reads only a metric the record has named in the check with a threshold, or "beats the base"; anything
+    else needs a judgment and stays unverified, saying so."""
+    words = f" {' '.join(_words(check))} "
+    if not delivered:
+        return "unverified", "not checkable yet: no recorded score of a delivered model (no final scored)"
+    for d in delivered:
+        mine = _metrics(d["score"])
+        for name, (value, _way) in mine.items():
+            if f" {' '.join(_words(name))} " not in words:
+                continue
+            for rx, op in _COMPARE:
+                if m := rx.search(check):
+                    thr = float(m.group(1)) / (100 if m.group(2) and abs(value) <= 1 else 1)
+                    ok = {"<=": value <= thr, ">=": value >= thr, "<": value < thr, ">": value > thr}[op]
+                    return ("pass" if ok else "fail"), (f"{d['model']} {name} {value:.4g} on {d['test']} "
+                                                        f"(recorded), against {op} {thr:g}")
+        if _BEATS.search(check) and d["bases"] and mine:
+            from opentrain.evals.frozen import better
+
+            name = next(iter(mine))  # the test's own metric (a per-row test: its pass rate)
+            value, way = mine[name]
+            res = []
+            for b, s in d["bases"].items():
+                bv = _metrics(s).get(name)
+                if bv is not None:
+                    res.append((b, bv[0], better(value, bv[0], way)))
+            if res and all(r[2] is not None for r in res):
+                ok = all(r[2] for r in res)
+                return ("pass" if ok else "fail"), (f"{d['model']} {name} {value:.4g} on {d['test']} against "
+                                                    + ", ".join(f"{b} {v:.4g}" for b, v, _ in res))
+    return "unverified", ("not checkable from the record: it names no recorded metric with a threshold, nor "
+                          "the base; it needs a judgment (the check agent)")
+
+
+def check_delivered(project: Any, chat: str) -> list[dict[str, Any]]:
+    """Run each current check of ``chat`` against the delivered model's recorded scores (``judge_check``) and record
+    the result with its numbers. Cheap: no model call. A result already recorded the same way is left as it is,
+    and so is another checker's where the numbers cannot decide."""
+    delivered = _delivered(project, chat)
+    out = []
+    for e in entries(project, chat):
+        for c in e.get("checks") or []:
+            result, evidence = judge_check(c["check"], delivered)
+            want = None if result == "unverified" else result
+            if want is None and c.get("result") and c.get("checked_by") != "opentrain":
+                out.append(c)  # a judgment recorded by a checker stands where the numbers cannot decide
+                continue
+            if c.get("result") != want or c.get("evidence") != evidence:
+                c = record_result(project, c["id"], result, evidence, by="opentrain")
+            out.append(c)
+    return out
+
+
 # ------------------------------------------------------------------ what it says
 
 
@@ -245,12 +349,22 @@ def _reading(e: dict[str, Any]) -> str:
     return r["reading"] + src
 
 
+def as_asked(e: dict[str, Any]) -> str:
+    """Whether what was delivered is what these words asked for, from the checks' recorded results only."""
+    res = [c.get("result") for c in e.get("checks") or []]
+    if "fail" in res:
+        return "FAIL (a check failed)"
+    if res and all(r == "pass" for r in res):
+        return "PASS (every check passed)"
+    return f"{UNVERIFIED} (no check passed on the delivered model)"
+
+
 def built_words(e: dict[str, Any]) -> str:
     if not e.get("built"):
         return "no recipe filed against it"
     b = e["built"][-1]
     if b["as_asked"]:
-        return f"{b['what']}, as asked" if b.get("what") else "what they asked for"
+        return f"{b['what'] or 'what they asked for'}; as asked: {as_asked(e)}"
     return (f"an alternative to {b['what'] or 'what they asked for'}: {b['instead'] or 'another kind'}"
             + (f" ({b['url']})" if b.get("url") else ""))
 
@@ -269,9 +383,15 @@ def brief_lines(project: Any, chat: str) -> list[str]:
     return out
 
 
-def asked_lines(project: Any, chat: str | None = None) -> list[str]:
+def asked_lines(project: Any, chat: str | None = None, check: bool = True) -> list[str]:
     """Asked versus built, for the report: each quote with its reading, what was built for it, and each check
-    with its result; a check not run yet, or none at all, is UNVERIFIED. Empty when nothing was locked."""
+    with its result (``check``: run first on the delivered model, ``check_delivered``); a check not run yet, or
+    none at all, is UNVERIFIED. Empty when nothing was locked."""
+    if check and chat:
+        try:
+            check_delivered(project, chat)
+        except Exception:  # noqa: BLE001 - the record is reported as it stands
+            pass
     rec = load(project)
     es = [e for e in rec["entries"] if (chat is None or e.get("chat") == chat) and not e.get("superseded_by")]
     if not es:
@@ -282,7 +402,8 @@ def asked_lines(project: Any, chat: str | None = None) -> list[str]:
                    "person's messages)")
     for e in es:
         unv = "" if e.get("verified", True) else " [quote no longer found in their messages]"
-        checks = "; ".join(f"{c['check']}: {_result(c)}" for c in e.get("checks") or []) or f"none: {UNVERIFIED}"
+        checks = "; ".join(f"{c['check']}: {_result(c)}" + (f" ({c['evidence']})" if c.get("evidence") else "")
+                           for c in e.get("checks") or []) or f"none: {UNVERIFIED}"
         out.append(f"- \u201c{e['quote']}\u201d{unv}: read as {_reading(e)}. Built: {built_words(e)}. "
                    f"Checks: {checks}.")
     return out

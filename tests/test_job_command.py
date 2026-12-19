@@ -33,6 +33,21 @@ def test_a_command_runs_as_a_job_with_its_log_and_progress(live):
     assert "episode 3/3" in logs
 
 
+def test_a_metric_the_script_prints_is_kept_as_self_scored_against_its_job(live):
+    c = live.client(live.proj)
+    line = json.dumps({"metric": "reward", "value": 0.5, "higher_is_better": True})
+    jid = _job_id(_call(c, "job_command", title="own eval", command=f"echo '{line}'"))
+    job = _wait(c, jid)
+    assert job["state"] == "succeeded", job
+    from opentrain.evals.frozen import report_line, self_scored
+    from opentrain.kernel.state import state_dir
+
+    own = self_scored(state_dir(live.proj))
+    assert [e["job"] for e in own] == [jid] and own[0]["scores"] == [{"metric": "reward", "value": 0.5,
+                                                                     "higher_is_better": True}]
+    assert f"self-scored (not frozen) by job {jid}: reward 0.5" in report_line(state_dir(live.proj))
+
+
 def test_a_failing_command_fails_its_job_with_the_last_lines(live):
     c = live.client(live.proj)
     jid = _job_id(_call(c, "job_command", title="bad", command="echo boom; exit 3"))

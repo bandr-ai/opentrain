@@ -982,8 +982,14 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_the_recipe_says_what_i
     monkeypatch.setattr(general, "_subagent", subagent)
     ctx = _filing(tmp_path)
     _said(ctx, "i want a small fast invoice tagger for my accounting agent. train it on modal")
-    with pytest.raises(ToolError, match="word for word"):  # their reading, not their words
-        asyncio.run(RD.recipe_design(ctx, goal="a classifier", asked_for=["a small fast classifier"]))
+    # their reading, not their words: left out with a note, never a refusal; their own sentences are quoted anyway
+    res = asyncio.run(RD.recipe_design(ctx, goal="a classifier", asked_for=["a small fast classifier"]))
+    assert "not in their messages word for word: left out" in res.output
+    from opentrain.kernel import requirements as REQ
+
+    quotes = [e["quote"] for e in REQ.entries(ctx.project, ctx.session_id)]
+    assert quotes == ["i want a small fast invoice tagger for my accounting agent.", "train it on modal"]
+    seen.clear()
     asyncio.run(RD.recipe_design(ctx, goal="a classifier", asked_for=asked))
     text = seen[0]
     assert '- "invoice tagger": org/d1 (https://huggingface.co/org/d1)' in text and "org/only-one" not in text

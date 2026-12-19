@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import signal
@@ -74,6 +75,7 @@ class _Progress:
             raise ToolError(f"progress_regex does not compile: {exc}") from None
         self.last = 0.0
         self.run: Any = None  # a ScriptRun: steps, loss and memory read from the output (kernel/script_run.py)
+        self.scored: list[str] = []  # metric lines the script printed itself (``frozen.metric_of``): self-scored
 
     def follow(self, own_progress: bool = False, usd_per_hour: float | None = None) -> _Progress:
         from opentrain.kernel.script_run import ScriptRun
@@ -86,6 +88,11 @@ class _Progress:
             self.on_line(text)
         if self.run is not None:
             self.run.line(text)
+        if '"metric"' in text:
+            from opentrain.evals.frozen import metric_of
+
+            if metric_of(text):
+                self.scored = [*self.scored[-199:], text]
         m = METRIC.search(text)
         if m and self.job is not None:  # the script's own numbers, charted by name
             vals = {k: float(v) for k, v in re.findall(r"([A-Za-z_][\w.]{0,40})=(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)",
@@ -519,6 +526,16 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         pred = mj.check_predictions(local_out / mj.PREDICTIONS)
         job.note(predictions=pred, lineage={**lin, "output_checkpoint": remote_ckpt or _checkpoint(output_dir,
                                                                                                     local_out, cwd)})
+        try:  # scores it printed itself: kept as self-scored (not frozen), with the call that freezes the script
+            from opentrain.evals.frozen import record_self_scored
+
+            own = record_self_scored(ctx.project.state, job.job_id, prog.scored, command=entry or command,
+                                     files=[i["path"] for i in found if i.get("path")], outputs=local_out,
+                                     directory=cwd, session_id=ctx.session_id)
+            if own:
+                job.note(self_scored=own)
+        except Exception:  # noqa: BLE001 - a note about the result, never a reason to lose it
+            logging.getLogger("opentrain").exception("self-scored lines of %s", job.job_id)
         return {"exit": code, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
                 "outputs": str(local_out), **({"predictions": pred["path"]} if pred else {}),
                 **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
@@ -529,6 +546,11 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         out_line = f"Outputs: {r.get('outputs')}" + (f" (what it saved stays at {remote_ckpt})" if managed else "") + "."
         if p := mj.predictions_line(j.get("predictions")):
             out_line += " " + p
+        if own := j.get("self_scored"):
+            from opentrain.evals.frozen import self_scored_line
+
+            slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "my"
+            out_line += " " + self_scored_line(own, f"{slug}-score")
         if rem := r.get("remote"):
             head = _ended_remote(rem, r["seconds"])
         else:

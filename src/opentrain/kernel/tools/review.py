@@ -11,8 +11,9 @@ from typing import Any
 
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, schema
 
-STUBS = ("", "I don't know.", "TODO")
-"""Answers that know nothing: a grader that passes one of them passes a stub."""
+STUBS = ("", "TODO")
+"""Answers that know nothing: a grader that passes one of them passes a stub. An abstain answer ("I don't know.") is
+not one: declining can be the right answer, so it is never counted as a stub."""
 SAMPLE = 40
 MAX_SAMPLE = 200
 """Rows graded at most per control: enough to see a rate, cheap with any local grader."""
