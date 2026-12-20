@@ -22,9 +22,9 @@ def test_defaults_when_nothing_is_set():
     assert t["set"] == {}
 
 
-def test_recipe_values_under_any_usual_name():
-    t = runtime.tuning({"alpha": 16, "warmup_ratio": 0.1, "scheduler": "linear", "wd": 0.05, "grad_clip": 0.5,
-                        "optimizer": "adamw_8bit", "dropout": 0.05}, 8)
+def test_recipe_values_reach_the_loop():
+    t = runtime.tuning({"lora_alpha": 16, "warmup": 0.1, "lr_scheduler": "linear", "weight_decay": 0.05,
+                        "max_grad_norm": 0.5, "optim": "adamw_8bit", "lora_dropout": 0.05}, 8)
     assert t["lora_alpha"] == 16 and t["lora_dropout"] == 0.05
     assert t["args"] == {"warmup_steps": 0.1, "lr_scheduler_type": "linear", "weight_decay": 0.05,
                          "max_grad_norm": 0.5, "optim": "adamw_8bit"}
@@ -32,7 +32,7 @@ def test_recipe_values_under_any_usual_name():
 
 
 def test_warmup_in_steps_stays_steps():
-    assert runtime.tuning({"warmup_steps": 20}, 8)["args"]["warmup_steps"] == 20
+    assert runtime.tuning({"warmup": 20}, 8)["args"]["warmup_steps"] == 20
 
 
 def test_loop_defaults_kept_for_what_is_unset():
@@ -41,14 +41,18 @@ def test_loop_defaults_kept_for_what_is_unset():
     assert t["set"] == {"warmup_steps": 0.02}
 
 
-def test_tool_call_names_are_put_under_the_loops_names():
-    fw, extra = split_choice({"framework": "trl", "warmup_ratio": 0.1, "lora_alpha": 32, "seed": 3})
-    assert fw == "trl" and extra == {"warmup": 0.1, "lora_alpha": 32, "seed": 3}
+def test_a_name_no_loop_reads_is_reported_with_the_names_it_does_read():
+    """No silent renaming: a setting under another library's name is not applied, and the agent is told the names
+    the loop reads, so it decides what to pass."""
+    r = fit({"method": "sft", "settings": {"warmup_ratio": 0.03}}, "Qwen/Qwen3-4B", "modal", look=False)
+    (x,) = r["not_applied"]
+    assert x["setting"] == "warmup_ratio" and "reads:" in x["why"] and "warmup" in x["why"]
+    assert split_choice({"framework": "trl", "warmup_ratio": 0.1}) == ("trl", {"warmup_ratio": 0.1})
 
 
 def test_check_reads_unsloth_on_modal_and_applies_tuning():
-    r = fit({"method": "sft", "settings": {"lr": 2e-4, "lora_alpha": 32, "warmup_ratio": 0.03,
-                                           "lr_scheduler_type": "linear", "weight_decay": 0.0}},
+    r = fit({"method": "sft", "settings": {"lr": 2e-4, "lora_alpha": 32, "warmup": 0.03,
+                                           "lr_scheduler": "linear", "weight_decay": 0.0}},
             "Qwen/Qwen3-4B", "modal", look=False)
     assert r["framework"] == "unsloth"
     assert r["not_applied"] == []

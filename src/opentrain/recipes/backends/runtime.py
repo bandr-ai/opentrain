@@ -474,31 +474,8 @@ def settings_of(trainer: Any, batch: dict[str, Any], **more: Any) -> dict[str, A
 
 TUNING = ("lora_alpha", "lora_dropout", "warmup", "lr_scheduler", "weight_decay", "max_grad_norm", "optim")
 """Settings a recipe may give beyond the core ones (learning rate, epochs, rank, batch, length), which every
-Hugging Face loop OpenTrain runs on a GPU applies (``tuning``). One left out keeps the loop's own default."""
-
-TUNING_NAMES = {
-    "alpha": "lora_alpha", "lora_alpha": "lora_alpha", "dropout": "lora_dropout", "lora_dropout": "lora_dropout",
-    "warmup": "warmup", "warmup_ratio": "warmup", "warmup_steps": "warmup", "warmup_fraction": "warmup",
-    "lr_scheduler": "lr_scheduler", "lr_scheduler_type": "lr_scheduler", "scheduler": "lr_scheduler",
-    "schedule": "lr_scheduler", "lr_schedule": "lr_scheduler", "weight_decay": "weight_decay",
-    "wd": "weight_decay", "max_grad_norm": "max_grad_norm", "grad_clip": "max_grad_norm",
-    "gradient_clipping": "max_grad_norm", "clip_grad_norm": "max_grad_norm", "optim": "optim",
-    "optimizer": "optim"}
-"""A tuning setting's usual names, each to the one the loops read, so a recipe written in a paper's or a library's
-words still applies."""
-
-
-def tuning_names(extra: dict[str, Any] | None) -> dict[str, Any]:
-    """``extra`` with each tuning setting under the name the loops read (``TUNING_NAMES``); other keys as they are.
-    A setting given under two names keeps the one already under the loops' name."""
-    out = dict(extra or {})
-    for key in list(out):
-        name = TUNING_NAMES.get(str(key).strip().lower())
-        if name and name != key:
-            value = out.pop(key)
-            out.setdefault(name, value)
-    return out
-
+Hugging Face loop OpenTrain runs on a GPU applies (``tuning``), under these names. One left out keeps the loop's
+own default."""
 
 def tuning(extra: dict[str, Any] | None, rank: int, *, weight_decay: float = 0.0,
            optim: str | None = None) -> dict[str, Any]:
@@ -508,7 +485,7 @@ def tuning(extra: dict[str, Any] | None, rank: int, *, weight_decay: float = 0.0
     transformers takes, such as linear or constant_with_warmup), ``weight_decay`` and ``optim`` (the loop's own),
     and ``max_grad_norm`` only when set (the trainer's default otherwise). ``set``: only the arguments the recipe
     itself gave, for a loop whose other defaults are its own (RL and distillation)."""
-    e = tuning_names(extra)
+    e = dict(extra or {})
     warm = float(e["warmup"]) if e.get("warmup") not in (None, "") else 0.05
     args: dict[str, Any] = {"warmup_steps": warm if warm < 1 else int(warm),
                             "lr_scheduler_type": str(e.get("lr_scheduler") or "cosine"),

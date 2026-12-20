@@ -19,7 +19,6 @@ from __future__ import annotations
 from typing import Any
 
 from opentrain.kernel.plugs import RECIPE_OPTIONS
-from opentrain.recipes.backends.runtime import TUNING_NAMES
 
 CORE = ("learning_rate", "epochs", "lora_rank", "batch_size", "max_tokens")
 """What every built-in training run takes as its own arguments."""
@@ -29,8 +28,7 @@ NAMES = {"lr": "learning_rate", "learning_rate": "learning_rate", "epochs": "epo
          "max_tokens": "max_tokens", "max_context": "max_tokens", "max_context_tokens": "max_tokens",
          "max_length": "max_tokens", "max_len": "max_tokens", "max_seq_len": "max_tokens",
          "max_seq_length": "max_tokens", "context_length": "max_tokens", "lora_target": "lora_target",
-         "lora_targets": "lora_target", "target_modules": "lora_target", "lora_target_modules": "lora_target",
-         **TUNING_NAMES}
+         "lora_targets": "lora_target", "target_modules": "lora_target", "lora_target_modules": "lora_target"}
 """A setting's usual names, each to the one training reads: a recipe written in a paper's words still applies."""
 INTS = ("epochs", "lora_rank", "batch_size", "max_tokens")
 
@@ -116,7 +114,9 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
                  if method in c.methods and k in c.options.get(method, ()) and (c.trainer, c.framework) != (trainer, fw)
                  and (c.framework not in specs.names() or any(s.name == c.framework for s in researched))]
         why = (f"{fw}@{trainer} does not apply it" if k in RECIPE_OPTIONS or where else
-               "no training loop here applies it yet")
+               "no training loop here applies it under this name")
+        if applies:  # the names this loop does read, so a setting written in another library's words can be renamed
+            why += f"; {fw}@{trainer} reads: {', '.join(sorted(applies | set(CORE)))}"
         out["not_applied"].append({"setting": key, "value": value, "why": why, **({"where": where} if where else {})})
     out["framework"] = fw
     if not runs:
