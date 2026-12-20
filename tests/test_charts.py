@@ -107,3 +107,26 @@ def test_a_metric_in_pythons_exponent_format_is_read_whole(ctx):
     prog.line("OPENTRAIN_METRIC loss=1.5e+01 lr=2e-05 acc=3E2")
     series = c.project.store.get("job", jid)["series"]
     assert [series[k][0][1] for k in ("loss", "lr", "acc")] == [15.0, 2e-05, 300.0]
+
+
+def test_a_running_job_checked_again_unchanged_gets_a_short_reply(tmp_path):
+    """Polling a running job: the first look is whole and says its result wakes the chat; the same look again is
+    short ("unchanged"); news (progress moved on) is whole again; a finished job is always whole."""
+    from opentrain.kernel.tools.train import RUNNING_NOTE, UNCHANGED_NOTE
+
+    p = Project(tmp_path)
+    p.services["jobs"] = Jobs(p)
+    sid = p.store.create("session", {"title": "t"})["id"]
+    jid = p.store.create("job", {"session_id": sid, "kind": "train", "title": "sft", "state": "running",
+                                 "progress": 0.31, **_rl(0.5)})["id"]
+    c = SimpleNamespace(project=p, session_id=sid)
+    first = job_status(c, jid)
+    assert first["note"] == RUNNING_NOTE and "charts" in first
+    again = job_status(c, jid)
+    assert again["note"] == UNCHANGED_NOTE and "charts" not in again and again["progress"] == 0.31
+    p.store.update("job", jid, {"progress": 0.55})
+    assert job_status(c, jid)["note"] == RUNNING_NOTE
+    p.store.update("job", jid, {"state": "succeeded", "progress": 1.0})
+    done = job_status(c, jid)
+    assert "note" not in done and "charts" in done
+    assert "note" not in job_status(c, jid)

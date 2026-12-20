@@ -19,8 +19,15 @@ MARK = "[Now"
 
 def turn_state(project: Any, sid: str) -> str:
     """One line: the time (UTC), what the chat's work has spent, its running jobs and its plan. Empty when nothing
-    can be read (a broken Trainfile must not stop the turn)."""
-    parts = [f"{MARK}: {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC"]
+    can be read (a broken Trainfile must not stop the turn). A timed autonomous run is not shown the time: it
+    keeps experimenting and OpenTrain ends it (``autonomy.timed``)."""
+    try:
+        from opentrain.kernel import autonomy
+
+        clock = not autonomy.timed(project, sid)
+    except Exception:  # noqa: BLE001
+        clock = True
+    parts = [f"{MARK}: {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC" if clock else f"{MARK}: state"]
     try:
         from opentrain.kernel.spend import spend_text
 
@@ -74,17 +81,10 @@ def turn_state(project: Any, sid: str) -> str:
 
 
 def limits_left(project: Any, sid: str) -> list[str]:
-    """Time left of a timed run and money left under a spend limit the person set, only when there is one: with
-    no deadline and no limit nothing is said (there is no default cap)."""
+    """Money left under a spend limit the person set, only when there is one: with no limit nothing is said
+    (there is no default cap). A timed run's time left is never said: OpenTrain, not the agent, ends it when
+    the time is up (``autonomy.timed``)."""
     out: list[str] = []
-    try:
-        from opentrain.kernel import autonomy
-
-        left = autonomy.time_left(project, sid)
-        if left is not None:
-            out.append("time up" if left <= 0 else f"{autonomy.say_left(left)} left of the time limit")
-    except Exception:  # noqa: BLE001
-        pass
     try:
         from opentrain.kernel.spend import chat_run_id, limit, room
 

@@ -338,3 +338,59 @@ def test_a_target_over_the_base_is_read_against_the_base_on_the_same_final_and_m
     _final(monkeypatch, [("asr", "speech", {"v1": _score("e_w", 0.1, value=0.1, **wer)})],
            {"e_w": {"id": "e_w", "summary": {"mean_score": 0.1, "value": 0.1, **wer}}})
     assert autonomy.target_check(p, sid) is None
+
+
+def test_plan_end_in_a_timed_run_keeps_its_reason_and_the_run_goes_on(live):
+    """A timed run is ended by its time limit, not by the agent: `plan end` records the reason, the reply says
+    the run goes on, and the reminders keep coming (never with the time left in them)."""
+    timed = {"metadata": {"autonomous": True, "auto_minutes": 60}}
+    turns = [[{"tool": "plan_end", "input": {"reason": "nothing more to try"}}], ["done"], ["done"], ["done"],
+             ["unused"]]
+    c, s = _session(live, "w40", turns, **timed)
+    _run(c, s["id"], "go")
+    end = next(t for t in _calls(c, s["id"]) if t["name"] == "plan_end")
+    assert end["state"] == "completed" and "time is up" in end["output"]
+    said = _synthetic(c, s["id"])
+    assert said and all(t.startswith(autonomy.KEEP_GOING) for t in said)
+    assert not any(w in t for t in said for w in ("minute", "hour"))
+    p = live.hub.project(live.proj)
+    e = worklist.ended(p, s["id"])
+    assert e["reason"] == "nothing more to try" and e["timed"]
+    assert not p.services["runner"]._run_ended(s["id"], timed=True)
+
+
+def test_plan_end_answering_the_person_mid_run_still_ends_a_timed_run(live):
+    """The person wrote after the clock started, and that is what the agent is answering: `plan end` ends the
+    run as in any chat. Once a reminder or a job's report came after it, it no longer counts."""
+    import time
+
+    timed = {"metadata": {"autonomous": True, "auto_minutes": 60, "auto_until": time.time() + 3000}}
+    c, s = _session(live, "w41", [["x"]], **timed)
+    p = live.hub.project(live.proj)
+    assert not autonomy.answering_person(p, s["id"])
+    p.store.create("message", {"session_id": s["id"], "role": "user", "time": {"created": time.time()}})
+    assert autonomy.answering_person(p, s["id"])
+    p.store.create("message", {"session_id": s["id"], "role": "synthetic", "time": {"created": time.time() + 1}})
+    assert not autonomy.answering_person(p, s["id"])
+
+
+def test_a_timed_runs_agent_is_never_shown_the_clock(live):
+    """No deadline in the system prompt, no time left in the state line, the reminder or the budget line; the
+    untimed run's state line still has the time."""
+    import time
+
+    from opentrain.kernel import turn_state, walls
+
+    until = time.time() + 3600
+    c, s = _session(live, "w42", [["x"]], metadata={"autonomous": True, "auto_minutes": 60, "auto_until": until})
+    p = live.hub.project(live.proj)
+    said = autonomy.system(p, s["id"])
+    assert autonomy.TIMED in said and time.strftime("%H:%M", time.gmtime(until)) not in said
+    assert "date -u" not in said
+    line = turn_state.turn_state(p, s["id"])
+    assert line.startswith("[Now: state") and " UTC" not in line and "time limit" not in line
+    assert "left" not in walls._budget(p, s["id"]).split(";")[-1]
+    assert not any(ch.isdigit() for ch in autonomy.KEEP_GOING)
+    c2, u = _session(live, "w43", [["x"]], **AUTO)
+    assert autonomy.system(p, u["id"]) == autonomy.SYSTEM
+    assert " UTC" in turn_state.turn_state(p, u["id"])

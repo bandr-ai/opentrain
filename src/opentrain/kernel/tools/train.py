@@ -303,12 +303,18 @@ def work_item(ctx: ToolContext, id: str, status: str, reason: str = "", evidence
 
 
 def work_end(ctx: ToolContext, reason: str) -> Any:
-    from opentrain.kernel import worklist
+    """End the run with the agent's reason. In a timed autonomous run the reason is recorded but the run goes on:
+    OpenTrain ends it when the time is up (unless the person's own message is what the agent is answering)."""
+    from opentrain.kernel import autonomy, worklist
 
+    timed = autonomy.timed(ctx.project, ctx.session_id) and not autonomy.answering_person(ctx.project,
+                                                                                          ctx.session_id)
     try:
-        out = worklist.end(ctx.project, ctx.session_id, reason)
+        out = worklist.end(ctx.project, ctx.session_id, reason, timed=timed)
     except worklist.WorkError as exc:
         raise ToolError(str(exc)) from None
+    if timed:
+        return {"recorded": out, "note": autonomy.TIMED_END}
     return {"ended": out, "note": "Recorded. No more wake-ups for this run unless a new job starts."}
 
 
@@ -2057,7 +2063,46 @@ def jobs_list(ctx: ToolContext, active_only: bool = False) -> Any:
                                    "error")} for j in _jobs(ctx).list(active=active_only)[:20]]
 
 
+RUNNING_NOTE = ("Still running. Its result wakes you with its report when it ends, so do not check it again: start "
+                "the next independent piece of work, or end your turn.")
+UNCHANGED_NOTE = ("Unchanged since your last check. Its result wakes you with its report when it ends: start the "
+                  "next independent piece of work, or end your turn.")
+_LAST_SEEN: dict[tuple[str, str], str] = {}
+"""Per chat and job: what the last ``job_status`` of a running job showed, so the same view again is short."""
+_LAST_SEEN_MAX = 512
+
+
+def _woken(ctx: ToolContext) -> bool:
+    """A job's end wakes this chat with its report (not so for an outside agent, which waits with job_wait)."""
+    try:
+        from opentrain.kernel.plan import root_session
+
+        return not (ctx.project.session(root_session(ctx.project, ctx.session_id)).get("metadata") or {}).get("outside")
+    except Exception:  # noqa: BLE001 - unknown: say nothing about waking
+        return False
+
+
 def job_status(ctx: ToolContext, job_id: str) -> Any:
+    """One job as it stands. A running job's reply says its result wakes the chat when it ends; the same running
+    job checked again with nothing new to read (state, tenth of progress, detail, error, result) gets a short
+    reply saying so instead of the whole view."""
+    out = _job_view(ctx, job_id)
+    if out.get("state") in ("succeeded", "failed", "cancelled") or not _woken(ctx):
+        _LAST_SEEN.pop((ctx.session_id, job_id), None)
+        return out
+    p = out.get("progress")
+    seen = json.dumps([out.get("state"), round(float(p), 1) if isinstance(p, (int, float)) else p,
+                       out.get("detail"), out.get("error"), out.get("result")], sort_keys=True, default=str)
+    key = (ctx.session_id, job_id)
+    if _LAST_SEEN.get(key) == seen:
+        return {k: out.get(k) for k in ("id", "state", "progress", "detail")} | {"note": UNCHANGED_NOTE}
+    _LAST_SEEN[key] = seen
+    while len(_LAST_SEEN) > _LAST_SEEN_MAX:
+        _LAST_SEEN.pop(next(iter(_LAST_SEEN)))
+    return {**out, "note": RUNNING_NOTE}
+
+
+def _job_view(ctx: ToolContext, job_id: str) -> dict[str, Any]:
     j = _jobs(ctx).get(job_id)
     if j.get("backend_job") and j["state"] not in ("succeeded", "failed", "cancelled"):
         _jobs(ctx).refresh(job_id)
@@ -2108,7 +2153,7 @@ async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
     For agents outside OpenTrain, which get no reminder when a job ends."""
     end = time.time() + max(5, min(int(timeout), 900))
     while True:
-        j = await asyncio.to_thread(job_status, ctx, job_id)
+        j = await asyncio.to_thread(_job_view, ctx, job_id)
         if j["state"] in ("succeeded", "failed", "cancelled") or time.time() >= end or ctx.abort.is_set():
             return {**j, "waited": "finished" if j["state"] != "running" else "timed out; call job_wait again"}
         await asyncio.sleep(3)
@@ -2617,7 +2662,9 @@ def tools() -> list[Tool]:
             ["id", "status"]), work_item, changes_state=True),
         T("plan_end", "End this run yourself, with `reason`: what you judged from the evidence (in your own words). "
           "OpenTrain stops waking you after the plan is done; a job you start later reopens the run. A reply in words "
-          "does not end the run, so when the person asks you to stop, this is what stops it.",
+          "does not end the run, so when the person asks you to stop, this is what stops it. In an autonomous run "
+          "with a time limit it records your reason but does not end the run: OpenTrain ends it when the time is "
+          "up, so carry on with the next most useful experiment (when the person asks you to stop, it does end it).",
           S({"reason": {"type": "string"}}, ["reason"]), work_end, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
           "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "
@@ -2719,7 +2766,8 @@ def tools() -> list[Tool]:
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
-        T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),
+        T("job_status", "One job's state, progress, cost and result. A running job's result wakes you with its "
+          "report when it ends: check it once if you need its numbers, not again to wait for it.", S({"job_id": {"type": "string"}}, ["job_id"]),
           job_status),
         T("job_charts", "Choose which of a training job's charts the person sees, and why. job_status lists every "
           "series the job reports (loss, reward, val_loss, kl, signal, length, solved, kept, or a script's own "

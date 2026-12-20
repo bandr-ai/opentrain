@@ -363,10 +363,11 @@ class Runner:
         from opentrain.kernel import autonomy
 
         sid = turn.session_id
-        if self._run_ended(sid):  # the agent ended the run itself (`plan end`): no push, whatever is left
+        timed = self._timed_root(sid)
+        if self._run_ended(sid, timed=timed):  # the agent ended the run itself (`plan end`): no push, whatever is left
             self._work_report_safe(sid)
             return False
-        if self._timed_root(sid):
+        if timed:  # a timed run goes on to its time limit, also after a `plan end` (its reason is kept)
             return self._timed_nudge(turn)
         autonomy.settle_waiting(self.project, sid)  # anything it is still waiting on is decided now
         if self._shipped(sid) or self._plan_done(sid):
@@ -382,13 +383,16 @@ class Runner:
         self.store.update("session", sid, {"metadata": {"auto_nudges": given + 1}})
         return self._remind(turn, autonomy.NUDGE, hidden=True)
 
-    def _run_ended(self, sid: str) -> bool:
+    def _run_ended(self, sid: str, timed: bool = False) -> bool:
+        """The agent ended the run (`plan end`). ``timed``: a run with a time limit, which only a `plan end` made
+        in answer to the person ends; any other is a reason on the record, and the run goes on."""
         from opentrain.kernel import worklist
 
         try:
-            return worklist.ended(self.project, sid) is not None
+            e = worklist.ended(self.project, sid)
         except Exception:  # noqa: BLE001 - no record: not ended
             return False
+        return e is not None and not (timed and e.get("timed"))
 
     WORK_NUDGES = 24  # per chat: wake-ups after the plan's steps are done (a cap, so it is never endless)
     WORK_IDLE = 2  # wake-ups in a row answered with no work in them: the run ends
@@ -479,7 +483,8 @@ class Runner:
 
     def _timed_nudge(self, turn: Turn) -> bool:
         """Autonomous mode with a time limit: until it is up, push the agent on even past finished work (check it,
-        improve it toward the goal); once it is up, tell it once to wrap up and push no more. A run that answers
+        improve it toward the goal), also after its own `plan end`; once it is up, push no more (the cutoff asks
+        for the report). The reminder never says how much time is left. A run that answers
         ``autonomy.TIMED_IDLE`` reminders in a row with words only has nothing left to try, and ends early."""
         from opentrain.kernel import autonomy
 
@@ -493,12 +498,13 @@ class Runner:
         turn.idle = turn.idle + 1 if self._declined(turn) else 0
         if turn.idle >= autonomy.TIMED_IDLE:
             return False
-        text = autonomy.KEEP_GOING.format(left=autonomy.say_left(left))
+        text = autonomy.KEEP_GOING
         try:
             from opentrain.kernel import worklist
 
             if items := worklist.open_items(self.project, sid):
-                text += " " + autonomy.work_nudge(items, autonomy.room_text(worklist.room(self.project, sid)))
+                text += " " + autonomy.work_nudge(items, autonomy.room_text(worklist.room(self.project, sid)),
+                                                  timed=True)
         except Exception:  # noqa: BLE001 - the reminder goes without it
             pass
         return self._remind(turn, text, hidden=True)
@@ -608,8 +614,7 @@ class Runner:
         from opentrain.kernel import autonomy
 
         if self._timed_root(sid) and (autonomy.time_left(self.project, sid) or 0) > 0 and not self._pending(sid):
-            left = autonomy.time_left(self.project, sid) or 0
-            self.store.create("inbox", {"session_id": sid, "text": autonomy.KEEP_GOING.format(left=autonomy.say_left(left)),
+            self.store.create("inbox", {"session_id": sid, "text": autonomy.KEEP_GOING,
                                         "delivery": "queue", "status": "pending", "synthetic": True, "hidden": True,
                                         "files": [], "time": {"created": _now()}})
 
