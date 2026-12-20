@@ -1140,7 +1140,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
         # Modal could not be asked: it may well still run, so it is followed until Modal says otherwise
         live = state == "unknown" or (bool(app_id) and state is not None and not modal_stopped(state))
         job.log(f"the server restarted and this job's local client had ended; Modal says app {app_id or mj.app_name(key)}"
-                f" is {state or 'not listed'}" + ("; following it there again" if live else ""))
+                f" is {state or 'not listed'}" + ("; following it there again" if live else ""), own=True)
         job.note(provider_state={"app": app_id, "state": state or "not listed", "at": time.time()})
         prog = _Progress(job, workdir, None, None, None).follow(usd_per_hour=per_hour)
         stop_meter = job.meter(per_hour / 3600) if per_hour and live else (lambda: None)
@@ -1151,7 +1151,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
             try:
                 proc = app_logs(app)
             except OSError as exc:
-                job.log(f"could not follow the app's logs ({exc}); its state is still asked of Modal")
+                job.log(f"could not follow the app's logs ({exc}); its state is still asked of Modal", own=True)
                 return None
 
             def pump() -> None:
@@ -1179,7 +1179,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
                         looked = time.time()
                         now_id, state = _managed_app(jobs, j)
                         if state != "unknown" and (now_id is None or modal_stopped(state)):
-                            job.log(f"Modal app {now_id or app_id or mj.app_name(key)} is {state or 'gone'}")
+                            job.log(f"Modal app {now_id or app_id or mj.app_name(key)} is {state or 'gone'}", own=True)
                             break
                         if now_id and not app_id:  # Modal could not be asked before: follow its logs now
                             app_id = now_id
