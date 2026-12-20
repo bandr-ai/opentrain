@@ -450,8 +450,17 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
 
 
 def save(state: Path, record: dict[str, Any], results: list[dict[str, Any]], *, sealed: bool) -> None:
-    """Write an eval's record (ids and numbers) and its answers: sealed ones where only OpenTrain reads them."""
+    """Write an eval's record (ids and numbers) and its answers: sealed ones where only OpenTrain reads them. The
+    record carries the version its target names (``version``, ``Registry.resolve``), whatever scored it: an eval
+    OpenTrain answered, predictions a command wrote, or a scoring command's metric."""
+    from opentrain.evals.registry import Registry, changed
+
     eid = record["id"]
+    version = None
+    if (state / "models" / "registry.json").exists() and not record.get("version"):
+        version = Registry(state).resolve(str(record.get("target") or ""))
+        if version:
+            record["version"] = version
     _dir(state).mkdir(parents=True, exist_ok=True)
     (_dir(state) / f"{eid}.json").write_text(json.dumps(record, indent=1))
     answers_dir = _sealed(state) if sealed else _dir(state) / "answers"
@@ -460,6 +469,8 @@ def save(state: Path, record: dict[str, Any], results: list[dict[str, Any]], *, 
         for r in results:
             f.write(json.dumps({"id": r["id"], "answer": r.get("answer"), "reason": r.get("reason"),
                                 "error": r.get("error")}, ensure_ascii=False) + "\n")
+    if record.get("version"):  # a version's recorded scores changed: its deliverable says so
+        changed(state)
 
 
 def _batched(target: str, plan: dict[str, Any], rows: list[dict[str, Any]], convs: list[list[dict[str, str]]],
@@ -627,9 +638,25 @@ class Scan:
             self.grader, self.rows_now, self.settings = None, None, settings(None)
         self.asked = settings(meta.get("inference")) if meta is not None else None
         """How the dataset answers now, None when it cannot be read (``settings`` is the defaults then)."""
+        from opentrain.evals.registry import Registry
+
+        self.names = Registry(state).names_map() if (state / "models" / "registry.json").exists() else {}
+        """Every name a version is recorded under, to its id (``Registry.names_map``)."""
+
+    def who(self, name: str) -> str:
+        """The identity ``name`` stands for: the version it names, else itself."""
+        return self.names.get(name, name)
+
+    def of(self, rec: dict[str, Any]) -> str:
+        """Who an eval record is for: its version (``registry.version_of``), else its target."""
+        from opentrain.evals.registry import version_of
+
+        return version_of(rec, self.names) or rec["target"]
 
     def heldout(self, target: str | None = None) -> list[dict[str, Any]]:
-        return [r for r in self.records if r["split"] == "heldout" and (target is None or r["target"] == target)]
+        """Held-out evals, of ``target`` when given: every eval recorded for the version it names, under any name."""
+        who = self.who(target) if target is not None else None
+        return [r for r in self.records if r["split"] == "heldout" and (who is None or self.of(r) == who)]
 
 
 def comparable(state: Path, dataset: str, target: str, path: str | None = None,
@@ -700,8 +727,15 @@ def _missing(scan: Scan, target: str, role: str) -> str:
         return (f"{role} {target} was evaluated on {dataset} with {_describe(other[0])}, and {dataset} now answers "
                 f"with {_describe(now)}: scores under different settings do not compare. Re-evaluate {target} "
                 "(dataset_eval) so both answer the same way.")
-    return (f"{role} {target} has no held-out eval on {dataset} under its current grader, rows and system prompt "
+    said = (f"{role} {target} has no held-out eval on {dataset} under its current grader, rows and system prompt "
             "yet (re-evaluate it after any of those changed)")
+    if is_version(scan.who(target)):
+        others = sorted({r["target"] for r in scan.heldout() if not is_version(scan.of(r))})
+        if others:
+            said += (f". Held-out evals on {dataset} recorded under names that are no version's: {', '.join(others[:6])}; "
+                     "an eval recorded under a name the version was given (version_register scored_as=[...]) is "
+                     "the version's")
+    return said
 
 
 def contamination(state: Path, dataset: str, training_file: Path, extra_text: str = "") -> list[dict[str, Any]]:
@@ -760,8 +794,10 @@ def tries(state: Path, dataset: str, baseline: str | None = None, scan: Scan | N
     look at the sealed rows in the same climb, so the gate splits its chance rate over them (``rule.Rule.bar``).
     Another chat is another climb and starts its own count, so the bar does not tighten forever. An eval from
     before chats were recorded, or with no chat, counts with every eval that has none."""
-    return sorted({r["target"] for r in (scan or Scan(state, dataset)).heldout()
-                   if is_version(r["target"]) and r["target"] != baseline and r.get("session_id") == chat})
+    s = scan or Scan(state, dataset)
+    base = s.who(baseline) if baseline else None
+    return sorted({s.of(r) for r in s.heldout()
+                   if is_version(s.of(r)) and s.of(r) != base and r.get("session_id") == chat})
 
 
 def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows: int | None = None,

@@ -9,7 +9,13 @@ Only the gate calls ``promote``. ``revert`` is the one-command rollback.
 
 Versions come from finished training jobs, from ``add_prompt``, and from weights made outside OpenTrain
 (``resolve_outside`` then ``add_outside``): a Hugging Face model, or a LoRA adapter on Hugging Face or on the
-``opentrain`` Modal volume with its base model. Those record where they came from in ``origin``.
+``opentrain`` Modal volume with its base model, or a LoRA adapter folder on this machine. Those record where they came
+from in ``origin``.
+
+A version is the one identity its evals hang off: an eval is recorded for the version its target names
+(``Registry.resolve``: the id, ``opentrain/<id>``, or a name recorded with the version, such as the label a
+command-scored final used before the weights were registered). The gate, the comparison page, the report and the
+deliverable read a version's evals through it.
 """
 
 from __future__ import annotations
@@ -26,6 +32,27 @@ from typing import Any
 
 class RegistryError(RuntimeError):
     pass
+
+
+def changed(state: Path) -> None:
+    """A version was added, named, scored, gated or put live: the deliverable (``app.delivery``) is written again
+    from the record, so a usable one exists whenever a version does. Never raises: the record stands without it."""
+    try:
+        from opentrain.app.delivery import refresh
+
+        refresh(Path(state))
+    except Exception:  # noqa: BLE001 - the deliverable is a view of the record, never a reason a write fails
+        import logging
+
+        logging.getLogger("opentrain").warning("deliverable not refreshed", exc_info=True)
+
+
+def version_of(rec: dict[str, Any], names: dict[str, str] | None) -> str | None:
+    """The version an eval record is for: the version it was recorded for (``version``, set when it was saved),
+    else the version its target names now (``names``: ``Registry.names_map``). None when it is no version's."""
+    if rec.get("version"):
+        return str(rec["version"])
+    return (names or {}).get(str(rec.get("target") or ""))
 
 
 @dataclass(frozen=True)
@@ -52,6 +79,12 @@ class Version:
     checked), or an RL update (``kind: rl_update``: the batch it learned from, the version it went on from)."""
     recipe_hash: str | None = None
     """The hash of the data recipe its training set was built with, so the scoreboard can compare data recipes."""
+    names: list[str] | None = None
+    """Other names this version's evals are recorded under: where its weights were given from (a path, a repo) and
+    the labels it was scored under before it was a version (``scored_as`` when it was registered). Each name
+    belongs to one version; every eval recorded under one counts as this version's (``Registry.resolve``)."""
+    session_id: str | None = None
+    """The chat that made or registered it, when known."""
 
     @property
     def is_prompt(self) -> bool:
@@ -93,8 +126,10 @@ class Registry:
     def add(self, *, run_id: str | None, base_model: str, backend: str, checkpoint: str,
             serving: dict[str, Any] | None = None, scores: dict[str, Any] | None = None,
             decision: str = "proposed", dataset: str | None = None, system_prompt: str | None = None,
-            origin: dict[str, Any] | None = None, training_job_id: str | None = None) -> Version:
+            origin: dict[str, Any] | None = None, training_job_id: str | None = None,
+            names: list[str] | None = None, session_id: str | None = None) -> Version:
         data = self._load()
+        clean = self._free_names(data, None, names or [])
         v = Version(
             version=f"v{len(data['versions']) + 1}",
             run_id=run_id,
@@ -108,10 +143,73 @@ class Registry:
             dataset=dataset,
             system_prompt=system_prompt,
             origin=origin, training_job_id=training_job_id,
+            **({"names": clean} if clean else {}), **({"session_id": session_id} if session_id else {}),
         )
-        data["versions"].append(v.__dict__)
+        data["versions"].append({k: val for k, val in v.__dict__.items()
+                                 if val is not None or k not in ("names", "session_id")})
         self._save(data)
+        changed(self.path.parent.parent)
         return v
+
+    # ------------------------------------------------------------------ identity
+
+    @staticmethod
+    def _owner(data: dict[str, Any], name: str) -> str | None:
+        """The version ``name`` names in ``data``: its id, ``opentrain/<id>``, ``version:<id>``, or one of its
+        recorded ``names``. Exact names only."""
+        name = (name or "").strip()
+        if not name:
+            return None
+        ids = {v["version"] for v in data["versions"]}
+        for prefix in ("opentrain/", "version:"):
+            if name.startswith(prefix) and name[len(prefix):] in ids:
+                return name[len(prefix):]
+        if name in ids:
+            return name
+        return next((v["version"] for v in data["versions"] if name in (v.get("names") or [])), None)
+
+    def _free_names(self, data: dict[str, Any], version: str | None, names: list[str]) -> list[str]:
+        """``names`` cleaned, refused when one already names another version (a name belongs to one version)."""
+        out: list[str] = []
+        for n in names:
+            n = str(n or "").strip()
+            if not n or n in out or n == version:
+                continue
+            if re.fullmatch(r"(opentrain/|version:)?v\d+", n):
+                raise RegistryError(f"{n!r} is the form of a version id, not a name to record with one")
+            owner = self._owner(data, n)
+            if owner is not None and owner != version:
+                raise RegistryError(f"{n!r} already names {owner}: a name belongs to one version")
+            out.append(n)
+        return out
+
+    def resolve(self, name: str) -> str | None:
+        """The version id ``name`` stands for (its id, ``opentrain/<id>``, or a name recorded with it), else None."""
+        return self._owner(self._load(), name)
+
+    def names_map(self) -> dict[str, str]:
+        """Every name a version is recorded under (its id included), to its version id: one read for many lookups."""
+        out: dict[str, str] = {}
+        for v in self._load()["versions"]:
+            out[v["version"]] = v["version"]
+            out[f"opentrain/{v['version']}"] = v["version"]
+            for n in v.get("names") or []:
+                out.setdefault(n, v["version"])
+        return out
+
+    def bind(self, version: str, names: list[str]) -> Version:
+        """Record more names ``version``'s evals are under (labels it was scored under before it was a version)."""
+        data = self._load()
+        if not any(v["version"] == version for v in data["versions"]):
+            raise RegistryError(f"no version {version!r}")
+        new = self._free_names(data, version, names)
+        for v in data["versions"]:
+            if v["version"] == version:
+                v["names"] = list(dict.fromkeys([*(v.get("names") or []), *new]))
+                self._save(data)
+                changed(self.path.parent.parent)
+                return Version(**v)
+        raise RegistryError(f"no version {version!r}")
 
     def _set_current(self, version: str | None, why: str) -> None:
         data = self._load()
@@ -119,6 +217,7 @@ class Registry:
                                 "at": datetime.now(UTC).isoformat()})
         data["current"] = version
         self._save(data)
+        changed(self.path.parent.parent)
 
     def add_prompt(self, of: str, system_prompt: str, *, base_model: str, dataset: str | None = None,
                    run_id: str | None = None, how: str = "hand") -> Version:
@@ -136,12 +235,19 @@ class Registry:
         return self.add(run_id=run_id, base_model=base_model, backend="prompt", checkpoint=of,
                         serving={"how": how}, dataset=dataset, system_prompt=system_prompt.strip())
 
-    def add_outside(self, found: dict[str, Any], dataset: str | None = None) -> Version:
-        """A version for weights made outside OpenTrain, as ``resolve_outside`` found them. Evals answer it in
-        one batch on Modal (``complete.batch_target``); the gate treats it like any version."""
-        return self.add(run_id=None, base_model=found["base_model"], backend="modal", checkpoint=found["checkpoint"],
+    def add_outside(self, found: dict[str, Any], dataset: str | None = None, *, names: list[str] | None = None,
+                    run_id: str | None = None, session_id: str | None = None) -> Version:
+        """A version for weights made outside OpenTrain, as ``resolve_outside`` found them. Evals answer one on
+        Modal in one batch (``complete.batch_target``); a local adapter (``backend: local``) is served from this
+        machine. The gate treats it like any version. ``names``: other names its evals are recorded under."""
+        return self.add(run_id=run_id, base_model=found["base_model"], backend=found.get("backend") or "modal",
+                        checkpoint=found["checkpoint"],
                         serving={"lora_rank": found["rank"]} if found.get("rank") else {}, dataset=dataset,
-                        origin=found["origin"])
+                        origin=found["origin"], names=names, session_id=session_id)
+
+    def with_checkpoint(self, checkpoint: str) -> Version | None:
+        """The version whose weights are at ``checkpoint`` (the same pointer, exactly), if one is registered."""
+        return next((v for v in self.versions() if v.checkpoint == checkpoint and not v.is_prompt), None)
 
     def served(self, v: Version) -> Version:
         """What answers for ``v``: a prompt version wrapping a trained one is that version with the prompt's
@@ -161,6 +267,8 @@ class Registry:
             if v["version"] == version:
                 v.update(fields)
                 self._save(data)
+                if {"scores", "decision", "checkpoint"} & set(fields):
+                    changed(self.path.parent.parent)
                 return Version(**v)
         raise RegistryError(f"no version {version!r}")
 
@@ -218,7 +326,8 @@ def _hf_json(url: str) -> Any:
     try:
         return _get_json(url)
     except DatasetError as exc:
-        raise RegistryError(str(exc).replace("the dataset", "the model")) from None
+        raise RegistryError(str(exc).replace("this dataset", "this model").replace("the dataset", "the model")
+                            .replace("dataset's", "model's")) from None
 
 
 def _volume_file(path: str) -> bytes | None:
@@ -243,14 +352,68 @@ def check_outside(source: str, kind: str = "auto") -> str:
     src = (source or "").strip()
     if kind not in ("auto", "model", "adapter"):
         raise RegistryError("kind is auto, model or adapter")
-    if src.startswith(("/vol/", "/adapters/", "modal-volume://")):
+    if _local(src):
+        if kind == "model":
+            raise RegistryError(f"source {source!r} is a folder on this machine: a LoRA adapter folder registers as it "
+                                "is; a whole model registers from Hugging Face (a private repo works with HF_TOKEN)")
+    elif src.startswith(("/vol/", "/adapters/", "modal-volume://")):
         if kind == "model":
             raise RegistryError("a whole model on the Modal volume cannot be registered yet; push it to Hugging Face "
                                 "(a private repo works with HF_TOKEN) and register that")
     elif not _hf_id(re.sub(r"^(hf://|https?://huggingface\.co/)", "", src).strip("/")):
-        raise RegistryError(f"{source!r} is neither a Hugging Face repo (org/name) nor a path on the opentrain "
-                            "Modal volume (/vol/adapters/<name>)")
+        raise RegistryError(f"source {source!r} is neither a Hugging Face repo (org/name), a path on the opentrain "
+                            "Modal volume (/vol/adapters/<name>) nor a LoRA adapter folder on this machine")
     return src
+
+
+def _local(src: str) -> bool:
+    """``src`` is a folder on this machine (an absolute path off the Modal volume's own prefixes)."""
+    return src.startswith("/") and not src.startswith(("/vol/", "/adapters/")) or Path(src).expanduser().is_dir()
+
+
+def _folder_digest(folder: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    for p in sorted(folder.rglob("*")):
+        if p.is_file() and "checkpoints" not in p.relative_to(folder).parts:
+            h.update(str(p.relative_to(folder)).encode() + b"\0")
+            with p.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+    return h.hexdigest()
+
+
+def resolve_local(source: str, base_model: str | None = None) -> dict[str, Any]:
+    """A LoRA adapter folder on this machine, checked and fingerprinted (every file but resumable saves), for
+    ``Registry.add_outside``: a ``local`` version, served from here (``serving.start_local_server``) and exported
+    by copying the folder."""
+    folder = Path(source).expanduser().resolve()
+    if not folder.is_dir():
+        raise RegistryError(f"source {source!r}: no folder there on this machine")
+    cfg_file = folder / "adapter_config.json"
+    if not cfg_file.is_file():
+        what = "a whole model (config.json)" if (folder / "config.json").is_file() else "no adapter_config.json"
+        raise RegistryError(f"source {source!r} holds {what}, not a LoRA adapter: a local folder registers when it is "
+                            "a PEFT adapter; a whole model registers from Hugging Face (a private repo works with "
+                            "HF_TOKEN)")
+    try:
+        cfg = json.loads(cfg_file.read_text())
+    except ValueError as exc:
+        raise RegistryError(f"source {source!r}: adapter_config.json is not JSON ({exc})") from None
+    declared = str(cfg.get("base_model_name_or_path") or "")
+    if base_model and _hf_id(declared) and declared.lower() != base_model.lower():
+        raise RegistryError(f"the adapter says it was trained on {declared}, not {base_model}: an adapter only works on "
+                            "its own base. Pass base_model={declared}, or leave base_model out")
+    base = base_model or (declared if _hf_id(declared) else None)
+    if not base:
+        raise RegistryError("which base model is this adapter for? Its adapter_config.json does not name one "
+                            f"({declared or 'empty'}); pass base_model (a Hugging Face id)")
+    origin = {"source": source, "kind": "adapter", "where": "local", "revision": None,
+              "registered_at": datetime.now(UTC).isoformat(), "declared_base": declared or None,
+              "lora_rank": cfg.get("r"), "folder_sha256": _folder_digest(folder)}
+    return {"checkpoint": str(folder), "base_model": base, "rank": int(cfg.get("r") or 32), "origin": origin,
+            "backend": "local"}
 
 
 def resolve_outside(source: str, base_model: str | None = None, kind: str = "auto") -> dict[str, Any]:
@@ -263,6 +426,8 @@ def resolve_outside(source: str, base_model: str | None = None, kind: str = "aut
     Returns ``{checkpoint, base_model, rank, origin}`` for ``Registry.add_outside``."""
 
     src = check_outside(source, kind)
+    if _local(src):
+        return resolve_local(src, base_model)
     now = datetime.now(UTC).isoformat()
     volume = src.startswith(("/vol/", "/adapters/", "modal-volume://"))
     if volume:

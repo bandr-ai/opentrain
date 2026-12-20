@@ -230,8 +230,8 @@ def _job_eval(project: Any, job: dict[str, Any]) -> str | None:
 
 
 def _promoted(project: Any, sid: str) -> str | None:
-    """The newest version the registry records as promoted (put live through the gate) that a job of this chat
-    trained, else None."""
+    """The newest version the registry records as promoted (put live through the gate) that this chat made: a job
+    of the chat trained it, or the chat registered it (``version_register``), else None."""
     try:
         from opentrain.evals.registry import Registry
 
@@ -239,7 +239,11 @@ def _promoted(project: Any, sid: str) -> str | None:
             return None
         root = _root(project, sid)
         for v in reversed(Registry(project.state).versions()):
-            job = _job(project, getattr(v, "training_job_id", None) or "") if v.decision == "promoted" else None
+            if v.decision != "promoted":
+                continue
+            if getattr(v, "session_id", None) and _root(project, v.session_id) == root:
+                return v.version
+            job = _job(project, getattr(v, "training_job_id", None) or "")
             if job and job.get("session_id") and _root(project, job["session_id"]) == root:
                 return v.version
     except Exception:  # noqa: BLE001 - no registry: nothing promoted
@@ -692,6 +696,9 @@ def shipped_line(project: Any, sid: str, w: dict[str, Any]) -> str:
     ship = next((i for i in w["items"] if i.get("kind") == "final"), None)
     if ship is None:
         return ""
+    live = _promoted(project, sid)
+    if live and ship.get("version") in (None, live):  # the version record says what shipped: the gate put it live
+        return f"Delivered: {live}, promoted by the gate{_gate_said(project, live)}" + _deliverable(project)
     if ship.get("version") and ship["status"] in ("scored", "done"):
         return (f"Delivered: delivery step ({ship['version']})"
                 + ("" if ship["status"] == "scored" else ", with no eval of it recorded"))
@@ -709,6 +716,32 @@ def shipped_line(project: Any, sid: str, w: dict[str, Any]) -> str:
     return f"Delivered: {pilot}; delivery step not done: {why}"
 
 
+def _gate_said(project: Any, version: str) -> str:
+    """The gate's own numbers for ``version`` (its record), in a few words, or nothing."""
+    try:
+        from opentrain.evals.registry import Registry
+
+        d = Registry(project.state).get(version).scores or {}
+    except Exception:  # noqa: BLE001 - the line goes without them
+        return ""
+    if isinstance(d.get("candidate_score"), (int, float)) and isinstance(d.get("baseline_score"), (int, float)):
+        on = d.get("judged_on")
+        return (f" ({d['candidate_score']:.4g} against {d.get('baseline')} at {d['baseline_score']:.4g}"
+                + (f" on {on}" if on else "") + (f", evals {d.get('candidate_eval')} and {d.get('baseline_eval')}"
+                                                if d.get("candidate_eval") else "") + ")")
+    return ""
+
+
+def _deliverable(project: Any) -> str:
+    try:
+        from opentrain.app.delivery import line
+
+        said = line(project.state)
+    except Exception:  # noqa: BLE001
+        said = ""
+    return f". {said}" if said else ""
+
+
 def report_lines(project: Any, sid: str) -> list[str]:
     """What shipped, then every item and its status, then the next-to-try list: the report's work section, made
     from the record."""
@@ -716,6 +749,8 @@ def report_lines(project: Any, sid: str) -> list[str]:
     if not w:
         return []
     lines = [x for x in (shipped_line(project, sid, w),) if x]
+    if (said := _deliverable(project)) and not any(said[2:] in x for x in lines):
+        lines.append(said[2:])
     lines.append(f"Work list ({len(w['items']) - w['open']} of {len(w['items'])} items have an outcome):")
     for i in w["items"]:
         status = i["status"] if i["done"] else "not done"

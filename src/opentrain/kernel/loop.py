@@ -591,6 +591,10 @@ class Runner:
                 worklist.hand_over(self.project, sid, "the time limit was reached")
             if lines := worklist.report_lines(self.project, sid):
                 differs += autonomy.WORK_REPORT.format(lines="\n".join(lines))
+            else:  # no work list: the deliverable OpenTrain wrote from the record, when there is one
+                from opentrain.app.delivery import line
+
+                differs += f"\n{line(self.project.state)}" if line(self.project.state) else ""
         except Exception:  # noqa: BLE001
             log.exception("work list not read for the report")
         try:

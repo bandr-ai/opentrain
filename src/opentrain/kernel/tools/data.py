@@ -2487,15 +2487,20 @@ def judging_set(state: Path, v: Any, on: str | None) -> tuple[str | None, str]:
         if not ds.heldout_ids(on):
             raise ToolError(no_rows_said(state, on, "heldout"))
         return on, ""
-    if ds.heldout_ids(v.dataset):
+    if v.dataset and ds.exists(v.dataset) and ds.heldout_ids(v.dataset):
         return v.dataset, ""
     scored = [n for n, _ in with_heldout(state, v.dataset) if latest(state, n, v.version)]
+    mine = f"{v.dataset} has no held-out rows" if v.dataset else f"{v.version} names no training dataset"
     if len(scored) == 1:
-        return scored[0], (f"Judged on {scored[0]}: {v.dataset} has no held-out rows, and {scored[0]} is the one "
-                           f"dataset {v.version} was evaluated on held-out.")
+        return scored[0], (f"Judged on {scored[0]}: {mine}, and {scored[0]} is the one dataset {v.version} was "
+                           "evaluated on held-out.")
     if scored:
-        raise ToolError(f"{v.dataset} has no held-out rows and {v.version} was evaluated on several datasets that do "
+        raise ToolError(f"{mine} and {v.version} was evaluated on several datasets that do "
                         f"({', '.join(scored)}): say which to judge by with on=<dataset>")
+    if not v.dataset:
+        raise ToolError(f"{mine} and has no held-out eval on any dataset yet (an eval recorded under another name "
+                        "counts once that name is the version's: version_register scored_as=[...]); evaluate it, or "
+                        "say which dataset to judge by with on=<dataset>")
     raise ToolError(no_rows_said(state, v.dataset, "heldout"))
 
 
@@ -2507,7 +2512,7 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None,
         v = reg.get(version)
     except RegistryError as exc:
         raise ToolError(str(exc)) from None
-    if not v.dataset:
+    if not v.dataset and not v.origin:
         raise ToolError(f"{version} was not trained on a dataset, so this gate does not apply; a coding "
                         "version ships with version_propose")
     on, note = judging_set(ctx.project.state, v, on)

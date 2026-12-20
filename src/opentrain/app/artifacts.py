@@ -498,9 +498,15 @@ def data_card(state: Path, *, id: str | None = None, session_id: str | None = No
 
 def eval_comparison(state: Path, *, before: str = "base", after: str, id: str | None = None,
                     links: list[str] | None = None, session_id: str | None = None) -> dict[str, Any]:
-    """Did it get better: two score sets on the same held-out tasks, task by task."""
+    """Did it get better: two score sets on the same held-out tasks, task by task; or, for a version scored on a
+    dataset (any eval recorded for it, under any of its names), its held-out eval against ``before``'s on the same
+    dataset (``dataset_comparison``)."""
     from opentrain.web.api import version_scores
 
+    pair = dataset_pair(state, before, after)
+    if pair is not None:
+        return dataset_comparison(state, pair[0], pair[1], before=before, after=after, id=id, links=links,
+                                  session_id=session_id)
     a, b = version_scores(state, before), version_scores(state, after)
     if not b:
         raise ArtifactError(f"no held-out scores for {after!r} yet: run eval_request first")
@@ -561,6 +567,113 @@ def eval_comparison(state: Path, *, before: str = "base", after: str, id: str | 
                 blocks=blocks, links=links, session_id=session_id, tab="metrics" if session_id else None,
                 decision={"question": f"Ship {after}?",
                           "options": ["Ship it", "Not yet: keep improving"],
+                          "approves": {"needs": ["promote"], "cost_usd": 0}})
+
+
+def dataset_pair(state: Path, before: str, after: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """(``after``'s held-out eval, ``before``'s) on the newest dataset both were evaluated on under its grader, rows
+    and settings now (``evals.datasets.latest``, which reads a version's evals under every name it is recorded
+    under). ``before`` "base": the untrained base model ``after`` was trained from, as that dataset recorded it.
+    None when there is no such pair."""
+    from opentrain.evals.datasets import Scan, _records, latest
+    from opentrain.evals.registry import Registry
+    from opentrain.kernel.complete import is_version
+
+    if not (state / "models" / "registry.json").exists():
+        return None
+    reg = Registry(state)
+    names = reg.names_map()
+    who = names.get(after, after)
+    from opentrain.evals.registry import version_of
+
+    order = list(dict.fromkeys(r["dataset"] for r in _records(state)
+                               if r.get("split") == "heldout" and (version_of(r, names) or r["target"]) == who))
+    base_model = None
+    if before == "base" and is_version(who):
+        try:
+            base_model = reg.get(who).base_model
+        except Exception:  # noqa: BLE001 - not a version: no base to look for
+            base_model = None
+    for ds in order:
+        scan = Scan(state, ds)
+        a = latest(state, ds, after, scan=scan)
+        if a is None:
+            continue
+        if before == "base":
+            if not base_model:
+                continue
+            bases = sorted({r["target"] for r in scan.heldout() if not is_version(scan.of(r))
+                            and (r["target"] == base_model or r["target"].endswith("/" + base_model))})
+            found = [x for x in (latest(state, ds, t, scan=scan) for t in bases) if x]
+            b = max(found, key=lambda r: r["time"]) if found else None
+        else:
+            b = latest(state, ds, before, scan=scan)
+        if b is not None:
+            return a, b
+    return None
+
+
+def dataset_comparison(state: Path, a: dict[str, Any], b: dict[str, Any], *, before: str, after: str,
+                       id: str | None = None, links: list[str] | None = None,
+                       session_id: str | None = None) -> dict[str, Any]:
+    """Two held-out evals on one dataset as the comparison page: the scores, the paired result on the rows both
+    graded (two-sided, as ``compare_paired`` says it), in the metric's direction. Counts only: held-out rows are
+    never named."""
+    import statistics
+
+    from opentrain.evals.datasets import NOISE_P, _graded, compare_paired
+    from opentrain.evals.harness.decisions.stats import paired_test
+    from opentrain.kernel import metric
+
+    sa, sb = a["summary"], b["summary"]
+    higher = metric.higher_better(a)
+    if higher is None or metric.higher_better(b) != higher:
+        higher = None
+    ga, gb = _graded(a), _graded(b)
+    common = sorted(set(ga) & set(gb))
+    line = compare_paired(a, b, label=f"{b['target']} ({b['id']})")
+    verdict = "not comparable"
+    stats: list[dict[str, Any]] = []
+    if sa.get("metric") or sb.get("metric"):  # a scoring command's metric: one value each, its direction
+        va, vb = sa.get("value"), sb.get("value")
+        if (sa.get("metric") == sb.get("metric") and isinstance(va, (int, float)) and isinstance(vb, (int, float))
+                and higher is not None and not sa.get("mismatch") and not sb.get("mismatch")):
+            verdict = "the same" if va == vb else "better" if metric.meets(va, vb, higher) else "worse"
+        line = (f"{sa.get('metric')} {va} ({after}) against {sb.get('metric')} {vb} ({before})"
+                + (f", {'higher' if higher else 'lower'} is better" if higher is not None else
+                   ", no direction recorded"))
+        stats = [{"label": after, "value": f"{va:.4g}" if isinstance(va, (int, float)) else "-",
+                  "note": str(sa.get("metric"))},
+                 {"label": before, "value": f"{vb:.4g}" if isinstance(vb, (int, float)) else "-",
+                  "note": str(sb.get("metric"))}]
+    elif common:
+        ca, cb = [ga[i]["score"] for i in common], [gb[i]["score"] for i in common]
+        p = min(1.0, 2 * min(paired_test(ca, cb)["p"], paired_test(cb, ca)["p"]))
+        gain = statistics.fmean(ca) - statistics.fmean(cb)
+        if higher is False:
+            gain = -gain
+        verdict = ("better" if gain > 0 else "worse") if p <= NOISE_P and abs(gain) > 1e-12 else \
+            ("the same" if abs(gain) <= 1e-12 else "inconclusive")
+        up = sum(1 for i in common if ga[i]["score"] != gb[i]["score"]
+                 and ((ga[i]["score"] > gb[i]["score"]) == (higher is not False)))
+        down = sum(1 for i in common if ga[i]["score"] != gb[i]["score"]) - up
+        stats = [{"label": after, "value": f"{statistics.fmean(ca):.3f}", "note": f"mean score, eval {a['id']}"},
+                 {"label": before, "value": f"{statistics.fmean(cb):.3f}", "note": f"mean score, eval {b['id']}"},
+                 {"label": "better", "value": up, "note": f"of {len(common)} held-out rows both graded"},
+                 {"label": "worse", "value": down, "note": f"of {len(common)} held-out rows both graded"}]
+    tone = {"better": "good", "worse": "bad"}.get(verdict, "warn")
+    blocks: list[dict[str, Any]] = [
+        {"type": "callout", "tone": tone, "title": f"{after} against {before} on {a['dataset']}: {verdict}",
+         "text": line},
+        *([{"type": "stats", "items": stats}] if stats else []),
+        {"type": "text", "text": f"{after}: eval {a['id']} (recorded as {a['target']}); {before}: eval {b['id']} "
+                                 f"(recorded as {b['target']}). Both on {a['dataset']}'s held-out rows under the same "
+                                 "grader, rows and answering settings. The rows stay sealed: only counts and scores "
+                                 "leave the evaluator."}]
+    return save(state, kind="eval_comparison", id=id or f"eval-{_slug(before)}-vs-{_slug(after)}", source="opentrain",
+                title=f"{after} vs {before}: {verdict}", summary=f"On {a['dataset']}: {line}", blocks=blocks,
+                links=links, session_id=session_id, tab="metrics" if session_id else None,
+                decision={"question": f"Ship {after}?", "options": ["Ship it", "Not yet: keep improving"],
                           "approves": {"needs": ["promote"], "cost_usd": 0}})
 
 
