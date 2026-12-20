@@ -21,6 +21,7 @@ _servers: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("ope
 _session: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_session", default=None)
 _job: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_job", default=None)
 _events: contextvars.ContextVar[Any] = contextvars.ContextVar("opentrain_events", default=None)
+_apps: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar("opentrain_apps", default=None)
 _KEEP: Any = object()
 
 
@@ -50,6 +51,27 @@ def note_server(line: str) -> None:
     notes = _servers.get()
     if notes is not None and line not in notes:
         notes.append(line)
+
+
+def note_app(app: str) -> None:
+    """Record that this job sends requests to the model server ``app`` (a Modal app name), so the job carries it
+    (``serving_apps``) and the server's bill is split among the jobs that used it (``billing.reconcile``)."""
+    fn = _apps.get()
+    if fn is not None and app:
+        try:
+            fn(app)
+        except Exception:  # noqa: BLE001 - a record beside the work, never why it fails
+            pass
+
+
+@contextlib.contextmanager
+def serving_apps(fn: Callable[[str], None] | None) -> Iterator[None]:
+    """``note_app`` calls ``fn`` inside the block (threads included, through ``carry``)."""
+    token = _apps.set(fn)
+    try:
+        yield
+    finally:
+        _apps.reset(token)
 
 
 @contextlib.contextmanager
@@ -122,12 +144,12 @@ def observing(listener: Any) -> Iterator[None]:
 def carry(fn: Callable[..., Any]) -> Callable[..., Any]:
     """``fn`` wrapped to run with the current listener, from any thread (for a thread pool)."""
     listener, stop, servers, sid, job = _listener.get(), _cancelled.get(), _servers.get(), _session.get(), _job.get()
-    observer = _events.get()
+    observer, apps = _events.get(), _apps.get()
 
     def run(*a: Any, **k: Any) -> Any:
         token = _servers.set(servers)
         try:
-            with reporting(listener, stop), working_for(sid, job), observing(observer):
+            with reporting(listener, stop), working_for(sid, job), observing(observer), serving_apps(apps):
                 return fn(*a, **k)
         finally:
             _servers.reset(token)

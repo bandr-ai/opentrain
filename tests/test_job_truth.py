@@ -353,7 +353,7 @@ def test_a_command_job_claims_the_modal_app_its_output_names_while_another_job_r
 def test_a_fixed_paid_job_says_its_cost_is_an_estimate(env):
     jid = _run(env, title="eval harness", command="echo ok", cost_usd=0.3, timeout_minutes=5)
     _wait(env, jid)
-    assert "Cost: $0.30 (an estimate: nothing measured it" in _ended(env, jid)
+    assert "Cost: $0.30 (not measured: its whole estimate, held until the provider's bill is read)" in _ended(env, jid)
 
 
 def test_a_fixed_paid_job_naming_its_biller_stays_an_estimate_for_the_time_it_ran(env):
@@ -363,9 +363,9 @@ def test_a_fixed_paid_job_naming_its_biller_stays_an_estimate_for_the_time_it_ra
 
     jid = _run(env, title="prep", command="echo ok; exit 1", cost_usd=0.4, expected_minutes=40, cost_source="modal")
     j = _wait(env, jid)
-    assert j["state"] == "failed" and j["cost_source"] == "estimate" and j["provider"] == "modal"
+    assert j["state"] == "failed" and j["cost_source"] == "pending" and j["provider"] == "modal"
     assert 0 < j["cost_usd"] < 0.01 and Ledger(env.project.state).committed() == pytest.approx(j["cost_usd"])
-    assert "its run time at a GPU price" in _ended(env, jid)
+    assert "its run time at the rate given or its quote implies, held until the provider's bill" in _ended(env, jid)
 
 
 # ------------------------------------------------------------------ nothing graded

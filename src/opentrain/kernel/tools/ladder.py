@@ -80,7 +80,7 @@ def _train_settings(s: dict[str, Any] | None) -> dict[str, Any]:
 ON_NO_GAIN = ("stop", "continue")
 CUSTOM = "custom"
 COMMAND_ARGS = ("workdir", "cost_usd", "usd_per_hour", "cost_source", "expected_minutes", "timeout_minutes",
-                "progress_regex", "progress_files", "total", "log_path", "cancel_command", "cost_command")
+                "progress_regex", "progress_files", "total", "log_path", "cancel_command", "cost_command", "method")
 """What ``settings.custom`` passes on to the command job (``run command``) besides its command."""
 
 

@@ -33,13 +33,15 @@ def test_a_crashed_command_billed_by_modal_is_not_booked_at_its_estimate_and_is_
                cost_source="modal")
     j = _wait(env, jid)
     assert j["state"] == "failed"
-    assert j["cost_source"] == "estimate" and j["cost_usd"] < 0.05  # seconds, not the $2.50 quote
+    # no Modal app of it was seen, so nothing measured it: held at its run time at the quote's rate, pending its bill
+    assert j["cost_source"] == "pending" and j["cost_usd"] < 0.05  # seconds, not the $2.50 quote
     rid = j["reservation"]
     run_id = Ledger(env.project.state).entry(rid)["run_id"]
     s = summary(env.project.state, run_id)
-    assert s["total_usd"] < 0.05 and s["estimated_usd"] == s["total_usd"] and s["running_usd"] == 0
-    assert "finished work at OpenTrain's estimate" in spend_text(env.project, env.ctx.session_id)
-    assert any("booked $" in ln and "estimate" in ln for ln in env.jobs.logs(jid))
+    assert s["total_usd"] < 0.05 and s["pending_usd"] == s["total_usd"] and s["running_usd"] == 0
+    assert s["estimated_usd"] == 0
+    assert "nothing measured, held at its estimate" in spend_text(env.project, env.ctx.session_id)
+    assert any("booked $" in ln and "not measured" in ln for ln in env.jobs.logs(jid))
 
     # Modal's bill is read later: it replaces the figure in this chat's spend, and is no longer an estimate
     env.project.store.update("job", jid, {"modal_apps": ["ap-1"], "time": {"started": H13, "ended": H13 + 60}})
@@ -47,7 +49,7 @@ def test_a_crashed_command_billed_by_modal_is_not_booked_at_its_estimate_and_is_
     stopped = [{"app_id": "ap-1", "state": "stopped", "stopped_at": "2025-12-01 13:01:00+00:00"}]
     assert billing.reconcile(env.project, now=H13 + 3600, report=lambda **k: rows, apps=stopped) == 1
     s = summary(env.project.state, run_id)
-    assert s["total_usd"] == 0.07 and s["estimated_usd"] == 0
+    assert s["total_usd"] == 0.07 and s["estimated_usd"] == 0 and s["pending_usd"] == 0
     assert env.jobs.get(jid)["cost_source"] == "modal"
 
 
@@ -137,21 +139,22 @@ def test_a_key_error_in_the_commands_own_inline_code_is_not_blamed_on_the_data()
     assert failures.classify(in_a_file)["kind"] == "data"  # the training script reading its rows still is data
 
 
-def test_after_its_command_finished_a_job_is_booked_only_while_its_app_had_containers_running():
+def test_after_its_command_finished_a_job_is_booked_only_for_the_containers_its_apps_ran():
     """A deployed server held 57 min after its command ended, idle at zero containers: wall time at the quoted
-    rate would book far more than Modal billed."""
+    rate would book far more than Modal billed. Its containers' own time is what is booked."""
+    from opentrain.kernel.metering import Meter
+    from opentrain.recipes.backends.modal_backend import RATES
     from opentrain.serve.gpus import ModalWatch
 
-    w = ModalWatch("job_1", "/tmp/x")
-    w.claimed = ["ap-1"]
+    info = {"functions": {"serve": {"summary": {"gpu_config": [{"gpu_type": "L4", "count": 1}]}}}}
     now = time.time()
-    w.sampled_at = now - 120
-    w._sample([{"app_id": "ap-1", "tasks": "1"}, {"app_id": "ap-other", "tasks": "3"}])
-    assert 119 <= w.busy_s <= 125  # containers up: the time since the last look counts
-    w.sampled_at = time.time() - 600
-    w._sample([{"app_id": "ap-1", "tasks": "0"}, {"app_id": "ap-other", "tasks": "3"}])  # idle; another's app busy
-    assert w.busy_s < 125
-    t0, done = now - 3600, now - 3000  # its command ran 10 min, then 50 min held with ~2 min busy
-    assert 600 + 119 <= command._billed_seconds(t0, done, 0.0, w) <= 600 + 126
-    assert command._billed_seconds(t0, None, 0.0, w) >= 3600  # still its command's own run: all of it
-    assert command._billed_seconds(t0, done, 0.0, None) >= 3600  # no watch saw its apps: all of it
+    rows = [[{"id": "ta-1", "app_id": "ap-1", "app": "mine", "started": now - 300}]]
+    w = ModalWatch("job_1", "/tmp/x", meter=Meter(rows=lambda: rows[0], info=lambda a: info))
+    w.claimed = ["ap-1"]
+    w.meter.add("ap-1")
+    w.meter.sample(now=now - 180)  # the container is up: from the start Modal gives it
+    rows[0] = []  # it scaled to zero; the app stays deployed for the rest of the hour
+    w.meter.sample(now=now)
+    usd, source, how = command.booking(w, 5.0, 9.0, 60, 3600, True)
+    assert source == command.METERED and usd == round(120 * RATES["L4"], 4)  # 2 min of one L4, not 60 at $9/h
+    assert "1 container" in how and "L4" in how

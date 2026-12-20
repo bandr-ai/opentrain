@@ -524,10 +524,10 @@ def _passed(start: tuple[float, ...], ratio: float) -> float | None:
     return m
 
 
-def over_time(expected_minutes: Any, seconds: float, stops_at: Any = None) -> list[dict[str, str]]:
+def over_time(expected_minutes: Any, seconds: float, stops_at: Any = None, paid: bool = True) -> list[dict[str, str]]:
     """The run-time alert a paid job has reached against what it was expected to take: the highest multiple
     passed, each its own kind so each is said once. It never stops the job: only the person does, or the spend
-    limit they set (``stops_at``, ``_until``)."""
+    limit they set (``stops_at``, ``_until``). ``paid``: whether anything bills it while it runs."""
     if not (isinstance(expected_minutes, (int, float)) and expected_minutes > 0):
         return []
     m = _passed(LATE, seconds / (expected_minutes * 60))
@@ -536,7 +536,7 @@ def over_time(expected_minutes: Any, seconds: float, stops_at: Any = None) -> li
     took = f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
     return [{"kind": f"over_time_{m:g}x",
              "text": f"it has run {took}, past {'its' if m == 1 else f'{m:g}x its'} expected {expected_minutes:g} "
-                     f"min, and it keeps running (and billing){_until(stops_at)}. Tell the person what it has cost, "
+                     f"min, and it keeps running{' (and billing)' if paid else ''}{_until(stops_at)}. Tell the person what it has cost, "
                      "whether it is still making progress, and that it runs until they say stop"
                      + (" or it reaches that limit" if isinstance(stops_at, (int, float)) else "")}]
 

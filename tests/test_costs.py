@@ -60,8 +60,8 @@ def test_more_runs_are_counted_only_from_the_chats_model_on_each_gpu(tmp_path):
     _pick(project, sid, M4)
     line = costs.buys_line(project, sid)
     assert line.startswith(costs.MARK)
-    assert f"a training run of {M4} on L40S ≈ $0.45, 22 min" in line and "1k generated rows ≈ $0.05" in line
-    assert f"$11.76 left ≈ 26 more on L40S (runs of {M4})" in line  # not a median with the 8B run
+    assert f"a training run (sft) of {M4} on L40S ≈ $0.45, 22 min" in line and "1k generated rows ≈ $0.05" in line
+    assert f"$11.76 left ≈ 26 more (sft) on L40S (runs of {M4})" in line  # not a median with the 8B run
     _pick(project, sid, "Qwen/Qwen3-1.7B")
     assert "a run of Qwen/Qwen3-1.7B: not measured here" in costs.buys_line(project, sid)
 
@@ -70,7 +70,7 @@ def test_with_no_limit_it_says_what_the_next_run_costs(tmp_path):
     project, sid = _project(tmp_path)
     _run(project, sid, 0.45, 22)
     _pick(project, sid, M4)
-    assert f"No spend limit; the next training run of {M4} on L40S ≈ $0.45" in costs.buys_line(project, sid)
+    assert f"No spend limit; the next training run (sft) of {M4} on L40S ≈ $0.45" in costs.buys_line(project, sid)
     assert costs.buys_line(_project(tmp_path / "empty")[0], sid) == ""  # nothing measured: nothing to say
 
 
@@ -166,7 +166,7 @@ def test_a_finished_jobs_news_carries_the_measured_line(tmp_path):
     try:
         j = _run(project, sid, 0.45, 22)
         jobs._notify(j["id"], None)
-        assert f"Measured: a training run of {M4} on L40S ≈ $0.45, 22 min" in told[0]
+        assert f"Measured: a training run (sft) of {M4} on L40S ≈ $0.45, 22 min" in told[0]
     finally:
         jobs.close()
 

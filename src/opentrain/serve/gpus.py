@@ -201,15 +201,18 @@ class ModalWatch:
     EVERY = 60.0
 
     def __init__(self, job_id: str, state_dir: str, usd_per_hour: float | None = None,
-                 log: Callable[[str], None] = lambda _: None):
+                 log: Callable[[str], None] = lambda _: None, on_claim: Callable[[list[str]], None] | None = None,
+                 meter: Any = None):
+        from opentrain.kernel.metering import Meter
+
         self.job_id, self.state_dir, self.usd_per_hour, self.log = job_id, state_dir, usd_per_hour, log
+        self.on_claim = on_claim  # told the apps claimed so far, as soon as one is (a restart then knows them)
         self.before: set[str] | None = None
         self.claimed: list[str] = []
         self.named: set[str] = set()  # app ids and deployed names the job's own output printed
         self.unsure: set[str] = set()  # apps that appeared while other jobs ran too
         self.checked = 0.0
-        self.busy_s = 0.0  # seconds, as sampled at each check, that an app it claimed had containers running
-        self.sampled_at: float | None = None
+        self.meter = meter or Meter()  # the claimed apps' containers, from Modal's own start times (kernel.metering)
 
     def start(self) -> ModalWatch:
         apps = _modal_apps()
@@ -238,7 +241,6 @@ class ModalWatch:
             return []
         self.checked = time.time()
         apps = _modal_apps() or []
-        self._sample(apps)
         reg = registry()
         new = []
         for a in apps:
@@ -260,17 +262,13 @@ class ModalWatch:
                          usd_per_hour=self.usd_per_hour)
             self.log(f"Modal app {name or aid} [{aid}] was started by this job: `opentrain gpus` lists it, and its "
                      "real bill replaces the estimate")
+        for aid in new:
+            self.meter.add(aid)
+        if new and self.on_claim is not None:
+            self.on_claim(list(self.claimed))
+        if self.claimed:  # every container of every claimed app, from the start Modal reports for it
+            self.meter.sample()
         return new
-
-    def _sample(self, apps: list[dict[str, Any]]) -> None:
-        """Add the time since the last look to ``busy_s`` when an app this job claimed had containers running
-        (Modal's ``tasks``): what Modal bills, as near as a look a minute can tell."""
-        now = time.time()
-        if self.sampled_at is not None and self.claimed:
-            mine = [a for a in apps if a.get("app_id") in self.claimed]
-            if any(_tasks(a) > 0 for a in mine):
-                self.busy_s += now - self.sampled_at
-        self.sampled_at = now
 
     def finish(self) -> list[str]:
         """The job ended: claim what is left, and say which of its apps still run (leftovers until stopped)."""
@@ -645,7 +643,7 @@ def _modal_items(apps: list[dict[str, Any]], reg: dict[str, dict[str, Any]]) -> 
             extra["project"] = entry["state_dir"]
         item = Running("modal", "serving" if serving else ("command" if command else "training"),
                        a.get("app_id", ""), name, state, usd_per_hour=per_h, job_id=entry.get("job_id"),
-                       tracked=bool(entry), detail=detail, extra=extra)
+                       tracked=bool(entry) or (serving and name in by_name), detail=detail, extra=extra)
         if entry and not serving and _job_over(entry):
             item.orphan = True
             if command:

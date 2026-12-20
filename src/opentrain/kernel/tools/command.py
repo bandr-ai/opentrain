@@ -284,16 +284,45 @@ def measured_cost(cost_usd: Any, usd_per_hour: Any, expected_minutes: Any, secon
     return round(float(cost_usd or 0.0), 4), "its estimate (no rate to measure it by)"
 
 
-def _billed_seconds(t0: float, done_at: float | None, busy_at_done: float, watch: ModalWatch | None) -> float:
-    """The seconds a finished job is booked for: while its command ran, all of them; after it finished (what it
-    left on the provider was held), only those its apps had containers running, when its watch saw them (a deployed
-    server idle at zero containers bills nothing), else all of them."""
-    now = time.time()
-    if done_at is None:
-        return now - t0
-    if watch is not None and watch.claimed and watch.sampled_at is not None:
-        return (done_at - t0) + max(0.0, watch.busy_s - busy_at_done)
-    return now - t0
+METERED, PENDING = "metered", "pending"
+"""A job's ``cost_source`` before its bill: measured from the provider's containers at list price, or nothing
+measured it (its estimate is held until the bill is read)."""
+
+
+def booking(watch: ModalWatch | None, cost_usd: Any, usd_per_hour: Any, expected_minutes: Any, seconds: float,
+            paid: bool) -> tuple[float, str, str]:
+    """What a job's spend is booked at before the provider's bill: ``(dollars, cost_source, how)``. When the job's
+    watch metered every app it started (``kernel.metering``: each container's time at its GPUs' list price), that,
+    ``metered``. Otherwise nothing measured it: a paid job is held at its run time at the rate given or its quote
+    implies (``measured_cost``) and marked ``pending`` until the bill is read; an unpaid one is an ``estimate``."""
+    r = watch.meter.reading() if watch is not None and watch.claimed else None
+    if r is not None and r.complete:
+        return r.usd, METERED, r.how()
+    usd, how = measured_cost(cost_usd, usd_per_hour, expected_minutes, seconds)
+    if r is not None:
+        how += f". What Modal reported: {r.how()}"
+    elif paid:
+        how += ". No Modal app of this job was seen, so nothing measured it"
+    return usd, (PENDING if paid else "estimate"), how
+
+
+def booked_after_restart(j: dict[str, Any], log_file: Path | None = None) -> tuple[float, str, str]:
+    """What a command job the server lost track of (a restart cut it, or its process ended while the server was
+    down) is booked at, never its whole estimate: what its meter last measured from its apps' containers
+    (``metered``, counted to the last look before the restart), else its run time to its last log line at the
+    rate given or its quote implies (``pending`` when paid: the bill replaces it). ``(dollars, source, how)``."""
+    if j.get("cost_source") == METERED and isinstance(j.get("cost_usd"), (int, float)):
+        return float(j["cost_usd"]), METERED, "its Modal apps' containers to the last look before the restart"
+    began = float(j.get("began") or (j.get("time") or {}).get("started") or time.time())
+    end = None
+    try:
+        end = log_file.stat().st_mtime if log_file is not None and log_file.exists() else None
+    except OSError:
+        end = None
+    end = end if end and end >= began else time.time()
+    paid = bool(j.get("estimate_usd") or j.get("usd_per_hour") or j.get("cost_command"))
+    usd, how = measured_cost(j.get("estimate_usd"), j.get("usd_per_hour"), j.get("expected_minutes"), end - began)
+    return usd, (PENDING if paid else "estimate"), f"{how}, to its last log line before the restart"
 
 
 def _remote_up(job: JobContext, apps: str, seconds: float, cancel_command: str | None) -> None:
@@ -303,11 +332,11 @@ def _remote_up(job: JobContext, apps: str, seconds: float, cancel_command: str |
                         f"provider and bills until it stops. {stop} or `opentrain gpus --stop` ends it")
 
 
-def _late(job: JobContext, expected_minutes: Any, seconds: float) -> None:
+def _late(job: JobContext, expected_minutes: Any, seconds: float, paid: bool = True) -> None:
     """Past its expected run time (and 2x, 4x): the agent and the person are told once each. Never a stop."""
     from opentrain.kernel.failures import over_time
 
-    for w in over_time(expected_minutes, seconds):
+    for w in over_time(expected_minutes, seconds, paid=paid):
         job.warn(w["kind"], w["text"])
 
 
@@ -359,7 +388,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 env: dict[str, str] | None = None, output_dir: str | None = None, gpu: str | None = None,
                 image: str | None = None, pip: list[str] | None = None, apt: list[str] | None = None,
                 python: str | None = None, inputs: list[str] | None = None, parent: str | None = None,
-                secrets: list[str] | None = None) -> ToolResult:
+                secrets: list[str] | None = None, method: str | None = None) -> ToolResult:
     """``env``: more environment for the command (a ladder's custom rung: where its rows are); not an argument the
     agent sees. ``gpu``, ``image``, ``pip`` or ``apt``: the command is an entry point run on Modal in that
     image (``managed_job``); OpenTrain writes the Modal app. Every job gets an output folder (``OT_OUT``), its
@@ -405,7 +434,10 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     design_method = (design.get("training") or {}).get("method")
 
     def work(job: JobContext) -> Any:
+        from opentrain.recipes.defaults import canonical
+
         job.note(output_dir=output_dir, design_base_model=design_base, design_method=design_method,
+                 **({"method": canonical(method)} if method else {}),
                  outputs=str(local_out), run_key=key, lineage=lin, **({"entry": entry} if managed else {}))
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=cost_source or None,
@@ -414,7 +446,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                  deadline=time.time() + timeout_minutes * 60 if timeout_minutes else None)  # a restart keeps it
         # Modal apps the command starts, whatever their name: listed in `gpus`, billed to this job when its own
         # output names them (or no other job ran when they appeared)
-        watch = ModalWatch(job.job_id, str(ctx.project.state), usd_per_hour, job.log).start() if command else None
+        watch = ModalWatch(job.job_id, str(ctx.project.state), usd_per_hour, job.log,
+                           on_claim=lambda apps: job.note(modal_apps=apps)).start() if command else None
         prog = _Progress(job, cwd, progress_regex, progress_files, total, watch.line if watch is not None else None) \
             .follow(own_progress=bool(progress_regex or progress_files), usd_per_hour=usd_per_hour)
         billed: list[float] = []  # the latest real cost cost_command reported
@@ -428,12 +461,19 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             if v is not None:
                 billed[:] = [v]
                 job.cost(v, cost_source or "billed")
-        # the meter shows a time-based estimate; with cost_command the biller's own figure is shown instead
-        stop_meter = job.meter(usd_per_hour / 3600) if usd_per_hour and not cost_command else (lambda: None)
         t0, code, pos = time.time(), None, 0
         remote: tuple[str, str] | None = None
         done_at: float | None = None
-        busy_at_done = 0.0
+
+        def _so_far() -> tuple[float, str] | None:
+            """The job's cost while it runs: its apps' containers so far once they are seen and metered, else its
+            run time at the rate given; None with neither."""
+            usd, source, _ = booking(watch, None, usd_per_hour, None, time.time() - t0, paid)
+            return (usd, source) if source == METERED or usd_per_hour else None
+
+        # with cost_command the biller's own figure is shown instead
+        stop_meter = job.meter(_so_far) if (usd_per_hour or watch is not None) and not cost_command \
+            else (lambda: None)
 
         def _cancel(pid: int, group: bool) -> None:
             try:
@@ -449,7 +489,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             if watch is not None:
                 watch.check()
             if done_at is None:  # once the command finished, it is not running late: what it left up is said apart
-                _late(job, expected_minutes, time.time() - t0)
+                _late(job, expected_minutes, time.time() - t0, paid)
             if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
                 job.stop(f"stopped at its timeout ({timeout_minutes:g} min) {where(job.jobs.get(job.job_id))}. "
                          "Raise timeout_minutes and run it again, or resume it from its last save.")
@@ -495,7 +535,6 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     job.log("the command finished; what it started keeps running until it stops on the provider, "
                             "the timeout or a cancel (then cancel_command stops it)")
                     done_at = time.time()
-                    busy_at_done = watch.busy_s if watch is not None else 0.0
                     job.note(command_done_at=done_at)  # not "running" any more: no quiet or late warnings
                     looked = time.time()
                     while not job.cancel_event.is_set():
@@ -540,19 +579,23 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 watch.finish()
                 if watch.claimed:
                     job.note(modal_apps=watch.claimed)  # the billing reconcile replaces the estimate with their bill
+                    if g := watch.meter.reading().gpu:
+                        job.note(metered_gpu=g)  # the GPU Modal says it ran on: its measured cost is kept per GPU
+            source = (cost_source or "billed") if billed else "estimate"
             if billed:  # what the biller says, not the estimate
                 spent = round(billed[0], 4)
-            else:  # measured here: an estimate until the provider's bill is read (billing.reconcile)
-                spent, how = measured_cost(cost_usd, usd_per_hour, expected_minutes,
-                                           _billed_seconds(t0, done_at, busy_at_done, watch))
-                if spent and paid:
-                    job.log(f"booked ${spent:.2f} for now: {how}. It is an estimate; the provider's bill replaces "
-                            "it once it can be read")
-            if spent:
-                # the agent's cost_source names who reports cost_command's figure; anything else is an estimate
-                job.cost(spent, (cost_source or "billed") if billed else "estimate", final=True)
+            else:  # measured here, or held at the estimate: until the provider's bill is read (billing.reconcile)
+                spent, source, how = booking(watch, cost_usd, usd_per_hour, expected_minutes, time.time() - t0, paid)
+                if paid and (spent or source == METERED):
+                    job.log(f"booked ${spent:.2f} for now: {how}. " + (
+                        "It is measured here; the provider's bill replaces it once it can be read" if source == METERED
+                        else "It is not measured (the bill is pending); the provider's bill replaces it once it "
+                             "can be read"))
+            if spent or source == METERED:
+                # the agent's cost_source names who reports cost_command's figure
+                job.cost(spent, source, final=True)
             if ledger is not None and rid:
-                ledger.settle(rid, spent, estimate=not billed)
+                ledger.settle(rid, spent, estimate=not billed and source != PENDING, pending=source == PENDING)
         prog.tick()
         if code:
             raise RuntimeError(_with_report(f"exit code {code}. Last log lines:\n"
@@ -839,11 +882,13 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
     workdir = Path(j.get("workdir") or ".")
     # what the command started on a provider bills on after its process ended: keep standing for it
     holding = leaves_remote(j.get("command")) and bool(j.get("cancel_command"))
-    if not alive and not holding:  # it ended while the server was down: settle it at its estimate
+    if not alive and not holding:  # it ended while the server was down: booked at what it used, not its estimate
         if j.get("reservation"):
             from opentrain.kernel.spend import Ledger
 
-            Ledger(jobs.project.state).settle(j["reservation"], float(estimate or 0.0))
+            usd, source, _ = booked_after_restart(j, jobs.dir / f"{j['id']}.log")
+            Ledger(jobs.project.state).settle(j["reservation"], usd, estimate=source != PENDING,
+                                              pending=source == PENDING)
         return False
     log_file = Path(j["log_path"]) if j.get("log_path") else None
     project = jobs.project
@@ -855,8 +900,15 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         stop_meter = job.meter(per_hour / 3600) if per_hour else (lambda: None)
         remote: tuple[str, str] | None = None
         looked = 0.0  # it may have stopped on the provider while the server was down: the first look says
+        from opentrain.kernel.metering import Meter
+
+        meter = Meter(j.get("modal_apps") or [])  # its apps' containers still up, from the start Modal gives each
+        sampled = 0.0
         try:
             while _alive(pid, group) or holding:
+                if meter.apps and time.time() - sampled >= ModalWatch.EVERY:
+                    sampled = time.time()
+                    meter.sample()
                 if holding and time.time() - looked >= REMOTE_POLL and not _alive(pid, group):
                     looked = time.time()
                     st = remote_state(j.get("command"), jobs.logs(j["id"], 200), j.get("modal_apps") or ())
@@ -868,7 +920,8 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                         job.note(command_done_at=j.get("command_done_at") or time.time())
                         _remote_up(job, f"Modal app {st[0]} ({st[1]})", time.time() - t0, j.get("cancel_command"))
                 if _alive(pid, group):  # a finished command whose app is still up is not running late
-                    _late(job, j.get("expected_minutes"), time.time() - t0)
+                    _late(job, j.get("expected_minutes"), time.time() - t0,
+                          bool(estimate or per_hour or j.get("cost_command")))
                 if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
                     # also when it passed while the server was down: the first look stops it
                     job.stop(f"stopped at its timeout {where(j)}. Raise timeout_minutes and run "
@@ -888,13 +941,23 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
             prog.tick()
         finally:
             stop_meter()
-            spent, _how = measured_cost(estimate, per_hour, j.get("expected_minutes"), time.time() - t0)
-            if spent:
-                job.cost(spent, "estimate", final=True)  # measured here: the provider's bill replaces it
+            if meter.apps:
+                meter.sample()
+            r = meter.reading() if meter.apps else None
+            if r is not None and r.complete:  # never less than what was metered before the restart
+                before = float(j.get("cost_usd") or 0.0) if j.get("cost_source") == METERED else 0.0
+                spent, source = max(r.usd, before), METERED
+            else:
+                paid = bool(estimate or per_hour or j.get("cost_command"))
+                spent, _how = measured_cost(estimate, per_hour, j.get("expected_minutes"), time.time() - t0)
+                source = PENDING if paid else "estimate"
+            if spent or source == METERED:
+                job.cost(spent, source, final=True)  # measured here, or held: the provider's bill replaces it
             if j.get("reservation"):
                 from opentrain.kernel.spend import Ledger
 
-                Ledger(project.state).settle(j["reservation"], spent, estimate=True)
+                Ledger(project.state).settle(j["reservation"], spent, estimate=source != PENDING,
+                                             pending=source == PENDING)
         return {"exit": None, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
                 **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
 
