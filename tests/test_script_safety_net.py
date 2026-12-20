@@ -96,8 +96,33 @@ def test_a_script_run_fills_the_fields_the_built_in_path_uses(tmp_path):
     j = jobs.get(ctx.job_id)
     assert [p[1] for p in j["curve"]] == [1.9, 1.8, 1.7] and j["curve"][-1][2] == {"step": 3}
     assert j["steps_seen"]["total"] == 100 and j["runtime"]["clock"]["last"][1] == 3
-    assert j["progress"] == 0.03 and j["detail"] == "step 3/100"
+    # a bar in its text may count anything: shown as text, not taken as the job's progress
+    assert j.get("progress") is None and j["detail"] == "step 3/100 (read from its output, not declared progress)"
     assert j["loss_first"] == 1.9
+
+
+def test_declared_progress_is_the_jobs_progress_under_its_phase(tmp_path):
+    ctx, jobs = _ctx(tmp_path)
+    run = ScriptRun(ctx)
+    run.line("step 40/40 filtering rows loss=0.1")  # a prep loop's own counter in text
+    run.declared(10, 40, "prep")
+    run.declared(40, 40, "prep")
+    run.declared(2, 200, "train")  # a new phase starts a new count
+    run.line("step 900/900 loss=0.2")  # text never outranks what the job declared
+    run.dirty = True
+    run.flush()
+    j = jobs.get(ctx.job_id)
+    assert j["progress"] == 0.01 and j["detail"] == "train step 2/200"
+    assert j["steps_seen"]["declared"] is True and j["steps_seen"]["phase"] == "train"
+    r = report(j, tmp_path)
+    assert "train steps it declared: stopped at step 2/200" in r and "all done" not in r
+
+
+def test_a_step_line_in_text_is_not_reported_as_training_done(tmp_path):
+    job = {"steps_seen": {"first": [0, 1], "last": [9, 40], "total": 40}, "curve": [], "output_dir": "out"}
+    r = report(job, tmp_path)
+    assert "step lines in its text reached 40 of 40" in r and "not read as training steps done" in r
+    assert "all done" not in r
 
 
 def test_own_progress_regex_is_left_alone(tmp_path):
@@ -244,7 +269,8 @@ def _adapter(path, base):
 
 def test_report_of_a_finished_run_with_its_adapter(tmp_path):
     _adapter(tmp_path / "out" / "checkpoint-100", "Qwen/Qwen3-8B")
-    job = {"steps_seen": {"first": [0, 1], "last": [9, 100], "total": 100}, "curve": [[0, 2.0], [1, 0.8]],
+    job = {"steps_seen": {"first": [0, 1], "last": [9, 100], "total": 100, "declared": True},
+           "curve": [[0, 2.0], [1, 0.8]],
            "command": "python train.py --output_dir out", "design_base_model": "Qwen/Qwen3-8B",
            "warned": ["forecast_1", "early_check", "loss_rising"], "began": time.time() - 60}
     r = report(job, tmp_path)
@@ -255,7 +281,7 @@ def test_report_of_a_finished_run_with_its_adapter(tmp_path):
 
 def test_report_of_a_partial_run_and_a_base_mismatch(tmp_path):
     _adapter(tmp_path / "out", "/models/Llama-3.1-8B")
-    job = {"steps_seen": {"last": [9, 40], "total": 100}, "curve": [[0, 2.0]], "output_dir": "out",
+    job = {"steps_seen": {"last": [9, 40], "total": 100, "declared": True}, "curve": [[0, 2.0]], "output_dir": "out",
            "design_base_model": "Qwen/Qwen3-8B"}
     r = report(job, tmp_path)
     assert "stopped at step 40/100" in r
@@ -263,8 +289,8 @@ def test_report_of_a_partial_run_and_a_base_mismatch(tmp_path):
 
 
 def test_report_says_what_it_could_not_check(tmp_path):
-    job = {"steps_seen": {"last": [9, 5]}, "curve": []}
-    assert "planned total is not in its output" in report(job, tmp_path)
+    job = {"steps_seen": {"last": [9, 5], "declared": True}, "curve": []}
+    assert "no planned total declared" in report(job, tmp_path)
     assert "not checked, no output folder" in report(job, tmp_path)
     assert "not on this machine" in check_weights("/vol/outputs/run", tmp_path, "m")
     assert "remote" in check_weights("s3://bucket/run", tmp_path, "m")
@@ -282,7 +308,7 @@ def test_report_of_a_command_that_trains_nothing_is_empty(tmp_path):
 
 def test_a_failed_script_job_carries_its_report(live):
     c = live.client(live.proj)
-    script = "for i in 1 2 3; do echo \"step $i/10 loss=1.$i\"; done; exit 2"
+    script = "for i in 1 2 3; do echo \"OPENTRAIN_METRIC phase=train step=$i total=10 loss=1.$i\"; done; exit 2"
     r = c.post("/api/outside/call", {"name": "job_command", "input": {"title": "my sft", "command": script}})
     assert not r["is_error"], r["output"]
     jid = r["output"].split("job ")[1].split(" ")[0]

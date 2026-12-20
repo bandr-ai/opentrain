@@ -35,6 +35,8 @@ WATCH = 60.0
 _LOSS = re.compile(r"\bloss\b['\"]?\s*[=:]\s*['\"]?(nan|[-+]?inf|[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?)", re.IGNORECASE)
 MEASURED = ("forecast_", "early_check", "loss_near_zero", "loss_flat")
 """Warning kinds that report what a run measured (its pace, its loss so far): information, never a nudge to stop."""
+PROVIDER = "provider_"
+"""Warning kinds for what the provider did to a job (Modal ran its function again in a new container): facts."""
 UNDER: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_job_under", default=None)
 """The job (a recipe ladder) starting jobs from this context: they report to it, not to the chat, while it runs."""
 
@@ -195,7 +197,9 @@ class Jobs:
 
                     finish(exp)
                     self.store.update("job", j["id"], {"experiment": exp})
-                self.store.update("job", j["id"], {"state": "failed", "error": "the server restarted during the job",
+                note = (self.store.get("job", j["id"]) or {}).get("restart_note")  # what the provider said of it
+                self.store.update("job", j["id"], {"state": "failed", "error": "the server restarted during the job"
+                                                   + (f"; {note}" if note else ""),
                                                    "time": {"ended": _now()}, **self._settle_holds(j)})
                 if j.get("kind") == "subagent":
                     self._subagent_cut(j)
@@ -534,6 +538,10 @@ class Jobs:
         if (st.get("progress") != j.get("progress") or patch.get("loss") not in (None, j.get("loss"))
                 or (clock or {}).get("last") != (j.get("steps_seen") or {}).get("last")):
             patch["moved_at"] = now
+        if st.get("provider_events"):  # what the provider did to it: kept on the job, and the chat is told once each
+            patch["provider_events"] = list(st["provider_events"])
+            self.say_warnings(job_id, {**j, **patch}, provider_warnings(st["provider_events"]))
+            j = self.get(job_id)
         if st["state"] not in TERMINAL:
             self._warn(job_id, {**j, **patch}, st, now)
         if st["state"] in TERMINAL:
@@ -600,6 +608,10 @@ class Jobs:
                 tail = ""
             money = all(w["kind"].startswith(("over_estimate", "over_time", "plan_step_over")) for w in new)
             measured = all(w["kind"].startswith(MEASURED) for w in new)
+            if all(w["kind"].startswith(PROVIDER) for w in new):  # what the provider did: said as it was seen
+                self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}): "
+                              + "; ".join(w["text"] for w in new) + "." + (f" Last log lines:\n{tail}" if tail else ""))
+                return
             if all(w["kind"] == "remote_up" for w in new):  # the command is done; only what it left up bills
                 self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}): "
                               + "; ".join(w["text"] for w in new) + ". Stop it once it is no longer needed; tell "
@@ -769,6 +781,16 @@ class Jobs:
         for ctx in self.contexts.values():
             ctx.cancelled_by = "the server shutting down"
             ctx.cancel_event.set()
+
+
+def provider_warnings(events: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """One warning per event the provider reported on a job (``provider_events``), each said once."""
+    out = []
+    for i, e in enumerate(events or []):
+        text = str(e.get("text") or e.get("line") or e.get("kind") or "").strip()
+        if text:
+            out.append({"kind": f"{PROVIDER}{i}", "text": f"the provider reported: {text}"})
+    return out
 
 
 def with_release(project: Any, j: dict[str, Any]) -> dict[str, Any]:

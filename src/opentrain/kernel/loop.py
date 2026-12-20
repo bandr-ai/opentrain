@@ -806,13 +806,33 @@ class Runner:
             pass
         return True
 
-    async def stop(self, sid: str) -> dict[str, Any]:
+    async def stop(self, sid: str, end_autonomous_run: bool = False) -> dict[str, Any]:
         """The person's Stop: the turn is interrupted, and so is every subagent of the chat that is working: those
         running as jobs (their jobs are cancelled without waking this chat) and one the turn waited on inline
         (``subagent wait=true``, recipe design). The agent was told a background subagent's report reaches it:
         it is told at its next turn that none will. Other jobs (training, GPUs, evals) go on: they are returned,
-        so the person is shown what is still running."""
+        so the person is shown what is still running.
+
+        ``end_autonomous_run`` (``opentrain run --autonomous`` stopped by the person): in an autonomous chat the run
+        itself lives here, not in the client, and a job's end would wake it to go on. So the run ends too:
+        autonomous mode turns off and every job of the chat is cancelled without waking it (a training run ends
+        at its next step and keeps its adapter). They are returned as ``cancelled``."""
+        from opentrain.kernel import autonomy
+
         jobs = self.project.services["jobs"]
+        cancelled: list[dict[str, Any]] = []
+        ended = bool(end_autonomous_run and autonomy.is_on(self.project, sid))
+        if ended:
+            autonomy.set_mode(self.project, sid, False)  # first: nothing it is told from here on carries it on
+            for s in [sid, *(c["id"] for c in self.store.find("session", parent_id=sid))]:
+                for j in jobs.list(s, active=True):
+                    if j.get("kind") == "subagent":
+                        continue  # stopped below, as for any Stop
+                    try:
+                        jobs.cancel(j["id"], by="the person", keep=j.get("kind") == "train", quiet=True)
+                        cancelled.append({k: j.get(k) for k in ("id", "kind", "title")})
+                    except Exception:  # noqa: BLE001 - one job that cannot be stopped does not keep the rest running
+                        log.exception("could not cancel job %s", j.get("id"))
         active = jobs.list(sid, active=True)
         followed = [j for j in active if j.get("kind") == "subagent"]
         for j in followed:
@@ -828,9 +848,11 @@ class Runner:
             self._deliver([self.store.create("inbox", {
                 "session_id": sid, "text": f"Stopped by the person: subagent {names}. No report will come from it.",
                 "delivery": "queue", "status": "pending", "synthetic": True, "files": [], "time": {"created": _now()}})])
+        gone = {c["id"] for c in cancelled}
         return {"interrupted": interrupted, "subagents": len(followed) + len(inline),
                 "running": [{k: j.get(k) for k in ("id", "kind", "title", "detail", "progress")}
-                            for j in active if j.get("kind") != "subagent"]}
+                            for j in active if j.get("kind") != "subagent" and j["id"] not in gone],
+                **({"cancelled": cancelled, "autonomous_ended": True} if ended else {})}
 
     async def wait_idle(self, sid: str, timeout: float | None = None) -> None:
         t = self.tasks.get(sid)
