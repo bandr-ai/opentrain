@@ -140,13 +140,33 @@ def setup_check(state: Path, directory: Path | None, dataset: str, spec: dict[st
                 meter: Any = None) -> dict[str, Any]:
     """Known-right answers must pass and known-wrong ones fail: a few test rows' own references (right), an empty
     answer (unless the reference is empty too) and another row's reference (wrong), and ``known`` examples ``{answer, expect: right|wrong, prompt or
-    row_id (a training row), reference}``. Every grader type is tried, a judge too (a few paid calls)."""
+    row_id (a training row), reference}``. Every grader type is tried, a judge too (a few paid calls). Also tried, as
+    facts in ``seen`` and never a problem (either verdict is right for some task): the prompt echoed back, and, when
+    the dataset names ``group_by`` fields, the reference of a test row in another group. The test rows tried span
+    the groups (one of each value first)."""
+    from opentrain.data.datasets import groups_of
     from opentrain.evals.graders import GraderError, grade, uses_reference
 
     ds = Datasets(state)
-    rows = [r for r in ds.heldout_rows(dataset) if reference_of(r) is not None][:4]
+    fields = ds.meta(dataset).get("group_by") or []
+    rows = spanning([r for r in ds.heldout_rows(dataset) if reference_of(r) is not None], fields, 4)
+    group = [", ".join(f"{k}={v}" for k, v in groups_of(r, fields).items()) or None for r in rows]
     scores: dict[str, list[float]] = {"right": [], "wrong": []}
     problems: list[str] = []
+    seen: list[str] = []
+
+    def fact(label: str, prompt: str, answer: str, ref: str | None) -> None:
+        rid = meter.hold() if meter is not None else None
+        cost = 0.0
+        try:
+            g = grade(spec, prompt, answer, ref, directory=directory, default_model=judge_model, heldout_state=state)
+            cost = g.cost
+            seen.append(f"{label}: {'passed' if g.passed else 'failed'} (score {g.score:.2f})")
+        except GraderError as exc:
+            seen.append(f"{label}: no verdict ({str(exc)[:160]})")
+        finally:
+            if rid is not None:
+                meter.settle(rid, cost)
 
     def one(label: str, prompt: str, answer: str, ref: str | None, right: bool, sealed: bool) -> None:
         rid = meter.hold() if meter is not None else None
@@ -174,6 +194,13 @@ def setup_check(state: Path, directory: Path | None, dataset: str, spec: dict[st
         other = next((x for x in refs[i + 1:] + refs[:i] if x and x.strip() != ref.strip()), None)
         if other is not None and uses_reference(spec):
             one(f"another row's reference on test row {i + 1}", prompt_text(r), other, ref, False, True)
+        if prompt_text(r).strip() and prompt_text(r).strip() != str(ref).strip():
+            fact(f"the prompt echoed back on test row {i + 1}", prompt_text(r), prompt_text(r), ref)
+        cross = next((j for j in range(len(rows)) if group[i] and group[j] and group[j] != group[i]
+                      and refs[j] and refs[j].strip() != str(ref).strip()), None)
+        if cross is not None:
+            fact(f"the reference of a {group[cross]} row on test row {i + 1} ({group[i]})", prompt_text(r),
+                 refs[cross], ref)
     train = {r["id"]: r for r in ds.rows(dataset)} if known and any(k.get("row_id") for k in known) else {}
     for j, k in enumerate(known or []):
         expect = str(k.get("expect") or "").lower()
@@ -190,7 +217,23 @@ def setup_check(state: Path, directory: Path | None, dataset: str, spec: dict[st
                         "known examples (known=[{prompt, answer, expect: right}, {..., expect: wrong}])")
     mean = lambda xs: round(statistics.fmean(xs), 3) if xs else None  # noqa: E731
     return {"passed": not problems, "right": {"n": len(scores["right"]), "mean": mean(scores["right"])},
-            "wrong": {"n": len(scores["wrong"]), "mean": mean(scores["wrong"])}, "problems": problems}
+            "wrong": {"n": len(scores["wrong"]), "mean": mean(scores["wrong"])}, "problems": problems,
+            **({"seen": seen} if seen else {})}
+
+
+def spanning(rows: list[dict[str, Any]], fields: list[str], n: int) -> list[dict[str, Any]]:
+    """``n`` of ``rows`` for a control: the first row of each group value of ``fields`` first (so every group is
+    tried when there are no more values than ``n``), then the rest in order."""
+    from opentrain.data.datasets import groups_of
+
+    first, seen = [], set()
+    for r in rows:
+        for k, v in groups_of(r, fields).items():
+            if (k, v) not in seen:
+                seen.add((k, v))
+                if r not in first:
+                    first.append(r)
+    return (first + [r for r in rows if r not in first])[:n]
 
 
 def freeze(state: Path, directory: Path | None, dataset: str, *, final_share: float = 0.5,
@@ -399,7 +442,7 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
                       session_id: str | None = None) -> dict[str, Any]:
     """Grade ``answers`` ({row id: answer}) on a slice with the frozen grader and save the eval, as ``datasets.run``
     saves one. A row with no prediction scores 0 (counted wrong); ids outside the slice are ignored and counted."""
-    from opentrain.evals.datasets import save, settings
+    from opentrain.evals.datasets import breakdown, save, settings, with_groups
     from opentrain.evals.graders import GraderError, JudgeUnavailable, grade
 
     ds = Datasets(state)
@@ -433,6 +476,7 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
             if rid is not None:
                 meter.settle(rid, out.get("cost", 0.0))
         results.append(out)
+    with_groups(state, dataset, rows, results)
     graded = [r for r in results if not r.get("error")]
     if not graded:
         raise FrozenError("no row got a verdict from the grader" + (f": {results[0]['error']}" if results else ""))
@@ -444,6 +488,8 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results), 4), "median_seconds": None}
     summary["grader_errors"] = sum(1 for r in results if r.get("grader_error"))
     summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
+    if any(r.get("groups") for r in results):
+        summary["groups"] = breakdown(results)
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     record = {"id": eid, "dataset": dataset, "target": label, "split": "heldout" if sealed else which,
               **({"slice": which, "test": t["id"]} if t else {}), "untrained": bool(untrained),
@@ -452,6 +498,7 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
               "source": source or {"predictions": True}, "summary": summary,
               **({"heldout_sha": ds.heldout_hash(dataset)} if t else {}),
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "error", "missing")}
+                       | ({"groups": r["groups"]} if r.get("groups") else {})
                        | ({"reason": r.get("reason")} if not sealed else {}) for r in results]}
     save(state, record, results, sealed=sealed)
     return record

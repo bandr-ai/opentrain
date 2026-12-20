@@ -62,7 +62,8 @@ def test_grader_controls_report_what_they_saw_and_only_a_failed_reference_is_wro
     cases = [("r1", "q1", "SELECT 1"), ("r2", "q2", "SELECT 2")]
     any_valid = {"type": "command", "command": "echo 1"}  # passes any answer: right for some tasks
     found = graders.control_findings(any_valid, cases)
-    assert set(found) == {"passes an empty answer", "passes another row's reference answer"}
+    assert set(found) == {"passes an empty answer", "passes another row's reference answer",
+                          "passes the prompt echoed back as the answer"}
     assert not any(k.startswith(graders.OWN_REFERENCE) for k in found)
     assert any(k.startswith(graders.OWN_REFERENCE) for k in graders.control_findings({"type": "command",
                                                                                        "command": "echo 0"}, cases))

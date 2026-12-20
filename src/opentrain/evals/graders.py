@@ -481,27 +481,43 @@ OWN_REFERENCE = "fails the row's own reference answer"
 """The one control that is a truth check: a grader that fails the right answer scores nothing it is meant to."""
 
 
-def control_findings(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *,
+CROSS_GROUP = "passes the reference answer of a row in another group"
+
+
+def control_findings(spec: dict[str, Any], cases: list[tuple[str, ...]], *,
                      directory: Path | None = None, heldout_state: Path | None = None) -> dict[str, list[str]]:
     """What a grader does on answers whose verdict is often known, by finding, with the rows it happened on: an
-    empty answer passes, another row's reference passes, the row's own reference fails (``OWN_REFERENCE``), or
-    it gives no verdict. ``cases``: (label, prompt, reference) for a few rows. A judge is not tried: every call
-    would be a paid model call. Only ``OWN_REFERENCE`` is wrong for every task; an empty or another row's answer
-    can be right (abstaining, any valid query), so those are what the control saw, for the agent to judge."""
+    empty answer passes, the prompt echoed back passes, another row's reference passes, the reference of a row in
+    another group passes, the row's own reference fails (``OWN_REFERENCE``), or it gives no verdict. ``cases``:
+    (label, prompt, reference) for a few rows, or (label, prompt, reference, group) where ``group`` names the row's
+    group (its ``group_by`` values, as text). A judge is not tried: every call would be a paid model call. Only
+    ``OWN_REFERENCE`` is wrong for every task; any other answer can be right for some task (abstaining, any valid
+    query, an answer that fits several classes), so those are what the control saw, for the agent to judge."""
     if spec.get("type") == "judge":
         return {}
     found: dict[str, list[str]] = {}
     refs = [c[2] for c in cases]
-    for i, (label, prompt, ref) in enumerate(cases):
+    groups = [c[3] if len(c) > 3 else None for c in cases]
+    for i, case in enumerate(cases):
+        label, prompt, ref = case[:3]
         if ref is None and needs_reference(spec):
             continue
         tries = [("passes an empty answer", "", False)]
+        if prompt.strip() and (ref is None or _norm(prompt) != _norm(ref)):
+            tries.append(("passes the prompt echoed back as the answer", prompt, False))
         if ref is not None:
             tries.append((OWN_REFERENCE, ref, True))
-            other = next((r for r in refs[i + 1:] + refs[:i] if r is not None and _norm(r) != _norm(ref)), None)
+            order = list(range(i + 1, len(cases))) + list(range(i))
+            other = next((refs[j] for j in order if refs[j] is not None and _norm(refs[j]) != _norm(ref)), None)
             if other is not None and uses_reference(spec):
                 tries.append(("passes another row's reference answer", other, False))
-        for what, answer, should in tries:
+            if groups[i] is not None:  # an answer right for a row of another group
+                cross = next((j for j in order if groups[j] is not None and groups[j] != groups[i]
+                              and refs[j] is not None and _norm(refs[j]) != _norm(ref)), None)
+                if cross is not None:
+                    tries.append((CROSS_GROUP, refs[cross], False, f"{label} ({groups[i]}, given a {groups[cross]} "
+                                                                    "row's reference)"))
+        for what, answer, should, *named in tries:
             try:
                 ok = grade(spec, prompt, answer, ref, directory=directory, heldout_state=heldout_state).passed == should
             except GraderError as exc:
@@ -509,7 +525,7 @@ def control_findings(spec: dict[str, Any], cases: list[tuple[str, str, str | Non
                         else f"gives no verdict on {what.replace('passes ', '')} ({str(exc)[:160]})")
                 ok = False
             if not ok:
-                found.setdefault(what, []).append(label)
+                found.setdefault(what, []).append(named[0] if named else label)
     return found
 
 
@@ -518,7 +534,7 @@ def control_lines(found: dict[str, list[str]], rows: int) -> list[str]:
             for what, labels in found.items()]
 
 
-def controls(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *, directory: Path | None = None,
+def controls(spec: dict[str, Any], cases: list[tuple[str, ...]], *, directory: Path | None = None,
              heldout_state: Path | None = None) -> list[str]:
     """Every control finding in words (``control_findings``), empty when the grader did what is expected."""
     return control_lines(control_findings(spec, cases, directory=directory, heldout_state=heldout_state), len(cases))
@@ -533,7 +549,8 @@ def variants(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *,
     if spec.get("type") == "judge":
         return None
     tally: dict[str, list[int]] = {"reference": [0, 0], "case changed": [0, 0], "spacing changed": [0, 0]}
-    for _label, prompt, ref in cases:
+    for case in cases:
+        prompt, ref = case[1], case[2]
         if not ref:
             continue
         spaced = "  " + re.sub(r"(\S)\s+(\S)", r"\1  \2", ref.strip()) + " \n"

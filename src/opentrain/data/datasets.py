@@ -13,7 +13,9 @@ On disk::
     .opentrain/heldout/datasets/<name>.jsonl the held-out rows (sealed: only the evaluator reads them)
 
 Every row has a stable ``id`` (a hash of its content unless given), so the split is deterministic
-and the provenance check can prove that no held-out row reached the training data.
+and the provenance check can prove that no held-out row reached the training data. What a row *is* is its whole
+model input (``model_input_key``: system text, tools, every turn); whether its words reached training is a separate
+question (``prompt_key``: the words alone). Each imported row records where it came from (``provenance``).
 """
 
 from __future__ import annotations
@@ -101,8 +103,10 @@ def apply_template(raw: dict[str, Any], input_template: str | None, output_templ
 
 
 def normalize(raw: dict[str, Any], *, input_key: str | None = None, output_key: str | None = None,
-              system: str | None = None) -> dict[str, Any]:
-    """One source row as ``{id, messages, meta}``. Raises DatasetError when no prompt can be found."""
+              system: str | None = None, keep: Iterable[str] = ()) -> dict[str, Any]:
+    """One source row as ``{id, messages, meta}``. Raises DatasetError when no prompt can be found. ``meta`` holds the
+    row's other scalar fields; ``keep`` names fields that stay in it even when a prompt or answer column has that name
+    (a dataset's ``group_by`` fields, such as a class label beside the answer)."""
     if not isinstance(raw, dict):
         raise DatasetError("a row must be an object")
     msgs: list[dict[str, str]] = []
@@ -153,8 +157,11 @@ def normalize(raw: dict[str, Any], *, input_key: str | None = None, output_key: 
     if not any(m["role"] == "user" for m in msgs):
         raise DatasetError("a row needs at least one user turn")
     tools = _json_list(raw.get("tools"))  # the functions the row's model could call (a JSON string in many)
-    used = {"messages", "conversations", "conversation", "id", ik, ok, *PROMPT_KEYS, *ANSWER_KEYS, *SYSTEM_KEYS,
-            *(("tools",) if tools else ())}
+    # a conversation row reads no prompt or answer column, so a field such as ``label`` or ``category`` beside its
+    # turns is the row's own data; a column row's prompt and answer columns are its turns already
+    named = (ik, ok) if isinstance(convo, list) and convo and not input_key else (ik, ok, *PROMPT_KEYS, *ANSWER_KEYS)
+    used = {"messages", "conversations", "conversation", "id", *named, *SYSTEM_KEYS,
+            *(("tools",) if tools else ())} - set(keep)
     meta = {k: v for k, v in raw.items() if k not in used and isinstance(v, (str, int, float, bool))}
     rid = str(raw.get("id") or "")[:80] or _sha(msgs)[:16]
     return {"id": rid, "messages": msgs, **({"tools": tools} if tools else {}), **({"meta": meta} if meta else {})}
@@ -243,6 +250,35 @@ def prompt_key(row: dict[str, Any]) -> str:
     """The row's prompt as a hash (normalized): what the split, the held-out side's one-row-per-question and the
     contamination check go by, not the id."""
     return hashlib.sha256(norm_text(prompt_text(row)).encode()).hexdigest()[:16]
+
+
+NOT_INPUT = ("id", "messages", "meta", "provenance", "labels", "original_reference")
+"""A row's fields that are not what its model is asked: its id, its turns (read apart: the answer is not asked),
+facts about it, and its labelling history."""
+
+
+def model_input_key(row: dict[str, Any]) -> str:
+    """The row's whole model input as a hash: every turn before the reference answer (system text, roles, words,
+    tool calls and tool results, content parts such as images or audio by reference), its tools, and any other field
+    it carries beside ``NOT_INPUT``. Words are compared as ``prompt_key`` compares them (case and spacing ignored).
+    Two rows are the same input only when this matches: the same user words with another tool list or system text
+    are another input. What a row *is* goes by this; whether its words were seen in training (contamination) goes
+    by ``prompt_key``."""
+    turns = [{k: (norm_text(v) if k == "content" and isinstance(v, str) else v) for k, v in m.items()}
+             for m in prompt_of(row)]
+    return _sha({"turns": turns, "rest": {k: v for k, v in row.items() if k not in NOT_INPUT}})[:16]
+
+
+def groups_of(row: dict[str, Any], fields: Iterable[str]) -> dict[str, str]:
+    """The row's value of each of ``fields`` (its ``meta``, else the row itself), as text; a field the row lacks is
+    left out."""
+    meta = row.get("meta") or {}
+    out = {}
+    for f in fields:
+        v = meta.get(f, row.get(f))
+        if v is not None and not isinstance(v, (dict, list)):
+            out[f] = str(v)
+    return out
 
 
 def row_key(row: dict[str, Any]) -> str:
@@ -1066,17 +1102,22 @@ class Datasets:
     @_locked
     def add(self, name: str, raw_rows: Iterable[dict[str, Any]], *, description: str | None = None,
             source: dict[str, Any] | None = None, input_key: str | None = None, output_key: str | None = None,
-            system: str | None = None, heldout: float = 0.3, seed: int = 0) -> dict[str, Any]:
+            system: str | None = None, heldout: float = 0.3, seed: int = 0,
+            group_by: Iterable[str] | None = None) -> dict[str, Any]:
         """Normalize, de-duplicate and split rows into a dataset (created if new).
 
-        New rows are split train/held-out by a seeded hash of their prompt (lowercased, spacing collapsed),
-        so the same prompt always lands on the same side, whatever its id: every answer to a question is on one
-        side. Skipped, and counted by reason in ``dropped``: on the held-out side a second row for a question
-        already there (one row per question); on the training side only the same whole row again
-        (``row_key``: same question and same answer), so several answers to one question are all kept; and any
-        row whose question is held out (it is never trained on). A training row asked for again with
-        ``heldout=1`` moves to the held-out side: a cutoff that moved, or a benchmark re-added as eval-only.
-        A new row whose id is taken by a different row gets its content hash appended to the id.
+        New rows are split train/held-out by a seeded hash of their prompt's words (lowercased, spacing
+        collapsed), so the same words always land on the same side, whatever the id: every answer to a question,
+        and every variant of it with other tools or system text, is on one side. Skipped, and counted by reason in
+        ``dropped`` and listed in ``dropped_rows`` (id, reason, the row's ``meta`` fields): on the held-out side a
+        second row with the same whole model input as one there (``model_input_key``: one row per input); on the training
+        side only the same whole row again (``row_key``: same input and same answer), so several answers to one
+        question are all kept; and, when this call adds no held-out rows (``heldout=0``), a row whose words are a
+        held-out row's (it is never trained on). A training row asked for again with ``heldout=1`` moves to the
+        held-out side: a cutoff that moved, or a benchmark re-added as eval-only. A new row whose id is taken by a
+        different row gets its content hash appended to the id. ``group_by``: fields of the rows that evals break
+        their scores down by (kept in each row's ``meta`` and recorded on the dataset). Each new row records where
+        it came from (``provenance``: the ``source`` given, without its counts).
         """
         d = self._dir(name)
         meta = self.meta(name) if self.exists(name) else {
@@ -1084,38 +1125,58 @@ class Datasets:
             "grader": {"type": "judge"}, "system": system or ""}
         if description:
             meta["description"] = description
+        if group_by is not None:
+            meta["group_by"] = clean_fields(group_by)
+        keep = meta.get("group_by") or []
+        origin = {k: v for k, v in (source or {}).items() if k not in ("rows", "time", "rows_total")}
         old_train = self.rows(name) if self.exists(name) else []
         old_held = self.heldout_rows(name) if self.exists(name) else []
         held_ids, held_keys = {r["id"] for r in old_held}, {prompt_key(r) for r in old_held}
+        held_inputs = {model_input_key(r) for r in old_held}
         train_ids, train_keys = {r["id"] for r in old_train}, {prompt_key(r) for r in old_train}
-        train_rows = {row_key(r) for r in old_train}
+        train_rows = {row_key(r): r["id"] for r in old_train}
         move_ids: set[str] = set()
         move_keys: set[str] = set()
         train, held, errors, dup, skipped = [], [], [], 0, 0
-        dropped = {"same_row_in_training": 0, "question_already_held_out": 0}
+        dropped = {"same_row_in_training": 0, "same_input_held_out": 0, "question_already_held_out": 0}
+        dropped_rows: list[dict[str, Any]] = []
+
+        def drop(row: dict[str, Any], why: str, same_as: str | None = None) -> None:
+            nonlocal dup
+            dup += 1
+            dropped[why] += 1
+            dropped_rows.append({"id": row["id"], "reason": why, **({"same_as": same_as} if same_as else {}),
+                                 **({"meta": {k: (v[:120] if isinstance(v, str) else v)
+                                              for k, v in row["meta"].items()}} if row.get("meta") else {})})
+
         for i, raw in enumerate(raw_rows):
             if len(held_ids) + len(train_ids) >= MAX_ROWS:
                 errors.append(f"stopped at {MAX_ROWS} rows")
                 break
             try:
-                row = normalize(raw, input_key=input_key, output_key=output_key, system=system or meta.get("system"))
+                row = normalize(raw, input_key=input_key, output_key=output_key, system=system or meta.get("system"),
+                                keep=keep)
             except (DatasetError, ValueError) as exc:
                 msg = str(exc)
                 if not any(e.endswith(msg) for e in errors) and len(errors) < 20:
                     errors.append(f"row {i + 1}: {msg}")
                 skipped += 1
                 continue
-            key, whole = prompt_key(row), row_key(row)
-            if key in held_keys or (row["id"] in held_ids and heldout >= 1):
-                dup += 1  # a held-out question: one row per question there, and never a training row
-                dropped["question_already_held_out"] += 1
+            if origin and "provenance" not in row:
+                row["provenance"] = origin
+            key, whole, given = prompt_key(row), row_key(row), model_input_key(row)
+            # which held-out row a dropped row matched is never said: the held-out side stays sealed
+            if given in held_inputs or (row["id"] in held_ids and heldout >= 1):
+                drop(row, "same_input_held_out")  # one held-out row per model input, and never a training row
+                continue
+            if key in held_keys and heldout <= 0:
+                drop(row, "question_already_held_out")  # its words are held out: never trained on
                 continue
             if key in train_keys and heldout >= 1:
                 move_ids.add(row["id"])  # asked for on the sealed side: it leaves training
                 move_keys.add(key)
             elif whole in train_rows:
-                dup += 1  # the same whole row again
-                dropped["same_row_in_training"] += 1
+                drop(row, "same_row_in_training", train_rows[whole])  # the same whole row again
                 continue
             if row["id"] in train_ids or row["id"] in held_ids:
                 row = {**row, "id": f"{row['id'][:60]}-{whole[:8]}"}  # another row's id: kept under its own
@@ -1123,8 +1184,10 @@ class Datasets:
             to_held = key in move_keys or key in held_keys or (key not in train_keys and _side(key, seed) < heldout)
             (held_ids if to_held else train_ids).add(row["id"])
             (held_keys if to_held else train_keys).add(key)
-            if not to_held:
-                train_rows.add(whole)
+            if to_held:
+                held_inputs.add(given)
+            else:
+                train_rows[whole] = row["id"]
             (held if to_held else train).append(row)
         if not train and not held and not self.exists(name):
             raise DatasetError("no usable rows" + (f" ({errors[0].split(': ', 1)[1]})" if errors else ""))
@@ -1142,6 +1205,7 @@ class Datasets:
         meta = self._write_meta(name, meta)
         return {"dataset": name, "added_train": len(train), "added_heldout": len(held), "duplicates": dup,
                 "dropped": {k: v for k, v in dropped.items() if v},
+                **({"dropped_rows": dropped_rows} if dropped_rows else {}),
                 "skipped": skipped, "errors": errors, "counts": meta["counts"],
                 **({"moved_to_heldout": moved} if moved else {})}
 
@@ -1187,6 +1251,17 @@ class Datasets:
         body: list[Any] = [[r["id"], r["messages"]] for r in rows]
         system = self.meta(name).get("system")
         return _sha([*body, ["system", system]] if system else body)[:16]  # no system prompt: the hash it always had
+
+    def heldout_content(self, name: str) -> str | None:
+        """What the held-out rows ask and expect, as a hash that ignores the dataset's name and the rows' ids and
+        order: each row's whole model input (the dataset's system prompt in front) and its reference. The same rows
+        imported again under another name have the same hash, so their seal and eval history carry over. None
+        without held-out rows."""
+        system = self.meta(name).get("system")
+        rows = self.heldout_rows(name)
+        if not rows:
+            return None
+        return _sha(sorted([model_input_key(with_system(r, system)), reference_hash(r)] for r in rows))[:16]
 
     @_locked
     def delete(self, name: str) -> None:
@@ -1297,6 +1372,13 @@ class Datasets:
                 "sha256": hashlib.sha256(out.read_bytes()).hexdigest(), "recipe": report["recipe"],
                 "recipe_hash": report["recipe_hash"], "recipe_steps": report["steps"], "sources": report["out"],
                 "file": str(out), **manifest_fields(report)}
+
+
+def clean_fields(fields: Iterable[str] | str | None) -> list[str]:
+    """Field names as a list (one name, or several), each stripped, empty ones and repeats left out."""
+    if isinstance(fields, str):
+        fields = [fields]
+    return list(dict.fromkeys(str(f).strip() for f in fields or () if str(f).strip()))
 
 
 LOCAL_GRADERS = ("exact", "contains", "regex", "json", "number", "command", "python")

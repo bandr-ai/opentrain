@@ -475,7 +475,8 @@ def test_several_answers_to_one_training_question_are_all_kept_and_held_out_keep
     rows += [{"prompt": "q0", "completion": "solution 0 of 0"}]  # the same whole row again
     r = ds.add("gsm", rows, heldout=0.3)
     train, held = ds.rows("gsm"), ds.heldout_rows("gsm")
-    assert r["dropped"].get("same_row_in_training", 0) + r["dropped"].get("question_already_held_out", 0) == r["duplicates"]
+    assert sum(r["dropped"].values()) == r["duplicates"] == len(r["dropped_rows"])
+    assert r["dropped"].get("same_row_in_training") == 1  # the rest: more answers to a held-out input
     held_q = {prompt_key(x) for x in held}
     assert len(held) == len(held_q)  # one row per held-out question
     assert not held_q & {prompt_key(x) for x in train}  # never both sides
