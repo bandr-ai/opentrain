@@ -257,7 +257,7 @@ def test_a_timed_run_keeps_working_past_finished_work_until_it_runs_dry(live):
     assert len(ScriptedProvider.named("t1").requests) == 6
     assert c.get(f"/api/session/{s['id']}")["metadata"]["auto_until"] > 0
     said = autonomy.system(live.hub.project(live.proj), s["id"])
-    assert autonomy.TIMED in said and "You have until" not in said and "date -u" not in said
+    assert "you get no countdown" in said and "You have until" not in said and "date -u" not in said
 
 
 def test_when_the_time_is_up_the_work_is_cut_off_and_reported(live, monkeypatch):
@@ -347,7 +347,7 @@ def test_subagents_get_the_chats_clock_and_stop_with_it(live):
     agent = p.services["agents"].get("recipe")
     end = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
     prompt = system_prompt(p, agent, None, child["id"])
-    assert autonomy.TIMED in prompt and end not in prompt
+    assert "you get no countdown" in prompt and end not in prompt
     runner = p.services["runner"]
     assert not runner._out_of_time(child["id"])
     p.store.update("session", s["id"], {"metadata": {"auto_until": time.time() - 1}})

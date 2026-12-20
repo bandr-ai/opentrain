@@ -53,8 +53,9 @@ TURNED_ON = ("Autonomous mode is now on for this chat: the person will not appro
 
 KEEP_GOING = ("The run goes on until OpenTrain stops it. Keep going: run the next most useful experiment toward the "
               "goal, and keep your best result saved and current.")
-TIMED = ("This run has a time limit set by the person. OpenTrain stops it when the time is up and keeps the best "
-         "result you saved; you are not told the time. Keep experimenting until then: after each result, run the "
+TIMED = ("The person gave this run {limit}, counted from its start. OpenTrain stops it when that is up and keeps "
+         "the best result you saved; you get no countdown. Size each experiment to fit that limit and keep "
+         "experimenting until then: after each result, run the "
          "next most useful experiment toward the goal, and keep your best result saved and current as you go. "
          "`plan end` does not end this run; only the person (Stop, or turning autonomous mode off) or the time "
          "limit does.")
@@ -420,9 +421,23 @@ def timed(project: Any, sid: str | None) -> bool:
 
 
 def system(project: Any, sid: str | None) -> str:
-    """The prompt's autonomous-mode section; with a time limit, that the run has one and that OpenTrain ends it,
-    never when it ends or how much is left."""
-    return SYSTEM + ("\n" + TIMED if timed(project, sid) else "")
+    """The prompt's autonomous-mode section; with a time limit, the limit the person set (its whole length, so the
+    agent sizes its work to it) and that OpenTrain ends it, never a countdown of what is left."""
+    if not timed(project, sid):
+        return SYSTEM
+    minutes = float(((_root(project, sid).get("metadata") or {}).get("auto_minutes")) or 0)
+    return SYSTEM + "\n" + TIMED.format(limit=say_limit(minutes))
+
+
+def say_limit(minutes: float) -> str:
+    """The whole time limit the person set, in words ("2 hours", "90 minutes"): the size of the run, not what is
+    left of it."""
+    m = int(round(minutes))
+    if m >= 120 and m % 60 == 0:
+        return f"{m // 60} hours"
+    if m == 60:
+        return "1 hour"
+    return f"{m} minute{'s' if m != 1 else ''}"
 
 
 def answering_person(project: Any, sid: str) -> bool:

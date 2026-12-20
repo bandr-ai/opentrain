@@ -385,8 +385,10 @@ def test_a_timed_runs_agent_is_never_shown_the_clock(live):
     c, s = _session(live, "w42", [["x"]], metadata={"autonomous": True, "auto_minutes": 60, "auto_until": until})
     p = live.hub.project(live.proj)
     said = autonomy.system(p, s["id"])
-    assert autonomy.TIMED in said and time.strftime("%H:%M", time.gmtime(until)) not in said
+    assert "you get no countdown" in said and time.strftime("%H:%M", time.gmtime(until)) not in said
+    assert "The person gave this run 1 hour" in said  # the limit they set is known, its countdown is not
     assert "date -u" not in said
+    assert [autonomy.say_limit(m) for m in (90, 120, 240, 1)] == ["90 minutes", "2 hours", "4 hours", "1 minute"]
     line = turn_state.turn_state(p, s["id"])
     assert line.startswith("[Now: state") and " UTC" not in line and "time limit" not in line
     assert "left" not in walls._budget(p, s["id"]).split(";")[-1]
