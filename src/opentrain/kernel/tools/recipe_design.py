@@ -676,13 +676,6 @@ async def meaning(asked: list[str], find=None) -> tuple[list[str], dict[str, lis
     return lines, {term: [r["url"] for r in rows] for term, rows in found.items()}
 
 
-COMPARE = ("Compare this recipe with what this chat has already built or started (data, its source and how it "
-           "was made, method, settings, model): where the recipe's evidence is better, switch to it; where what you "
-           "have is as good or better, keep it. Say which, and why, in a line.")
-"""Said with a recipe that arrives while the run is already going: research runs beside the work, so what was
-built before it is weighed against it, never kept or thrown away by default."""
-
-
 def _running_design(ctx, chat: str) -> dict[str, Any] | None:
     """The chat's recipe design that is still running, if one is."""
     jobs = ctx.project.services["jobs"]
@@ -692,8 +685,9 @@ def _running_design(ctx, chat: str) -> dict[str, Any] | None:
 async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                         observations: str = "", asked_for: Any = None) -> ToolResult:
     """The `recipe design` tool: starts the whole design (``design``: the meaning lookups, the research or explore
-    subagents, the recipe agent) as a background job and returns at once. Research is always done, but nothing
-    waits on it: once it has started, the chat can measure, build data and train (``train.research_open``). When
+    subagents, the recipe agent) as a background job and returns at once, so the turn is free to measure the
+    unchanged base model meanwhile. Research still leads: training data and training wait for the filed recipe
+    (``train.has_recipe``). When
     it ends, its result (the filed recipe, or the note that none was) reaches the chat as a reminder that wakes it.
     While one runs for the chat, another call returns that one. The person's Stop stops it (``Runner.stop``)."""
     import asyncio
@@ -763,10 +757,10 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     write_meta(project, chat, {"recipe_research": {"started_at": time.time(), "job": job["id"]}},
                keys=("recipe_research",))
     return ToolResult(speak(f"Research started as job {job['id']}: the lead, researchers and recipe agent work in "
-                            "the background, and the recipe reaches you as a reminder when it is filed. Plans, "
-                            "baselines, data building and training are open now: carry on with the run meanwhile, "
-                            "and do not poll or wait on it. When the recipe arrives, compare it with what you have "
-                            f"built. job_stop {job['id']} stops it."), title="recipe: researching",
+                            "the background, and the recipe reaches you as a reminder when it is filed. Meanwhile "
+                            "measure the unchanged base model (baselines, eval sets, sample_base, command about: "
+                            "base); training data and training come after the recipe files and follow it. Do not "
+                            f"poll or wait on it. job_stop {job['id']} stops it."), title="recipe: researching",
                       metadata={"job_id": job["id"]})
 
 
@@ -825,7 +819,6 @@ async def design(ctx, goal: str | None = None, tried: str = "",
               if work else {}),
            **({"runs_here": {k: fit.get(k) for k in ("summary", "constraints", "options", "next")}}
               if fit and not fit.get("ok") else {}),
-           "compare": COMPARE,
            "next": "Reply with the recommended recipe in two lines (what it trains on, how), what else was considered "
                    "and why not, in a line, and that they can ask for another"
                    + (f"; it suggests {sm['model']}: if that is a model the person asked for, switch to it with "
@@ -1562,9 +1555,8 @@ def tools() -> list[Tool]:
           "with its source. The recipe becomes this chat's data and training recipe (its settings the starting points "
           "for its method's rung) and a page on the Live tab. "
           "It returns at once: the research runs in the background as a job, and the recipe reaches you as a "
-          "reminder when it is filed (one design runs per chat at a time). Plans, prices, data building and training "
-          "open as soon as it has started, so carry on with the run meanwhile; when the recipe arrives, compare it "
-          "with what you have built and switch where its evidence is better. "
+          "reminder when it is filed (one design runs per chat at a time). Research leads: measure the unchanged base "
+          "model while it works; training data and training come after it files and follow it. "
           "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "
           "Their messages are kept whole. `asked_for` (optional): the sentence(s) that say what they want, copied "
           "word for word; these go on the request record and are searched as written first (then their other "

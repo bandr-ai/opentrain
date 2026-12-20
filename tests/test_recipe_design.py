@@ -213,7 +213,7 @@ def test_recipe_agent_searches_compares_and_files_a_recipe_whose_every_source_it
     assert job["state"] == "succeeded", job
     out = json.loads(job["result"])  # what the chat is told when the job ends
     assert out["recipe"]["method"] == "custom" and out["recipe"]["datasets"][0]["name"] == "LibriTTS-R"
-    assert "considered" in out["next"] and "switch to it" in out["compare"]
+    assert "considered" in out["next"] and "compare" not in out
     told = [p["text"] for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"
             for p in m["parts"] if p["type"] == "text"]
     assert any(job["id"] in t and "LibriTTS-R" in t for t in told), told  # the report woke the chat

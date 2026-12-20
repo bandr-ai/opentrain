@@ -42,119 +42,88 @@ def _server(ctx: ToolContext, role: str = "trainer"):
 
 
 def need_model(ctx: ToolContext) -> Any:
-    """This chat's Trainfile, refusing (to the agent) until the chat's research has started (``research_open``) and
-    it has a model: prices, plans and training come once `recipe design` is running, which never waits for it to
-    file. Only the agent hears the refusal."""
+    """This chat's Trainfile, refusing (to the agent) until the chat has a designed recipe and the model it picked:
+    research comes first, then prices, plans and training. Only the agent hears the refusal."""
     from opentrain.kernel import trainfile
 
     sid = getattr(ctx, "session_id", None)
     tf = trainfile.for_chat(ctx.project, sid)
-    if sid and not research_open(ctx.project, sid):
+    if not tf.chosen or (sid and not has_recipe(ctx.project, sid)):
         raise ToolError(trainfile.NOT_CHOSEN)
-    if not tf.chosen:
-        raise ToolError(trainfile.NOT_PICKED if sid and not has_recipe(ctx.project, sid) else trainfile.NOT_CHOSEN)
     if not tf.base_model:  # outside a chat, with no `base model` line
         raise ToolError(trainfile.NO_BASE_MODEL)
     return tf
 
 
-MEASURE_FIRST = ("Until research has started, a plan holds only steps that measure the unchanged base model: an "
-                 "eval, sample_base, or a command step with about: base (a script that scores or samples the "
-                 "untrained model, such as its baseline or which prompt format gives usable samples). Start "
-                 "`recipe design` (it returns at once and researches in the background) and plan the rest; the "
-                 "measurements can run alongside it")
+MEASURE_FIRST = ("Before it files, a plan holds only steps that measure the unchanged base model: an eval, "
+                 "sample_base, or a command step with about: base (a script that scores or samples the untrained "
+                 "model, such as its baseline or which prompt format gives usable samples). Start `recipe design` "
+                 "(it returns at once and researches in the background), run those measurements while it works, "
+                 "and plan the rest from the recipe once it files")
 
 
 def needs_recipe_first(ctx: ToolContext, steps: list[Any]) -> str | None:
-    """Why these steps cannot be planned or proposed yet (the chat's research has not started), else None. A step
-    that only measures the unchanged base model never waits (``plan.measures``): its numbers are what the recipe
-    and the run start from. Everything else (training, data a model or teacher writes, a command or script not
-    declared about the base, a server) comes once `recipe design` has started its research, which then goes on in
-    the background; a command is in that list because a script can train. ``steps``: plan steps, or bare kinds."""
+    """Why these steps cannot be planned or proposed yet (the chat has no designed recipe), else None. A step that
+    only measures the unchanged base model does not wait (``plan.measures``): its numbers are what the recipe and
+    the run start from. Everything else (training, data a model or teacher writes, a command or script not
+    declared about the base, a server) comes after the recipe, which picks the model, the data and the method; a
+    command is in that list because a script can train. ``steps``: plan steps, or bare kinds."""
     from opentrain.kernel.plan import measures
 
     rows = [s if isinstance(s, dict) else {"kind": str(s or "")} for s in steps or []]
     early = [s for s in rows if s.get("kind") and not measures(s)]
     sid = getattr(ctx, "session_id", None)
-    if not early or not sid or research_open(ctx.project, sid):
+    if not early or not sid or has_recipe(ctx.project, sid):
         return None
     from opentrain.kernel import trainfile
 
     names = list(dict.fromkeys(f"{s['kind']}" + (f" ({s.get('label') or s.get('title')})"
                                                   if s.get("label") or s.get("title") else "") for s in early))
-    return (f"Not planned: {', '.join(names)} {'comes' if len(names) == 1 else 'come'} after research starts. "
+    return (f"Not planned: {', '.join(names)} {'comes' if len(names) == 1 else 'come'} after the recipe. "
             + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ". " + MEASURE_FIRST + ".")
 
 
 def measures_only(ctx: ToolContext, step: str) -> None:
-    """Until the chat's research has started, a paid job runs only for a plan step that measures
-    (``plan.measures``): the plan gate's half of ``needs_recipe_first``, so a step planned some other way never
-    trains before research is under way."""
+    """Before the chat's recipe files, a paid job runs only for a plan step that measures (``plan.measures``):
+    the plan gate's half of ``needs_recipe_first``, so a step planned some other way never trains early."""
     from opentrain.kernel.plan import step_measures
 
     sid = getattr(ctx, "session_id", None)
-    if not step or not sid or research_open(ctx.project, sid) or step_measures(ctx.project, sid, step):
+    if not step or not sid or has_recipe(ctx.project, sid) or step_measures(ctx.project, sid, step):
         return
     from opentrain.kernel import trainfile
 
-    raise ToolError("Not run: this job is for a plan step that is not a measurement, and it comes after research "
-                    "starts. " + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ". " + MEASURE_FIRST)
+    raise ToolError("Not run: this job is for a plan step that is not a measurement, and it comes after the "
+                    "recipe. " + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ". " + MEASURE_FIRST)
 
 
 def after_recipe(ctx: ToolContext, what: str) -> None:
-    """Refuses (to the agent) building training data before the chat's research has started: building the
-    training set, and paid teacher generation or labelling of training rows. How the data is made (which rows,
-    which teacher, which filters) is what the research looks into, so it is started first; once it runs, data can
-    be built alongside it, and the recipe's report says to compare what was built with what it found. Importing,
-    reading, inspecting and writing rows, evaluation rows (``heldout=1``), single teacher calls and price
-    estimates stay open: research needs them."""
+    """Refuses (to the agent) building training data before the recipe: building the training set, and paid
+    teacher generation or labelling of training rows. How the data is made (which rows, which teacher, which
+    filters) is the recipe's decision, so data built first could not follow it. Importing, reading, inspecting and
+    writing rows, evaluation rows (``heldout=1``), single teacher calls and price estimates stay open: research
+    needs them."""
     sid = getattr(ctx, "session_id", None)
-    if sid and not research_open(ctx.project, sid):
+    if sid and not has_recipe(ctx.project, sid):
         from opentrain.kernel import trainfile
 
-        raise ToolError(f"Not started: {what} comes after research starts, since the research looks into how the "
-                        "training data is made (one model call to try a teacher, `model_try`, and evaluation rows "
-                        "stay open). " + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ".")
-
-
-def _chat_meta(project: Any, session_id: str) -> tuple[str, dict[str, Any]] | None:
-    """The chat a session works for (a subagent counts as its parent) and that chat's metadata."""
-    from opentrain.kernel.plan import root_session
-
-    try:
-        chat = root_session(project, session_id)
-        return chat, (project.session(chat) or {}).get("metadata") or {}
-    except KeyError:
-        return None
+        raise ToolError(f"Not started: {what} comes after the recipe, which decides how the training data is made "
+                        "(one model call to try a teacher, `model_try`, and evaluation rows stay open). "
+                        + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ".")
 
 
 def has_recipe(project: Any, session_id: str) -> bool:
-    """The chat (a subagent counts as its parent) has a recipe filed by `recipe design`."""
+    """The chat (a subagent counts as its parent) has a recipe filed by `recipe design`: the one gate before
+    anything that trains or is priced."""
+    from opentrain.kernel.plan import root_session
     from opentrain.recipes.recipe import get
 
-    got = _chat_meta(project, session_id)
-    if got is None:
+    try:
+        chat = root_session(project, session_id)
+        meta = (project.session(chat) or {}).get("metadata") or {}
+    except KeyError:
         return False
-    chat, meta = got
     return bool(meta.get("recipe_design") or ((get(project, chat).get("training") or {}).get("design")))
-
-
-def research_started(project: Any, session_id: str) -> bool:
-    """`recipe design` has started researching for the chat (``metadata.recipe_research``) and its job has not
-    failed or been stopped: it is running, or it ended with its report. A research job that failed or was
-    stopped counts as not started, so research is started again."""
-    got = _chat_meta(project, session_id)
-    job_id = ((got[1] if got else {}).get("recipe_research") or {}).get("job")
-    if not job_id:
-        return False
-    job = project.store.get("job", job_id)
-    return bool(job) and job.get("state") not in ("failed", "cancelled")
-
-
-def research_open(project: Any, session_id: str) -> bool:
-    """The one gate before anything that trains or is priced: the chat has a recipe, or its research has started.
-    Research is never skipped, but it never blocks: the agent can measure, build data and train while it runs."""
-    return has_recipe(project, session_id) or research_started(project, session_id)
 
 
 def tf_run_id(ctx: ToolContext) -> str | None:
@@ -184,7 +153,7 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
                        prefer=worklist.step_for(ctx.project, ctx.session_id, getattr(ctx, "for_item", None)))
     except PlanError as exc:
         sid = getattr(ctx, "session_id", None)
-        early = sid and not research_open(ctx.project, sid)
+        early = sid and not has_recipe(ctx.project, sid)
         raise ToolError(str(exc) + (f". {MEASURE_FIRST}" if early else "")) from None
     measures_only(ctx, step)
     from opentrain.kernel import review
@@ -484,8 +453,7 @@ def project_status(project: Any, session_id: str | None = None) -> dict[str, Any
                    "allowed_models": list(tf.allowed_models) or "any",
                    "serve_gpu": tf.serve_gpu or "not set (the GPUs that hold the model, highest published peak first)",
                    "train_gpu": tf.train_gpu or "not set (the GPUs that hold the run, by published peak until two are measured, then by measured $ x minutes)"},
-        **({} if tf.chosen else {"model": trainfile.NOT_PICKED if session_id and research_started(project, session_id)
-                                 else "not chosen yet: " + trainfile.NOT_CHOSEN}),
+        **({} if tf.chosen else {"model": "not chosen yet: " + trainfile.NOT_CHOSEN}),
         "spend": {"this_chat": chat_summary(project, session_id),
                   "project": summary(state, None),
                   "covers": "GPU time (training, serving, scoring) and API calls made by jobs; running work counts "

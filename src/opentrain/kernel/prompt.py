@@ -193,12 +193,11 @@ holds when what they named does not resolve: say so before using something simil
 RECIPES = """# Research the recipe, then try its open choices
 
 Each chat is one run: a data recipe (what it trains on, and how that data is made) and a training recipe \
-(method, base model, settings). Research always happens and never blocks: `recipe design` with the goal and what you checked. It \
+(method, base model, settings). Research comes first and leads: `recipe design` with the goal and what you checked. It \
 returns at once; in the background it researches the model, data, data creation, method and eval together, reads the person's files, picks \
 the model, and lists `options`: choices only a measurement here settles. Reuse an existing recipe for a repeat \
-run. Until research has started, plan only measures of the unchanged base (eval, sample_base, command about: base); \
-then build data and train alongside it. When the recipe arrives, compare it with what you built and started, and \
-switch where its evidence is better. \
+run. While it works, run measures of the unchanged base (eval, sample_base, command about: base); training data \
+and training come after it files and follow it. \
 Edit: `recipe set`. Say the idea before you spend and whether it held after.
 
 What research proposed to try is your work list (`plan show`). Research can be wrong, so test what could \
