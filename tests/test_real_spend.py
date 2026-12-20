@@ -122,7 +122,7 @@ def test_a_dropped_connection_is_a_connection_failure_not_a_time_cap():
     f = failures.classify(CONNECTION_LOG, "RuntimeError: exit code 1. Last log lines:\nRemoteError: Function call "
                                           "was cancelled by user or a failure.")
     assert f["kind"] == "connection", f
-    assert "ConnectionError" in f["evidence"] and "Rerun it" in f["fix"] and "longer cap" not in f["fix"]
+    assert "ConnectionError" in f["evidence"] and "not the run's own code" in f["about"] and "longer cap" not in f["about"]
     assert failures.classify(["requests.exceptions.ConnectionError: Connection reset by peer"])["kind"] == "connection"
     assert failures.classify(["stopped at its timeout (30 min)"])["kind"] == "timeout"  # a real cap still is one
 
@@ -131,7 +131,7 @@ def test_a_key_error_in_the_commands_own_inline_code_is_not_blamed_on_the_data()
     # a real job's log: a `python -c` in the command read a CLI's --json output by a key it does not have
     inline = ["Traceback (most recent call last):", '  File "<string>", line 1, in <module>', "KeyError: 'App ID'"]
     f = failures.classify(inline, "RuntimeError: exit code 1. Last log lines:\n" + "\n".join(inline))
-    assert f["kind"] == "own_code" and "'App ID'" in f["evidence"] and "rows" not in f["fix"]
+    assert f["kind"] == "own_code" and "'App ID'" in f["evidence"] and "rows" not in f["about"]
     in_a_file = ["Traceback (most recent call last):", '  File "/w/train.py", line 40, in build',
                  "    row['messages']", "KeyError: 'messages'"]
     assert failures.classify(in_a_file)["kind"] == "data"  # the training script reading its rows still is data

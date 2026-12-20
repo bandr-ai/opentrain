@@ -60,6 +60,35 @@ def seed_values(seed: Any) -> dict[str, Any]:
     return {"seed": "" if seed is None else str(seed)}
 
 
+BUILT_IN = ("n", "i", "examples", "seed", "seed_block", "examples_block")
+"""The placeholders ``row_requests`` fills itself in every call; any other ``{name}`` comes from a dict seed."""
+
+
+def template_fields(template: str | None) -> list[str]:
+    """The ``{name}`` placeholders a template names (``{{`` and ``}}`` are literal braces), in order."""
+    t = (template or "").replace("{{", "").replace("}}", "")
+    return list(dict.fromkeys(_FIELD.findall(t)))
+
+
+def missing_fields(template: str | None, seeds: list[Any] | None) -> dict[str, Any] | None:
+    """What a template names that the seeds do not carry: ``{fields, seeds_lacking, example: {seed, keys,
+    missing}}``, or None when every call fills every placeholder. A placeholder with no value would reach the
+    teacher as the literal text ``{name}``."""
+    own = [f for f in template_fields(template) if f not in BUILT_IN]
+    if not own:
+        return None
+    lacking = []
+    for i, seed in enumerate(seeds or [None]):
+        keys = list(seed) if isinstance(seed, dict) else []
+        if gone := [f for f in own if f not in keys]:
+            lacking.append((i, keys, gone))
+    if not lacking:
+        return None
+    i, keys, gone = lacking[0]
+    return {"fields": own, "seeds": len(seeds or []), "seeds_lacking": len(lacking),
+            "example": {"seed": i + 1, "keys": keys, "missing": gone}}
+
+
 def row_requests(*, instruction: str, template: str | None, seeds: list[Any] | None, calls: int, per_call: int,
                  examples: list[dict[str, Any]] | None = None, shots: int = 3,
                  rng: random.Random | None = None) -> list[list[dict[str, str]]]:

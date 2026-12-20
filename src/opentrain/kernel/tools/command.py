@@ -493,7 +493,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     # stands for it until it stops on the provider, the timeout or a cancel (then
                     # cancel_command stops it). Only the first ends it well, and only when it can be seen.
                     job.log("the command finished; what it started keeps running until it stops on the provider, "
-                            "the timeout or a cancel (then cancel_command stops it)")
+                            "the timeout or a cancel (then cancel_command stops it)", own=True)
                     done_at = time.time()
                     busy_at_done = watch.busy_s if watch is not None else 0.0
                     job.note(command_done_at=done_at)  # not "running" any more: no quiet or late warnings
@@ -506,7 +506,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                                               watch.claimed if watch is not None else ())
                             if st and st[1] == "stopped":
                                 remote = st
-                                job.log(f"{st[0]} is {st[1]} on the provider")
+                                job.log(f"{st[0]} is {st[1]} on the provider", own=True)
                                 break
                             if st:
                                 _remote_up(job, f"Modal app {st[0]} ({st[1]})", done_at - t0, cancel_command)
@@ -520,7 +520,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     group = os.getpgid(attach_pid) == attach_pid
                 except ProcessLookupError:
                     raise RuntimeError(f"no process {attach_pid} is running") from None
-                job.log(f"following process {attach_pid}{' and its group' if group else ''}")
+                job.log(f"following process {attach_pid}{' and its group' if group else ''}", own=True)
                 while _alive(attach_pid, group):
                     if job.cancel_event.is_set():
                         _cancel(attach_pid, group)
@@ -547,7 +547,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                                            _billed_seconds(t0, done_at, busy_at_done, watch))
                 if spent and paid:
                     job.log(f"booked ${spent:.2f} for now: {how}. It is an estimate; the provider's bill replaces "
-                            "it once it can be read")
+                            "it once it can be read", own=True)
             if spent:
                 # the agent's cost_source names who reports cost_command's figure; anything else is an estimate
                 job.cost(spent, (cost_source or "billed") if billed else "estimate", final=True)
@@ -800,7 +800,7 @@ def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> st
 
     def work(job: JobContext) -> Any:
         job.note(command=command, workdir=str(cwd), pid=pgid, log_path=log_path)
-        job.log(f"following what this command left running in the background: {command[:300]}")
+        job.log(f"following what this command left running in the background: {command[:300]}", own=True)
         prog = _Progress(job, cwd, None, None, None).follow()
         pos, t0 = 0, time.time()
         while _alive(pgid, True):
@@ -849,7 +849,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
     project = jobs.project
 
     def work(job: JobContext) -> Any:
-        job.log(f"the server restarted; following process {pid} again")
+        job.log(f"the server restarted; following process {pid} again", own=True)
         prog = _Progress(job, workdir, None, None, None).follow(usd_per_hour=per_hour)
         pos = log_file.stat().st_size if log_file and log_file.exists() else 0  # lines before are in the log
         stop_meter = job.meter(per_hour / 3600) if per_hour else (lambda: None)
@@ -862,7 +862,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                     st = remote_state(j.get("command"), jobs.logs(j["id"], 200), j.get("modal_apps") or ())
                     if st and st[1] == "stopped":
                         remote = st
-                        job.log(f"{st[0]} is {st[1]} on the provider")
+                        job.log(f"{st[0]} is {st[1]} on the provider", own=True)
                         break
                     if st:
                         job.note(command_done_at=j.get("command_done_at") or time.time())

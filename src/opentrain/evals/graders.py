@@ -23,7 +23,8 @@ A dataset names its grader in ``meta.json``::
                                                ``def reward(prompt, answer, reference)`` returning a
                                                0-1 score (or a bool, or ``(score, reason)``). Unlike a
                                                command it also runs inside the RL and rejection loops:
-                                               its source travels with the job to the GPU.
+                                               its source travels with the job to the GPU, with the
+                                               project modules it imports (``reward_modules``).
 
 ``passed`` is ``score >= threshold`` (default 1.0 for exact kinds, 0.7 for the judge and scripts). A grader that
 fails on an answer (a script that crashes or prints no score) is ``GraderError``: the row is ungraded and counts as
@@ -295,28 +296,101 @@ def _command(spec, prompt, answer, reference, thr, directory, heldout_state=None
     return Grade(s, s >= thr, (p.stderr.strip() or last)[-200:] if s < thr else "")
 
 
-def reward_source(spec: dict[str, Any], directory: Path | None) -> str:
-    """The python grader's code: carried in the spec (on a GPU), else read from the project."""
-    if spec.get("source"):
-        return spec["source"]
-    if directory is None:
-        raise GraderError("a python grader reads its file from the project; no project here")
+def _reward_path(spec: dict[str, Any], directory: Path) -> Path:
     root = Path(directory).resolve()
     path = Path(spec["path"]).expanduser()
     path = (path if path.is_absolute() else root / path).resolve()
     # the reward file is project code: never something under .opentrain (held-out rows, the record)
     if path.suffix != ".py" or root not in path.parents or (root / ".opentrain") in (path, *path.parents):
         raise GraderError(f"the reward must be a .py file in the project, outside .opentrain: {spec['path']}")
+    return path
+
+
+def reward_source(spec: dict[str, Any], directory: Path | None) -> str:
+    """The python grader's code: carried in the spec (on a GPU), else read from the project."""
+    if spec.get("source"):
+        return spec["source"]
+    if directory is None:
+        raise GraderError("a python grader reads its file from the project; no project here")
+    path = _reward_path(spec, directory)
     try:
         return path.read_text()
     except OSError as exc:
         raise GraderError(f"cannot read the reward file {path}: {exc}") from None
 
 
-def load_reward(source: str, function: str = "reward"):
-    """``reward(prompt, answer, reference) -> (score in [0, 1], reason)``, from the file's source."""
-    ns: dict[str, Any] = {"__name__": "opentrain_reward"}
-    exec(compile(source, "reward.py", "exec"), ns)  # noqa: S102 - the user's own reward file
+MODULES_MAX_BYTES = 2_000_000
+"""The most source a python reward's own modules carry to a remote job, in all."""
+
+
+def reward_modules(spec: dict[str, Any], directory: Path | None) -> dict[str, str]:
+    """The project's own Python modules a python reward imports, followed through their own imports: path (as
+    ``import`` finds it from the reward's folder or the project's root) → source. A remote job gets them with the
+    reward (``load_reward``), so ``import helpers`` there finds the file it finds here. Read from the code, not
+    guessed: only modules that exist as files in the project, outside .opentrain."""
+    import ast
+
+    if directory is None or not spec.get("path"):
+        return {}
+    root = Path(directory).resolve()
+    reward = _reward_path(spec, root)
+    hidden = root / ".opentrain"
+    out: dict[str, str] = {}
+    todo: list[tuple[Path, str | None]] = [(reward, None)]
+    seen: set[Path] = set()
+    size = 0
+    while todo:
+        p, key = todo.pop(0)
+        try:
+            p = p.resolve()
+            if p in seen or not p.is_file() or root not in p.parents or hidden in p.parents:
+                continue
+            text = p.read_text(errors="replace")
+        except OSError:
+            continue
+        seen.add(p)
+        if key is not None:
+            if key in out or size + len(text) > MODULES_MAX_BYTES:
+                continue
+            out[key] = text
+            size += len(text)
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            names = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                     else [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level
+                     else [])
+            for n in names:
+                rel = Path(*n.split("."))
+                for base in (reward.parent, root):
+                    for cand in (rel.with_suffix(".py"), rel / "__init__.py"):
+                        todo.append((base / cand, cand.as_posix()))
+    return out
+
+
+def load_reward(source: str, function: str = "reward", modules: dict[str, str] | None = None,
+                folder: str | None = None, filename: str = "reward.py"):
+    """``reward(prompt, answer, reference) -> (score in [0, 1], reason)``, from the file's source. Its imports
+    find the reward's own folder (``folder``, here) or the modules that came with it (``modules``, on a remote
+    GPU: written to a folder of their own), first on ``sys.path``, as running the file itself would."""
+    import sys
+
+    if modules:
+        import tempfile
+
+        home = Path(tempfile.mkdtemp(prefix="opentrain-reward-"))
+        for rel, text in modules.items():
+            dest = (home / rel).resolve()
+            if home.resolve() in dest.parents:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(text)
+        sys.path.insert(0, str(home))
+    if folder and folder not in sys.path:
+        sys.path.insert(0, folder)
+    ns: dict[str, Any] = {"__name__": "opentrain_reward", "__file__": filename}
+    exec(compile(source, filename, "exec"), ns)  # noqa: S102 - the user's own reward file
     fn = ns.get(function)
     if not callable(fn):
         raise GraderError(f"the reward file defines no function {function}(prompt, answer, reference)")
@@ -339,7 +413,8 @@ import json, sys
 sys.path.insert(0, %r)
 from opentrain.evals.graders import load_reward
 job = json.load(sys.stdin)
-score, reason = load_reward(job["source"], job["function"])(job["prompt"], job["answer"], job["reference"])
+score, reason = load_reward(job["source"], job["function"], folder=job.get("folder"),
+                            filename=job.get("filename") or "reward.py")(job["prompt"], job["answer"], job["reference"])
 print(json.dumps({"score": score, "reason": reason}))
 """
 
@@ -351,19 +426,48 @@ def _python(spec, prompt, answer, reference, thr, directory, heldout_state=None)
 
     src = reward_source(spec, directory)
     pkg = str(Path(__file__).resolve().parents[2])
+    where = {}
+    if directory is not None and spec.get("path"):  # its own folder first on sys.path, as running the file would
+        try:
+            path = _reward_path(spec, directory)
+            where = {"folder": str(path.parent), "filename": str(path)}
+        except GraderError:  # carried source whose path is not in this project: it runs from the project root
+            pass
     try:
         with _walled([sys.executable, "-c", _RUNNER % pkg], heldout_state) as (argv, env):
             p = subprocess.run(argv, input=json.dumps({"source": src, "function": spec.get("function", "reward"),
-                                                       "prompt": prompt, "answer": answer, "reference": reference}),
+                                                       "prompt": prompt, "answer": answer, "reference": reference,
+                                                       **where}),
                                capture_output=True, text=True, timeout=float(spec.get("timeout", 60)),
                                cwd=str(directory) if directory else None, env=env)
     except subprocess.TimeoutExpired:
         return Grade(0.0, False, "reward timed out")
-    if p.returncode != 0:
-        return Grade(0.0, False, "reward failed: " + (p.stderr.strip().splitlines() or ["?"])[-1][:200])
+    if p.returncode != 0:  # the exception as raised, with the traceback lines that lead to it
+        return Grade(0.0, False, "reward failed: " + _traceback_tail(p.stderr))
     out = json.loads(p.stdout.strip().splitlines()[-1])
     s = float(out["score"])
     return Grade(s, s >= thr, out.get("reason", "")[:200] if s < thr else "")
+
+
+def _traceback_tail(stderr: str, limit: int = 800) -> str:
+    """A failed reward's stderr cut to what says why: the innermost frame in its own code (not Python's or a
+    package's), the innermost frame of all, each with its source line, and the exception line(s)."""
+    lines = [x for x in (stderr or "").strip().splitlines() if x.strip()]
+    if not lines:
+        return "?"
+    at = [i for i, x in enumerate(lines) if x.lstrip().startswith('File "')]
+    if not at:
+        return "\n".join(lines[-3:])[-limit:]
+    lib = ("/lib/python", "site-packages", 'File "<string>"', "opentrain/evals/graders.py")
+    own = [i for i in at if not any(m in lines[i] for m in lib)]
+    out: list[str] = []
+    for i in sorted({*own[-1:], at[-1]}):
+        out.append(lines[i].strip())
+        if i + 1 < len(lines) and i + 1 not in at and lines[i + 1][:1].isspace():
+            out.append(lines[i + 1].strip())
+    last = at[-1] + (2 if at[-1] + 1 < len(lines) and lines[at[-1] + 1][:1].isspace() else 1)
+    out += [x.strip() for x in lines[last:] if not x.lstrip().startswith(("^", "~"))]
+    return "\n".join(out)[-limit:]
 
 
 def uses_reference(spec: dict[str, Any]) -> bool:
@@ -455,7 +559,7 @@ def fingerprint(spec: dict[str, Any], directory: Path | None = None) -> str:
     changes the grader."""
     import hashlib
 
-    body: dict[str, Any] = {"spec": {k: v for k, v in spec.items() if k != "source"}}
+    body: dict[str, Any] = {"spec": {k: v for k, v in spec.items() if k not in ("source", "modules")}}
     if spec.get("type") == "python":
         try:
             body["source"] = reward_source(spec, directory)

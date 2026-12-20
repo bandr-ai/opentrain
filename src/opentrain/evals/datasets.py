@@ -688,7 +688,7 @@ def no_rows_said(state: Path, dataset: str, split: str) -> str:
 
 
 def _same_grader(a: dict[str, Any] | None, b: dict[str, Any]) -> bool:
-    strip = lambda g: {k: v for k, v in (g or {"type": "judge"}).items() if k != "source"}  # noqa: E731
+    strip = lambda g: {k: v for k, v in (g or {"type": "judge"}).items() if k not in ("source", "modules")}  # noqa: E731
     return strip(a) == strip(b)
 
 

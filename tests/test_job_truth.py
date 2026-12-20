@@ -122,7 +122,7 @@ def test_a_step_counter_is_not_an_http_status_and_a_crash_beats_a_later_line():
     assert f["kind"] == "flashinfer" and "flashinfer" in f["evidence"]
     assert failures.classify(["torch.OutOfMemoryError: CUDA out of memory", "Saving checkpoint at step 503"])[
         "kind"] == "oom"
-    assert failures.classify(["step 401/500", "checkpoint at step 503"])["kind"] == "other"
+    assert failures.classify(["step 401/500", "checkpoint at step 503"])["kind"] == "unknown"
     assert failures.classify(["HTTP Error 401: Unauthorized"])["kind"] == "auth"
     assert failures.classify(["status code 403"])["kind"] == "auth"
     assert failures.classify(["503 Server Error: Service Unavailable for url"])["kind"] == "infrastructure"
@@ -133,7 +133,7 @@ def test_a_step_counter_is_not_an_http_status_and_a_crash_beats_a_later_line():
 
 def test_a_flashinfer_crash_names_the_image_env_to_add():
     f = failures.classify(["flashinfer JIT compile failed"])
-    assert ".env({'VLLM_USE_FLASHINFER_SAMPLER': '0'" in f["fix"]
+    assert ".env({'VLLM_USE_FLASHINFER_SAMPLER': '0'" in f["about"]
 
 
 def test_the_wake_message_puts_cause_and_fix_before_the_log_tail(env):

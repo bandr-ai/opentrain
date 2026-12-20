@@ -99,8 +99,7 @@ def test_the_wait_ends_at_a_crash_with_the_traceback_and_says_so(monkeypatch):
     text = str(err.value)
     assert "opentrain_modal.py\", line 330" in text and "JSONDecodeError" in text
     f = failures.classify([], text)
-    assert f["kind"] == "server_crash" and "longer" not in f["fix"].split("A retry")[0]
-    assert "fails the same way" in f["fix"]
+    assert f["kind"] == "server_crash" and "runs the same code" in f["about"]
 
 
 def test_a_wait_that_runs_out_carries_the_servers_last_lines(monkeypatch):
@@ -114,7 +113,7 @@ def test_a_wait_that_runs_out_carries_the_servers_last_lines(monkeypatch):
     text = str(err.value)
     assert "Downloading model weights" in text and text.rstrip().endswith("503 Service Unavailable")
     f = failures.classify([], text)
-    assert f["kind"] == "cold_start" and "traceback" in f["fix"]
+    assert f["kind"] == "cold_start" and "traceback" in f["about"]
 
 
 def test_lines_from_an_earlier_start_are_not_shown_as_news():

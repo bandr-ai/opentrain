@@ -18,20 +18,23 @@ def _rl(signal: float) -> dict:
             "series": {"signal": [[x, signal] for x in xs], "kl": [[x, 0.01] for x in xs]}}
 
 
-def test_rl_leads_with_reward_and_a_stuck_run_adds_the_signal_chart_with_why():
+def test_rl_leads_with_reward_and_no_chart_is_added_for_a_verdict_on_a_curve():
     assert charts.recommend(_rl(0.6))["live"] == ["reward"]
     rec = charts.recommend(_rl(0.02))
-    assert rec["live"] == ["reward", "signal"]
-    assert "2%" in rec["warnings"][0]["why"] and rec["warnings"][0]["chart"] == "signal"
+    assert rec["live"] == ["reward"] and "warnings" not in rec  # a low signal is a number the agent reads
     assert rec["metrics"][:3] == ["reward", "signal", "kl"]
 
 
-def test_sft_warns_when_validation_loss_turns_back_up():
+def test_a_rising_validation_loss_is_reported_as_its_trend_not_a_warning():
     job = {"method": "sft", "curve": [[i / 9, 2 - i * 0.2] for i in range(10)],
            "series": {"val_loss": [[0.1, 2.0], [0.3, 1.5], [0.5, 1.4], [0.7, 1.5], [0.9, 1.7]]}}
     rec = charts.recommend(job)
-    assert rec["live"] == ["loss"] and rec["warnings"][0]["chart"] == "loss"
+    assert rec["live"] == ["loss"] and "warnings" not in rec
     assert "val_loss" not in rec["metrics"]  # drawn on the loss chart
+    rows = charts.for_agent(job)["series"]
+    assert rows["val_loss"]["trend_window"] == 2 and rows["val_loss"]["trend_first_mean"] == 1.75
+    assert rows["val_loss"]["trend_recent_mean"] == 1.6 and rows["loss"]["trend_change"] < 0
+    assert not any("why" in r or "verdict" in r for r in rows.values())
 
 
 @pytest.fixture

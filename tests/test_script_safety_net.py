@@ -70,7 +70,7 @@ class _Jobs:
         self.said += new
         self.store.update("job", job_id, {"warned": sorted(warned | {w["kind"] for w in new})})
 
-    def append_log(self, job_id, line):
+    def append_log(self, job_id, line, own=False):
         pass
 
 

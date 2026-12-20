@@ -1202,7 +1202,8 @@ def grader_fn(grader: dict[str, Any] | None, *, inprocess: bool = True):
         from opentrain.evals.graders import grade as g
         from opentrain.evals.graders import load_reward
     if grader.get("type") == "python" and inprocess:
-        fn = load_reward(grader["source"], grader.get("function", "reward"))
+        fn = load_reward(grader["source"], grader.get("function", "reward"), modules=grader.get("modules"),
+                         filename=os.path.basename(str(grader.get("path") or "reward.py")))
         score = lambda prompt, answer, ref: fn(prompt, answer, ref)[0]  # noqa: E731
     else:
         score = lambda prompt, answer, ref: g(grader, prompt, answer, ref).score  # noqa: E731
@@ -1214,8 +1215,12 @@ def grader_fn(grader: dict[str, Any] | None, *, inprocess: bool = True):
         except Exception as exc:  # noqa: BLE001 - the user's reward; one bad sample is not the run
             failures[0] += 1
             if failures[0] in (1, 10, 100):
-                print(f"opentrain: the grader failed {failures[0]} time(s), scored 0: {type(exc).__name__}: {exc}",
-                      file=sys.stderr, flush=True)
+                import traceback
+
+                at = traceback.extract_tb(exc.__traceback__)
+                where = f" (at {at[-1].filename}:{at[-1].lineno} in {at[-1].name})" if at else ""
+                print(f"opentrain: the grader failed {failures[0]} time(s), scored 0: {type(exc).__name__}: {exc}"
+                      f"{where}", file=sys.stderr, flush=True)
             return 0.0
 
     return safe

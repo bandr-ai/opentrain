@@ -134,8 +134,12 @@ class JobContext:
         """Tell the agent once (per kind) that the job is heading somewhere it should know about."""
         self.jobs.say_warnings(self.job_id, self.jobs.get(self.job_id), [{"kind": kind, "text": text}])
 
-    def log(self, line: str) -> None:
-        self.jobs.append_log(self.job_id, line)
+    def log(self, line: str, own: bool = False) -> None:
+        """A line of the job's output; ``own``: OpenTrain's own note about the job (``Jobs.append_log``)."""
+        if own:
+            self.jobs.append_log(self.job_id, line, own=True)
+        else:
+            self.jobs.append_log(self.job_id, line)
 
     def cost(self, usd: float, source: str = "estimate", final: bool = False) -> None:
         """What the job has spent so far, shown with the job, and where the figure comes from. Past its estimate
@@ -312,16 +316,21 @@ class Jobs:
         out = self.store.find("job", session_id=session_id, newest_first=True)
         return [j for j in out if not active or j["state"] not in TERMINAL]
 
-    def append_log(self, job_id: str, line: str) -> None:
-        from opentrain.kernel.failures import clean_line
+    def append_log(self, job_id: str, line: str, own: bool = False) -> None:
+        """One line of a job's log. ``own``: OpenTrain's own line about the job (a warning, a note), marked with
+        ``failures.OWN`` so it is never read as the job's output: not as evidence of why it failed, not as the job
+        moving."""
+        from opentrain.kernel.failures import OWN, clean_line
 
         line = clean_line(line.rstrip("\n"))
         if line is None:  # only terminal decoration (a box border, an empty redraw)
             return
+        if own:
+            line = OWN + line
         self.dir.mkdir(parents=True, exist_ok=True)
         with open(self.dir / f"{job_id}.log", "a") as f:
             f.write(line + "\n")
-        if job_id in self.moved:
+        if job_id in self.moved and not own:
             self.moved[job_id] = time.time()
 
     def logs(self, job_id: str, tail: int = 200) -> list[str]:
@@ -410,7 +419,7 @@ class Jobs:
                 if why := nothing_graded({**self.get(job["id"]), "result": _jsonable(result)}):
                     state, err = "failed", why
             for line in servers:  # never end a job silent about a GPU that is still up
-                self.append_log(job["id"], line)
+                self.append_log(job["id"], line, own=True)
             cost = result.get("cost_usd") if isinstance(result, dict) else None
             failure = classify(self.logs(job["id"]), err) if state == "failed" else None
             self.store.update("job", job["id"], {"state": state, "result": _jsonable(result), "error": err,
@@ -587,7 +596,7 @@ class Jobs:
         said = set(j.get("warned") or [])
         new = [w for w in found if w["kind"] not in said]
         for w in new:
-            self.append_log(job_id, f"warning: {w['text']}")
+            self.append_log(job_id, f"warning: {w['text']}", own=True)
             self.store.publish("job.warning", {"id": job_id, "session_id": j.get("session_id"),
                                                **{k: v for k, v in w.items() if k != "total_s"}})
         if new:
