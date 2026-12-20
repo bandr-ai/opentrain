@@ -166,7 +166,8 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
         if kind == "eval" and about is None:
             about = "version" if trained else "base"
         trained = trained or kind in TRAINS
-        unpriced = s.get("estimate_usd") is None or bool(s.get("priced_after"))
+        usd = price(s)
+        unpriced = usd is None or bool(s.get("priced_after"))
         sid_ = str(s.get("id") or f"s{i + 1}")
         parallel = s.get("parallel_group")
         if parallel is not None and (not isinstance(parallel, str) or not parallel.strip() or len(parallel) > 60):
@@ -174,7 +175,7 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
         label = s.get("label") or s.get("title")  # models write either; a lost label fell back to the kind's text
         clean.append({"id": sid_, "kind": kind, "label": str(label or KINDS[kind])[:120],
                       "note": str(s.get("note") or ""),
-                      "estimate_usd": round(float(s.get("estimate_usd") or 0.0), 2),
+                      "estimate_usd": round(usd or 0.0, 2),
                       "minutes": s.get("minutes"), "skipped": False, "then": _rules(i, s.get("then")),
                       "needs": _needs(i, s.get("needs")), "smoke": bool(s.get("smoke")),
                       **({"about": about} if about else {}),
@@ -365,10 +366,34 @@ def _assumes(assumes: Any) -> list[str]:
     return [" ".join(str(a).split()) for a in assumes if str(a).strip()]
 
 
-STEP_FIELDS = ("id", "kind", "label", "title", "note", "estimate_usd", "minutes", "then", "needs", "parallel_group", "about",
-               "priced_after", "approves", "smoke", "method", "rungs", "implements")
-"""What a step given to ``set_plan`` may hold (``title`` is read as ``label``). Anything else is named back in the
-result's ``ignored``, never dropped silently."""
+PRICE_FIELDS = ("estimate_usd", "cost_usd", "usd", "estimate", "estimated_usd", "estimated_cost", "price",
+                "price_usd", "cost", "est_usd")
+"""Names a step's price is written under, in the order they are read: models write the price under any of these,
+and each is stored as ``estimate_usd`` (a price under another name was dropped and left the step at $0)."""
+
+
+def price(step: dict[str, Any]) -> float | None:
+    """The step's price in dollars, from the first of ``PRICE_FIELDS`` it holds: a number, or text such as
+    ``"$1.20"``. None when it holds none, or nothing that reads as a number (an unpriced step)."""
+    for k in PRICE_FIELDS:
+        v = step.get(k)
+        if v is None or isinstance(v, bool):
+            continue
+        if isinstance(v, (int, float)):
+            return max(0.0, float(v))
+        text = str(v).strip()
+        m = re.search(r"\d[\d,]*(?:\.\d+)?|\.\d+", text)
+        # text counts as dollars only when it says so ("$1.20", "1.2 USD") or is a bare number, never "~10 min"
+        if m and ("$" in text or "usd" in text.lower() or m.group() == text):
+            return float(m.group().replace(",", ""))
+    return None
+
+
+STEP_FIELDS = ("id", "kind", "label", "title", "note", *PRICE_FIELDS, "minutes", "then", "needs", "parallel_group",
+               "about", "priced_after", "approves", "smoke", "method", "rungs", "implements")
+"""What a step given to ``set_plan`` may hold (``title`` is read as ``label``, a price under any of
+``PRICE_FIELDS`` as ``estimate_usd``). Anything else is named back in the result's ``ignored``, never dropped
+silently."""
 ABOUT = ("base", "version")
 TRAINS = ("train", "ladder", "prompt", "sample_version")
 MEASURES = ("eval", "sample_base")
@@ -883,7 +908,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
     from opentrain.kernel import review
 
     checked = review.shown(rec.get("review"))
-    for_ids = set((rec.get("review") or {}).get("steps") or ())  # the steps it reviewed, a paid script's included
+    for_ids = set((rec.get("review") or {}).get("steps") or ())  # the steps it reviewed, a script's and a teacher's included
     for st in steps:  # the data review's verdict sits beside each step that trains on the data
         if checked and not st.get("skipped") and (st["kind"] in review.TRAINING_KINDS or st["id"] in for_ids):
             st["review"] = checked

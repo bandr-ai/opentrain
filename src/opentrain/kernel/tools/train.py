@@ -138,8 +138,9 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
     """The approved plan step this paid or long job is for; refuses (to the agent, never a prompt) when the
     plan is missing, not approved, or the person dropped that step. A rung of a recipe ladder is covered by the
     ladder's own step (""). ``spend``: a job run from a worker thread asks for its spend here (``usd``, when it
-    is known up front), checked against the step (``plan.covers``). A training step whose data review waited for
-    data starts that review here (``review.on_step``), with the files ``command`` names, read from ``cwd``."""
+    is known up front), checked against the step (``plan.covers``). A step that trains on the data or builds it
+    starts its data review here when one is due (``review.on_step``: it waited for data, or the data changed since),
+    with the files ``command`` names, read from ``cwd``."""
     from opentrain.kernel.plan import PlanError, require
 
     if getattr(ctx, "under_ladder", False):
@@ -200,7 +201,7 @@ def _plan_link(ctx: ToolContext, step: str | None, job: dict[str, Any], hint: st
 def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: str = "", change: str = "",
              brief: dict[str, Any] | None = None, assumes: list[str] | None = None, differs_why: str = "") -> Any:
     from opentrain.kernel import autonomy
-    from opentrain.kernel.plan import PlanError, set_plan
+    from opentrain.kernel.plan import PlanError, price, set_plan
     from opentrain.kernel.tools.data import plan_differs
 
     if (early := needs_recipe_first(ctx, [s for s in steps or [] if isinstance(s, dict)])):
@@ -231,7 +232,7 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
         out = {**(show(ctx.project, ctx.session_id) or out), **{k: out[k] for k in ("note", "ignored") if k in out},
                "data_review": said}
     if any(isinstance(s, dict) and s.get("kind") == "command" and not s.get("skipped")
-           and float(s.get("estimate_usd") or 0) > 0 for s in steps or []):
+           and (price(s) or 0) > 0 for s in steps or []):
         from opentrain.kernel.tools.command import builtin_note
 
         if isinstance(out, dict) and (builtin := builtin_note(ctx)):

@@ -1,16 +1,20 @@
-"""A second look at the training data before paid training, by an agent that did not build it.
+"""A second look at the training data before training, by an agent that did not build it.
 
-When the agent sets a plan with a paid training step and there is training data to look at (a dataset, tasks,
-traces, or a data file a training step names), a review starts by itself: the ``review`` agent, in a session of
+When the agent sets a plan with a step that trains on the data or builds it (``training_steps``: whatever the
+step's price, a $0 or unpriced one too) and there is training data to look at (a dataset, tasks, traces, or a data file
+a step names), a review starts by itself: the ``review`` agent, in a session of
 its own with fresh context, gets the recipe, where the training and eval data are, and how answers are graded,
 decides what to measure (free checks only: ``data measure``, reading rows, grading a few answers) and files a
 verdict: ready, not ready or can't tell, with its numbers and one line on what to change. With no data yet
-(a script will build it), the review waits and starts when the first training step runs, with the files and
-the command that step names, instead of reporting that there is nothing to see.
+(a script will build it), the review waits and starts when the first such step runs, with the files and the
+command that step names, instead of reporting that there is nothing to see. A step that starts after the data
+changed since the last review (a teacher or a script built new rows) starts a new review of what it now uses.
 
 The verdict is put on the plan, beside each training step, and reaches the builder as a reminder when the
-review ends. It never blocks anything: the plan's approval works as it always did, nobody waits for it, and a
-review that fails or runs out of time leaves "review could not run: <why>" on the plan instead. The same data
+review ends. A reviewer that ends without filing is asked once more to file; one that still files nothing leaves
+"no verdict" on the plan and with the builder, never silence. It never blocks anything: the plan's approval works
+as it always did, nobody waits for it, and a review that fails or runs out of time leaves "review could not run:
+<why>" on the plan instead. The same data
 is not reviewed twice; when the data changes and the plan is set again, a new review replaces the old verdict.
 
 How long a review may take is ``review.minutes`` in ``opentrain.jsonc`` (0 turns reviews off); how many model
@@ -29,7 +33,9 @@ from typing import Any
 
 AGENT = "review"
 TRAINING_KINDS = ("train", "ladder", "prompt")
-"""Plan steps that train on the data (weights or a prompt): the ones a review is for."""
+"""Plan steps that train on the data (weights or a prompt)."""
+BUILDS_DATA = ("teach",)
+"""Plan steps that build training data (a teacher's passes become rows)."""
 MINUTES = 15.0
 """How long a review may run before it is stopped and the plan says it could not run."""
 VERDICTS = {"ready": "ready", "not_ready": "not ready", "cant_tell": "can't tell"}
@@ -50,33 +56,23 @@ def minutes(project: Any) -> float:
 
 
 SCRIPT_KIND = "command"
-"""A plan step that runs a script: when it is paid and the chat's recipe trains a model, it trains on the data too."""
+"""A plan step that runs a script: it may build the training data or train on it, so it is reviewed unless it says
+it only measures a model (``about``: the base model or a trained version)."""
 
 
-def training_steps(steps: list[dict[str, Any]], scripts_train: bool = False) -> list[dict[str, Any]]:
-    """The plan's steps that train on the data; with ``scripts_train`` (the chat's recipe trains a model) also its
-    paid script steps, the way a script that trains the recipe's model gets the same look as ``run dataset``."""
+def training_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The plan's steps that train on the data or build it: what each step does, never its price (a step the
+    agent priced at $0, or under a name the plan did not read, gets the same look as a paid one)."""
+    from opentrain.kernel.plan import measures
+
     return [s for s in steps or [] if not s.get("skipped") and (
-        s.get("kind") in TRAINING_KINDS
-        or (scripts_train and s.get("kind") == SCRIPT_KIND and float(s.get("estimate_usd") or 0) > 0))]
-
-
-def recipe_trains(project: Any, root: str) -> bool:
-    """The chat's filed recipe trains a model: its method is a training one (not ``prompt``, which trains no
-    weights), a built-in one or its own script's."""
-    from opentrain.recipes.defaults import METHODS
-
-    try:
-        design = (((project.session(root) or {}).get("metadata") or {}).get("recipe_design") or {}).get("recipe") or {}
-    except Exception:  # noqa: BLE001 - no chat behind it: nothing filed
-        return False
-    method = str((design.get("training") or {}).get("method") or design.get("method") or "").lower()
-    return bool(method) and method != "prompt" and (method in METHODS or method == "custom")
+        s.get("kind") in TRAINING_KINDS or s.get("kind") in BUILDS_DATA
+        or (s.get("kind") == SCRIPT_KIND and not s.get("about") and not measures(s, steps)))]
 
 
 def reviewed_steps(project: Any, root: str, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The steps a review is for in this chat."""
-    return training_steps(steps, scripts_train=recipe_trains(project, root))
+    return training_steps(steps)
 
 
 # ------------------------------------------------------------------ what data the plan trains on
@@ -125,8 +121,13 @@ def data_signature(project: Any, root: str, rec: dict[str, Any]) -> dict[str, An
             "traces": _file_sig(state / "traces" / "examples.jsonl")}
 
 
-def fingerprint(project: Any, root: str, rec: dict[str, Any]) -> str:
-    sig = json.dumps(data_signature(project, root, rec), sort_keys=True, default=str)
+def fingerprint(project: Any, root: str, rec: dict[str, Any], files: list[str] | tuple[str, ...] = ()) -> str:
+    """The data a review looks at, as one short hash: ``data_signature`` and the size and change time of each data
+    file the steps name (``files``, relative to the project folder)."""
+    base = Path(project.directory)
+    sig = json.dumps({**data_signature(project, root, rec),
+                      **({"files": {f: _file_sig(base / f) for f in sorted(set(files))}} if files else {})},
+                     sort_keys=True, default=str)
     return hashlib.sha256(sig.encode()).hexdigest()[:16]
 
 
@@ -166,6 +167,58 @@ def step_files(project: Any, rec: dict[str, Any], steps: list[dict[str, Any]]) -
     texts = [str(s.get(k) or "") for s in steps for k in ("label", "note")]
     texts.append(str((rec.get("brief") or {}).get("data") or ""))
     return named_files(project, texts)
+
+
+COUNTED = (".jsonl", ".json", ".csv", ".tsv", ".ndjson")
+"""Data files whose rows a review counts (the formats an import reads); others are named, not counted."""
+COUNT_BYTES = 50 * 1024 * 1024
+"""A bigger data file is named, not counted: reading it would hold the review up."""
+
+
+def file_rows(project: Any, rel: str) -> dict[str, Any]:
+    """What a data file in the project holds, read the way an import reads rows (``datasets.normalize``: chat
+    turns, or a prompt and an answer under any of the names an import knows): its rows, how many have an answer
+    to learn from (``datasets.answered``) and how many none, the fields read as the prompt and the answer, and
+    rows no prompt could be found in. Never raises: a file it cannot read says why."""
+    from collections import Counter
+
+    from opentrain.data.datasets import DatasetError, answered, format_of, normalize, read_file
+
+    path = Path(project.directory) / rel
+    out: dict[str, Any] = {"file": rel}
+    try:
+        if path.suffix.lower() not in COUNTED:
+            return {**out, "not_counted": f"{path.suffix} rows are not read here: read the file yourself"}
+        if path.stat().st_size > COUNT_BYTES:
+            return {**out, "not_counted": f"over {COUNT_BYTES >> 20} MB: read part of it yourself"}
+        rows = read_file(path)
+    except Exception as exc:  # noqa: BLE001 - a file that cannot be read is named with the reason
+        return {**out, "not_counted": f"could not read it: {type(exc).__name__}: {exc}"[:200]}
+    with_answer = unreadable = 0
+    read_as: Counter[str] = Counter()
+    for raw in rows:
+        try:
+            row = normalize(raw)
+        except (DatasetError, TypeError, AttributeError):
+            unreadable += 1
+            continue
+        with_answer += answered(row)
+        cols = format_of(raw).get("columns")
+        read_as[cols if isinstance(cols, str) else ", ".join(f"{k}={v}" for k, v in cols.items())] += 1
+    first = next((r for r in rows if isinstance(r, dict)), {})
+    return {**out, "rows": len(rows), "with_answer": with_answer, "without_answer": len(rows) - unreadable - with_answer,
+            **({"no_prompt_found": unreadable} if unreadable else {}),
+            "read_as": [k for k, _ in read_as.most_common(3)], "fields": sorted(first)[:12]}
+
+
+def count_line(c: dict[str, Any]) -> str:
+    """``file_rows`` in one line for the brief."""
+    if "not_counted" in c:
+        return f"{c['file']}: not counted ({c['not_counted']})"
+    return (f"{c['file']}: {c['rows']} rows, {c['with_answer']} with an answer to learn from"
+            + (f", {c['no_prompt_found']} with no prompt found" if c.get("no_prompt_found") else "")
+            + (f" (read as {'; '.join(c['read_as'])})" if c.get("read_as") else "")
+            + (f"; fields: {', '.join(c['fields'])}" if c.get("fields") else ""))
 
 
 def has_data(project: Any, root: str, rec: dict[str, Any]) -> bool:
@@ -247,7 +300,8 @@ def line(review: dict[str, Any] | None) -> str:
         return f"Review could not run: {review.get('why') or 'no reason recorded'}."
     if review.get("verdict") not in VERDICTS:
         reply = review.get("reply") or ""
-        return "Data review: the reviewer filed no verdict." + (f" Its reply: {reply}" if reply else "")
+        return ("Data review: no verdict. The reviewer filed none" + (", even when asked again" if
+                review.get("asked_again") else "") + "." + (f" Its reply: {reply}" if reply else ""))
     verdict = VERDICTS[review["verdict"]]
     nums = "; ".join(review.get("numbers") or [])
     change = review.get("change") or ""
@@ -310,7 +364,7 @@ def _on_plan(project: Any, root: str) -> str | None:
                    "steps": [s["id"] for s in reviewed_steps(project, root, rec.get("steps") or [])]}
         _put(project, root, waiting)
         return for_builder(waiting)
-    fp = fingerprint(project, root, rec)
+    fp = fingerprint(project, root, rec, step_files(project, rec, reviewed_steps(project, root, rec.get("steps") or [])))
     if old.get("fingerprint") == fp and old.get("state") in ("running", "done"):
         return ("Same data as the last review, so it was not reviewed again. " + for_builder(old))
     if old.get("state") == "running" and old.get("job_id"):  # the data changed under it: it is replaced
@@ -321,10 +375,13 @@ def _on_plan(project: Any, root: str) -> str | None:
     return start(project, root, rec, fp, limit)
 
 
-def on_step(project: Any, sid: str, step_id: str, command: str | None = None, cwd: Path | None = None) -> str | None:
-    """A paid job is starting for plan step ``step_id``: when it trains and the plan's review waited for data
-    (the plan was set before any existed), the review starts now, with the data files and the command this step
-    names. Returns a line for the job's result, or None. Never raises, never waits."""
+def on_step(project: Any, sid: str, step_id: str | None, command: str | None = None, cwd: Path | None = None,
+            kind: str | None = None) -> str | None:
+    """A job is starting for plan step ``step_id`` (none for free work: then the plan's first open step of
+    ``kind`` that is reviewed). When that step trains on the data or builds it, a review starts now, with the data
+    files and the command this step names: when the plan's review waited for data (the plan was set before any
+    existed), when there is no review yet, or when the data changed since the last one ended. A running review is
+    left to finish. Returns a line for the job's result, or None. Never raises, never waits."""
     from opentrain.kernel.plan import root_session
     from opentrain.kernel.store import lock_for
 
@@ -332,21 +389,25 @@ def on_step(project: Any, sid: str, step_id: str, command: str | None = None, cw
         root = root_session(project, sid)
         with lock_for(f"review-start:{root}"):
             rec = _plan(project, root)
-            old = (rec or {}).get("review") or {}
-            if rec is None or old.get("state") != "waiting":
+            if rec is None:
                 return None
+            old = rec.get("review") or {}
             steps = reviewed_steps(project, root, rec.get("steps") or [])
-            step = next((s for s in steps if s["id"] == step_id), None)
-            if step is None:
+            step = next((s for s in steps if s["id"] == step_id), None) if step_id else \
+                next((s for s in steps if s["kind"] == kind and not s.get("job_id")), None)
+            if step is None and step_id:
                 of = next((s for s in rec.get("steps") or [] if s["id"] == step_id), {})
                 step = next((s for s in steps if s["id"] == of.get("of")), None)
             limit = minutes(project)
-            if step is None or limit <= 0:
+            if step is None or limit <= 0 or old.get("state") == "running":
                 return None
             files = named_files(project, [command or "", str(step.get("label") or ""), str(step.get("note") or "")],
                                 cwd)
+            fp = fingerprint(project, root, rec, [*files, *step_files(project, rec, steps)])
+            if old.get("state") in ("done", "failed") and old.get("fingerprint") == fp:
+                return None  # this data was reviewed (or its review could not run) and has not changed since
             at = {"label": step.get("label") or step["kind"], "command": (command or "")[:600], "files": files}
-            return start(project, root, rec, fingerprint(project, root, rec), limit, at)
+            return start(project, root, rec, fp, limit, at)
     except Exception as exc:  # noqa: BLE001 - a review is never a reason a job fails
         log.exception("data review did not start at the training step")
         return f"Review could not run: {type(exc).__name__}: {exc}. Nothing is blocked."
@@ -362,12 +423,19 @@ def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float,
     child = project.create_session(title=TITLE, agent=AGENT, model=parent.get("model") if not a.model else None,
                                    parent_id=root)
     token = f"rv{time.time_ns()}"
+    steps = reviewed_steps(project, root, rec.get("steps") or [])
+    files = list(dict.fromkeys([*(at_step or {}).get("files", []), *step_files(project, rec, steps)]))
     review = {"state": "running", "fingerprint": fp, "token": token, "session_id": child["id"], "at": time.time(),
-              "steps": [s["id"] for s in reviewed_steps(project, root, rec.get("steps") or [])], "minutes": limit}
+              "steps": [s["id"] for s in steps], "minutes": limit, **({"files": files} if files else {})}
     _put(project, root, review)
-    text = brief(project, root, rec, at_step)
 
     def work(job: Any) -> dict[str, Any]:
+        try:  # the brief reads the data files to count their rows: in the job, so the step that started it never waits
+            text = brief(project, root, rec, at_step)
+        except Exception as exc:  # noqa: BLE001 - whatever went wrong is the reason on the plan
+            log.exception("data review brief failed")
+            fail(project, root, token, f"{type(exc).__name__}: {exc}")
+            return (_plan(project, root) or {}).get("review") or {}
         return follow(project, root, token, child["id"], text, limit, job)
 
     job = project.services["jobs"].start_local(root, "subagent", TITLE, work,
@@ -379,9 +447,18 @@ def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float,
             "the training step.")
 
 
+NUDGE = ("You ended without filing a verdict, so the builder has none. File it now with `data review_file` "
+         "(ready, not_ready or cant_tell, with the numbers you have; cant_tell when you could not measure enough), "
+         "then reply in under 120 words.")
+"""What a reviewer that ended its turn without filing is told, once."""
+NUDGE_MINUTES = 3.0
+"""How long the reviewer has to file after being asked again, even when its own time is nearly up."""
+
+
 def follow(project: Any, root: str, token: str, child: str, text: str, limit: float, job: Any) -> dict[str, Any]:
-    """The review's job: prompt the reviewer, wait for it (up to ``limit`` minutes), and settle the verdict.
-    Every way it can end leaves a verdict or a reason on the plan."""
+    """The review's job: prompt the reviewer, wait for it (up to ``limit`` minutes), and settle the verdict. A
+    reviewer whose turn ends without a filed verdict is asked once more to file (``NUDGE``); one that still files
+    none leaves "no verdict" with its reply. Every way it can end leaves a verdict or a reason on the plan."""
     import asyncio
 
     from opentrain.kernel.jobs import JobCancelled
@@ -396,9 +473,8 @@ def follow(project: Any, root: str, token: str, child: str, text: str, limit: fl
             except Exception:  # noqa: BLE001
                 pass
 
-    try:
-        item = runner.prompt(child, text)
-        deadline = time.time() + limit * 60
+    def wait(item: Any, deadline: float) -> bool:
+        """Until the reviewer's turn ends; False when it ran past ``deadline`` (then the review failed)."""
         while runner.busy(child) or _waiting(project, child, item):
             if job.cancel_event.is_set():
                 stop_reviewer()
@@ -407,12 +483,22 @@ def follow(project: Any, root: str, token: str, child: str, text: str, limit: fl
             if time.time() > deadline:
                 stop_reviewer()
                 fail(project, root, token, f"it ran past its {limit:g} minutes (review.minutes in opentrain.jsonc)")
-                break
+                return False
             time.sleep(0.5)
-        rec = _plan(project, root) or {}
-        if (rec.get("review") or {}).get("state") == "running":
-            # no verdict filed with `data review_file`: none is read out of its words; its reply goes as it is
-            settle(project, root, token, state="done", verdict=None, reply=_report(project, child).strip())
+        return True
+
+    def unfiled() -> bool:
+        return ((_plan(project, root) or {}).get("review") or {}).get("state") == "running"
+
+    try:
+        deadline = time.time() + limit * 60
+        if wait(runner.prompt(child, text), deadline) and unfiled():
+            # its turn ended with no verdict filed (it forgot, or its turn broke off): asked once more to file
+            wait(runner.prompt(child, NUDGE), max(deadline, time.time() + NUDGE_MINUTES * 60))
+        if unfiled():
+            # still no verdict filed with `data review_file`: none is read out of its words; its reply goes as it is
+            settle(project, root, token, state="done", verdict=None, asked_again=True,
+                   reply=_report(project, child).strip())
     except JobCancelled:
         raise
     except Exception as exc:  # noqa: BLE001 - whatever went wrong is the reason on the plan
@@ -500,8 +586,12 @@ def brief(project: Any, root: str, rec: dict[str, Any], at_step: dict[str, Any] 
                      + (f"; it runs: {at_step['command']}" if at_step.get("command") else "")
                      + ". Its data is what this command reads: find it from the command and the scripts it runs.")
     if files:
-        lines.append("Training data files the plan names (read them yourself: `read`, `grep`; `data measure` "
-                     "covers imported datasets only): " + ", ".join(files))
+        lines.append("Training data files the plan names (read them yourself: `read`, `grep`; `data measure` with "
+                     "a file's path counts its rows the same way): " + ", ".join(files))
+        lines += ["  " + count_line(file_rows(project, f)) for f in files[:8]]
+        if ds.names():
+            lines.append("When a step trains on these files, count its answers in the files it reads, not in an "
+                         "imported dataset above it may not use.")
     lines += ["", "Start with `data measure` (free) for imported data. File with `data review_file`, then reply in "
               "under 120 words."]
     return "\n".join(lines)
