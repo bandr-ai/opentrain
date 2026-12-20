@@ -261,8 +261,9 @@ arguments, and pin every dependency.
 them, and say where.
 - Use pre-built attention kernels; building flash-attention in a job eats the hour.
 - Every value in what you run is real (no `TODO` or example names): look it up or ask.
-- Open with checks that fail fast (data loads, model id resolves, output writable); log loss, `step n/total` and \
-`OPENTRAIN_METRIC tokens_per_s=… peak_memory_gb=…` for its forecast.
+- Open with checks that fail fast (data loads, model id resolves, output writable); log loss and \
+`OPENTRAIN_METRIC phase=train step=… total=… tokens_per_s=… peak_memory_gb=…` for its forecast. A job's progress \
+is only what it declares in such lines, under its phase (prep, train, eval…); other step lines show as text.
 - Out of memory: same effective batch in more accumulation steps, then gradient checkpointing, then a \
 bigger GPU. Not shorter inputs or a smaller model unless asked: that changes what is trained."""
 

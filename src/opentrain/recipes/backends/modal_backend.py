@@ -873,6 +873,10 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0) -> None
             return False
         st["seen"] += 1
         now = ev.get("remote_at") or time.time()
+        if ev["event"] == "restarted" and st["started"] and ev.get("remote_start") != st["started"]:
+            # the lost container ran (and billed) until its last event: kept, as the new one is timed from its start
+            st["pre_usd"] += max(0.0, (st.get("last_at") or now) - st["started"]) * st["per_s"]
+        st["last_at"] = now
         if ev.get("remote_start"):
             st["started"] = ev["remote_start"]
         if ev["event"] == "started":
@@ -928,6 +932,11 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0) -> None
 
             store.log(jid, f"{saved_note(ev['step'])} ({ev['path']})")
             store.update(jid, **save_record(ev["step"], ev["path"], spec.extra), cost_usd=cost)
+        elif ev["event"] == "restarted":  # Modal ran the input again in a new container: a fact on the job
+            store.log(jid, ev.get("note") or f"Modal started this job's function again (start {ev.get('attempt')})")
+            store.update_with(jid, lambda j: {"provider_events": [*(j.get("provider_events") or []), {
+                "kind": "restarted", "attempt": ev.get("attempt"), "at": now, "text": ev.get("note") or ""}][-20:]})
+            store.update(jid, detail=f"{ev.get('note') or 'restarted on Modal'} · {gpu}", cost_usd=cost)
         elif ev["event"] == "error":
             if ev.get("trace"):
                 store.log(jid, ev["trace"])

@@ -86,7 +86,9 @@ import sys
 import modal
 
 assert sys.argv[1] == "run"
-spec = importlib.util.spec_from_file_location("job_app", sys.argv[2])
+args = [a for a in sys.argv[2:] if not a.startswith("-")]
+assert "--detach" in sys.argv  # OpenTrain's app outlives its client
+spec = importlib.util.spec_from_file_location("job_app", args[0])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 root = os.environ["FAKE_MODAL_ROOT"]  # the container's folders, here

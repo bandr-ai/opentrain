@@ -629,7 +629,7 @@ class RunService:
         raise ToolError(f"job {job_id} was not launched in this run")
 
     def t_train_status(self, job_id: str) -> Any:
-        from opentrain.recipes.backends import get_backend
+        from opentrain.recipes.backends import JobStore, get_backend
 
         launched = self._job_event(job_id)
         st = get_backend(launched["backend"], self.state).status(job_id)
@@ -639,10 +639,14 @@ class RunService:
                                "runtime": dict(getattr(st, "runtime", None) or {}),
                                **({"spend_limit_usd": launched["spend_limit_usd"]}
                                   if launched.get("spend_limit_usd") is not None else {})}
+        try:  # what the provider did to the job (Modal ran it again in a new container): facts for the chat
+            events = JobStore(self.state).load(job_id).get("provider_events")
+        except (OSError, ValueError, KeyError):
+            events = None
+        if events:
+            out["provider_events"] = list(events)
         if st.done and st.state == "succeeded":  # a saved adapter that fell short of its planned steps says so
             try:
-                from opentrain.recipes.backends import JobStore
-
                 part = JobStore(self.state).load(job_id).get("partial")
             except (OSError, ValueError, KeyError):
                 part = None

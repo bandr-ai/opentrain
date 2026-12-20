@@ -126,8 +126,9 @@ def cmd_run(a: argparse.Namespace) -> int:
                         busy_seen = False
                         follow["idle_since"] = time.time()
                         if not a.json:
-                            print("\n  … waiting for the job; the agent continues when it ends (ctrl+c to leave it "
-                                  "running)", file=sys.stderr)
+                            print("\n  … waiting for the job; the agent continues when it ends "
+                                  + ("(ctrl+c ends the autonomous run and its jobs)" if a.autonomous
+                                     else "(ctrl+c to leave it running)"), file=sys.stderr)
         except Exception as exc:  # noqa: BLE001 - the stream dropped: fall back to waiting
             errors.append(f"event stream: {exc}")
             connected.set()
@@ -156,7 +157,8 @@ def cmd_run(a: argparse.Namespace) -> int:
                 c.post(f"/api/session/{sid}/wait", {"timeout": 24 * 3600})
                 break
     except KeyboardInterrupt:
-        stopped = c.post(f"/api/session/{sid}/interrupt", {"stop_subagents": True})
+        # the person stopped it: an autonomous run lives in the server and would carry on, so it ends there too
+        stopped = c.post(f"/api/session/{sid}/interrupt", {"stop_subagents": True, "end_autonomous_run": True})
         print(f"\n{_stopped_line(stopped)}", file=sys.stderr)
         return 130
     except ClientError as exc:
@@ -190,6 +192,10 @@ def _stopped_line(stopped: dict[str, Any]) -> str:
     """What Ctrl-C stopped (the agent and its subagents), and the jobs that go on, each with how to stop it."""
     n = stopped.get("subagents") or 0
     line = "interrupted" + (f" the agent and {n} subagent{'s' * (n != 1)}" if n else "")
+    if stopped.get("autonomous_ended"):
+        gone = stopped.get("cancelled") or []
+        line += "; the autonomous run ended" + (f" and its {len(gone)} job{'s' * (len(gone) != 1)} were cancelled ("
+                                                + ", ".join(f"{j['kind']} {j['id']}" for j in gone) + ")" if gone else "")
     for j in stopped.get("running") or []:
         line += (f"\n  still running: {j['kind']} job {j['id']} ({j['title']}"
                  f"{', ' + j['detail'] if j.get('detail') else ''}); stop it: ot jobs stop job_id={j['id']}")

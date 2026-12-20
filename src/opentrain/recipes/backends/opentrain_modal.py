@@ -155,6 +155,54 @@ def _kept(job_id: str) -> str:
     return f" · {checkpoints.kept_note(found[0], job_id)}" if found else ""
 
 
+DONE_FILE = "opentrain_done.json"
+"""Written next to a job's adapter once it is saved: its ``done`` event. A start of the same job after it (Modal
+running the input again) returns it instead of training again."""
+
+
+def _finished(job_id: str) -> dict | None:
+    """The ``done`` event a container of this job already wrote with its adapter, or None."""
+    path = f"{ADAPTERS}/{job_id}/{DONE_FILE}"
+    try:
+        vol.reload()
+    except Exception:  # noqa: BLE001 - outside a container, or the volume is busy: read what is mounted
+        pass
+    try:
+        with open(path) as f:
+            ev = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(ev, dict) or ev.get("event") != "done" or not os.path.isfile(
+            f"{ADAPTERS}/{job_id}/adapter_config.json"):
+        return None
+    return {**ev, "replayed": True, "note": "this job's adapter was already saved by an earlier container; it is "
+                                            "returned as it is, not trained again"}
+
+
+def _mark_done(job_id: str, ev: dict) -> None:
+    """Keep the ``done`` event with the adapter on the volume (``_finished`` reads it)."""
+    try:
+        with open(f"{ADAPTERS}/{job_id}/{DONE_FILE}", "w") as f:
+            json.dump({k: v for k, v in ev.items() if k not in ("remote_start", "remote_at")}, f)
+        vol.commit()
+    except Exception:  # noqa: BLE001 - the adapter stands without it; a later start would train again
+        pass
+
+
+def _own_save(job_id: str):
+    """The newest whole save this job itself left on the volume (an earlier container of it), or None."""
+    import sys
+
+    sys.path.insert(0, "/root")
+    import checkpoints
+
+    try:
+        vol.reload()
+    except Exception:  # noqa: BLE001 - read what is mounted
+        pass
+    return checkpoints.latest(_saves_of(job_id))
+
+
 def _secrets() -> list[modal.Secret]:
     env = {k: os.environ[k] for k in ("HF_TOKEN", "OPENTRAIN_SERVE_KEY") if os.environ.get(k)}
     return [modal.Secret.from_dict(env)] if env else []
@@ -178,6 +226,23 @@ class EventLog:
         self.job_id, self.n = job_id, 0
         self.started = time.time()
         self.d = modal.Dict.from_name(EVENTS, create_if_missing=True)
+        # Modal runs a function's input again in a new container when the one running it is lost ("Worker
+        # disappeared, in-progress inputs will be re-scheduled"): that container goes on after the events the
+        # first one wrote, so a follower sees the new start instead of the old events being overwritten
+        try:
+            self.n = int(self.d.get(f"{job_id}/n", 0) or 0)
+            self.attempt = int(self.d.get(f"{job_id}/attempts", 0) or 0) + 1
+            self.d[f"{job_id}/attempts"] = self.attempt
+        except Exception:  # noqa: BLE001 - offline at start: counted as a first start
+            self.attempt = 1
+
+    def restart(self) -> dict | None:
+        """The ``restarted`` event when this container is not the job's first start, else None."""
+        if self.attempt <= 1:
+            return None
+        return {"event": "restarted", "attempt": self.attempt,
+                "note": f"Modal started this job's function again (start {self.attempt}): the container running it "
+                        "before ended without finishing"}
 
     def __call__(self, ev: dict) -> dict:
         # Never publish an index beyond an unwritten entry. The call also returns its terminal event.
@@ -274,6 +339,12 @@ if MODE == "train":
         events: queue.Queue = queue.Queue()
         t0 = time.time()
         keep = EventLog(job_id)
+        if (prior := _finished(job_id)) is not None:  # an earlier container of this job finished it
+            yield keep({"event": "log", "note": prior["note"]})
+            yield keep(prior)
+            return
+        if (restarted := keep.restart()) is not None:
+            yield keep(restarted)
         # Triton's compiled kernels and fla's autotune picks (cache_results is on by default) land here, on the
         # volume, so only the first run on a GPU type pays the ~3.5 min compile; vol.commit() at saves persists it
         os.environ.setdefault("TRITON_CACHE_DIR", TRITON_CACHE)
@@ -382,9 +453,13 @@ if MODE == "train":
                 trainer = SFTTrainer(model=spec["base_model"], args=config, train_dataset=data, peft_config=lora,
                                      callbacks=[Report(), saves])
                 steps = runtime.planned_steps(trainer, spec["epochs"], spec["batch_size"])
-                resume = checkpoints.latest(_saves_of(extra["resume_from"])) if extra.get("resume_from") else None
+                # this job's own save first (an earlier container of it was lost), else the job it was asked to go on from
+                own = _own_save(job_id)
+                resume = own or (checkpoints.latest(_saves_of(extra["resume_from"])) if extra.get("resume_from")
+                                 else None)
                 if resume:
-                    events.put({"event": "log", "note": f"resuming from the save at step {resume[0]}"})
+                    events.put({"event": "log", "note": f"resuming from the save at step {resume[0]}"
+                                + (" this job's earlier container left" if own else "")})
 
                 def note(n: str) -> None:
                     events.put({"event": "log", "note": n})
@@ -409,11 +484,13 @@ if MODE == "train":
                 step = trainer.state.global_step
                 if capped:
                     events.put({"event": "log", "note": checkpoints.cap_note(step)})
-                events.put({"event": "done", "adapter": out, "seconds": round(time.time() - t0, 1),
-                            "step": step, "total": int(getattr(trainer.state, "max_steps", 0) or 0),
-                            **({"stopped_at_cap": True} if capped else {}),
-                            **({"stopped_early": True} if Report.asked[0] else {}),
-                            **({"resumed_from": resume[0]} if resume else {}), **layers})
+                done = {"event": "done", "adapter": out, "seconds": round(time.time() - t0, 1),
+                        "step": step, "total": int(getattr(trainer.state, "max_steps", 0) or 0),
+                        **({"stopped_at_cap": True} if capped else {}),
+                        **({"stopped_early": True} if Report.asked[0] else {}),
+                        **({"resumed_from": resume[0]} if resume else {}), **layers}
+                _mark_done(job_id, done)
+                events.put(done)
             except Exception as e:  # noqa: BLE001 - the caller records it
                 events.put({"event": "error", "error": f"{type(e).__name__}: {e}{_kept(job_id)}"})
 
@@ -467,6 +544,12 @@ if MODE == "train":
         events: queue.Queue = queue.Queue()
         t0 = time.time()
         keep = EventLog(job_id)
+        if (prior := _finished(job_id)) is not None:  # an earlier container of this job finished it
+            yield keep({"event": "log", "note": prior["note"]})
+            yield keep(prior)
+            return
+        if (restarted := keep.restart()) is not None:
+            yield keep(restarted)
         fast = _fast_kernels(spec, lambda text: events.put({"event": "notice", "text": text}))
         yield keep({"event": "started", "gpu": torch.cuda.get_device_name(0),
                     "versions": {**{p: pkg_version(p) for p in ("torch", "transformers", "peft", "vllm")}, **fast}})
@@ -477,7 +560,11 @@ if MODE == "train":
             try:
                 out = f"{ADAPTERS}/{job_id}"
                 extra = dict(spec.get("extra") or {})
-                if extra.get("resume_from"):  # go on from that job's newest save on the volume
+                if (own := _own_save(job_id)) is not None:  # an earlier container of this job saved: go on from it
+                    extra["resume_dir"] = _saves_of(job_id)
+                    events.put({"event": "log", "note": f"resuming from the save at step {own[0]} this job's "
+                                                        "earlier container left"})
+                elif extra.get("resume_from"):  # go on from that job's newest save on the volume
                     extra["resume_dir"] = _saves_of(extra["resume_from"])
                 if extra.get("init_from"):  # start from that job's finished adapter (agent RL's last step)
                     vol.reload()
@@ -489,7 +576,9 @@ if MODE == "train":
                                         on_saved=lambda step, path: vol.commit())
                 summary = {**summary, **_layers(out, spec["base_model"])}
                 vol.commit()
-                events.put({"event": "done", "adapter": out, **summary, "seconds": round(time.time() - t0, 1)})
+                done = {"event": "done", "adapter": out, **summary, "seconds": round(time.time() - t0, 1)}
+                _mark_done(job_id, done)
+                events.put(done)
             except Exception as e:  # noqa: BLE001 - the caller records it
                 import traceback
 
@@ -564,6 +653,12 @@ if MODE == "framework":
 
         t0 = time.time()
         keep = EventLog(job_id)
+        if (prior := _finished(job_id)) is not None:  # an earlier container of this job finished it
+            yield keep({"event": "log", "note": prior["note"]})
+            yield keep(prior)
+            return
+        if (restarted := keep.restart()) is not None:
+            yield keep(restarted)
         work = Path("/tmp/ot")
         work.mkdir(parents=True, exist_ok=True)
         (work / "spec.json").write_text(json.dumps(spec))
@@ -620,7 +715,9 @@ if MODE == "framework":
                         "trace": "\n".join(tail)[-2000:]})
             return
         vol.commit()
-        yield keep({"event": "done", "adapter": out, **summary, "seconds": round(time.time() - t0, 1)})
+        done = {"event": "done", "adapter": out, **summary, "seconds": round(time.time() - t0, 1)}
+        _mark_done(job_id, done)
+        yield keep(done)
 
     @app.function(image=fw_image, gpu=gpus("OT_FW_GPU", "H100"), timeout=LOOP_TIMEOUT_S, cpu=CPU, memory=MEMORY,
                   volumes=vllm_mounts, secrets=_secrets())

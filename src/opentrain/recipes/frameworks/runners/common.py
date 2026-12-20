@@ -233,8 +233,9 @@ def durable(trainer: Any, spec: dict[str, Any], out: str) -> tuple[tuple[int, st
     """Make an HF trainer's run resumable, as OpenTrain's own loop is (``checkpoints``): it saves next to the
     adapter on the volume (``<out>/checkpoints``) every few steps or minutes, keeps the newest few, and saves and
     stops a margin before the function's time limit (``OT_LOOP_TIMEOUT_S``). Each save is a ``checkpoint``
-    event, which the job record keeps for ``resume_from``. Returns (the (step, path) of ``extra.resume_from``'s
-    newest save, for ``trainer.train(resume_from_checkpoint=path)``, or None; the step it stopped at the limit)."""
+    event, which the job record keeps for ``resume_from``. Returns (the (step, path) to go on from, for
+    ``trainer.train(resume_from_checkpoint=path)``: this job's own newest save in ``<out>/checkpoints`` (left by an
+    earlier container of it), else ``extra.resume_from``'s, else None; the step it stopped at the limit)."""
     import checkpoints
 
     extra = spec.get("extra") or {}
@@ -253,6 +254,12 @@ def durable(trainer: Any, spec: dict[str, Any], out: str) -> tuple[tuple[int, st
     trainer.add_callback(checkpoints.trainer_callback(
         checkpoints.Cadence(every["every_steps"], every["every_minutes"]),
         checkpoints.Deadline(limit, started=T0), on_saved=saved, on_cap=at_cap))
+    # this job's own saves first: Modal runs an input again in a new container when the one running it is lost,
+    # and that run goes on from where the lost one saved instead of from step 0
+    own = checkpoints.latest(root)
+    if own:
+        log(f"resuming from the save at step {own[0]} this job's earlier container left")
+        return own, capped
     job = extra.get("resume_from")
     if not job:
         return None, capped
