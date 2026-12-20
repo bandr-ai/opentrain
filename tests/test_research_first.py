@@ -1,5 +1,5 @@
-"""Research is a required step: nothing that trains, is priced or picks the model runs before `recipe design`
-files a recipe. The recipe agent sees the person's own files, and cites them before they are imported."""
+"""Research is a required step that never blocks: nothing that trains or is priced runs before `recipe design`
+has started its research, and everything does once it has (it runs in the background). The recipe agent sees the person's own files, and cites them before they are imported."""
 
 import asyncio
 
@@ -39,14 +39,14 @@ def test_only_steps_that_measure_the_unchanged_base_run_before_the_recipe(tmp_pa
 
     ctx = _chat(tmp_path, agent="train")
     for kind in set(KINDS) - {"eval", "sample_base"}:
-        assert "after the recipe" in needs_recipe_first(ctx, [kind]), kind
+        assert "after research starts" in needs_recipe_first(ctx, [kind]), kind
         assert "about: base" in needs_recipe_first(ctx, [{"kind": kind}]), kind  # says what can run now
     assert needs_recipe_first(ctx, ["eval", "sample_base"]) is None
     assert needs_recipe_first(ctx, [{"kind": "command", "about": "base", "label": "baseline script"}]) is None
-    with pytest.raises(ToolError, match=r"Not planned: command \(their train.py\) comes after the recipe"):
+    with pytest.raises(ToolError, match=r"Not planned: command \(their train.py\) comes after research starts"):
         plan_set(ctx, "r", [{"kind": "eval", "label": "base"}, {"kind": "command", "label": "their train.py"}])
     for kind in ("train", "ladder", "prompt", "sample_version", "teach"):
-        with pytest.raises(ToolError, match="after the recipe"):
+        with pytest.raises(ToolError, match="after research starts"):
             plan_set(ctx, "r", [{"kind": kind, "about": "base", "label": "x"}])  # about base never makes it one
     out = plan_set(ctx, "r", [{"kind": "command", "about": "base", "label": "Baseline: my eval script",
                                "estimate_usd": 0.15}, {"kind": "sample_base", "label": "Sampling yield"}])
@@ -61,7 +61,7 @@ def test_a_measurement_runs_before_the_recipe_and_a_training_job_still_waits(tmp
     plan_set(ctx, "r", [{"kind": "command", "about": "base", "label": "Baseline", "estimate_usd": 0.15}])
     plan.approve(ctx.project, ctx.session_id)
     assert _plan_step(ctx, "command") == "s1"  # the baseline runs now, while research does
-    with pytest.raises(ToolError, match="after the recipe"):  # a step taken some other way never trains early
+    with pytest.raises(ToolError, match="after research starts"):  # a step taken some other way never trains early
         rec = plan._record(ctx.project, ctx.session_id)
         ctx.project.store.update("plan", rec["id"], {"steps": [*rec["steps"], {
             "id": "s2", "kind": "train", "label": "SFT", "estimate_usd": 1.0, "skipped": False, "then": []}]})
@@ -259,15 +259,15 @@ def test_training_data_a_teacher_or_a_build_makes_waits_for_the_recipe(tmp_path)
     from opentrain.kernel.tools.train import data_build
 
     ctx = _chat(tmp_path, agent="train")
-    with pytest.raises(ToolError, match="labelling training rows with a teacher comes after the recipe"):
+    with pytest.raises(ToolError, match="labelling training rows with a teacher comes after research starts"):
         data.dataset_label(ctx, "d", limit=1)
-    with pytest.raises(ToolError, match="building the training set comes after the recipe"):
+    with pytest.raises(ToolError, match="building the training set comes after research starts"):
         data_build(ctx)
-    with pytest.raises(ToolError, match="generating training rows with a teacher comes after the recipe"):
+    with pytest.raises(ToolError, match="generating training rows with a teacher comes after research starts"):
         data.dataset_generate(ctx, "d", "write questions about the product", limit=1)
     with pytest.raises(Exception) as got:
         data.dataset_generate(ctx, "d", "write questions about the product", heldout=1.0)
-    assert "after the recipe" not in str(got.value)  # evaluation rows come first: past the gate
+    assert "after research starts" not in str(got.value)  # evaluation rows come first: past the gate
 
 
 def test_naming_a_design_in_recipe_set_does_not_open_the_gate(tmp_path):
@@ -362,3 +362,116 @@ def test_promote_says_the_shipped_version_trains_on_the_runs_own_dev_rows():
 
     promote = next(t for t in tools() if t.name == "dataset_promote")
     assert "trained on everything you held out only to choose the recipe" in promote.description
+
+
+# ------------------------------------------------------------------ research runs beside the work, never before it
+
+
+def test_the_gate_opens_once_research_has_started_and_stays_shut_without_it(tmp_path):
+    """GPUs sat idle 5-30 minutes a run while `recipe design` held the turn and every training step was refused.
+    The gate now opens when research starts, not when it files; with no research started it stays shut, and a
+    research job that failed or was stopped counts as not started."""
+    from opentrain.kernel.tools.train import after_recipe, need_model, needs_recipe_first, research_open
+    from opentrain.recipes.recipe import write_meta
+
+    ctx = _filing(tmp_path)
+    p, sid = ctx.project, ctx.session_id
+    assert not research_open(p, sid) and "after research starts" in needs_recipe_first(ctx, ["train"])
+    assert "returns at once" in needs_recipe_first(ctx, ["train"])  # it says to start research, not to wait
+    with pytest.raises(ToolError, match="after research starts"):
+        after_recipe(ctx, "building the training set")
+    with pytest.raises(ToolError, match="no recipe yet"):
+        need_model(ctx)
+    job = p.store.create("job", {"session_id": sid, "kind": "subagent", "title": "recipe: x", "state": "running",
+                                 "recipe_design": True})
+    write_meta(p, sid, {"recipe_research": {"started_at": 1.0, "job": job["id"]}}, keys=("recipe_research",))
+    assert research_open(p, sid) and needs_recipe_first(ctx, ["train", "teach"]) is None
+    after_recipe(ctx, "building the training set")  # data can be built while research runs
+    with pytest.raises(ToolError, match="no model chosen yet.*recipe trainer base_model="):
+        need_model(ctx)  # the recipe picks the model when it files; the agent may pick one to start now
+    _pick(ctx)
+    assert need_model(ctx).base_model == "Qwen/Qwen3.5-4B"
+    p.store.update("job", job["id"], {"state": "succeeded"})
+    assert research_open(p, sid)  # it ended with its report: research happened
+    for state in ("failed", "cancelled"):
+        p.store.update("job", job["id"], {"state": state})
+        assert not research_open(p, sid), state  # start it again
+
+
+def _design_chat(live, name, parent, child, child_delay=0.0):
+    from test_tools import _split
+
+    c = live.client(live.proj)
+    sp = _split(name, parent, child, child_delay=child_delay)
+    s = c.post("/api/session", {"model": f"scripted/{name}",
+                                "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]})
+    sp.parent_sid = s["id"]
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "train a support helper"})
+    p = live.hub.project(live.proj)
+    return c, s, sp, p, p.services["jobs"], p.services["runner"]
+
+
+def _calls(c, sid, name="recipe_design"):
+    return [p["tool"] for m in c.get(f"/api/session/{sid}/message") for p in m["parts"]
+            if p["type"] == "tool" and p["tool"]["name"] == name]
+
+
+def test_recipe_design_returns_at_once_and_its_result_wakes_the_chat(live):
+    """The design runs as a job: the turn goes on while the recipe agent works, the gate is open meanwhile, and the
+    design's result (here: no recipe filed) reaches the chat as a reminder."""
+    from test_tools import _until
+
+    from opentrain.kernel.tools.train import research_open
+
+    c, s, sp, p, jobs, runner = _design_chat(
+        live, "rdbg", [[{"tool": "recipe_design", "input": {"goal": "a support helper"}}], ["carrying on"],
+                       ["noted"]],
+        [["one", "two", "three"]], child_delay=1.0)
+    job = _until(lambda: next((j for j in jobs.list(s["id"]) if j.get("recipe_design")), None))
+    call = _until(lambda: next((t for t in _calls(c, s["id"]) if t["state"] == "completed"), None))
+    assert f"Research started as job {job['id']}" in call["output"] and "do not poll" in call["output"]
+    assert jobs.get(job["id"])["state"] == "running" and sp.started  # it returned while the recipe agent works
+    meta = c.get(f"/api/session/{s['id']}")["metadata"]
+    assert meta["recipe_research"]["job"] == job["id"] and research_open(p, s["id"])
+    assert _until(lambda: jobs.get(job["id"])["state"] == "succeeded")
+    told = _until(lambda: [pt["text"] for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"
+                           for pt in m["parts"] if job["id"] in (pt.get("text") or "")])
+    assert "No recipe was filed" in told[0]
+
+
+def test_a_second_design_while_one_runs_returns_the_running_one(live):
+    from test_tools import _until
+
+    c, s, sp, p, jobs, runner = _design_chat(
+        live, "rdtwo", [[{"tool": "recipe_design", "input": {"goal": "a support helper"}}],
+                        [{"tool": "recipe_design", "input": {"goal": "a support helper, again"}}], ["ok"], ["ok"]],
+        [["one", "two", "three", "four"]], child_delay=1.0)
+    calls = _until(lambda: [t for t in _calls(c, s["id"]) if t["state"] == "completed"][1:] and _calls(c, s["id"]))
+    job = next(j for j in jobs.list(s["id"]) if j.get("recipe_design"))
+    assert "already running" in calls[1]["output"] and job["id"] in calls[1]["output"]
+    assert len([j for j in jobs.list(s["id"]) if j.get("recipe_design")]) == 1
+    jobs.cancel(job["id"], quiet=True)
+
+
+def test_stop_stops_a_background_recipe_design_and_its_subagents(live):
+    """The person's Stop cancels the design's job without waking the chat, stops the subagent it runs, and leaves
+    no job following that subagent."""
+    from test_tools import _until
+
+    c, s, sp, p, jobs, runner = _design_chat(
+        live, "rdstop", [[{"tool": "recipe_design", "input": {"goal": "a support helper"}}], ["carrying on"]],
+        [["one", "two", "three", "four", "five"]], child_delay=2.0)
+    job = _until(lambda: next((j for j in jobs.list(s["id"]) if j.get("recipe_design")), None))
+    _until(lambda: sp.started)
+    _until(lambda: not runner.busy(s["id"]))
+    got = c.post(f"/api/session/{s['id']}/interrupt", {"stop_subagents": True})
+    assert got["subagents"] >= 1
+    assert _until(lambda: jobs.get(job["id"])["state"] == "cancelled")
+    kids = [x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]]
+    assert kids and not any(runner.busy(k["id"]) for k in kids)
+    import time
+
+    time.sleep(1.0)  # a job left following its subagent, or a design going on, would show by now
+    assert [j for j in jobs.list(s["id"]) if j["kind"] == "subagent" and j["id"] != job["id"]] == []
+    assert len([x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]]) == len(kids)
+    assert not runner.busy(s["id"])

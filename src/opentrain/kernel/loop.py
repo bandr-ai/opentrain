@@ -808,8 +808,8 @@ class Runner:
 
     async def stop(self, sid: str) -> dict[str, Any]:
         """The person's Stop: the turn is interrupted, and so is every subagent of the chat that is working: those
-        running as jobs (their jobs are cancelled without waking this chat) and one the turn waited on inline
-        (``subagent wait=true``, recipe design). The agent was told a background subagent's report reaches it:
+        running as jobs (their jobs are cancelled without waking this chat; a background recipe design is one, and
+        its subagents stop with it) and one the turn waited on inline (``subagent wait=true``). The agent was told a background subagent's report reaches it:
         it is told at its next turn that none will. Other jobs (training, GPUs, evals) go on: they are returned,
         so the person is shown what is still running."""
         jobs = self.project.services["jobs"]
