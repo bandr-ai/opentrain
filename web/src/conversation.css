@@ -223,3 +223,48 @@
   .question-actions { justify-content:center; }
   .question-head .ask-left { margin:0; }
 }
+
+/* ---------------------------------------------------------------- markdown: code, quotes, your own messages */
+.md :not(pre) > code { background:var(--sunken); border:1px solid var(--line); border-radius:4px; padding:0 4px; font-family:var(--mono); font-size:.88em; }
+.md a { color:var(--link); text-decoration:underline; text-underline-offset:2px; }
+.md hr { border:0; border-top:1px solid var(--line); margin:16px 0; }
+.md img { max-width:100%; border-radius:6px; }
+.md h4, .md h5, .md h6 { margin:14px 0 6px; font-size:var(--fs); font-weight:650; }
+.md li > input[type="checkbox"] { margin:0 6px 0 0; vertical-align:-1px; }
+.md :is(ul,ol):has(> li > input[type="checkbox"]) { list-style:none; padding-left:.4em; }
+.md .md-code { margin:0 0 12px; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--sunken); max-width:100%; }
+.md .md-code-h { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 8px 4px 12px;
+  border-bottom:1px solid var(--line); font:500 12px var(--mono); color:var(--muted); }
+.md .md-copy { border:0; background:none; padding:2px 6px; border-radius:4px; font:500 12px var(--sans); color:var(--muted); cursor:pointer; }
+.md .md-copy:hover { color:var(--text); background:var(--hover); }
+.md .md-code pre, .agent .msg-ai .md .md-code pre { margin:0; border-radius:0; background:none; padding:10px 14px; overflow-x:auto; }
+.md .md-code code { font-family:var(--mono); font-size:13px; line-height:1.55; }
+/* code colours, from the app's own palette so both themes read */
+.hljs-comment, .hljs-quote, .hljs-meta { color:var(--faint); font-style:italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-doctag { color:var(--accent); }
+.hljs-string, .hljs-regexp, .hljs-addition, .hljs-template-string { color:var(--good); }
+.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet { color:var(--warn); }
+.hljs-title, .hljs-section, .hljs-function .hljs-title, .hljs-title.function_ { color:var(--info); }
+.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-property, .hljs-params, .hljs-type { color:var(--info); }
+.hljs-deletion { color:var(--bad); }
+.hljs-emphasis { font-style:italic; }
+.hljs-strong { font-weight:700; }
+.msg-user .md { white-space:normal; line-height:inherit; }
+.msg-user .md p { margin:0 0 8px; }
+.msg-user .md > :last-child { margin-bottom:0; }
+.md blockquote > :last-child { margin-bottom:0; }
+.msg-user .md blockquote { margin:0 0 8px; padding:2px 0 2px 10px; border-left:3px solid var(--line-strong); color:var(--muted); }
+
+/* ---------------------------------------------------------------- quoting the agent */
+.quote-pop { position:fixed; z-index:60; display:inline-flex; align-items:center; gap:6px; padding:5px 10px;
+  font:500 13px var(--sans); color:var(--text); background:var(--raised); border:1px solid var(--line-strong);
+  border-radius:8px; box-shadow:var(--shadow); cursor:pointer; }
+.quote-pop:hover { border-color:var(--teal, var(--accent)); color:var(--teal, var(--accent)); }
+.composer-quotes { grid-column:1 / -1; display:grid; gap:6px; padding:10px 12px 0; }
+.composer-quote { position:relative; display:flex; align-items:flex-start; gap:8px; padding:6px 30px 6px 10px;
+  border-left:3px solid var(--teal, var(--accent)); background:var(--sunken); border-radius:4px 6px 6px 4px;
+  font-size:var(--fs-s); color:var(--muted); }
+.composer-quote-t { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; white-space:pre-wrap; overflow-wrap:anywhere; }
+.composer-quote button { position:absolute; top:4px; right:4px; width:20px; height:20px; display:grid; place-items:center; padding:0;
+  border:0; border-radius:4px; background:none; color:var(--muted); font-size:15px; line-height:1; cursor:pointer; }
+.composer-quote button:hover { color:var(--text); background:var(--hover); }

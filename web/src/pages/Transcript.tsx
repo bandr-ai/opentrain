@@ -36,7 +36,7 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
         {files.length > 0 && <div className="msg-files">{files.map((f) => (
           <a key={f.path} className="msg-file" href={attachmentUrl(f.path)} title={`Download ${f.name}`}><FileGlyph /> {f.name}</a>
         ))}</div>}
-        {words}
+        {words && <Markdown text={words} mine />}
       </div></div>
     );
   }

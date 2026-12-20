@@ -41,6 +41,24 @@ export function fillComposer(text: string, submit = false) {
   fillTarget?.(text, submit);
 }
 
+// ------------------------------------------------------------------ quoting the agent (select its words, Reply)
+
+let quoteTarget: ((text: string) => void) | null = null;
+/** Quote words from the conversation in the reply being written: they sit above the box, and go out ahead of
+ *  the person's words as a Markdown quote. False when there is no box on screen. */
+export function quoteInComposer(text: string): boolean {
+  if (!quoteTarget) return false;
+  quoteTarget(text);
+  return true;
+}
+
+/** The message as sent: each quote as a Markdown blockquote, then the person's own words. */
+export function withQuotes(quotes: string[], text: string): string {
+  if (!quotes.length) return text;
+  const q = quotes.map((t) => t.split("\n").map((ln) => (ln.trim() ? `> ${ln}` : ">")).join("\n"));
+  return [...q, text].filter(Boolean).join("\n\n");
+}
+
 // ------------------------------------------------------------------ attached files (pasted, dropped, picked)
 
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -298,6 +316,7 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
   // a starter offered over the person's own draft, waiting on "Insert starter" or "Keep draft"
   const [offer, setOffer] = useState<string | null>(null);
   const [attached, setAttached] = useState<Attached[]>([]);
+  const [quotes, setQuotes] = useState<string[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const uploading = attached.some((i) => !i.path && !i.error);
   const ready: SentFile[] = attached.filter((i) => i.path).map((i) => ({ path: i.path!, name: i.name }));
@@ -334,6 +353,17 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
     addFiles(files);
   };
   const ta = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    quoteTarget = (t) => {
+      const q = t.replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim();
+      if (q) setQuotes((cur) => (cur.includes(q) ? cur : [...cur, q]));
+      // straight away, not a frame later, so the first key typed after Reply lands in the box
+      const el = ta.current;
+      el?.focus();
+      el?.setSelectionRange(el.value.length, el.value.length);
+    };
+    return () => { quoteTarget = null; };
+  }, []);
   const draft = useRef(text);
   draft.current = text;
   const filled = useRef<string | null>(null); // the starter last put in, while the draft still equals it
@@ -359,9 +389,9 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
     if ((!t && !files.length) || sending || (own && uploading)) return;
     setSending(true);
     try {
-      await onSend(t, files);
+      await onSend(own ? withQuotes(quotes, t) : t, files);
       if (own) {
-        setText(""); filled.current = null; setOffer(null);
+        setText(""); filled.current = null; setOffer(null); setQuotes([]);
         attached.forEach((i) => { if (i.preview) URL.revokeObjectURL(i.preview); });
         setAttached([]);
       }
@@ -460,7 +490,18 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
             ))}
           </div>
         )}
-        <textarea id="composer" ref={ta} value={text} rows={1} placeholder={placeholder}
+        {quotes.length > 0 && (
+          <div className="composer-quotes" aria-label="Quoted in your reply">
+            {quotes.map((q, i) => (
+              <div key={q} className="composer-quote" title={q}>
+                <span className="composer-quote-t">{q}</span>
+                <button type="button" aria-label="Remove the quote"
+                  onClick={() => { setQuotes((cur) => cur.filter((_, j) => j !== i)); ta.current?.focus(); }}>×</button>
+              </div>
+            ))}
+          </div>
+        )}
+        <textarea id="composer" ref={ta} value={text} rows={1} placeholder={quotes.length ? "Reply to the quote…" : placeholder}
           onChange={(e) => { setText(e.target.value); setPick(0); }} onKeyDown={onKey} onPaste={onPaste} />
         <div className="composer-bar">
           <button type="button" className="composer-attach" aria-label="Attach files" title="Attach files: images, logs, traces, data (or paste or drop them)"

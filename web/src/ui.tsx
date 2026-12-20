@@ -1,6 +1,5 @@
-import { Component, type CSSProperties, ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import DOMPurify from "dompurify";
-import { marked } from "marked";
+import { Component, type CSSProperties, type MouseEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { renderMarkdown } from "./markdown";
 
 // ------------------------------------------------------------------ pixel glyphs and the mascot
 //
@@ -155,9 +154,20 @@ export function Empty({ title, children, action }: { title: string; children?: R
   );
 }
 
-export function Markdown({ text }: { text: string }) {
-  const html = DOMPurify.sanitize(marked.parse(text || "", { async: false, gfm: true, breaks: false }) as string);
-  return <div className="md" dangerouslySetInnerHTML={{ __html: html }} />;
+/** Markdown, rendered. `mine`: the person's own message (line breaks as typed, typed tags shown as text). */
+export function Markdown({ text, mine = false }: { text: string; mine?: boolean }) {
+  const html = useMemo(() => renderMarkdown(text, mine), [text, mine]);
+  // a code block's Copy button (the rendered HTML carries the button; one handler here serves them all)
+  const onClick = (e: MouseEvent<HTMLDivElement>) => {
+    const b = (e.target as Element).closest<HTMLButtonElement>("button.md-copy");
+    const code = b?.closest(".md-code")?.querySelector("code")?.textContent;
+    if (!b || code == null) return;
+    navigator.clipboard?.writeText(code).then(() => {
+      b.textContent = "Copied";
+      window.setTimeout(() => { b.textContent = "Copy"; }, 1500);
+    }).catch(() => {});
+  };
+  return <div className="md" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 // ------------------------------------------------------------------ formatting
