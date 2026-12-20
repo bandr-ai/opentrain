@@ -637,7 +637,7 @@ def test_the_mining_job_streams_its_lines_and_progress_to_the_job(tmp_path, monk
             self.lines, self.patches, self.done = [], [], threading.Event()
             self.store = SimpleNamespace(update=lambda kind, jid, patch: self.patches.append(patch))
 
-        def append_log(self, _id, line):
+        def append_log(self, _id, line, own=False):
             self.lines.append(line)
 
         def start_local(self, sid, kind, title, fn, **kw):

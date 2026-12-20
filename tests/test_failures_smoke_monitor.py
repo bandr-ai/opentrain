@@ -27,19 +27,20 @@ from opentrain.recipes import hardware
 ])
 def test_a_failed_jobs_log_names_its_kind_with_the_line_and_a_fix(line, kind):
     f = failures.classify(["step 3/40 loss=1.2", line, ""], None)
-    assert f["kind"] == kind and f["evidence"] == line and f["fix"]
+    assert f["kind"] == kind and f["evidence"] == line and f["about"]
 
 
 def test_the_newest_line_wins_and_out_of_memory_gets_the_ladder():
     f = failures.classify(["KeyError: 'old warning'", "CUDA out of memory"], "RuntimeError: boom")
     assert f["kind"] == "oom"
-    assert "device_batch" in f["fix"] and "vllm_memory" in f["fix"] and "more memory" in f["fix"]
-    assert "train_estimate" in f["fix"] and "→ H100" not in f["fix"]  # the options table, no size order
+    assert "device_batch" in f["about"] and "vllm_memory" in f["about"] and "more memory" in f["about"]
+    assert "train_estimate" in f["about"] and "→ H100" not in f["about"]  # the options table, no size order
     assert all("max_tokens" not in rung and "shorten" not in rung for rung in failures.OOM_LADDER)
-    assert failures.classify(["all quiet"], None)["kind"] == "other"
+    assert failures.classify(["all quiet"], None)["kind"] == "unknown"
     assert failures.classify(["connection refused"], None)["kind"] == "connection"  # not a server refusal
-    assert "smoke run" not in failures.classify(["403 Forbidden"], None)["fix"]  # a refusal is not retried cheaply
-    assert failures.note(None) is None and failures.note(failures.classify(["exit code 137"])).startswith("Failure: oom")
+    assert "smoke run" not in failures.classify(["403 Forbidden"], None)["about"]  # a refusal is not retried cheaply
+    assert failures.note(None) is None and failures.note(failures.classify(["exit code 137"])).startswith("Failure: killed")
+    assert failures.classify(["Container exited with code 137: OOM killed"])["kind"] == "oom"
 
 
 # ------------------------------------------------------------------ smoke gate
@@ -88,8 +89,8 @@ def test_a_smoke_run_with_zero_rising_or_negative_losses_passes_when_every_loss_
 
 
 def test_failure_notes_do_not_prescribe_a_smoke_run_first():
-    for kind in ("oom", "import", "data", "timeout", "other"):
-        assert "smoke run" not in failures.classify([], "x")["fix"] + failures._fix(kind), kind
+    for kind in ("oom", "import", "data", "timeout", "unknown"):
+        assert "smoke run" not in failures.classify([], "x")["about"] + failures.ABOUT[kind], kind
 
 
 # ------------------------------------------------------------------ quiet failures
@@ -100,7 +101,7 @@ def test_a_running_job_going_wrong_without_failing_is_named():
             "curve": [[i / 10, 1.0 + i * 0.1] for i in range(10)]}
     kinds = {w["kind"] for w in failures.warnings(base, {"cost_usd": 2.0, "last_save_at": now - 1900,
                                                          "save_every_s": 600}, now)}
-    assert kinds == {"quiet", "loss_rising", "over_estimate_1.5x", "saves_stopped"}
+    assert kinds == {"quiet", "over_estimate_1.5x", "saves_stopped"}  # a rising loss is a trend, not a warning
     nan = failures.warnings({"moved_at": now}, {"loss": math.nan}, now)
     assert [w["kind"] for w in nan] == ["loss_nan"]
     assert failures.warnings({"moved_at": now, "curve": [[0, 2.0], [1, 1.0]]}, {"loss": 1.0}, now) == []

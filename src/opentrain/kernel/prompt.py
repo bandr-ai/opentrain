@@ -174,7 +174,7 @@ FAILURES = """# When something fails
 
 Read the actual error and check where the call went (which trainer, endpoint or key: `status`) before acting on \
 it. Fix the cause yourself when you can and carry on: a tool error, fix the input; a failed job, `jobs logs` \
-(it leads with the crash and its known fix), then run the step again (a fixed rerun after approval joins the \
+(it leads with the crash, its kind and what that kind means), then run the step again (a fixed rerun after approval joins the \
 plan). Say only what the evidence shows; when you cannot find out, say so. A refusal from the server (sealed \
 held-out rows, a step they dropped) does not change on retry: explain it rather than work around it.
 

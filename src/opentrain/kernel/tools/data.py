@@ -410,7 +410,7 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
             raise ToolError(f"{name} already has a held-out eval on record, so its grader is fixed: a grader is "
                             "never changed once held-out rows have been scored. Ask the person to change it in the "
                             "OpenTrain app, or make a new dataset with the grader you want.")
-        grader = {k: v for k, v in grader.items() if k != "source"}  # a python grader's code lives in its file
+        grader = {k: v for k, v in grader.items() if k not in ("source", "modules")}  # its code lives in its files
         _err(check)(grader, ctx.project.directory)
         seen = _controls(ctx, name, grader)
         _err(ds.update_meta)(name, grader=grader)
@@ -572,7 +572,7 @@ def dataset_generate(ctx: ToolContext, into: str, instruction: str, mode: str = 
     import random
 
     from opentrain.data.datasets import prompt_of
-    from opentrain.data.generate import answer_requests, parse_rows, row_requests, run_parallel
+    from opentrain.data.generate import answer_requests, missing_fields, parse_rows, row_requests, run_parallel
     from opentrain.kernel.complete import complete
 
     if mode not in ("rows", "answers"):
@@ -607,6 +607,16 @@ def dataset_generate(ctx: ToolContext, into: str, instruction: str, mode: str = 
         if seeds is not None and not isinstance(seeds, list):
             raise ToolError("seeds is a list: topics, personas, failure cases, document chunks, or objects whose "
                             "keys the template names")
+        if gap := missing_fields(template, seeds):
+            ex = gap["example"]
+            names = ", ".join("{" + f + "}" for f in gap["fields"])
+            head = f"the template names {names}, each filled from a seed's key of that name"
+            if gap["seeds"]:
+                has = f"keys {', '.join(ex['keys'])}" if ex["keys"] else "no keys (it is not an object)"
+                raise ToolError(f"{head}; {gap['seeds_lacking']} of {gap['seeds']} seeds lack one or more: seed "
+                                f"{ex['seed']} has {has} and lacks {', '.join(ex['missing'])}. Nothing was run. "
+                                "seeds is the list of seeds itself: a file named inside one is not read")
+            raise ToolError(f"{head}, and no seeds were given. Nothing was run")
         n = int(calls) if calls else (len(seeds) if seeds else math.ceil(max(1, int(limit)) / max(1, int(per_call))))
         requests = row_requests(instruction=instruction, template=template, seeds=seeds or None, calls=n,
                                 per_call=max(1, int(per_call)), examples=src_rows or None, shots=max(0, int(shots)),
@@ -1551,10 +1561,11 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
     refs = [reference_of(r) for r in rows]
     grader = ds.meta(name).get("grader")
     if (grader or {}).get("type") == "python":  # the reward's code goes to the GPU with the job
-        from opentrain.evals.graders import GraderError, reward_source
+        from opentrain.evals.graders import GraderError, reward_modules, reward_source
 
         try:
-            grader = {**grader, "source": reward_source(grader, ctx.project.directory)}
+            grader = {**grader, "source": reward_source(grader, ctx.project.directory),
+                      "modules": reward_modules(grader, ctx.project.directory)}
         except GraderError as exc:
             raise ToolError(str(exc)) from None
     kind = task_kind(grader, [x for x in refs if x])
@@ -2081,7 +2092,8 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
         return {**r, "extra": x, "cost": estimate(int(x["budget"]), int(x["minibatch"]), x["model"],
                                                   x["reflection_model"])}
     if isinstance((r.get("extra") or {}).get("grader"), dict):  # the reward's code is sent with the job, not shown
-        r = {**r, "extra": {**r["extra"], "grader": {k: v for k, v in r["extra"]["grader"].items() if k != "source"}}}
+        r = {**r, "extra": {**r["extra"], "grader": {k: v for k, v in r["extra"]["grader"].items()
+                                                if k not in ("source", "modules")}}}
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
     r = with_inference(r, _ds(ctx).meta(name).get("inference"), _tf(ctx).base_model, name, settings)
     from opentrain.recipes.models import turn_end_fact

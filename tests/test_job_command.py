@@ -106,7 +106,7 @@ def test_what_shell_leaves_running_becomes_a_job(tmp_path):
             self.store = SimpleNamespace(update=lambda *a, **k: None)
             self.lines, self.done = [], threading.Event()
 
-        def append_log(self, _id, line):
+        def append_log(self, _id, line, own=False):
             self.lines.append(line)
 
         def logs(self, _id, tail=200):
@@ -162,7 +162,7 @@ def test_a_command_still_running_after_a_server_restart_is_followed_again(tmp_pa
             self.lines, self.done, self.kw = [], threading.Event(), {}
             self.project = SimpleNamespace(directory=tmp_path, state=tmp_path / ".opentrain")
 
-        def append_log(self, _id, line):
+        def append_log(self, _id, line, own=False):
             self.lines.append(line)
 
         def logs(self, _id, tail=200):

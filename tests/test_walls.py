@@ -116,7 +116,7 @@ def test_a_success_or_a_different_failure_breaks_the_streak():
 
 def test_two_errors_that_differ_only_in_numbers_paths_or_names_are_the_same_kind():
     assert walls.signature("ToolError: /a/b.py line 12 has 'foo'") == walls.signature("ToolError: /c.py line 9 has 'bar'")
-    assert walls.signature("out of memory on step 3") == "oom"
+    assert walls.signature("CUDA out of memory on step 3") == "oom"
     assert walls.signature("ToolError: rows missing") != walls.signature("ToolError: grader failed")
 
 

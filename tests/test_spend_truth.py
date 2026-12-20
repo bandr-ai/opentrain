@@ -330,7 +330,7 @@ def _fake_jobs(tmp_path):
             self.lines, self.done, self.kw = [], threading.Event(), {}
             self.project = SimpleNamespace(directory=tmp_path, state=tmp_path / ".opentrain")
 
-        def append_log(self, _id, line):
+        def append_log(self, _id, line, own=False):
             self.lines.append(line)
 
         def logs(self, _id, tail=200):

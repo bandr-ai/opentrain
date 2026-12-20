@@ -335,7 +335,7 @@ def after_launch(ctx: ToolContext, job_id: str, what: str, fn: Any, *args: Any, 
         line = f"{what} was not recorded ({type(e).__name__}: {e}); the job itself is running"
         logging.getLogger("opentrain").warning("%s: %s", job_id, line)
         try:
-            _jobs(ctx).append_log(job_id, line)
+            _jobs(ctx).append_log(job_id, line, own=True)
         except Exception:  # noqa: BLE001
             pass
         return f" Note: {line}; do not launch it again."
@@ -1965,7 +1965,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                                                 **({"shape": r["shape"]} if r.get("shape") else {}),
                                                 **({"skip_reason": skip_reason.strip()[:300]}
                                                    if (skip_reason or "").strip() else {})})
-    _jobs(ctx).append_log(job["id"], rendering_note(est["base_model"], method or "sft", extra))
+    _jobs(ctx).append_log(job["id"], rendering_note(est["base_model"], method or "sft", extra), own=True)
     from opentrain.recipes.recipe import used
 
     notes = after_launch(ctx, job["id"], "the plan link", _plan_link, ctx, step, job)
@@ -2115,8 +2115,8 @@ async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
 
 
 def job_logs(ctx: ToolContext, job_id: str, tail: int = 80) -> ToolResult:
-    """The log's tail, cleaned of terminal decoration; when the log holds a crash, the crash and its known fix
-    come first, so a short tail never hides the line that matters."""
+    """The log's tail, cleaned of terminal decoration; when the log holds a crash, the crash, its kind and what
+    that kind means come first, so a short tail never hides the line that matters."""
     from opentrain.kernel.failures import classify, crash_in_log
     from opentrain.ot import speak
 
@@ -2127,7 +2127,7 @@ def job_logs(ctx: ToolContext, job_id: str, tail: int = 80) -> ToolResult:
     crash = crash_in_log(whole, window=len(whole) or 1)
     if crash:
         f = classify(whole)
-        head = f"Crash in this log: {crash}\nKnown kind: {f['kind'].replace('_', ' ')}. Fix: {speak(f['fix'])}\n\n"
+        head = f"Crash in this log: {crash}\nKind: {f['kind'].replace('_', ' ')}. About: {speak(f['about'])}\n\n"
     return ToolResult(head + ("\n".join(lines) or "(no log lines yet)"), title=f"logs {job_id}")
 
 

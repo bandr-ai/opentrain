@@ -8,7 +8,7 @@ JSON lines ({'loss': 0.41, 'epoch': 0.5}, {"step": 3, "loss": 1.2}). Validation 
 training loss and are left out; a run's closing summary (its mean ``train_loss``) is not a reading.
 
 What it reads goes on the job in the fields the built-in path uses (``curve``, ``steps_seen``, ``runtime.clock``,
-``progress``), so the running-job warnings (quiet, NaN, rising, flat or near-zero loss) and the forecast work the
+``progress``), so the running-job warnings (quiet, NaN, flat or near-zero loss) and the forecast work the
 same. Once the first steps are timed the agent gets an early check (``early_note``: speed, memory, loss, the
 forecast to finish), so a bad run is caught for cents; and when the job ends, a report (``report``): steps done
 against planned, loss start to end, the warnings it raised, and whether the saved weights it claims are there and

@@ -445,7 +445,7 @@ def rule_infrastructure(s: Signals) -> Finding | None:
                                 str(j.get("error") or ""))]
     if state not in ("failed", "cancelled") and not runaway and not others:
         return None
-    if state == "failed" and (t.get("failure") or {}).get("kind") not in (None, "infrastructure", "other") \
+    if state == "failed" and (t.get("failure") or {}).get("kind") not in (None, "infrastructure", "other", "unknown") \
             and not runaway and not others:
         return None  # the failure was read and named: rule_failure says it with its fix
     what = ("the training job " + state if state in ("failed", "cancelled") else
@@ -495,16 +495,18 @@ def rule_trajectories(s: Signals) -> Finding | None:
 
 def rule_failure(s: Signals) -> Finding | None:
     """9. The training job failed and its log names why (out of memory, packages, data, a key, the time cap...):
-    the kind's fixed fix, the out-of-memory ladder among them."""
+    what that kind of failure means (``failures.ABOUT``), the out-of-memory options among them."""
+    from opentrain.kernel.failures import about, is_unknown
+
     t = s.train or {}
     f = t.get("failure") or {}
-    if t.get("state") != "failed" or f.get("kind") in (None, "infrastructure", "other"):
+    if t.get("state") != "failed" or f.get("kind") in (None, "infrastructure") or is_unknown(f.get("kind")):
         return None
     kind = "infrastructure" if f["kind"] in ("cold_start", "refused", "connection") else "setup"
     return Finding(f"failed_{f['kind']}", kind,
                    f"The training job failed: {f['kind'].replace('_', ' ')}. The run says nothing about the recipe.",
                    {"evidence": f.get("evidence"), "error": str(t.get("error") or "")[:160]},
-                   f["fix"], [], PRIORITY[kind] + 8)
+                   about(f), [], PRIORITY[kind] + 8)
 
 
 def rule_smoke_gate(s: Signals) -> Finding | None:
