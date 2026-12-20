@@ -697,7 +697,6 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
 
     from opentrain.kernel.jobs import JobCancelled
     from opentrain.ot import speak
-    from opentrain.recipes.recipe import write_meta
 
     chat = _chat(ctx)
     if running := _running_design(ctx, chat):
@@ -754,8 +753,6 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     job = project.services["jobs"].start_local(chat, "subagent", "recipe: " + (said or "design")[:60], work,
                                                summarize=lambda r: f"Its result:\n{r}")
     project.store.update("job", job["id"], {"recipe_design": True})
-    write_meta(project, chat, {"recipe_research": {"started_at": time.time(), "job": job["id"]}},
-               keys=("recipe_research",))
     return ToolResult(speak(f"Research started as job {job['id']}: the lead, researchers and recipe agent work in "
                             "the background, and the recipe reaches you as a reminder when it is filed. Meanwhile "
                             "measure the unchanged base model (baselines, eval sets, sample_base, command about: "

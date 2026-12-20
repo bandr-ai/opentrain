@@ -1,5 +1,5 @@
-"""Research is a required step that never blocks: nothing that trains or is priced runs before `recipe design`
-has started its research, and everything does once it has (it runs in the background). The recipe agent sees the person's own files, and cites them before they are imported."""
+"""Research leads and never holds the turn: `recipe design` runs in the background while the base model is
+measured, and nothing that trains or builds training data runs before its recipe files. The recipe agent sees the person's own files, and cites them before they are imported."""
 
 import asyncio
 
@@ -371,13 +371,11 @@ def test_research_leads_while_it_runs_only_base_measurements_open(tmp_path):
     """`recipe design` no longer holds the turn, but research still leads: while it runs, only measurements of the
     unchanged base model are open; training data and training wait for the filed recipe."""
     from opentrain.kernel.tools.train import after_recipe, has_recipe, need_model, needs_recipe_first
-    from opentrain.recipes.recipe import write_meta
 
     ctx = _filing(tmp_path)
     p, sid = ctx.project, ctx.session_id
-    job = p.store.create("job", {"session_id": sid, "kind": "subagent", "title": "recipe: x", "state": "running",
+    p.store.create("job", {"session_id": sid, "kind": "subagent", "title": "recipe: x", "state": "running",
                                  "recipe_design": True})
-    write_meta(p, sid, {"recipe_research": {"started_at": 1.0, "job": job["id"]}}, keys=("recipe_research",))
     assert not has_recipe(p, sid)
     assert needs_recipe_first(ctx, ["eval"]) is None  # the base is measured while research works
     assert "after the recipe" in needs_recipe_first(ctx, ["train"])
@@ -419,8 +417,6 @@ def test_recipe_design_returns_at_once_and_its_result_wakes_the_chat(live):
     call = _until(lambda: next((t for t in _calls(c, s["id"]) if t["state"] == "completed"), None))
     assert f"Research started as job {job['id']}" in call["output"] and "Do not poll" in call["output"]
     assert jobs.get(job["id"])["state"] == "running" and sp.started  # it returned while the recipe agent works
-    meta = c.get(f"/api/session/{s['id']}")["metadata"]
-    assert meta["recipe_research"]["job"] == job["id"]
     assert _until(lambda: jobs.get(job["id"])["state"] == "succeeded")
     told = _until(lambda: [pt["text"] for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"
                            for pt in m["parts"] if job["id"] in (pt.get("text") or "")])
