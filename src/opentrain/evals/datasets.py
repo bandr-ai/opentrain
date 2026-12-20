@@ -29,6 +29,13 @@ is its first full one (``latest``), and a model has at most ``OPENTRAIN_HELDOUT_
 dataset, whatever settings each ran with: no best of many. The first held-out eval also seals the dataset
 (``<state>/heldout/datasets/<name>.seal.json``): from then on its held-out rows, its grader and how rows are asked
 (inference settings, system prompt) are fixed for the agent (changing the grader takes the person, in the app).
+The seal is the rows', not the name's: a dataset whose held-out rows are the same rows (``twins``: the same inputs
+and references, whatever the names and ids) carries their seal, their per-model eval cap and their history
+(``scored_before``, stated with each held-out eval).
+
+A dataset's ``group_by`` fields (a class label, a category) break every eval's score down per value
+(``summary.groups``: rows, graded, passed, pass rate, mean), and a comparison of two evals states the change per
+value too: arithmetic on the rows' own values, beside the whole-set number.
 """
 
 from __future__ import annotations
@@ -48,7 +55,15 @@ from pathlib import Path
 from typing import Any
 
 from opentrain import jsonl
-from opentrain.data.datasets import DatasetError, Datasets, prompt_of, prompt_text, reference_of, with_system
+from opentrain.data.datasets import (
+    DatasetError,
+    Datasets,
+    groups_of,
+    prompt_of,
+    prompt_text,
+    reference_of,
+    with_system,
+)
 from opentrain.evals.graders import DEFAULT_JUDGE, Grade, GraderError, JudgeUnavailable, fingerprint, grade, is_script
 from opentrain.kernel.complete import (
     THINK_OPEN,
@@ -91,10 +106,69 @@ def _seal_file(state: Path, dataset: str) -> Path:
     return Datasets(state).sealed / f"{dataset}.seal.json"
 
 
+def _own_scored(state: Path, dataset: str) -> bool:
+    return _seal_file(state, dataset).exists() or any(e["split"] == "heldout" for e in list_evals(state, dataset))
+
+
+def _content_of(state: Path, dataset: str) -> str | None:
+    """``Datasets.heldout_content`` of ``dataset``, as its seal recorded it when it did (the rows are fixed since)."""
+    p = _seal_file(state, dataset)
+    try:
+        rec = json.loads(p.read_text()) if p.exists() else {}
+    except ValueError:
+        rec = {}
+    if rec.get("content"):
+        return rec["content"]
+    try:
+        return Datasets(state).heldout_content(dataset)
+    except (DatasetError, OSError, ValueError):
+        return None
+
+
+def twins(state: Path, dataset: str) -> list[str]:
+    """The other datasets of the project whose held-out rows are these same rows (``Datasets.heldout_content``:
+    the same inputs and references, whatever the names and ids) and have been scored. The seal is the rows', not
+    the name's: their seal and eval history carry over to ``dataset``."""
+    ds = Datasets(state)
+    try:
+        mine = ds.heldout_content(dataset)
+    except (DatasetError, OSError, ValueError):
+        return []
+    if mine is None:
+        return []
+    return [n for n in ds.names() if n != dataset and _own_scored(state, n) and _content_of(state, n) == mine]
+
+
 def heldout_evaluated(state: Path, dataset: str) -> bool:
-    """Whether ``dataset`` has a held-out eval on record: its held-out rows are then fixed."""
-    return _seal_file(state, dataset).exists() or any(
-        e["split"] == "heldout" for e in list_evals(state, dataset))
+    """Whether ``dataset``'s held-out rows have been scored, under this name or another (``twins``): they are then
+    fixed, and so is the grader."""
+    return _own_scored(state, dataset) or bool(twins(state, dataset))
+
+
+def scored_before(state: Path, dataset: str) -> dict[str, Any]:
+    """How often these held-out rows were scored, under every name they have (``twins``): held-out evals saved,
+    by dataset, and each grader they were scored with."""
+    from opentrain.evals.graders import describe
+
+    names = [dataset, *twins(state, dataset)]
+    recs = [r for n in names for r in _records(state, n) if r.get("split") == "heldout" and not _cancelled(r)]
+    graders: list[str] = []
+    for r in recs:
+        d = describe(r.get("grader") or {"type": "judge"})
+        if d not in graders:
+            graders.append(d)
+    return {"evals": len(recs), "datasets": {n: sum(1 for r in recs if r["dataset"] == n) for n in names},
+            "graders": graders}
+
+
+def scored_line(state: Path, dataset: str) -> str:
+    """``scored_before`` in one plain sentence (empty when the rows were never scored)."""
+    s = scored_before(state, dataset)
+    if not s["evals"]:
+        return ""
+    where = ", ".join(f"{n} {k} times" for n, k in s["datasets"].items() if k)
+    return (f"{dataset}'s held-out rows have been scored in {s['evals']} held-out evals ({where}) under "
+            + ("grader " if len(s["graders"]) == 1 else "graders ") + "; ".join(s["graders"]) + ".")
 
 
 def approve_grader(state: Path, dataset: str, spec: dict[str, Any], directory: Path | None) -> None:
@@ -154,8 +228,13 @@ def _seal(state: Path, directory: Path, dataset: str, spec: dict[str, Any],
     scoring = {"inference": settings(inference)} if inference is not None else None
     p.parent.mkdir(parents=True, exist_ok=True)
     try:  # made once: of two evals starting together, one seals and the other is checked against it
+        try:
+            content = Datasets(state).heldout_content(dataset)
+        except (DatasetError, OSError, ValueError):  # the content is a record, never a reason to stop the seal
+            content = None
         with open(p, "x") as f:
-            f.write(json.dumps({"since": time.time(), "grader": now, **({"scoring": scoring} if scoring else {})}))
+            f.write(json.dumps({"since": time.time(), "grader": now, **({"scoring": scoring} if scoring else {}),
+                                **({"content": content} if content else {})}))
         return
     except FileExistsError:
         pass
@@ -405,6 +484,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                               "server's own lines), then run it again; OPENTRAIN_EVAL_STALL and OPENTRAIN_EVAL_DEADLINE "
                               "(seconds) give a slow model longer.")
     results = [f.result() for f in futs]
+    with_groups(state, dataset, rows, results)
     errors = [r for r in results if r.get("error")]
     if errors and len(errors) == len(results):
         raise CompletionError(f"every row failed; first error: {errors[0]['error']}")
@@ -429,6 +509,10 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
     # what an answer costs in tokens (reasoning included): for goals like "same accuracy, fewer tokens"
     summary["mean_tokens"] = round(statistics.fmean(toks), 1) if toks else None
     summary["mean_tokens_passed"] = round(statistics.fmean(passed_toks), 1) if passed_toks else None
+    if any(r.get("groups") for r in results):
+        summary["groups"] = breakdown(results)
+    if split != "train" and (before := scored_before(state, dataset))["evals"]:
+        summary["scored_before"] = before  # these rows' looks so far, under every name they have
     if split == "train" and fingerprint(spec, directory) != conf["grader_fp"]:
         # the grader's code changed while rows were graded: which code gave which verdict is unknown, so none is saved
         raise DatasetError(f"{dataset}'s grader code changed while this eval ran; start it again so every verdict "
@@ -444,9 +528,79 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
               **({"grader_fingerprint": conf["grader_fp"]} if split == "train" else {}),  # the code that graded
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "seconds", "tokens", "error")}
                        | ({"ref": r["ref"]} if "ref" in r else {})
+                       | ({"groups": r["groups"]} if r.get("groups") else {})
                        | ({"reason": r.get("reason")} if not sealed else {}) for r in results]}
     save(state, record, results, sealed=sealed)
     return record
+
+
+def group_fields(state: Path, dataset: str) -> list[str]:
+    """The fields ``dataset`` breaks its scores down by (its ``group_by``), none when it names none."""
+    try:
+        return list(Datasets(state).meta(dataset).get("group_by") or [])
+    except DatasetError:
+        return []
+
+
+def with_groups(state: Path, dataset: str, rows: list[dict[str, Any]], results: list[dict[str, Any]]) -> None:
+    """Put each result's group values (``groups_of`` the dataset's ``group_by`` fields) on it, by row id."""
+    fields = group_fields(state, dataset)
+    if not fields:
+        return
+    by_id = {r["id"]: groups_of(r, fields) for r in rows}
+    for res in results:
+        if by_id.get(res["id"]):
+            res["groups"] = by_id[res["id"]]
+
+
+def breakdown(results: list[dict[str, Any]]) -> dict[str, dict[str, dict[str, Any]]]:
+    """Scores per group: for each field and each of its values, the rows with it, how many were graded, passed,
+    the pass rate and the mean score (graded rows only, as for the whole set). Arithmetic on the rows' own values."""
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for r in results:
+        for field, value in (r.get("groups") or {}).items():
+            g = out.setdefault(field, {}).setdefault(value, {"rows": 0, "graded": 0, "passed": 0, "scores": []})
+            g["rows"] += 1
+            if not r.get("error") and r.get("score") is not None:
+                g["graded"] += 1
+                g["passed"] += int(bool(r.get("passed")))
+                g["scores"].append(r["score"])
+    for field in out.values():
+        for g in field.values():
+            xs = g.pop("scores")
+            g["pass_rate"] = round(g["passed"] / g["graded"], 4) if g["graded"] else None
+            g["mean_score"] = round(statistics.fmean(xs), 4) if xs else None
+    return {f: dict(sorted(v.items())) for f, v in out.items()}
+
+
+def groups_line(groups: dict[str, dict[str, dict[str, Any]]] | None) -> str:
+    """``breakdown`` in one plain sentence (empty without one)."""
+    parts = []
+    for field, values in (groups or {}).items():
+        each = [f"{v} {g['passed']}/{g['graded']} passed" + (f" (mean {g['mean_score']:.3f})"
+                                                             if g.get("mean_score") is not None else "")
+                for v, g in values.items()]
+        parts.append(f"by {field}: " + ", ".join(each))
+    return ("; ".join(parts) + ".") if parts else ""
+
+
+def group_deltas(rec: dict[str, Any], prev: dict[str, Any], common: list[str]) -> str:
+    """Per group, the mean of ``rec`` and of ``prev`` on the rows both graded, and the change: a whole-set mean that
+    holds still can hide one group falling and another rising. Groups as ``rec``'s rows have them."""
+    a, b = _graded(rec), _graded(prev)
+    cells: dict[tuple[str, str], list[str]] = {}
+    for i in common:
+        for field, value in (a[i].get("groups") or b[i].get("groups") or {}).items():
+            cells.setdefault((field, value), []).append(i)
+    if not cells:
+        return ""
+    parts: dict[str, list[str]] = {}
+    for (field, value), ids in sorted(cells.items()):
+        ma = statistics.fmean(a[i]["score"] for i in ids)
+        mb = statistics.fmean(b[i]["score"] for i in ids)
+        parts.setdefault(field, []).append(f"{value} {mb:.3f} -> {ma:.3f} ({ma - mb:+.3f}, {len(ids)} rows)")
+    return " By group, " + prev["target"] + " -> " + rec["target"] + ": " + "; ".join(
+        f"{field}: " + ", ".join(each) for field, each in parts.items()) + "."
 
 
 def save(state: Path, record: dict[str, Any], results: list[dict[str, Any]], *, sealed: bool) -> None:
@@ -909,7 +1063,7 @@ def compare_paired(rec: dict[str, Any], prev: dict[str, Any], label: str | None 
                  "those rows, not the whole set.")
     return (f"Against {other} on the {len(common)} {what} both graded, with the same grader and settings: "
             f"{gain:+.3f} mean ({up['fixed']} rows better, {up['regressed']} worse{mixed}), two-sided p {p:.2f}: "
-            f"{verdict}.{cover} " + noise_hint(len(common), base, abs(gain), what, "more rows, or a bigger check "
+            f"{verdict}.{cover}{group_deltas(rec, prev, common)} " + noise_hint(len(common), base, abs(gain), what, "more rows, or a bigger check "
                                                "set built from the training data, would tell them apart",
                                                diffs=[x - y for x, y in zip(ca, cb)], usd_per_row=_per_row(rec, prev))
             + ".")

@@ -114,3 +114,77 @@ def said(ov: dict[str, Any] | None) -> str:
         return f" None of the {ov['of']} rows overlap {where}."
     return (f" {ov['rows']} of the {ov['of']} rows overlap {where}: {ov['exact']} with the same prompt, "
             f"{ov['near']} near-duplicates; the score on them is not a score on unseen inputs.")
+
+
+def _source(row: dict[str, Any]) -> str | None:
+    """Where a row came from (its ``provenance``, without the model that wrote it) in a few words, or None."""
+    p = {k: v for k, v in (row.get("provenance") or {}).items() if k != "teacher"}
+    return ", ".join(f"{k} {v}" for k, v in sorted(p.items())) or None
+
+
+def _labellers(row: dict[str, Any]) -> set[str]:
+    """The models (or agents) that wrote the row's reference: the teacher that generated it, and each labelling."""
+    out = {str(x["by"]) for x in row.get("labels") or [] if isinstance(x, dict) and x.get("by")}
+    if (row.get("provenance") or {}).get("teacher"):
+        out.add(str(row["provenance"]["teacher"]))
+    return out
+
+
+def provenance_for_eval(state: Path, rec: dict[str, Any], training_file: Path) -> dict[str, Any] | None:
+    """Where the eval's rows and the training rows came from, as the datasets record it now (each row's
+    ``provenance`` and labelling history): the sources and the labelling models both sides share. Facts about the
+    two sets, never a verdict; None when neither side records any. The training rows are the ones the training
+    set's manifest names."""
+    try:
+        manifest = json.loads((training_file.parent / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return None
+    built, ids = manifest.get("dataset"), manifest.get("rows") or []
+    ds = Datasets(state)
+    by_name: dict[str, dict[str, dict[str, Any]]] = {}
+
+    def row(name: str, rid: str) -> dict[str, Any] | None:
+        if name not in by_name:
+            try:
+                by_name[name] = {r["id"]: r for r in ds.rows(name)}
+            except Exception:  # noqa: BLE001 - a dataset gone since: its rows say nothing now
+                by_name[name] = {}
+        return by_name[name].get(rid)
+
+    train = [r for i in ids if isinstance(i, str) and built
+             for r in [row(built, i) or (row(*i.split("/", 1)) if "/" in i else None)] if r is not None]
+    want = {r["id"] for r in rec.get("rows") or []}
+    pool = ds.heldout_rows(rec["dataset"]) if rec["split"] == "heldout" else ds.rows(rec["dataset"])
+    test = [r for r in pool if r["id"] in want]
+    t_src = {s for s in map(_source, train) if s}
+    e_src: dict[str, int] = {}
+    for r in test:
+        if (s := _source(r)) is not None:
+            e_src[s] = e_src.get(s, 0) + 1
+    t_lab = set().union(*map(_labellers, train)) if train else set()
+    e_lab = set().union(*map(_labellers, test)) if test else set()
+    if not (t_src or e_src or t_lab or e_lab):
+        return None
+    shared = sorted(set(e_src) & t_src)
+    return {"eval_rows": len(test), "training_rows_read": len(train),
+            "eval_sources": e_src, "training_sources": sorted(t_src),
+            "shared_sources": {s: e_src[s] for s in shared},
+            "eval_labellers": sorted(e_lab), "training_labellers": sorted(t_lab),
+            "shared_labellers": sorted(e_lab & t_lab)}
+
+
+def provenance_said(pv: dict[str, Any] | None) -> str:
+    """``provenance_for_eval`` in plain sentences (empty without one)."""
+    if not pv:
+        return ""
+    out = []
+    if pv["shared_sources"]:
+        n = sum(pv["shared_sources"].values())
+        out.append(f" {n} of the {pv['eval_rows']} eval rows come from a source the training rows also come from ("
+                   + "; ".join(pv["shared_sources"]) + ").")
+    elif pv["eval_sources"] and pv["training_sources"]:
+        out.append(" The eval rows and the training rows record no source in common.")
+    if pv["shared_labellers"]:
+        out.append(" The eval rows' references and the training rows' were both written by "
+                   + ", ".join(pv["shared_labellers"]) + ".")
+    return "".join(out)
