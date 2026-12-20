@@ -410,6 +410,10 @@ def early_note(job: dict[str, Any], now: float | None = None) -> str | None:
     else:
         parts.append("the planned total of steps is not in its output, so no finish time")
     parts += [w["text"] for w in loss_notes(job)]
+    from opentrain.kernel.job_facts import fallback_note
+
+    if said := fallback_note(job):  # what its speed is measured on: transformers' own words, read from the log
+        parts.append(said)
     return "; ".join(parts)
 
 
