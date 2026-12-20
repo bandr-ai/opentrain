@@ -189,12 +189,13 @@ def _long_chat(live, name, n=9):
     return p.services["runner"], s["id"]
 
 
-def test_a_summary_from_a_model_that_only_thinks_uses_its_reasoning(live):
+def test_a_model_that_only_thinks_gets_a_summary_from_the_transcript_not_its_musing(live):
     r, sid = _long_chat(live, "cost_thinker")
     thinker = _Thinker()
     _on_loop(r, r.compact(sid, thinker, "scripted/cost_thinker"))
     assert thinker.requests[0].reasoning == "low" and thinker.requests[0].max_tokens >= 16_000
-    assert "THOUGHT SUMMARY" in r.history(sid)[0]["content"][0]["text"]
+    head = r.history(sid)[0]["content"][0]["text"]
+    assert "THOUGHT SUMMARY" not in head and "written from the transcript" in head and "m1" in head
 
 
 def test_a_compaction_with_no_summary_at_all_is_written_from_the_transcript(live):
@@ -227,6 +228,52 @@ def test_a_low_thinking_request_asks_the_provider_for_little_reasoning():
     assert "reasoning_effort" not in prov.request(llm.Request(model="m2", system="s", messages=[]))[0]
     assert "thinking" not in _params(llm.Request(model="claude-opus-5-5", system="s", messages=[], reasoning="low"))
     assert "thinking" in _params(llm.Request(model="claude-opus-5-5", system="s", messages=[]))
+
+
+def test_only_an_error_naming_reasoning_effort_turns_the_setting_off():
+    from aiohttp import web
+
+    from opentrain.kernel.engines.openai_compat import OpenAICompatProvider
+
+    bodies: list[dict] = []
+
+    async def completions(request):
+        body = await request.json()
+        bodies.append(body)
+        if body["model"] == "long":
+            return web.json_response({"error": "maximum context length exceeded"}, status=400)
+        if "reasoning_effort" in body:
+            return web.json_response({"error": "unknown parameter: reasoning_effort"}, status=400)
+        resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await resp.prepare(request)
+        await resp.write(b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+        return resp
+
+    async def run():
+        app = web.Application()
+        app.router.add_post("/chat/completions", completions)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        prov = OpenAICompatProvider("x", f"http://127.0.0.1:{port}", None)
+        try:
+            ok = [e async for e in prov.stream(llm.Request(model="m", system="s", messages=[], reasoning="low"))]
+            try:
+                [e async for e in prov.stream(llm.Request(model="long", system="s", messages=[], reasoning="low"))]
+                err = None
+            except llm.ProviderError as exc:
+                err = exc
+            return prov, ok, err
+        finally:
+            await runner.cleanup()
+
+    prov, ok, err = asyncio.run(run())
+    assert [e.text for e in ok if isinstance(e, llm.Delta)] == ["ok"] and "m" in prov.no_effort
+    assert err is not None and "context length" in str(err) and err.status == 400
+    assert "long" not in prov.no_effort  # a context-length 400 leaves the setting on for next time
+    assert len(bodies) == 3
 
 
 # ---------------------------------------------------------------- runaway control

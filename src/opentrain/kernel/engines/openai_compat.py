@@ -113,8 +113,13 @@ class OpenAICompatProvider:
                     body, headers = self.request(req, pictures=False)
                     r = await s.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
                 if "reasoning_effort" in body and r.status in (400, 422):
-                    # A model or endpoint that takes no reasoning-effort setting: send again without it.
+                    # Only an error that names the setting means the model takes none: send again without it and
+                    # remember. Any other 400 (too long a context, a bad message) is surfaced as it is.
+                    text = (await r.text())[:500]
                     r.release()
+                    if "reasoning" not in text.lower():
+                        raise ProviderError(f"{self.id} HTTP {r.status}: {text}", retryable=r.status in RETRY,
+                                            status=r.status)
                     self.no_effort.add(req.model)
                     body, headers = self.request(req, pictures=req.model not in self.blind)
                     r = await s.post(f"{self.base_url}/chat/completions", json=body, headers=headers)

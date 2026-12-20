@@ -1466,17 +1466,15 @@ class Runner:
     async def _summarise(provider: Any, req: llm.Request, model: llm.Model,
                          spent: llm.Usage) -> tuple[str, str]:
         """One summary call, tried again once if it fails or comes back empty. Returns the summary and, when there
-        is none, why. A model that spends its whole answer thinking still gives a summary: its reasoning text is
-        used when the answer text is empty. What every try cost is added to ``spent``."""
-        why, best = "", ""
+        is none, why. Reasoning text is never taken as the summary (it may be musing, not a summary): with no answer
+        text the caller writes one from the transcript (``_digest``). What every try cost is added to ``spent``."""
+        why = ""
         for _ in range(SUMMARY_TRIES):
-            text, thought, usage, finish, failed = "", "", None, None, ""
+            text, usage, finish, failed = "", None, None, ""
             try:
                 async for ev in provider.stream(req):
                     if isinstance(ev, llm.Delta):
                         text += ev.text
-                    elif isinstance(ev, llm.Reasoning):
-                        thought += ev.text
                     elif isinstance(ev, llm.Usage):
                         usage = ev
                     elif isinstance(ev, llm.Finish):
@@ -1493,12 +1491,10 @@ class Runner:
                 failed = finish.error or "the model returned an error"
             if not failed and text.strip():
                 return text, ""
-            if not failed and len(thought.strip()) > len(best):
-                best = thought.strip()
             why = failed or "the summary came back empty"
             if failed and req.reasoning:  # the next try asks plainly, in case the thinking setting was the trouble
                 req = dataclasses.replace(req, reasoning="")
-        return (best, "") if best else ("", why)
+        return "", why
 
     def _standing(self, sid: str) -> str:
         """What holds for the whole chat, stated above a summary: its goal and its plan as it stands."""
