@@ -281,7 +281,12 @@ def research_price(ctx, base_model: str | None = None, rows: int | None = None, 
     is spent, and it needs no recipe: research prices scale before the recipe picks one."""
     from opentrain.kernel import costs
     from opentrain.recipes.backends.modal_backend import RATES, rate
+    from opentrain.recipes.defaults import ALIASES, METHODS, canonical
 
+    method = canonical(method or "sft")
+    if base_model and rows and method not in METHODS:
+        raise ToolError(f"method {method!r} is not one OpenTrain prices: one of {', '.join(METHODS)} (also "
+                        f"{', '.join(f'{a} for {m}' for a, m in ALIASES.items())})")
     missing = ([k for k, v in (("tokens_per_row", tokens_per_row), ("epochs", epochs)) if not v]
                if base_model and rows else []) + (["max_tokens"] if teacher and generate_rows and not max_tokens else [])
     if missing:  # a quote at a size nobody chose is no price: the agent states every number it prices
@@ -289,6 +294,13 @@ def research_price(ctx, base_model: str | None = None, rows: int | None = None, 
     out: dict[str, Any] = {"gpu_usd_per_hour": {g: round(rate(g) * 3600, 2) for g in RATES}}
     if base_model and rows:
         out["train"] = _train_price(base_model, int(rows), int(tokens_per_row), method, int(epochs), gpu)
+        seen = costs.measured_for(ctx.project, method, base_model)
+        for o in out["train"].get("options") or []:  # each GPU's quote says what it stands on
+            here = {costs.name(u, r.get("title")): r for u, r in seen.items() if u.split(costs.SEP)[3] == o["gpu"]}
+            o["source"] = ("formula; what jobs of this method, model and GPU cost here (at their own sizes) is in "
+                           "measured_here" if here else "formula, not measured")
+            if here:
+                o["measured_here"] = here
     if teacher and generate_rows:
         from opentrain.kernel.tools.data import usd_estimate
 
@@ -296,7 +308,7 @@ def research_price(ctx, base_model: str | None = None, rows: int | None = None, 
         out["generate"] = {"teacher": teacher, "rows": int(generate_rows), "max_tokens": int(max_tokens),
                            "usd": usd, **({"note": "no list price for this model: it cannot be priced before it runs"}
                                           if usd is None else {})}
-    out["measured_here"] = {costs.name(u): r for u, r in costs.measured(ctx.project).items()}
+    out["measured_here"] = {costs.name(u, r.get("title")): r for u, r in costs.measured(ctx.project).items()}
     if base_model:
         from opentrain.recipes import measured
 

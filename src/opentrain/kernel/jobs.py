@@ -158,15 +158,19 @@ class JobContext:
         """Extra facts on the job record (which model server it used, for its bill)."""
         self.jobs.store.update("job", self.job_id, fields)
 
-    def meter(self, usd_per_second: float) -> Any:
-        """Keep the job's cost current while it runs: GPU time so far at ``usd_per_second``. Returns a
-        function that stops the meter."""
+    def meter(self, usd_per_second: float | Callable[[], tuple[float, str] | None]) -> Any:
+        """Keep the job's cost current while it runs: GPU time so far at ``usd_per_second``, or what a function
+        says it has cost so far and where that figure comes from (None: nothing to show yet). Returns a function
+        that stops the meter."""
         stop = threading.Event()
         t0 = time.time()
 
         def tick() -> None:
             while not stop.wait(20):
-                self.cost(usd_per_second * (time.time() - t0))
+                if not callable(usd_per_second):
+                    self.cost(usd_per_second * (time.time() - t0))
+                elif (got := usd_per_second()) is not None:
+                    self.cost(*got)
 
         threading.Thread(target=tick, daemon=True).start()
         return stop.set
@@ -227,7 +231,10 @@ class Jobs:
     def _settle_holds(self, j: dict[str, Any]) -> dict[str, Any]:
         """A local job ended by a restart leaves no hold open: what it reserved inside (serving, sampling
         attempts) is settled at what it held, the most it could have spent, since what it used is unknown.
-        A command's own reservation is settled at its estimate once its process ran, else given back."""
+        A command's own reservation is settled at what it used up to the restart once its process ran
+        (``command.booked_after_restart``: its metered containers, else its run time, pending its bill), else
+        given back."""
+        source = "estimate"
         try:
             from opentrain.kernel.spend import Ledger
 
@@ -235,14 +242,18 @@ class Jobs:
             held = ledger.settle_job(j["id"])
             if rid := j.get("reservation"):
                 if j.get("pid"):
-                    ledger.settle(rid, float(j.get("estimate_usd") or 0.0))
-                    held += float(j.get("estimate_usd") or 0.0)
-                else:
-                    ledger.release(rid)
+                    from opentrain.kernel.tools.command import PENDING, booked_after_restart
+
+                    usd, source, how = booked_after_restart(j, self.dir / f"{j['id']}.log")
+                    ledger.settle(rid, usd, estimate=source != PENDING, pending=source == PENDING)
+                    held += usd
+                    self.append_log(j["id"], f"booked ${usd:.2f} after the restart: {how}")
+                    return {"cost_usd": round(held, 4), "cost_source": source}
+                ledger.release(rid)
         except Exception:  # noqa: BLE001 - a broken Trainfile must not stop the server starting
             log.exception("could not settle the spend held by job %s", j["id"])
             return {}
-        return {"cost_usd": round(held, 4), "cost_source": "estimate"} if held > (j.get("cost_usd") or 0) else {}
+        return {"cost_usd": round(held, 4), "cost_source": source} if held > (j.get("cost_usd") or 0) else {}
 
     def _resume(self, j: dict[str, Any]) -> bool:
         """A command job whose processes outlived the server is followed again, not marked failed."""
@@ -381,15 +392,36 @@ class Jobs:
                 except Exception:  # noqa: BLE001 - a failed look is tried again next time
                     log.exception("watching job %s failed", job["id"])
 
+        used: set[str] = set()
+        used_lock = threading.Lock()
+
+        def served(app: str) -> None:
+            """A model server the job sends requests to: recorded on the job when first used (a restart keeps it),
+            so its bill is split among the jobs that used it."""
+            with used_lock:
+                if app in used:
+                    return
+                used.add(app)
+                j = self.store.get("job", job["id"]) or {}
+                self.store.update("job", job["id"], {"serving_apps": sorted(used),
+                                                     **({} if j.get("serving_app") else {"serving_app": app})})
+
         def work() -> None:
-            from opentrain.kernel.progress import Cancelled, observing, reporting, serving_notes, working_for
+            from opentrain.kernel.progress import (
+                Cancelled,
+                observing,
+                reporting,
+                serving_apps,
+                serving_notes,
+                working_for,
+            )
 
             servers: list[str] = []
             try:
                 # deep waits (a GPU starting) can see a cancel; servers it used are named at the end; what the
                 # job records (attempts, scores) belongs to its chat
                 with (reporting(ctx.log, ctx.cancel_event.is_set), serving_notes() as servers,
-                      working_for(session_id, job["id"]), observing(ctx.observe)):
+                      working_for(session_id, job["id"]), observing(ctx.observe), serving_apps(served)):
                     result = fn(ctx)
                 state, err = "succeeded", None
             except (JobCancelled, Cancelled):
@@ -719,6 +751,14 @@ class Jobs:
                 guess = " (an estimate" + (": nothing measured it, so the whole estimate is counted" if fixed else
                                            ": its run time at a GPU price; the provider's bill replaces it once it "
                                            "can be read") + ")"
+            elif j.get("cost_source") == "metered":
+                guess = (" (measured here: its Modal containers' time at their GPUs' list price; the provider's bill "
+                         "replaces it once it can be read)")
+            elif j.get("cost_source") == "pending":
+                fixed = j.get("estimate_usd") and not j.get("usd_per_hour") and not j.get("expected_minutes")
+                guess = (" (not measured: " + ("its whole estimate" if fixed else
+                                               "its run time at the rate given or its quote implies")
+                         + ", held until the provider's bill is read)")
             lines.append(f"Cost: ${j['cost_usd']:.2f}{guess}")
         lines += self._cost_lines(j)
         if (self.store.get("session", sid).get("metadata") or {}).get("outside"):

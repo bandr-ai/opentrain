@@ -20,7 +20,7 @@ from opentrain.data.datasets import KAGGLE_FILETYPES
 from opentrain.kernel.jobs import JobContext
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
 from opentrain.kernel.tools.train import _plan_link, _plan_step
-from opentrain.recipes.defaults import METHODS
+from opentrain.recipes.defaults import METHODS, canonical
 from opentrain.recipes.fit import NAMES
 
 
@@ -1526,7 +1526,7 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
 
     t = chat_training(ctx)  # the designed recipe's method and settings are this run's, unless the call says otherwise
     refuse_custom(t, method, name)
-    method = method or (t.get("method") if t.get("method") in METHODS else None)
+    method = canonical(method) or (canonical(t.get("method")) if canonical(t.get("method")) in METHODS else None)
     if (method or recipe_for(ctx, name, None, settings)["method"]) == "prompt":
         p = with_design(recipe_for(ctx, name, "prompt", settings), t)  # the recipe's budget, models: then the call's
         designed = {k: v for k, v in (p.get("extra") or {}).items() if k in (t.get("settings") or {})}
@@ -2143,7 +2143,7 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
                    settings: dict[str, Any] | None = None) -> Any:
     """The recipe, with any overrides you plan to pass to dataset_train applied, priced as it would run."""
     t = chat_training(ctx)
-    method = method or (t.get("method") if t.get("method") in METHODS else None)
+    method = canonical(method) or (canonical(t.get("method")) if canonical(t.get("method")) in METHODS else None)
     r = with_design(recipe_for(ctx, name, method, settings), t)
     dr, origin = data_recipe_for(ctx)
     r = {**r, "data_recipe": {**dr.to_dict(), "hash": dr.hash(), "from": origin}}

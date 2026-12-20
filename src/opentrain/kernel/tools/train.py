@@ -1903,6 +1903,9 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     designed, unused = None, []
     asked = {k: v for k, v in (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate),
                                ("batch_size", batch_size)) if v is not None}  # what the call itself set
+    from opentrain.recipes.defaults import canonical
+
+    method = canonical(method)
     if method is None:  # `run train` itself: the chat's designed recipe is what trains (run dataset passes its own)
         from opentrain.kernel.tools.data import chat_training, designed_args, refuse_custom
         from opentrain.recipes.defaults import METHODS
@@ -2803,6 +2806,9 @@ def tools() -> list[Tool]:
                                  "gave a time or money limit up front, or as a hang guard on unpaid work. Leave it "
                                  "out otherwise: paid work runs until the person says stop"},
              "cost_source": {"type": "string", "description": "who bills it (modal, litellm, openai…)"},
+             "method": {"type": "string", "description": "the training method the command runs, when it trains "
+                        "(sft, rl or grpo, opd, rejection…): its measured cost is kept with jobs of the same method, "
+                        "model and GPU"},
              "progress_regex": {"type": "string"}, "progress_files": {"type": "string"}, "total": {"type": "integer"},
              "attach_pid": {"type": "integer"}, "log_path": {"type": "string"}, "cancel_command": {"type": "string"},
              "output_dir": {"type": "string", "description": "where a training script saves its weights or adapter: "

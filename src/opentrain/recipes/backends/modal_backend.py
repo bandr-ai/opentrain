@@ -1631,9 +1631,10 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
                 cur = d[base]
                 _gpu_of[base] = cur.get("gpu") or gpus
     from opentrain.kernel import settings
-    from opentrain.kernel.progress import note_server
+    from opentrain.kernel.progress import note_app, note_server
     from opentrain.recipes.models import request_extra
 
+    note_app(app_name(base))  # the job using it carries it, so the server's bill (cold start, idle tail) is its
     idle = int(settings.get("serve_scaledown_seconds"))
     note_server(f"the {base} server on Modal stays up {idle // 60} min {idle % 60} s after its last request, then "
                 f"scales to zero (up to ${rate(_gpu_of[base]) * 3600:.2f}/h while up; the setting serve_scaledown_seconds sets the "

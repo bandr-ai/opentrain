@@ -6,8 +6,10 @@ labelled). From them come per-unit rates (a training run, an eval, 1k generated 
 short lines the agent sees in a job's result, only when they apply:
 
 - ``buys_line``: the measured rates and what is left buys at them (or, with no limit, what the next run costs),
-  and whether the best of a one-setting sweep is at the edge of the values tried. A training run's rate is per
-  base model and GPU: a run of another model or on another GPU is "not measured", never averaged in.
+  and whether the best of a one-setting sweep is at the edge of the values tried. A training run's rate, and a
+  command job's, is per method (``defaults.canonical``: grpo is rl), base model and GPU: a run of another method,
+  model or GPU is "not measured", never averaged in. A command job that states no method is kept with reruns of
+  the same command only. A job held at its estimate because nothing measured it (``pending``) is no rate.
 - ``batch_line``: after the first small batch of a data job, its rate and what the recipe's full size would cost
   and take at it; after a smoke run, its measured pace.
 - ``measured``: the rates themselves, for `research price`.
@@ -51,41 +53,70 @@ def _rows(j: dict[str, Any]) -> tuple[str, int] | None:
 def _gpu(j: dict[str, Any]) -> str:
     from opentrain.recipes.hardware import gpu_key
 
+    if j.get("metered_gpu"):  # what Modal said its containers ran on (kernel.metering)
+        return str(j["metered_gpu"])
     rt = j.get("runtime") if isinstance(j.get("runtime"), dict) else {}
     g = rt.get("device") or rt.get("gpu") or j.get("gpu")
     g = g[0] if isinstance(g, list) and g else g
     return gpu_key(str(g)) or str(g) if g else "?"
 
 
-def run_unit(base_model: str | None, gpu: str | None) -> str:
-    """The unit a training run's rate is kept under: one per base model and GPU."""
-    return f"run:{base_model or '?'}:{gpu or '?'}"
+SEP = "|"
+
+
+def _method(j: dict[str, Any]) -> str | None:
+    from opentrain.recipes.defaults import canonical
+
+    m = j.get("method") or (j.get("settings") or {}).get("method") if isinstance(j.get("settings"), dict) \
+        else j.get("method")
+    return canonical(m) if m else None
+
+
+def run_unit(base_model: str | None, gpu: str | None, method: str | None = None) -> str:
+    """The unit a training run's rate is kept under: one per method, base model and GPU."""
+    from opentrain.recipes.defaults import canonical
+
+    return SEP.join(("run", canonical(method) or "sft", base_model or "?", gpu or "?"))
+
+
+def command_unit(method: str | None, base_model: str | None, gpu: str | None, same: str | None = None) -> str:
+    """A command job's unit: per method, base model and GPU when it states a method; else reruns of the same
+    command (``same``: its fingerprint) only."""
+    from opentrain.recipes.defaults import canonical
+
+    if method:
+        return SEP.join(("command", canonical(method), base_model or "?", gpu or "?"))
+    return SEP.join(("command", "", same or "?", gpu or "?"))
 
 
 def _unit(j: dict[str, Any]) -> str | None:
-    if j.get("state") != "succeeded":
-        return None
+    if j.get("state") != "succeeded" or j.get("cost_source") == "pending":
+        return None  # held at its estimate, nothing measured it: not a rate
     kind = j.get("kind")
     if kind in RUN_KINDS:
-        return "smoke" if j.get("smoke") else run_unit(j.get("base_model"), _gpu(j))
+        return "smoke" if j.get("smoke") else run_unit(j.get("base_model"), _gpu(j), _method(j) or "sft")
     if kind in SCORED_KINDS:
         return "eval"
     if kind in DATA_KINDS and (rows := _rows(j)) and rows[1] > 0:
         return f"rows:{rows[0]}"
     if kind == "command" and (j.get("cost_usd") or 0) > 0:
-        return "command"
+        return command_unit(_method(j), j.get("base_model") or j.get("design_base_model"), _gpu(j),
+                            j.get("fingerprint") or j.get("title"))
     return None
 
 
 def measured(project: Any) -> dict[str, dict[str, Any]]:
-    """Per unit (``run:<base model>:<GPU>``, ``smoke``, ``eval``, ``command``, ``rows:generated``, ``rows:labelled``)
-    the median cost and minutes of the newest ``RECENT`` finished jobs of this project, and how many there were.
-    Rows are per 1k."""
+    """Per unit (``run|<method>|<base model>|<GPU>``, ``command|<method>|<base model>|<GPU>``, ``smoke``,
+    ``eval``, ``rows:generated``, ``rows:labelled``) the median cost and minutes of the newest ``RECENT`` finished
+    jobs of this project, and how many there were. Rows are per 1k."""
     out: dict[str, list[tuple[float, float | None]]] = {}
+    titles: dict[str, str] = {}
     for j in project.store.find("job", newest_first=True):
         u = _unit(j)
         if not u or len(out.get(u, [])) >= RECENT:
             continue
+        if u.startswith("command" + SEP + SEP):
+            titles.setdefault(u, str(j.get("title") or "")[:60])
         usd, mins = float(j.get("cost_usd") or 0.0), _minutes(j)
         if u.startswith("rows:"):
             n = _rows(j)[1]  # type: ignore[index]
@@ -95,20 +126,45 @@ def measured(project: Any) -> dict[str, dict[str, Any]]:
     for u, xs in out.items():
         ms = [m for _, m in xs if m is not None]
         rates[u] = {"usd": round(statistics.median(x for x, _ in xs), 4),
-                    "minutes": round(statistics.median(ms), 1) if ms else None, "jobs": len(xs)}
+                    "minutes": round(statistics.median(ms), 1) if ms else None, "jobs": len(xs),
+                    **({"title": titles[u]} if u in titles else {})}
     return rates
 
 
-NAMES = {"eval": "an eval", "command": "a command job", "rows:generated": "1k generated rows",
-         "rows:labelled": "1k labelled rows", "smoke": "a smoke run"}
-ORDER = ("command", "eval", "rows:generated", "rows:labelled")
+def measured_for(project: Any, method: str | None, base_model: str | None, gpu: str | None = None
+                 ) -> dict[str, dict[str, Any]]:
+    """The measured rates of training runs and command jobs of ``method`` on ``base_model`` (on ``gpu``, or on
+    each GPU measured), by unit name: what a quote for that work can stand on. Empty when none ran here."""
+    from opentrain.recipes.defaults import canonical
+
+    m = canonical(method)
+    out = {}
+    for u, r in measured(project).items():
+        parts = u.split(SEP)
+        if len(parts) == 4 and parts[0] in ("run", "command") and parts[1] == m and parts[2] == base_model \
+                and (gpu is None or parts[3] == gpu):
+            out[u] = r
+    return out
 
 
-def name(u: str) -> str:
-    if u.startswith("run:"):
-        _, model, gpu = u.split(":", 2)
-        return f"a training run of {model} on {gpu}"
+NAMES = {"eval": "an eval", "rows:generated": "1k generated rows", "rows:labelled": "1k labelled rows",
+         "smoke": "a smoke run"}
+ORDER = ("eval", "rows:generated", "rows:labelled")
+
+
+def name(u: str, title: str | None = None) -> str:
+    parts = u.split(SEP)
+    if len(parts) == 4 and parts[0] == "run":
+        return f"a training run ({parts[1]}) of {parts[2]} on {parts[3]}"
+    if len(parts) == 4 and parts[0] == "command":
+        if parts[1]:
+            return f"a command job ({parts[1]}) of {parts[2]} on {parts[3]}"
+        return f"a rerun of the command job \"{title or parts[2]}\" on {parts[3]}"
     return NAMES.get(u, u)
+
+
+def _gpu_of(u: str) -> str:
+    return u.split(SEP)[3]
 
 
 def _usd(x: float) -> str:
@@ -122,7 +178,8 @@ def _mins(m: float | None) -> str:
 
 
 def _rate_text(u: str, r: dict[str, Any]) -> str:
-    return f"{name(u)} ≈ {_usd(r['usd'])}{_mins(r['minutes'])} ({r['jobs']} job{'s' if r['jobs'] != 1 else ''})"
+    return (f"{name(u, r.get('title'))} ≈ {_usd(r['usd'])}{_mins(r['minutes'])} "
+            f"({r['jobs']} job{'s' if r['jobs'] != 1 else ''})")
 
 
 def _chat(project: Any, sid: str) -> str:
@@ -152,15 +209,15 @@ def buys_line(project: Any, sid: str) -> str:
     from opentrain.kernel.spend import chat_run_id, chat_summary, limit
 
     rates = measured(project)
-    runs = sorted(u for u in rates if u.startswith("run:"))
-    shown = runs + [u for u in ORDER if u in rates]
+    runs = sorted(u for u in rates if u.startswith("run" + SEP))
+    shown = runs + sorted(u for u in rates if u.startswith("command" + SEP)) + [u for u in ORDER if u in rates]
     if not shown:
         return ""
     parts = [MARK + "; ".join(_rate_text(u, rates[u]) for u in shown)]
     cap = limit(project.state, chat_run_id(project, sid))
     spent = chat_summary(project, sid)["total_usd"]
     model = _chat_model(project, sid)
-    mine = [u for u in runs if model and u.startswith(f"run:{model}:")]
+    mine = [u for u in runs if model and u.split(SEP)[2] == model]
     if cap is None:
         if mine:
             parts.append("No spend limit; the next " + "; ".join(
@@ -169,7 +226,8 @@ def buys_line(project: Any, sid: str) -> str:
             parts.append("No spend limit")
     else:
         left = max(0.0, cap - spent)
-        more = [f"{int(left // rates[u]['usd'])} more on {u.split(':', 2)[2]}" for u in mine if rates[u]["usd"] > 0]
+        more = [f"{int(left // rates[u]['usd'])} more ({u.split(SEP)[1]}) on {_gpu_of(u)}" for u in mine
+                if rates[u]["usd"] > 0]
         parts.append(f"${left:.2f} left" + (f" ≈ {', '.join(more)} (runs of {model})" if more else
                                             f"; a run of {model}: not measured here" if model else ""))
     if edge := edge_note(project, sid):
