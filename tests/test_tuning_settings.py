@@ -91,3 +91,17 @@ def test_unsloth_runner_rl_keeps_trl_defaults_unless_set():
     assert "warmup_steps" not in a and "lr_scheduler_type" not in a
     b = u.args({"method": "rl", "learning_rate": 5e-6, "lora_rank": 8, "extra": {"warmup": 0.1}})
     assert b["warmup_steps"] == 0.1
+
+
+def test_a_value_the_loop_cannot_take_is_named_back_not_marked_applied():
+    """"3%" for warmup would crash on the GPU after its start was paid: the check names it, and so does launch."""
+    import pytest
+
+    from opentrain.kernel.plugs import TrainSpec
+    from opentrain.recipes.frameworks import check
+
+    r = fit({"method": "sft", "settings": {"warmup": "3%", "lora_alpha": "2r", "weight_decay": 0.01}},
+            "Qwen/Qwen3-4B", "modal", look=False)
+    assert {x["setting"] for x in r["not_applied"]} == {"warmup", "lora_alpha"} and r["applied"]["weight_decay"] == 0.01
+    with pytest.raises(ValueError, match="warmup is a number"):
+        check(TrainSpec(base_model="m", data=Path("d"), framework="unsloth", extra={"warmup": "3%"}), "modal")

@@ -259,6 +259,10 @@ def check(spec: TrainSpec, trainer: str) -> Capabilities:
                          + (f" (it applies {', '.join(applied)})" if applied else "")
                          + ("; leave it out, or train where it applies: " + ", ".join(elsewhere) if elsewhere else
                             f"; leave it out (no trainer applies it for {spec.method})"))
+    from opentrain.recipes.backends.runtime import TUNING, tuning_problem
+
+    if bad := [w for k in TUNING if (w := tuning_problem(k, (spec.extra or {}).get(k)))]:
+        raise ValueError(f"{who}: " + "; ".join(bad))
     if _set((spec.extra or {}).get("lora_target")):
         _, why = lora_target_fit(spec.extra["lora_target"], name)
         if why:

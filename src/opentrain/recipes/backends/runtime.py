@@ -477,6 +477,33 @@ TUNING = ("lora_alpha", "lora_dropout", "warmup", "lr_scheduler", "weight_decay"
 Hugging Face loop OpenTrain runs on a GPU applies (``tuning``), under these names. One left out keeps the loop's
 own default."""
 
+NUMERIC_TUNING = ("lora_alpha", "lora_dropout", "warmup", "weight_decay", "max_grad_norm")
+
+
+def tuning_problem(key: str, value: Any) -> str | None:
+    """Why the loops cannot take ``value`` for tuning setting ``key`` (None when they can): checked before a job
+    starts, so a value such as "3%" is named back instead of failing on the GPU after its start is paid for. A
+    schedule name is checked against transformers' own list when transformers is installed here."""
+    if value in (None, ""):
+        return None
+    if key in NUMERIC_TUNING:
+        if isinstance(value, bool):
+            return f"{key} is a number"
+        try:
+            x = float(value)
+        except (TypeError, ValueError):
+            return f"{key} is a number (got {value!r})"
+        return f"{key} cannot be negative" if x < 0 else None
+    if key == "lr_scheduler":
+        try:
+            from transformers import SchedulerType
+        except Exception:  # noqa: BLE001 - not installed here: the GPU checks it
+            return None
+        names = [s.value for s in SchedulerType]
+        return None if str(value) in names else f"lr_scheduler is one of transformers' names: {', '.join(names)}"
+    return None
+
+
 def tuning(extra: dict[str, Any] | None, rank: int, *, weight_decay: float = 0.0,
            optim: str | None = None) -> dict[str, Any]:
     """The recipe's tuning settings as a loop applies them, each one it did not set at the loop's default:

@@ -108,7 +108,12 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
                 out["applied"][k] = got
             continue
         if k in applies:
-            out["applied"][k] = value
+            from opentrain.recipes.backends.runtime import tuning_problem
+
+            if why := tuning_problem(k, value):
+                out["not_applied"].append({"setting": key, "value": value, "why": why})
+            else:
+                out["applied"][k] = value
             continue
         where = [f"{c.framework}@{c.trainer}" for c in F.everywhere()
                  if method in c.methods and k in c.options.get(method, ()) and (c.trainer, c.framework) != (trainer, fw)
