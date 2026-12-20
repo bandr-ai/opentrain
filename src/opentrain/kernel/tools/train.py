@@ -310,7 +310,32 @@ def work_end(ctx: ToolContext, reason: str) -> Any:
         out = worklist.end(ctx.project, ctx.session_id, reason)
     except worklist.WorkError as exc:
         raise ToolError(str(exc)) from None
-    return {"ended": out, "note": "Recorded. No more wake-ups for this run unless a new job starts."}
+    left = what_is_left(ctx.project, ctx.session_id)
+    return {"ended": out, **({"left": left} if left else {}),
+            "note": "Recorded. No more wake-ups for this run unless a new job starts."
+                    + (" `left` is what the run leaves behind, as facts: whether any of it is worth running is "
+                       "your call, and a new job resumes the run." if left else "")}
+
+
+def what_is_left(project: Any, sid: str) -> dict[str, Any]:
+    """What a run that ends now leaves behind: the work items research proposed that have no outcome yet (the ship
+    step aside), and the money still there (no clock: a timed run gets no countdown). Facts for the agent's own
+    call; never a refusal."""
+    from opentrain.kernel import autonomy, worklist
+
+    out: dict[str, Any] = {}
+    try:
+        untried = [f"{i['id']} {i['title']}: {i['status']}" for i in worklist.open_items(project, sid)
+                   if i.get("kind") != "final"]
+    except Exception:  # noqa: BLE001 - no work list: nothing to list
+        untried = []
+    if untried:
+        out["not_tried"] = untried
+    try:
+        out["spend"] = autonomy.room_text(worklist.room(project, sid))
+    except Exception:  # noqa: BLE001 - no ledger: nothing known
+        pass
+    return out
 
 
 def _refuse(fn):

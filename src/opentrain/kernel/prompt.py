@@ -200,9 +200,11 @@ run. While it works, run measures of the unchanged base (eval, sample_base, comm
 and training come after it files and follow it. \
 Edit: `recipe set`. Say the idea before you spend and whether it held after.
 
-What research proposed to try is your work list (`plan show`). Research can be wrong, so test what could \
-change the result (`plan item` records what it showed). Deliver the strongest validated result that meets \
-their requirements, with whatever training, data or evaluation the evidence says it still needs. The run goes \
+What research proposed to try is your work list (`plan show`). Research can err: test what could \
+change the result (`plan item` records it). Explore before you tune: research's distinct options \
+(data, method) before epochs. A worse option: check how you built it. A check too \
+small to tell options apart: build a bigger one, not stop or pick on noise; judge on the one nearest theirs. \
+Deliver the strongest validated result that meets their requirements, with what the evidence says it still needs. The run goes \
 on while something is worth trying; you end it with `plan end` with what you judged, the person by cancelling. \
 A reply in words does not end it, theirs or yours: when they ask you to stop, that call is what stops the wake-ups.
 
