@@ -120,9 +120,12 @@ def load(spec: dict[str, Any], s: dict[str, Any]):
         lora = {"target_modules": None, "finetune_vision_layers": False, "finetune_language_layers": True,
                 "finetune_attention_modules": switches.get("train_attn", True),
                 "finetune_mlp_modules": switches.get("train_mlp", True)}
-    alpha = int(extra.get("lora_alpha") or 2 * r)  # the guide: alpha = r or 2r; OpenTrain's loops use 2r
+    import runtime
+
+    tune = runtime.tuning(extra, r)  # the guide: alpha = r or 2r (OpenTrain's loops use 2r), dropout 0
+    alpha = tune["lora_alpha"]
     model = FastLanguageModel.get_peft_model(
-        model, r=r, lora_alpha=alpha, lora_dropout=float(extra.get("lora_dropout", 0.0)), bias="none",
+        model, r=r, lora_alpha=alpha, lora_dropout=tune["lora_dropout"], bias="none",
         use_gradient_checkpointing=extra.get("gradient_checkpointing", "unsloth"),
         random_state=int(extra.get("seed", 0)), **lora)
     how = {"load_in_4bit": four, "fast_inference": fast, "lora_alpha": alpha,
@@ -183,8 +186,7 @@ def sft(spec, rows, s, model, tokenizer, batch):
 
     data = common.answer_only(spec, rows, getattr(tokenizer, "tokenizer", tokenizer), model=model)
     cfg = SFTConfig(num_train_epochs=spec["epochs"], per_device_train_batch_size=batch["device_batch"],
-                    gradient_accumulation_steps=batch["accumulation"], lr_scheduler_type="cosine",
-                    warmup_steps=0.05, max_length=int(spec["max_tokens"]), packing=False,
+                    gradient_accumulation_steps=batch["accumulation"], max_length=int(spec["max_tokens"]), packing=False,
                     include_num_input_tokens_seen="non_padding", **args(spec))
     return lambda cb: SFTTrainer(model=model, processing_class=tokenizer, args=cfg,
                                  train_dataset=Dataset.from_list(data), callbacks=[cb]), trl_run
@@ -218,17 +220,23 @@ call nor the recipe set one (``extra.learning_rate_default``)."""
 
 
 def args(spec: dict[str, Any]) -> dict[str, Any]:
+    """The trainer config's settings: TRL's runner's, then the recipe's tuning (warmup, schedule, weight decay,
+    optimizer, gradient clipping) with Unsloth's guide's values for what the recipe left out: 5% warmup, cosine,
+    weight decay 0.01, and the fused AdamW every other path uses (Unsloth's patched configs would switch to 8-bit
+    AdamW)."""
+    import runtime
     import trl_run
 
     extra = spec.get("extra") or {}
     out = trl_run.common_args(spec, {})
     out["output_dir"] = "/tmp/unsloth-out"
-    # what every other OpenTrain path trains with: Unsloth's patched configs would switch to 8-bit AdamW
-    out["optim"] = extra.get("optim", "adamw_torch_fused")
+    tune = runtime.tuning(extra, int(spec.get("lora_rank") or 0), weight_decay=0.01, optim="adamw_torch_fused")
+    # SFT takes the guide's warmup and schedule; RL and OPD keep TRL's runner's own unless the recipe set them
+    out.update(tune["args"] if spec.get("method") == "sft" else
+               {**{k: tune["args"][k] for k in ("weight_decay", "optim")}, **tune["set"]})
     # Unsloth checkpoints the model itself (use_gradient_checkpointing="unsloth": activations offloaded, ~30% less
     # memory); the trainer's own switch would put the plain transformers checkpointing back over it
     out["gradient_checkpointing"] = False
-    out["weight_decay"] = float(extra.get("weight_decay", 0.01))  # the guide's recommended weight decay
     if extra.get("learning_rate_default") and spec.get("method") in LEARNING_RATE:
         out["learning_rate"] = LEARNING_RATE[spec["method"]]
     return out

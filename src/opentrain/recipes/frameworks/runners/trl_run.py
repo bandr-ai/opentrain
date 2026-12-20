@@ -13,8 +13,12 @@ import common
 def lora(spec: dict[str, Any]):
     from peft import LoraConfig
 
+    import runtime
+
     r = int(spec["lora_rank"])
-    return LoraConfig(r=r, lora_alpha=2 * r, lora_dropout=0.0, target_modules=common.lora_targets(spec),
+    tune = runtime.tuning(spec.get("extra"), r)
+    return LoraConfig(r=r, lora_alpha=tune["lora_alpha"], lora_dropout=tune["lora_dropout"],
+                      target_modules=common.lora_targets(spec),
                       task_type="CAUSAL_LM")
 
 
@@ -65,8 +69,8 @@ def sft(spec, rows, s):
     BATCH[:] = [batch]
     cfg = SFTConfig(num_train_epochs=spec["epochs"], per_device_train_batch_size=batch["device_batch"],
                     gradient_accumulation_steps=batch["accumulation"],
-                    lr_scheduler_type="cosine", warmup_steps=0.05, max_length=spec["max_tokens"],
-                    include_num_input_tokens_seen="non_padding", **common_args(spec, s))
+                    max_length=spec["max_tokens"], include_num_input_tokens_seen="non_padding",
+                    **common_args(spec, s), **runtime.tuning(spec.get("extra"), int(spec["lora_rank"]))["args"])
     return lambda cb: SFTTrainer(model=spec["base_model"], args=cfg, train_dataset=Dataset.from_list(data),
                                  peft_config=lora(spec), callbacks=[cb])
 

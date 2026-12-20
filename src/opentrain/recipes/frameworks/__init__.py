@@ -191,8 +191,11 @@ EVERY_RUN = {"modal": ("packages", "kernels")}
 
 
 def split_choice(extra: dict[str, Any] | None, default: str = "") -> tuple[str, dict[str, Any]]:
-    """``(framework, extra without it)``: a tool call may name the framework among its settings."""
-    extra = dict(extra or {})
+    """``(framework, extra without it)``: a tool call may name the framework among its settings. Tuning settings
+    given under their usual other names (warmup_ratio, scheduler, alpha...) are put under the ones the loops read."""
+    from opentrain.recipes.backends.runtime import tuning_names
+
+    extra = tuning_names(extra)
     return str(extra.pop("framework", "") or default or ""), extra
 
 

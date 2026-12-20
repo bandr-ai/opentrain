@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from opentrain.kernel.plugs import RECIPE_OPTIONS
+from opentrain.recipes.backends.runtime import TUNING_NAMES
 
 CORE = ("learning_rate", "epochs", "lora_rank", "batch_size", "max_tokens")
 """What every built-in training run takes as its own arguments."""
@@ -28,9 +29,11 @@ NAMES = {"lr": "learning_rate", "learning_rate": "learning_rate", "epochs": "epo
          "max_tokens": "max_tokens", "max_context": "max_tokens", "max_context_tokens": "max_tokens",
          "max_length": "max_tokens", "max_len": "max_tokens", "max_seq_len": "max_tokens",
          "max_seq_length": "max_tokens", "context_length": "max_tokens", "lora_target": "lora_target",
-         "lora_targets": "lora_target", "target_modules": "lora_target", "lora_target_modules": "lora_target"}
+         "lora_targets": "lora_target", "target_modules": "lora_target", "lora_target_modules": "lora_target",
+         **TUNING_NAMES}
 """A setting's usual names, each to the one training reads: a recipe written in a paper's words still applies."""
 INTS = ("epochs", "lora_rank", "batch_size", "max_tokens")
+
 
 
 def canon(key: str) -> str:
@@ -75,7 +78,7 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
     named = next((str(v).strip().lower() for k, v in settings.items()
                   if str(k).lower() == "framework" and isinstance(v, str) and v.strip()), "")
     settings = {k: v for k, v in settings.items() if str(k).lower() != "framework"}  # the choice, not a setting
-    fw = framework or named or F.NATIVE.get(trainer, "own")
+    fw = framework or named or _default(trainer, method)
     try:
         cap = F.capabilities(fw, trainer)
     except ValueError:
@@ -130,6 +133,19 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
                    "run depends on, several together if needed, in the order you judge; leave out what it does not "
                    "depend on. Tell the person in a line what you chose.")
     return out
+
+
+def _default(trainer: str, method: str) -> str:
+    """The framework a job that names none trains on (``frameworks.DEFAULT``, Unsloth on Modal) when it runs the
+    method, else the trainer's own loop: what `run dataset` will use, so the check reads that loop's settings."""
+    from opentrain.recipes import frameworks as F
+
+    pick = F.DEFAULT.get(trainer)
+    try:
+        cap = F.capabilities(pick, trainer) if pick else None
+    except ValueError:
+        cap = None
+    return pick if cap and method in cap.methods else F.NATIVE.get(trainer, "own")
 
 
 def constraints(f: dict[str, Any]) -> list[dict[str, str]]:
