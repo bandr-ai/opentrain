@@ -375,10 +375,9 @@ def _on_plan(project: Any, root: str) -> str | None:
     return start(project, root, rec, fp, limit)
 
 
-def on_step(project: Any, sid: str, step_id: str | None, command: str | None = None, cwd: Path | None = None,
-            kind: str | None = None) -> str | None:
-    """A job is starting for plan step ``step_id`` (none for free work: then the plan's first open step of
-    ``kind`` that is reviewed). When that step trains on the data or builds it, a review starts now, with the data
+def on_step(project: Any, sid: str, step_id: str | None, command: str | None = None,
+            cwd: Path | None = None) -> str | None:
+    """A job is starting for plan step ``step_id``. When that step trains on the data or builds it, a review starts now, with the data
     files and the command this step names: when the plan's review waited for data (the plan was set before any
     existed), when there is no review yet, or when the data changed since the last one ended. A running review is
     left to finish. Returns a line for the job's result, or None. Never raises, never waits."""
@@ -393,8 +392,7 @@ def on_step(project: Any, sid: str, step_id: str | None, command: str | None = N
                 return None
             old = rec.get("review") or {}
             steps = reviewed_steps(project, root, rec.get("steps") or [])
-            step = next((s for s in steps if s["id"] == step_id), None) if step_id else \
-                next((s for s in steps if s["kind"] == kind and not s.get("job_id")), None)
+            step = next((s for s in steps if s["id"] == step_id), None) if step_id else None
             if step is None and step_id:
                 of = next((s for s in rec.get("steps") or [] if s["id"] == step_id), {})
                 step = next((s for s in steps if s["id"] == of.get("of")), None)
@@ -553,7 +551,8 @@ def brief(project: Any, root: str, rec: dict[str, Any], at_step: dict[str, Any] 
     if rec.get("goal"):
         lines.append(f"Goal: {rec['goal']}")
     lines.append("Training steps: " + "; ".join(
-        f"{s['label']} ({s['kind']}, est. ${float(s.get('estimate_usd') or 0):.2f})" for s in steps))
+        f"{s['label']} ({s['kind']}, " + (f"est. ${float(s['estimate_usd']):.2f})" if s.get("estimate_usd") is not None
+                                          else "no price yet)") for s in steps))
     if (rec.get("brief") or {}).get("data"):
         lines.append(f"What the plan says it trains on: {rec['brief']['data']}")
     method = training.get("method") or design.get("method")

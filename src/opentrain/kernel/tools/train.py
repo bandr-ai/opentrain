@@ -201,7 +201,7 @@ def _plan_link(ctx: ToolContext, step: str | None, job: dict[str, Any], hint: st
 def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: str = "", change: str = "",
              brief: dict[str, Any] | None = None, assumes: list[str] | None = None, differs_why: str = "") -> Any:
     from opentrain.kernel import autonomy
-    from opentrain.kernel.plan import PlanError, price, set_plan
+    from opentrain.kernel.plan import PlanError, set_plan
     from opentrain.kernel.tools.data import plan_differs
 
     if (early := needs_recipe_first(ctx, [s for s in steps or [] if isinstance(s, dict)])):
@@ -232,7 +232,7 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
         out = {**(show(ctx.project, ctx.session_id) or out), **{k: out[k] for k in ("note", "ignored") if k in out},
                "data_review": said}
     if any(isinstance(s, dict) and s.get("kind") == "command" and not s.get("skipped")
-           and (price(s) or 0) > 0 for s in steps or []):
+           and float(s.get("estimate_usd") or 0) > 0 for s in steps or []):
         from opentrain.kernel.tools.command import builtin_note
 
         if isinstance(out, dict) and (builtin := builtin_note(ctx)):

@@ -60,7 +60,8 @@ def turn_state(project: Any, sid: str) -> str:
             state = "approved" if p.get("approved") else "waiting for approval"
             parts.append(f"plan {state}, {done} of {len(steps)} steps done"
                          + (f" ({unseen} more ended unverified)" if unseen else "")
-                         + f", estimated ${p.get('estimate_usd') or 0:.2f}")
+                         + f", estimated ${p.get('estimate_usd') or 0:.2f}"
+                         + (" (some steps not priced yet)" if p.get("unpriced") else ""))
     except Exception:  # noqa: BLE001
         pass
     try:

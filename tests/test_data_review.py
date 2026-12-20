@@ -8,6 +8,8 @@ import json
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from opentrain.kernel import plan, review
 from opentrain.kernel.engines.scripted import ScriptedProvider
 
@@ -456,17 +458,20 @@ def test_a_step_that_builds_training_data_is_reviewed_and_a_teacher_counts():
     assert [s["id"] for s in review.training_steps(steps)] == ["s1", "s4"]
 
 
-def test_a_price_under_another_name_is_stored_as_the_estimate(tmp_path):
+def test_a_step_with_no_estimate_is_unpriced_never_zero_and_a_misnamed_price_is_named_back(tmp_path):
+    """A price under another name used to read as $0, which hid the step from anything keyed on a price. It is
+    named back as ignored, and the step stays unpriced (no figure), shown as such, until its real price arrives."""
     p = _project(tmp_path)
     out = plan.set_plan(p, "ses_a", "sft", [
-        {"kind": "eval", "label": "a", "cost_usd": 1.5}, {"kind": "train", "label": "b", "usd": "$2.40"},
-        {"kind": "train", "label": "c", "price": "3 USD"}, {"kind": "train", "label": "d", "estimate": "~10 min"},
-        {"kind": "train", "label": "e", "estimated_cost": 1200}, {"kind": "train", "label": "f"}])
+        {"kind": "eval", "label": "a", "estimate_usd": 1.5}, {"kind": "train", "label": "b", "cost_usd": 2.4},
+        {"kind": "train", "label": "c", "estimate_usd": 0}])
     steps = plan._record(p, "ses_a")["steps"]
-    assert [s["estimate_usd"] for s in steps] == [1.5, 2.4, 3.0, 0.0, 1200.0, 0.0]
-    assert [bool(s.get("unpriced")) for s in steps] == [False, False, False, True, False, True]
-    assert "ignored" not in out  # a price under any of these names is read, never named back as dropped
-    assert plan.price({"estimate_usd": 0, "cost_usd": 5}) == 0.0  # the plan's own name comes first
+    assert [s["estimate_usd"] for s in steps] == [1.5, None, 0.0]
+    assert [bool(s.get("unpriced")) for s in steps] == [False, True, False]
+    assert "cost_usd" in out["ignored"] and "estimate_usd" in out["ignored"] and "Unpriced" in out["ignored"]
+    assert out["ignored"].endswith(": b") and "b" in out["unpriced"] and out["estimate_usd"] == 1.5
+    with pytest.raises(plan.PlanError):
+        plan.set_plan(p, "ses_a", "sft", [{"kind": "train", "estimate_usd": "~10 min"}])
 
 
 def test_a_plan_set_before_any_data_waits_and_the_first_training_step_starts_the_review(tmp_path, monkeypatch):
@@ -530,9 +535,9 @@ def test_a_step_starting_on_data_changed_since_its_review_starts_a_new_one_and_t
     time.sleep(1.1)
     (tmp_path / "sft.jsonl").write_text('{"prompt": "q", "answer": "a"}\n{"prompt": "r", "answer": "b"}\n')
     assert review.on_step(p, "ses_a", "s2", command=cmd, cwd=tmp_path) == "started" and len(started) == 2
-    # free work takes no step: the plan's open script step stands for it
+    # free work names no step: it is never guessed to be one (the plan and the data's fingerprint start reviews)
     p.store.update("plan", rid, {"review": {"state": "waiting", "token": "w"}})
-    assert review.on_step(p, "ses_a", None, command=cmd, cwd=tmp_path, kind="command") == "started"
+    assert review.on_step(p, "ses_a", None, command=cmd, cwd=tmp_path) is None
 
 
 def test_a_data_files_rows_and_answers_are_counted_the_way_an_import_reads_them(tmp_path):

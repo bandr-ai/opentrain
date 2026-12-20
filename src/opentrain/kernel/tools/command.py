@@ -397,11 +397,6 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     remote_ckpt = f"{output_dir} on the {mj.VOLUME} Modal volume" if managed else None
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
     step = _plan_step(ctx, "command", command=command, cwd=cwd) if paid else None
-    if not paid and not getattr(ctx, "under_ladder", False):
-        from opentrain.kernel import review
-
-        # free work takes no plan step, but a script that builds or trains on the data still gets its review
-        review.on_step(ctx.project, ctx.session_id, None, command, cwd, kind="command")  # never raises, never waits
     ledger, rid = _record(ctx, cost_usd, title)
     from opentrain.kernel.tools.data import filed_design
 
