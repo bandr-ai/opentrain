@@ -1069,13 +1069,14 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
             if meter.apps:
                 meter.sample()
             r = meter.reading() if meter.apps else None
-            if r is not None and r.complete:  # never less than what was metered before the restart
-                before = float(j.get("cost_usd") or 0.0) if j.get("cost_source") == METERED else 0.0
+            # never less than what was metered before the restart
+            before = float(j.get("cost_usd") or 0.0) if j.get("cost_source") == METERED else 0.0
+            if r is not None and r.complete:
                 spent, source = max(r.usd, before), METERED
             else:
                 paid = bool(estimate or per_hour or j.get("cost_command"))
                 spent, _how = measured_cost(estimate, per_hour, j.get("expected_minutes"), time.time() - t0)
-                source = PENDING if paid else "estimate"
+                spent, source = max(spent, before), PENDING if paid else "estimate"
             if spent or source == METERED:
                 job.cost(spent, source, final=True)  # measured here, or held: the provider's bill replaces it
             if j.get("reservation"):

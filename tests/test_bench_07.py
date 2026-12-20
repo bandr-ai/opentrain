@@ -43,7 +43,7 @@ def test_a_warning_wakes_the_chat_once(monkeypatch):
     runner = types.SimpleNamespace(prompt=lambda sid, text, **k: told.append((sid, text)))
     m = jobs_mod.Jobs.__new__(jobs_mod.Jobs)
     m.store, m.project = store, types.SimpleNamespace(services={"runner": runner})
-    m.append_log = lambda *a: None
+    m.append_log = lambda *a, **k: None
     monkeypatch.setattr(jobs_mod, "warnings", lambda j, st, now: [{"kind": "quiet", "text": "no new step for 20 min"}])
     m._warn("j1", {"session_id": "s1", "kind": "train", "title": "sft"}, {}, 0.0)
     m._warn("j1", {"session_id": "s1", "kind": "train", "title": "sft", "warned": ["quiet"]}, {}, 0.0)
