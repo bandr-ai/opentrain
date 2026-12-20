@@ -411,7 +411,7 @@ def test_local_uses_unsloth_on_a_gpu_its_package_trains_on(monkeypatch):
     assert not local.unsloth_here(None, "cpu")[0]
     present["unsloth"] = False
     ok, why = local.unsloth_here(None, "cuda")
-    assert not ok and "pip install unsloth" in why
+    assert not ok and "not installed" in why and "Modal" in why
     present["unsloth"] = True
     own = TrainSpec(base_model="m", data=Path("d"), framework="own")
     assert local.unsloth_here(own, "cuda") == (False, "the job names own")

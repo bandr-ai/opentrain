@@ -267,7 +267,8 @@ them, and say where.
 bigger GPU. Not shorter inputs or a smaller model unless asked: that changes what is trained."""
 
 MODAL_RULES = """- Modal: stop an app with `gpus stop`, never `modal container stop` (Modal replaces the container and the \
-app keeps billing)."""
+app keeps billing). Training and other GPU work run on Modal (Unsloth is its default loop), not on this machine, \
+unless the person asks to train here."""
 
 TALK = """# How you talk
 
