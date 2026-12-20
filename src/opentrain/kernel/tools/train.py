@@ -2066,7 +2066,11 @@ def job_status(ctx: ToolContext, job_id: str) -> Any:
 
     out = {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
                                  "estimate_minutes", "version", "error", "result", "time")}
-    out.update({k: j[k] for k in ("outputs", "predictions", "lineage") if j.get(k)})  # what it wrote, from what
+    out.update({k: j[k] for k in ("outputs", "predictions", "lineage", "wrote", "kernels", "kernel_fallbacks",
+                                  "wake_on_metrics") if j.get(k)})  # what it wrote, from what, on which kernels
+    if j.get("metric_events"):  # the metric and result lines a script printed, newest last
+        out["metric_events"] = j["metric_events"][-20:]
+        out["metric_events_n"] = j.get("metric_events_n") or len(j["metric_events"])
     rt = j.get("runtime") or {}
     if j.get("observed") or rt:  # what the run measured about itself: pace, time left, GPU use, memory
         out["observed"] = {**(j.get("observed") or {}), **{k: rt[k] for k in ("settings", "notices", "versions")
@@ -2787,7 +2791,22 @@ def tools() -> list[Tool]:
                         "ids such as a Hugging Face dataset"},
              "parent": {"type": "string", "description": "the checkpoint it starts from ($OT_PARENT)"},
              "secrets": {"type": "array", "items": {"type": "string"}, "description": "on Modal: names of "
-                         "environment variables to pass into the container (HF_TOKEN always is)"}},
+                         "environment variables to pass into the container (HF_TOKEN always is)"},
+             "base_model": {"type": "string", "description": "on Modal: the model the script loads (a Hugging "
+                            "Face id; default: the filed recipe's base model). Its modeling code says which "
+                            "optional kernel packages (causal-conv1d, flash-linear-attention, mamba-ssm…) it can "
+                            "run its fast paths on; those are built once for the image's torch, CUDA and Python "
+                            "on a CPU container, kept on the volume and installed before the entry runs, as for "
+                            "the built-in trainer. Hub kernels stay off. job_status `kernels` says what was "
+                            "installed and what was not, and why"},
+             "kernels": {"type": "string", "enum": ["auto", "off", "refresh"], "description": "on Modal: the "
+                         "kernel check above. auto (default), off (none installed), refresh (rebuild at the newest "
+                         "releases)"},
+             "wake_on_metrics": {"type": "array", "items": {"type": "string"}, "description": "names whose new "
+                                 "values wake you while the job runs: OPENTRAIN_METRIC name=value lines, or the "
+                                 "metric of a {\"metric\": ..., \"value\": ...} result line; \"*\" for all. "
+                                 "Default: none wake you. Every such line is a job event either way, in "
+                                 "job_status `metric_events`"}},
             ["title"]), _job_command),
         T("job_stop", "Stop a job. A training job ends at its next step and keeps what it trained as a version, where "
           "its trainer can (else it is cancelled); keep: false cancels it outright and leaves no version.",

@@ -78,6 +78,11 @@ class _Progress:
         self.last = 0.0
         self.run: Any = None  # a ScriptRun: steps, loss and memory read from the output (kernel/script_run.py)
         self.scored: list[str] = []  # metric lines the script printed itself (``frozen.metric_of``): self-scored
+        self.facts: Any = None  # kernel fallbacks and metric events kept on the job (kernel/job_facts.py)
+        if job is not None:
+            from opentrain.kernel.job_facts import JobFacts
+
+            self.facts = JobFacts(job)
 
     def follow(self, own_progress: bool = False, usd_per_hour: float | None = None) -> _Progress:
         from opentrain.kernel.script_run import ScriptRun
@@ -90,17 +95,21 @@ class _Progress:
             self.on_line(text)
         if self.run is not None:
             self.run.line(text)
+        result = None
         if '"metric"' in text:
             from opentrain.evals.frozen import metric_of
 
-            if metric_of(text):
+            if result := metric_of(text):
                 self.scored = [*self.scored[-199:], text]
         m = METRIC.search(text)
+        vals: dict[str, float] = {}
         if m and self.job is not None:  # the script's own numbers, charted by name
             vals = {k: float(v) for k, v in re.findall(r"([A-Za-z_][\w.]{0,40})=(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)",
                                                          m.group(1))}
             if vals:
                 self.job.metrics(vals)
+        if self.facts is not None:  # each metric line a job event; transformers' kernel fallbacks a fact
+            self.facts.line(text, vals or None, result)
         if not self.regex:
             return
         m = self.regex.search(text)
@@ -118,6 +127,8 @@ class _Progress:
             self.job.progress(nums[0] if nums[0] <= 1 else nums[0] / 100)
 
     def tick(self) -> None:
+        if self.facts is not None:
+            self.facts.flush()
         if self.run is not None:
             self.run.flush()
         if not self.files or time.time() - self.last < 5:
@@ -308,7 +319,18 @@ def _late(job: JobContext, expected_minutes: Any, seconds: float) -> None:
     from opentrain.kernel.failures import over_time
 
     for w in over_time(expected_minutes, seconds):
-        job.warn(w["kind"], w["text"])
+        job.warn(w["kind"], w["text"] + _fallbacks_said(job))
+
+
+def _fallbacks_said(job: JobContext) -> str:
+    """The kernel fallbacks transformers named in the job's output, beside a speed or run-time note."""
+    from opentrain.kernel.job_facts import fallback_note
+
+    try:
+        note = fallback_note(job.jobs.get(job.job_id))
+    except Exception:  # noqa: BLE001 - a fact beside a note never loses the note
+        return ""
+    return f". In its output, {note}" if note else ""
 
 
 def command_checks(ctx: ToolContext, command: str | None, workdir: str | None = None, cost_usd: float | None = None,
@@ -359,17 +381,27 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 env: dict[str, str] | None = None, output_dir: str | None = None, gpu: str | None = None,
                 image: str | None = None, pip: list[str] | None = None, apt: list[str] | None = None,
                 python: str | None = None, inputs: list[str] | None = None, parent: str | None = None,
-                secrets: list[str] | None = None) -> ToolResult:
+                secrets: list[str] | None = None, base_model: str | None = None, kernels: str | None = None,
+                wake_on_metrics: list[str] | None = None) -> ToolResult:
     """``env``: more environment for the command (a ladder's custom rung: where its rows are); not an argument the
     agent sees. ``gpu``, ``image``, ``pip`` or ``apt``: the command is an entry point run on Modal in that
     image (``managed_job``); OpenTrain writes the Modal app. Every job gets an output folder (``OT_OUT``), its
-    predictions file checked and recorded, and its lineage."""
+    predictions file checked and recorded, and its lineage. ``base_model`` and ``kernels`` (a Modal job): the kernel
+    check (``managed_job.kernel_spec``). ``wake_on_metrics``: metric names whose new lines wake the agent
+    (``job_facts``)."""
     from opentrain.kernel import managed_job as mj
     from opentrain.kernel.jobs import fingerprint
+    from opentrain.kernel.tools.data import filed_design
     from opentrain.kernel.tools.train import _jobs, _plan_link, _plan_step, _started
 
     key = mj.new_key()
     managed = bool(gpu or image or pip or apt)
+    if kernels and str(kernels).strip().lower() not in mj.KERNEL_MODES:
+        raise ToolError(f"kernels: one of {', '.join(mj.KERNEL_MODES)}")
+    design = filed_design(ctx) or {}
+    design_base = design.get("base_model")
+    design_method = (design.get("training") or {}).get("method")
+    kspec: dict[str, Any] | None = None
     entry = command
     found: list[dict[str, Any]] = []
     if managed:
@@ -378,9 +410,11 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                             "Modal; they do not apply to attach_pid")
         cwd0, _ = command_checks(ctx, command, workdir)  # the entry point itself: sealed data, its folder
         found = _inputs(ctx, inputs, cwd0)
+        kspec = mj.kernel_spec(ctx.project.state, kernels, base_model or design_base, bool(base_model), image,
+                               python, pip, apt)
         command, usd_per_hour, cost_usd = _managed(ctx, key, command, cwd0, gpu, image, pip, apt, python, found,
                                                    parent, secrets, usd_per_hour, cost_usd, expected_minutes,
-                                                   timeout_minutes)
+                                                   timeout_minutes, kspec)
         output_dir = output_dir or f"{mj.REMOTE_ROOT}/{key}"  # a path in the container, on the volume
     cwd, log_file = command_checks(ctx, command, workdir, cost_usd, usd_per_hour, progress_regex, log_path,
                                    cancel_command, cost_command, expected_minutes, attach_pid)
@@ -398,15 +432,11 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
     step = _plan_step(ctx, "command", command=command, cwd=cwd) if paid else None
     ledger, rid = _record(ctx, cost_usd, title)
-    from opentrain.kernel.tools.data import filed_design
-
-    design = filed_design(ctx) or {}
-    design_base = design.get("base_model")
-    design_method = (design.get("training") or {}).get("method")
 
     def work(job: JobContext) -> Any:
         job.note(output_dir=output_dir, design_base_model=design_base, design_method=design_method,
-                 outputs=str(local_out), run_key=key, lineage=lin, **({"entry": entry} if managed else {}))
+                 outputs=str(local_out), run_key=key, lineage=lin, **({"entry": entry} if managed else {}),
+                 **({"wake_on_metrics": [str(w) for w in wake_on_metrics]} if wake_on_metrics else {}))
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=cost_source or None,
                  estimate_usd=cost_usd, reservation=rid, began=time.time(), cancel_command=cancel_command,
@@ -554,6 +584,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             if ledger is not None and rid:
                 ledger.settle(rid, spent, estimate=not billed)
         prog.tick()
+        _end_facts(job, ctx.project.state, local_out, None if managed else output_dir, cwd, t0, kspec)
         if code:
             raise RuntimeError(_with_report(f"exit code {code}. Last log lines:\n"
                                             + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)),
@@ -611,6 +642,15 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     started = _started(job, title[:80])
     started.output += (f" Its output folder ($OT_OUT) is {remote_ckpt}; small files come back to {local_out} when "
                        "it ends." if managed else f" Its output folder ($OT_OUT) is {local_out}.")
+    if kspec and kspec.get("mode") in ("auto", "refresh"):
+        started.output += (f" Kernels: before the entry runs, the kernel packages {kspec['base_model']}'s modeling "
+                           f"code can run its fast paths on (base model from {kspec['from']}) are "
+                           + ("installed from the wheels an earlier check on this image found" if kspec.get("known")
+                              else "found on a CPU container of this image, any missing one built once for its torch, "
+                                   "CUDA and Python and kept on the volume, and installed")
+                           + "; the result is in job_status `kernels` (kernels: \"off\" skips this).")
+    elif kspec:
+        started.output += f" {mj.kernels_line(kspec)}"
     if missing := unsafe_image(command, cwd):
         started.output += " " + missing
     if paid and (builtin := builtin_note(ctx)):
@@ -621,7 +661,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
 def _managed(ctx: ToolContext, key: str, entry: str, cwd: Path, gpu: str | None, image: str | None,
              pip: list[str] | None, apt: list[str] | None, python: str | None, found: list[dict[str, Any]],
              parent: str | None, secrets: list[str] | None, usd_per_hour: float | None, cost_usd: float | None,
-             expected_minutes: float | None, timeout_minutes: float | None) -> tuple[str, float, float | None]:
+             expected_minutes: float | None, timeout_minutes: float | None,
+             kernels: dict[str, Any] | None = None) -> tuple[str, float, float | None]:
     """The entry point as a Modal run: the app written to the job's output folder, the command that runs it,
     its price per hour and (from expected_minutes, when no estimate was given) its estimate."""
     import shlex
@@ -648,10 +689,30 @@ def _managed(ctx: ToolContext, key: str, entry: str, cwd: Path, gpu: str | None,
     spec = mj.modal_spec(key, entry, cwd, local_out, gpu=gpu, image=image, pip=pip, apt=apt, python=python,
                          mounts=mounts, parent=parent, secrets=secrets,
                          timeout=mj.timeout_s(timeout_minutes, expected_minutes), state=ctx.project.state,
-                         env=dict(SAFE_ENV))
+                         env=dict(SAFE_ENV), kernels=kernels)
     app = local_out / "modal_job.py"
     app.write_text(mj.modal_app(spec))
     return f"{shlex.quote(sys.executable)} -m modal run {shlex.quote(str(app))}", per_hour, cost_usd
+
+
+def _end_facts(job: JobContext, state: Path, local_out: Path, output_dir: str | None, cwd: Path, began: float,
+               kspec: dict[str, Any] | None) -> None:
+    """Facts the ended job leaves on its record: what it wrote (``job_facts.wrote``) and what its kernel check
+    found (``managed_job.record_kernels``). A failed look loses only that fact."""
+    from opentrain.kernel import managed_job as mj
+    from opentrain.kernel.job_facts import wrote
+
+    try:
+        job.note(wrote=wrote(local_out, output_dir, cwd, began))
+    except Exception:  # noqa: BLE001 - a fact about the result, never a reason to lose it
+        logging.getLogger("opentrain").exception("what job %s wrote", job.job_id)
+    if kspec is None:
+        return
+    try:
+        got = mj.record_kernels(state, local_out, kspec)
+        job.note(kernels=got or {k: kspec.get(k) for k in ("mode", "base_model", "from", "why") if kspec.get(k)})
+    except Exception:  # noqa: BLE001
+        logging.getLogger("opentrain").exception("kernels of job %s", job.job_id)
 
 
 def _inputs(ctx: ToolContext, inputs: list[str] | None, cwd: Path) -> list[dict[str, Any]]:
@@ -761,9 +822,20 @@ def _report(j: dict[str, Any], cwd: Path, project: Any) -> str:
 
 
 def _with_report(text: str, j: dict[str, Any], cwd: Path, project: Any) -> str:
-    """``text`` with the end-of-job report after it, when there is one (not for a command that trains nothing)."""
+    """``text`` with the end-of-job report after it, when there is one (not for a command that trains nothing),
+    and the facts the job left: what it wrote, its kernels, the kernel fallbacks its output named."""
+    from opentrain.kernel import managed_job as mj
+    from opentrain.kernel.job_facts import fallback_note, wrote_line
+
     r = _report(j, cwd, project)
-    return f"{text}\n{r}" if r else text
+    facts = [x for x in (wrote_line(j.get("wrote")), mj.kernels_line(j.get("kernels")),
+                         (_upper(fallback_note(j)) + ".") if j.get("kernel_fallbacks") else "") if x]
+    out = f"{text}\n{r}" if r else text
+    return out + ("\n" + "\n".join(facts) if facts else "")
+
+
+def _upper(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def unsafe_image(command: str | None, cwd: Path) -> str | None:
