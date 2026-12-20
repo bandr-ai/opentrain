@@ -150,9 +150,13 @@ def test_the_server_loads_adapters_by_name_from_the_volume():
 
 def test_retire_stops_only_this_servers_containers(monkeypatch):
     calls: list[list[str]] = []
-    rows = [{"Container ID": "ta-1", "App Name": "opentrain-serve-qwen-qwen3-5-9b"},
-            {"Container ID": "ta-2", "App Name": "opentrain-serve-qwen-qwen3-5-4b"},
-            {"Container ID": "ta-3", "App Name": "opentrain-serve-qwen-qwen3-5-9b"}]
+    # ``modal container list --json`` as Modal's CLI writes it: each column's name in snake case
+    rows = [{"container_id": "ta-1", "app_id": "ap-1", "app_name": "opentrain-serve-qwen-qwen3-5-9b",
+             "start_time": "2026-12-20T10:00:00+00:00"},
+            {"container_id": "ta-2", "app_id": "ap-2", "app_name": "opentrain-serve-qwen-qwen3-5-4b",
+             "start_time": "2026-12-20T10:00:00+00:00"},
+            {"container_id": "ta-3", "app_id": "ap-1", "app_name": "opentrain-serve-qwen-qwen3-5-9b",
+             "start_time": "2026-12-20T10:01:00+00:00"}]
 
     def run(cmd, **kw):
         calls.append(cmd)

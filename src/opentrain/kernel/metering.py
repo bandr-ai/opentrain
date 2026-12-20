@@ -10,8 +10,9 @@ container that idles before scaling down counts while it is up.
 What it cannot see it does not guess: an app whose hardware Modal has not said yet, or whose functions run on
 different GPUs (a container's own GPU is then not reported), is *unmetered*; its cost waits for the provider's
 bill (``billing.reconcile``) and is never filled in from a quote. A container that started and stopped between
-two looks is not seen at all, and a container is counted to its last sighting, not to when it stopped: the
-metered figure is a floor the bill replaces. CPU and memory are counted only for OpenTrain's own apps, whose
+two looks is not seen at all, so an app with no container seen is unmetered too (its run time at its quote holds
+the spend until the bill), and a container is counted to its last sighting, not to when it stopped: the metered
+figure is a floor the bill replaces. CPU and memory are counted only for OpenTrain's own apps, whose
 functions ask for a known size (``modal_backend.CPU_RATE``); other apps' are in the bill.
 """
 
@@ -25,6 +26,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+NONE_SEEN = "no container of it was seen running (one may have started and stopped between two looks)"
 UNMETERED_MIXED = "its functions run on different hardware ({}), and Modal does not say which a container runs"
 
 
@@ -100,8 +102,9 @@ def container_rows(environment: str | None = None) -> list[dict[str, Any]] | Non
         return None
     if not isinstance(rows, list):
         return None
-    return [{"id": r.get("Container ID"), "app_id": r.get("App ID"), "app": r.get("App Name"),
-             "started": _when(r.get("Start Time"))} for r in rows if isinstance(r, dict)]
+    # the keys Modal's CLI writes: each column's name in snake case (``modal.cli.utils._col_name_to_json_key``)
+    return [{"id": r.get("container_id"), "app_id": r.get("app_id"), "app": r.get("app_name"),
+             "started": _when(r.get("start_time"))} for r in rows if isinstance(r, dict)]
 
 
 def app_info(app_id: str, environment: str | None = None) -> dict[str, Any] | None:
@@ -225,6 +228,9 @@ class Meter:
                 mine = [c for c in self.containers.values() if c.app == aid]
                 if hw is None:
                     out.unmetered[aid] = self.why.get(aid) or "Modal has not said what it runs on"
+                    continue
+                if not mine:  # a short job can start and stop between two looks: none seen is not $0
+                    out.unmetered[aid] = NONE_SEEN
                     continue
                 out.gpu_only = out.gpu_only or (bool(mine) and not self._own(aid))
                 for c in mine:

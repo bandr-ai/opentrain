@@ -80,6 +80,37 @@ class _Watch:
         self.meter, self.claimed = meter, list(claimed)
 
 
+def test_container_rows_read_the_keys_modals_cli_writes(monkeypatch):
+    import json
+
+    from modal.cli.utils import _col_name_to_json_key
+
+    from opentrain.kernel import metering
+    from opentrain.recipes.backends import modal_backend
+    from opentrain.serve import gpus
+
+    # the columns ``modal container list`` shows, turned into JSON keys the way Modal's own CLI does it
+    keys = [_col_name_to_json_key(c) for c in ("Container ID", "App ID", "App Name", "Start Time")]
+    out = [dict(zip(keys, ["ta-1", "ap-1", "grpo", "2026-12-20T10:00:00+00:00"], strict=True))]
+    monkeypatch.setattr(modal_backend, "configured", lambda: (True, "token"))
+    monkeypatch.setattr(gpus, "_modal", lambda *a, **k: SimpleNamespace(returncode=0, stdout=json.dumps(out)))
+    rows = metering.container_rows()
+    assert rows == [{"id": "ta-1", "app_id": "ap-1", "app": "grpo", "started": 1797760800.0}]
+    m = Meter(["ap-1"], rows=lambda: rows, info=lambda a: _info({"gpu_type": "H100"}))
+    m.sample(now=1797760800.0 + 600)
+    assert m.reading().complete and m.reading().usd == round(600 * RATES["H100"], 4)
+
+
+def test_an_app_with_no_container_seen_is_not_metered_at_zero():
+    # a short job whose container started and stopped between two looks: Modal said its hardware, no look saw it
+    m = Meter(["ap-1"], rows=lambda: [], info=lambda a: _info({"gpu_type": "H100"}))
+    m.sample(now=600.0)
+    r = m.reading()
+    assert not r.complete and r.usd == 0.0 and "no container of it was seen" in r.unmetered["ap-1"]
+    usd, source, how = command.booking(_Watch(m), 9.0, None, 60, 600, True)
+    assert source == "pending" and usd == 1.5 and "no container of it was seen" in how  # its quote's rate holds it
+
+
 def test_a_job_is_metered_only_when_every_app_it_started_was_metered():
     full = Meter(["ap-1"], rows=lambda: [{"id": "t", "app_id": "ap-1", "app": "x", "started": 0.0}],
                  info=lambda a: _info({"gpu_type": "H100", "count": 1}))
@@ -89,7 +120,7 @@ def test_a_job_is_metered_only_when_every_app_it_started_was_metered():
     part = Meter(["ap-1", "ap-2"], rows=lambda: [], info=lambda a: _info({"gpu_type": "H100"}) if a == "ap-1" else None)
     part.sample(now=600.0)
     usd, source, how = command.booking(_Watch(part, ["ap-1", "ap-2"]), 9.0, None, 60, 600, True)
-    assert source == "pending" and usd == 1.5 and "not metered: ap-2" in how  # held at its quote's rate until the bill
+    assert source == "pending" and usd == 1.5 and "ap-2 (Modal has not said" in how  # held at its quote's rate until the bill
     assert command.booking(None, None, None, None, 60, False)[1] == "estimate"  # unpaid, nothing to wait for
 
 

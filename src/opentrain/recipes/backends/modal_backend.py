@@ -1533,7 +1533,7 @@ def _retire_containers(base: str, say, *, graceful: bool = True) -> int:
         rows = json.loads(p.stdout or "[]") if p.returncode == 0 else []
     except (OSError, subprocess.TimeoutExpired, ValueError):
         rows = []
-    ids = [r.get("Container ID") for r in rows if isinstance(r, dict) and r.get("App Name") == app]
+    ids = [r.get("container_id") for r in rows if isinstance(r, dict) and r.get("app_name") == app]
     stopped = 0
     for cid in filter(None, ids):
         cmd = [sys.executable, "-m", "modal", "container", "stop", "-y", cid] + (["--graceful"] if graceful else [])
