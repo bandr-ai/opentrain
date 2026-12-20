@@ -360,3 +360,37 @@ def test_spawned_modes_share_the_deadline_and_event_writes_do_not_leave_holes(mo
     last = log(EVENTS[-1])
     assert db["job/n"] == 1 and db["job/0"] == last
     assert last["remote_at"] >= last["remote_start"]
+
+
+def test_a_relaunch_follows_only_its_own_events_and_is_not_called_a_modal_restart(monkeypatch):
+    """The default loop failed before training and the job is launched again on the own loop: the relaunch's
+    follower never reads the failed launch's error as its own, and its container does not say Modal restarted it."""
+    monkeypatch.setenv("OT_MODAL_MODE", "train")
+    monkeypatch.setenv("OT_VLLM", modal_backend.SERVE_VLLM)
+    app = modal_backend.load_app()
+    d: dict = {}
+    monkeypatch.setattr(app.modal.Dict, "from_name", lambda *a, **kw: d)
+    monkeypatch.setattr("modal.Dict.from_name", lambda *a, **kw: d)
+    monkeypatch.setattr(modal_backend.time, "sleep", lambda s: None)
+    first = app.EventLog("j")  # launch 1: the default loop, which fails before training
+    assert first.restart() is None
+    first({"event": "started"})
+    first({"event": "error", "error": "ImportError: unsloth_zoo"})
+    again = app.EventLog("j", 2)  # the relaunch on the own loop, in the same job
+    assert again.restart() is None  # OpenTrain launched it again; Modal restarted nothing
+    for ev in EVENTS:
+        again(ev)
+    seen: list[str] = []
+    st = {"seen": 0, "launch": 2}
+
+    def handle(ev):
+        st["seen"] += 1
+        if ev["event"] == "error":
+            raise modal_backend.ModalError(ev["error"])
+        seen.append(ev["event"])
+        return ev["event"] == "done"
+
+    modal_backend._follow(None, "j", st, handle, lambda: False)
+    assert seen == [e["event"] for e in EVENTS] and st["seen"] == d["j/n"]
+    lost = app.EventLog("j", 2)  # Modal itself ran the relaunch's input again: that is a restart
+    assert (lost.restart() or {}).get("attempt") == 2

@@ -167,8 +167,8 @@ CALLER_SESSION = ("T3CODE_", "CLAUDECODE", "CLAUDE_CODE_SESSION", "CLAUDE_CODE_C
                   "CLAUDE_CODE_MESSAGING", "CLAUDE_CODE_TASK_LIST", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_STARTER",
                   "CLAUDE_AGENT_SDK", "CODEX_THREAD", "CODEX_SANDBOX", "CODEX_SESSION")
 CALLER_SESSION_NAMES = {"CLAUDE_PID", "TERM_SESSION_ID", "ITERM_SESSION_ID", "TMUX", "TMUX_PANE", "STY", "WINDOWID"}
-"""Name prefixes (and names) of variables that belong to the session that asked for the server (an agent's thread in T3 Code,
-Claude Code or Codex, a terminal or tmux pane), not to the server. A server carrying them is treated as part of
+"""Name prefixes (and names) of variables that belong to the session that asked for the server (a coding agent's thread or
+session, a terminal or tmux pane), not to the server. A server carrying them is treated as part of
 that session: settling the thread kills it, with every job it runs. Keys, PATH and settings are kept."""
 
 

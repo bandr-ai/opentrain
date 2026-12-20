@@ -222,17 +222,21 @@ class EventLog:
     """Every event a training function yields is also kept in a Modal Dict, so a client that lost its
     connection (a laptop's network blip) can follow the job again by polling: the app runs detached."""
 
-    def __init__(self, job_id: str):
-        self.job_id, self.n = job_id, 0
+    def __init__(self, job_id: str, launch: int = 1):
+        self.job_id, self.n, self.launch = job_id, 0, int(launch or 1)
         self.started = time.time()
         self.d = modal.Dict.from_name(EVENTS, create_if_missing=True)
         # Modal runs a function's input again in a new container when the one running it is lost ("Worker
         # disappeared, in-progress inputs will be re-scheduled"): that container goes on after the events the
-        # first one wrote, so a follower sees the new start instead of the old events being overwritten
+        # first one wrote, so a follower sees the new start instead of the old events being overwritten.
+        # ``launch``: which time OpenTrain started the job (a relaunch on another loop is 2). Starts are counted
+        # per launch, so a relaunch is not a Modal restart, and every event says its launch, so a follower of
+        # the relaunch never reads the failed launch's events as its own.
         try:
             self.n = int(self.d.get(f"{job_id}/n", 0) or 0)
-            self.attempt = int(self.d.get(f"{job_id}/attempts", 0) or 0) + 1
-            self.d[f"{job_id}/attempts"] = self.attempt
+            key = f"{job_id}/attempts" + (f"/{self.launch}" if self.launch > 1 else "")
+            self.attempt = int(self.d.get(key, 0) or 0) + 1
+            self.d[key] = self.attempt
         except Exception:  # noqa: BLE001 - offline at start: counted as a first start
             self.attempt = 1
 
@@ -246,7 +250,7 @@ class EventLog:
 
     def __call__(self, ev: dict) -> dict:
         # Never publish an index beyond an unwritten entry. The call also returns its terminal event.
-        ev = {**ev, "remote_start": self.started, "remote_at": time.time()}
+        ev = {**ev, "remote_start": self.started, "remote_at": time.time(), "launch": self.launch}
         for delay in (0, 0.2, 1):
             if delay:
                 time.sleep(delay)
@@ -338,7 +342,7 @@ if MODE == "train":
 
         events: queue.Queue = queue.Queue()
         t0 = time.time()
-        keep = EventLog(job_id)
+        keep = EventLog(job_id, spec.get("launch") or 1)
         if (prior := _finished(job_id)) is not None:  # an earlier container of this job finished it
             yield keep({"event": "log", "note": prior["note"]})
             yield keep(prior)
@@ -543,7 +547,7 @@ if MODE == "train":
 
         events: queue.Queue = queue.Queue()
         t0 = time.time()
-        keep = EventLog(job_id)
+        keep = EventLog(job_id, spec.get("launch") or 1)
         if (prior := _finished(job_id)) is not None:  # an earlier container of this job finished it
             yield keep({"event": "log", "note": prior["note"]})
             yield keep(prior)
@@ -652,7 +656,7 @@ if MODE == "framework":
         from pathlib import Path
 
         t0 = time.time()
-        keep = EventLog(job_id)
+        keep = EventLog(job_id, spec.get("launch") or 1)
         if (prior := _finished(job_id)) is not None:  # an earlier container of this job finished it
             yield keep({"event": "log", "note": prior["note"]})
             yield keep(prior)

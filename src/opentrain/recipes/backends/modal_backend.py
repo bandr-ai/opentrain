@@ -808,7 +808,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         store.update(jid, spec=spec_to_dict(own), framework="own", gpu=gpus, modal_app=None, modal_call=None,
                      detail=f"{note} · starting on Modal ({gpus[0]})",
                      **{FALLBACK_KEY: {"from": spec.framework, "to": "own", "error": why, "note": note}})
-        _run(store, store.load(jid), carried_usd=float(now.get("cost_usd") or 0.0))
+        _run(store, store.load(jid), carried_usd=float(now.get("cost_usd") or 0.0), launch=2)
 
 
 def _trained_with(spec: TrainSpec, job: dict[str, Any]) -> str:
@@ -821,7 +821,9 @@ def _trained_with(spec: TrainSpec, job: dict[str, Any]) -> str:
     return f"trained with own loop ({fb['note']})" if fb.get("note") else "trained with own loop"
 
 
-def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0) -> None:
+def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0, launch: int = 1) -> None:
+    """One launch of the job on Modal. ``launch``: 1, or 2 for the relaunch on the own loop; the job's event log
+    keeps every launch's events, and this one follows only its own (``EventLog``)."""
     import modal
 
     jid = job["job_id"]
@@ -860,7 +862,7 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0) -> None
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
     # pre_usd: what came before this GPU ran: a kernel check, or an attempt on another loop that failed to start
     st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None,
-                          "pre_usd": float(carried_usd)}
+                          "pre_usd": float(carried_usd), "launch": launch}
     # the function's time limit: the hang limit, or the person's limit when that buys less time (_budget_seconds)
     timeout = getattr(mod, "LOOP_TIMEOUT_S" if fw or fn is not mod.train else "TRAIN_TIMEOUT_S", None)
 
@@ -1002,11 +1004,11 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0) -> None
                     if hasattr(fn, "spawn"):
                         # spawned, then followed through its event log: the run goes on when this machine
                         # sleeps or loses its network (a streamed call is cancelled when the client goes quiet)
-                        call = fn.spawn(jid, spec_to_dict(spec), rows)
+                        call = fn.spawn(jid, {**spec_to_dict(spec), "launch": launch}, rows)
                         store.update(jid, modal_call=getattr(call, "object_id", None))
                         _follow(store, jid, st, handle, cancelled, call=call)
                     else:
-                        for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
+                        for ev in fn.remote_gen(jid, {**spec_to_dict(spec), "launch": launch}, rows):
                             if handle(ev) or cancelled():
                                 break
                         else:
@@ -1158,7 +1160,11 @@ def _follow(store: JobStore, jid: str, st: dict[str, Any], handle, cancelled, ca
         nonlocal last_new
         n = d.get(f"{jid}/n", 0)
         while st["seen"] < n:
-            if handle(d[f"{jid}/{st['seen']}"]):
+            ev = d[f"{jid}/{st['seen']}"]
+            if (ev.get("launch") or 1) != st.get("launch", 1):  # an earlier launch's event (a failed default)
+                st["seen"] += 1
+                continue
+            if handle(ev):
                 return True  # the caller stops the app
             last_new = time.time()
         return False

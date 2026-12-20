@@ -315,8 +315,8 @@ def test_a_failed_start_relaunches_once_on_the_own_loop_and_says_so(tmp_path, mo
     store, job = _job(tmp_path)
     calls = []
 
-    def fake_run(store_, job_, carried_usd=0.0):
-        calls.append((job_["framework"], job_["spec"]["framework"], carried_usd))
+    def fake_run(store_, job_, carried_usd=0.0, launch=1):
+        calls.append((job_["framework"], job_["spec"]["framework"], carried_usd, launch))
         if len(calls) == 1:
             store_.update(job_["job_id"], cost_usd=0.12)
             raise mb.ModalError("ImportError: libcuda mismatch in unsloth_zoo")
@@ -325,7 +325,7 @@ def test_a_failed_start_relaunches_once_on_the_own_loop_and_says_so(tmp_path, mo
     monkeypatch.setattr(mb, "_run", fake_run)
     monkeypatch.setattr(mb, "quote", lambda spec, **kw: {"gpus": ["L40S"]})
     mb.run(store, store.load(job["job_id"]))
-    assert calls == [("unsloth", "unsloth", 0.0), ("own", "", 0.12)]
+    assert calls == [("unsloth", "unsloth", 0.0, 1), ("own", "", 0.12, 2)]  # the rerun is the job's second launch
     j = store.load(job["job_id"])
     fb = j[frameworks.FALLBACK_KEY]
     assert fb["note"] == ("unsloth failed before training: ImportError: libcuda mismatch in unsloth_zoo; retried "
@@ -339,7 +339,7 @@ def test_a_failed_start_relaunches_once_on_the_own_loop_and_says_so(tmp_path, mo
     store2, job2 = _job(tmp_path / "b")
     calls.clear()
 
-    def data_fail(store_, job_, carried_usd=0.0):
+    def data_fail(store_, job_, carried_usd=0.0, launch=1):
         calls.append(1)
         raise mb.ModalError("ValueError: no prompts in the training set")
 
