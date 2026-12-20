@@ -361,8 +361,9 @@ def _score_file_names(state: Path) -> list[str]:
 
 
 def version_scores(state: Path, name: str, versions: list[Version] | None = None) -> dict[str, dict[str, Any]]:
-    """Held-out scores for a version (or ``base``): the evaluator's score file first, then the
-    registry entry, then the eval events of the run that made it."""
+    """Held-out scores for a version (or ``base``): the evaluator's score file first, then its newest held-out
+    dataset eval (recorded under any of its names), then the registry entry, then the eval events of the run that
+    made it."""
     from opentrain.evals.scores import ALIASES, path
 
     if not (SCORE_NAME.match(name or "") or name in ALIASES):
@@ -376,6 +377,9 @@ def version_scores(state: Path, name: str, versions: list[Version] | None = None
     v = next((x for x in versions if x.version == name), None)
     if v is None:
         return {}
+    got = _dataset_scores(state, name)
+    if got:
+        return got
     got = normalize_scores(v.scores)
     if got or not v.run_id:
         return got
@@ -399,6 +403,31 @@ def version_scores(state: Path, name: str, versions: list[Version] | None = None
         else:
             got.update(normalize_scores(d))
     return got
+
+
+def _dataset_scores(state: Path, version: str) -> dict[str, dict[str, Any]]:
+    """Per row of the newest held-out dataset eval recorded for ``version`` (under any of its names): passed and
+    tokens, the shape ``normalize_scores`` gives."""
+    from opentrain.evals.datasets import _cancelled, _records
+    from opentrain.evals.registry import Registry, version_of
+
+    try:
+        names = Registry(state).names_map()
+    except Exception:  # noqa: BLE001 - no registry: no version evals
+        return {}
+    for rec in _records(state):
+        if rec.get("split") != "heldout" or _cancelled(rec) or (version_of(rec, names) or rec.get("target")) != version:
+            continue
+        out = {}
+        for r in rec.get("rows") or []:
+            if r.get("error") or r.get("id") is None:
+                continue
+            passed = r.get("passed")
+            out[str(r["id"])] = {"task_id": str(r["id"]), "passed": passed if isinstance(passed, bool) else None,
+                                 "seconds": _num(r.get("seconds")), "tokens": _num(r.get("tokens"))}
+        if out:
+            return out
+    return {}
 
 
 def score_summary(scores: dict[str, dict[str, Any]]) -> dict[str, Any]:

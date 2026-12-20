@@ -147,9 +147,11 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
 
     from opentrain.kernel import worklist
 
+    ref = getattr(ctx, "for_item", None)
+    prefer = worklist.step_for(ctx.project, ctx.session_id, ref)
     try:
-        step = require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about,
-                       prefer=worklist.step_for(ctx.project, ctx.session_id, getattr(ctx, "for_item", None)))
+        step = require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about, prefer=prefer,
+                       named=bool(ref) and prefer == ref)
     except PlanError as exc:
         sid = getattr(ctx, "session_id", None)
         early = sid and not has_recipe(ctx.project, sid)
@@ -2300,6 +2302,14 @@ def version_propose(ctx: ToolContext, version: str) -> Any:
     from opentrain.kernel.integrity import provenance
 
     srv = _server(ctx)
+    held = _dataset_evidence(ctx.project.state, version)
+    if held:
+        from opentrain.data.tasks import HeldoutStore
+
+        if not HeldoutStore(ctx.project.state).ids():
+            raise ToolError(f"version_propose is the gate on sealed coding tasks, and this project has none; "
+                            f"{version} has held-out evals on {', '.join(held)}, which the dataset gate reads: "
+                            f"dataset_promote version={version} on=<one of them>")
     flags = provenance(ctx.project.state, version, srv.tf.base_model, ctx.project.store)
     if flags:
         Registry(ctx.project.state).record_gate(version, "rejected: " + "; ".join(flags), {"provenance": flags})
@@ -2311,14 +2321,36 @@ def version_propose(ctx: ToolContext, version: str) -> Any:
     return _refuse(srv.t_version_propose)(version)
 
 
+def _dataset_evidence(state: Path, version: str) -> list[str]:
+    """The datasets ``version`` has held-out evals on, under any name it is recorded under."""
+    from opentrain.evals.datasets import _records
+    from opentrain.evals.registry import Registry, version_of
+
+    if not (state / "models" / "registry.json").exists():
+        return []
+    names = Registry(state).names_map()
+    who = names.get(version, version)
+    return sorted({r["dataset"] for r in _records(state) if r.get("split") == "heldout"
+                   and (version_of(r, names) or r.get("target")) == who})
+
+
 def version_register(ctx: ToolContext, source: str, base_model: str | None = None, kind: str = "auto",
-                     dataset: str | None = None, data: list[str] | None = None) -> Any:
+                     dataset: str | None = None, data: list[str] | None = None,
+                     scored_as: list[str] | None = None) -> Any:
     from opentrain.kernel.tools.paths import guard, resolve
 
     files = [resolve(ctx.project, f) for f in data or []]
     for f in files:
         guard(ctx.project, f)
-    return _refuse(_server(ctx).t_version_register)(source, base_model, kind, dataset, [str(f) for f in files])
+    names = [str(n) for n in ([scored_as] if isinstance(scored_as, str) else scored_as or [])]
+    src = (source or "").strip()
+    here = resolve(ctx.project, src) if src and not src.startswith(("/vol/", "/adapters/", "modal-volume://",
+                                                                    "hf://", "http")) else None
+    if here is not None and here.is_dir():  # a folder in the project: a local adapter, registered as it is
+        guard(ctx.project, here)
+        names, src = [src, *names], str(here)
+    return _refuse(_server(ctx).t_version_register)(src, base_model, kind, dataset, [str(f) for f in files], names,
+                                                    ctx.session_id)
 
 
 def versions(ctx: ToolContext) -> Any:
@@ -2805,15 +2837,20 @@ def tools() -> list[Tool]:
           permission=lambda a: [("promote", a["version"])], changes_state=True),
         T("versions", "Every model version, its gate decision, and what is live.", S(), versions),
         T("version_register", "Make weights trained outside OpenTrain a version, so dataset evals and the gate work "
-          "on them. source: a Hugging Face model (merged or not) or LoRA adapter (org/name), or a LoRA adapter on the "
-          "opentrain Modal volume (/vol/adapters/<name>). Checks it is there and records where it came from; an "
+          "on them. source: a Hugging Face model (merged or not) or LoRA adapter (org/name), a LoRA adapter on the "
+          "opentrain Modal volume (/vol/adapters/<name>), or a LoRA adapter folder on this machine (a path; served "
+          "from here, exported by copying it). Checks it is there and records where it came from; an "
           "adapter needs its base_model unless its adapter_config.json names it. data: the files it was trained on "
           "(what a job_command script read; rows with messages, or prompt and answer columns), kept with it so the "
           "gate checks held-out rows against them; without it the verdict says its training data is unknown. "
-          "Spends nothing.",
+          "scored_as: names these weights were already scored under (the label a practice or final eval by a "
+          "command used): those evals are recorded as this version's, so the gate, the comparison and the report "
+          "read them; a name belongs to one version. Weights already registered keep their version and get the "
+          "names. Spends nothing.",
           S({"source": {"type": "string"}, "base_model": {"type": "string"},
              "kind": {"type": "string", "enum": ["auto", "model", "adapter"]}, "dataset": {"type": "string"},
-             "data": {"type": "array", "items": {"type": "string"}}},
+             "data": {"type": "array", "items": {"type": "string"}},
+             "scored_as": {"type": "array", "items": {"type": "string"}}},
             ["source"]), version_register, changes_state=True),
         T("version_use", "Change what opentrain serve answers with: a version, 'current' (follow the gate) or "
           "'previous' (roll back).", S({"version": {"type": "string"}}, ["version"]), version_use,
