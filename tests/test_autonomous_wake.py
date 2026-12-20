@@ -340,38 +340,19 @@ def test_a_target_over_the_base_is_read_against_the_base_on_the_same_final_and_m
     assert autonomy.target_check(p, sid) is None
 
 
-def test_plan_end_in_a_timed_run_keeps_its_reason_and_the_run_goes_on(live):
-    """A timed run is ended by its time limit, not by the agent: `plan end` records the reason, the reply says
-    the run goes on, and the reminders keep coming (never with the time left in them)."""
-    timed = {"metadata": {"autonomous": True, "auto_minutes": 60}}
-    turns = [[{"tool": "plan_end", "input": {"reason": "nothing more to try"}}], ["done"], ["done"], ["done"],
-             ["unused"]]
+def test_plan_end_in_a_timed_run_is_the_agents_call(live):
+    """The agent decides whether a timed run is worth going on with: `plan end` ends it as in any chat, and the
+    prompt gives it the limit the person set (never a countdown) to judge by."""
+    timed = {"metadata": {"autonomous": True, "auto_minutes": 120}}
+    turns = [[{"tool": "plan_end", "input": {"reason": "nothing more to try"}}], ["done"], ["unused"]]
     c, s = _session(live, "w40", turns, **timed)
     _run(c, s["id"], "go")
     end = next(t for t in _calls(c, s["id"]) if t["name"] == "plan_end")
-    assert end["state"] == "completed" and "time is up" in end["output"]
-    said = _synthetic(c, s["id"])
-    assert said and all(t.startswith(autonomy.KEEP_GOING) for t in said)
-    assert not any(w in t for t in said for w in ("minute", "hour"))
+    assert end["state"] == "completed"
     p = live.hub.project(live.proj)
-    e = worklist.ended(p, s["id"])
-    assert e["reason"] == "nothing more to try" and e["timed"]
-    assert not p.services["runner"]._run_ended(s["id"], timed=True)
-
-
-def test_plan_end_answering_the_person_mid_run_still_ends_a_timed_run(live):
-    """The person wrote after the clock started, and that is what the agent is answering: `plan end` ends the
-    run as in any chat. Once a reminder or a job's report came after it, it no longer counts."""
-    import time
-
-    timed = {"metadata": {"autonomous": True, "auto_minutes": 60, "auto_until": time.time() + 3000}}
-    c, s = _session(live, "w41", [["x"]], **timed)
-    p = live.hub.project(live.proj)
-    assert not autonomy.answering_person(p, s["id"])
-    p.store.create("message", {"session_id": s["id"], "role": "user", "time": {"created": time.time()}})
-    assert autonomy.answering_person(p, s["id"])
-    p.store.create("message", {"session_id": s["id"], "role": "synthetic", "time": {"created": time.time() + 1}})
-    assert not autonomy.answering_person(p, s["id"])
+    assert worklist.ended(p, s["id"])["reason"] == "nothing more to try"
+    assert p.services["runner"]._run_ended(s["id"])
+    assert "The person gave this run 2 hours" in autonomy.system(p, s["id"])
 
 
 def test_a_timed_runs_agent_is_never_shown_the_clock(live):

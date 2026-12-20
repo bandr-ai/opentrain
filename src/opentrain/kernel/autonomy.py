@@ -20,9 +20,8 @@ In it:
 A time limit (``metadata.auto_minutes``, chosen beside the switch: 1h, 4h, 24h, any number of minutes, or none
 for "until done") changes when the run ends. Until ``metadata.auto_until`` (stamped when the mode is turned on in a chat
 already under way, else at its first step), the agent is pushed on even once the work is finished: to check it and keep improving
-toward the goal. The agent is not shown the clock (no deadline, no time left): it is told only that the run has a
-limit and that OpenTrain ends it, and its own ``plan end`` records its reason without ending the run (unless the
-person's own message since the clock started is what it answers: then it may be them asking to stop). Only
+toward the goal. The agent is told the limit the person set (its whole length) but never a countdown or the clock;
+it decides what to run and whether to end early (``plan end``, with its reason). Only
 three replies in a row with no work in them end it early. Once the time is up the cutoff is hard (``Runner.cutoff``, within ``Runner.DEADLINE_EVERY`` seconds): the turn and its subagents are stopped, every
 job of the chat is cancelled (a training run ends at its next step, keeping its adapter), autonomous mode turns
 off, and the agent gets one last turn with no tools to write the final report.
@@ -54,13 +53,9 @@ TURNED_ON = ("Autonomous mode is now on for this chat: the person will not appro
 KEEP_GOING = ("The run goes on until OpenTrain stops it. Keep going: run the next most useful experiment toward the "
               "goal, and keep your best result saved and current.")
 TIMED = ("The person gave this run {limit}, counted from its start. OpenTrain stops it when that is up and keeps "
-         "the best result you saved; you get no countdown. Size each experiment to fit that limit and keep "
-         "experimenting until then: after each result, run the "
-         "next most useful experiment toward the goal, and keep your best result saved and current as you go. "
-         "`plan end` does not end this run; only the person (Stop, or turning autonomous mode off) or the time "
-         "limit does.")
-TIMED_END = ("Recorded your reason. This run has a time limit: it ends when its time is up, not now, and OpenTrain "
-             "keeps the best result you saved. Carry on with the next most useful experiment toward the goal.")
+         "the best result you saved; you get no countdown. Size each experiment to fit that limit, keep your best "
+         "result saved and current as you go, and after each result decide what is most worth running next. If "
+         "you judge nothing left is worth running, `plan end` with your reason ends it early.")
 REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are off. Write the final report from what "
           "you already have, as exactly these six lines and nothing before them:\n"
           "**Best:** the best result, how much it improved on the start, and where it is\n"
@@ -73,8 +68,6 @@ REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are of
 WORK_NUDGE = ("Run still open: {room}.{buys}{rule}{ship}{next} Given this evidence, what would most improve the "
               "result next? If you judge nothing left is worth running, end the run with `plan end` and "
               "your reason.")
-TIMED_WORK_NUDGE = ("Run still open: {room}.{buys}{rule}{ship}{next} Given this evidence, what would most improve "
-                    "the result next? Run it.")
 WORK_REPORT = "\nThe work list, from the record (show it in the report as it stands):\n{lines}"
 
 
@@ -83,17 +76,16 @@ UNTRIED_SHOWN = 8
 
 
 def work_nudge(items: list[dict[str, Any]], left: str, *, buys: str = "", rule: str = "",
-               next_up: list[dict[str, Any]] | None = None, timed: bool = False) -> str:
+               next_up: list[dict[str, Any]] | None = None) -> str:
     """The wake-up once the plan is done with work open: the spend and the room left first (``room_text``), what
     that buys, the agent's own rule when the record says it is not met, the open ship step (an item of kind
-    ``final``), then the next things to try (open items, and the work list's next-to-try). ``timed``: a run with
-    a time limit, which the agent does not end itself, so it is not offered `plan end`."""
+    ``final``), then the next things to try (open items, and the work list's next-to-try)."""
     ship = [i for i in items if i.get("kind") == "final"]
     titles = [f"{i['id']} {i['title']}" for i in items if i.get("kind") != "final"]
     titles += [f"{e['title']} ({e.get('status') or 'open'})" for e in next_up or []
                if not any(e["title"] in t for t in titles)]
     more = f"; and {len(titles) - UNTRIED_SHOWN} more (`plan show`)" if len(titles) > UNTRIED_SHOWN else ""
-    return (TIMED_WORK_NUDGE if timed else WORK_NUDGE).format(
+    return WORK_NUDGE.format(
         room=left, buys=f" {buys.strip()}" if buys and buys.strip() else "", rule=f" {rule}" if rule else "",
         ship=(" Delivery step open: " + "; ".join(f"{i['id']} {i['title']}" for i in ship) + ".") if ship else "",
         next=(" Untried or open: " + "; ".join(titles[:UNTRIED_SHOWN]) + more + ".") if titles else "")
@@ -415,8 +407,8 @@ def time_left(project: Any, sid: str | None) -> float | None:
 
 
 def timed(project: Any, sid: str | None) -> bool:
-    """An autonomous run with a time limit. Its agent is never shown the clock: OpenTrain, not the agent, ends
-    it when the time is up, so the agent keeps experimenting instead of sizing its work to what is left."""
+    """An autonomous run with a time limit. Its agent is told the limit the person set, never a countdown: a
+    clock in view made agents rush and end runs with most of their time unused, on reasons the time did not bear."""
     return deadline(project, sid) is not None
 
 
@@ -438,22 +430,6 @@ def say_limit(minutes: float) -> str:
     if m == 60:
         return "1 hour"
     return f"{m} minute{'s' if m != 1 else ''}"
-
-
-def answering_person(project: Any, sid: str) -> bool:
-    """In a timed run, the newest message the agent is answering is the person's own, written after the clock
-    started (their first request comes before it), so a `plan end` now may be them asking to stop: it ends the
-    run as in any other chat. A reminder or a job's report since then means it is not. Nothing reads their words."""
-    try:
-        root = _root(project, sid)
-        meta = root.get("metadata") or {}
-        start = float(meta["auto_until"]) - float(meta["auto_minutes"]) * 60
-    except (KeyError, TypeError, ValueError):
-        return False
-    newest = next((m for m in project.store.find("message", session_id=root["id"], newest_first=True)
-                   if m.get("role") in ("user", "synthetic")), None)
-    return bool(newest and newest.get("role") == "user"
-                and float((newest.get("time") or {}).get("created") or 0) > start)
 
 
 def is_on(project: Any, sid: str | None) -> bool:

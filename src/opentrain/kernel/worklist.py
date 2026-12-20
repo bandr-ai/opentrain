@@ -555,11 +555,9 @@ def _newest_job(project: Any, sid: str) -> str | None:
     return next((j["id"] for j in project.store.find("job", newest_first=True) if j.get("session_id") in chat), None)
 
 
-def end(project: Any, sid: str, reason: str, timed: bool = False) -> dict[str, Any]:
+def end(project: Any, sid: str, reason: str) -> dict[str, Any]:
     """The agent ends the run, in its own words: no more wake-ups or pushes until a job of the chat starts after
-    it. Kept on the work list, or on the chat itself before there is one (a run can end before a recipe).
-    ``timed``: a run with a time limit, where the reason is recorded but the run goes on until its time is up
-    (the record says so, and the wake-ups go on)."""
+    it. Kept on the work list, or on the chat itself before there is one (a run can end before a recipe)."""
     from opentrain.kernel.store import lock_for
 
     reason = _flat(reason)
@@ -567,8 +565,7 @@ def end(project: Any, sid: str, reason: str, timed: bool = False) -> dict[str, A
         raise WorkError("To end the run, say why in a sentence (`reason`)")
     root = _root(project, sid)
     with lock_for(f"work:{root}"):
-        out = {"reason": reason, "at": time.time(), "after_job": _newest_job(project, sid),
-               **({"timed": True} if timed else {})}
+        out = {"reason": reason, "at": time.time(), "after_job": _newest_job(project, sid)}
         if (rec := record(project, sid)) is not None:
             project.store.update("work", rec["id"], {"ended": out})
         else:
