@@ -53,7 +53,7 @@ def test_dataset_search_sources(monkeypatch):
 
     assert ids(run()) == {"hf": "h/x", "kaggle": "k/x"}
     gh = run(source="github")
-    assert ids(gh) == {"github": "g/x"} and "`data import` path=" in gh["next"]
+    assert ids(gh) == {"github": "g/x"} and "`data import` path=" in gh["note"]
     assert set(ids(run(source="all"))) == {"hf", "kaggle", "github"}
     with pytest.raises(Exception, match="source is one of"):
         run(source="gitlab")

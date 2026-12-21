@@ -2859,7 +2859,7 @@ def tools() -> list[Tool]:
           "served on the modal or runpod trainer) as the baseline. where: auto (pi in each sealed task's own "
           "container on Docker when available, the same way attempts run, so base and trained are scored alike), local, "
           "or a cloud Harbor environment."
-          " Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss.", S({"version": {"type": "string"}, "where": {"type": "string"}}, ["version"]),
+          " Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing.", S({"version": {"type": "string"}, "where": {"type": "string"}}, ["version"]),
           eval_request),
         T("version_propose", "Submit a scored version to the promotion gate. The gate decides and deploys.",
           S({"version": {"type": "string"}}, ["version"]), version_propose,

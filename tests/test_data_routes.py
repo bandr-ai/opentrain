@@ -234,7 +234,7 @@ def test_an_outside_agent_imports_a_hugging_face_dataset(live, monkeypatch):
     assert not r["is_error"], r["output"]
     out = json.loads(r["output"])
     assert out["added_train"] + out["added_heldout"] == 40
-    assert out["suggested_grader"]["type"] == "number" and "data edit" in out["next"]
+    assert out["suggested_grader"]["type"] == "number" and "next" not in out
     assert "webfetch" not in {t["name"] for t in c.get("/api/outside/tools")}
 
 

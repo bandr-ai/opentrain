@@ -338,8 +338,6 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
         hint = suggest_grader(_ds(ctx).rows(name))
         if hint:
             out["suggested_grader"] = hint
-    out["next"] = ("dataset_show to check the rows, dataset_edit with a grader to say how answers are checked "
-                   "(see suggested_grader), then dataset_eval for a baseline")
     return out
 
 
@@ -748,7 +746,7 @@ def dataset_generate(ctx: ToolContext, into: str, instruction: str, mode: str = 
         ctx.session_id, "label", f"generate {into} with {model}", work,
         summarize=lambda r: f"{r['rows_added']} rows into {r['into']} from {r['calls']} {r['teacher']} calls "
                             f"({r['failed']} failed, {r['unparsed']} gave no rows, {r['duplicates']} duplicates), "
-                            f"${r['cost_usd']:.2f}. Read some with data show before training on them.")
+                            f"${r['cost_usd']:.2f}.")
     _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} ({len(requests)} {model} calls into {into}). You will get a system "
                       "reminder when it ends.", title=f"generate {into}", metadata={"job_id": job["id"]})
@@ -1825,11 +1823,8 @@ async def dataset_search(ctx: ToolContext, query: str | None = None, queries: li
         elif not isinstance(res, list):
             out[name] = res
     out["candidates"] = await asyncio.to_thread(rank_candidates, qs[:4], found, limit)
-    out["next"] = ("`data peek` the promising ones (hf=, where query/where look inside the rows; or kaggle=), then "
-                   "`data import` a small slice (limit 200) to look at")
     if "github" in wanted:
-        out["next"] += ("; for a GitHub repo, webfetch its README to find the data files, download one into the "
-                        "project and `data import` path=")
+        out["note"] = "A GitHub repo is not imported by id: its data files import from a local copy (`data import` path=)."
     return out
 
 
@@ -2331,9 +2326,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
 
     def summary(res: Any) -> str:
         return (f"Prompt version {res['version']} ({res['candidates']} candidates, validation on training rows "
-                f"{res['seed_val_score']} -> {res['val_score']}, ${res['cost_usd']:.2f}). Next: dataset_eval {name} "
-                f"with model {res['version']} on the held-out rows, then dataset_promote {res['version']}; "
-                "any training run is then gated against it.")
+                f"{res['seed_val_score']} -> {res['val_score']}, ${res['cost_usd']:.2f}).")
 
     try:
         job = ctx.project.services["jobs"].start_local(ctx.session_id, "train", f"prompt on {name}", work,
@@ -2807,7 +2800,7 @@ def tools() -> list[Tool]:
              "description": {"type": "string"}, "system": {"type": "string"}}, ["name"]),
           dataset_import, permission=lambda a: [("import", a["path"])] if a.get("path") else [], changes_state=True),
         T("dataset_add", "Add rows you wrote or generated: objects with 'messages' (chat) or prompt and completion. "
-          "Use this to build a dataset from the user's description, from documents, or from examples they paste.",
+          "Rows can come from the user's description, from documents, or from examples they paste.",
           S({"name": {"type": "string"}, "rows": {"type": "array", "items": obj},
              "description": {"type": "string"}, "system": {"type": "string"},
              "heldout": {"type": "number", "description": "share sealed for evaluation (default: the Trainfile's); "
@@ -2865,10 +2858,9 @@ def tools() -> list[Tool]:
           dataset_generate, permission=lambda a: [], changes_state=True),  # paid teachers are a plan step, checked inside
         T("dataset_eval", "Job: run a model (provider/model, or a trained version like v3) on a dataset's held-out "
           "rows and grade every answer, at most 3 held-out evals per model and dataset. Held-out results are "
-          "aggregate only (no row ids, no content). Use it for the baseline before training and "
-          "for every new version; the gate uses each model's first full held-out eval. split=train is a quick look you may read: limit "
+          "aggregate only (no row ids, no content). The gate uses each model's first full held-out eval. split=train is a quick look you may read: limit "
           "samples across the set, ids picks rows (e.g. a batch you just added), and evals eval_id= shows "
-          "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss. "
+          "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing. "
           "An open model on Modal (modal/<id>, a version trained there or registered with ship register) answers "
           "every row in one batch on a Modal GPU (vLLM loaded once); batched=false sends rows to its server one "
           "request each instead. A server that stops answering fails the job at k/n rows instead of hanging. "
@@ -2922,14 +2914,13 @@ def tools() -> list[Tool]:
           S({"dataset": {"type": "string"}, "eval_id": {"type": "string"}}), evals_list, verbatim=True),
         T("data_check", "Job: a separate model call samples rows of a training set (a dataset, or a JSONL file "
           "of yours) and judges whether each answer or label is correct for its input. The result is recorded "
-          "and shown in the report; it decides nothing: train either way.",
+          "and shown in the report; it decides nothing.",
           S({"name": {"type": "string"}, "path": {"type": "string"},
              "n": {"type": "integer", "description": "rows sampled (default 20, at most 200)"},
              "model": {"type": "string", "description": "the checker (default: the chat's judge model)"}}),
           data_check, permission=lambda a: []),
         T("dataset_grade", "Grade an answer you give with the dataset's grader, against a training row "
-          "(row_id) or a prompt and reference. Check a grader or a reward on controls before spending: the "
-          "reference should pass; an empty, off-task or stuffed answer should not.",
+          "(row_id) or a prompt and reference.",
           S({"name": {"type": "string"}, "answer": {"type": "string"}, "row_id": {"type": "string"},
              "prompt": {"type": "string"}, "reference": {"type": "string"}}, ["name", "answer"]), dataset_grade),
         T("model_try", "Ask one model one prompt and see its answer (a version like v3, or provider/model).",
