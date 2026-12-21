@@ -6,8 +6,8 @@ on:
 jobs:
   changes:
     # Whether the Python tests have anything to test: a pull request that only changes the web app (its source
-    # under web/ and the bundle built from it) is checked by the web job below, so the Python suite is skipped.
-    # Pushes to main always run everything.
+    # under web/ and the bundle built from it) is checked by the web job below, and runs only the Python tests that
+    # read that bundle (marked web_bundle), on one Python. Pushes to main always run everything.
     runs-on: ubuntu-latest
     outputs:
       python: ${{ steps.files.outputs.python }}
@@ -21,7 +21,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then echo "python=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          git diff --name-only "$BASE" HEAD > changed.txt
+          # --no-renames: a file moved into web/ is listed at the place it left too
+          git diff --no-renames --name-only "$BASE" HEAD > changed.txt
           cat changed.txt
           if grep -qvE '^(web/|src/opentrain/web/app/)' changed.txt; then echo "python=true"; else echo "python=false"; fi >> "$GITHUB_OUTPUT"
 
@@ -39,6 +40,18 @@ jobs:
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: uv run ruff check .
       - run: uv run pytest -q -n auto  # one worker per core (pytest-xdist)
+
+  web-bundle:
+    # A web-only pull request still runs the Python tests that read the built app (the page, its assets, its sounds).
+    needs: changes
+    if: needs.changes.outputs.python == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --extra dev --python 3.12
+      - run: git config --global user.email ci@example.com && git config --global user.name ci
+      - run: uv run pytest -q -m web_bundle
 
   package:
     # Build what a release would publish and run it from a clean install, so a packaging break

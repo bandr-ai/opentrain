@@ -4,6 +4,8 @@ import sys
 import urllib.request
 from http.cookiejar import CookieJar
 
+import pytest
+
 from opentrain.kernel.engines.scripted import ScriptedProvider
 from opentrain.kernel.state import state_dir
 
@@ -53,6 +55,7 @@ def test_plain_web_writes_no_trainfile_and_says_what_this_machine_has(live):
     assert (live.proj / "Trainfile").read_text() == "sealed  20%\n"
 
 
+@pytest.mark.web_bundle
 def test_web_link_signs_in_and_serves_the_dashboard(live):
     r = _run(live, "web", "--no-open")
     link = next(w for w in r.stdout.split() if w.startswith("http"))

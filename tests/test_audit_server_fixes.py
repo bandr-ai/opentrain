@@ -311,6 +311,7 @@ def test_stop_never_signals_a_pid_a_dead_server_left_behind(tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(sys.platform != "darwin" or not os.path.exists("/usr/bin/sandbox-exec"), reason="Seatbelt only")
+@pytest.mark.web_bundle
 def test_a_candidates_shell_cannot_reach_the_server_but_the_agents_can(live):
     from opentrain.kernel import sandbox
 
