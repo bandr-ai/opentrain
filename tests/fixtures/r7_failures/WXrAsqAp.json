@@ -1,0 +1,11 @@
+{
+ "job": "WXrAsqAp",
+ "run": "trl",
+ "job_kind": "train",
+ "stored_kind": "unknown",
+ "error": "ModalError: ValueError: cannot find assistant turn 1 in the rendered conversation",
+ "log": [
+  "[opentrain] chat template: thinking n/a (the model does not think) in training, as the version is scored and served",
+  "trl-1.18.2-train is scored with thinking n/a (the model does not think) and up to 2048 tokens per answer: the same settings as this run"
+ ]
+}

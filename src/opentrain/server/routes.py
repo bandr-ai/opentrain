@@ -119,12 +119,13 @@ async def prompt(request: web.Request):
 @routes.post("/api/session/{sid}/interrupt")
 async def interrupt(request: web.Request):
     """Interrupt the turn. ``stop_subagents`` (the person's Stop): the chat's working subagents are stopped too,
-    and the jobs still running are listed (``Runner.stop``); a message sent while it works interrupts only the
-    turn (``prompt`` above)."""
+    and the jobs still running are listed (``Runner.stop``); with ``end_autonomous_run`` an autonomous chat's run
+    ends as well (its mode off, its jobs cancelled). A message sent while it works interrupts only the turn
+    (``prompt`` above)."""
     b = await body_of(request)
     runner, sid = _runner(request), request.match_info["sid"]
     if b.get("stop_subagents"):
-        return ok(await runner.stop(sid))
+        return ok(await runner.stop(sid, end_autonomous_run=bool(b.get("end_autonomous_run"))))
     return ok({"interrupted": await runner.interrupt(sid)})
 
 

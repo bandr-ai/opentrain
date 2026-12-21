@@ -442,19 +442,6 @@ def _own_part(text: str) -> str:
     return (text or "").replace(INSTRUCTION_HEAD, " ").replace("The failure:", " ")
 
 
-def _common_grams(sealed: list[str]) -> set[str]:
-    """Word runs in half or more of three or more sealed texts: another template's boilerplate, not one task."""
-    from opentrain.recipes.research import _shingles
-
-    if len(sealed) < 3:
-        return set()
-    counts: dict[str, int] = {}
-    for t in sealed:
-        for g in _shingles(t):
-            counts[g] = counts.get(g, 0) + 1
-    return {g for g, c in counts.items() if c * 2 >= len(sealed)}
-
-
 def drop_tool_loops(rows: list[Row], arg: str | None, ctx: dict[str, Any]) -> tuple[list[Row], str]:
     """The same call with the same result three times or more teaches the model to loop."""
     limit = int(arg or 3)

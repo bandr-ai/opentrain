@@ -1,103 +1,53 @@
-"""How many of an eval's rows a trained version's training set already holds: a fact recorded with the eval, never
-a gate. The set is the one frozen when the version's training launched; a base model or a prompt version was
-trained on none of this chat's data, so its eval gets no overlap.
+"""How many of an eval's rows a version learned from, and which sources the two sides share: facts recorded with
+the eval, never a gate. What a version learned from is ``kernel.tools.data.trained_on`` (its job's frozen training
+set, the files declared for outside weights, the system prompts of the prompt versions on the way); a base model
+was trained on none of this chat's data, so its eval gets no overlap.
 
-A row overlaps when its prompt equals a training prompt (case and spacing ignored), or when half or more of its
-6-word runs appear in training prompts (the runs most prompts share, a template's, left out). The training set is
-read a line at a time, keeping only the eval prompts' runs, so a large set never sits in memory."""
+A row overlaps by the one measure the build's ``decontaminate`` step and the gate use (``evals.datasets.leaked``,
+``integrity.leaks``): its own 13-grams covered half or more, its prompt equal to a training prompt, or a short
+prompt's own words copied. The held-out pool is the dataset's whole held-out side (practice and final slices are
+in it), as the gate reads it, so the count here is the gate's count on these rows."""
 
 from __future__ import annotations
 
-import hashlib
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from opentrain.data.datasets import Datasets, norm_text, prompt_text
+from opentrain.data.datasets import Datasets
 
 
-def trained_on(state: Path, model: str) -> Path | None:
-    """The training set ``model`` was trained on, as frozen at its launch; None for a base model, a prompt
-    version, or a version with no snapshot (trained before snapshots, or brought in from outside)."""
-    from opentrain.evals.registry import Registry, RegistryError
-    from opentrain.kernel.complete import VERSION
-    from opentrain.kernel.integrity import _snapshot
+def _pool(ds: Datasets, rec: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rows an eval was drawn from: the held-out side for any test slice (held-out, practice, final), the
+    training rows for a look at training rows."""
+    return ds.rows(rec["dataset"]) if rec.get("split") == "train" else ds.heldout_rows(rec["dataset"])
 
-    m = VERSION.match(model or "")
-    if not m:
+
+def _against(seen: dict[str, Any]) -> str:
+    built = []
+    for f in seen.get("files") or []:
+        try:
+            name = json.loads((Path(f).parent / "manifest.json").read_text()).get("dataset")
+        except (OSError, ValueError, AttributeError):
+            name = None
+        built.append(f"training set from {name}" if name else Path(f).name)
+    return "; ".join(built + (["its system prompt"] if seen.get("text") else [])) or "nothing recorded"
+
+
+def for_eval(state: Path, rec: dict[str, Any], seen: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The overlap of a finished eval's rows with what its model learned from (``seen``: ``trained_on``'s
+    ``{files, text}``), saved on its record; None, nothing saved, when there is nothing to compare with."""
+    from opentrain.evals.datasets import _dir, leaked
+
+    if not seen or not (seen.get("files") or seen.get("text")):
         return None
-    try:
-        v = Registry(state).get(m.group(1))
-    except RegistryError:
-        return None
-    snap = None if v.is_prompt else _snapshot(state, v.run_id, v.training_job_id, v.checkpoint)
-    return Path(snap["data"]) if snap else None
-
-
-def overlap(prompts: list[str], training_file: Path, against: str | None = None) -> dict[str, Any] | None:
-    """``{rows, of, exact, near, against}`` for these eval prompts, or None without a training set."""
-    from opentrain.kernel.integrity import OVERLAP
-    from opentrain.recipes.data.recipe import _common_grams
-    from opentrain.recipes.research import _shingles
-
-    if not training_file.is_file() or not prompts:
-        return None
-    asked = [_shingles(p) for p in prompts]
-    wanted, every = {norm_text(p) for p in prompts}, set().union(*asked)
-    rows, same, held = 0, set(), {}  # training rows; eval prompts one equals; an eval run -> training rows with it
-    sha = hashlib.sha256()
-    with training_file.open("rb") as f:
-        for line in f:
-            sha.update(line)
-            try:
-                msgs = json.loads(line.decode(errors="replace")).get("messages") or []
-            except (ValueError, AttributeError):
-                continue
-            text = prompt_text({"messages": msgs})
-            rows += 1
-            if (n := norm_text(text)) in wanted:
-                same.add(n)
-            for g in _shingles(text) & every:
-                held[g] = held.get(g, 0) + 1
-    if not rows:
-        return None
-    # the runs half or more of three or more eval prompts share (``_common_grams``), or half or more of three or more
-    # training prompts when two or more eval prompts have them too: training rows wrapping one eval prompt never
-    # make its words a template (``integrity.template_of``)
-    shared: dict[str, int] = {}
-    for grams in {frozenset(a) for a in asked}:
-        for g in grams:
-            shared[g] = shared.get(g, 0) + 1
-    template = _common_grams(prompts) | ({g for g, c in held.items() if c * 2 >= rows and shared[g] >= 2}
-                                         if rows >= 3 else set())
-    exact = near = 0
-    for p, grams in zip(prompts, asked):
-        if norm_text(p) in same:
-            exact += 1
-            continue
-        g = grams - template
-        if g and sum(x in held for x in g) / len(g) >= OVERLAP:
-            near += 1
-    return {"rows": exact + near, "of": len(prompts), "exact": exact, "near": near,
-            "against": f"{against or training_file.name} {sha.hexdigest()[:12]}"}
-
-
-def for_eval(state: Path, rec: dict[str, Any], training_file: Path) -> dict[str, Any] | None:
-    """The overlap of a finished eval's rows with ``training_file``, saved on its record (None, nothing saved,
-    without a training set). The training set is named by the dataset its manifest says it was built from."""
-    from opentrain.evals.datasets import _dir
-
-    try:
-        built = json.loads((training_file.parent / "manifest.json").read_text()).get("dataset")
-    except (OSError, ValueError, AttributeError):
-        built = None
-    against = f"training set from {built}" if built else None
-    ds = Datasets(state)
-    pool = ds.heldout_rows(rec["dataset"]) if rec["split"] == "heldout" else ds.rows(rec["dataset"])
     want = {r["id"] for r in rec.get("rows") or []}
-    ov = overlap([prompt_text(r) for r in pool if r["id"] in want], training_file, against)
-    if ov is None:
+    if not want:
         return None
+    found = {i: rule for i, rule in leaked(state, rec["dataset"], seen, split=rec.get("split", "heldout")).items()
+             if i in want}
+    ov = {"rows": len(found), "of": len(want), "rules": dict(Counter(found.values())), "against": _against(seen)}
     rec["overlap"] = ov
     p = _dir(state) / f"{rec['id']}.json"
     if p.is_file():
@@ -109,8 +59,118 @@ def said(ov: dict[str, Any] | None) -> str:
     """The overlap in one plain sentence (empty without one)."""
     if not ov:
         return ""
-    where = f"the training set it was trained on ({ov['against']})"
+    where = f"what the model learned from ({ov['against']})"
     if not ov["rows"]:
         return f" None of the {ov['of']} rows overlap {where}."
-    return (f" {ov['rows']} of the {ov['of']} rows overlap {where}: {ov['exact']} with the same prompt, "
-            f"{ov['near']} near-duplicates; the score on them is not a score on unseen inputs.")
+    by = ", ".join(f"{n} by {rule}" for rule, n in ov.get("rules", {}).items())
+    return (f" {ov['rows']} of the {ov['of']} rows overlap {where} ({by}; the gate's measure); the score on them "
+            "is not a score on unseen inputs.")
+
+
+def _source(row: dict[str, Any]) -> str | None:
+    """Which dataset a row came from (its ``provenance`` without the model that wrote it or the split it was read
+    from) in a few words, or None: a train and a test split of one Hugging Face dataset are one source."""
+    p = {k: v for k, v in (row.get("provenance") or {}).items() if k not in ("teacher", "split")}
+    return ", ".join(f"{k} {v}" for k, v in sorted(p.items())) or None
+
+
+def _split(row: dict[str, Any]) -> str | None:
+    return (row.get("provenance") or {}).get("split")
+
+
+def _labellers(row: dict[str, Any]) -> set[str]:
+    """The models (or agents) that wrote the row's reference: the teacher that generated it, and each labelling."""
+    out = {str(x["by"]) for x in row.get("labels") or [] if isinstance(x, dict) and x.get("by")}
+    if (row.get("provenance") or {}).get("teacher"):
+        out.add(str(row["provenance"]["teacher"]))
+    return out
+
+
+def shared(train: list[dict[str, Any]], test: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Which sources and labelling models ``test`` rows share with ``train`` rows, from each row's ``provenance``
+    and labelling history: per shared source, the eval rows from it and the splits each side read it from. Facts
+    about the two sets, never a verdict; None when neither side records any."""
+    t_src: dict[str, set[str]] = {}
+    for r in train:
+        if (s := _source(r)) is not None:
+            t_src.setdefault(s, set()).add(_split(r) or "")
+    e_src: dict[str, int] = {}
+    e_split: dict[str, set[str]] = {}
+    for r in test:
+        if (s := _source(r)) is not None:
+            e_src[s] = e_src.get(s, 0) + 1
+            e_split.setdefault(s, set()).add(_split(r) or "")
+    t_lab = set().union(*map(_labellers, train)) if train else set()
+    e_lab = set().union(*map(_labellers, test)) if test else set()
+    if not (t_src or e_src or t_lab or e_lab):
+        return None
+    common = sorted(set(e_src) & set(t_src))
+    return {"eval_rows": len(test), "training_rows_read": len(train),
+            "eval_sources": e_src, "training_sources": sorted(t_src),
+            "shared_sources": {s: e_src[s] for s in common},
+            "splits": {s: {"eval": sorted(x for x in e_split[s] if x), "training": sorted(x for x in t_src[s] if x)}
+                       for s in common if e_split[s] - {""} or t_src[s] - {""}},
+            "eval_labellers": sorted(e_lab), "training_labellers": sorted(t_lab),
+            "shared_labellers": sorted(e_lab & t_lab)}
+
+
+def _training_rows(ds: Datasets, files: list[Any]) -> list[dict[str, Any]]:
+    """The dataset rows a training set was built from, as each file's manifest names them."""
+    by_name: dict[str, dict[str, dict[str, Any]]] = {}
+
+    def row(name: str, rid: str) -> dict[str, Any] | None:
+        if name not in by_name:
+            try:
+                by_name[name] = {r["id"]: r for r in ds.rows(name)}
+            except Exception:  # noqa: BLE001 - a dataset gone since: its rows say nothing now
+                by_name[name] = {}
+        return by_name[name].get(rid)
+
+    out = []
+    for f in files:
+        try:
+            manifest = json.loads((Path(f).parent / "manifest.json").read_text())
+        except (OSError, ValueError):
+            continue
+        built = manifest.get("dataset")
+        out += [r for i in manifest.get("rows") or [] if isinstance(i, str) and built
+                for r in [row(built, i) or (row(*i.split("/", 1)) if "/" in i else None)] if r is not None]
+    return out
+
+
+def provenance_for_eval(state: Path, rec: dict[str, Any], seen: dict[str, Any] | None) -> dict[str, Any] | None:
+    """``shared`` for an eval's rows and the rows the model's training sets were built from (``seen``:
+    ``trained_on``'s files, each with its manifest)."""
+    if not seen or not seen.get("files"):
+        return None
+    ds = Datasets(state)
+    want = {r["id"] for r in rec.get("rows") or []}
+    return shared(_training_rows(ds, seen["files"]), [r for r in _pool(ds, rec) if r["id"] in want])
+
+
+def at_freeze(state: Path, dataset: str) -> dict[str, Any] | None:
+    """``shared`` for a test's held-out rows and every training row in the project, when it is frozen: whatever
+    trains on this project's data (a script or a built-in run) and a base model scored on it get the fact."""
+    ds = Datasets(state)
+    train = [r for n in ds.names() for r in ds.rows(n)]
+    return shared(train, ds.heldout_rows(dataset))
+
+
+def provenance_said(pv: dict[str, Any] | None, train: str = "the training rows") -> str:
+    """``provenance_for_eval`` in plain sentences (empty without one)."""
+    if not pv:
+        return ""
+    out = []
+    if pv["shared_sources"]:
+        n = sum(pv["shared_sources"].values())
+        splits = pv.get("splits") or {}
+        out.append(f" {n} of the {pv['eval_rows']} eval rows come from a source {train} also come from ("
+                   + "; ".join(s + (f": same dataset, eval split {'/'.join(splits[s]['eval']) or '?'}, training "
+                                    f"split {'/'.join(splits[s]['training']) or '?'}" if s in splits else "")
+                               for s in pv["shared_sources"]) + ").")
+    elif pv["eval_sources"] and pv["training_sources"]:
+        out.append(f" The eval rows and {train} record no source in common.")
+    if pv["shared_labellers"]:
+        out.append(f" The eval rows' references and {train}' were both written by "
+                   + ", ".join(pv["shared_labellers"]) + ".")
+    return "".join(out)

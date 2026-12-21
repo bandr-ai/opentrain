@@ -225,6 +225,20 @@ def _recorded_scores(project: Any, sid: str) -> dict[str, Any] | None:
         return None
 
 
+LATE_S = 60
+"""A reminder handed over this long after it was written carries the time it was written."""
+
+
+def handed_over(item: dict[str, Any], now: float) -> str:
+    """An inbox item's text as handed to the agent: a reminder OpenTrain wrote earlier (queued behind a turn, or
+    before a restart) says when it was written, so what it reports is read as of then."""
+    made = (item.get("time") or {}).get("created")
+    if not item.get("synthetic") or not isinstance(made, (int, float)) or now - made < LATE_S:
+        return item["text"]
+    at = time.strftime("%H:%M:%S", time.localtime(made))
+    return f"[written at {at}, {(now - made) / 60:.0f} min before it was handed over] {item['text']}"
+
+
 class Runner:
     def __init__(self, project: Project, loop: asyncio.AbstractEventLoop | None = None):
         self.project = project
@@ -243,9 +257,36 @@ class Runner:
 
     # ------------------------------------------------------------------ admission
 
-    RESTARTED = ("The OpenTrain server restarted during your last turn: tool calls that were running were stopped "
-                 "(jobs on a trainer keep running and report when they end). Check `status` and the plan, then carry "
-                 "on with the approved work, or say in one line what is left.")
+    def restarted(self, sid: str) -> str:
+        """The restart reminder for chat ``sid``, from what this start found and did (``Jobs.restart_report``):
+        which of its jobs are followed again, which processes were stopped, which jobs ended with the old server.
+        Never a fixed claim about what happened."""
+        for _ in range(100):  # the jobs service starts right after this one, and makes the report as it starts
+            if "jobs" in self.project.services:
+                break
+            time.sleep(0.1)
+        rep = getattr(self.project.services.get("jobs"), "restart_report", None) or {}
+        mine = {j["id"] for j in self.store.find("job", session_id=sid)} | {sid}  # its jobs, and its shell calls
+
+        def named(rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+            return [r for r in rows if r.get(key) in mine]
+
+        said = []
+        if f := named(rep.get("followed") or [], "job"):
+            said.append("followed again: " + "; ".join(f"job {r['job']} ({r.get('title')}): {r['how']}" for r in f)
+                        + " (`jobs` shows when each was last seen and by what)")
+        if st := [r for r in rep.get("stopped") or [] if r.get("owner") in mine or not r.get("owner")]:
+            said.append("stopped, as no job here follows them: " + "; ".join(
+                f"process {r['pid']} ({str(r.get('what') or '')[:80]}, {round(r.get('ran_s') or 0) // 60} min "
+                f"after it started)" + ("" if r.get("stopped", True) else ", which did not stop") for r in st))
+        if fl := named(rep.get("failed") or [], "job"):
+            said.append("ended with the old server: " + "; ".join(f"job {r['job']} ({r.get('title')}): {r['why']}"
+                                                                  for r in fl))
+        found = ("What this start found: " + ". ".join(said) + ".") if said else \
+            "This start found no job or process of this chat still to follow or stop."
+        return ("The OpenTrain server restarted during your last turn; tool calls that were running then ended with "
+                f"\"the server restarted\". {found} Check `status` and the plan, then carry on with the approved "
+                "work, or say in one line what is left.")
 
     def _settle_crashed(self) -> list[str]:
         """Parts and messages left running by a process that died are closed as interrupted. Returns the
@@ -279,7 +320,7 @@ class Runner:
             except Exception:  # noqa: BLE001 - resuming is a help, never a reason the server cannot start
                 go_on = False
             if go_on and not self._pending(sid):
-                self.store.create("inbox", {"session_id": sid, "text": self.RESTARTED, "delivery": "queue",
+                self.store.create("inbox", {"session_id": sid, "text": self.restarted(sid), "delivery": "queue",
                                             "status": "pending", "synthetic": True, "files": [],
                                             "time": {"created": _now()}})
         woken = {i["session_id"] for i in self.store.find("inbox") if i.get("status") == "pending" and i.get("session_id")}
@@ -595,6 +636,10 @@ class Runner:
                 worklist.hand_over(self.project, sid, "the time limit was reached")
             if lines := worklist.report_lines(self.project, sid):
                 differs += autonomy.WORK_REPORT.format(lines="\n".join(lines))
+            else:  # no work list: the deliverable OpenTrain wrote from the record, when there is one
+                from opentrain.app.delivery import line
+
+                differs += f"\n{line(self.project.state)}" if line(self.project.state) else ""
         except Exception:  # noqa: BLE001
             log.exception("work list not read for the report")
         try:
@@ -809,13 +854,33 @@ class Runner:
             pass
         return True
 
-    async def stop(self, sid: str) -> dict[str, Any]:
+    async def stop(self, sid: str, end_autonomous_run: bool = False) -> dict[str, Any]:
         """The person's Stop: the turn is interrupted, and so is every subagent of the chat that is working: those
         running as jobs (their jobs are cancelled without waking this chat; a background recipe design is one, and
         its subagents stop with it) and one the turn waited on inline (``subagent wait=true``). The agent was told a background subagent's report reaches it:
         it is told at its next turn that none will. Other jobs (training, GPUs, evals) go on: they are returned,
-        so the person is shown what is still running."""
+        so the person is shown what is still running.
+
+        ``end_autonomous_run`` (``opentrain run --autonomous`` stopped by the person): in an autonomous chat the run
+        itself lives here, not in the client, and a job's end would wake it to go on. So the run ends too:
+        autonomous mode turns off and every job of the chat is cancelled without waking it (a training run ends
+        at its next step and keeps its adapter). They are returned as ``cancelled``."""
+        from opentrain.kernel import autonomy
+
         jobs = self.project.services["jobs"]
+        cancelled: list[dict[str, Any]] = []
+        ended = bool(end_autonomous_run and autonomy.is_on(self.project, sid))
+        if ended:
+            autonomy.set_mode(self.project, sid, False)  # first: nothing it is told from here on carries it on
+            for s in [sid, *(c["id"] for c in self.store.find("session", parent_id=sid))]:
+                for j in jobs.list(s, active=True):
+                    if j.get("kind") == "subagent":
+                        continue  # stopped below, as for any Stop
+                    try:
+                        jobs.cancel(j["id"], by="the person", keep=j.get("kind") == "train", quiet=True)
+                        cancelled.append({k: j.get(k) for k in ("id", "kind", "title")})
+                    except Exception:  # noqa: BLE001 - one job that cannot be stopped does not keep the rest running
+                        log.exception("could not cancel job %s", j.get("id"))
         active = jobs.list(sid, active=True)
         followed = [j for j in active if j.get("kind") == "subagent"]
         for j in followed:
@@ -831,9 +896,11 @@ class Runner:
             self._deliver([self.store.create("inbox", {
                 "session_id": sid, "text": f"Stopped by the person: subagent {names}. No report will come from it.",
                 "delivery": "queue", "status": "pending", "synthetic": True, "files": [], "time": {"created": _now()}})])
+        gone = {c["id"] for c in cancelled}
         return {"interrupted": interrupted, "subagents": len(followed) + len(inline),
                 "running": [{k: j.get(k) for k in ("id", "kind", "title", "detail", "progress")}
-                            for j in active if j.get("kind") != "subagent"]}
+                            for j in active if j.get("kind") != "subagent" and j["id"] not in gone],
+                **({"cancelled": cancelled, "autonomous_ended": True} if ended else {})}
 
     async def wait_idle(self, sid: str, timeout: float | None = None) -> None:
         t = self.tasks.get(sid)
@@ -862,7 +929,7 @@ class Runner:
                                                 **({"answered_in_turn": True} if answered else {}),
                                                 **({"hidden": True} if it.get("hidden") else {})})
             self.store.create("part", {"session_id": it["session_id"], "message_id": msg["id"], "type": "text",
-                                       "text": it["text"], "time": {"created": _now()}})
+                                       "text": handed_over(it, _now()), "time": {"created": _now()}})
             self.store.update("inbox", it["id"], {"status": "delivered", "message_id": msg["id"]})
 
     def _server_stopping(self) -> bool:

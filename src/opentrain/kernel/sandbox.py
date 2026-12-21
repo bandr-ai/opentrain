@@ -106,6 +106,20 @@ def _off_server() -> str:
     return rules + f'(deny file-read* file-write* (literal "{reg}"))\n'
 
 
+def _own_code() -> list[str]:
+    """OpenTrain's own running code (``paths.own_source``): read-only to every sandboxed command."""
+    from opentrain.kernel.tools.paths import own_source
+
+    return own_source()
+
+
+def _read_only_code() -> str:
+    """Seatbelt rules that keep OpenTrain's running code read-only: any program may read it, none may change it,
+    whatever the command looks like. A write fails with "Operation not permitted" from the OS."""
+    quoted = (r.replace("\\", "\\\\").replace('"', '\\"') for r in _own_code())
+    return "".join(f'(deny file-write* (subpath "{q}"))\n' for q in quoted)
+
+
 def seatbelt_profile() -> str:
     auth = _auth_file().replace("\\", "\\\\").replace('"', '\\"')
     key = _cookie_key_file().replace("\\", "\\\\").replace('"', '\\"')
@@ -133,14 +147,20 @@ def _rx(path: str) -> str:
     return "".join("\\" + c if c in ".^$*+?()[]{}|\\" else c for c in path).replace('"', '\\"')
 
 
-def wrap(argv: list[str], *, server: bool = True) -> list[str]:
+def wrap(argv: list[str], *, server: bool = True, own_code: bool = False) -> list[str]:
     """``argv`` run inside the sandbox (unchanged when there is none). ``server=False``: a shell that is not the
-    agent's (a candidate model, the teacher, a grader) cannot reach the OpenTrain server either."""
+    agent's (a candidate model, the teacher, a grader) cannot reach the OpenTrain server either. OpenTrain's own
+    running code is read-only inside it unless ``own_code`` (the project being worked on is OpenTrain itself)."""
     k = kind()
     if k == "seatbelt":
-        return ["sandbox-exec", "-p", seatbelt_profile() + ("" if server else _off_server()), *argv]
+        return ["sandbox-exec", "-p", seatbelt_profile() + ("" if own_code else _read_only_code())
+                + ("" if server else _off_server()), *argv]
     if k == "bwrap":
         out = ["bwrap", "--dev-bind", "/", "/", "--die-with-parent"]
+        if not own_code:
+            for root in _own_code():
+                if Path(root).exists():
+                    out += ["--ro-bind", root, root]
         for state in sorted(_KNOWN):
             for sub in ("heldout", "evaluator"):
                 p = Path(state) / sub

@@ -9,6 +9,7 @@ old one still holding the home), so both have a tool here and the shell refuses 
 from __future__ import annotations
 
 import re
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -138,27 +139,94 @@ _LONG_GPU = ("a command that runs GPU work and waits for it is killed at the she
              "`modal run` cancels the remote job (seen as \"failed to respond to cancellation\" and odd compiler "
              "errors that are not the cause). Start it with job_command: it is tracked, keeps running past your turn, "
              "and you are told when it ends.")
-_RUN = r"(?:^|[;&|(]\s*|\b(?:nohup|exec|time|uv\s+run|uvx)\s+)(?:\w+=\S*\s+)*"
-"""Where a command starts: first in the line or after ``;``, ``&&``, ``|`` (not a word inside ``grep``)."""
-_REFUSED = [
-    (re.compile(_RUN + r"modal\s+run\b(?![^|;&]*\s(--detach|-d)\b)"), _LONG_GPU),
-    (re.compile(_RUN + r"(vllm\s+serve|torchrun|accelerate\s+launch|deepspeed)\b"
-                r"|python3?\s+-m\s+(vllm\.entrypoints|sglang\.launch_server)"), _LONG_GPU),
-    (re.compile(r"\bmodal\s+container\s+stop\b"),
-     "`modal container stop` kills one container but leaves the app deployed, so Modal starts another and it keeps "
-     "billing. Use gpu_stop (it stops the app and checks that it stopped)."),
-    (re.compile(r"\bopentrain\s+(stop|web|serve)\b|opentrain\.server\b|server\.service\s+import\s+ensure"
-                r"|\b(pkill|killall)\b[^|;&]*opentrain"),
-     "the OpenTrain server cannot be stopped or started from your shell: you run inside it, so stopping it ends "
-     "your turn, and a new server exits at once while the old one still holds the project. Use server_restart."),
-]
+_SERVER = ("the OpenTrain server cannot be stopped or started from your shell: you run inside it, so stopping it "
+           "ends your turn, and a new server exits at once while the old one still holds the project. Use "
+           "server_restart.")
+_WRAPPERS = {"nohup", "exec", "time", "sudo", "nice", "env", "command", "uvx"}
+"""Programs that run the command after them (their own options and NAME=value settings skipped)."""
+
+
+def programs(command: str) -> list[list[str]]:
+    """The argv of every program a shell line runs, as the shell splits it: one per simple command (split at
+    unquoted ``;``, ``&&``, ``|``, ``(``, ``)``; redirections dropped), through wrappers (``nohup``, ``env``,
+    ``uv run``...), the code of ``sh -c``/``bash -lc``/``eval``, and ``python -m <module>`` (the module is the
+    program). A word inside quotes is an argument, never a command: ``grep "modal run" docs`` runs grep."""
+    lex = shlex.shlex(command or "", posix=False, punctuation_chars=True)
+    lex.whitespace_split = True
+    try:
+        tokens = list(lex)
+    except ValueError:  # an unbalanced quote: the shell would refuse it too; read its plain words
+        tokens = (command or "").split()
+    out: list[list[str]] = []
+    cur: list[str] = []
+    skip = False
+    for tok in tokens:
+        if skip:
+            skip = False
+        elif tok and all(c in "();<>|&" for c in tok):
+            if "<" in tok or ">" in tok:  # a redirection: its file (or fd) is not an argument
+                if cur and cur[-1].isdigit():
+                    cur.pop()
+                skip = True
+            else:
+                out += _expand(cur)
+                cur = []
+        else:
+            cur.append(_unquote(tok))
+    return out + _expand(cur)
+
+
+def _unquote(word: str) -> str:
+    try:
+        return "".join(shlex.split(word))
+    except ValueError:
+        return word
+
+
+def _expand(argv: list[str], depth: int = 0) -> list[list[str]]:
+    while argv and re.fullmatch(r"[A-Za-z_]\w*=.*", argv[0]):
+        argv = argv[1:]
+    if not argv or depth > 4:
+        return []
+    prog, rest = Path(argv[0]).name, argv[1:]
+    if prog in _WRAPPERS or (prog == "uv" and rest[:1] == ["run"]):
+        rest = rest[1:] if prog == "uv" else rest
+        while rest and (rest[0].startswith("-") or re.fullmatch(r"[A-Za-z_]\w*=.*", rest[0])):
+            rest = rest[1:]
+        return _expand(rest, depth + 1)
+    if prog in ("sh", "bash", "zsh", "dash") and rest:
+        flag = next((i for i, w in enumerate(rest) if w.startswith("-") and "c" in w and not w.startswith("--")), None)
+        if flag is not None and flag + 1 < len(rest):
+            return programs(rest[flag + 1])
+    if prog == "eval":
+        return programs(" ".join(rest))
+    if re.fullmatch(r"python[\d.]*", prog) and rest[:1] == ["-m"] and len(rest) > 1:
+        return [[rest[1], *rest[2:]]]
+    return [[prog, *rest]]
+
+
+def words_of(argv: list[str]) -> list[str]:
+    """A program's subcommand words: its arguments that are not options."""
+    return [w for w in argv[1:] if not w.startswith("-")]
 
 
 def refused(command: str) -> str | None:
-    """Why the agent's shell refuses ``command`` (None: it does not)."""
-    for pattern, why in _REFUSED:
-        if pattern.search(command):
-            return why
+    """Why the agent's shell refuses ``command`` (None: it does not), from the programs it runs (``programs``)."""
+    for argv in programs(command):
+        prog, words = argv[0], words_of(argv)
+        if prog == "modal" and words[:1] == ["run"] and not {"--detach", "-d"} & set(argv):
+            return _LONG_GPU
+        if (prog in ("torchrun", "deepspeed") or (prog, words[:1]) in (("vllm", ["serve"]), ("accelerate", ["launch"]))
+                or prog.startswith("vllm.entrypoints") or prog.startswith("sglang.launch_server")):
+            return _LONG_GPU
+        if prog == "modal" and words[:2] == ["container", "stop"]:
+            return ("`modal container stop` kills one container but leaves the app deployed, so Modal starts another "
+                    "and it keeps billing. Use gpu_stop (it stops the app and checks that it stopped).")
+        if ((prog == "opentrain" and words[:1] in (["stop"], ["web"], ["serve"])) or prog.startswith("opentrain.server")
+                or (prog in ("pkill", "killall") and any("opentrain" in w for w in argv[1:]))
+                or (re.fullmatch(r"python[\d.]*", prog) and "-c" in argv
+                    and "opentrain.server" in (argv[argv.index("-c") + 1:] or [""])[0])):
+            return _SERVER
     return None
 
 

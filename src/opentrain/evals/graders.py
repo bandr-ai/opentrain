@@ -23,18 +23,20 @@ A dataset names its grader in ``meta.json``::
                                                ``def reward(prompt, answer, reference)`` returning a
                                                0-1 score (or a bool, or ``(score, reason)``). Unlike a
                                                command it also runs inside the RL and rejection loops:
-                                               its source travels with the job to the GPU.
+                                               its source travels with the job to the GPU, with the
+                                               project modules it imports (``reward_modules``).
 
 ``passed`` is ``score >= threshold`` (default 1.0 for exact kinds, 0.7 for the judge and scripts). A grader that
-fails on an answer (a script that crashes or prints no score) is ``GraderError``: the row is ungraded and counts as
-a failure in ``pass_rate``. A judge that could not be reached or gave no score is ``JudgeUnavailable``: nothing was
+fails on an answer (a python reward that crashes or runs past its ``timeout``, a script that prints no score) is
+``GraderError``: the row gets no verdict and is counted apart, with its error. A judge that could not be reached or gave no score is ``JudgeUnavailable``: nothing was
 said about the answer, so the row is left out of both, like a model that gave no answer.
 
 ``controls`` tries a grader on answers whose verdict is known (an empty one, another row's reference, the
 row's own reference) before it scores held-out rows.
 
-A script (command or python) grading held-out rows is handed their prompts and references, so it runs
-in a tighter sandbox: no network, no writes outside a scratch folder of its own (``sandbox.confine``).
+A script (command or python) grading test rows (held-out, practice or final) is handed their prompts and
+references, so it runs in a tighter sandbox: no network, no writes outside a scratch folder of its own
+(``sandbox.confine``). Practice runs in the same wall as the final, so what the wall stops shows on practice.
 And whatever the sandbox, the grader is frozen at the dataset's first held-out eval (``evals.datasets``).
 """
 
@@ -271,6 +273,16 @@ def _walled(argv: list[str], heldout_state: Path | None):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+WALL = ("no network and no writes outside its own scratch folder (so a local server or the Docker socket is out of "
+        "reach)")
+"""What the confined sandbox (``sandbox.confine``) a grader or predict command runs in forbids, as a fact."""
+
+
+def _wall_note(argv0: str) -> str:
+    """The wall a failed script ran in, said as a fact, so a failure the wall caused reads as one."""
+    return f" (it ran in OpenTrain's eval sandbox: {WALL})" if argv0 in ("sandbox-exec", "bwrap") else ""
+
+
 def _command(spec, prompt, answer, reference, thr, directory, heldout_state=None) -> Grade:
     argv = ["/bin/sh", "-c", spec["command"]] if isinstance(spec["command"], str) else list(spec["command"])
     try:
@@ -295,28 +307,101 @@ def _command(spec, prompt, answer, reference, thr, directory, heldout_state=None
     return Grade(s, s >= thr, (p.stderr.strip() or last)[-200:] if s < thr else "")
 
 
-def reward_source(spec: dict[str, Any], directory: Path | None) -> str:
-    """The python grader's code: carried in the spec (on a GPU), else read from the project."""
-    if spec.get("source"):
-        return spec["source"]
-    if directory is None:
-        raise GraderError("a python grader reads its file from the project; no project here")
+def _reward_path(spec: dict[str, Any], directory: Path) -> Path:
     root = Path(directory).resolve()
     path = Path(spec["path"]).expanduser()
     path = (path if path.is_absolute() else root / path).resolve()
     # the reward file is project code: never something under .opentrain (held-out rows, the record)
     if path.suffix != ".py" or root not in path.parents or (root / ".opentrain") in (path, *path.parents):
         raise GraderError(f"the reward must be a .py file in the project, outside .opentrain: {spec['path']}")
+    return path
+
+
+def reward_source(spec: dict[str, Any], directory: Path | None) -> str:
+    """The python grader's code: carried in the spec (on a GPU), else read from the project."""
+    if spec.get("source"):
+        return spec["source"]
+    if directory is None:
+        raise GraderError("a python grader reads its file from the project; no project here")
+    path = _reward_path(spec, directory)
     try:
         return path.read_text()
     except OSError as exc:
         raise GraderError(f"cannot read the reward file {path}: {exc}") from None
 
 
-def load_reward(source: str, function: str = "reward"):
-    """``reward(prompt, answer, reference) -> (score in [0, 1], reason)``, from the file's source."""
-    ns: dict[str, Any] = {"__name__": "opentrain_reward"}
-    exec(compile(source, "reward.py", "exec"), ns)  # noqa: S102 - the user's own reward file
+MODULES_MAX_BYTES = 2_000_000
+"""The most source a python reward's own modules carry to a remote job, in all."""
+
+
+def reward_modules(spec: dict[str, Any], directory: Path | None) -> dict[str, str]:
+    """The project's own Python modules a python reward imports, followed through their own imports: path (as
+    ``import`` finds it from the reward's folder or the project's root) → source. A remote job gets them with the
+    reward (``load_reward``), so ``import helpers`` there finds the file it finds here. Read from the code, not
+    guessed: only modules that exist as files in the project, outside .opentrain."""
+    import ast
+
+    if directory is None or not spec.get("path"):
+        return {}
+    root = Path(directory).resolve()
+    reward = _reward_path(spec, root)
+    hidden = root / ".opentrain"
+    out: dict[str, str] = {}
+    todo: list[tuple[Path, str | None]] = [(reward, None)]
+    seen: set[Path] = set()
+    size = 0
+    while todo:
+        p, key = todo.pop(0)
+        try:
+            p = p.resolve()
+            if p in seen or not p.is_file() or root not in p.parents or hidden in p.parents:
+                continue
+            text = p.read_text(errors="replace")
+        except OSError:
+            continue
+        seen.add(p)
+        if key is not None:
+            if key in out or size + len(text) > MODULES_MAX_BYTES:
+                continue
+            out[key] = text
+            size += len(text)
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            names = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                     else [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level
+                     else [])
+            for n in names:
+                rel = Path(*n.split("."))
+                for base in (reward.parent, root):
+                    for cand in (rel.with_suffix(".py"), rel / "__init__.py"):
+                        todo.append((base / cand, cand.as_posix()))
+    return out
+
+
+def load_reward(source: str, function: str = "reward", modules: dict[str, str] | None = None,
+                folder: str | None = None, filename: str = "reward.py"):
+    """``reward(prompt, answer, reference) -> (score in [0, 1], reason)``, from the file's source. Its imports
+    find the reward's own folder (``folder``, here) or the modules that came with it (``modules``, on a remote
+    GPU: written to a folder of their own), first on ``sys.path``, as running the file itself would."""
+    import sys
+
+    if modules:
+        import tempfile
+
+        home = Path(tempfile.mkdtemp(prefix="opentrain-reward-"))
+        for rel, text in modules.items():
+            dest = (home / rel).resolve()
+            if home.resolve() in dest.parents:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(text)
+        sys.path.insert(0, str(home))
+    if folder and folder not in sys.path:
+        sys.path.insert(0, folder)
+    ns: dict[str, Any] = {"__name__": "opentrain_reward", "__file__": filename}
+    exec(compile(source, filename, "exec"), ns)  # noqa: S102 - the user's own reward file
     fn = ns.get(function)
     if not callable(fn):
         raise GraderError(f"the reward file defines no function {function}(prompt, answer, reference)")
@@ -339,7 +424,8 @@ import json, sys
 sys.path.insert(0, %r)
 from opentrain.evals.graders import load_reward
 job = json.load(sys.stdin)
-score, reason = load_reward(job["source"], job["function"])(job["prompt"], job["answer"], job["reference"])
+score, reason = load_reward(job["source"], job["function"], folder=job.get("folder"),
+                            filename=job.get("filename") or "reward.py")(job["prompt"], job["answer"], job["reference"])
 print(json.dumps({"score": score, "reason": reason}))
 """
 
@@ -350,20 +436,51 @@ def _python(spec, prompt, answer, reference, thr, directory, heldout_state=None)
     import sys
 
     src = reward_source(spec, directory)
+    wall = ""
     pkg = str(Path(__file__).resolve().parents[2])
+    where = {}
+    if directory is not None and spec.get("path"):  # its own folder first on sys.path, as running the file would
+        try:
+            path = _reward_path(spec, directory)
+            where = {"folder": str(path.parent), "filename": str(path)}
+        except GraderError:  # carried source whose path is not in this project: it runs from the project root
+            pass
     try:
         with _walled([sys.executable, "-c", _RUNNER % pkg], heldout_state) as (argv, env):
+            wall = argv[0]
             p = subprocess.run(argv, input=json.dumps({"source": src, "function": spec.get("function", "reward"),
-                                                       "prompt": prompt, "answer": answer, "reference": reference}),
+                                                       "prompt": prompt, "answer": answer, "reference": reference,
+                                                       **where}),
                                capture_output=True, text=True, timeout=float(spec.get("timeout", 60)),
                                cwd=str(directory) if directory else None, env=env)
-    except subprocess.TimeoutExpired:
-        return Grade(0.0, False, "reward timed out")
-    if p.returncode != 0:
-        return Grade(0.0, False, "reward failed: " + (p.stderr.strip().splitlines() or ["?"])[-1][:200])
+    except subprocess.TimeoutExpired:  # the reward's own budget ran out: no verdict on the answer, never a 0
+        raise GraderError(f"reward timed out after {float(spec.get('timeout', 60)):g}s" + _wall_note(wall)) from None
+    if p.returncode != 0:  # the exception as raised, with the traceback lines that lead to it: no verdict
+        raise GraderError("reward failed" + _wall_note(wall) + ": " + _traceback_tail(p.stderr))
     out = json.loads(p.stdout.strip().splitlines()[-1])
     s = float(out["score"])
     return Grade(s, s >= thr, out.get("reason", "")[:200] if s < thr else "")
+
+
+def _traceback_tail(stderr: str, limit: int = 800) -> str:
+    """A failed reward's stderr cut to what says why: the innermost frame in its own code (not Python's or a
+    package's), the innermost frame of all, each with its source line, and the exception line(s)."""
+    lines = [x for x in (stderr or "").strip().splitlines() if x.strip()]
+    if not lines:
+        return "?"
+    at = [i for i, x in enumerate(lines) if x.lstrip().startswith('File "')]
+    if not at:
+        return "\n".join(lines[-3:])[-limit:]
+    lib = ("/lib/python", "site-packages", 'File "<string>"', "opentrain/evals/graders.py")
+    own = [i for i in at if not any(m in lines[i] for m in lib)]
+    out: list[str] = []
+    for i in sorted({*own[-1:], at[-1]}):
+        out.append(lines[i].strip())
+        if i + 1 < len(lines) and i + 1 not in at and lines[i + 1][:1].isspace():
+            out.append(lines[i + 1].strip())
+    last = at[-1] + (2 if at[-1] + 1 < len(lines) and lines[at[-1] + 1][:1].isspace() else 1)
+    out += [x.strip() for x in lines[last:] if not x.lstrip().startswith(("^", "~"))]
+    return "\n".join(out)[-limit:]
 
 
 def uses_reference(spec: dict[str, Any]) -> bool:
@@ -377,27 +494,43 @@ OWN_REFERENCE = "fails the row's own reference answer"
 """The one control that is a truth check: a grader that fails the right answer scores nothing it is meant to."""
 
 
-def control_findings(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *,
+CROSS_GROUP = "passes the reference answer of a row in another group"
+
+
+def control_findings(spec: dict[str, Any], cases: list[tuple[str, ...]], *,
                      directory: Path | None = None, heldout_state: Path | None = None) -> dict[str, list[str]]:
     """What a grader does on answers whose verdict is often known, by finding, with the rows it happened on: an
-    empty answer passes, another row's reference passes, the row's own reference fails (``OWN_REFERENCE``), or
-    it gives no verdict. ``cases``: (label, prompt, reference) for a few rows. A judge is not tried: every call
-    would be a paid model call. Only ``OWN_REFERENCE`` is wrong for every task; an empty or another row's answer
-    can be right (abstaining, any valid query), so those are what the control saw, for the agent to judge."""
+    empty answer passes, the prompt echoed back passes, another row's reference passes, the reference of a row in
+    another group passes, the row's own reference fails (``OWN_REFERENCE``), or it gives no verdict. ``cases``:
+    (label, prompt, reference) for a few rows, or (label, prompt, reference, group) where ``group`` names the row's
+    group (its ``group_by`` values, as text). A judge is not tried: every call would be a paid model call. Only
+    ``OWN_REFERENCE`` is wrong for every task; any other answer can be right for some task (abstaining, any valid
+    query, an answer that fits several classes), so those are what the control saw, for the agent to judge."""
     if spec.get("type") == "judge":
         return {}
     found: dict[str, list[str]] = {}
     refs = [c[2] for c in cases]
-    for i, (label, prompt, ref) in enumerate(cases):
+    groups = [c[3] if len(c) > 3 else None for c in cases]
+    for i, case in enumerate(cases):
+        label, prompt, ref = case[:3]
         if ref is None and needs_reference(spec):
             continue
         tries = [("passes an empty answer", "", False)]
+        if prompt.strip() and (ref is None or _norm(prompt) != _norm(ref)):
+            tries.append(("passes the prompt echoed back as the answer", prompt, False))
         if ref is not None:
             tries.append((OWN_REFERENCE, ref, True))
-            other = next((r for r in refs[i + 1:] + refs[:i] if r is not None and _norm(r) != _norm(ref)), None)
+            order = list(range(i + 1, len(cases))) + list(range(i))
+            other = next((refs[j] for j in order if refs[j] is not None and _norm(refs[j]) != _norm(ref)), None)
             if other is not None and uses_reference(spec):
                 tries.append(("passes another row's reference answer", other, False))
-        for what, answer, should in tries:
+            if groups[i] is not None:  # an answer right for a row of another group
+                cross = next((j for j in order if groups[j] is not None and groups[j] != groups[i]
+                              and refs[j] is not None and _norm(refs[j]) != _norm(ref)), None)
+                if cross is not None:
+                    tries.append((CROSS_GROUP, refs[cross], False, f"{label} ({groups[i]}, given a {groups[cross]} "
+                                                                    "row's reference)"))
+        for what, answer, should, *named in tries:
             try:
                 ok = grade(spec, prompt, answer, ref, directory=directory, heldout_state=heldout_state).passed == should
             except GraderError as exc:
@@ -405,7 +538,7 @@ def control_findings(spec: dict[str, Any], cases: list[tuple[str, str, str | Non
                         else f"gives no verdict on {what.replace('passes ', '')} ({str(exc)[:160]})")
                 ok = False
             if not ok:
-                found.setdefault(what, []).append(label)
+                found.setdefault(what, []).append(named[0] if named else label)
     return found
 
 
@@ -414,7 +547,7 @@ def control_lines(found: dict[str, list[str]], rows: int) -> list[str]:
             for what, labels in found.items()]
 
 
-def controls(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *, directory: Path | None = None,
+def controls(spec: dict[str, Any], cases: list[tuple[str, ...]], *, directory: Path | None = None,
              heldout_state: Path | None = None) -> list[str]:
     """Every control finding in words (``control_findings``), empty when the grader did what is expected."""
     return control_lines(control_findings(spec, cases, directory=directory, heldout_state=heldout_state), len(cases))
@@ -429,7 +562,8 @@ def variants(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *,
     if spec.get("type") == "judge":
         return None
     tally: dict[str, list[int]] = {"reference": [0, 0], "case changed": [0, 0], "spacing changed": [0, 0]}
-    for _label, prompt, ref in cases:
+    for case in cases:
+        prompt, ref = case[1], case[2]
         if not ref:
             continue
         spaced = "  " + re.sub(r"(\S)\s+(\S)", r"\1  \2", ref.strip()) + " \n"
@@ -449,16 +583,33 @@ def variants(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *,
 
 
 def fingerprint(spec: dict[str, Any], directory: Path | None = None) -> str:
-    """What a grader is, as a hash: its spec, and the code it runs now. For a python grader, its file; for a
-    command grader, every file the command names, the project's own Python modules those scripts import
-    (followed), and the files the spec lists under ``files``: editing a script behind an unchanged command
-    changes the grader."""
+    """What a grader is, as a hash: its spec, and the code it runs now. For a python grader, its file's code and
+    the project modules it imports (``reward_modules``), not where the file is: the same code under another path
+    is the same grader, and editing a module behind an unchanged reward file changes it. For a command grader,
+    every file the command names, the project's own Python modules those scripts import (followed), and the files
+    the spec lists under ``files``: editing a script behind an unchanged command changes the grader."""
+    return _fingerprint(spec, directory, closure=True)
+
+
+def fingerprints(spec: dict[str, Any], directory: Path | None = None) -> tuple[str, ...]:
+    """Every hash a stored record of this grader may hold: ``fingerprint`` now, and for a python grader the one
+    recorded before it covered imported modules (its spec with its path, and its file's code). A seal or frozen test
+    recorded then names the same grader while that file is unchanged."""
+    now = fingerprint(spec, directory)
+    return (now, _fingerprint(spec, directory, closure=False)) if spec.get("type") == "python" else (now,)
+
+
+def _fingerprint(spec: dict[str, Any], directory: Path | None, closure: bool) -> str:
     import hashlib
 
-    body: dict[str, Any] = {"spec": {k: v for k, v in spec.items() if k != "source"}}
+    body: dict[str, Any] = {"spec": {k: v for k, v in spec.items() if k not in ("source", "modules")}}
     if spec.get("type") == "python":
+        if closure:
+            body["spec"].pop("path", None)
         try:
             body["source"] = reward_source(spec, directory)
+            if closure:
+                body["modules"] = spec.get("modules") or reward_modules(spec, directory)
         except GraderError:
             body["source"] = None
     if spec.get("type") == "command" and directory is not None:

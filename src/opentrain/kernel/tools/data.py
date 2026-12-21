@@ -20,7 +20,7 @@ from opentrain.data.datasets import KAGGLE_FILETYPES
 from opentrain.kernel.jobs import JobContext
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
 from opentrain.kernel.tools.train import _plan_link, _plan_step
-from opentrain.recipes.defaults import METHODS
+from opentrain.recipes.defaults import METHODS, canonical
 from opentrain.recipes.fit import NAMES
 
 
@@ -261,7 +261,7 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
                          input_key: str | None = None, output_key: str | None = None, description: str | None = None,
                          system: str | None = None, kaggle: str | None = None, file: str | None = None,
                          input_template: str | None = None, output_template: str | None = None,
-                         heldout: float | None = None) -> Any:
+                         heldout: float | None = None, group_by: list[str] | str | None = None) -> Any:
     from opentrain.data import sources
     from opentrain.data.datasets import DatasetError, apply_template, read_hf, read_kaggle, spread
 
@@ -306,7 +306,7 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
         output_key = "completion" if output_template else output_key
     r = await asyncio.to_thread(_err(_ds(ctx).add), name, raws, description=description, source=source,
                                 input_key=input_key, output_key=output_key, system=system,
-                                heldout=tf.heldout_fraction if heldout is None else float(heldout))
+                                heldout=tf.heldout_fraction if heldout is None else float(heldout), group_by=group_by)
     if heldout == 0.0 and _evaluated(ctx, name):
         r = {**r, "note_heldout": "every new row went to training: this dataset's held-out rows are fixed since its "
                                   "first held-out eval"}
@@ -323,16 +323,8 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
     elif path and limit and total > int(limit):
         out["note"] = f"sampled {limit} of the file's {total} rows, spread across it"
     dropped = r.get("dropped") or {}
-    if dropped:  # every row not kept, by reason, whatever the count
-        out["dropped"] = (
-            "; ".join(x for x in (
-                f"{dropped['same_row_in_training']} the same whole row (question and answer) as a training row"
-                if dropped.get("same_row_in_training") else "",
-                f"{dropped['question_already_held_out']} with a question already on the held-out side (one row per "
-                "question there; never trained on)" if dropped.get("question_already_held_out") else "") if x)
-            + ". Several answers to one training question are all kept"
-            + (". If fields outside the prompt and answer tell rows apart, import again under a new name with "
-               "input_template naming them" if dropped.get("same_row_in_training") else "") + ".")
+    if dropped:  # every row not kept, by reason, whatever the count; dropped_rows lists each
+        out["dropped"] = dropped_said(dropped)
     grader = _ds(ctx).meta(name).get("grader") or {}
     if grader.get("type", "judge") == "judge" and len(grader) <= 1:  # still the default judge
         hint = suggest_grader(_ds(ctx).rows(name))
@@ -341,6 +333,28 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
     out["next"] = ("dataset_show to check the rows, dataset_edit with a grader to say how answers are checked "
                    "(see suggested_grader), then dataset_eval for a baseline")
     return out
+
+
+GROUP_BY = ("row fields (a class or category column, or a key beside a row's messages) that every eval of this "
+            "dataset reports pass rate and mean for, per value, beside the whole-set score, with per-value changes "
+            "when two evals are compared; grader controls also try a reference taken from a row with another value. "
+            "Kept in each imported row's fields")
+
+
+def dropped_said(dropped: dict[str, int]) -> str:
+    """The rows an import did not keep, by reason, in one sentence (``Datasets.add``'s ``dropped``)."""
+    return ("; ".join(x for x in (
+        f"{dropped['same_row_in_training']} the same whole row (model input and answer) as a training row"
+        if dropped.get("same_row_in_training") else "",
+        f"{dropped['same_input_held_out']} with the same whole model input (system text, tools, every turn) as a "
+        "held-out row (one held-out row per input; never trained on)" if dropped.get("same_input_held_out") else "",
+        f"{dropped['question_already_held_out']} whose prompt words are a held-out row's, in an import that adds "
+        "training rows only (never trained on)" if dropped.get("question_already_held_out") else "") if x)
+        + ". Several answers to one training question are all kept, and rows whose words match but whose tools or "
+          "system text differ are separate rows"
+        + (". If fields outside the prompt and answer tell rows apart, input_template can name them"
+           if dropped.get("same_row_in_training") else "")
+        + ". dropped_rows lists each dropped row with its other fields.")
 
 
 def _evaluated(ctx: ToolContext, name: str) -> bool:
@@ -355,9 +369,12 @@ def _heldout_side(ctx: ToolContext, name: str, heldout: float | None) -> float |
     if not _evaluated(ctx, name):
         return heldout
     if heldout is not None and float(heldout) > 0:
-        raise ToolError(f"{name} already has a held-out eval on record, so its held-out rows are fixed: adding some "
-                        "would change what its scores measure. Put new evaluation rows in a new dataset (a new "
-                        "name, heldout=1) and evaluate every model there; heldout=0 adds training rows here.")
+        from opentrain.evals.datasets import scored_line
+
+        raise ToolError(f"{name}'s held-out rows are fixed: adding some would change what its scores measure. "
+                        + scored_line(ctx.project.state, name) + " The seal follows the rows: the same held-out rows "
+                        "under another name carry it and its eval history, while rows not scored yet can go in a new "
+                        "dataset (heldout=1). heldout=0 adds training rows here.")
     return 0.0
 
 
@@ -382,20 +399,25 @@ def suggest_grader(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def dataset_add(ctx: ToolContext, name: str, rows: list[dict[str, Any]], description: str | None = None,
-                system: str | None = None, heldout: float | None = None) -> Any:
+                system: str | None = None, heldout: float | None = None,
+                group_by: list[str] | str | None = None) -> Any:
     if not rows:
         raise ToolError("rows is empty")
     if heldout is not None and not 0 <= float(heldout) <= 1:
         raise ToolError("heldout is a fraction from 0 to 1 (1: evaluation rows; 0: training rows)")
     heldout = _heldout_side(ctx, name, heldout)
-    return _err(_ds(ctx).add)(name, rows, description=description, source={"agent": ctx.agent.name},
-                              system=system, heldout=_tf(ctx).heldout_fraction if heldout is None else float(heldout))
+    r = _err(_ds(ctx).add)(name, rows, description=description, source={"agent": ctx.agent.name},
+                           system=system, heldout=_tf(ctx).heldout_fraction if heldout is None else float(heldout),
+                           group_by=group_by)
+    return {**r, "dropped_note": dropped_said(r["dropped"])} if r.get("dropped") else r
 
 
 def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, system: str | None = None,
                  grader: dict[str, Any] | None = None, remove_ids: list[str] | None = None,
                  inference: dict[str, Any] | None = None,
-                 label: dict[str, str] | None = None, delete: bool = False) -> Any:
+                 label: dict[str, str] | None = None, delete: bool = False,
+                 group_by: list[str] | str | None = None) -> Any:
+    from opentrain.data.datasets import clean_fields
     from opentrain.evals.graders import check, describe
 
     ds = _ds(ctx)
@@ -407,10 +429,13 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
         return {"deleted": name}
     if grader is not None:
         if _evaluated(ctx, name):
-            raise ToolError(f"{name} already has a held-out eval on record, so its grader is fixed: a grader is "
-                            "never changed once held-out rows have been scored. Ask the person to change it in the "
-                            "OpenTrain app, or make a new dataset with the grader you want.")
-        grader = {k: v for k, v in grader.items() if k != "source"}  # a python grader's code lives in its file
+            from opentrain.evals.datasets import scored_line
+
+            raise ToolError(f"{name}'s grader is fixed: a grader is never changed once its held-out rows have been "
+                            "scored. " + scored_line(ctx.project.state, name) + " The seal follows the rows: the same "
+                            "held-out rows under another name carry it and its eval history. The person can change "
+                            "the grader in the OpenTrain app.")
+        grader = {k: v for k, v in grader.items() if k not in ("source", "modules")}  # its code lives in its files
         _err(check)(grader, ctx.project.directory)
         seen = _controls(ctx, name, grader)
         _err(ds.update_meta)(name, grader=grader)
@@ -447,6 +472,14 @@ def dataset_edit(ctx: ToolContext, name: str, description: str | None = None, sy
         raise ToolError(frozen_message(name, "system prompt"))
     if description is not None or system is not None:
         _err(ds.update_meta)(name, description=description, system=system)
+    if group_by is not None:  # which fields scores are broken down by: arithmetic on the rows, never the grade
+        _err(ds.update_meta)(name, group_by=clean_fields(group_by))
+        out["group_by"] = clean_fields(group_by)
+        have = {k for r in ds.rows(name) for k in (r.get("meta") or {})}
+        if (absent := [f for f in out["group_by"] if f not in have]) and ds.rows(name):
+            out["group_by_absent"] = (f"no training row has {', '.join(absent)} in its fields (rows imported before "
+                                      "a field was named keep only their other fields; import them again with "
+                                      "group_by to keep it)")
     if remove_ids:
         out["removed"] = _err(ds.remove_rows)(name, remove_ids)
     for rid, answer in (label or {}).items():
@@ -460,16 +493,26 @@ def _controls(ctx: ToolContext, name: str, spec: dict[str, Any]) -> str | None:
     reference, which no task's grader may do. What else it did (an empty answer or another row's reference
     passing, which is right for some tasks) comes back as a note for the agent. Training rows first; held-out rows
     only when too few have a reference, graded in the confined sandbox and never named."""
-    from opentrain.data.datasets import prompt_text, reference_of
+    from opentrain.data.datasets import groups_of, prompt_text, reference_of
+    from opentrain.evals.frozen import spanning
     from opentrain.evals.graders import OWN_REFERENCE, control_findings, control_lines
 
     ds = _ds(ctx)
-    cases = [(r["id"], prompt_text(r), reference_of(r)) for r in _err(ds.rows)(name) if reference_of(r) is not None][:3]
+    fields = _err(ds.meta)(name).get("group_by") or []
+
+    def case(label: str, r: dict[str, Any]) -> tuple[str, ...]:
+        g = ", ".join(f"{k}={v}" for k, v in groups_of(r, fields).items())
+        return (label, prompt_text(r), reference_of(r), *((g,) if g else ()))
+
+    # how many rows the controls try: 3, or one per group value when the dataset names group_by fields (up to 8)
+    n = max(3, min(8, len({(k, v) for r in ds.rows(name) for k, v in groups_of(r, fields).items()})))
+    labelled = [r for r in _err(ds.rows)(name) if reference_of(r) is not None]
+    cases = [case(r["id"], r) for r in spanning(labelled, fields, n)]
     held = None
     if len(cases) < 2:
         held = ctx.project.state
-        cases = [("a held-out row", prompt_text(r), reference_of(r)) for r in ds.heldout_rows(name)
-                 if reference_of(r) is not None][:3]
+        sealed = [r for r in ds.heldout_rows(name) if reference_of(r) is not None]
+        cases = [case("a held-out row", r) for r in spanning(sealed, fields, n)]
     found = control_findings(spec, cases, directory=ctx.project.directory, heldout_state=held)
     wrong = {k: v for k, v in found.items() if k.startswith(OWN_REFERENCE)}
     if wrong:
@@ -572,7 +615,7 @@ def dataset_generate(ctx: ToolContext, into: str, instruction: str, mode: str = 
     import random
 
     from opentrain.data.datasets import prompt_of
-    from opentrain.data.generate import answer_requests, parse_rows, row_requests, run_parallel
+    from opentrain.data.generate import answer_requests, missing_fields, parse_rows, row_requests, run_parallel
     from opentrain.kernel.complete import complete
 
     if mode not in ("rows", "answers"):
@@ -607,6 +650,16 @@ def dataset_generate(ctx: ToolContext, into: str, instruction: str, mode: str = 
         if seeds is not None and not isinstance(seeds, list):
             raise ToolError("seeds is a list: topics, personas, failure cases, document chunks, or objects whose "
                             "keys the template names")
+        if gap := missing_fields(template, seeds):
+            ex = gap["example"]
+            names = ", ".join("{" + f + "}" for f in gap["fields"])
+            head = f"the template names {names}, each filled from a seed's key of that name"
+            if gap["seeds"]:
+                has = f"keys {', '.join(ex['keys'])}" if ex["keys"] else "no keys (it is not an object)"
+                raise ToolError(f"{head}; {gap['seeds_lacking']} of {gap['seeds']} seeds lack one or more: seed "
+                                f"{ex['seed']} has {has} and lacks {', '.join(ex['missing'])}. Nothing was run. "
+                                "seeds is the list of seeds itself: a file named inside one is not read")
+            raise ToolError(f"{head}, and no seeds were given. Nothing was run")
         n = int(calls) if calls else (len(seeds) if seeds else math.ceil(max(1, int(limit)) / max(1, int(per_call))))
         requests = row_requests(instruction=instruction, template=template, seeds=seeds or None, calls=n,
                                 per_call=max(1, int(per_call)), examples=src_rows or None, shots=max(0, int(shots)),
@@ -753,10 +806,12 @@ def _heldout_slot_free(ctx: ToolContext, name: str, model: str) -> None:
     prompt each eval ran with (a change of settings never buys fresh looks at the sealed rows). Saved results
     count, and so do held-out evals of the same model still running or queued: each would reveal a score when it
     ends. One that fails or is cancelled saves no result and shows no score, so its slot comes back."""
-    from opentrain.evals.datasets import heldout_eval_cap, latest, list_evals
+    from opentrain.evals.datasets import heldout_eval_cap, latest, list_evals, twins
 
     state = ctx.project.state
-    made = [e for e in list_evals(state, name, model) if e["split"] == "heldout" and not e.get("cancelled")]
+    # the same held-out rows under another name are the same looks: their evals count here too
+    made = [e for n in [name, *twins(state, name)] for e in list_evals(state, n, model)
+            if e["split"] == "heldout" and not e.get("cancelled")]
     cap = heldout_eval_cap()
     going = [j for j in ctx.project.services["jobs"].list(active=True)
              if j.get("kind") == "eval" and j.get("split") == "heldout" and j.get("dataset") == name
@@ -843,9 +898,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                       f"rows of {name}, graded", about="version" if is_version(model) else "base",
                       planned=split == "heldout")
 
-    from opentrain.evals.overlap import trained_on
-
-    trained = trained_on(state, model)  # a base model or a prompt version saw none: no overlap is claimed
+    trained = _learned_from(state, model)  # a base model saw none of this chat's data: no overlap is claimed
 
     def work(job: JobContext) -> Any:
         job.progress(0.0, f"running {model} on {split} rows of {name}")
@@ -854,13 +907,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                   progress=lambda d, n: job.progress(d / n, f"{d}/{n} rows done"), batched=batched,
                   cancelled=lambda: job.cancel_event.is_set(), session_id=ctx.session_id, serve_gpus=sg)
         out = {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
-        from opentrain.evals.overlap import for_eval
-
-        try:
-            if trained and (ov := for_eval(state, rec, trained)):
-                out["overlap"] = ov
-        except Exception as e:  # noqa: BLE001 - a fact about the result, never a reason to lose it
-            logging.getLogger("opentrain").warning("%s: overlap not counted: %s", rec["id"], e)
+        _facts(state, rec, trained, out)
         from opentrain.evals.datasets import against_previous
 
         compared = against_previous(state, rec)  # conditions and noise against the last other model here
@@ -874,12 +921,18 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
         return out
 
     def summary(r: Any) -> str:
-        from opentrain.evals.overlap import said
+        from opentrain.evals.datasets import groups_line
+        from opentrain.evals.overlap import provenance_said, said
 
+        before = r.get("scored_before") or {}
         return (f"{r['model']} on {r['dataset']} ({r['split']}): mean score {r['mean_score']:.3f}, "
                 f"{r['passed']}/{r['graded']} graded rows passed, pass rate {r['pass_rate']:.3f}"
                 + (f" ({r['errors_note']})" if r.get("errors_note") else "") + f", "
-                f"${r['cost_usd']:.2f}. Eval id {r['eval']}." + said(r.get("overlap"))
+                f"${r['cost_usd']:.2f}. Eval id {r['eval']}."
+                + (f" Per group, {groups_line(r['groups'])}" if r.get("groups") else "")
+                + (f" Before this eval these held-out rows were scored in {before['evals']} held-out evals, under "
+                   + "; ".join(before["graders"]) + "." if before.get("evals") else "")
+                + said(r.get("overlap")) + provenance_said(r.get("provenance"))
                 + (f" {r['compared']}" if r.get("compared") else "")
                 + (" Grader on variants of the reference: " + ", ".join(f"{k} {v}" for k, v in r["scorer_check"].items())
                    + " (whether case or spacing should count is the task's rule)." if r.get("scorer_check") else ""))
@@ -896,6 +949,32 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                       "reminder with the score when it ends. Do not poll." + (f" {seen_controls}." if seen_controls
                                                                              else ""), title=f"eval {model}",
                       metadata={"job_id": job["id"]})
+
+
+def _learned_from(state: Path, model: str) -> dict[str, Any] | None:
+    """``trained_on`` for an eval's target when it names a version, else None (a base model or an API model)."""
+    from opentrain.evals.registry import Registry, RegistryError
+    from opentrain.kernel.complete import VERSION
+
+    m = VERSION.match(model or "")
+    if not m:
+        return None
+    try:
+        return trained_on(state, Registry(state).get(m.group(1)))
+    except RegistryError:
+        return None
+
+
+def _facts(state: Path, rec: dict[str, Any], seen: dict[str, Any] | None, out: dict[str, Any]) -> None:
+    """The overlap and shared-source facts of a finished eval, put in ``out``; never a reason to lose the result."""
+    from opentrain.evals.overlap import for_eval, provenance_for_eval
+
+    for key, fn in (("overlap", for_eval), ("provenance", provenance_for_eval)):
+        try:
+            if seen and (got := fn(state, rec, seen)):
+                out[key] = got
+        except Exception as e:  # noqa: BLE001 - a fact about the result, never a reason to lose it
+            logging.getLogger("opentrain").warning("%s: %s not computed: %s", rec["id"], key, e)
 
 
 BASE_COMMAND = "base (base_command)"
@@ -1009,7 +1088,12 @@ def _final(ctx: ToolContext, name: str, pick: str, test: dict[str, Any], base: l
             done = any(p in evals for p in chosen)
             frozen.note_final(state, name, job=None, **({"scored": _time.time()} if done else {}))
         recs = {t: get(state, e) for t, e in evals.items()}
-        keys = ("mean_score", "pass_rate", "passed", "graded", "errors", "metric", "value", "higher_is_better")
+        facts: dict[str, dict[str, Any]] = {t: {} for t in recs}
+        if not scorer:  # what each scored version learned from, against these rows: the eval tool's facts
+            for t, r in recs.items():
+                _facts(state, r, _learned_from(state, t), facts[t])
+        keys = ("mean_score", "pass_rate", "passed", "graded", "errors", "metric", "value", "higher_is_better",
+                "groups")
         compared = []
         for p in chosen:
             for b in bases:
@@ -1019,8 +1103,8 @@ def _final(ctx: ToolContext, name: str, pick: str, test: dict[str, Any], base: l
                     compared.append(compare_paired(recs[p], recs[b], label=b) if len(chosen) == 1 else
                                     f"{p}: " + compare_paired(recs[p], recs[b], label=b))
         return {"test": test["id"], "dataset": name, "pick": pick, "picks": chosen,
-                "final": {t: {"eval": r["id"], **{k: r["summary"].get(k) for k in keys if k in r["summary"]}}
-                          for t, r in recs.items()},
+                "final": {t: {"eval": r["id"], **{k: r["summary"].get(k) for k in keys if k in r["summary"]},
+                              **facts.get(t, {})} for t, r in recs.items()},
                 "compared": compared, **({"skipped": skipped} if skipped else {})}
 
     def summary(r: Any) -> str:
@@ -1028,7 +1112,12 @@ def _final(ctx: ToolContext, name: str, pick: str, test: dict[str, Any], base: l
             mark = " (pick)" if t in r.get("picks", [r["pick"]]) else ""
             if s.get("metric"):
                 return f"{t}{mark} {frozen.said(s)} (eval {s['eval']})"
-            return f"{t}{mark} {s['mean_score']:.3f} ({s['passed']}/{s['graded']} passed, eval {s['eval']})"
+            from opentrain.evals.datasets import groups_line
+            from opentrain.evals.overlap import provenance_said, said
+
+            return (f"{t}{mark} {s['mean_score']:.3f} ({s['passed']}/{s['graded']} passed, eval {s['eval']}"
+                    + (f"; {groups_line(s['groups']).rstrip('.')}" if s.get("groups") else "") + ")"
+                    + said(s.get("overlap")) + provenance_said(s.get("provenance")))
 
         said = "; ".join(one(t, s) for t, s in r["final"].items())
         left = (f" Not scored as a base: {', '.join(r['skipped'])} (no command predicts for it; pass "
@@ -1180,6 +1269,10 @@ def test_freeze(ctx: ToolContext, name: str, final_share: float = 0.5, known: li
     out = _err(frozen.freeze)(ctx.project.state, ctx.project.directory, name, final_share=final_share, known=known,
                               replaces=replaces, judge_model=_engine_model(ctx), meter=meter,
                               session_id=ctx.session_id)
+    from opentrain.evals.overlap import at_freeze, provenance_said
+
+    if line := provenance_said(at_freeze(ctx.project.state, name), "this project's training rows").strip():
+        out["sources"] = line  # whatever trains on them: a script, a built-in run
     out["next"] = (f"screen the untrained base model(s) on practice: `eval dataset name={name} model=<base> "
                    "split=practice` (scores, answers and mistakes come back; they also go to `recipe design`). "
                    "Compare candidates on practice; when you have your pick, `split=final` scores it and the base once")
@@ -1411,7 +1504,7 @@ def build_training_set(ctx: ToolContext, name: str, exclude: list[str] | None = 
     manifest = _err(_ds(ctx).training_file)(name, out, recipe, grade=_row_grader(ctx, name) if grades else None,
                                            exclude=exclude or (), directory=ctx.project.directory)
     manifest["recipe_from"] = origin
-    found = [x for n in dict.fromkeys([name, *(recipe.mix or {})]) for x in contamination(state, n, out)]
+    found = [x for n in _ds(ctx).names() for x in contamination(state, n, out)]  # every sealed row in the project
     if leaks := len(found):  # counts only: which held-out rows matched is never said
         from collections import Counter
 
@@ -1454,7 +1547,7 @@ async def dataset_train(ctx: ToolContext, name: str, epochs: int | None = None, 
 
     t = chat_training(ctx)  # the designed recipe's method and settings are this run's, unless the call says otherwise
     refuse_custom(t, method, name)
-    method = method or (t.get("method") if t.get("method") in METHODS else None)
+    method = canonical(method) or (canonical(t.get("method")) if canonical(t.get("method")) in METHODS else None)
     if (method or recipe_for(ctx, name, None, settings)["method"]) == "prompt":
         p = with_design(recipe_for(ctx, name, "prompt", settings), t)  # the recipe's budget, models: then the call's
         designed = {k: v for k, v in (p.get("extra") or {}).items() if k in (t.get("settings") or {})}
@@ -1551,10 +1644,11 @@ def recipe_for(ctx: ToolContext, name: str, method: str | None = None,
     refs = [reference_of(r) for r in rows]
     grader = ds.meta(name).get("grader")
     if (grader or {}).get("type") == "python":  # the reward's code goes to the GPU with the job
-        from opentrain.evals.graders import GraderError, reward_source
+        from opentrain.evals.graders import GraderError, reward_modules, reward_source
 
         try:
-            grader = {**grader, "source": reward_source(grader, ctx.project.directory)}
+            grader = {**grader, "source": reward_source(grader, ctx.project.directory),
+                      "modules": reward_modules(grader, ctx.project.directory)}
         except GraderError as exc:
             raise ToolError(str(exc)) from None
     kind = task_kind(grader, [x for x in refs if x])
@@ -2072,7 +2166,7 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
                    settings: dict[str, Any] | None = None) -> Any:
     """The recipe, with any overrides you plan to pass to dataset_train applied, priced as it would run."""
     t = chat_training(ctx)
-    method = method or (t.get("method") if t.get("method") in METHODS else None)
+    method = canonical(method) or (canonical(t.get("method")) if canonical(t.get("method")) in METHODS else None)
     r = with_design(recipe_for(ctx, name, method, settings), t)
     dr, origin = data_recipe_for(ctx)
     r = {**r, "data_recipe": {**dr.to_dict(), "hash": dr.hash(), "from": origin}}
@@ -2083,7 +2177,8 @@ def dataset_recipe(ctx: ToolContext, name: str, method: str | None = None, epoch
         return {**r, "extra": x, "cost": estimate(int(x["budget"]), int(x["minibatch"]), x["model"],
                                                   x["reflection_model"])}
     if isinstance((r.get("extra") or {}).get("grader"), dict):  # the reward's code is sent with the job, not shown
-        r = {**r, "extra": {**r["extra"], "grader": {k: v for k, v in r["extra"]["grader"].items() if k != "source"}}}
+        r = {**r, "extra": {**r["extra"], "grader": {k: v for k, v in r["extra"]["grader"].items()
+                                                if k not in ("source", "modules")}}}
     r = with_overrides(r, epochs, lora_rank, learning_rate, settings)
     r = with_inference(r, _ds(ctx).meta(name).get("inference"), _tf(ctx).base_model, name, settings)
     from opentrain.recipes.models import turn_end_fact
@@ -2387,37 +2482,35 @@ def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
     return {"files": files, "text": "\n".join(texts), "outside": None}
 
 
-def judged_elsewhere(state: Path, v: Any, on: str, seen: dict[str, Any] | None = None) -> tuple[str | None, str]:
-    """(why ``on``'s held-out rows are not honest evidence for ``v``, or None when they are; a note to show with
-    the verdict). They must exist, and none may appear in what ``v`` learned from (``trained_on``): the 13-gram
-    and equal-prompt check a dataset's own held-out rows get at build time (``evals.datasets.contamination``).
-    Weights from outside OpenTrain are checked against the training files declared when they were registered, or
-    judged as on any dataset with the unknown said. Held-out rows are counted, never named. ``seen``: what
-    ``trained_on`` found, when already read."""
+def judged_elsewhere(state: Path, v: Any, on: str,
+                     seen: dict[str, Any] | None = None) -> tuple[str | None, str, set[str]]:
+    """(why ``on``'s held-out rows cannot judge ``v`` at all, or None; a note to show with the verdict; the held-out
+    rows that appear in what ``v`` learned from, ``trained_on``, which the gate leaves out of both sides). The
+    measure is the build's and every eval fact's (``evals.datasets.leaked``). Weights from outside OpenTrain are
+    checked against the training files declared when they were registered, or judged as on any dataset with the
+    unknown said. Held-out rows are counted, never named. ``seen``: what ``trained_on`` found, when already read."""
     from opentrain.data.datasets import Datasets
-    from opentrain.evals.datasets import contamination
+    from opentrain.evals.datasets import leaked
 
     ds = Datasets(state)
     if not ds.exists(on):
-        return f"there is no dataset {on!r}", ""
+        return f"there is no dataset {on!r}", "", set()
     if not ds.heldout_ids(on):
-        return f"{on} has no held-out rows to judge by", ""
+        return f"{on} has no held-out rows to judge by", "", set()
     seen = seen or trained_on(state, v)
     if seen is None:
         return (f"the training set behind {v.version} cannot be found, so {on}'s rows cannot be checked against it. "
                 f"Train it again in this project (its data is then kept with the job), or give {v.dataset} held-out "
-                f"rows of its own and judge it there", "")
-    leaks = {r["id"] for f in seen["files"] for r in contamination(state, on, f)}
-    if seen["text"]:
-        leaks |= {r["id"] for r in contamination(state, on, Path("/nonexistent"), extra_text=seen["text"])}
-    if leaks:
-        return (f"{len(leaks)} of {on}'s held-out rows appear in what {v.version} learned from (its training data "
-                "or a system prompt), so a score there says how well it remembers, not how well it does"), ""
-    note = (f"{seen['outside']} was trained outside OpenTrain, so whether it saw {on}'s rows is not known here"
-            if seen["outside"] else
-            f"{seen['declared']} was trained outside OpenTrain; {on}'s rows were checked against the training files "
-            "declared when it was registered" if seen.get("declared") else "")
-    return None, note
+                f"rows of its own and judge it there", "", set())
+    out = set(leaked(state, on, seen))
+    notes = [f"{len(out)} of {on}'s {len(ds.heldout_ids(on))} held-out rows appear in what {v.version} learned "
+             "from (its training data or a system prompt) and are left out of both sides"] if out else []
+    if seen["outside"]:
+        notes.append(f"{seen['outside']} was trained outside OpenTrain, so whether it saw {on}'s rows is not known here")
+    elif seen.get("declared"):
+        notes.append(f"{seen['declared']} was trained outside OpenTrain; {on}'s rows were checked against the "
+                     "training files declared when it was registered")
+    return None, "; ".join(notes), out
 
 
 def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = "",
@@ -2439,9 +2532,10 @@ def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = 
     caveat = ""
     # its own dataset was checked when its training set was built here; outside weights were built elsewhere
     seen = trained_on(state, v) if judged == v.dataset else None
+    out: set[str] = set()
     if judged != v.dataset or (seen and (seen["outside"] or seen.get("declared"))) \
             or (seen is None and (v.origin or {}).get("data")):
-        why, caveat = judged_elsewhere(state, v, judged, seen)
+        why, caveat, out = judged_elsewhere(state, v, judged, seen)
         if why:
             d = {"promote": False, "reasons": [why], "judged_on": judged}
             reg.record_gate(v.version, "rejected: " + why, d)
@@ -2452,19 +2546,19 @@ def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = 
     base = baseline or live or bar
     if not base:
         return None
-    d = decide(state, judged, v.version, base, rule=rule, scan=scan)
+    d = decide(state, judged, v.version, base, rule=rule, scan=scan, exclude=out)
     if judged != v.dataset:
         d["judged_on"] = judged
     if caveat:
         d["caveat"] = caveat
     if live and live != base:  # a weaker baseline named by hand never lets a version past what is live
-        b2 = decide(state, judged, v.version, live, rule=rule, scan=scan)
+        b2 = decide(state, judged, v.version, live, rule=rule, scan=scan, exclude=out)
         d["live"] = {"version": live, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
         if not b2["promote"]:
             d["promote"] = False
             d["reasons"] = [*d["reasons"], f"does not beat the live {live}: " + "; ".join(b2["reasons"])]
     if bar and bar != base:  # training must beat the best prompt-only version too, not just the bare base
-        b2 = decide(state, judged, v.version, bar, rule=rule, scan=scan)
+        b2 = decide(state, judged, v.version, bar, rule=rule, scan=scan, exclude=out)
         d["prompt_bar"] = {"version": bar, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
         if not b2["promote"]:
             d["promote"] = False
@@ -2489,15 +2583,20 @@ def judging_set(state: Path, v: Any, on: str | None) -> tuple[str | None, str]:
         if not ds.heldout_ids(on):
             raise ToolError(no_rows_said(state, on, "heldout"))
         return on, ""
-    if ds.heldout_ids(v.dataset):
+    if v.dataset and ds.exists(v.dataset) and ds.heldout_ids(v.dataset):
         return v.dataset, ""
     scored = [n for n, _ in with_heldout(state, v.dataset) if latest(state, n, v.version)]
+    mine = f"{v.dataset} has no held-out rows" if v.dataset else f"{v.version} names no training dataset"
     if len(scored) == 1:
-        return scored[0], (f"Judged on {scored[0]}: {v.dataset} has no held-out rows, and {scored[0]} is the one "
-                           f"dataset {v.version} was evaluated on held-out.")
+        return scored[0], (f"Judged on {scored[0]}: {mine}, and {scored[0]} is the one dataset {v.version} was "
+                           "evaluated on held-out.")
     if scored:
-        raise ToolError(f"{v.dataset} has no held-out rows and {v.version} was evaluated on several datasets that do "
+        raise ToolError(f"{mine} and {v.version} was evaluated on several datasets that do "
                         f"({', '.join(scored)}): say which to judge by with on=<dataset>")
+    if not v.dataset:
+        raise ToolError(f"{mine} and has no held-out eval on any dataset yet (an eval recorded under another name "
+                        "counts once that name is the version's: version_register scored_as=[...]); evaluate it, or "
+                        "say which dataset to judge by with on=<dataset>")
     raise ToolError(no_rows_said(state, v.dataset, "heldout"))
 
 
@@ -2509,7 +2608,7 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None,
         v = reg.get(version)
     except RegistryError as exc:
         raise ToolError(str(exc)) from None
-    if not v.dataset:
+    if not v.dataset and not v.origin:
         raise ToolError(f"{version} was not trained on a dataset, so this gate does not apply; a coding "
                         "version ships with version_propose")
     on, note = judging_set(ctx.project.state, v, on)
@@ -2694,6 +2793,7 @@ def tools() -> list[Tool]:
                                  "\"{cop_letter}\" (an index column as a letter)"},
              "heldout": {"type": "number", "description": "share of new rows sealed for evaluation (default: the "
                          "Trainfile's); 1 makes an eval-only dataset, e.g. a benchmark's test split"},
+             "group_by": {"type": "array", "items": {"type": "string"}, "description": GROUP_BY},
              "description": {"type": "string"}, "system": {"type": "string"}}, ["name"]),
           dataset_import, permission=lambda a: [("import", a["path"])] if a.get("path") else [], changes_state=True),
         T("dataset_add", "Add rows you wrote or generated: objects with 'messages' (chat) or prompt and completion. "
@@ -2701,7 +2801,8 @@ def tools() -> list[Tool]:
           S({"name": {"type": "string"}, "rows": {"type": "array", "items": obj},
              "description": {"type": "string"}, "system": {"type": "string"},
              "heldout": {"type": "number", "description": "share sealed for evaluation (default: the Trainfile's); "
-                         "1 for evaluation rows you wrote first, 0 for training rows written after them"}},
+                         "1 for evaluation rows you wrote first, 0 for training rows written after them"},
+             "group_by": {"type": "array", "items": {"type": "string"}, "description": GROUP_BY},},
             ["name", "rows"]), dataset_add, changes_state=True),
         T("dataset_edit", "Change a dataset: its description, system prompt, grader, rows, reference answers, or how "
           "every model answers it in evals. grader: {type: exact|contains|regex|json|"
@@ -2715,7 +2816,7 @@ def tools() -> list[Tool]:
           "a dataset made by mistake (one with no held-out eval on record).",
           S({"name": {"type": "string"}, "description": {"type": "string"}, "system": {"type": "string"},
              "grader": obj, "remove_ids": {"type": "array", "items": {"type": "string"}}, "inference": obj,
-             "delete": {"type": "boolean"},
+             "delete": {"type": "boolean"}, "group_by": {"type": "array", "items": {"type": "string"}, "description": GROUP_BY},
              "label": {"type": "object", "additionalProperties": {"type": "string"}}}, ["name"]),
           dataset_edit, permission=lambda a: [], changes_state=True),
         T("dataset_label", "Job: write reference answers for training rows with a teacher model (distillation). "

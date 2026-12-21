@@ -8,7 +8,7 @@ JSON lines ({'loss': 0.41, 'epoch': 0.5}, {"step": 3, "loss": 1.2}). Validation 
 training loss and are left out; a run's closing summary (its mean ``train_loss``) is not a reading.
 
 What it reads goes on the job in the fields the built-in path uses (``curve``, ``steps_seen``, ``runtime.clock``,
-``progress``), so the running-job warnings (quiet, NaN, rising, flat or near-zero loss) and the forecast work the
+``progress``), so the running-job warnings (quiet, NaN loss) and the forecast work the
 same. Once the first steps are timed the agent gets an early check (``early_note``: speed, memory, loss, the
 forecast to finish), so a bad run is caught for cents; and when the job ends, a report (``report``): steps done
 against planned, loss start to end, the warnings it raised, and whether the saved weights it claims are there and
@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from opentrain.kernel.failures import SMOKE_STEPS, loss_notes, observe
+from opentrain.kernel.failures import SMOKE_STEPS, observe
 
 log = logging.getLogger("opentrain.script_run")
 
@@ -39,12 +39,11 @@ _BUILD = re.compile(r"^\s*(?:=>|#\d+\b|-->|\[\d+/\d+\]\s*(?:RUN|FROM|COPY))|^\s*
 _TRAINING_WORDS = re.compile(r"\b(?:loss|lr|learning[_ ]rate|grad[_ ]?norm)\b", re.IGNORECASE)
 _BAR = re.compile(r"^\s*(?:(train\w*|epoch[\s\d/]*|step\w*)\s*:?\s*)?\d+%\|[^|]*\|\s*(\d+)/(\d+)\s*\[", re.IGNORECASE)
 """A progress bar with no label, or one labelled as training: a data loader's "Map: 45%|...|" is not a step."""
-_RL_SIGNS = re.compile(r"(?<![\w])(?:rewards?|kl|advantages?|policy_loss|clip_ratio)(?:/\w+)?['\"]?\s*[:=]",
-                       re.IGNORECASE)
-"""Keys a reinforcement-learning run logs: its loss is not a next-token loss, so "near zero" or "flat" says nothing."""
-RANK = {"dict": 3, "text": 3, "bar_loss": 3, "bar_label": 2, "bar": 1}
-"""How much a source of step readings is trusted: a step said with its loss or total over a training-labelled
-bar, over a bare bar (which may count data rows or an eval)."""
+RANK = {"declared": 4, "dict": 3, "text": 3, "bar_loss": 3, "bar_label": 2, "bar": 1}
+"""How much a source of step readings is trusted: progress the job declares (``OPENTRAIN_METRIC step=… total=…
+phase=…``) over a step said with its loss or total, over a training-labelled bar, over a bare bar (which may count
+data rows or an eval). Only declared progress is the job's progress; the rest is text read from its output."""
+DECLARED = "declared"
 CRASH_GAP_S = 5.0
 """Crashes this close together are one crash (chained tracebacks, every rank of one launch failing at once):
 separate restarts are seconds apart at least."""
@@ -161,8 +160,6 @@ def parse(line: str) -> dict[str, Any] | None:
             out["memory_gb"] = _gb(v, m.group(3) or m.group(1))
     if out.get("total") is not None and out["total"] <= 0:
         out.pop("total")
-    if _RL_SIGNS.search(text):
-        out["rl"] = True
     return out or None
 
 
@@ -197,7 +194,7 @@ class ScriptRun:
         self.bar_total: int | None = None
         self.bar_step = 0
         self.series_losses = 0  # losses read while the current step series ran
-        self.rl = bool(rec.get("rl_like"))
+        self.phase: str | None = rec.get("step_phase")  # the phase declared progress names (prep, train, ...)
 
     def _record(self) -> dict[str, Any]:
         try:
@@ -220,6 +217,8 @@ class ScriptRun:
                 if m := _SAVED.search(seg):
                     self.saved, self.dirty = m.group(1).rstrip(".,;:)"), True
                 r = parse(seg)
+                if r and "OPENTRAIN_METRIC" in seg:  # its step is declared progress (``declared``), read there
+                    r = {k: v for k, v in r.items() if k not in ("step", "total", "source")} or None
                 if r:
                     self._take(r, now)
                 loop = self._crash(seg, now) or loop
@@ -262,6 +261,25 @@ class ScriptRun:
                     "billed) until it is stopped")
         return (f"the same kind of crash showed {self.crashes} times after step {self.step}: {self.crash_first}")
 
+    def declared(self, step: int, total: int | None, phase: str | None, now: float | None = None) -> None:
+        """Progress the job declared itself (an ``OPENTRAIN_METRIC step=… total=… phase=…`` line): over any step
+        read from its text. A new phase starts a new count."""
+        try:
+            with self.lock:
+                if phase != self.phase and self.source == DECLARED:
+                    self._restart(DECLARED)
+                self.phase = phase
+                self._take({"step": step, **({"total": total} if total else {}), "source": DECLARED},
+                           time.time() if now is None else now)
+        except Exception:  # noqa: BLE001 - reading the output is a help; it must never fail the job
+            log.debug("could not read declared progress of job %s", getattr(self.job, "job_id", "?"), exc_info=True)
+
+    def restarted(self) -> None:
+        """The provider started the work again in a new container: the steps read from here on are that start's."""
+        with self.lock:
+            self._restart(self.source)
+            self.dirty = True
+
     def _restart(self, source: str | None) -> None:
         self.source, self.first, self.last, self.recent = source, None, None, []
         self.step, self.total, self.offset, self.series_losses = None, None, 0, 0
@@ -270,7 +288,6 @@ class ScriptRun:
 
     def _take(self, r: dict[str, Any], now: float) -> None:
         self.seen = self.dirty = True
-        self.rl = self.rl or bool(r.get("rl"))
         step, src, total = r.get("step"), r.get("source"), r.get("total")
         if isinstance(step, int):
             step = self._accept(step, src, total)
@@ -360,9 +377,11 @@ class ScriptRun:
                 patch["saved_to"] = self.saved
             if self.source:
                 patch["step_source"] = self.source
-            if self.rl:
-                patch["rl_like"] = True
-            step, total = self.step, self.total
+            if self.last and self.source == DECLARED:
+                patch["steps_seen"]["declared"] = True
+                if self.phase:
+                    patch["steps_seen"]["phase"] = patch["step_phase"] = self.phase
+            step, total, declared, phase = self.step, self.total, self.source == DECLARED, self.phase
         if not patch:
             return
         store = self.job.jobs.store
@@ -371,8 +390,12 @@ class ScriptRun:
 
             patch["charts_auto"] = recommend({**rec, **patch})
         store.update("job", self.job.job_id, patch)
-        if step is not None and not self.own_progress:  # the agent gave no progress_regex: the steps are its progress
-            self.job.progress(step / total if total else None, f"step {step}/{total}" if total else f"step {step}")
+        if step is not None and not self.own_progress:  # the agent gave no progress_regex
+            at = f"{step}/{total}" if total else f"{step}"
+            if declared:  # what the job declared: its progress, in its phase
+                self.job.progress(step / total if total else None, f"{phase + ' ' if phase else ''}step {at}")
+            else:  # a step line in its text may count anything (a prep loop, a filter): shown, not taken as done
+                self.job.progress(None, f"step {at} (read from its output, not declared progress)")
         self._early()
 
     def _early(self) -> None:
@@ -393,7 +416,9 @@ def early_note(job: dict[str, Any], now: float | None = None) -> str | None:
     n, secs = seen.get("steps_measured", 0), seen.get("seconds_measured", 0)
     if not (n >= SMOKE_STEPS or (secs >= 60 and n >= 2)):
         return None
-    parts = [f"early check after {n} timed steps: {seen['seconds_per_step']} s/step"]
+    declared = bool((job.get("steps_seen") or {}).get("declared"))
+    parts = [f"early check after {n} timed steps: {seen['seconds_per_step']} s/step"
+             + ("" if declared else " (steps read from step lines in its output, not declared progress)")]
     mem = (job.get("runtime") or {}).get("peak_memory_gb") or seen.get("peak_memory_gb")
     parts.append(f"peak memory {mem:g} GB" if mem else "memory not logged")
     losses = [p[1] for p in job.get("curve") or [] if isinstance(p[1], (int, float))]
@@ -409,7 +434,10 @@ def early_note(job: dict[str, Any], now: float | None = None) -> str | None:
                      + money)
     else:
         parts.append("the planned total of steps is not in its output, so no finish time")
-    parts += [w["text"] for w in loss_notes(job)]
+    from opentrain.kernel.job_facts import fallback_note
+
+    if said := fallback_note(job):  # what its speed is measured on: transformers' own words, read from the log
+        parts.append(said)
     return "; ".join(parts)
 
 
@@ -544,20 +572,29 @@ def report(job: dict[str, Any], cwd: Path, output_dir: str | None = None, projec
             return ""
         lines.append("Training read from its output: no step/loss lines seen, so steps and loss are unknown.")
     else:
+        declared = bool(seen.get("declared"))
+        phase = seen.get("phase")
         if step is None:
             steps = "steps: none seen in its output"
+        elif not declared:  # a "step n/N" in its text may count a prep loop or a filter, not training
+            steps = (f"step lines in its text reached {step}" + (f" of {total}" if total else "")
+                     + " (not declared with OPENTRAIN_METRIC step=… total=… phase=…, so not read as training steps "
+                       "done)")
         elif total:
             part = partial_run({"step": step, "total": total}, {})
-            steps = (f"steps: {part['note']} ({step} of {total} planned)" if part else
-                     f"steps: {step} of {total} planned, all done")
+            steps = (f"{phase + ' ' if phase else ''}steps it declared: {part['note']} ({step} of {total} planned)"
+                     if part else f"{phase + ' ' if phase else ''}steps it declared: {step} of {total} planned, all "
+                                  "done")
         else:
-            steps = f"steps: reached step {step} (the planned total is not in its output)"
+            steps = f"{phase + ' ' if phase else ''}steps it declared: reached step {step} (no planned total declared)"
         first = job.get("loss_first", losses[0] if losses else None)
         loss = (f"loss {first:.4g} → {losses[-1]:.4g} over {len(losses)} readings" if losses
                 else "no loss lines seen")
-        lines.append(f"Training read from its output: {steps}; {loss}.")
-    said = [k for k in job.get("warned") or [] if not k.startswith(("forecast_", "early_check"))]
+        lines.append(f"Read from its output: {steps}; {loss}.")
+    said = [k for k in job.get("warned") or [] if not k.startswith(("forecast_", "early_check", "provider_"))]
     if said:
         lines.append("Warnings while it ran: " + ", ".join(k.replace("_", " ") for k in said) + ".")
+    if events := [str(e.get("text")) for e in job.get("provider_events") or [] if e.get("text")]:
+        lines.append("The provider reported: " + "; ".join(events[-5:]) + ".")
     lines.append(check_weights(where, cwd, job.get("design_base_model"), job.get("began"), project, fetch))
     return "\n".join(lines)

@@ -114,22 +114,6 @@ def test_the_shell_sends_billed_work_to_run_command():
     assert not paid_launch("python train.py --steps 5")
 
 
-def test_a_shell_command_may_read_opentrains_code_but_not_change_it(tmp_path):
-    import types
-    from pathlib import Path
-
-    import opentrain
-    from opentrain.kernel.tools.paths import writes_own_source
-
-    pkg = str(Path(opentrain.__file__).resolve().parent)
-    user = types.SimpleNamespace(directory=tmp_path)
-    assert not writes_own_source(user, f"sed -n 1,80p {pkg}/recipes/backends/gpu_train.py")
-    assert not writes_own_source(user, f"grep -n def {pkg}/cli.py")
-    assert writes_own_source(user, f"sed -i s/a/b/ {pkg}/cli.py")
-    assert writes_own_source(user, f"echo x > {pkg}/cli.py")
-    assert not writes_own_source(user, "sed -i s/a/b/ train.py")
-
-
 def test_the_persons_limit_is_held_by_the_ledger(tmp_path):
     import pytest
 

@@ -1,0 +1,25 @@
+{
+ "job": "ViJ4KUWo",
+ "run": "trl",
+ "job_kind": "eval",
+ "stored_kind": "hub_kernels",
+ "error": "GraderError: the grader of humanevalplus-guard changed after its first held-out eval; a grader is fixed once held-out rows have been scored. Ask the person to set or approve this grader in the OpenTrain app.",
+ "log": [
+  "Traceback (most recent call last):",
+  "  File \"/work/opentrain/src/opentrain/kernel/jobs.py\", line 429, in work",
+  "    result = fn(ctx)",
+  "  File \"/work/opentrain/src/opentrain/kernel/tools/data.py\", line 907, in work",
+  "    rec = run(state, directory, name, model, split=split, limit=limit, ids=ids, judge_model=judge,",
+  "              admitted=admitted, meter=meter,  # each row is recorded before it runs and settled after: none goes unrecorded",
+  "              progress=lambda d, n: job.progress(d / n, f\"{d}/{n} rows done\"), batched=batched,",
+  "              cancelled=lambda: job.cancel_event.is_set(), session_id=ctx.session_id, serve_gpus=sg)",
+  "  File \"/work/opentrain/src/opentrain/evals/datasets.py\", line 369, in run",
+  "    _seal(state, directory, dataset, spec, inference)",
+  "    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+  "  File \"/work/opentrain/src/opentrain/evals/datasets.py\", line 250, in _seal",
+  "    raise GraderError(f\"the grader of {dataset} changed after its first held-out eval; a grader is fixed once \"",
+  "                      \"held-out rows have been scored. Ask the person to set or approve this grader in the \"",
+  "                      \"OpenTrain app.\")",
+  "opentrain.evals.graders.GraderError: the grader of humanevalplus-guard changed after its first held-out eval; a grader is fixed once held-out rows have been scored. Ask the person to set or approve this grader in the OpenTrain app."
+ ]
+}

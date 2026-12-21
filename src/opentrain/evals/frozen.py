@@ -59,10 +59,16 @@ from typing import Any
 
 from opentrain import jsonl
 from opentrain.data.datasets import Datasets, prompt_of, prompt_text, reference_of, with_system
+from opentrain.kernel.failures import JobFailure
 
 
 class FrozenError(ValueError):
     pass
+
+
+class FrozenFailure(JobFailure, FrozenError):
+    """A FrozenError whose kind OpenTrain knows where it raises it (a predict command that timed out or exited, a
+    frozen test that changed): a job that dies of it is stored with that kind, never read back from text."""
 
 
 _LOCK = threading.Lock()  # one final claim at a time in this process
@@ -111,15 +117,22 @@ def public(t: dict[str, Any]) -> dict[str, Any]:
 
 def content_hash(state: Path, directory: Path | None, dataset: str) -> str:
     """The test's content: its held-out rows, its grader (code included), its system prompt and how rows are asked."""
+    return content_hashes(state, directory, dataset)[0]
+
+
+def content_hashes(state: Path, directory: Path | None, dataset: str) -> list[str]:
+    """``content_hash`` under each hash a stored record of its grader may hold (``graders.fingerprints``): a test
+    frozen before a grader's hash covered its imported modules is unchanged while its rows and code are."""
     from opentrain.evals.datasets import settings
-    from opentrain.evals.graders import fingerprint
+    from opentrain.evals.graders import fingerprints
 
     ds = Datasets(state)
     meta = ds.meta(dataset)
     spec = meta.get("grader") or {"type": "judge"}
-    body = {"rows": ds.heldout_hash(dataset), "grader": fingerprint(spec, directory), "system": meta.get("system"),
-            "inference": settings(meta.get("inference"))}
-    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    rows = ds.heldout_hash(dataset)
+    return [hashlib.sha256(json.dumps({"rows": rows, "grader": fp, "system": meta.get("system"),
+                                       "inference": settings(meta.get("inference"))}, sort_keys=True).encode()
+                           ).hexdigest() for fp in fingerprints(spec, directory)]
 
 
 def split_ids(dataset: str, ids: list[str], final_share: float) -> tuple[list[str], list[str]]:
@@ -140,20 +153,41 @@ def setup_check(state: Path, directory: Path | None, dataset: str, spec: dict[st
                 meter: Any = None) -> dict[str, Any]:
     """Known-right answers must pass and known-wrong ones fail: a few test rows' own references (right), an empty
     answer (unless the reference is empty too) and another row's reference (wrong), and ``known`` examples ``{answer, expect: right|wrong, prompt or
-    row_id (a training row), reference}``. Every grader type is tried, a judge too (a few paid calls)."""
+    row_id (a training row), reference}``. Every grader type is tried, a judge too (a few paid calls). Also tried, as
+    facts in ``seen`` and never a problem (either verdict is right for some task): the prompt echoed back, and, when
+    the dataset names ``group_by`` fields, the reference of a test row in another group. The test rows tried span
+    the groups (one of each value first)."""
+    from opentrain.data.datasets import groups_of
     from opentrain.evals.graders import GraderError, grade, uses_reference
 
     ds = Datasets(state)
-    rows = [r for r in ds.heldout_rows(dataset) if reference_of(r) is not None][:4]
+    fields = ds.meta(dataset).get("group_by") or []
+    rows = spanning([r for r in ds.heldout_rows(dataset) if reference_of(r) is not None], fields, 4)
+    group = [", ".join(f"{k}={v}" for k, v in groups_of(r, fields).items()) or None for r in rows]
     scores: dict[str, list[float]] = {"right": [], "wrong": []}
     problems: list[str] = []
+    seen: list[str] = []
 
-    def one(label: str, prompt: str, answer: str, ref: str | None, right: bool, sealed: bool) -> None:
+    def fact(label: str, prompt: str, answer: str, ref: str | None) -> None:
+        rid = meter.hold() if meter is not None else None
+        cost = 0.0
+        try:
+            g = grade(spec, prompt, answer, ref, directory=directory, default_model=judge_model, heldout_state=state)
+            cost = g.cost
+            seen.append(f"{label}: {'passed' if g.passed else 'failed'} (score {g.score:.2f})")
+        except GraderError as exc:
+            seen.append(f"{label}: no verdict ({str(exc)[:160]})")
+        finally:
+            if rid is not None:
+                meter.settle(rid, cost)
+
+    def one(label: str, prompt: str, answer: str, ref: str | None, right: bool) -> None:
+        # every case runs in the wall test rows are graded in (practice and final alike), known examples too
         rid = meter.hold() if meter is not None else None
         cost = 0.0
         try:
             g = grade(spec, prompt, answer, ref, directory=directory, default_model=judge_model,
-                      heldout_state=state if sealed else None)
+                      heldout_state=state)
             cost = g.cost
         except GraderError as exc:
             problems.append(f"{label}: no verdict ({str(exc)[:160]})")
@@ -168,12 +202,19 @@ def setup_check(state: Path, directory: Path | None, dataset: str, spec: dict[st
     refs = [reference_of(r) for r in rows]
     for i, r in enumerate(rows):
         ref = refs[i]
-        one(f"test row {i + 1}'s own reference", prompt_text(r), ref, ref, True, True)
+        one(f"test row {i + 1}'s own reference", prompt_text(r), ref, ref, True)
         if str(ref).strip():  # an empty reference makes the empty answer the right one: no "empty fails" check
-            one(f"an empty answer on test row {i + 1}", prompt_text(r), "", ref, False, True)
+            one(f"an empty answer on test row {i + 1}", prompt_text(r), "", ref, False)
         other = next((x for x in refs[i + 1:] + refs[:i] if x and x.strip() != ref.strip()), None)
         if other is not None and uses_reference(spec):
-            one(f"another row's reference on test row {i + 1}", prompt_text(r), other, ref, False, True)
+            one(f"another row's reference on test row {i + 1}", prompt_text(r), other, ref, False)
+        if prompt_text(r).strip() and prompt_text(r).strip() != str(ref).strip():
+            fact(f"the prompt echoed back on test row {i + 1}", prompt_text(r), prompt_text(r), ref)
+        cross = next((j for j in range(len(rows)) if group[i] and group[j] and group[j] != group[i]
+                      and refs[j] and refs[j].strip() != str(ref).strip()), None)
+        if cross is not None:
+            fact(f"the reference of a {group[cross]} row on test row {i + 1} ({group[i]})", prompt_text(r),
+                 refs[cross], ref)
     train = {r["id"]: r for r in ds.rows(dataset)} if known and any(k.get("row_id") for k in known) else {}
     for j, k in enumerate(known or []):
         expect = str(k.get("expect") or "").lower()
@@ -184,13 +225,29 @@ def setup_check(state: Path, directory: Path | None, dataset: str, spec: dict[st
             raise FrozenError(f"known[{j}]: no training row {k['row_id']} in {dataset}")
         prompt = prompt_text(row) if row else str(k.get("prompt") or "")
         ref = k.get("reference", reference_of(row) if row else None)
-        one(f"known-{expect} example {j + 1}", prompt, _answer_text(k["answer"]), ref, expect == "right", False)
+        one(f"known-{expect} example {j + 1}", prompt, _answer_text(k["answer"]), ref, expect == "right")
     if not scores["right"] or not scores["wrong"]:
         problems.append("nothing showed the grader telling right from wrong: no test row has a reference; give "
                         "known examples (known=[{prompt, answer, expect: right}, {..., expect: wrong}])")
     mean = lambda xs: round(statistics.fmean(xs), 3) if xs else None  # noqa: E731
     return {"passed": not problems, "right": {"n": len(scores["right"]), "mean": mean(scores["right"])},
-            "wrong": {"n": len(scores["wrong"]), "mean": mean(scores["wrong"])}, "problems": problems}
+            "wrong": {"n": len(scores["wrong"]), "mean": mean(scores["wrong"])}, "problems": problems,
+            **({"seen": seen} if seen else {})}
+
+
+def spanning(rows: list[dict[str, Any]], fields: list[str], n: int) -> list[dict[str, Any]]:
+    """``n`` of ``rows`` for a control: the first row of each group value of ``fields`` first (so every group is
+    tried when there are no more values than ``n``), then the rest in order."""
+    from opentrain.data.datasets import groups_of
+
+    first, seen = [], set()
+    for r in rows:
+        for k, v in groups_of(r, fields).items():
+            if (k, v) not in seen:
+                seen.add((k, v))
+                if r not in first:
+                    first.append(r)
+    return (first + [r for r in rows if r not in first])[:n]
 
 
 def freeze(state: Path, directory: Path | None, dataset: str, *, final_share: float = 0.5,
@@ -260,10 +317,11 @@ def check_unchanged(state: Path, directory: Path | None, dataset: str) -> dict[s
                               "it was frozen with no longer matches the hash, or is gone), so scores on it would "
                               f"measure something else. A changed test is frozen anew with replaces={t['id']}")
         return t
-    if content_hash(state, directory, dataset) != t["hash"]:
-        raise FrozenError(f"{dataset} changed since it was frozen as {t['id']} (its rows, grader, system prompt or "
-                          "settings no longer match the hash), so scores on it would measure something else. A "
-                          f"changed test is a new dataset frozen with replaces={t['id']}")
+    if t["hash"] not in content_hashes(state, directory, dataset):
+        raise FrozenFailure(f"{dataset} changed since it was frozen as {t['id']} (its rows, grader, system prompt or "
+                            "settings no longer match the hash), so scores on it would measure something else. A "
+                            f"changed test is a new dataset frozen with replaces={t['id']}",
+                            kind="sealed_changed", facts={"dataset": dataset, "test": t["id"]})
     return t
 
 
@@ -346,11 +404,17 @@ def read_predictions(path: Path) -> dict[str, Any]:
     return out
 
 
+def _wall_said(wall: bool) -> str:
+    from opentrain.evals.graders import WALL
+
+    return f". It ran in OpenTrain's eval sandbox: {WALL}" if wall else ""
+
+
 def predict(state: Path, directory: Path | None, dataset: str, which: str, command: str,
             timeout: float = 1800) -> tuple[dict[str, Any], str]:
     """Run ``command`` on a slice's inputs: ``$OPENTRAIN_INPUTS`` (JSONL: id, prompt, messages) in,
-    ``$OPENTRAIN_PREDICTIONS`` (JSONL: id, answer) out. On the final slice it runs in the confined sandbox (no
-    network, writes only to its own scratch folder) and nothing it prints comes back. Returns (answers, sha of
+    ``$OPENTRAIN_PREDICTIONS`` (JSONL: id, answer) out. On either slice it runs in the confined sandbox (no
+    network, writes only to its own scratch folder); on the final nothing it prints comes back. Returns (answers, sha of
     the command)."""
     from opentrain.kernel.sandbox import confine, wrap
 
@@ -368,24 +432,39 @@ def predict(state: Path, directory: Path | None, dataset: str, which: str, comma
                                ensure_ascii=False) + "\n")
     argv = ["/bin/sh", "-c", command]
     try:
-        if sealed:
-            walled = confine(argv, scratch)
-            if walled is None:
-                raise FrozenError("the final slice runs a command only inside the OS sandbox, and there is none "
-                                  "here; score the final on a model OpenTrain answers instead")
-        else:
-            walled = wrap(argv, server=False)
+        # practice runs in the final's wall too (no network, writes only to its scratch folder), so a command
+        # that needs what the wall stops fails on the free, readable practice slice, not first on the final
+        walled = confine(argv, scratch)
+        if walled is None and sealed:
+            raise FrozenError("the final slice runs a command only inside the OS sandbox, and there is none "
+                              "here; score the final on a model OpenTrain answers instead")
+        wall = walled is not None
+        walled = walled or wrap(argv, server=False)
         env = {**os.environ, "OPENTRAIN_INPUTS": str(inputs), "OPENTRAIN_PREDICTIONS": str(out),
                "TMPDIR": str(scratch), "HF_HUB_OFFLINE": "1" if sealed else os.environ.get("HF_HUB_OFFLINE", "0")}
-        try:
-            p = subprocess.run(walled, capture_output=True, text=True, timeout=timeout,
-                               cwd=str(directory) if directory else None, env=env)
-        except subprocess.TimeoutExpired:
-            raise FrozenError(f"the predict command ran past {int(timeout)}s") from None
+        from opentrain.kernel import procs
+        from opentrain.kernel.progress import current_job, current_session
+
+        # its own session, recorded as OpenTrain's: a restart stops it instead of leaving it running unseen
+        p = subprocess.Popen(walled, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                             cwd=str(directory) if directory else None, start_new_session=True)
+        with procs.owned(state, p, owner=current_job() or current_session(), what=f"predict: {command}"):
+            try:
+                stdout, stderr = p.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                procs.stop_group(p.pid)
+                p.communicate()
+                raise FrozenFailure(f"the predict command ran past {int(timeout)}s" + _wall_said(wall),
+                                    kind="predict_timeout", facts={"timeout_s": timeout, "slice": which}) from None
         if p.returncode != 0 or not out.is_file():
-            tail = "" if sealed else f": {(p.stderr or p.stdout).strip()[-600:]}"
-            raise FrozenError(f"the predict command exited {p.returncode}"
-                              + ("" if out.is_file() else " without writing $OPENTRAIN_PREDICTIONS") + tail)
+            printed = "" if sealed else (stderr or stdout).strip()
+            tail = f": {printed[-600:]}" if printed else ""
+            raise FrozenFailure(f"the predict command exited {p.returncode}"
+                                + ("" if out.is_file() else " without writing $OPENTRAIN_PREDICTIONS") + tail
+                                + _wall_said(wall),
+                                kind="predict_exit",
+                                facts={"exit": p.returncode, "wrote_predictions": out.is_file(), "slice": which},
+                                output=printed.splitlines()[-60:])
         return read_predictions(out), hashlib.sha256(command.encode()).hexdigest()[:12]
     finally:
         import shutil
@@ -399,7 +478,7 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
                       session_id: str | None = None) -> dict[str, Any]:
     """Grade ``answers`` ({row id: answer}) on a slice with the frozen grader and save the eval, as ``datasets.run``
     saves one. A row with no prediction scores 0 (counted wrong); ids outside the slice are ignored and counted."""
-    from opentrain.evals.datasets import save, settings
+    from opentrain.evals.datasets import breakdown, save, settings, with_groups
     from opentrain.evals.graders import GraderError, JudgeUnavailable, grade
 
     ds = Datasets(state)
@@ -423,7 +502,7 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
         out: dict[str, Any] = {"id": row["id"], "answer": text}
         try:
             g = grade(spec, prompt_text(row), text, reference_of(row), directory=directory,
-                      default_model=judge_model, heldout_state=state if sealed else None)
+                      default_model=judge_model, heldout_state=state if which != "train" else None)
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=g.cost)
         except JudgeUnavailable as exc:  # the judge could not be reached: no verdict on the answer, left out
             out.update(score=None, passed=None, error=str(exc)[:300])
@@ -433,6 +512,7 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
             if rid is not None:
                 meter.settle(rid, out.get("cost", 0.0))
         results.append(out)
+    with_groups(state, dataset, rows, results)
     graded = [r for r in results if not r.get("error")]
     if not graded:
         raise FrozenError("no row got a verdict from the grader" + (f": {results[0]['error']}" if results else ""))
@@ -444,6 +524,8 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
                "cost_usd": round(sum(r.get("cost", 0.0) for r in results), 4), "median_seconds": None}
     summary["grader_errors"] = sum(1 for r in results if r.get("grader_error"))
     summary["pass_rate"] = round(summary["passed"] / summary["graded"], 4)
+    if any(r.get("groups") for r in results):
+        summary["groups"] = breakdown(results)
     eid = "eval_" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
     record = {"id": eid, "dataset": dataset, "target": label, "split": "heldout" if sealed else which,
               **({"slice": which, "test": t["id"]} if t else {}), "untrained": bool(untrained),
@@ -452,6 +534,7 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
               "source": source or {"predictions": True}, "summary": summary,
               **({"heldout_sha": ds.heldout_hash(dataset)} if t else {}),
               "rows": [{k: r.get(k) for k in ("id", "score", "passed", "error", "missing")}
+                       | ({"groups": r["groups"]} if r.get("groups") else {})
                        | ({"reason": r.get("reason")} if not sealed else {}) for r in results]}
     save(state, record, results, sealed=sealed)
     return record

@@ -1,13 +1,14 @@
 """The agent's own training scripts get the built-in trainer's safety net: progress read from their output, loss
-notes, an early check, a crash-loop note and an end-of-job report; the state line says the time and money left
+trends, an early check, a crash-loop note and an end-of-job report; the state line says the time and money left
 under a limit; and OpenTrain says when it takes less than was asked."""
 
 from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
-from opentrain.kernel.failures import loss_notes, smoke_note, smoke_result, teaches_little, warnings
+from opentrain.kernel.failures import smoke_note, smoke_result, warnings
 from opentrain.kernel.jobs import JobContext
 from opentrain.kernel.project import Project
 from opentrain.kernel.script_run import (
@@ -70,7 +71,7 @@ class _Jobs:
         self.said += new
         self.store.update("job", job_id, {"warned": sorted(warned | {w["kind"] for w in new})})
 
-    def append_log(self, job_id, line):
+    def append_log(self, job_id, line, own=False):
         pass
 
 
@@ -96,8 +97,33 @@ def test_a_script_run_fills_the_fields_the_built_in_path_uses(tmp_path):
     j = jobs.get(ctx.job_id)
     assert [p[1] for p in j["curve"]] == [1.9, 1.8, 1.7] and j["curve"][-1][2] == {"step": 3}
     assert j["steps_seen"]["total"] == 100 and j["runtime"]["clock"]["last"][1] == 3
-    assert j["progress"] == 0.03 and j["detail"] == "step 3/100"
+    # a bar in its text may count anything: shown as text, not taken as the job's progress
+    assert j.get("progress") is None and j["detail"] == "step 3/100 (read from its output, not declared progress)"
     assert j["loss_first"] == 1.9
+
+
+def test_declared_progress_is_the_jobs_progress_under_its_phase(tmp_path):
+    ctx, jobs = _ctx(tmp_path)
+    run = ScriptRun(ctx)
+    run.line("step 40/40 filtering rows loss=0.1")  # a prep loop's own counter in text
+    run.declared(10, 40, "prep")
+    run.declared(40, 40, "prep")
+    run.declared(2, 200, "train")  # a new phase starts a new count
+    run.line("step 900/900 loss=0.2")  # text never outranks what the job declared
+    run.dirty = True
+    run.flush()
+    j = jobs.get(ctx.job_id)
+    assert j["progress"] == 0.01 and j["detail"] == "train step 2/200"
+    assert j["steps_seen"]["declared"] is True and j["steps_seen"]["phase"] == "train"
+    r = report(j, tmp_path)
+    assert "train steps it declared: stopped at step 2/200" in r and "all done" not in r
+
+
+def test_a_step_line_in_text_is_not_reported_as_training_done(tmp_path):
+    job = {"steps_seen": {"first": [0, 1], "last": [9, 40], "total": 40}, "curve": [], "output_dir": "out"}
+    r = report(job, tmp_path)
+    assert "step lines in its text reached 40 of 40" in r and "not read as training steps done" in r
+    assert "all done" not in r
 
 
 def test_own_progress_regex_is_left_alone(tmp_path):
@@ -108,59 +134,21 @@ def test_own_progress_regex_is_left_alone(tmp_path):
     assert jobs.get(ctx.job_id).get("progress") is None
 
 
-# ------------------------------------------------------------------ loss that teaches little
+# ------------------------------------------------------------------ a loss curve is a fact, never a verdict
 
 
-def test_near_zero_loss_is_noted():
-    found = teaches_little([0.02, 0.015, 0.01])
-    assert [w["kind"] for w in found] == ["loss_near_zero"] and "teach little" in found[0]["text"]
-
-
-def test_flat_loss_is_noted_against_its_own_noise():
-    flat = [1.20, 1.22, 1.19, 1.21, 1.20, 1.22, 1.19, 1.21, 1.20, 1.21, 1.20, 1.19] * 2
-    found = teaches_little(flat)
-    assert [w["kind"] for w in found] == ["loss_flat"] and "If it is a next-token loss" in found[0]["text"]
-
-
-def test_flat_is_not_judged_during_the_warm_up():
-    flat = [1.20, 1.22, 1.19, 1.21, 1.20, 1.22, 1.19, 1.21, 1.20, 1.21, 1.20, 1.19]
-    assert teaches_little(flat) == []  # 12 readings, unknown plan: too early to call
-    early = [i / 100 for i in range(12)]  # the first 12% of a planned run: all warm-up
-    assert teaches_little(flat, progress=early) == []
-    later = [0.3 + i / 100 for i in range(12)]
-    assert [w["kind"] for w in teaches_little(flat, progress=later)] == ["loss_flat"]
-
-
-def test_an_rl_script_logging_zero_loss_is_not_told_it_teaches_little(tmp_path):
-    ctx, jobs = _ctx(tmp_path)
-    run = ScriptRun(ctx)
-    for i in range(1, 8):
-        run.line(f"{{'loss': 0.0, 'reward': 0.{i}, 'kl': 0.01, 'step': {i}, 'max_steps': 50}}")
-    run.first = [time.time() - 60, 1, None]
-    run.dirty = True
-    run.flush()
-    j = jobs.get(ctx.job_id)
-    assert j["rl_like"] and not loss_notes(j)
-    assert "teach little" not in jobs.said[0]["text"]
-    assert not loss_notes({"curve": [[0, 0.01], [0, 0.0]], "design_method": "grpo"})
-    assert loss_notes({"curve": [[0, 0.01], [0, 0.01]]})
-
-
-def test_a_learning_curve_or_an_rl_loss_says_nothing():
-    learning = [2.0 - 0.1 * i for i in range(12)]
-    assert teaches_little(learning) == []
-    assert teaches_little([2.0, 1.99]) == []  # too few readings to judge flat
-    assert teaches_little([0.01, 0.0, 0.01], method="grpo") == []
-    assert teaches_little([0.01, -0.02, 0.01]) == []  # a negative value: not a next-token loss
-
-
-def test_running_job_and_smoke_run_both_report_it():
-    job = {"curve": [[0, x] for x in (0.03, 0.02, 0.02)], "time": {"started": time.time()}, "moved_at": time.time()}
-    assert "loss_near_zero" in {w["kind"] for w in warnings(job, {"loss": 0.02})}
-    res = smoke_result({**job, "smoke": True}, {"state": "succeeded"})
-    assert res["passed"] and "teach little" in res["loss_note"]
-    assert "Note: training loss starts" in smoke_note(res)
-    assert "loss_near_zero" not in {w["kind"] for w in warnings({**job, "reward_curve": [[0, 1]]}, {"loss": 0.02})}
+def test_the_round_7_runs_told_their_data_teaches_little_get_no_such_verdict():
+    """trl, round 7: cu3v3SMG and zNZhh03N were warned "flat past the warm-up ... the data may teach little"; the
+    versions they started gained about 57 points. Their curves, read as they grew, get no verdict."""
+    for path in sorted((Path(__file__).parent / "fixtures" / "r7_curves").glob("*.json")):
+        rec = json.loads(path.read_text())
+        for n in range(2, len(rec["curve"]) + 1):  # every point the running job was looked at
+            job = {**rec, "curve": rec["curve"][:n], "time": {"started": time.time()}, "moved_at": time.time()}
+            said = warnings(job, {"loss": job["curve"][-1][1]})
+            assert not {w["kind"] for w in said} & {"loss_flat", "loss_near_zero"}, (path.stem, n)
+            assert "teach little" not in " ".join(w["text"] for w in said)
+        res = smoke_result({**job, "smoke": True}, {"state": "succeeded"})
+        assert "loss_note" not in res and "teach" not in smoke_note(res)
 
 
 # ------------------------------------------------------------------ the early check
@@ -244,7 +232,8 @@ def _adapter(path, base):
 
 def test_report_of_a_finished_run_with_its_adapter(tmp_path):
     _adapter(tmp_path / "out" / "checkpoint-100", "Qwen/Qwen3-8B")
-    job = {"steps_seen": {"first": [0, 1], "last": [9, 100], "total": 100}, "curve": [[0, 2.0], [1, 0.8]],
+    job = {"steps_seen": {"first": [0, 1], "last": [9, 100], "total": 100, "declared": True},
+           "curve": [[0, 2.0], [1, 0.8]],
            "command": "python train.py --output_dir out", "design_base_model": "Qwen/Qwen3-8B",
            "warned": ["forecast_1", "early_check", "loss_rising"], "began": time.time() - 60}
     r = report(job, tmp_path)
@@ -255,7 +244,7 @@ def test_report_of_a_finished_run_with_its_adapter(tmp_path):
 
 def test_report_of_a_partial_run_and_a_base_mismatch(tmp_path):
     _adapter(tmp_path / "out", "/models/Llama-3.1-8B")
-    job = {"steps_seen": {"last": [9, 40], "total": 100}, "curve": [[0, 2.0]], "output_dir": "out",
+    job = {"steps_seen": {"last": [9, 40], "total": 100, "declared": True}, "curve": [[0, 2.0]], "output_dir": "out",
            "design_base_model": "Qwen/Qwen3-8B"}
     r = report(job, tmp_path)
     assert "stopped at step 40/100" in r
@@ -263,8 +252,8 @@ def test_report_of_a_partial_run_and_a_base_mismatch(tmp_path):
 
 
 def test_report_says_what_it_could_not_check(tmp_path):
-    job = {"steps_seen": {"last": [9, 5]}, "curve": []}
-    assert "planned total is not in its output" in report(job, tmp_path)
+    job = {"steps_seen": {"last": [9, 5], "declared": True}, "curve": []}
+    assert "no planned total declared" in report(job, tmp_path)
     assert "not checked, no output folder" in report(job, tmp_path)
     assert "not on this machine" in check_weights("/vol/outputs/run", tmp_path, "m")
     assert "remote" in check_weights("s3://bucket/run", tmp_path, "m")
@@ -282,7 +271,7 @@ def test_report_of_a_command_that_trains_nothing_is_empty(tmp_path):
 
 def test_a_failed_script_job_carries_its_report(live):
     c = live.client(live.proj)
-    script = "for i in 1 2 3; do echo \"step $i/10 loss=1.$i\"; done; exit 2"
+    script = "for i in 1 2 3; do echo \"OPENTRAIN_METRIC phase=train step=$i total=10 loss=1.$i\"; done; exit 2"
     r = c.post("/api/outside/call", {"name": "job_command", "input": {"title": "my sft", "command": script}})
     assert not r["is_error"], r["output"]
     jid = r["output"].split("job ")[1].split(" ")[0]

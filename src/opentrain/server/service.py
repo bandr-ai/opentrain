@@ -163,6 +163,20 @@ def wait_gone(pid: int, timeout: float) -> bool:
 
 LAUNCHD_LABEL = "ai.bandr.opentrain.server"
 
+CALLER_SESSION = ("T3CODE_", "CLAUDECODE", "CLAUDE_CODE_SESSION", "CLAUDE_CODE_CHILD", "CLAUDE_CODE_ENTRYPOINT",
+                  "CLAUDE_CODE_MESSAGING", "CLAUDE_CODE_TASK_LIST", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_STARTER",
+                  "CLAUDE_AGENT_SDK", "CODEX_THREAD", "CODEX_SANDBOX", "CODEX_SESSION")
+CALLER_SESSION_NAMES = {"CLAUDE_PID", "TERM_SESSION_ID", "ITERM_SESSION_ID", "TMUX", "TMUX_PANE", "STY", "WINDOWID"}
+"""Name prefixes (and names) of variables that belong to the session that asked for the server (a coding agent's thread or
+session, a terminal or tmux pane), not to the server. A server carrying them is treated as part of
+that session: settling the thread kills it, with every job it runs. Keys, PATH and settings are kept."""
+
+
+def server_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment the background server starts with: this one without the caller's session variables."""
+    env = dict(os.environ if environ is None else environ)
+    return {k: v for k, v in env.items() if not k.startswith(CALLER_SESSION) and k not in CALLER_SESSION_NAMES}
+
 
 def start_detached(lock_wait: float = 90.0) -> None:
     """Start the background server (``--service``) in its own session. It waits up to ``lock_wait``
@@ -176,7 +190,7 @@ def start_detached(lock_wait: float = 90.0) -> None:
         return
     with open(log, "ab") as out:
         subprocess.Popen(argv, stdout=out, stderr=out, stdin=subprocess.DEVNULL, start_new_session=True,
-                         cwd=str(Path.home()))
+                         cwd=str(Path.home()), env=server_env())
 
 
 def _start_with_launchd(argv: list[str], log: Path) -> bool:
@@ -196,7 +210,7 @@ def _start_with_launchd(argv: list[str], log: Path) -> bool:
     plist = state_home() / f"{label}.plist"
     job = {"Label": label, "ProgramArguments": argv, "RunAtLoad": True, "KeepAlive": False,
            "AbandonProcessGroup": True, "WorkingDirectory": str(Path.home()),
-           "EnvironmentVariables": dict(os.environ),  # what a child would inherit: keys, PATH, password
+           "EnvironmentVariables": server_env(),  # what a child would inherit (keys, PATH, password), not the caller's session
            "StandardOutPath": str(log), "StandardErrorPath": str(log)}
     try:
         fd = os.open(plist, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # it carries the environment
@@ -227,7 +241,7 @@ def _start_with_systemd(argv: list[str], log: Path) -> bool:
     try:
         fd = os.open(envfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # it carries the environment
         with os.fdopen(fd, "w") as f:
-            for key, value in os.environ.items():
+            for key, value in server_env().items():
                 if "\n" not in value and key.replace("_", "").isalnum():
                     f.write(f'{key}="{_systemd_quote(value)}"\n')
         r = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}",

@@ -20,13 +20,13 @@ import os
 import re
 import signal
 import subprocess
-import threading
 import time
 from collections.abc import Callable
 from glob import glob
 from pathlib import Path
 from typing import Any
 
+from opentrain.kernel import cost
 from opentrain.kernel.failures import SAFE_ENV, SAFE_ENV_CODE, where
 from opentrain.kernel.jobs import JobCancelled, JobContext
 from opentrain.kernel.tool import ToolContext, ToolError, ToolResult
@@ -62,7 +62,27 @@ def _stop(pid: int, group: bool) -> None:
 
 
 METRIC = re.compile(r"\bOPENTRAIN_METRIC\s+(.*)")
-"""A log line ``OPENTRAIN_METRIC loss=0.42 reward=0.7`` adds a point to each named series of the job."""
+"""A log line ``OPENTRAIN_METRIC loss=0.42 reward=0.7`` adds a point to each named series of the job. With
+``step=`` (and ``total=``) it is the job's declared progress, tagged with its ``phase=`` (prep, train, eval...)."""
+_PHASE = re.compile(r"\bphase=([A-Za-z][\w.-]{0,40})")
+PROVIDER_LINE = re.compile(r"Worker disappeared|in-progress inputs will be re-?scheduled|inputs? (?:was|were|will be) "
+                           r"re-?scheduled|\b(?:was|been|being) preempted\b|OpenTrain: container start \d+ for this job",
+                           re.IGNORECASE)
+"""What a provider prints when it runs a function's input again in a new container (Modal: "Worker disappeared,
+in-progress inputs will be re-scheduled"; OpenTrain's own job app: "container start N"): machine output."""
+RESCHEDULED = ("When Modal re-schedules an input, the function runs again from its start in a new container, and "
+               "what the job showed before (its steps, its progress) restarts with it")
+
+
+def _provider_event(job: JobContext, line: str) -> None:
+    """A provider lifecycle line in a job's output: kept on the job (``provider_events``) and told to the chat once."""
+    get = getattr(job.jobs.store, "get", None)
+    rec = (get("job", job.job_id) or {}) if get else {}
+    events = [*(rec.get("provider_events") or []), {"kind": "provider", "at": time.time(), "text": line}][-20:]
+    job.note(provider_events=events)
+    more = (" OpenTrain's job app keeps $OT_OUT on the volume across starts and sets $OT_ATTEMPT to the start's "
+            "number" if rec.get("entry") and rec.get("run_key") else "")
+    job.warn(f"provider_{len(events) - 1}", f"the provider reported: \u201c{line}\u201d. {RESCHEDULED}.{more}")
 
 
 class _Progress:
@@ -78,6 +98,17 @@ class _Progress:
         self.last = 0.0
         self.run: Any = None  # a ScriptRun: steps, loss and memory read from the output (kernel/script_run.py)
         self.scored: list[str] = []  # metric lines the script printed itself (``frozen.metric_of``): self-scored
+        self.facts: Any = None  # kernel fallbacks and metric events kept on the job (kernel/job_facts.py)
+        if job is not None:
+            from opentrain.kernel.job_facts import JobFacts
+
+            self.facts = JobFacts(job)
+        self.provider_seen: set[str] = set()  # provider lines already recorded (a log replayed after a restart)
+        try:
+            rec = job.jobs.store.get("job", job.job_id) or {} if job is not None else {}
+            self.provider_seen = {str(e.get("text")) for e in rec.get("provider_events") or []}
+        except Exception:  # noqa: BLE001 - a stand-in store (tests) may not read
+            pass
 
     def follow(self, own_progress: bool = False, usd_per_hour: float | None = None) -> _Progress:
         from opentrain.kernel.script_run import ScriptRun
@@ -90,17 +121,33 @@ class _Progress:
             self.on_line(text)
         if self.run is not None:
             self.run.line(text)
+        result = None
         if '"metric"' in text:
             from opentrain.evals.frozen import metric_of
 
-            if metric_of(text):
+            if result := metric_of(text):
                 self.scored = [*self.scored[-199:], text]
+        if self.job is not None and PROVIDER_LINE.search(text):
+            said = text.strip()[:300]
+            if said not in self.provider_seen:
+                self.provider_seen.add(said)
+                _provider_event(self.job, said)
+                if self.run is not None:
+                    self.run.restarted()  # the steps read from here on are the new start's
         m = METRIC.search(text)
+        vals: dict[str, float] = {}
         if m and self.job is not None:  # the script's own numbers, charted by name
             vals = {k: float(v) for k, v in re.findall(r"([A-Za-z_][\w.]{0,40})=(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)",
                                                          m.group(1))}
-            if vals:
+            if vals := {k: v for k, v in vals.items() if not ("step" in vals and k == "total")}:  # a total is no series
                 self.job.metrics(vals)
+            if "step" in vals and self.run is not None:  # progress the job declares, with its phase
+                phase = _PHASE.search(m.group(1))
+                total = re.search(r"\btotal=(\d+)", m.group(1))
+                self.run.declared(int(vals["step"]), int(total.group(1)) if total else None,
+                                  phase.group(1) if phase else None)
+        if self.facts is not None:  # each metric line a job event; transformers' kernel fallbacks a fact
+            self.facts.line(text, vals or None, result)
         if not self.regex:
             return
         m = self.regex.search(text)
@@ -118,6 +165,8 @@ class _Progress:
             self.job.progress(nums[0] if nums[0] <= 1 else nums[0] / 100)
 
     def tick(self) -> None:
+        if self.facts is not None:
+            self.facts.flush()
         if self.run is not None:
             self.run.flush()
         if not self.files or time.time() - self.last < 5:
@@ -149,20 +198,70 @@ def _tail_file(path: Path, pos: int, job: JobContext, prog: _Progress, project: 
         return pos
 
 
+def client_log(jobs: Any, job_id: str) -> Path:
+    """Where a command job's process writes its output: a file, never a pipe into the server, so the server dying
+    cannot end it (a pipe's reader gone kills the writer at its next line)."""
+    jobs.dir.mkdir(parents=True, exist_ok=True)
+    return jobs.dir / f"{job_id}.out"
+
+
+def read_new(path: Path, pos: int, line: Callable[[str], None], final: bool = False) -> int:
+    """The lines written to ``path`` past ``pos`` (whole lines only, at most 1 MB a read), each to ``line``;
+    ``final``: the writer has ended, so everything left, a last line with no newline too. Returns the new position:
+    the job keeps it (``out_pos``) so a server that follows it again starts there."""
+    while True:
+        try:
+            with open(path, "rb") as f:
+                f.seek(pos)
+                data = f.read(1 << 20)
+        except OSError:
+            return pos
+        if not data:
+            return pos
+        more = len(data) == 1 << 20
+        if final and not more:
+            chunk, step = (data[:-1] if data.endswith(b"\n") else data), len(data)
+        else:
+            end = data.rfind(b"\n")
+            if end < 0:
+                return pos
+            chunk, step = data[:end], end + 1
+        for raw in chunk.split(b"\n"):
+            line(raw.decode(errors="replace"))
+        pos += step
+        if not more:
+            return pos
+
+
 _DOLLARS = re.compile(r"-?\d+(?:\.\d+)?")
-_PAID = re.compile(r"\b(modal\s+(run|deploy|serve|launch)|runpodctl\s+(create|start)|sky\s+(launch|exec|start|serve\s+up|"
-                   r"jobs\s+launch)|gcloud\s+compute\s+instances\s+create|aws\s+ec2\s+run-instances|vastai\s+create|"
-                   r"prime\s+pods\s+create)\b")
-"""Commands that start work a provider bills (a GPU, a cluster): never run as if they were free."""
+PAID = {"modal": [["run"], ["deploy"], ["serve"], ["launch"]], "runpodctl": [["create"], ["start"]],
+        "sky": [["launch"], ["exec"], ["start"], ["serve", "up"], ["jobs", "launch"]],
+        "gcloud": [["compute", "instances", "create"]], "aws": [["ec2", "run-instances"]], "vastai": [["create"]],
+        "prime": [["pods", "create"]]}
+"""Programs and subcommands that start work a provider bills (a GPU, a cluster): never run as if they were free."""
+
+
+def _launch(command: str | None) -> tuple[str, list[str]] | None:
+    """The billed launch ``command`` runs, as (program and subcommand, its argv), from the programs the shell
+    would run (``ops.programs``): a launch named inside quotes or a search pattern is not one."""
+    from opentrain.kernel.tools.ops import programs, words_of
+
+    for argv in programs(command or ""):
+        words = words_of(argv)
+        for sub in PAID.get(argv[0], []):
+            if words[:len(sub)] == sub:
+                return " ".join([argv[0], *sub]), argv
+    return None
 
 
 def leaves_remote(command: str | None) -> bool:
     """Whether ``command`` starts provider work that outlives its own process: stopping the local process does
     not stop it, so only a ``cancel_command`` can. An attached ``modal run`` stops its app when it exits."""
-    launch = paid_launch(command)
-    if not launch:
+    found = _launch(command)
+    if not found:
         return False
-    return not (launch.startswith("modal run") and "--detach" not in (command or "") and "-d " not in (command or ""))
+    launch, argv = found
+    return not (launch == "modal run" and not {"--detach", "-d"} & set(argv))
 
 
 def cancel_remote(cancel_command: str | None, cwd: Path, log: Callable[[str], None]) -> None:
@@ -183,8 +282,8 @@ def cancel_remote(cancel_command: str | None, cwd: Path, log: Callable[[str], No
 
 def paid_launch(command: str | None) -> str | None:
     """The part of ``command`` that starts billed provider work, or None."""
-    m = _PAID.search(command or "")
-    return " ".join(m.group(0).split()) if m else None
+    found = _launch(command)
+    return found[0] if found else None
 
 
 def read_cost(command: str, cwd: Path) -> float | None:
@@ -200,21 +299,6 @@ def read_cost(command: str, cwd: Path) -> float | None:
         return None
     v = float(nums[-1])
     return v if v >= 0 else None
-
-
-def unmeasured_cost(estimate: Any, expected_minutes: Any, seconds: float) -> float:
-    """What a job with a fixed estimate and nothing measuring it (no rate, no cost_command, no bill yet) is counted
-    at: the estimate's share for the time it ran, at most the whole estimate. A job priced for forty minutes that
-    fails in two did not spend the forty; the provider's bill, when it can be read, replaces this
-    (``billing.reconcile``). Without an expected time, the whole estimate."""
-    usd = float(estimate or 0.0)
-    try:
-        expected_s = float(expected_minutes) * 60
-    except (TypeError, ValueError):
-        return usd
-    if usd <= 0 or expected_s <= 0:
-        return usd
-    return round(usd * min(1.0, max(0.0, seconds) / expected_s), 4)
 
 
 def _record(ctx: ToolContext, cost_usd: float | None, what: str) -> tuple[Any, str | None]:
@@ -268,24 +352,34 @@ def _ended_remote(rem: dict[str, Any], seconds: float) -> str:
             "relying on it")
 
 
-def measured_cost(cost_usd: Any, usd_per_hour: Any, expected_minutes: Any, seconds: float) -> tuple[float, str]:
-    """What a finished job is booked at before the provider's bill can be read: its run time at ``usd_per_hour``,
-    else at the hourly price its own quote implies (``cost_usd`` over ``expected_minutes``), so a job that crashed
-    in a minute is not booked at its whole estimate. With neither rate, the estimate. Returns the dollars and how
-    they were counted."""
-    took = f"{seconds / 60:.1f} min"
-    if isinstance(usd_per_hour, (int, float)) and usd_per_hour > 0:
-        return round(usd_per_hour * seconds / 3600, 4), f"{took} at ${usd_per_hour:g}/h"
-    if isinstance(cost_usd, (int, float)) and cost_usd > 0 and isinstance(expected_minutes, (int, float)) \
-            and expected_minutes > 0:
-        per_h = cost_usd / expected_minutes * 60
-        return (round(per_h * seconds / 3600, 4),
-                f"{took} at ${per_h:.2f}/h, the rate its ${cost_usd:g} quote for {expected_minutes:g} min implies")
-    return round(float(cost_usd or 0.0), 4), "its estimate (no rate to measure it by)"
+def _reading(watch: ModalWatch | None) -> Any:
+    """What the job's watch metered of the apps it claimed; None before it claimed one."""
+    return watch.meter.reading() if watch is not None and watch.claimed else None
+
+
+def _seen_alive(j: dict[str, Any], log_mtime: float) -> tuple[float, str]:
+    """The last moment a managed job's app was seen alive, and how that is known: when Modal says the app stopped,
+    else the job log's last line before the restart, else now."""
+    from opentrain.kernel import managed_job as mj
+    from opentrain.kernel.billing import _ts
+
+    apps = mj.apps_of(j["run_key"], list(j.get("modal_apps") or [])) or []
+    if stopped := next((_ts(a.get("stopped_at")) for a in apps if a.get("stopped_at")), None):
+        return stopped, "to when Modal says its app stopped"
+    if log_mtime:
+        return log_mtime, "to its log's last line before the restart"
+    return time.time(), "to when it was seen ended"
 
 
 WROTE_EVERY = 30.0
 """Seconds between looks at the files a running job writes."""
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
 
 
 def _wrote(out: Path, log_file: Path | None, seen: dict[str, float], limit: int = 2000) -> bool:
@@ -317,18 +411,6 @@ def _wrote(out: Path, log_file: Path | None, seen: dict[str, float], limit: int 
     return moved
 
 
-def _billed_seconds(t0: float, done_at: float | None, busy_at_done: float, watch: ModalWatch | None) -> float:
-    """The seconds a finished job is booked for: while its command ran, all of them; after it finished (what it
-    left on the provider was held), only those its apps had containers running, when its watch saw them (a deployed
-    server idle at zero containers bills nothing), else all of them."""
-    now = time.time()
-    if done_at is None:
-        return now - t0
-    if watch is not None and watch.claimed and watch.sampled_at is not None:
-        return (done_at - t0) + max(0.0, watch.busy_s - busy_at_done)
-    return now - t0
-
-
 def _remote_up(job: JobContext, apps: str, seconds: float, cancel_command: str | None) -> None:
     """The command finished but what it started on the provider is still up: said once, in plain words."""
     stop = (f"`jobs stop {job.job_id}` (runs its cancel_command)" if cancel_command else f"`jobs stop {job.job_id}`")
@@ -336,12 +418,23 @@ def _remote_up(job: JobContext, apps: str, seconds: float, cancel_command: str |
                         f"provider and bills until it stops. {stop} or `opentrain gpus --stop` ends it")
 
 
-def _late(job: JobContext, expected_minutes: Any, seconds: float) -> None:
+def _late(job: JobContext, expected_minutes: Any, seconds: float, paid: bool = True) -> None:
     """Past its expected run time (and 2x, 4x): the agent and the person are told once each. Never a stop."""
     from opentrain.kernel.failures import over_time
 
-    for w in over_time(expected_minutes, seconds):
-        job.warn(w["kind"], w["text"])
+    for w in over_time(expected_minutes, seconds, paid=paid):
+        job.warn(w["kind"], w["text"] + _fallbacks_said(job))
+
+
+def _fallbacks_said(job: JobContext) -> str:
+    """The kernel fallbacks transformers named in the job's output, beside a speed or run-time note."""
+    from opentrain.kernel.job_facts import fallback_note
+
+    try:
+        note = fallback_note(job.jobs.get(job.job_id))
+    except Exception:  # noqa: BLE001 - a fact beside a note never loses the note
+        return ""
+    return f". In its output, {note}" if note else ""
 
 
 def command_checks(ctx: ToolContext, command: str | None, workdir: str | None = None, cost_usd: float | None = None,
@@ -392,17 +485,27 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 env: dict[str, str] | None = None, output_dir: str | None = None, gpu: str | None = None,
                 image: str | None = None, pip: list[str] | None = None, apt: list[str] | None = None,
                 python: str | None = None, inputs: list[str] | None = None, parent: str | None = None,
-                secrets: list[str] | None = None) -> ToolResult:
+                secrets: list[str] | None = None, base_model: str | None = None, kernels: str | None = None,
+                wake_on_metrics: list[str] | None = None, method: str | None = None) -> ToolResult:
     """``env``: more environment for the command (a ladder's custom rung: where its rows are); not an argument the
     agent sees. ``gpu``, ``image``, ``pip`` or ``apt``: the command is an entry point run on Modal in that
     image (``managed_job``); OpenTrain writes the Modal app. Every job gets an output folder (``OT_OUT``), its
-    predictions file checked and recorded, and its lineage."""
+    predictions file checked and recorded, and its lineage. ``base_model`` and ``kernels`` (a Modal job): the kernel
+    check (``managed_job.kernel_spec``). ``wake_on_metrics``: metric names whose new lines wake the agent
+    (``job_facts``)."""
     from opentrain.kernel import managed_job as mj
     from opentrain.kernel.jobs import fingerprint
+    from opentrain.kernel.tools.data import filed_design
     from opentrain.kernel.tools.train import _jobs, _plan_link, _plan_step, _started
 
     key = mj.new_key()
     managed = bool(gpu or image or pip or apt)
+    if kernels and str(kernels).strip().lower() not in mj.KERNEL_MODES:
+        raise ToolError(f"kernels: one of {', '.join(mj.KERNEL_MODES)}")
+    design = filed_design(ctx) or {}
+    design_base = design.get("base_model")
+    design_method = (design.get("training") or {}).get("method")
+    kspec: dict[str, Any] | None = None
     entry = command
     found: list[dict[str, Any]] = []
     if managed:
@@ -411,10 +514,13 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                             "Modal; they do not apply to attach_pid")
         cwd0, _ = command_checks(ctx, command, workdir)  # the entry point itself: sealed data, its folder
         found = _inputs(ctx, inputs, cwd0)
+        kspec = mj.kernel_spec(ctx.project.state, kernels, base_model or design_base, bool(base_model), image,
+                               python, pip, apt)
         command, usd_per_hour, cost_usd = _managed(ctx, key, command, cwd0, gpu, image, pip, apt, python, found,
                                                    parent, secrets, usd_per_hour, cost_usd, expected_minutes,
-                                                   timeout_minutes)
+                                                   timeout_minutes, kspec)
         output_dir = output_dir or f"{mj.REMOTE_ROOT}/{key}"  # a path in the container, on the volume
+        cancel_command = cancel_command or mj.stop_command(key)  # the detached app is stopped on Modal by name
     cwd, log_file = command_checks(ctx, command, workdir, cost_usd, usd_per_hour, progress_regex, log_path,
                                    cancel_command, cost_command, expected_minutes, attach_pid)
     if not managed:
@@ -431,15 +537,14 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
     step = _plan_step(ctx, "command", command=command, cwd=cwd) if paid else None
     ledger, rid = _record(ctx, cost_usd, title)
-    from opentrain.kernel.tools.data import filed_design
-
-    design = filed_design(ctx) or {}
-    design_base = design.get("base_model")
-    design_method = (design.get("training") or {}).get("method")
 
     def work(job: JobContext) -> Any:
+        from opentrain.recipes.defaults import canonical
+
         job.note(output_dir=output_dir, design_base_model=design_base, design_method=design_method,
-                 outputs=str(local_out), run_key=key, lineage=lin, **({"entry": entry} if managed else {}))
+                 **({"method": canonical(method)} if method else {}),
+                 outputs=str(local_out), run_key=key, lineage=lin, **({"entry": entry} if managed else {}),
+                 **({"wake_on_metrics": [str(w) for w in wake_on_metrics]} if wake_on_metrics else {}))
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=cost_source or None,
                  estimate_usd=cost_usd, reservation=rid, began=time.time(), cancel_command=cancel_command,
@@ -447,7 +552,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                  deadline=time.time() + timeout_minutes * 60 if timeout_minutes else None)  # a restart keeps it
         # Modal apps the command starts, whatever their name: listed in `gpus`, billed to this job when its own
         # output names them (or no other job ran when they appeared)
-        watch = ModalWatch(job.job_id, str(ctx.project.state), usd_per_hour, job.log).start() if command else None
+        watch = ModalWatch(job.job_id, str(ctx.project.state), usd_per_hour, job.log,
+                           on_claim=lambda apps: job.note(modal_apps=apps)).start() if command else None
         prog = _Progress(job, cwd, progress_regex, progress_files, total, watch.line if watch is not None else None) \
             .follow(own_progress=bool(progress_regex or progress_files), usd_per_hour=usd_per_hour)
         billed: list[float] = []  # the latest real cost cost_command reported
@@ -461,12 +567,20 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             if v is not None:
                 billed[:] = [v]
                 job.cost(v, cost_source or "billed")
-        # the meter shows a time-based estimate; with cost_command the biller's own figure is shown instead
-        stop_meter = job.meter(usd_per_hour / 3600) if usd_per_hour and not cost_command else (lambda: None)
         t0, code, pos = time.time(), None, 0
         remote: tuple[str, str] | None = None
         done_at: float | None = None
-        busy_at_done = 0.0
+
+        def _so_far() -> tuple[float, str] | None:
+            """The job's cost while it runs: its apps' containers so far once they are seen and metered, else its
+            run time at the rate given; None with neither."""
+            usd, kind = cost.booked({cost.METERED: cost.metered(_reading(watch)), cost.ACCRUED: cost.accrued(
+                {"usd_per_hour": usd_per_hour, "began": t0}, time.time(), "so far")})
+            return None if kind == cost.QUOTE else (usd, kind)
+
+        # with cost_command the biller's own figure is shown instead
+        stop_meter = job.meter(_so_far) if (usd_per_hour or watch is not None) and not cost_command \
+            else (lambda: None)
         wrote: dict[str, float] = {}
 
         def _cancel(pid: int, group: bool) -> None:
@@ -485,66 +599,69 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             if _wrote(local_out, log_file, wrote):
                 job.touch()  # a save or a file it writes is the job moving, with or without output
             if done_at is None:  # once the command finished, it is not running late: what it left up is said apart
-                _late(job, expected_minutes, time.time() - t0)
+                _late(job, expected_minutes, time.time() - t0, paid)
             if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
                 job.stop(f"stopped at its timeout ({timeout_minutes:g} min) {where(job.jobs.get(job.job_id))}. "
                          "Raise timeout_minutes and run it again, or resume it from its last save.")
         try:
             if command:
+                from opentrain.kernel import procs
                 from opentrain.kernel.sandbox import wrap
 
                 # pipefail: `train.py | tee log` or `| tail` must not turn a crash into exit 0, also inside a
                 # script it runs (`bash run.sh`): SHELLOPTS carries the option to every bash started under it.
                 # SAFE_ENV turns off known crashes (FlashInfer's sampler, hub kernels) unless the user set them.
-                proc = subprocess.Popen(wrap(["bash", "-lc", "set -o pipefail; export SHELLOPTS\n" + command]),
-                                        cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        stdin=subprocess.DEVNULL, start_new_session=True,
-                                        env={**SAFE_ENV, **os.environ, "OPENTRAIN_AGENT": ctx.agent.name,
-                                             "OPENTRAIN_JOB": job.job_id, **(env or {})})
-                job.note(pid=proc.pid)
+                out_file = client_log(_jobs(ctx), job.job_id)
+                with open(out_file, "ab") as out_fh:  # a file, not a pipe: the process outlives a server that dies
+                    proc = subprocess.Popen(wrap(["bash", "-lc", "set -o pipefail; export SHELLOPTS\n" + command]),
+                                            cwd=str(cwd), stdout=out_fh, stderr=subprocess.STDOUT,
+                                            stdin=subprocess.DEVNULL, start_new_session=True,
+                                            env={**SAFE_ENV, **os.environ, "OPENTRAIN_AGENT": ctx.agent.name,
+                                                 "OPENTRAIN_JOB": job.job_id, **(env or {})})
+                job.note(pid=proc.pid, out_path=str(out_file), out_pos=0)
+                procs.record(ctx.project.state, proc.pid, owner=job.job_id, what=f"job {job.job_id}: {command}",
+                             log_path=str(out_file), resumable=True)
+                out_pos, out_saved, out_seen = 0, time.time(), 0
 
-                def pump() -> None:
-                    """The command's output, line by line. Any output counts as the job moving, also a
-                    progress bar redrawn in place (``\\r``, no new line) that gives no whole line for minutes."""
-                    assert proc.stdout is not None
-                    buf = b""
-                    while chunk := proc.stdout.read1(1 << 16):
-                        job.touch()
-                        *whole, buf = (buf + chunk).split(b"\n")
-                        for raw in whole:
-                            line = raw.decode(errors="replace")
-                            job.log(line)
-                            prog.line(line)
-                    if buf:
-                        line = buf.decode(errors="replace")
-                        job.log(line)
-                        prog.line(line)
+                def _line(text: str) -> None:
+                    job.log(text)
+                    prog.line(text)
 
-                reader = threading.Thread(target=pump, daemon=True)
-                reader.start()
                 # the shell may exit while workers it started still run: follow the whole group
                 while proc.poll() is None or _alive(proc.pid, True):
+                    job.follow_point()  # the server going away leaves the process running: the next one follows it
                     if job.cancel_event.is_set():
                         _cancel(proc.pid, True)
                         raise JobCancelled()
                     _check()
+                    out_pos = read_new(out_file, out_pos, _line)
+                    if (size := _size(out_file)) > out_seen:  # any output is the job moving, also a progress
+                        out_seen = size                       # bar redrawn in place that gives no whole line
+                        job.touch()
+                    if time.time() - out_saved >= 5:
+                        out_saved = time.time()
+                        job.note(out_pos=out_pos)
                     if log_file:
                         pos = _tail_file(log_file, pos, job, prog, ctx.project)
                     prog.tick()
                     time.sleep(1)
-                reader.join(timeout=5)
+                out_pos = read_new(out_file, out_pos, _line, final=True)
+                job.note(out_pos=out_pos)
+                procs.forget_owner(ctx.project.state, job.job_id)
                 code = proc.returncode
-                if not code and leaves_remote(command):
+                if managed and not code:  # the client only launched: the work is followed on Modal by its ref
+                    code = _follow_managed(job, key, local_out, cancel_command, cwd, prog, _check)
+                if not code and leaves_remote(command) and not managed:  # OpenTrain's app: its client waits for it
                     # `modal deploy` and the like return at once while what they started bills on: the job
                     # stands for it until it stops on the provider, the timeout or a cancel (then
                     # cancel_command stops it). Only the first ends it well, and only when it can be seen.
                     job.log("the command finished; what it started keeps running until it stops on the provider, "
-                            "the timeout or a cancel (then cancel_command stops it)")
+                            "the timeout or a cancel (then cancel_command stops it)", own=True)
                     done_at = time.time()
-                    busy_at_done = watch.busy_s if watch is not None else 0.0
                     job.note(command_done_at=done_at)  # not "running" any more: no quiet or late warnings
                     looked = time.time()
                     while not job.cancel_event.is_set():
+                        job.follow_point()
                         _check()
                         if time.time() - looked >= REMOTE_POLL:
                             looked = time.time()
@@ -552,7 +669,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                                               watch.claimed if watch is not None else ())
                             if st and st[1] == "stopped":
                                 remote = st
-                                job.log(f"{st[0]} is {st[1]} on the provider")
+                                job.log(f"{st[0]} is {st[1]} on the provider", own=True)
                                 break
                             if st:
                                 _remote_up(job, f"Modal app {st[0]} ({st[1]})", done_at - t0, cancel_command)
@@ -566,8 +683,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     group = os.getpgid(attach_pid) == attach_pid
                 except ProcessLookupError:
                     raise RuntimeError(f"no process {attach_pid} is running") from None
-                job.log(f"following process {attach_pid}{' and its group' if group else ''}")
+                job.log(f"following process {attach_pid}{' and its group' if group else ''}", own=True)
                 while _alive(attach_pid, group):
+                    job.follow_point()
                     if job.cancel_event.is_set():
                         _cancel(attach_pid, group)
                         raise JobCancelled()
@@ -586,20 +704,19 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 watch.finish()
                 if watch.claimed:
                     job.note(modal_apps=watch.claimed)  # the billing reconcile replaces the estimate with their bill
-            if billed:  # what the biller says, not the estimate
-                spent = round(billed[0], 4)
-            else:  # measured here: an estimate until the provider's bill is read (billing.reconcile)
-                spent, how = measured_cost(cost_usd, usd_per_hour, expected_minutes,
-                                           _billed_seconds(t0, done_at, busy_at_done, watch))
-                if spent and paid:
-                    job.log(f"booked ${spent:.2f} for now: {how}. It is an estimate; the provider's bill replaces "
-                            "it once it can be read")
-            if spent:
-                # the agent's cost_source names who reports cost_command's figure; anything else is an estimate
-                job.cost(spent, (cost_source or "billed") if billed else "estimate", final=True)
-            if ledger is not None and rid:
-                ledger.settle(rid, spent, estimate=not billed)
+                    if g := watch.meter.reading().gpu:
+                        job.note(metered_gpu=g)  # the GPU Modal says it ran on: its measured cost is kept per GPU
+            spent = 0.0
+            if billed:  # what the biller says; the agent's cost_source names who reports cost_command's figure
+                spent, _, _ = cost.book(ctx.project, job.job_id, billed={
+                    "usd": round(billed[0], 4), "source": cost_source or "billed", "through": time.time()})
+            elif paid or _reading(watch) is not None:  # until the provider's bill is read (billing.reconcile)
+                spent, kind, how = cost.book(ctx.project, job.job_id, metered=cost.metered(_reading(watch)),
+                                             accrued=cost.accrued(_jobs(ctx).get(job.job_id), time.time(), "to its end"))
+                job.log(f"booked ${spent:.2f} for now ({kind}): {how}. The provider's bill replaces it once it can "
+                        "be read", own=True)
         prog.tick()
+        _end_facts(job, ctx.project.state, local_out, None if managed else output_dir, cwd, t0, kspec)
         if code:
             raise RuntimeError(_with_report(f"exit code {code}. Last log lines:\n"
                                             + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)),
@@ -657,6 +774,15 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     started = _started(job, title[:80])
     started.output += (f" Its output folder ($OT_OUT) is {remote_ckpt}; small files come back to {local_out} when "
                        "it ends." if managed else f" Its output folder ($OT_OUT) is {local_out}.")
+    if kspec and kspec.get("mode") in ("auto", "refresh"):
+        started.output += (f" Kernels: before the entry runs, the kernel packages {kspec['base_model']}'s modeling "
+                           f"code can run its fast paths on (base model from {kspec['from']}) are "
+                           + ("installed from the wheels an earlier check on this image found" if kspec.get("known")
+                              else "found on a CPU container of this image, any missing one built once for its torch, "
+                                   "CUDA and Python and kept on the volume, and installed")
+                           + "; the result is in job_status `kernels` (kernels: \"off\" skips this).")
+    elif kspec:
+        started.output += f" {mj.kernels_line(kspec)}"
     if missing := unsafe_image(command, cwd):
         started.output += " " + missing
     if paid and (builtin := builtin_note(ctx)):
@@ -667,7 +793,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
 def _managed(ctx: ToolContext, key: str, entry: str, cwd: Path, gpu: str | None, image: str | None,
              pip: list[str] | None, apt: list[str] | None, python: str | None, found: list[dict[str, Any]],
              parent: str | None, secrets: list[str] | None, usd_per_hour: float | None, cost_usd: float | None,
-             expected_minutes: float | None, timeout_minutes: float | None) -> tuple[str, float, float | None]:
+             expected_minutes: float | None, timeout_minutes: float | None,
+             kernels: dict[str, Any] | None = None) -> tuple[str, float, float | None]:
     """The entry point as a Modal run: the app written to the job's output folder, the command that runs it,
     its price per hour and (from expected_minutes, when no estimate was given) its estimate."""
     import shlex
@@ -694,10 +821,32 @@ def _managed(ctx: ToolContext, key: str, entry: str, cwd: Path, gpu: str | None,
     spec = mj.modal_spec(key, entry, cwd, local_out, gpu=gpu, image=image, pip=pip, apt=apt, python=python,
                          mounts=mounts, parent=parent, secrets=secrets,
                          timeout=mj.timeout_s(timeout_minutes, expected_minutes), state=ctx.project.state,
-                         env=dict(SAFE_ENV))
+                         env=dict(SAFE_ENV), kernels=kernels)
     app = local_out / "modal_job.py"
     app.write_text(mj.modal_app(spec))
-    return f"{shlex.quote(sys.executable)} -m modal run {shlex.quote(str(app))}", per_hour, cost_usd
+    # detached: the app goes on when this client ends (a server restart), and the job is followed again on Modal
+    return f"{shlex.quote(sys.executable)} -m modal run --detach {shlex.quote(str(app))}", per_hour, cost_usd
+
+
+def _end_facts(job: JobContext, state: Path, local_out: Path, output_dir: str | None, cwd: Path, began: float,
+               kspec: dict[str, Any] | None) -> None:
+    """Facts the ended job leaves on its record: what it wrote (``job_facts.wrote``) and what its kernel check
+    found (``managed_job.record_kernels``). A failed look loses only that fact."""
+    from opentrain.kernel import managed_job as mj
+    from opentrain.kernel.job_facts import wrote
+
+    try:
+        job.note(wrote=wrote(local_out, output_dir, cwd, began, in_workdir=kspec is None,
+                             state=state))
+    except Exception:  # noqa: BLE001 - a fact about the result, never a reason to lose it
+        logging.getLogger("opentrain").exception("what job %s wrote", job.job_id)
+    if kspec is None:
+        return
+    try:
+        got = mj.record_kernels(state, local_out, kspec)
+        job.note(kernels=got or {k: kspec.get(k) for k in ("mode", "base_model", "from", "why") if kspec.get(k)})
+    except Exception:  # noqa: BLE001
+        logging.getLogger("opentrain").exception("kernels of job %s", job.job_id)
 
 
 def _inputs(ctx: ToolContext, inputs: list[str] | None, cwd: Path) -> list[dict[str, Any]]:
@@ -807,9 +956,20 @@ def _report(j: dict[str, Any], cwd: Path, project: Any) -> str:
 
 
 def _with_report(text: str, j: dict[str, Any], cwd: Path, project: Any) -> str:
-    """``text`` with the end-of-job report after it, when there is one (not for a command that trains nothing)."""
+    """``text`` with the end-of-job report after it, when there is one (not for a command that trains nothing),
+    and the facts the job left: what it wrote, its kernels, the kernel fallbacks its output named."""
+    from opentrain.kernel import managed_job as mj
+    from opentrain.kernel.job_facts import fallback_note, wrote_line
+
     r = _report(j, cwd, project)
-    return f"{text}\n{r}" if r else text
+    facts = [x for x in (wrote_line(j.get("wrote")), mj.kernels_line(j.get("kernels")),
+                         (_upper(fallback_note(j)) + ".") if j.get("kernel_fallbacks") else "") if x]
+    out = f"{text}\n{r}" if r else text
+    return out + ("\n" + "\n".join(facts) if facts else "")
+
+
+def _upper(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def unsafe_image(command: str | None, cwd: Path) -> str | None:
@@ -846,10 +1006,11 @@ def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> st
 
     def work(job: JobContext) -> Any:
         job.note(command=command, workdir=str(cwd), pid=pgid, log_path=log_path)
-        job.log(f"following what this command left running in the background: {command[:300]}")
+        job.log(f"following what this command left running in the background: {command[:300]}", own=True)
         prog = _Progress(job, cwd, None, None, None).follow()
         pos, t0 = 0, time.time()
         while _alive(pgid, True):
+            job.follow_point()
             if job.cancel_event.is_set():
                 _stop(pgid, True)
                 raise JobCancelled()
@@ -879,42 +1040,74 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         alive = _alive(pid, group)
     except ProcessLookupError:
         group, alive = False, False
+    if j.get("entry") and j.get("run_key"):
+        # OpenTrain's own Modal app runs detached: what it does is asked of Modal, not of its local client (whose
+        # output went to the server that is gone)
+        return resume_managed(jobs, j)
     per_hour, deadline = j.get("usd_per_hour"), j.get("deadline")
     estimate = j.get("estimate_usd")
     t0 = float(j.get("began") or time.time())
     workdir = Path(j.get("workdir") or ".")
     # what the command started on a provider bills on after its process ended: keep standing for it
     holding = leaves_remote(j.get("command")) and bool(j.get("cancel_command"))
-    if not alive and not holding:  # it ended while the server was down: settle it at its estimate
-        if j.get("reservation"):
-            from opentrain.kernel.spend import Ledger
-
-            Ledger(jobs.project.state).settle(j["reservation"], float(estimate or 0.0))
+    if not alive and not holding:  # it ended while the server was down: booked when it is marked failed
+        try:  # what the provider says of the apps its output named: a fact on the failed job
+            st = remote_state(j.get("command"), jobs.logs(j["id"], 400), j.get("modal_apps") or ())
+        except Exception:  # noqa: BLE001 - the job is marked failed either way
+            st = None
+        if st:
+            jobs.store.update("job", j["id"], {"restart_note": (
+                f"its local process had ended; Modal app {st[0]} it started was {st[1]} when the server came back"
+                + (" (an attached `modal run` app stops when its client ends; `--detach` keeps it running)"
+                   if st[1] != "stopped" and "--detach" not in (j.get("command") or "") else ""))})
         return False
     log_file = Path(j["log_path"]) if j.get("log_path") else None
     project = jobs.project
 
+    out_file = Path(j["out_path"]) if j.get("out_path") else None  # the process's own output, past what was read
+
     def work(job: JobContext) -> Any:
-        job.log(f"the server restarted; following process {pid} again")
+        job.log(f"the server restarted; following process {pid} again", own=True)
+        job.note(seen={"by": "local process", "at": time.time(), "state": "running",
+                       "said": f"process {pid} is running"})
         prog = _Progress(job, workdir, None, None, None).follow(usd_per_hour=per_hour)
+        out_pos, out_saved = int(j.get("out_pos") or 0), time.time()
+
+        def _line(text: str) -> None:
+            job.log(text)
+            prog.line(text)
+
         pos = log_file.stat().st_size if log_file and log_file.exists() else 0  # lines before are in the log
         stop_meter = job.meter(per_hour / 3600) if per_hour else (lambda: None)
         remote: tuple[str, str] | None = None
         looked = 0.0  # it may have stopped on the provider while the server was down: the first look says
+        from opentrain.kernel.metering import Meter
+
+        meter = Meter(j.get("modal_apps") or [])  # its apps' containers still up, from the start Modal gives each
+        sampled = 0.0
         try:
             while _alive(pid, group) or holding:
+                job.follow_point()
+                out_pos = read_new(out_file, out_pos, _line) if out_file else out_pos
+                if out_file and time.time() - out_saved >= 5:
+                    out_saved = time.time()
+                    job.note(out_pos=out_pos)
+                if meter.apps and time.time() - sampled >= ModalWatch.EVERY:
+                    sampled = time.time()
+                    meter.sample()
                 if holding and time.time() - looked >= REMOTE_POLL and not _alive(pid, group):
                     looked = time.time()
                     st = remote_state(j.get("command"), jobs.logs(j["id"], 200), j.get("modal_apps") or ())
                     if st and st[1] == "stopped":
                         remote = st
-                        job.log(f"{st[0]} is {st[1]} on the provider")
+                        job.log(f"{st[0]} is {st[1]} on the provider", own=True)
                         break
                     if st:
                         job.note(command_done_at=j.get("command_done_at") or time.time())
                         _remote_up(job, f"Modal app {st[0]} ({st[1]})", time.time() - t0, j.get("cancel_command"))
                 if _alive(pid, group):  # a finished command whose app is still up is not running late
-                    _late(job, j.get("expected_minutes"), time.time() - t0)
+                    _late(job, j.get("expected_minutes"), time.time() - t0,
+                          bool(estimate or per_hour or j.get("cost_command")))
                 if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
                     # also when it passed while the server was down: the first look stops it
                     job.stop(f"stopped at its timeout {where(j)}. Raise timeout_minutes and run "
@@ -931,16 +1124,20 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                 time.sleep(2)
             if log_file:
                 _tail_file(log_file, pos, job, prog, project)
+            if out_file:
+                job.note(out_pos=read_new(out_file, out_pos, _line, final=True))
+            from opentrain.kernel import procs
+
+            procs.forget_owner(project.state, j["id"])
             prog.tick()
         finally:
             stop_meter()
-            spent, _how = measured_cost(estimate, per_hour, j.get("expected_minutes"), time.time() - t0)
-            if spent:
-                job.cost(spent, "estimate", final=True)  # measured here: the provider's bill replaces it
-            if j.get("reservation"):
-                from opentrain.kernel.spend import Ledger
-
-                Ledger(project.state).settle(j["reservation"], spent, estimate=True)
+            if meter.apps:
+                meter.sample()
+            spent = 0.0
+            if j.get("reservation") or meter.apps:  # paid, or it started Modal apps
+                spent, _, _ = cost.book(project, j["id"], metered=cost.metered(meter.reading() if meter.apps else None),
+                                        accrued=cost.accrued(j, time.time(), "to its end, followed after a restart"))
         return {"exit": None, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
                 **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
 
@@ -948,6 +1145,185 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         head = (_ended_remote(r["remote"], r["seconds"]) if r.get("remote") else
                 f"The process ended after {r['seconds']:.0f}s")
         return _with_report(f"{head} (followed again after a server restart). Last log lines:\n"
+                            + "\n".join(jobs.logs(j["id"], TAIL)), jobs.get(j["id"]), workdir, project)
+
+    jobs.start_local(j.get("session_id"), "command", j.get("title") or "command", work, summarize=summary,
+                     job_id=j["id"])
+    return True
+
+
+def app_logs(app_id: str) -> subprocess.Popen:
+    """``modal app logs <app> --timestamps``: the app's own output (a free call), each line prefixed with the time
+    Modal logged it, as a process to read lines from. Modal sends the app's earlier lines too (``LogCursor``)."""
+    import sys
+
+    return subprocess.Popen([sys.executable, "-m", "modal", "app", "logs", app_id, "--timestamps"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            start_new_session=True)
+
+
+
+def _ended_on_volume(job: JobContext, key: str, local_out: Path, seen: Any) -> tuple[int | None, dict[str, Any], int]:
+    """What OpenTrain's Modal job left once Modal says it stopped: how its entry exited and what it saved (read
+    from the volume, ``managed_job.left_on_volume``), its small files copied back, and the kernel packages its
+    container installed merged into ``kernels.json``. Returns (exit code or None when no end was recorded,
+    the facts, how many files came back). Nothing here depends on a local client having lived to the end."""
+    from opentrain.kernel import managed_job as mj
+
+    facts = mj.left_on_volume(key)
+    job.note(left_on_volume=facts)
+    try:
+        copied = mj.fetch_small(key, local_out, facts)
+    except OSError:
+        copied = 0
+    mj.merge_kernels(local_out)
+    job.log(f"outputs on the {mj.VOLUME} volume at {mj.REMOTE_ROOT}/{key}; {copied} small files copied to "
+            f"{local_out}", own=True)
+    ended = facts.get("exit") if isinstance(facts.get("exit"), dict) else None
+    if ended is None and getattr(seen, "exit", None):
+        ended = seen.exit  # the call's own return: the volume could not say
+    code = ended.get("code") if ended else None
+    try:
+        return (int(code) if code is not None else None), facts, copied
+    except (TypeError, ValueError):
+        return None, facts, copied
+
+
+def _follow_managed(job: JobContext, key: str, local_out: Path, cancel_command: str | None, cwd: Path,
+                    prog: _Progress, tick: Callable[[], None]) -> int:
+    """After the launch exited 0: the job's ref kept, its work followed on Modal (``remote.follow``) until Modal says
+    it stopped, then how it ended read from the volume. Returns the entry's exit code; raises when no end of the
+    entry was recorded."""
+    from opentrain.kernel import managed_job as mj
+    from opentrain.kernel import remote as rm
+
+    backend = rm.ModalJob(key)
+    ref = backend.launched(local_out)
+    if ref is None:
+        job.log(f"the launch exited 0 but left no {mj.LAUNCH_FILE}; the job is followed by its app's name on Modal",
+                own=True)
+        ref = {"provider": "modal", "app_id": None, "function_call_id": None}
+    else:
+        rm.keep_ref(job, ref)
+
+    def line(text: str) -> None:
+        job.log(text)
+        prog.line(text)
+
+    def each() -> None:
+        tick()
+        prog.tick()
+
+    seen = rm.follow(job, backend, ref, on_line=line, tick=each, poll=REMOTE_POLL,
+                     on_cancel=lambda: cancel_remote(cancel_command, cwd, job.log))
+    code, facts, _ = _ended_on_volume(job, key, local_out, seen)
+    if code is None:
+        raise RuntimeError(f"Modal says the work stopped ({seen.said}), and no record of its entry ending was found. "
+                           f"{mj.left_line(facts)}")
+    return code
+
+
+def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
+    """The server (re)started while OpenTrain's Modal app for this job was launched or running. The work is Modal's:
+    the job is followed by its ref (``provider_ref``, kept at launch) with the same follower the launch uses
+    (``remote.follow``). A launch the earlier server left running (its client still building the image) is
+    followed to its end first, from its own output file. Once Modal says the work stopped, how its entry ended and
+    what it left are read from its output folder on the volume, and its small files come back here. It succeeds
+    only when its entry is recorded to have exited 0."""
+    from opentrain.kernel import managed_job as mj
+    from opentrain.kernel import procs
+    from opentrain.kernel import remote as rm
+
+    key = j["run_key"]
+    per_hour, deadline = j.get("usd_per_hour"), j.get("deadline")
+    t0 = float(j.get("began") or time.time())
+    workdir = Path(j.get("workdir") or ".")
+    local_out = Path(j.get("outputs") or mj.out_dir(jobs.project, key))
+    project = jobs.project
+    backend = rm.backend_for(j) or rm.ModalJob(key)
+
+    log_file = jobs.dir / f"{j['id']}.log"
+    read_to = log_file.stat().st_mtime if log_file.exists() else 0.0  # what the client showed before the restart
+
+    def work(job: JobContext) -> Any:
+        prog = _Progress(job, workdir, None, None, None).follow(usd_per_hour=per_hour)
+
+        def line(text: str) -> None:
+            job.log(text)
+            prog.line(text)
+
+        def each() -> None:
+            if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
+                # also when it passed while the server was down: the first look stops it
+                job.stop(f"stopped at its timeout {where(j)}. Raise timeout_minutes and run it again, or resume it "
+                         "from its last save.")
+            _late(job, j.get("expected_minutes"), time.time() - t0)
+            prog.tick()
+
+        pid = j.get("pid")
+        ref = j.get("provider_ref") if isinstance(j.get("provider_ref"), dict) else None
+        if ref is None and isinstance(pid, int) and _alive(pid, True):  # the launch itself is still running
+            job.log(f"the server restarted while this job's launch (process {pid}) ran; following it again", own=True)
+            job.note(seen={"by": "local process", "at": time.time(), "state": "launching"})
+            out = Path(j.get("out_path") or client_log(jobs, j["id"]))
+            pos = int(j.get("out_pos") or 0)
+            while _alive(pid, True):
+                job.follow_point()
+                if job.cancel_event.is_set():
+                    _stop(pid, True)
+                    cancel_remote(j.get("cancel_command"), workdir, job.log)
+                    raise JobCancelled()
+                each()
+                pos = read_new(out, pos, line)
+                job.note(out_pos=pos)
+                time.sleep(1)
+            pos = read_new(out, pos, line, final=True)
+            job.note(out_pos=pos)
+            procs.forget_owner(project.state, j["id"])
+        if ref is None and (ref := backend.launched(local_out)) is not None:
+            rm.keep_ref(job, ref)
+        ref = ref or {"provider": "modal", "app_id": None, "function_call_id": None}
+        first = backend.state(ref)
+        job.note(seen=first.record(), provider_state={"app": ref.get("app_id"), "state": first.state,
+                                                      "said": first.said, "at": first.at})
+        # Modal could not be asked: it may well still run, so it is followed until Modal says otherwise
+        live = first.state != "stopped"
+        job.log(f"the server restarted; Modal says: {first.said or first.state}"
+                + ("; following it there again" if live else ""), own=True)
+        stop_meter = job.meter(per_hour / 3600) if per_hour and live else (lambda: None)
+        seen = first
+        try:
+            if live:
+                seen = rm.follow(job, backend, ref, on_line=line, tick=each, poll=REMOTE_POLL, read_to=read_to,
+                                 on_cancel=lambda: cancel_remote(j.get("cancel_command"), workdir, job.log))
+            prog.tick()
+        finally:
+            stop_meter()
+            # its run time at its rate, to the last moment it was seen alive; the provider's bill replaces it
+            to, why = _seen_alive(j, time.time() if live else read_to)
+            spent, _, _ = cost.book(project, j["id"], accrued=cost.accrued(j, to, why))
+        code, facts, copied = _ended_on_volume(job, key, local_out, seen)
+        pred = mj.check_predictions(local_out / mj.PREDICTIONS)
+        job.note(predictions=pred)
+        said = mj.left_line(facts)
+        if code != 0:
+            how = f"its entry exited {code}" if code is not None else "no record of its entry ending was found"
+            message = f"followed after a server restart: {how}. {said} Last log lines:\n" + "\n".join(
+                jobs.logs(j["id"], TAIL))
+            if code is not None:  # its own code's exit: what it printed says why
+                raise RuntimeError(message)
+            from opentrain.kernel.failures import JobFailure
+
+            raise JobFailure(message, kind="provider_stopped" if live else "restart_lost",
+                             facts={"app": ref.get("app_id"), "provider_state": seen.state, "left_on_volume": said})
+        return {"exit": 0, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
+                "outputs": str(local_out), "copied": copied, "left_on_volume": facts,
+                **({"predictions": pred["path"]} if pred else {})}
+
+    def summary(r: Any) -> str:
+        return _with_report(f"Its entry exited 0 on Modal (followed again after a server restart; {r['seconds']:.0f}s "
+                            f"since it began). {mj.left_line(r.get('left_on_volume'))} {r.get('copied', 0)} small "
+                            f"files came back to {r.get('outputs')}. Last log lines:\n"
                             + "\n".join(jobs.logs(j["id"], TAIL)), jobs.get(j["id"]), workdir, project)
 
     jobs.start_local(j.get("session_id"), "command", j.get("title") or "command", work, summarize=summary,

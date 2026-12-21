@@ -1,0 +1,24 @@
+{
+ "job": "URvZKHvM",
+ "run": "search-picks",
+ "job_kind": "eval",
+ "stored_kind": "hub_kernels",
+ "error": "FrozenError: the predict command exited 1 without writing $OPENTRAIN_PREDICTIONS: /venv/lib/python3.12/site-packages/requests/sessions.py\", line 784, in send\n    r = adapter.send(request, **kwargs)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/work/venv/lib/python3.12/site-packages/huggingface_hub/utils/_http.py\", line 107, in send\n    raise OfflineModeIsEnabled(\nhuggingface_hub.errors.OfflineModeIsEnabled: Cannot reach https://huggingface.co/api/models/Qwen/Qwen3-1.7B-Base: offline mode is enabled. To disable it, please unset the `HF_HUB_OFFLINE` environment variable.",
+ "log": [
+  "Traceback (most recent call last):",
+  "  File \"/work/opentrain/src/opentrain/kernel/jobs.py\", line 429, in work",
+  "    result = fn(ctx)",
+  "  File \"/work/opentrain/src/opentrain/kernel/tools/data.py\", line 1211, in work",
+  "    answers, sha = frozen.predict(state, directory, name, \"practice\", command or \"\")",
+  "                   ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+  "  File \"/work/opentrain/src/opentrain/evals/frozen.py\", line 430, in predict",
+  "    raise FrozenError(f\"the predict command exited {p.returncode}\"",
+  "                      + (\"\" if out.is_file() else \" without writing $OPENTRAIN_PREDICTIONS\") + tail)",
+  "opentrain.evals.frozen.FrozenError: the predict command exited 1 without writing $OPENTRAIN_PREDICTIONS: /venv/lib/python3.12/site-packages/requests/sessions.py\", line 784, in send",
+  "    r = adapter.send(request, **kwargs)",
+  "        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+  "  File \"/work/venv/lib/python3.12/site-packages/huggingface_hub/utils/_http.py\", line 107, in send",
+  "    raise OfflineModeIsEnabled(",
+  "huggingface_hub.errors.OfflineModeIsEnabled: Cannot reach https://huggingface.co/api/models/Qwen/Qwen3-1.7B-Base: offline mode is enabled. To disable it, please unset the `HF_HUB_OFFLINE` environment variable."
+ ]
+}

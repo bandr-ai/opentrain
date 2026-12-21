@@ -808,7 +808,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
         store.update(jid, spec=spec_to_dict(own), framework="own", gpu=gpus, modal_app=None, modal_call=None,
                      detail=f"{note} · starting on Modal ({gpus[0]})",
                      **{FALLBACK_KEY: {"from": spec.framework, "to": "own", "error": why, "note": note}})
-        _run(store, store.load(jid), carried_usd=float(now.get("cost_usd") or 0.0))
+        _run(store, store.load(jid), carried_usd=float(now.get("cost_usd") or 0.0), launch=2)
 
 
 def _trained_with(spec: TrainSpec, job: dict[str, Any]) -> str:
@@ -821,7 +821,9 @@ def _trained_with(spec: TrainSpec, job: dict[str, Any]) -> str:
     return f"trained with own loop ({fb['note']})" if fb.get("note") else "trained with own loop"
 
 
-def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0) -> None:
+def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0, launch: int = 1) -> None:
+    """One launch of the job on Modal. ``launch``: 1, or 2 for the relaunch on the own loop; the job's event log
+    keeps every launch's events, and this one follows only its own (``EventLog``)."""
     import modal
 
     jid = job["job_id"]
@@ -860,7 +862,7 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0) -> None
                    f"{f' with {fw.name}' if fw else ''}; LoRA rank {spec.lora_rank}; GPU {' or '.join(gpus)}")
     # pre_usd: what came before this GPU ran: a kernel check, or an attempt on another loop that failed to start
     st: dict[str, Any] = {"gpu": gpus[0], "per_s": rate(gpus), "started": None, "seen": 0, "app": None,
-                          "pre_usd": float(carried_usd)}
+                          "pre_usd": float(carried_usd), "launch": launch}
     # the function's time limit: the hang limit, or the person's limit when that buys less time (_budget_seconds)
     timeout = getattr(mod, "LOOP_TIMEOUT_S" if fw or fn is not mod.train else "TRAIN_TIMEOUT_S", None)
 
@@ -873,6 +875,10 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0) -> None
             return False
         st["seen"] += 1
         now = ev.get("remote_at") or time.time()
+        if ev["event"] == "restarted" and st["started"] and ev.get("remote_start") != st["started"]:
+            # the lost container ran (and billed) until its last event: kept, as the new one is timed from its start
+            st["pre_usd"] += max(0.0, (st.get("last_at") or now) - st["started"]) * st["per_s"]
+        st["last_at"] = now
         if ev.get("remote_start"):
             st["started"] = ev["remote_start"]
         if ev["event"] == "started":
@@ -928,6 +934,11 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0) -> None
 
             store.log(jid, f"{saved_note(ev['step'])} ({ev['path']})")
             store.update(jid, **save_record(ev["step"], ev["path"], spec.extra), cost_usd=cost)
+        elif ev["event"] == "restarted":  # Modal ran the input again in a new container: a fact on the job
+            store.log(jid, ev.get("note") or f"Modal started this job's function again (start {ev.get('attempt')})")
+            store.update_with(jid, lambda j: {"provider_events": [*(j.get("provider_events") or []), {
+                "kind": "restarted", "attempt": ev.get("attempt"), "at": now, "text": ev.get("note") or ""}][-20:]})
+            store.update(jid, detail=f"{ev.get('note') or 'restarted on Modal'} · {gpu}", cost_usd=cost)
         elif ev["event"] == "error":
             if ev.get("trace"):
                 store.log(jid, ev["trace"])
@@ -993,11 +1004,11 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0) -> None
                     if hasattr(fn, "spawn"):
                         # spawned, then followed through its event log: the run goes on when this machine
                         # sleeps or loses its network (a streamed call is cancelled when the client goes quiet)
-                        call = fn.spawn(jid, spec_to_dict(spec), rows)
+                        call = fn.spawn(jid, {**spec_to_dict(spec), "launch": launch}, rows)
                         store.update(jid, modal_call=getattr(call, "object_id", None))
                         _follow(store, jid, st, handle, cancelled, call=call)
                     else:
-                        for ev in fn.remote_gen(jid, spec_to_dict(spec), rows):
+                        for ev in fn.remote_gen(jid, {**spec_to_dict(spec), "launch": launch}, rows):
                             if handle(ev) or cancelled():
                                 break
                         else:
@@ -1149,7 +1160,11 @@ def _follow(store: JobStore, jid: str, st: dict[str, Any], handle, cancelled, ca
         nonlocal last_new
         n = d.get(f"{jid}/n", 0)
         while st["seen"] < n:
-            if handle(d[f"{jid}/{st['seen']}"]):
+            ev = d[f"{jid}/{st['seen']}"]
+            if (ev.get("launch") or 1) != st.get("launch", 1):  # an earlier launch's event (a failed default)
+                st["seen"] += 1
+                continue
+            if handle(ev):
                 return True  # the caller stops the app
             last_new = time.time()
         return False
@@ -1524,7 +1539,7 @@ def _retire_containers(base: str, say, *, graceful: bool = True) -> int:
         rows = json.loads(p.stdout or "[]") if p.returncode == 0 else []
     except (OSError, subprocess.TimeoutExpired, ValueError):
         rows = []
-    ids = [r.get("Container ID") for r in rows if isinstance(r, dict) and r.get("App Name") == app]
+    ids = [r.get("container_id") for r in rows if isinstance(r, dict) and r.get("app_name") == app]
     stopped = 0
     for cid in filter(None, ids):
         cmd = [sys.executable, "-m", "modal", "container", "stop", "-y", cid] + (["--graceful"] if graceful else [])
@@ -1631,9 +1646,10 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
                 cur = d[base]
                 _gpu_of[base] = cur.get("gpu") or gpus
     from opentrain.kernel import settings
-    from opentrain.kernel.progress import note_server
+    from opentrain.kernel.progress import note_app, note_server
     from opentrain.recipes.models import request_extra
 
+    note_app(app_name(base))  # the job using it carries it, so the server's bill (cold start, idle tail) is its
     idle = int(settings.get("serve_scaledown_seconds"))
     note_server(f"the {base} server on Modal stays up {idle // 60} min {idle % 60} s after its last request, then "
                 f"scales to zero (up to ${rate(_gpu_of[base]) * 3600:.2f}/h while up; the setting serve_scaledown_seconds sets the "

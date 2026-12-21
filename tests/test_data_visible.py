@@ -249,10 +249,13 @@ def test_a_verbatim_multi_line_copy_of_the_eval_set_is_found():
     ds = dsm.Datasets(tmp_path)
     _wrapped(ds, "train", MESSAGES, 0.0)
     _wrapped(ds, "dev", MESSAGES, 1.0)
-    run = _launched(tmp_path, "train")
+    with pytest.raises(dsm.DatasetError):  # built here, every row is another dataset's held-out row: none goes in
+        ds.training_file("train", tmp_path / "x.jsonl")
+    head = "Route the message to one intent. Labels: " + ", ".join(f"intent_{k}" for k in range(40)) + "."
+    run = _launched(tmp_path, "train", prompts=[f"{head}\n\nMessage: {m}" for m in MESSAGES])  # built elsewhere
     _, v = _version(tmp_path, run)
-    why, _ = D.judged_elsewhere(tmp_path, v, "dev")
-    assert why and why.startswith("10 of dev's held-out rows appear in what")
+    why, note, out = D.judged_elsewhere(tmp_path, v, "dev")  # left out of both sides, not a refusal
+    assert why is None and len(out) == 10 and note.startswith("10 of dev's") and "appear in what" in note
 
 
 def test_the_same_requests_wrapped_another_way_are_found(tmp_path):
@@ -262,8 +265,8 @@ def test_the_same_requests_wrapped_another_way_are_found(tmp_path):
     _wrapped(ds, "dev", MESSAGES, 1.0)
     run = _launched(tmp_path, "train", prompts=[f"Customer says: {m}" for m in MESSAGES[:4]])
     _, v = _version(tmp_path, run)
-    why, _ = D.judged_elsewhere(tmp_path, v, "dev")
-    assert why and why.startswith("4 of dev's")
+    why, note, out = D.judged_elsewhere(tmp_path, v, "dev")  # left out of both sides, not a refusal
+    assert why is None and len(out) == 4 and note.startswith("4 of dev's")
 
 
 def test_different_requests_behind_the_same_instruction_are_not_a_leak(tmp_path, monkeypatch):
@@ -274,7 +277,7 @@ def test_different_requests_behind_the_same_instruction_are_not_a_leak(tmp_path,
     _wrapped(ds, "dev", MESSAGES, 1.0)
     run = _launched(tmp_path, "train")
     reg, v = _version(tmp_path, run)
-    assert D.judged_elsewhere(tmp_path, v, "dev") == (None, "")
+    assert D.judged_elsewhere(tmp_path, v, "dev") == (None, "", set())
     monkeypatch.setattr(evals, "complete", lambda t, m, **kw: Completion("done" if t == v.version else "no", 0.1))
     evals.run(tmp_path, tmp_path, "dev", "base")
     evals.run(tmp_path, tmp_path, "dev", v.version)
@@ -292,8 +295,8 @@ def test_a_job_resumed_from_another_counts_that_jobs_data_too(tmp_path):
     run = _launched(tmp_path, "train", run=run, job="j2", resume_from="j1", prompts=requests(20))
     _, v = _version(tmp_path, run, job="j2")
     assert len(D.trained_on(tmp_path, v)["files"]) == 2
-    why, _ = D.judged_elsewhere(tmp_path, v, "dev")
-    assert why and why.startswith("3 of dev's")
+    why, note, out = D.judged_elsewhere(tmp_path, v, "dev")  # left out of both sides, not a refusal
+    assert why is None and len(out) == 3 and note.startswith("3 of dev's")
 
 
 def test_a_prompt_version_with_eval_rows_as_examples_is_refused(tmp_path):
@@ -305,8 +308,8 @@ def test_a_prompt_version_with_eval_rows_as_examples_is_refused(tmp_path):
     head = "Route the message to one intent. Labels: " + ", ".join(f"intent_{k}" for k in range(40)) + "."
     shots = "Examples:\n" + "\n".join(f"{head}\n\nMessage: {m} -> done" for m in MESSAGES[:5])
     p = Registry(tmp_path).add_prompt("base", shots, base_model="m", dataset="train", how="hand")
-    why, _ = D.judged_elsewhere(tmp_path, Registry(tmp_path).get(p.version), "dev")
-    assert why and why.startswith("5 of dev's") and "system prompt" in why
+    why, note, out = D.judged_elsewhere(tmp_path, Registry(tmp_path).get(p.version), "dev")
+    assert why is None and len(out) == 5 and note.startswith("5 of dev's") and "system prompt" in note
 
 
 def test_weights_from_outside_are_judged_with_the_unknown_said(tmp_path):
@@ -318,7 +321,7 @@ def test_weights_from_outside_are_judged_with_the_unknown_said(tmp_path):
     reg = Registry(tmp_path)
     v = reg.update(reg.add(run_id=None, base_model="m", backend="fake", checkpoint="hf://x").version,
                    dataset="train", origin={"kind": "adapter", "given": "x"})
-    why, note = D.judged_elsewhere(tmp_path, v, "dev")
+    why, note, _ = D.judged_elsewhere(tmp_path, v, "dev")
     assert why is None and "trained outside OpenTrain" in note
 
 
@@ -341,8 +344,9 @@ def test_outside_weights_on_their_own_dataset_are_checked_against_declared_data_
     ds = dsm.Datasets(tmp_path)
     _wrapped(ds, "dev", MESSAGES, 1.0)
     # the scores are beside the point here: every version beats the base
-    monkeypatch.setattr(evals, "decide", lambda *a, **kw: {"promote": True, "reasons": [], "candidate_score": 1.0,
-                                                           "baseline_score": 0.5})
+    left_out: list[set[str]] = []
+    monkeypatch.setattr(evals, "decide", lambda *a, **kw: left_out.append(set(kw.get("exclude") or ())) or {
+        "promote": True, "reasons": [], "candidate_score": 1.0, "baseline_score": 0.5})
     monkeypatch.setattr(D, "best_prompt_version", lambda *a, **kw: None)
     unknown = _outside(tmp_path)
     d = D.gate_and_promote(tmp_path, unknown, "base")
@@ -351,8 +355,8 @@ def test_outside_weights_on_their_own_dataset_are_checked_against_declared_data_
     leaked = tmp_path / "script_data.jsonl"  # what the script trained on: the public split, held-out rows and all
     leaked.write_text("".join(json.dumps({"prompt": m, "completion": "done"}) + "\n" for m in MESSAGES))
     v = _outside(tmp_path, leaked)
-    d = D.gate_and_promote(tmp_path, v, "base")
-    assert not d["promote"] and d["reasons"][0].startswith(f"{len(MESSAGES)} of dev's held-out rows appear in what")
+    d = D.gate_and_promote(tmp_path, v, "base")  # the leaked rows never count: decided on the rest
+    assert len(left_out[-1]) == len(MESSAGES) and d["caveat"].startswith(f"{len(MESSAGES)} of dev's")
 
     clean = tmp_path / "clean.jsonl"
     clean.write_text("".join(json.dumps({"prompt": r, "completion": "done"}) + "\n" for r in requests(20)))

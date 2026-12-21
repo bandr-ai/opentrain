@@ -60,9 +60,14 @@ class _Fn:
     def remote(self, *a, **k):
         return self.fn(*a, **k)
 
+    def spawn(self, *a, **k):  # here the container's work runs at once; on Modal it goes on after the client exits
+        self.fn(*a, **k)
+        return types.SimpleNamespace(object_id="fc-fake01")
+
 
 class App:
     entry = None
+    app_id = "ap-fake01"
 
     def __init__(self, name):
         self.name = name
@@ -86,7 +91,9 @@ import sys
 import modal
 
 assert sys.argv[1] == "run"
-spec = importlib.util.spec_from_file_location("job_app", sys.argv[2])
+args = [a for a in sys.argv[2:] if not a.startswith("-")]
+assert "--detach" in sys.argv  # OpenTrain's app outlives its client
+spec = importlib.util.spec_from_file_location("job_app", args[0])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 root = os.environ["FAKE_MODAL_ROOT"]  # the container's folders, here
@@ -190,6 +197,19 @@ def fake_modal(tmp_path, monkeypatch):
     monkeypatch.setattr(modal_backend, "configured", lambda: (True, "test"))
     monkeypatch.setattr(gpus, "_modal_apps", lambda *a, **k: None)
     monkeypatch.setattr(train, "_plan_step", lambda *a, **k: "")  # the plan rule has its own tests
+    from opentrain.kernel import remote
+
+    # Modal's side, here: the spawned call has returned, and the volume is the stand-in container's folder
+    root = tmp_path / "container" / "vol"
+    monkeypatch.setattr(remote, "call_state", lambda fc: remote.Seen("stopped", said=f"call {fc} returned"))
+
+    def vol_list(path):
+        base = root / path
+        return [(str(p.relative_to(root)), p.stat().st_size if p.is_file() else 0, p.is_dir())
+                for p in sorted(base.rglob("*"))] if base.exists() else []
+
+    monkeypatch.setattr(mj, "_vol_list", vol_list)
+    monkeypatch.setattr(mj, "_vol_read", lambda path: (root / path).read_bytes())
     return tmp_path / "container"
 
 

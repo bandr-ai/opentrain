@@ -527,10 +527,12 @@ _holds: dict[str, tuple[Call, float]] = {}  # "<root session>:<step>" -> (the ca
 
 
 class Call:
-    """One tool call while it runs (``kernel.tool.run`` sets it): a step it took is free again once it ends."""
+    """One tool call while it runs (``kernel.tool.run`` sets it): a step it took is free again once it ends.
+    ``tool`` and ``args``: what was called, for the input a job it starts runs on (``jobs.call_fingerprint``)."""
 
-    def __init__(self) -> None:
+    def __init__(self, tool: str = "", args: dict | None = None) -> None:
         self.ended = False
+        self.tool, self.args = tool, dict(args or {})
 
     def done(self) -> bool:
         return self.ended
@@ -552,7 +554,7 @@ def _held(root: str, step_id: str) -> bool:
 
 
 def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str | None = None,
-            prefer: str | None = None) -> str:
+            prefer: str | None = None, named: bool = False) -> str:
     """The plan step this job is for. Before the person approves the plan nothing paid runs (PlanError,
     shown to the agent). After it, a planned step may run again (a retry after a fix, a smoke run first):
     such a job is added to the plan, marked, so the person sees it with its cost. A kind the approved plan
@@ -561,12 +563,14 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
     The step is taken at once (held until ``link`` names its job): two paid calls of one model step run side by
     side, and each must get its own step, not both the first open one. ``prefer``: the step the call named (its
     ``item``, or the step its work item runs under): the job is bound to that step when it is an open step of this
-    kind, never to whichever step of the kind happens to be first."""
+    kind, never to whichever step of the kind happens to be first. ``named``: the call named ``prefer`` itself (a
+    plan step id, not a work item): the job is bound to that step or refused (``_named_step``), never moved to
+    another one."""
     from opentrain.kernel.store import lock_for
 
     root = root_session(project, sid)
     with lock_for(f"plan:{root}"):
-        step = _require(project, sid, kind, smoke, about, root, prefer)
+        step = _require(project, sid, kind, smoke, about, root, prefer, named)
         call = CALL.get()  # a tool call (its context reaches the thread a sync tool runs in)
         if step and call is not None:
             _holds[f"{root}:{step}"] = (call, time.time())
@@ -578,8 +582,57 @@ def _open(s: dict[str, Any], root: str) -> bool:
     return not s.get("skipped") and not s.get("job_id") and not _held(root, s["id"])
 
 
+def _named_step(project: Any, rec: dict[str, Any], kind: str, smoke: bool, about: str | None, root: str,
+                prefer: str) -> str:
+    """The job a call launched for plan step ``prefer`` (named by its id) is bound to that step: an open step of
+    this kind is taken; one whose job ended (it failed, was cancelled, or ran) is run again, as a rerun of it
+    (``of``). A job of another kind, smoke flag or subject than the step (a smoke run for a full-run step, an eval
+    for a train step) is added as a child step under it (``of``). Refused only: a step that does not exist, one
+    the person removed, or one taken by a job still running; the job is never moved to another step."""
+    steps = rec["steps"]
+    of_kind = [s for s in steps if s["kind"] == kind and not s.get("skipped")]
+    free = [s for s in of_kind if _open(s, root) and _is_smoke(s) == smoke
+            and (about is None or _is_base(s, steps) == (about == "base"))]
+    open_ids = ", ".join(f"{s['id']} ({s['label']})" for s in free) or "none"
+    step = next((s for s in steps if s["id"] == prefer), None)
+    if step is None:
+        raise PlanError(f"Not run (plan step): {prefer!r} is no plan step (nor a work item). Open {kind} steps: "
+                        f"{open_ids}")
+    if step.get("skipped"):
+        raise PlanError(f"Not run (plan step): the person removed {prefer} ({step['label']}) from the plan. Open "
+                        f"{kind} steps: {open_ids}")
+    if step["kind"] != kind or _is_smoke(step) != smoke or (about is not None
+                                                            and _is_base(step, steps) != (about == "base")):
+        # a step is a unit of work, not one job: a smoke run, an eval or a base look done for it is added under
+        # it (``of``), with its own kind and flags, so its cost counts under the step the call named
+        differs = [w for w, d in (("kind " + kind, step["kind"] != kind),
+                                  ("a smoke run" if smoke else "a full run", _is_smoke(step) != smoke),
+                                  (f"about {'the base model' if about == 'base' else 'a trained version'}",
+                                   about is not None and _is_base(step, steps) != (about == "base"))) if d]
+        child = {"id": f"a{len(steps) + 1}", "kind": kind, "label": step["label"], "of": _root(steps, step["id"]),
+                 "note": f"added under {step['id']} ({', '.join(differs)}; {step['id']} is {step['kind']}"
+                         f"{', smoke' if _is_smoke(step) else ''})",
+                 "estimate_usd": 0.0, "minutes": None, "skipped": False, "added": True, "then": [], "smoke": smoke,
+                 **({"about": about} if about else {})}
+        project.store.update("plan", rec["id"], {"steps": [*steps, child]})
+        return child["id"]
+    if _open(step, root):
+        return step["id"]
+    job = project.store.get("job", step["job_id"]) if step.get("job_id") else None
+    if job is None or job.get("state") not in ("succeeded", "failed", "cancelled"):
+        held = f"job {job['id']}, {job.get('state') or 'starting'}" if job else "a call starting its job"
+        raise PlanError(f"Not run (plan step): {prefer} ({step['label']}) is taken by {held}. Open {kind} steps: "
+                        f"{open_ids}")
+    again = {"id": f"a{len(steps) + 1}", "kind": kind, "label": step["label"], "of": _root(steps, step["id"]),
+             "note": f"run again after {step['id']}'s job {job['id']} {job['state']}", "estimate_usd": 0.0,
+             "minutes": None, "skipped": False, "added": True, "then": [], "smoke": smoke,
+             **({"about": about} if about else {})}
+    project.store.update("plan", rec["id"], {"steps": [*steps, again]})
+    return again["id"]
+
+
 def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, root: str,
-             prefer: str | None = None) -> str:
+             prefer: str | None = None, named: bool = False) -> str:
     rec = _record(project, sid)
     proposal = _approved_proposal(project, sid, kind)
     if proposal is not None and (rec is None or not rec.get("approved")):
@@ -612,6 +665,9 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
                         "since. To clear it: set a new plan for this request (plan_set: every paid or long step, "
                         "with its estimate, or priced_after <step> where it is not known yet)"
                         + (f"; it is approved automatically ({by})" if by else "; the person approves it on the Plan tab"))
+    named_step = next((s for s in rec["steps"] if named and s["id"] == prefer), None)
+    if named_step is not None:  # the call named this step: bound to it (or a child under it), or refused
+        return _named_step(project, rec, kind, smoke, about, root, prefer)
     of_kind = [s for s in rec["steps"] if s["kind"] == kind]
     if not of_kind and proposal is not None:
         # the plan has no step of this kind, but the person approved this very job through `propose`: that is
@@ -624,6 +680,8 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
     if all(s.get("skipped") for s in of_kind):
         raise PlanError(f"Not run (plan scope): the person removed this step ({of_kind[0]['label']}) from the plan; "
                         "do not run it")
+    if named and prefer:  # the call named this step: bound to it, or refused; never another step of the kind
+        return _named_step(project, rec, kind, smoke, about, root, prefer)
     keep = [s for s in of_kind if _open(s, root)]
     # a smoke run takes a step planned as one ("Smoke run: ..."), never the real run's step, and the other way round
     keep = [s for s in keep if _is_smoke(s) == smoke]

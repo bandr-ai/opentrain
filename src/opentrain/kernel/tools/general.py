@@ -47,17 +47,20 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
                         "approved, its spend is counted and it can be stopped; the shell is for free work. Give it "
                         "this whole command as it is: the steps before and after the launch (a cd, an eval) run in "
                         "the same job, in order")
-    from opentrain.kernel.tools.paths import OWN_SOURCE, writes_own_source
-
-    if writes_own_source(ctx.project, f"{cwd.resolve()} {command}", cwd):
-        raise ToolError(OWN_SOURCE)
     timeout = max(1.0, min(float(timeout), 3600.0))
     from opentrain.kernel.sandbox import wrap
+    from opentrain.kernel.tools.paths import is_opentrain
 
-    proc = await asyncio.create_subprocess_exec(*wrap(["bash", "-lc", "set -o pipefail\n" + command]), cwd=str(cwd),
+    # OpenTrain's running code is read-only by the OS sandbox (a write fails with EPERM), never by reading the command
+    argv = wrap(["bash", "-lc", "set -o pipefail\n" + command], own_code=is_opentrain(ctx.project))
+    proc = await asyncio.create_subprocess_exec(*argv, cwd=str(cwd),
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                                 stdin=asyncio.subprocess.DEVNULL, start_new_session=True,
                                                 env={**os.environ, "OPENTRAIN_AGENT": ctx.agent.name})
+    from opentrain.kernel import procs
+
+    # recorded as OpenTrain's own while the call runs: a restart that cuts the call stops it (``procs.sweep``)
+    owned = procs.record(ctx.project.state, proc.pid, owner=ctx.session_id, what=f"shell: {command}")
     chunks: list[bytes] = []
     last = 0.0
     timed_out = False
@@ -84,6 +87,7 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
         if proc.returncode is None:
             _kill(proc)
             await proc.wait()
+        procs.forget(owned)
     out = hide_secrets(b"".join(chunks).decode(errors="replace"))
     if timed_out:
         out += f"\n[timed out after {timeout:.0f}s and was killed]"

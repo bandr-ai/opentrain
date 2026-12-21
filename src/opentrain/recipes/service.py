@@ -629,7 +629,7 @@ class RunService:
         raise ToolError(f"job {job_id} was not launched in this run")
 
     def t_train_status(self, job_id: str) -> Any:
-        from opentrain.recipes.backends import get_backend
+        from opentrain.recipes.backends import JobStore, get_backend
 
         launched = self._job_event(job_id)
         st = get_backend(launched["backend"], self.state).status(job_id)
@@ -639,10 +639,14 @@ class RunService:
                                "runtime": dict(getattr(st, "runtime", None) or {}),
                                **({"spend_limit_usd": launched["spend_limit_usd"]}
                                   if launched.get("spend_limit_usd") is not None else {})}
+        try:  # what the provider did to the job (Modal ran it again in a new container): facts for the chat
+            events = JobStore(self.state).load(job_id).get("provider_events")
+        except (OSError, ValueError, KeyError):
+            events = None
+        if events:
+            out["provider_events"] = list(events)
         if st.done and st.state == "succeeded":  # a saved adapter that fell short of its planned steps says so
             try:
-                from opentrain.recipes.backends import JobStore
-
                 part = JobStore(self.state).load(job_id).get("partial")
             except (OSError, ValueError, KeyError):
                 part = None
@@ -890,11 +894,15 @@ class RunService:
         return probe
 
     def t_version_register(self, source: str, base_model: str | None = None, kind: str = "auto",
-                           dataset: str | None = None, data: list[str] | None = None) -> Any:
+                           dataset: str | None = None, data: list[str] | None = None,
+                           scored_as: list[str] | None = None, session_id: str | None = None) -> Any:
         """Weights made outside OpenTrain as a version: checked to be there first, with where they came from
         recorded, so `eval dataset` and the gate work on them like on a version trained here. ``data``: the
         files they were trained on (what a job_command script read), frozen with the version (``origin.data``):
-        the gate checks held-out rows against them. Without it the verdict says what was trained on is unknown."""
+        the gate checks held-out rows against them. Without it the verdict says what was trained on is unknown.
+        ``scored_as``: the names evals of these weights were recorded under before they were a version (a frozen
+        final or practice eval scored by a command under a label): those evals become this version's. Weights
+        already registered (the same checkpoint) keep their version, with the names added."""
         from opentrain.evals.registry import RegistryError, resolve_outside
 
         if dataset:
@@ -903,20 +911,47 @@ class RunService:
             try:
                 Datasets(self.state).meta(dataset)
             except DatasetError as exc:
-                raise ToolError(str(exc)) from None
-        declared = _freeze_declared(self.state, list(data)) if data else None
+                raise ToolError(f"dataset: {exc}") from None
         try:
             found = resolve_outside(source, base_model, kind)
         except RegistryError as exc:
             raise ToolError(str(exc)) from None
+        reg = Registry(self.state)
+        names = [source, *(scored_as or [])]
+        declared = _freeze_declared(self.state, list(data)) if data else None
+        have = reg.with_checkpoint(found["checkpoint"])
+        if have is not None:
+            had = (have.origin or {}).get("data") or {}
+            if declared and had and had.get("sha256") != declared["sha256"]:
+                raise ToolError(f"data: these weights are {have.version}, registered with other training files "
+                                f"({', '.join(had.get('files') or [])}); what a version was trained on is fixed")
+            try:
+                v = reg.bind(have.version, names)
+            except RegistryError as exc:
+                raise ToolError(f"scored_as: {exc}") from None
+            if declared and not had:
+                v = reg.update(v.version, origin={**(v.origin or {}), "data": declared})
+            return {"version": v.version, "base_model": v.base_model, "checkpoint": v.checkpoint, "names": v.names,
+                    "next": f"these weights were already registered as {v.version}; the names given are its own now, "
+                            "so evals recorded under them count as its"}
         if declared:
             found = {**found, "origin": {**found["origin"], "data": declared}}
-        v = Registry(self.state).add_outside(found, dataset=dataset)
+        try:
+            v = reg.add_outside(found, dataset=dataset, names=names, session_id=session_id)
+        except RegistryError as exc:
+            raise ToolError(f"scored_as: {exc}") from None
         self.run.add("checkpoint", version=v.version, checkpoint=v.checkpoint, origin=v.origin)
         what = "LoRA adapter" if found["origin"]["kind"] == "adapter" else "model"
+        from opentrain.evals.datasets import _records
+
+        bound = [r["id"] for r in _records(self.state) if r.get("target") in set(v.names or [])]
         return {"version": v.version, "base_model": v.base_model, "checkpoint": v.checkpoint, "origin": v.origin,
-                "next": f"{what} registered as {v.version}: `eval dataset` with model {v.version} scores it on a "
-                        "dataset's held-out rows (in one batch on Modal); then the gate compares it like any version"
+                "names": v.names, **({"evals_bound": bound} if bound else {}),
+                "next": f"{what} registered as {v.version}"
+                        + (f"; {len(bound)} eval(s) recorded under {', '.join(scored_as or [source])} are its own now"
+                           if bound else "")
+                        + f": `eval dataset` with model {v.version} scores it on a dataset's held-out rows; then the "
+                          "gate compares it like any version"
                         + (f", after checking its held-out rows against the {declared['rows']} training rows declared"
                            if declared else "; what it was trained on is not known here, so its verdict says so "
                            "(data=[its training files] has the gate check them)")}

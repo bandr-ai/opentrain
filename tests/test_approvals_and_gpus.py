@@ -167,6 +167,7 @@ def test_a_command_jobs_modal_app_is_attributed_listed_flagged_and_stoppable(mon
     lines: list[str] = []
     watch = gpus.ModalWatch(job["id"], str(project.state), 3.95, lines.append).start()
     listing.append([USERS_APP, AGENT_APP, {"app_id": "ap-t", "description": "opentrain-train", "tasks": "1"}])
+    gpus.remember("modal", "eval", "ap-t", name="opentrain-eval")  # OpenTrain's own eval app, recorded at its start
     assert watch.check(force=True) == ["ap-agent"]  # not the person's app from before, nor OpenTrain's own
     assert gpus.registry()["ap-agent"]["job_id"] == job["id"]
     monkeypatch.setattr(gpus, "_runpod_pods", lambda: None)

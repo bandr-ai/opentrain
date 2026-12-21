@@ -375,4 +375,21 @@ def test_a_version_promoted_through_the_gate_closes_the_delivery_step(tmp_path):
     Registry(p.state).promote(v.version, "gate passed")
     final = worklist.shown(p, "ses_a")["items"][-1]
     assert final["status"] == "scored" and final["version"] == v.version and final["done"]
-    assert worklist.report_lines(p, "ses_a")[0] == f"Delivered: delivery step ({v.version})"
+    assert worklist.report_lines(p, "ses_a")[0].startswith(f"Delivered: {v.version}, promoted by the gate")
+
+
+def test_the_end_summary_names_the_promoted_version_the_chat_registered_not_a_higher_scored_reject(tmp_path):
+    """R6 tool-agent: the summary called a rejected fine-tune "best so far" when the chat had shipped another one."""
+    from opentrain.evals.registry import Registry
+
+    p = _project(tmp_path)
+    worklist.build(p, "ses_a", RECIPE)
+    worklist.update(p, "ses_a", worklist.shown(p, "ses_a")["items"][-1]["id"], "done")
+    reg = Registry(p.state)
+    reg.add(run_id=None, base_model="m", backend="fake", checkpoint="fake://a", decision="rejected: over-cautious")
+    v = reg.add(run_id=None, base_model="m", backend="fake", checkpoint="fake://b", session_id="ses_a")
+    reg.record_gate(v.version, "promoted", {"candidate_score": 0.67, "baseline_score": 0.55, "baseline": "base",
+                                            "judged_on": "t"})
+    reg.promote(v.version, "gate passed")
+    line = worklist.report_lines(p, "ses_a")[0]
+    assert line.startswith(f"Delivered: {v.version}, promoted by the gate (0.67 against base at 0.55 on t")

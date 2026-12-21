@@ -1,0 +1,22 @@
+{
+ "job": "9Dm301mQ",
+ "run": "search-picks",
+ "job_kind": "eval",
+ "stored_kind": "oom",
+ "error": "FrozenError: the predict command exited 1: /work/venv/lib/python3.12/site-packages/transformers/integrations/sdpa_attention.py\", line 106, in sdpa_attention_forward\n    attn_output = attn_output.transpose(1, 2).contiguous()\n                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nRuntimeError: MPS backend out of memory (MPS allocated: 3.68 GiB, other allocations: 26.56 GiB, max allowed: 30.19 GiB). Tried to allocate 3.55 MiB on private pool. Use PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0 to disable upper limit for memory allocations (may cause system failure).",
+ "log": [
+  "Traceback (most recent call last):",
+  "  File \"/work/opentrain/src/opentrain/kernel/jobs.py\", line 429, in work",
+  "    result = fn(ctx)",
+  "  File \"/work/opentrain/src/opentrain/kernel/tools/data.py\", line 1211, in work",
+  "    answers, sha = frozen.predict(state, directory, name, \"practice\", command or \"\")",
+  "                   ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+  "  File \"/work/opentrain/src/opentrain/evals/frozen.py\", line 430, in predict",
+  "    raise FrozenError(f\"the predict command exited {p.returncode}\"",
+  "                      + (\"\" if out.is_file() else \" without writing $OPENTRAIN_PREDICTIONS\") + tail)",
+  "opentrain.evals.frozen.FrozenError: the predict command exited 1: /work/venv/lib/python3.12/site-packages/transformers/integrations/sdpa_attention.py\", line 106, in sdpa_attention_forward",
+  "    attn_output = attn_output.transpose(1, 2).contiguous()",
+  "                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+  "RuntimeError: MPS backend out of memory (MPS allocated: 3.68 GiB, other allocations: 26.56 GiB, max allowed: 30.19 GiB). Tried to allocate 3.55 MiB on private pool. Use PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0 to disable upper limit for memory allocations (may cause system failure)."
+ ]
+}

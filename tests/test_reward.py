@@ -25,18 +25,17 @@ def test_the_reward_grades_here(tmp_path):
     assert g.score == 1.0 and g.passed
     g = graders.grade(spec, "q", "41", "42", directory=tmp_path)
     assert g.score == 0.25 and not g.passed and g.reason == "partly"
-    g = graders.grade(spec, "q", "boom", "42", directory=tmp_path)
-    assert not g.passed and "env crashed" in g.reason
+    with pytest.raises(graders.GraderError, match="env crashed"):  # a crash is no verdict, never a 0
+        graders.grade(spec, "q", "boom", "42", directory=tmp_path)
     assert "reward.py" in graders.describe(spec)
 
 
-def test_a_broken_reward_is_refused():
-    with pytest.raises(graders.GraderError):
-        graders.check({"type": "python"})
-    with pytest.raises(graders.GraderError):
-        graders.check({"type": "python", "path": "r.py", "source": "def reward(:"})
-    with pytest.raises(graders.GraderError):
-        graders.load_reward("x = 1")
+def test_a_reward_that_runs_past_its_timeout_gives_no_verdict(tmp_path):
+    """R7 trl eval_20261220194336_2fe32e: "reward timed out" on every row was scored 0/164 graded, 0 errors."""
+    (tmp_path / "reward.py").write_text("import time\ndef reward(p, a, r):\n    time.sleep(5)\n    return 1.0\n")
+    spec = graders.check({"type": "python", "path": "reward.py", "timeout": 0.5})
+    with pytest.raises(graders.GraderError, match="timed out after 0.5s"):
+        graders.grade(spec, "q", "a", "a", directory=tmp_path)
 
 
 def test_the_reward_runs_in_the_training_loop():
@@ -157,3 +156,44 @@ def test_vision_language_bases_load_with_their_own_class(monkeypatch):
     load_lm("Qwen/Qwen3.5-0.8B", None)
     load_lm("Qwen/Qwen3-1.7B", None)
     assert used == [("vl", "Qwen/Qwen3.5-0.8B"), ("lm", "Qwen/Qwen3-1.7B")]
+
+
+def test_a_sealed_reward_moved_to_a_path_of_its_own_is_the_same_grader(tmp_path):
+    """R7 trl: two datasets sealed different bytes of work/grader/reward.py; a copy at its own path changed the
+    grader's identity, so the agent swapped reward.py before every eval."""
+    (tmp_path / "reward.py").write_text(REWARD)
+    sealed = graders.fingerprint({"type": "python", "path": "reward.py"}, tmp_path)
+    (tmp_path / "reward_guardpin.py").write_text(REWARD)
+    (tmp_path / "reward.py").write_text(REWARD + "\n# edited for the other dataset\n")
+    assert graders.fingerprint({"type": "python", "path": "reward_guardpin.py"}, tmp_path) == sealed
+
+
+def test_a_module_the_reward_imports_is_part_of_the_grader(tmp_path):
+    """R7 trl (N7): runner.py, imported by the sealed reward, was rewritten after the freeze and scores moved from
+    0/164 to 51/164 under "the same grader"."""
+    (tmp_path / "reward.py").write_text("import runner\ndef reward(p, a, r):\n    return runner.run(a)\n")
+    (tmp_path / "runner.py").write_text("def run(a):\n    return 0.0\n")
+    spec = {"type": "python", "path": "reward.py"}
+    before = graders.fingerprint(spec, tmp_path)
+    (tmp_path / "runner.py").write_text("def run(a):\n    return 1.0\n")
+    assert graders.fingerprint(spec, tmp_path) != before
+
+
+def test_a_reward_sealed_before_its_hash_covered_imports_is_still_the_same_grader(tmp_path):
+    """A seal written before the grader hash covered imported modules (its spec with its path, and the reward
+    file's code) names the same grader while that file is unchanged, and an edit to it still changes it."""
+    import hashlib
+
+    from opentrain.evals import datasets as dsets
+
+    (tmp_path / "reward.py").write_text(REWARD)
+    spec = {"type": "python", "path": "reward.py"}
+    old = hashlib.sha256(json.dumps({"spec": spec, "source": REWARD}, sort_keys=True).encode()).hexdigest()[:16]
+    state = tmp_path / "state"
+    seal = dsets._seal_file(state, "d")
+    seal.parent.mkdir(parents=True, exist_ok=True)
+    seal.write_text(json.dumps({"since": 0, "grader": old}))
+    dsets._seal(state, tmp_path, "d", spec)
+    (tmp_path / "reward.py").write_text(REWARD + "\n# edited\n")
+    with pytest.raises(graders.GraderError, match="changed after its first held-out eval"):
+        dsets._seal(state, tmp_path, "d", spec)

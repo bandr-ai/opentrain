@@ -32,6 +32,19 @@ METHODS = {
            "by token",
     "rl": "GRPO: sample a group per prompt, reward = grader score, push toward the better-than-average answers",
 }
+ALIASES = {"grpo": "rl", "gkd": "opd", "on-policy-distillation": "opd", "on_policy_distillation": "opd",
+           "rejection-sampling": "rejection", "rejection_sampling": "rejection", "gepa": "prompt"}
+"""Other names for the methods above, the one table every place that reads a method name resolves through."""
+
+
+def canonical(method: Any) -> Any:
+    """The method name ``METHODS`` uses for ``method`` (``grpo`` -> ``rl``); anything else unchanged."""
+    if not isinstance(method, str):
+        return method
+    m = method.strip().lower()
+    return ALIASES.get(m, m) if (m in METHODS or m in ALIASES) else method
+
+
 PROVEN = {
     "prompt": "GEPA (Agrawal et al., 2025): prompt evolution from graded answers.",
     "sft": "Supervised fine-tuning with LoRA (Hu et al., 2021).",
@@ -162,6 +175,7 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
     from those and says so (``learned``). ``answer_tokens``: measured answer lengths (``answers_from`` says
     whose) that size ``max_new_tokens`` (``gen_tokens``). ``defaulted``: each setting filled from ``DEFAULTS``
     (nobody chose it), with its value."""
+    method = canonical(method)
     graded_here = (grader or {}).get("type") in GRADED_HERE
     teacher = teacher_for(base_model, trainer)
     plan = _plan(graded_here, teacher, prompt_ok=bool(prompt_model))

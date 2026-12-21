@@ -417,12 +417,12 @@ def signature(text: str) -> str:
     names: the root cause of a key or tool wall (``root``: the same key or the same missing tool, however
     worded), else the failure class (``failures.classify``) when it has one, else the first error line with
     those taken out."""
-    from opentrain.kernel.failures import classify
+    from opentrain.kernel.failures import classify, is_unknown
 
     if r := root(text):
         return r
     kind = classify([], text or "")["kind"]
-    if kind != "other":
+    if not is_unknown(kind):
         return kind
     first = next((ln.strip() for ln in (text or "").splitlines() if ln.strip()), "")
     return "other: " + " ".join(_VOLATILE.sub("_", first).split())[:80]
@@ -439,8 +439,10 @@ def job_signature(job: dict[str, Any]) -> str:
     (``failures.classify``), else its error's signature."""
     if r := root((job.get("failure") or {}).get("evidence") or job.get("error") or ""):
         return r
+    from opentrain.kernel.failures import is_unknown
+
     kind = (job.get("failure") or {}).get("kind")
-    if kind and kind != "other":
+    if kind and not is_unknown(kind):
         return kind
     return signature((job.get("failure") or {}).get("evidence") or job.get("error") or "")
 

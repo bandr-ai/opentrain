@@ -149,9 +149,11 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
 
     from opentrain.kernel import worklist
 
+    ref = getattr(ctx, "for_item", None)
+    prefer = worklist.step_for(ctx.project, ctx.session_id, ref)
     try:
-        step = require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about,
-                       prefer=worklist.step_for(ctx.project, ctx.session_id, getattr(ctx, "for_item", None)))
+        step = require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about, prefer=prefer,
+                       named=bool(ref) and prefer == ref)
     except PlanError as exc:
         sid = getattr(ctx, "session_id", None)
         early = sid and not has_recipe(ctx.project, sid)
@@ -362,7 +364,7 @@ def after_launch(ctx: ToolContext, job_id: str, what: str, fn: Any, *args: Any, 
         line = f"{what} was not recorded ({type(e).__name__}: {e}); the job itself is running"
         logging.getLogger("opentrain").warning("%s: %s", job_id, line)
         try:
-            _jobs(ctx).append_log(job_id, line)
+            _jobs(ctx).append_log(job_id, line, own=True)
         except Exception:  # noqa: BLE001
             pass
         return f" Note: {line}; do not launch it again."
@@ -1930,6 +1932,9 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
     designed, unused = None, []
     asked = {k: v for k, v in (("epochs", epochs), ("lora_rank", lora_rank), ("learning_rate", learning_rate),
                                ("batch_size", batch_size)) if v is not None}  # what the call itself set
+    from opentrain.recipes.defaults import canonical
+
+    method = canonical(method)
     if method is None:  # `run train` itself: the chat's designed recipe is what trains (run dataset passes its own)
         from opentrain.kernel.tools.data import chat_training, designed_args, refuse_custom
         from opentrain.recipes.defaults import METHODS
@@ -1994,7 +1999,7 @@ async def job_start(ctx: ToolContext, epochs: int | None = None, lora_rank: int 
                                                 **({"shape": r["shape"]} if r.get("shape") else {}),
                                                 **({"skip_reason": skip_reason.strip()[:300]}
                                                    if (skip_reason or "").strip() else {})})
-    _jobs(ctx).append_log(job["id"], rendering_note(est["base_model"], method or "sft", extra))
+    _jobs(ctx).append_log(job["id"], rendering_note(est["base_model"], method or "sft", extra), own=True)
     from opentrain.recipes.recipe import used
 
     notes = after_launch(ctx, job["id"], "the plan link", _plan_link, ctx, step, job)
@@ -2082,8 +2087,11 @@ def rendering_note(base: str, method: str, extra: dict[str, Any] | None) -> str:
 
 
 def jobs_list(ctx: ToolContext, active_only: bool = False) -> Any:
-    return [{k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "version",
-                                   "error")} for j in _jobs(ctx).list(active=active_only)[:20]]
+    from opentrain.kernel.jobs import seen_line
+
+    return [{**{k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "version",
+                                      "error")}, **({"seen": line} if (line := seen_line(j)) else {})}
+            for j in _jobs(ctx).list(active=active_only)[:20]]
 
 
 RUNNING_NOTE = ("Still running. Its result wakes you with its report when it ends, so there is no need to check it "
@@ -2117,7 +2125,15 @@ def _job_view(ctx: ToolContext, job_id: str) -> dict[str, Any]:
 
     out = {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
                                  "estimate_minutes", "version", "error", "result", "time")}
-    out.update({k: j[k] for k in ("outputs", "predictions", "lineage") if j.get(k)})  # what it wrote, from what
+    from opentrain.kernel.jobs import seen_line
+
+    if line := seen_line(j):  # who last saw it in this state, and when: a record from before a restart says so
+        out["seen"] = line
+    out.update({k: j[k] for k in ("outputs", "predictions", "lineage", "wrote", "kernels", "kernel_fallbacks",
+                                  "wake_on_metrics") if j.get(k)})  # what it wrote, from what, on which kernels
+    if j.get("metric_events"):  # the metric and result lines a script printed, newest last
+        out["metric_events"] = j["metric_events"][-20:]
+        out["metric_events_n"] = j.get("metric_events_n") or len(j["metric_events"])
     rt = j.get("runtime") or {}
     if j.get("observed") or rt:  # what the run measured about itself: pace, time left, GPU use, memory
         out["observed"] = {**(j.get("observed") or {}), **{k: rt[k] for k in ("settings", "notices", "versions")
@@ -2166,8 +2182,8 @@ async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
 
 
 def job_logs(ctx: ToolContext, job_id: str, tail: int = 80) -> ToolResult:
-    """The log's tail, cleaned of terminal decoration; when the log holds a crash, the crash and its known fix
-    come first, so a short tail never hides the line that matters."""
+    """The log's tail, cleaned of terminal decoration; when the log holds a crash, the crash, its kind and what
+    that kind means come first, so a short tail never hides the line that matters."""
     from opentrain.kernel.failures import classify, crash_in_log
     from opentrain.ot import speak
 
@@ -2178,7 +2194,7 @@ def job_logs(ctx: ToolContext, job_id: str, tail: int = 80) -> ToolResult:
     crash = crash_in_log(whole, window=len(whole) or 1)
     if crash:
         f = classify(whole)
-        head = f"Crash in this log: {crash}\nKnown kind: {f['kind'].replace('_', ' ')}. Fix: {speak(f['fix'])}\n\n"
+        head = f"Crash in this log: {crash}\nKind: {f['kind'].replace('_', ' ')}. About: {speak(f['about'])}\n\n"
     return ToolResult(head + ("\n".join(lines) or "(no log lines yet)"), title=f"logs {job_id}")
 
 
@@ -2351,6 +2367,14 @@ def version_propose(ctx: ToolContext, version: str) -> Any:
     from opentrain.kernel.integrity import provenance
 
     srv = _server(ctx)
+    held = _dataset_evidence(ctx.project.state, version)
+    if held:
+        from opentrain.data.tasks import HeldoutStore
+
+        if not HeldoutStore(ctx.project.state).ids():
+            raise ToolError(f"version_propose is the gate on sealed coding tasks, and this project has none; "
+                            f"{version} has held-out evals on {', '.join(held)}, which the dataset gate reads: "
+                            f"dataset_promote version={version} on=<one of them>")
     flags = provenance(ctx.project.state, version, srv.tf.base_model, ctx.project.store)
     if flags:
         Registry(ctx.project.state).record_gate(version, "rejected: " + "; ".join(flags), {"provenance": flags})
@@ -2362,14 +2386,36 @@ def version_propose(ctx: ToolContext, version: str) -> Any:
     return _refuse(srv.t_version_propose)(version)
 
 
+def _dataset_evidence(state: Path, version: str) -> list[str]:
+    """The datasets ``version`` has held-out evals on, under any name it is recorded under."""
+    from opentrain.evals.datasets import _records
+    from opentrain.evals.registry import Registry, version_of
+
+    if not (state / "models" / "registry.json").exists():
+        return []
+    names = Registry(state).names_map()
+    who = names.get(version, version)
+    return sorted({r["dataset"] for r in _records(state) if r.get("split") == "heldout"
+                   and (version_of(r, names) or r.get("target")) == who})
+
+
 def version_register(ctx: ToolContext, source: str, base_model: str | None = None, kind: str = "auto",
-                     dataset: str | None = None, data: list[str] | None = None) -> Any:
+                     dataset: str | None = None, data: list[str] | None = None,
+                     scored_as: list[str] | None = None) -> Any:
     from opentrain.kernel.tools.paths import guard, resolve
 
     files = [resolve(ctx.project, f) for f in data or []]
     for f in files:
         guard(ctx.project, f)
-    return _refuse(_server(ctx).t_version_register)(source, base_model, kind, dataset, [str(f) for f in files])
+    names = [str(n) for n in ([scored_as] if isinstance(scored_as, str) else scored_as or [])]
+    src = (source or "").strip()
+    here = resolve(ctx.project, src) if src and not src.startswith(("/vol/", "/adapters/", "modal-volume://",
+                                                                    "hf://", "http")) else None
+    if here is not None and here.is_dir():  # a folder in the project: a local adapter, registered as it is
+        guard(ctx.project, here)
+        names, src = [src, *names], str(here)
+    return _refuse(_server(ctx).t_version_register)(src, base_model, kind, dataset, [str(f) for f in files], names,
+                                                    ctx.session_id)
 
 
 def versions(ctx: ToolContext) -> Any:
@@ -2796,14 +2842,19 @@ def tools() -> list[Tool]:
           "Live and Runs with its log, progress and cost, job_stop ends the whole process group (and runs "
           "cancel_command, e.g. `modal app stop <app>`), its cost counts in the chat's spend, and you are told when "
           "it ends. A paid one (cost_usd or usd_per_hour) must be an approved plan step of kind `command`. Progress: "
+          "a line `OPENTRAIN_METRIC phase=<name> step=<n> total=<N>` it prints (with any other name=value numbers, "
+          "charted), shown under its phase; other step lines in its output are shown as text, not as steps done; or "
           "progress_regex on its log lines (two groups done/total, or one group with `total`), or progress_files, a "
           "glob of files it writes, with `total`. log_path: a file it writes its log to, shown live. cost_command: when "
           "the bill can be read (a gateway's usage, the provider's CLI), the real cost replaces the estimate. The "
           "command runs with known crashes turned off (FlashInfer's sampler, hub kernels); a Modal image your script "
           "builds does not inherit that, so give it `.env(...)` with the same settings. Any model kind on a GPU: "
           "give gpu (and image, pip, apt as it needs) and the command is your entry point run on Modal; OpenTrain "
-          "writes the Modal app, prices it, and you write only the script. Every job gets an output folder, $OT_OUT "
-          "(on Modal a volume folder; its small files come back here at the end). Write predictions there as "
+          "writes the Modal app, prices it, and you write only the script. That app runs detached: if this server "
+          "restarts it keeps running and is followed again; if Modal starts its container again (a lost worker), "
+          "you are told, $OT_ATTEMPT counts the starts and an entry that already ended is not run again. Every "
+          "job gets an output folder, $OT_OUT (on Modal a volume folder that keeps what earlier starts saved; its "
+          "small files come back here at the end). Write predictions there as "
           "predictions.jsonl, one {\"id\", \"answer\"} object a line per input item, for OpenTrain to score. "
           "Several jobs run at once; each one's end reaches you. Name its inputs and parent so the result traces "
           "back to its data and code.",
@@ -2819,6 +2870,9 @@ def tools() -> list[Tool]:
                                  "gave a time or money limit up front, or as a hang guard on unpaid work. Leave it "
                                  "out otherwise: paid work runs until the person says stop"},
              "cost_source": {"type": "string", "description": "who bills it (modal, litellm, openai…)"},
+             "method": {"type": "string", "description": "the training method the command runs, when it trains "
+                        "(sft, rl or grpo, opd, rejection…): its measured cost is kept with jobs of the same method, "
+                        "model and GPU"},
              "progress_regex": {"type": "string"}, "progress_files": {"type": "string"}, "total": {"type": "integer"},
              "attach_pid": {"type": "integer"}, "log_path": {"type": "string"}, "cancel_command": {"type": "string"},
              "output_dir": {"type": "string", "description": "where a training script saves its weights or adapter: "
@@ -2839,7 +2893,22 @@ def tools() -> list[Tool]:
                         "ids such as a Hugging Face dataset"},
              "parent": {"type": "string", "description": "the checkpoint it starts from ($OT_PARENT)"},
              "secrets": {"type": "array", "items": {"type": "string"}, "description": "on Modal: names of "
-                         "environment variables to pass into the container (HF_TOKEN always is)"}},
+                         "environment variables to pass into the container (HF_TOKEN always is)"},
+             "base_model": {"type": "string", "description": "on Modal: the model the script loads (a Hugging "
+                            "Face id; default: the filed recipe's base model). Its modeling code says which "
+                            "optional kernel packages (causal-conv1d, flash-linear-attention, mamba-ssm…) it can "
+                            "run its fast paths on; those are built once for the image's torch, CUDA and Python "
+                            "on a CPU container, kept on the volume and installed before the entry runs, as for "
+                            "the built-in trainer. Hub kernels stay off. job_status `kernels` says what was "
+                            "installed and what was not, and why"},
+             "kernels": {"type": "string", "enum": ["auto", "off", "refresh"], "description": "on Modal: the "
+                         "kernel check above. auto (default), off (none installed), refresh (rebuild at the newest "
+                         "releases)"},
+             "wake_on_metrics": {"type": "array", "items": {"type": "string"}, "description": "names whose new "
+                                 "values wake you while the job runs: OPENTRAIN_METRIC name=value lines, or the "
+                                 "metric of a {\"metric\": ..., \"value\": ...} result line; \"*\" for all. "
+                                 "Default: none wake you. Every such line is a job event either way, in "
+                                 "job_status `metric_events`"}},
             ["title"]), _job_command),
         T("job_stop", "Stop a job. A training job ends at its next step and keeps what it trained as a version, where "
           "its trainer can (else it is cancelled); keep: false cancels it outright and leaves no version.",
@@ -2857,15 +2926,20 @@ def tools() -> list[Tool]:
           permission=lambda a: [("promote", a["version"])], changes_state=True),
         T("versions", "Every model version, its gate decision, and what is live.", S(), versions),
         T("version_register", "Make weights trained outside OpenTrain a version, so dataset evals and the gate work "
-          "on them. source: a Hugging Face model (merged or not) or LoRA adapter (org/name), or a LoRA adapter on the "
-          "opentrain Modal volume (/vol/adapters/<name>). Checks it is there and records where it came from; an "
+          "on them. source: a Hugging Face model (merged or not) or LoRA adapter (org/name), a LoRA adapter on the "
+          "opentrain Modal volume (/vol/adapters/<name>), or a LoRA adapter folder on this machine (a path; served "
+          "from here, exported by copying it). Checks it is there and records where it came from; an "
           "adapter needs its base_model unless its adapter_config.json names it. data: the files it was trained on "
           "(what a job_command script read; rows with messages, or prompt and answer columns), kept with it so the "
           "gate checks held-out rows against them; without it the verdict says its training data is unknown. "
-          "Spends nothing.",
+          "scored_as: names these weights were already scored under (the label a practice or final eval by a "
+          "command used): those evals are recorded as this version's, so the gate, the comparison and the report "
+          "read them; a name belongs to one version. Weights already registered keep their version and get the "
+          "names. Spends nothing.",
           S({"source": {"type": "string"}, "base_model": {"type": "string"},
              "kind": {"type": "string", "enum": ["auto", "model", "adapter"]}, "dataset": {"type": "string"},
-             "data": {"type": "array", "items": {"type": "string"}}},
+             "data": {"type": "array", "items": {"type": "string"}},
+             "scored_as": {"type": "array", "items": {"type": "string"}}},
             ["source"]), version_register, changes_state=True),
         T("version_use", "Change what opentrain serve answers with: a version, 'current' (follow the gate) or "
           "'previous' (roll back).", S({"version": {"type": "string"}}, ["version"]), version_use,

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import types
+from pathlib import Path
 
+import opentrain
 from opentrain.kernel import prompt
 
 
@@ -42,7 +44,15 @@ def test_sections_that_do_not_apply_are_left_out(tmp_path, monkeypatch):
     gpu = prompt.build(_project(tmp_path / "g"))
     assert "is not a hang" in gpu and "modal container stop" in gpu
     assert len(plain) < len(prompt.DEFAULT)
-    assert len(prompt.DEFAULT) / 4 < 4800  # every section on: about 6.4k tokens before 2026-12-10
+    # every section on: about 6.4k tokens before 2026-12-10 (less the install path, whose length is the machine's)
+    assert (len(prompt.DEFAULT) - len(str(Path(opentrain.__file__).resolve().parent))) / 4 < 4800
+
+
+def test_the_prompt_says_where_the_running_opentrain_is():
+    """Round 7: the agent grepped the person's other checkout of OpenTrain for a gate message and read
+    and ran that copy, not the worktree the server ran from; nothing had said where the running code was."""
+    code = str(Path(opentrain.__file__).resolve().parent)
+    assert code in prompt.DEFAULT and code in prompt.build(known={})
 
 
 def test_the_prompt_is_the_same_turn_after_turn(tmp_path):

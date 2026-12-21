@@ -184,6 +184,21 @@ MODAL_APP_REF = re.compile(r"\b(ap-[A-Za-z0-9]{6,})\b|/deployed/([\w.-]+)")
 """How Modal names an app in what it prints: its id (``View run at .../ap-…``) or its deployed name
 (``.../deployed/<name>``)."""
 
+def own_work(app_id: str, name: str, reg: dict[str, dict[str, Any]]) -> bool:
+    """An app OpenTrain started for its own work, billed to the job that started it where it starts: a training or
+    eval app (registered under its id when it started, as another kind than a command's) or a model server
+    (recorded under its name when deployed). Told by those records, never by the app's name."""
+    entry = reg.get(app_id) or {}
+    if entry and entry.get("kind") != "command":
+        return True
+    from opentrain.recipes.backends import modal_backend as mb
+
+    try:
+        return name in {mb.app_name(base) for base in mb._deployments()}
+    except Exception:  # noqa: BLE001 - no deployments record: no server deployed from here
+        return False
+
+
 _watching: weakref.WeakSet[ModalWatch] = weakref.WeakSet()
 _watching_lock = threading.Lock()
 
@@ -193,23 +208,25 @@ class ModalWatch:
     call) is read before the command runs, and an app that appears while it runs is put down to the job when the
     job's own output names it (Modal prints the app's id or deployed name), or, when the output does not, only
     if no other job's watch was running when it appeared (else it could be either's, and it is billed to
-    neither). Never one another job claimed first. Apps named ``opentrain-*`` are OpenTrain's own and tracked
-    where they start. Only the Modal workspace and environment this process uses, and the watches of this
+    neither). Never one another job claimed first, nor one OpenTrain started for its own work (``own_work``). Only the Modal workspace and environment this process uses, and the watches of this
     process, are seen: an app a teammate starts in a shared workspace while one job runs alone is still put down
     to that job."""
 
     EVERY = 60.0
 
     def __init__(self, job_id: str, state_dir: str, usd_per_hour: float | None = None,
-                 log: Callable[[str], None] = lambda _: None):
+                 log: Callable[[str], None] = lambda _: None, on_claim: Callable[[list[str]], None] | None = None,
+                 meter: Any = None):
+        from opentrain.kernel.metering import Meter
+
         self.job_id, self.state_dir, self.usd_per_hour, self.log = job_id, state_dir, usd_per_hour, log
+        self.on_claim = on_claim  # told the apps claimed so far, as soon as one is (a restart then knows them)
         self.before: set[str] | None = None
         self.claimed: list[str] = []
         self.named: set[str] = set()  # app ids and deployed names the job's own output printed
         self.unsure: set[str] = set()  # apps that appeared while other jobs ran too
         self.checked = 0.0
-        self.busy_s = 0.0  # seconds, as sampled at each check, that an app it claimed had containers running
-        self.sampled_at: float | None = None
+        self.meter = meter or Meter()  # the claimed apps' containers, from Modal's own start times (kernel.metering)
 
     def start(self) -> ModalWatch:
         apps = _modal_apps()
@@ -238,12 +255,11 @@ class ModalWatch:
             return []
         self.checked = time.time()
         apps = _modal_apps() or []
-        self._sample(apps)
         reg = registry()
         new = []
         for a in apps:
             aid, name = a.get("app_id") or "", a.get("description") or ""
-            if not aid or aid in self.before or aid in self.claimed or name.startswith("opentrain-"):
+            if not aid or aid in self.before or aid in self.claimed or own_work(aid, name, reg):
                 continue
             if reg.get(aid, {}).get("job_id") not in (None, self.job_id):
                 continue  # another job's command started it
@@ -260,17 +276,13 @@ class ModalWatch:
                          usd_per_hour=self.usd_per_hour)
             self.log(f"Modal app {name or aid} [{aid}] was started by this job: `opentrain gpus` lists it, and its "
                      "real bill replaces the estimate")
+        for aid in new:
+            self.meter.add(aid)
+        if new and self.on_claim is not None:
+            self.on_claim(list(self.claimed))
+        if self.claimed:  # every container of every claimed app, from the start Modal reports for it
+            self.meter.sample()
         return new
-
-    def _sample(self, apps: list[dict[str, Any]]) -> None:
-        """Add the time since the last look to ``busy_s`` when an app this job claimed had containers running
-        (Modal's ``tasks``): what Modal bills, as near as a look a minute can tell."""
-        now = time.time()
-        if self.sampled_at is not None and self.claimed:
-            mine = [a for a in apps if a.get("app_id") in self.claimed]
-            if any(_tasks(a) > 0 for a in mine):
-                self.busy_s += now - self.sampled_at
-        self.sampled_at = now
 
     def finish(self) -> list[str]:
         """The job ended: claim what is left, and say which of its apps still run (leftovers until stopped)."""
@@ -645,7 +657,7 @@ def _modal_items(apps: list[dict[str, Any]], reg: dict[str, dict[str, Any]]) -> 
             extra["project"] = entry["state_dir"]
         item = Running("modal", "serving" if serving else ("command" if command else "training"),
                        a.get("app_id", ""), name, state, usd_per_hour=per_h, job_id=entry.get("job_id"),
-                       tracked=bool(entry), detail=detail, extra=extra)
+                       tracked=bool(entry) or (serving and name in by_name), detail=detail, extra=extra)
         if entry and not serving and _job_over(entry):
             item.orphan = True
             if command:

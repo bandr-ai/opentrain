@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
+import json
 import logging
 import re
 import shlex
@@ -23,7 +24,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from opentrain.kernel.failures import classify, clean, observe, smoke_note, smoke_result, track_steps, warnings
+from opentrain.kernel.failures import (
+    JobFailure,
+    classify,
+    clean,
+    observe,
+    smoke_note,
+    smoke_result,
+    track_steps,
+    warnings,
+)
 from opentrain.kernel.failures import note as failure_note
 
 log = logging.getLogger("opentrain.jobs")
@@ -33,8 +43,10 @@ POLL = 15.0
 WATCH = 60.0
 """Seconds between looks at a running local job for quiet failures (no output, a NaN loss)."""
 _LOSS = re.compile(r"\bloss\b['\"]?\s*[=:]\s*['\"]?(nan|[-+]?inf|[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?)", re.IGNORECASE)
-MEASURED = ("forecast_", "early_check", "loss_near_zero", "loss_flat")
+MEASURED = ("forecast_", "early_check")
 """Warning kinds that report what a run measured (its pace, its loss so far): information, never a nudge to stop."""
+PROVIDER = "provider_"
+"""Warning kinds for what the provider did to a job (Modal ran its function again in a new container): facts."""
 UNDER: contextvars.ContextVar[str | None] = contextvars.ContextVar("opentrain_job_under", default=None)
 """The job (a recipe ladder) starting jobs from this context: they report to it, not to the chat, while it runs."""
 
@@ -60,8 +72,54 @@ def fingerprint(command: str, cwd: Path) -> str:
     return h.hexdigest()[:16]
 
 
+def call_fingerprint(project: Any, extra: str | None = None) -> str | None:
+    """What the tool call now running gives a job as its input: the tool, every argument it was called with, and
+    the content of every file an argument names (``fingerprint``, under the project's folder), plus ``extra`` (what
+    a call site adds, such as a command's files under its own workdir). ``extra`` outside a tool call."""
+    from opentrain.kernel.plan import CALL
+
+    call = CALL.get()
+    if call is None or not call.tool:
+        return extra
+    cwd = Path(project.directory)
+    h = hashlib.sha256(json.dumps({"tool": call.tool, "args": call.args}, sort_keys=True, default=str).encode())
+
+    def files(v: Any) -> None:
+        if isinstance(v, str) and len(v) < 20_000:  # a path, a command, a script line: not a pasted body
+            h.update(fingerprint(v, cwd).encode())
+        elif isinstance(v, dict):
+            for x in v.values():
+                files(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                files(x)
+
+    files(call.args)
+    h.update((extra or "").encode())
+    return h.hexdigest()[:16]
+
+
 class JobCancelled(Exception):
     pass
+
+
+PRE_RESTART = "pre-restart record"
+"""``job["seen"]["by"]`` for a job not looked at since the server came back: what it says is from before."""
+
+
+def seen_line(j: dict[str, Any]) -> str | None:
+    """Who last saw a job that is not over in the state it shows, and when: "last seen running at 19:47:30
+    (pre-restart record); not checked since the restart". None when nothing recorded it."""
+    seen = j.get("seen") if isinstance(j, dict) else None
+    if not isinstance(seen, dict) or j.get("state") in TERMINAL:
+        return None
+    at = seen.get("at")
+    when = time.strftime("%H:%M:%S", time.localtime(float(at))) if isinstance(at, (int, float)) else "an unknown time"
+    what = seen.get("state") or j.get("state")
+    by = seen.get("by") or "unknown"
+    if by == PRE_RESTART:
+        return f"last seen {what} at {when}, before the server restarted; not checked since the restart"
+    return f"seen {what} by the {by} at {when}" + (f" ({seen['said']})" if seen.get("said") else "")
 
 
 class JobContext:
@@ -70,6 +128,8 @@ class JobContext:
     def __init__(self, jobs: Jobs, job_id: str):
         self.jobs, self.job_id = jobs, job_id
         self.cancel_event = threading.Event()
+        # the server is going away: a follower stops following and leaves the work running (``park``); never a cancel
+        self.detach_event = threading.Event()
         self.stopped: str | None = None  # why the job stopped itself (its timeout, a failed check): it failed
         self.cancelled_by: str | None = None  # who cancelled it: the person, the agent
         self.quiet = False  # cancelled without telling its chat (the person stopped the whole chat)
@@ -141,8 +201,12 @@ class JobContext:
         """Tell the agent once (per kind) that the job is heading somewhere it should know about."""
         self.jobs.say_warnings(self.job_id, self.jobs.get(self.job_id), [{"kind": kind, "text": text}])
 
-    def log(self, line: str) -> None:
-        self.jobs.append_log(self.job_id, line)
+    def log(self, line: str, own: bool = False) -> None:
+        """A line of the job's output; ``own``: OpenTrain's own note about the job (``Jobs.append_log``)."""
+        if own:
+            self.jobs.append_log(self.job_id, line, own=True)
+        else:
+            self.jobs.append_log(self.job_id, line)
 
     def cost(self, usd: float, source: str = "estimate", final: bool = False) -> None:
         """What the job has spent so far, shown with the job, and where the figure comes from. Past its estimate
@@ -161,15 +225,19 @@ class JobContext:
         """Extra facts on the job record (which model server it used, for its bill)."""
         self.jobs.store.update("job", self.job_id, fields)
 
-    def meter(self, usd_per_second: float) -> Any:
-        """Keep the job's cost current while it runs: GPU time so far at ``usd_per_second``. Returns a
-        function that stops the meter."""
+    def meter(self, usd_per_second: float | Callable[[], tuple[float, str] | None]) -> Any:
+        """Keep the job's cost current while it runs: GPU time so far at ``usd_per_second``, or what a function
+        says it has cost so far and where that figure comes from (None: nothing to show yet). Returns a function
+        that stops the meter."""
         stop = threading.Event()
         t0 = time.time()
 
         def tick() -> None:
-            while not stop.wait(20):
-                self.cost(usd_per_second * (time.time() - t0))
+            while not stop.wait(20) and not self.detach_event.is_set():
+                if not callable(usd_per_second):
+                    self.cost(usd_per_second * (time.time() - t0))
+                elif (got := usd_per_second()) is not None:
+                    self.cost(*got)
 
         threading.Thread(target=tick, daemon=True).start()
         return stop.set
@@ -177,6 +245,18 @@ class JobContext:
     def check(self) -> None:
         if self.cancel_event.is_set():
             raise JobCancelled()
+
+    def park(self) -> None:
+        """The server is shutting down (``Jobs.close``): stop following here and leave the work running, on the
+        provider or as a local process, for the next server to follow (``Jobs._resume``). Never returns: nothing
+        after it (booking, a final state, a stop) may run, since the work did not end and the store is closing."""
+        while True:
+            time.sleep(3600)
+
+    def follow_point(self) -> None:
+        """Where a follower loop checks the server's shutdown: parks on it (``park``)."""
+        if self.detach_event.is_set():
+            self.park()
 
 
 class Jobs:
@@ -189,12 +269,24 @@ class Jobs:
         self._closed = False
         self.moved: dict[str, float] = {}  # when each running local job last wrote a line or moved
         self.watch_every = WATCH
+        # what this start found and did, as facts: the restart reminder is built from it (``restart_report``)
+        self.restart_report: dict[str, Any] = {"at": _now(), "followed": [], "stopped": [], "failed": []}
+        adopted: set[int] = set()
         for j in self.store.find("job"):  # resume: local jobs died with the process; backend jobs go on
             if j["state"] in TERMINAL:
                 continue
+            # what the record says is from before the restart until someone looks again (the provider, the process)
+            self.store.update("job", j["id"], {"seen": self._seen_before(j)})
             if j.get("backend_job"):
                 self._schedule_poll(j["id"])
+                self.restart_report["followed"].append({"job": j["id"], "title": j.get("title"),
+                                                        "how": f"its trainer ({j.get('backend')}) is asked again"})
             elif self._resume(j):
+                if isinstance(j.get("pid"), int):
+                    adopted.add(int(j["pid"]))
+                how = ("its work on the provider is asked about again" if j.get("provider_ref") or j.get("run_key")
+                       else f"its local process {j.get('pid')} is followed again")
+                self.restart_report["followed"].append({"job": j["id"], "title": j.get("title"), "how": how})
                 continue
             else:
                 if exp := j.get("experiment"):
@@ -202,10 +294,42 @@ class Jobs:
 
                     finish(exp)
                     self.store.update("job", j["id"], {"experiment": exp})
-                self.store.update("job", j["id"], {"state": "failed", "error": "the server restarted during the job",
+                note = (self.store.get("job", j["id"]) or {}).get("restart_note")  # what the provider said of it
+                self.store.update("job", j["id"], {"state": "failed", "error": "the server restarted during the job"
+                                                   + (f"; {note}" if note else ""),
                                                    "time": {"ended": _now()}, **self._settle_holds(j)})
+                self.restart_report["failed"].append({"job": j["id"], "title": j.get("title"), "why": (
+                    note or "its work ran inside the server process, which a restart ends")})
                 if j.get("kind") == "subagent":
                     self._subagent_cut(j)
+        self._sweep_procs(adopted)
+
+    @staticmethod
+    def _seen_before(j: dict[str, Any]) -> dict[str, Any]:
+        """``seen`` for a job the restart found not over: what its record says, and the last time anything
+        recorded it (a provider look, a local process check, its last log line), from before the restart."""
+        prior = j.get("seen") if isinstance(j.get("seen"), dict) else {}
+        at = prior.get("at") or (j.get("provider_state") or {}).get("at") or (j.get("time") or {}).get("started")
+        return {"by": PRE_RESTART, "at": at, "state": j.get("state"),
+                **({"before": {k: prior[k] for k in ("by", "at") if k in prior}} if prior.get("by") else {})}
+
+    def _sweep_procs(self, adopted: set[int]) -> None:
+        """Processes an earlier server started and recorded (``kernel.procs``) that no job here follows again are
+        stopped, their whole group; each is said in the restart report and on the job that owned it."""
+        from opentrain.kernel import procs
+
+        try:
+            done = procs.sweep(self.project.state, lambda rec: int(rec["pid"]) in adopted)
+        except Exception:  # noqa: BLE001 - a broken record must not stop the server starting
+            log.exception("could not sweep the processes an earlier server started")
+            return
+        for fact in done["stopped"]:
+            self.restart_report["stopped"].append(fact)
+            owner = fact.get("owner")
+            j = self.store.get("job", owner) if owner else None
+            if j is not None:
+                self.store.update("job", owner, {"stopped_at_restart": {k: fact.get(k) for k in ("pid", "ran_s",
+                                                                                                  "what")}})
 
     def _subagent_cut(self, j: dict[str, Any]) -> None:
         """A subagent the restart cut: its chat is told (queued, so the restart wakes it) with the session that
@@ -230,7 +354,8 @@ class Jobs:
     def _settle_holds(self, j: dict[str, Any]) -> dict[str, Any]:
         """A local job ended by a restart leaves no hold open: what it reserved inside (serving, sampling
         attempts) is settled at what it held, the most it could have spent, since what it used is unknown.
-        A command's own reservation is settled at its estimate once its process ran, else given back."""
+        A command's own reservation is booked at what it ran up to the restart once its process ran
+        (``cost.book``: its metered containers, else its run time to its log's last line), else given back."""
         try:
             from opentrain.kernel.spend import Ledger
 
@@ -238,10 +363,15 @@ class Jobs:
             held = ledger.settle_job(j["id"])
             if rid := j.get("reservation"):
                 if j.get("pid"):
-                    ledger.settle(rid, float(j.get("estimate_usd") or 0.0))
-                    held += float(j.get("estimate_usd") or 0.0)
-                else:
-                    ledger.release(rid)
+                    from opentrain.kernel import cost
+
+                    p = self.dir / f"{j['id']}.log"
+                    to = p.stat().st_mtime if p.exists() else time.time()
+                    usd, kind, how = cost.book(self.project, j["id"], accrued=cost.accrued(
+                        j, to, "to its log's last line before the restart"))
+                    self.append_log(j["id"], f"booked ${usd:.2f} after the restart ({kind}): {how}")
+                    return {"cost_usd": round(held + usd, 4)}
+                ledger.release(rid)
         except Exception:  # noqa: BLE001 - a broken Trainfile must not stop the server starting
             log.exception("could not settle the spend held by job %s", j["id"])
             return {}
@@ -319,16 +449,21 @@ class Jobs:
         out = self.store.find("job", session_id=session_id, newest_first=True)
         return [j for j in out if not active or j["state"] not in TERMINAL]
 
-    def append_log(self, job_id: str, line: str) -> None:
-        from opentrain.kernel.failures import clean_line
+    def append_log(self, job_id: str, line: str, own: bool = False) -> None:
+        """One line of a job's log. ``own``: OpenTrain's own line about the job (a warning, a note), marked with
+        ``failures.OWN`` so it is never read as the job's output: not as evidence of why it failed, not as the job
+        moving."""
+        from opentrain.kernel.failures import OWN, clean_line
 
         line = clean_line(line.rstrip("\n"))
         if line is None:  # only terminal decoration (a box border, an empty redraw)
             return
+        if own:
+            line = OWN + line
         self.dir.mkdir(parents=True, exist_ok=True)
         with open(self.dir / f"{job_id}.log", "a") as f:
             f.write(line + "\n")
-        if job_id in self.moved:
+        if job_id in self.moved and not own:
             self.moved[job_id] = time.time()
 
     def logs(self, job_id: str, tail: int = 200) -> list[str]:
@@ -351,7 +486,10 @@ class Jobs:
                     run_id: str | None = None, summarize: Callable[[Any], str] | None = None,
                     job_id: str | None = None, fingerprint: str | None = None) -> dict[str, Any]:
         """Run ``fn`` in a thread as a job. ``job_id`` carries on an existing job's record (after a restart).
-        ``fingerprint``: what the job runs (a command and the scripts it names), when the title does not say it all."""
+        ``fingerprint``: what a call site adds to the job's input; the input itself is always the tool call's
+        arguments and the files they name (``call_fingerprint``), so a changed command or script is a new input."""
+        if not job_id:
+            fingerprint = call_fingerprint(self.project, fingerprint)
         if not job_id and session_id:
             self._refuse_repeat(session_id, kind, title, fingerprint)
         if job_id:
@@ -379,15 +517,37 @@ class Jobs:
                 except Exception:  # noqa: BLE001 - a failed look is tried again next time
                     log.exception("watching job %s failed", job["id"])
 
+        used: set[str] = set()
+        used_lock = threading.Lock()
+
+        def served(app: str) -> None:
+            """A model server the job sends requests to: recorded on the job when first used (a restart keeps it),
+            so its bill is split among the jobs that used it."""
+            with used_lock:
+                if app in used:
+                    return
+                used.add(app)
+                j = self.store.get("job", job["id"]) or {}
+                self.store.update("job", job["id"], {"serving_apps": sorted(used),
+                                                     **({} if j.get("serving_app") else {"serving_app": app})})
+
         def work() -> None:
-            from opentrain.kernel.progress import Cancelled, observing, reporting, serving_notes, working_for
+            from opentrain.kernel.progress import (
+                Cancelled,
+                observing,
+                reporting,
+                serving_apps,
+                serving_notes,
+                working_for,
+            )
 
             servers: list[str] = []
+            raised = None  # a failure OpenTrain raised itself (failures.JobFailure): stored as raised
             try:
                 # deep waits (a GPU starting) can see a cancel; servers it used are named at the end; what the
                 # job records (attempts, scores) belongs to its chat
                 with (reporting(ctx.log, ctx.cancel_event.is_set), serving_notes() as servers,
-                      working_for(session_id, job["id"]), observing(ctx.observe)):
+                      working_for(session_id, job["id"]), observing(ctx.observe), serving_apps(served)):
                     result = fn(ctx)
                 state, err = "succeeded", None
             except (JobCancelled, Cancelled):
@@ -399,8 +559,10 @@ class Jobs:
                 from opentrain.app import telemetry
 
                 telemetry.exception("job", exc)
-                self.append_log(job["id"], traceback.format_exc())
+                for tb_line in traceback.format_exc().splitlines():  # OpenTrain's own frames: never evidence
+                    self.append_log(job["id"], tb_line, own=True)
                 result, state, err = None, "failed", f"{type(exc).__name__}: {exc}"
+                raised = exc if isinstance(exc, JobFailure) else None
             finally:
                 self.contexts.pop(job["id"], None)
                 self.moved.pop(job["id"], None)
@@ -417,9 +579,10 @@ class Jobs:
                 if why := nothing_graded({**self.get(job["id"]), "result": _jsonable(result)}):
                     state, err = "failed", why
             for line in servers:  # never end a job silent about a GPU that is still up
-                self.append_log(job["id"], line)
+                self.append_log(job["id"], line, own=True)
             cost = result.get("cost_usd") if isinstance(result, dict) else None
-            failure = classify(self.logs(job["id"]), err) if state == "failed" else None
+            failure = None if state != "failed" else (raised.record(kind) if raised is not None
+                                                       else classify(self.logs(job["id"]), err, job_kind=kind))
             self.store.update("job", job["id"], {"state": state, "result": _jsonable(result), "error": err,
                                                  "progress": 1.0 if state == "succeeded" else None,
                                                  **({"cost_usd": cost} if isinstance(cost, (int, float)) else {}),
@@ -541,6 +704,10 @@ class Jobs:
         if (st.get("progress") != j.get("progress") or patch.get("loss") not in (None, j.get("loss"))
                 or (clock or {}).get("last") != (j.get("steps_seen") or {}).get("last")):
             patch["moved_at"] = now
+        if st.get("provider_events"):  # what the provider did to it: kept on the job, and the chat is told once each
+            patch["provider_events"] = list(st["provider_events"])
+            self.say_warnings(job_id, {**j, **patch}, provider_warnings(st["provider_events"]))
+            j = self.get(job_id)
         if st["state"] not in TERMINAL:
             self._warn(job_id, {**j, **patch}, st, now)
         if st["state"] in TERMINAL:
@@ -552,7 +719,7 @@ class Jobs:
                 patch["error" if st["state"] != "succeeded" else "detail"] = (
                     f"{st['why']}" + ("" if st["state"] != "succeeded" else f" · {st.get('detail') or ''}"))
             if st["state"] == "failed":
-                patch["failure"] = classify(self.logs(job_id), patch.get("error"))
+                patch["failure"] = classify(self.logs(job_id), patch.get("error"), job_kind=j.get("kind"))
             if j.get("smoke"):
                 patch["smoke_result"] = smoke_result({**j, **patch}, st)
                 if patch["smoke_result"].get("passed") and j.get("framework"):  # a researched framework proved
@@ -594,7 +761,7 @@ class Jobs:
         said = set(j.get("warned") or [])
         new = [w for w in found if w["kind"] not in said]
         for w in new:
-            self.append_log(job_id, f"warning: {w['text']}")
+            self.append_log(job_id, f"warning: {w['text']}", own=True)
             self.store.publish("job.warning", {"id": job_id, "session_id": j.get("session_id"),
                                                **{k: v for k, v in w.items() if k != "total_s"}})
         if new:
@@ -607,6 +774,10 @@ class Jobs:
                 tail = ""
             money = all(w["kind"].startswith(("over_estimate", "over_time", "plan_step_over")) for w in new)
             measured = all(w["kind"].startswith(MEASURED) for w in new)
+            if all(w["kind"].startswith(PROVIDER) for w in new):  # what the provider did: said as it was seen
+                self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}): "
+                              + "; ".join(w["text"] for w in new) + "." + (f" Last log lines:\n{tail}" if tail else ""))
+                return
             if all(w["kind"] == "remote_up" for w in new):  # the command is done; only what it left up bills
                 self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}): "
                               + "; ".join(w["text"] for w in new) + ". Stop it once it is no longer needed; tell "
@@ -710,14 +881,11 @@ class Jobs:
         if j["state"] == "succeeded" and (where := weights_line(self.project.state, j.get("result"), j.get("version"))):
             lines.append(where)
         if j.get("cost_usd"):
-            guess = ""
-            if j.get("cost_source") == "estimate":  # a fixed figure with nothing measuring it is the whole estimate
-                fixed = (j.get("estimate_usd") and not j.get("usd_per_hour") and not j.get("cost_command")
-                         and not j.get("expected_minutes"))
-                guess = " (an estimate" + (": nothing measured it, so the whole estimate is counted" if fixed else
-                                           ": its run time at a GPU price; the provider's bill replaces it once it "
-                                           "can be read") + ")"
-            lines.append(f"Cost: ${j['cost_usd']:.2f}{guess}")
+            from opentrain.kernel import cost
+
+            rec = cost.record(j)
+            kind = cost.booked(rec)[1]
+            lines.append(f"Cost: ${j['cost_usd']:.2f}" + (f" ({kind}: {cost.how(rec, kind)})" if j.get("cost") else ""))
         lines += self._cost_lines(j)
         if (self.store.get("session", sid).get("metadata") or {}).get("outside"):
             # an outside agent (opentrain mcp) waits with job_wait; record the result, wake no model
@@ -770,12 +938,31 @@ class Jobs:
         return out
 
     def close(self) -> None:
+        """The server is going away. Shutdown is a detach, never a cancel: every running job's follower stops
+        following and leaves its work running (on a provider, or as a local process writing to its own file), noted
+        with ``detached_at``; the next server follows it again. Only an explicit stop (the person, the agent, a
+        timeout) runs a job's stop. In-process work ends with the process, as on a crash, and the next server says
+        so."""
         self._closed = True
         for t in self.pollers.values():
             t.cancel()
-        for ctx in self.contexts.values():
-            ctx.cancelled_by = "the server shutting down"
-            ctx.cancel_event.set()
+        now = _now()
+        for job_id, ctx in list(self.contexts.items()):
+            ctx.detach_event.set()
+            try:
+                self.store.update("job", job_id, {"detached_at": now})
+            except Exception:  # noqa: BLE001 - a closing store loses only the note
+                log.debug("could not note the detach of %s", job_id, exc_info=True)
+
+
+def provider_warnings(events: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """One warning per event the provider reported on a job (``provider_events``), each said once."""
+    out = []
+    for i, e in enumerate(events or []):
+        text = str(e.get("text") or e.get("line") or e.get("kind") or "").strip()
+        if text:
+            out.append({"kind": f"{PROVIDER}{i}", "text": f"the provider reported: {text}"})
+    return out
 
 
 def with_release(project: Any, j: dict[str, Any]) -> dict[str, Any]:

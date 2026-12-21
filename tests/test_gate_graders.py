@@ -62,6 +62,21 @@ def test_a_clear_paired_gain_on_enough_rows_promotes(tmp_path, monkeypatch):
     assert d["promote"] and d["rows"] == 40 and d["gain_interval"][0] > 0
 
 
+def test_rows_the_version_learned_from_are_left_out_and_the_rest_decides(tmp_path, monkeypatch):
+    """R7 trl: 22 of 243 sealed rows overlapped v3's training; the gate refused the whole test after the final was
+    spent, though the clean rows could decide."""
+    ds = _rows(tmp_path, "d", 40)
+    _model(monkeypatch, lambda n: n < 10)
+    evals.run(tmp_path, tmp_path, "d", "base")
+    _model(monkeypatch, lambda n: n < 30)
+    evals.run(tmp_path, tmp_path, "d", "cand")
+    ids = [r["id"] for r in ds.heldout_rows("d")]
+    d = evals.decide(tmp_path, "d", "cand", "base", exclude=ids[:1])
+    assert d["promote"] and d["rows"] == 39 and d["excluded"] == 1
+    d = evals.decide(tmp_path, "d", "cand", "base", exclude=ids[:35])
+    assert not d["promote"] and any("only 5 held-out rows" in r for r in d["reasons"])
+
+
 def test_the_gate_refuses_evals_made_with_other_inference_settings(tmp_path, monkeypatch):
     """Baseline at 2048 tokens, thinking off; candidate at 9999, thinking on: not a comparison. (A seal made
     before the settings were recorded with it: a new seal refuses the second setting outright, below.)"""

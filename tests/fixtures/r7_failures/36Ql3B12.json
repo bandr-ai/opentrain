@@ -1,0 +1,24 @@
+{
+ "job": "36Ql3B12",
+ "run": "trl",
+ "job_kind": "eval",
+ "stored_kind": "hub_kernels",
+ "error": "FrozenError: trl-1.18.2-eval changed since it was frozen as test_d258ad7d62f8 (its rows, grader, system prompt or settings no longer match the hash), so scores on it would measure something else. A changed test is a new dataset frozen with replaces=test_d258ad7d62f8",
+ "log": [
+  "Traceback (most recent call last):",
+  "  File \"/work/opentrain/src/opentrain/kernel/jobs.py\", line 429, in work",
+  "    result = fn(ctx)",
+  "  File \"/work/opentrain/src/opentrain/kernel/tools/data.py\", line 907, in work",
+  "    rec = run(state, directory, name, model, split=split, limit=limit, ids=ids, judge_model=judge,",
+  "              admitted=admitted, meter=meter,  # each row is recorded before it runs and settled after: none goes unrecorded",
+  "              progress=lambda d, n: job.progress(d / n, f\"{d}/{n} rows done\"), batched=batched,",
+  "              cancelled=lambda: job.cancel_event.is_set(), session_id=ctx.session_id, serve_gpus=sg)",
+  "  File \"/work/opentrain/src/opentrain/evals/datasets.py\", line 339, in run",
+  "    test = frozen.check_unchanged(state, directory, dataset)",
+  "  File \"/work/opentrain/src/opentrain/evals/frozen.py\", line 307, in check_unchanged",
+  "    raise FrozenError(f\"{dataset} changed since it was frozen as {t['id']} (its rows, grader, system prompt or \"",
+  "                      \"settings no longer match the hash), so scores on it would measure something else. A \"",
+  "                      f\"changed test is a new dataset frozen with replaces={t['id']}\")",
+  "opentrain.evals.frozen.FrozenError: trl-1.18.2-eval changed since it was frozen as test_d258ad7d62f8 (its rows, grader, system prompt or settings no longer match the hash), so scores on it would measure something else. A changed test is a new dataset frozen with replaces=test_d258ad7d62f8"
+ ]
+}

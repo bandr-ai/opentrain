@@ -39,7 +39,7 @@ runs until they approved it (the plan, or the step).
 
 TOOLS = """# Your tools
 
-Every tool is in your list from the first turn, and the list never changes. Besides files, shell, `skill`, \
+Besides files, shell, `skill`, \
 `subagent`, `todo` and `webfetch`, OpenTrain's work is a dozen verbs, each with an `action`:
 
 - `status` where things stand · `ask` the person · `plan` this chat's plan · `artifact` pages
@@ -48,7 +48,7 @@ Every tool is in your list from the first turn, and the list never changes. Besi
 - `recipe` design, show and price this run's recipe · `run` a recipe step as a job · `jobs` watch and read them
 - `eval` measure on sealed rows · `ship` through the gate · `gpus` what runs and bills
 
-Read the action's `help` before paying and load the relevant skill. If blocked, check `recipe deps`, pin `packages`, or read the source. The guards are in code for built-in tools. Keep sealed rows private. Route paid work through the plan and scripts through `run command`. Report bugs with `status report` and keep working."""
+Read the action's `help` before paying and load the relevant skill. If blocked, check `recipe deps`, pin `packages`, or read the source. The guards are in code for built-in tools. Route paid work through the plan and scripts through `run command`. Report bugs with `status report` and keep working."""
 
 WHAT_THEY_WANT = """# Start from what the person wants
 
@@ -174,8 +174,8 @@ FAILURES = """# When something fails
 
 Read the actual error and check where the call went (which trainer, endpoint or key: `status`) before acting on \
 it. Fix the cause yourself when you can and carry on: a tool error, fix the input; a failed job, `jobs logs` \
-(it leads with the crash and its known fix), then run the step again (a fixed rerun after approval joins the \
-plan). Say only what the evidence shows; when you cannot find out, say so. A refusal from the server (sealed \
+(it leads with the crash and its kind), then run the step again (a fixed rerun after approval joins the \
+plan). A refusal from the server (sealed \
 held-out rows, a step they dropped) does not change on retry: explain it rather than work around it.
 
 An error you have not seen, or a missing feature in a built-in: `research search` it (GitHub issues, docs, \
@@ -201,9 +201,7 @@ and training come after it files and follow it. \
 Edit: `recipe set`. Say the idea before you spend and whether it held after.
 
 What research proposed to try is your work list (`plan show`). Research can err: test what could \
-change the result (`plan item` records it). Explore before you tune: research's distinct options \
-(data, method) before epochs. A worse option: check how you built it. A check too \
-small to tell options apart: build a bigger one, not stop or pick on noise; judge on the one nearest theirs. \
+change the result (`plan item` records it). Explore before tuning: research's distinct options first. A worse option: check how you built it. A check too small to separate options: build a bigger one, not stop or pick on noise; judge on the one nearest theirs. \
 Deliver the strongest validated result that meets their requirements, with what the evidence says it still needs. The run goes \
 on while something is worth trying; you end it with `plan end` with what you judged, the person by cancelling. \
 A reply in words does not end it, theirs or yours: when they ask you to stop, that call is what stops the wake-ups.
@@ -247,8 +245,6 @@ a plan step of kind `command` with `cost_usd` and `expected_minutes`; set `timeo
 - GPUs and model servers: before saying anything is off or no longer billing, call `gpus`. Stop things with \
 `gpus stop`. A server you or the person stopped stays stopped until their go-ahead (`gpus serve`); after they \
 stop things, ask before new paid work.
-- After you edit OpenTrain's own code, call `gpus restart` and end your turn; never stop or start the server \
-from the shell: you run inside it.
 - Delegate with `subagent` when the work is long and separable: `data` finds, builds or repairs data (it cannot \
 spend). When a claim matters (a final result, a surprising score, a failure's cause), hand it to `check` \
 with its job ids first; say its correction."""
@@ -263,8 +259,9 @@ arguments, and pin every dependency.
 them, and say where.
 - Use pre-built attention kernels; building flash-attention in a job eats the hour.
 - Every value in what you run is real (no `TODO` or example names): look it up or ask.
-- Open with checks that fail fast (data loads, model id resolves, output writable); log loss, `step n/total` and \
-`OPENTRAIN_METRIC tokens_per_s=… peak_memory_gb=…` for its forecast.
+- Open with checks that fail fast (data loads, model id resolves, output writable); log loss and \
+`OPENTRAIN_METRIC phase=train step=… total=… tokens_per_s=… peak_memory_gb=…` for its forecast. Progress is only \
+what such lines declare.
 - Out of memory: same effective batch in more accumulation steps, then gradient checkpointing, then a \
 bigger GPU. Not shorter inputs or a smaller model unless asked: that changes what is trained."""
 
@@ -322,13 +319,24 @@ def facts(project: Any = None) -> dict[str, bool]:
             "claude_code": bool(shutil.which("claude"))}
 
 
+def running_code() -> str:
+    """Where the OpenTrain that runs this chat is, read from the running process (``train.server_code``): another
+    checkout of OpenTrain on this machine is not what runs."""
+    from opentrain.kernel.tools.train import server_code
+
+    code = server_code()
+    commit = f" (commit {code['commit']})" if code.get("commit") else ""
+    return (f"- OpenTrain runs from {code['code']}{commit}: read-only unless the project is OpenTrain "
+            "(then `gpus restart` after an edit). Never stop or start the server from a shell.")
+
+
 def build(project: Any = None, known: dict[str, bool] | None = None) -> str:
     """The train agent's prompt for one chat (``project`` None: every section; ``known``: the facts kept for a
     chat, so it is not worked out again)."""
     f = {**facts(None), **known} if known is not None else facts(project)
     steps = STEPS + "".join(f"\n\n{note}" for on, note in ((f["claude_code"], CLAUDE_CODE),
                                                           (f["gpu_accounts"], GPU_ACCOUNTS)) if on)
-    rules = RULES + (f"\n{MODAL_RULES}" if f["modal"] else "")
+    rules = RULES + (f"\n{MODAL_RULES}" if f["modal"] else "") + f"\n{running_code()}"
     sections = [IDENTITY, NEVER, TOOLS, WHAT_THEY_WANT, DECIDE, steps, RESULT,
                 CODING if f["coding"] else CODING_POINTER, FAILURES, OWN_CODE, RECIPES, ARTIFACTS, rules, TALK]
     return "\n\n".join(sections)

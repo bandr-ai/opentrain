@@ -1,9 +1,17 @@
-"""Why a job failed, what to do about it, and what a smoke run measured.
+"""Why a job failed, what that kind of failure means, and what a smoke run measured.
 
-A failed training, sampling or eval job is read once, from its own error and then its log: a known crash,
-out-of-memory or a refusal anywhere names the kind of failure (a later "step 503" or a retry warning does not hide
-it); otherwise the newest line that matches a known sign does. Each kind has one fixed note (what to look at or change). Nothing here guesses past the evidence: a log that
-matches no sign is ``other``, with the generic note.
+A failed training, sampling or eval job is read once, from its own error and then its log, never from what
+OpenTrain itself wrote into that log (lines that start with ``OWN``: its warnings, forecasts and notes). In the
+error, a known crash, out-of-memory, a kill or a refusal anywhere names the kind of failure; otherwise the newest
+line that matches a known sign does; only exception lines and plain output are read, never a traceback's frame
+lines (paths, function names, line numbers) or the source under them. A failure OpenTrain raises itself (a restart
+that lost a job, a predict command that timed out, a frozen test that changed) is a ``JobFailure`` with its kind
+and facts, stored as raised and never read back from text. In the log, a traceback is the evidence when there is one: the kind comes
+from the last traceback alone (its exception line first), so a library's name or a setting printed elsewhere in
+the log cannot outrank the exception the job died of. A log with no traceback is read like the error. Nothing
+here guesses past the evidence: what matches no sign is ``unknown``, with the last traceback quoted as it was
+printed. Each kind carries one note (``ABOUT``) of facts: what that error means and what changes it, never one
+prescribed next step.
 
 ``SMOKE_STEPS``: a smoke run is the real run with only its length cut (same GPU, batch and sequence length),
 so out-of-memory, a bad column or a wrong package shows in a few cents instead of a full run. After failed full
@@ -23,6 +31,11 @@ SMOKE_STEPS = 5
 QUIET_MINUTES = 15
 """A running job with no new step, loss or progress for this long gets a warning."""
 
+OWN = "[opentrain] "
+"""The start of every line OpenTrain itself writes into a job's log (its warnings, forecasts, notes on the
+servers it used): what OpenTrain said about the job, never evidence of why the job failed (``classify`` skips
+them)."""
+
 SAFE_ENV = {"VLLM_USE_FLASHINFER_SAMPLER": "0", "USE_HUB_KERNELS": "0", "HF_HUB_DISABLE_KERNELS": "1"}
 """Known crashes turned off: FlashInfer's sampler (its JIT compile crashed vLLM at start on Modal GPUs) and
 Hugging Face "hub kernels" (rate-limited or refused as untrusted at model load). OpenTrain's own images set these
@@ -33,18 +46,35 @@ SAFE_ENV_CODE = ".env(" + repr(SAFE_ENV) + ")"
 _HTTP = r"(?:HTTP(?:/[\d.]+| ?Error)?|status(?: code)?|response|error(?: code)?|returned|got)\W{0,3}"
 """HTTP status codes count only in an HTTP context: "step 401/500" or "checkpoint at step 503" is not a status."""
 
-# The kinds in DECISIVE win wherever they appear (error first, then log); otherwise the newest matching line wins.
-# Within a line, and among decisive kinds, the first kind listed here does. Patterns are case-insensitive.
+_LOST_WORKER = r"Worker disappeared|inputs? will be re-?scheduled|preempt|worker (?:died|lost)"
+"""A provider's own words for a worker it lost or took back (Modal: "Worker disappeared, in-progress inputs will be
+re-scheduled"): the provider's lifecycle, not the job's code."""
+
+# The kinds in DECISIVE win wherever they appear in the error, or in a traceback; otherwise the newest matching line
+# wins. Within a line, and among decisive kinds, the first kind listed here does. Patterns are case-insensitive.
 SIGNS: list[tuple[str, str]] = [
     ("ungraded", r"nothing was graded"),
-    # known crashes with a known fix: listed first so they win over the generic kinds below
+    # out of memory in the forms the error itself takes (not the word "OOM" or "memory limit" in any line)
+    ("oom", r"CUDA out of memory|\w*OutOfMemoryError|\bMemoryError\b|CUBLAS_STATUS_ALLOC_FAILED|"
+            r"(?:error|failed)\b.{0,80}\bout of memory|Out of memory: Killed process|\boom[-_ ]?kill|"
+            r"(?:killed|terminated|exit(?:ed)? (?:with )?code 137)\b.{0,80}\b(?:out[- ]of[- ]memory|OOM|memory limit)|"
+            r"(?:out[- ]of[- ]memory|\bOOM|memory limit)\b.{0,80}\b(?:killed|terminated|exit(?:ed)? (?:with )?code 137)|"
+            r"exceeded (?:its |the )?memory limit|memory limit exceeded"),
+    # known crashes with a known cause: listed before the generic kinds below
     ("flashinfer", r"flashinfer.*(?:error|fail|jit|compile|abort)|(?:error|fail).*flashinfer|"
                    r"sampling_from_probs|top_k_top_p_sampling_from_probs"),
-    ("hub_kernels", r"hub kernels?|kernels-community/|get_kernel\(|use_kernels|"
-                    r"(?:untrusted|not trusted).*kernel|kernel.*(?:untrusted|not trusted|429|rate.?limit)"),
-    ("server_crash", r"crashed while starting|failed during startup|Runner failed with exception"),
-    ("oom", r"out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILED|exit(?:ed)? (?:with )?code 137|"
-            r"\bOOM\b|Killed.*memory|memory limit|^Killed$|\b\d+ Killed\s"),
+    # only an error about fetching a hub kernel: a kernel repo or the hub's kernel fetch named next to a refusal, a
+    # rate limit or an HTTP 429 (never a setting such as ``use_kernels``, a load notice, or a path or line number)
+    ("hub_kernels", r"(?:hub kernels?|kernels-community/|get_kernel\()"
+                    r".{0,120}(?:untrusted|not trusted|rate.?limit|too many requests|" + _HTTP + r"429\b|"
+                    r"\b(?:error|failed|refused|denied)\b)|"
+                    r"(?:untrusted|not trusted|rate.?limit|too many requests|" + _HTTP + r"429\b|"
+                    r"\b(?:error|failed|refused|denied)\b).{0,120}(?:hub kernels?|kernels-community/|get_kernel\()|"
+                    r"(?:untrusted|not trusted).{0,80}\bkernels?\b|\bkernels?\b.{0,80}(?:untrusted|not trusted)"),
+    ("server_crash", r"crashed while starting|failed during startup|"
+                     r"Runner failed with exception(?!.*(?:" + _LOST_WORKER + r"))"),
+    # a kill with no memory message: the signal is a fact, who sent it is not in the line
+    ("killed", r"^Killed$|\b\d+ Killed\s|exit(?:ed)? (?:with )?code 137|\bSIGKILL\b|killed by signal 9"),
     ("refused", r"refused by the (?:server|plan|gate)|plan is waiting|removed this step|sealed (?:task|row)"),
     ("auth", _HTTP + r"40[13]\b|\b40[13] (?:Unauthori[sz]ed|Forbidden|Client Error)|unauthori[sz]ed|forbidden|"
              r"permission denied|invalid (?:api )?key|authentication|"
@@ -53,10 +83,13 @@ SIGNS: list[tuple[str, str]] = [
                r"No matching distribution|version (?:conflict|mismatch)|requires [\w.-]+\s*[<>=]="),
     ("data", r"KeyError|JSONDecodeError|no training (?:set|rows|examples)|empty (?:dataset|training set)|"
              r"column|could not render|missing (?:field|key|messages)|ValueError: .*(?:format|shape|field)"),
-    # a connection error's own "Deadline exceeded" or "timed out" is a lost link (``connection``), not a time cap
+    # only a timeout that happened ("timed out", a ...TimeoutError, a limit reached, a collective's watchdog), not
+    # the word in a setting ("timeout=600", "--timeout 3600"); a connection error's own "timed out" is a lost link
     ("timeout", r"^(?!.*(?:\bConnection\w*Error\b|ConnectTimeout))"
-                r".*(?:stopped at its timeout|timed? ?out|Timeout|FunctionTimeoutError|time cap|deadline exceeded|"
-                r"max(?:imum)? runtime)"),
+                r".*(?:stopped at its timeout|\btimed out\b|\btiming out\b|\btime ?out (?:reached|exceeded|expired|hit)|"
+                r"(?:reached|exceeded|hit|past) (?:the |its |a )?(?:time ?out|time limit|time cap|deadline)|"
+                r"(?-i:\w*Timeout(?:Error|Exception|Expired)\b)|collective operation timeout|time cap reached|"
+                r"deadline exceeded|max(?:imum)? runtime (?:reached|exceeded)|exceeded (?:the )?max(?:imum)? runtime)"),
     ("cold_start", r"did not come up|waiting for the model|never answered|cold start|no attempt reached the model|"
                    r"not among \["),
     # the link to the provider dropped: the run did not fail on its own
@@ -65,90 +98,224 @@ SIGNS: list[tuple[str, str]] = [
                    r"ECONNREFUSED|Name or service not known|Temporary failure in name resolution|"
                    r"StreamTerminatedError|\bUNAVAILABLE\b.*(?:grpc|stream|connect)"),
     ("infrastructure", _HTTP + r"50[0234]\b|\b50[234] (?:Server Error|Bad Gateway|Service Unavailable|Gateway)|"
-                       r"Bad Gateway|Service Unavailable|preempt|container (?:exited|failed)|worker (?:died|lost)|"
-                       r"server restarted"),
+                       r"Bad Gateway|Service Unavailable|container (?:exited|failed)|server restarted|"
+                       + _LOST_WORKER),
 ]
 _SIGNS = [(kind, re.compile(rx, re.IGNORECASE)) for kind, rx in SIGNS]
-DECISIVE = {"ungraded", "flashinfer", "hub_kernels", "server_crash", "oom", "refused"}
-"""Kinds that are the cause wherever they show: a retry warning or a step counter after them is not."""
+DECISIVE = {"ungraded", "flashinfer", "hub_kernels", "server_crash", "oom", "killed", "refused"}
+"""Kinds that are the cause wherever they show in the error or a traceback: a retry warning or a step counter
+after them is not."""
+
+UNKNOWN = "unknown"
+"""The kind of a failure that matches no sign. Records from before it was named say ``other``."""
 
 OOM_LADDER = [
-    "halve `device_batch` in the run's settings (4 → 2 → 1): accumulation keeps the effective batch the same",
-    "keep gradient checkpointing on (OpenTrain's loops turn it on; a custom command must too)",
-    "for rejection, OPD and RL: lower the sampler's share, `vllm_memory` (0.3 → 0.25 → 0.2), and `max_model_len` "
-    "only down to the longest prompt plus the answer cap",
+    "a smaller `device_batch` in the run's settings (4 → 2 → 1): accumulation keeps the effective batch the same",
+    "gradient checkpointing (OpenTrain's loops turn it on; a custom command sets its own)",
+    "for rejection, OPD and RL: the sampler's share, `vllm_memory` (e.g. 0.3 → 0.25 → 0.2), and `max_model_len` "
+    "down to the longest prompt plus the answer cap",
     "a GPU with more memory (`gpu` in the settings; `train_estimate` lists each GPU that holds the run, with its "
     "minutes and $)",
 ]
-"""In order; stop at the first that fits. Never shorten the inputs or the answer cap, never switch the method:
-each would make the run that succeeds a run of something else."""
+"""What lowers a training run's memory without changing what it trains."""
 
-FIXES: dict[str, str] = {
-    "ungraded": "Nothing was graded, so nothing about the model was measured. Read how one attempt ended "
-                "(attempt_show, or the job's log): a setup, verifier or connection problem, not the model. Fix "
-                "that and run again.",
-    "flashinfer": "vLLM's FlashInfer sampler crashed (it compiles on first use and fails on some GPUs). Set "
-                  "VLLM_USE_FLASHINFER_SAMPLER=0 where vLLM runs and run again. job_command sets it for the "
-                  "command itself, but a Modal (or other remote) image runs in its own container: add "
-                  f"`{SAFE_ENV_CODE}` to the image your script builds. OpenTrain's own images already set it.",
-    "hub_kernels": "transformers tried to fetch Hugging Face \"hub kernels\" at model load and was rate-limited or "
-                   "refused one as untrusted. They are not needed: set USE_HUB_KERNELS=0 and HF_HUB_DISABLE_KERNELS=1 "
-                   "where the model loads and run again. job_command sets them for the command itself; a Modal (or "
-                   f"other remote) image needs `{SAFE_ENV_CODE}`. OpenTrain's own images already set both.",
-    "oom": "Out of memory. Ways down the memory ladder: " + "; then ".join(OOM_LADDER) + ".",
-    "refused": "The server refused it (the plan, sealed data). A refusal does not change on retry: say what "
-               "was refused and why, and change the plan with the person if the work needs it.",
-    "auth": "A key or permission was refused. It does not change on retry: check which service, endpoint and key "
-            "the job used (`status`), fix that, then try once more.",
-    "import": "The trainer's packages do not match what the code calls. Read the failing line and the versions the "
-              "job logged at start, pin or bump that package.",
-    "data": "The rows do not have the shape the method needs. Check them against the method (messages for SFT, "
-            "prompts and a grader that runs in the loop for RL), rebuild with `data_build`.",
-    "timeout": "The run hit its time cap. Estimate its wall clock with the cold start; resume from its last save, "
-               "pick a faster GPU, or ask for a longer cap. Do not cut the data or the inputs to make it fit.",
-    "server_crash": "The model server's own code failed while starting, before the model ran. A retry or a longer "
-                    "wait runs the same code and fails the same way. Read the traceback in the error (the server's "
-                    "last lines): it names the file and line. Fix that, or say plainly that it is a bug in "
-                    "OpenTrain's serving with that traceback.",
-    "cold_start": "The model server never answered in time. Read the server's last lines in the error before "
-                  "choosing: steady progress (downloading, loading weights, capturing graphs) means it was slow, so "
-                  "retry once with a longer wait or a warm server; an error or traceback there means it broke, and "
-                  "waiting longer will not help; no lines at all means nothing is known yet, so say that.",
+ABOUT: dict[str, str] = {
+    "ungraded": "Nothing was graded, so nothing about the model was measured. How one attempt ended (attempt_show, "
+                "or the job's log) shows whether setup, the verifier or a connection stopped it.",
+    "flashinfer": "vLLM's FlashInfer sampler failed (it compiles on first use, and that compile has failed on some "
+                  "GPUs). VLLM_USE_FLASHINFER_SAMPLER=0 turns that sampler off. job_command sets it for the command "
+                  "itself; a Modal (or other remote) image a script builds runs in its own container, where "
+                  f"`{SAFE_ENV_CODE}` on the image sets it. OpenTrain's own images set it.",
+    "hub_kernels": "transformers fetches Hugging Face \"hub kernels\" at model load, and the hub rate-limited or "
+                   "refused one as untrusted. The model loads without them: USE_HUB_KERNELS=0 and "
+                   "HF_HUB_DISABLE_KERNELS=1 turn the fetch off. job_command sets both for the command itself; a "
+                   f"Modal (or other remote) image runs in its own container, where `{SAFE_ENV_CODE}` sets them. "
+                   "OpenTrain's own images set both.",
+    "oom": "Out of memory (the evidence line says on which device). What lowers a run's memory without changing "
+           "what it trains: " + "; ".join(OOM_LADDER) + ". Shorter inputs, a lower answer cap or another method "
+                                                         "lower it too, and train something other than what was planned.",
+    "killed": "The process was killed by a signal (SIGKILL: exit code 137, or the shell's \"Killed\"). The kernel's "
+              "out-of-memory killer, a provider's memory limit and a stop from outside all end a process this way; "
+              "the line itself does not say which. The machine's memory use near the end of the log, or the "
+              "provider's own record of the container, does.",
+    "refused": "The server refused it (the plan, sealed data); the evidence line says what. A refusal is a rule, "
+               "so the same request is refused again; the plan changes only with the person.",
+    "auth": "A key or permission was refused; the evidence line names the service or status. The same key and "
+            "endpoint get the same answer on a retry (`status` shows which key and service a job uses).",
+    "import": "A module or a name in it could not be imported, or a call did not match what the code it called "
+              "accepts; the evidence line names which. Either can be a package missing or at another version in the "
+              "job's environment (the versions a job logs at start show what it had), or a file of the project that "
+              "the job's environment does not have (a remote job has only the files shipped with it).",
+    "data": "An error raised while reading rows or their fields; the evidence line names the key, column or value. "
+            "Each method reads its own shape (messages for SFT, prompts and a grader that runs in the loop for "
+            "RL); `data_build` rebuilds rows.",
+    "timeout": "A timeout fired; the evidence line says which (the job's own time cap, a provider's limit, a "
+               "library's or a collective operation's wait). A run stopped by its own cap keeps what it saved and "
+               "can resume from it; a longer cap or a faster GPU changes when it stops.",
+    "server_crash": "The model server's own code failed while starting, before the model ran. The traceback in the "
+                    "error (the server's last lines) names the file and line; a retry or a longer wait runs the same "
+                    "code.",
+    "cold_start": "The model server did not answer in time. Its last lines in the error show what it was doing: "
+                  "progress (downloading, loading weights, capturing graphs) means it was still starting; an error "
+                  "or a traceback there means it broke; no lines at all means nothing is known about why.",
     "connection": "The connection between this machine and the provider dropped (the network or the provider's "
-                  "client), not the run's own code, data or time cap. Rerun it unchanged; if it was cut part-way, "
-                  "resume from its last save. If the provider's CLI can launch detached (e.g. `modal run "
-                  "--detach`), a dropped client then no longer stops the remote work. If it drops again, check the "
-                  "network and the provider's status and say so.",
-    "own_code": "The command's own inline code (a `python -c` or a heredoc in the command) failed, not the data or "
-                "the run: read its failing line. A missing key there usually means what it parsed (often a tool's "
-                "own output, such as a CLI's --json) has other fields than assumed: print what it parsed, then fix "
-                "the lookup.",
-    "infrastructure": "The provider or the network failed, not the run. Retry once; if it fails the same way again, "
-                      "check the provider's status and say so.",
-    "other": "Read the failing line in the log before changing anything.",
+                  "client), not the run's own code, data or time cap. A run cut part-way has what it saved. A "
+                  "provider CLI that launches detached (e.g. `modal run --detach`) keeps the remote work going when "
+                  "the client drops.",
+    "own_code": "The command's own inline code (a `python -c` or a heredoc in the command) raised, not the data or "
+                "the run; the evidence is its failing line. A missing key there means what it parsed (often a "
+                "tool's own output, such as a CLI's --json) has other fields than the code expected.",
+    "infrastructure": "The provider reported a failure of its own (a server error, a lost or preempted worker, a "
+                      "container that exited), not the run's code; the evidence line is the provider's words.",
+    # failures OpenTrain raises itself (``JobFailure``): known where raised, never read from text
+    "restart_lost": "The OpenTrain server restarted while this job's work ran, and when it came back the provider "
+                    "already showed the work stopped, with no record of how its entry ended. The facts say what "
+                    "was found on the provider (its state, the files on its volume); work saved there before it "
+                    "stopped is still there.",
+    "provider_stopped": "OpenTrain followed this job again after a restart and the provider then reported its app "
+                        "stopped, with no record of its entry ending. The facts say what was found on the provider "
+                        "(its state, the files on its volume).",
+    "predict_timeout": "The predict command ran past its time limit (the facts give the limit) and was stopped; no "
+                       "predictions were read. How long it takes depends on the rows, the model's speed where the "
+                       "command runs it, and the answer cap.",
+    "predict_exit": "The predict command exited without predictions to read (the facts give its exit code and "
+                    "whether it wrote $OPENTRAIN_PREDICTIONS). What it printed last is the output evidence when the "
+                    "slice shows it.",
+    "sealed_changed": "The frozen test no longer matches the hash taken when it was frozen (its rows, grader, "
+                      "system prompt, settings, or its scoring command and files), so scores on it would measure "
+                      "something else. A changed test is a new dataset frozen with replaces=<the old test id>.",
+    "grader_changed": "This dataset's grader differs from the one its first held-out eval used, and a grader is "
+                      "fixed once held-out rows are scored. The person sets or approves a grader in the OpenTrain "
+                      "app.",
+    UNKNOWN: "No known sign in the error or the log. The evidence is the last traceback (or, without one, the last "
+             "line) as the job printed it.",
 }
+"""Per kind, what that kind of failure means and what changes it: facts, never one prescribed next step."""
 
 
-def classify(lines: list[str], error: str | None = None) -> dict[str, str]:
-    """``{kind, evidence, fix}`` for a failed job. The error is read before the log. In each, a decisive kind
-    (a known crash, out of memory, a refusal, the job's own limit) wins wherever it is; otherwise the newest
-    line that matches a sign does."""
-    for source in ((error or "").splitlines(), lines):
-        hits = []  # (rank, kind, line), newest line first
-        for i in range(len(source) - 1, -1, -1):
-            line = source[i]
-            rank = next((r for r, (_, rx) in enumerate(_SIGNS) if line.strip() and rx.search(line)), None)
-            if rank is not None:
-                kind = _SIGNS[rank][0]
-                if kind == "data" and _inline_exception(source, i):  # the command's own glue, not the rows
-                    kind = "own_code"
-                hits.append((rank, kind, line))
-        if hits:
-            decisive = [h for h in hits if h[1] in DECISIVE]
-            _, kind, line = min(decisive, key=lambda h: h[0]) if decisive else hits[0]
-            return {"kind": kind, "evidence": line.strip()[:300], "fix": _fix(kind)}
-    tail = next((ln.strip() for ln in [*(error or "").splitlines()[::-1], *lines[::-1]] if ln.strip()), "")
-    return {"kind": "other", "evidence": tail[:300], "fix": _fix("other")}
+def _theirs(text_lines: list[str]) -> list[str]:
+    return [ln for ln in text_lines if not ln.lstrip().startswith(OWN)]
+
+
+def _frames(lines: list[str]) -> set[int]:
+    """Indexes of traceback frame lines (``File "...", line N, in f``) and the source and marker lines printed
+    under each: where code ran, not what went wrong. A path, a function name or a line number there is never a
+    sign of a kind (``kernel/jobs.py", line 429`` is not an HTTP 429 from a kernel hub)."""
+    out: set[int] = set()
+    in_frame = False
+    for i, line in enumerate(lines):
+        if _FRAME_AT.search(line) and line.lstrip().startswith("File "):
+            out.add(i)
+            in_frame = True
+        elif in_frame and line[:1].isspace() and line.strip():
+            out.add(i)  # the frame's source line, or its ~~~^^^ markers
+        else:
+            in_frame = False
+    return out
+
+
+_FRAME_AT = re.compile(r'File "[^"]*", line \d+')
+
+
+def _match(source: list[str], decisive_only: bool = False) -> tuple[str, str] | None:
+    """(kind, line) for ``source``: a decisive kind anywhere, else the newest line that matches a sign. Only
+    exception lines and plain output are read, never a traceback's frames or the source lines under them."""
+    hits = []  # (rank, kind, line), newest line first
+    skip = _frames(source)
+    for i in range(len(source) - 1, -1, -1):
+        if i in skip:
+            continue
+        line = source[i]
+        rank = next((r for r, (_, rx) in enumerate(_SIGNS) if line.strip() and rx.search(line)), None)
+        if rank is not None:
+            kind = _SIGNS[rank][0]
+            if kind == "data" and _inline_exception(source, i):  # the command's own glue, not the rows
+                kind = "own_code"
+            hits.append((rank, kind, line))
+    decisive = [h for h in hits if h[1] in DECISIVE]
+    if decisive:
+        _, kind, line = min(decisive, key=lambda h: h[0])
+        return kind, line.strip()
+    if hits and not decisive_only:
+        return hits[0][1], hits[0][2].strip()
+    return None
+
+
+def classify(lines: list[str], error: str | None = None, job_kind: str | None = None) -> dict[str, str]:
+    """``{kind, evidence, about}`` for a failed job, and ``traceback`` (its last lines) when the log has one. The
+    error is read first, then the log's last traceback alone, then (when the log has no traceback) the log's lines;
+    lines OpenTrain wrote itself (``OWN``) are never evidence, nor is any traceback frame (``_frames``). ``job_kind``: the job's kind, for the facts a
+    kind's note gives (``about_for``). This reads what other code printed: a failure OpenTrain raised itself is a
+    ``JobFailure`` and is stored as raised, never read back from text."""
+    err = _theirs((error or "").splitlines())
+    log = _theirs(list(lines or []))
+    tb = last_traceback(log)
+    extra = {"traceback": "\n".join(x.strip() for x in tb[-8:])[-1200:]} if tb else {}
+    found = _match(err)
+    if found is None and tb:
+        exc = next((x for x in reversed(tb) if _EXC.match(x.strip())), None)
+        found = (_match([exc]) if exc else None) or _match(tb)
+        if found is None:  # a traceback that matches no sign: its own exception line is the evidence
+            return {"kind": UNKNOWN, "evidence": (exc or tb[-1]).strip()[:300], "about": ABOUT[UNKNOWN], **extra}
+    if found is None:
+        found = _match(log)
+    if found:
+        kind, line = found
+        return {"kind": kind, "evidence": line[:300], "about": about_for(kind, job_kind), **extra}
+    said = [ln for src in (err, log) for ln in reversed([x for i, x in enumerate(src) if i not in _frames(src)])]
+    tail = next((ln.strip() for ln in said if ln.strip()), "")
+    return {"kind": UNKNOWN, "evidence": tail[:300], "about": ABOUT[UNKNOWN], **extra}
+
+
+class JobFailure(Exception):
+    """An error OpenTrain raises itself, whose kind it knows where it raises it: a restart that lost the job's
+    client, a provider that stopped it, a predict command that timed out or exited, a frozen test or grader that
+    changed. The job's runner stores ``record()`` as the job's failure directly; nothing reads it back from text.
+    ``facts``: what was measured when it was raised. ``output``: lines another program printed (a command's own
+    last output), the only part the classifier reads, for the kind of what failed inside it."""
+
+    def __init__(self, message: str, *, kind: str, facts: dict[str, Any] | None = None,
+                 output: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.kind, self.facts, self.output = kind, dict(facts or {}), list(output or [])
+
+    def record(self, job_kind: str | None = None) -> dict[str, Any]:
+        """The stored failure: its kind, its message's first line as evidence, its facts and its note. When the
+        output another program printed names a known kind (out of memory in the predict command), that is the
+        kind, with the one OpenTrain raised kept as ``raised``."""
+        head = (str(self).strip().splitlines() or [""])[0][:300]
+        mine = {"kind": self.kind, "evidence": head, "about": about_for(self.kind, job_kind), "facts": self.facts}
+        inner = classify(self.output, job_kind=job_kind) if self.output else None
+        if inner and not is_unknown(inner["kind"]):
+            return {**inner, "raised": self.kind, "facts": self.facts}
+        return {**mine, **({"traceback": inner["traceback"]} if inner and inner.get("traceback") else {})}
+
+
+LOCAL_KINDS = {"eval", "score", "check"}
+"""Job kinds that run where OpenTrain runs them for a measurement (an eval, a predict command, a data check),
+not a training run on a GPU: their out-of-memory note is about what they load, not training settings."""
+
+OOM_LOCAL = ("Out of memory while measuring, not training (the evidence line says on which device and how much was "
+             "in use). What this job holds is the model it loads, the rows or requests in flight at once, the answer "
+             "cap, and anything else on that device at the same time (another eval, a server); a training run's "
+             "settings (device_batch, accumulation, checkpointing, the GPU type it trains on) do not change it.")
+
+
+def about_for(kind: str, job_kind: str | None = None) -> str:
+    """The note for a kind of failure, with the facts that hold for this kind of job."""
+    if kind == "oom" and job_kind in LOCAL_KINDS:
+        return OOM_LOCAL
+    return ABOUT.get(kind, ABOUT[UNKNOWN])
+
+
+def about(failure: dict[str, Any] | None) -> str:
+    """A stored failure's note (records from before ``about`` was named keep it under ``fix``)."""
+    f = failure or {}
+    return str(f.get("about") or f.get("fix") or ABOUT.get(str(f.get("kind")), ABOUT[UNKNOWN]))
+
+
+def is_unknown(kind: str | None) -> bool:
+    return kind in (UNKNOWN, "other")
 
 
 _INLINE_FRAME = re.compile(r'^\s*File "<(?:string|stdin)>", line \d+')
@@ -165,16 +332,20 @@ def _inline_exception(lines: list[str], i: int) -> bool:
     return False
 
 
-def _fix(kind: str) -> str:
-    return FIXES[kind]
-
-
-def note(failure: dict[str, str] | None, said: str = "") -> str | None:
-    """The lines the agent gets with a failed job's reminder (the evidence left out when ``said`` already has it)."""
+def note(failure: dict[str, Any] | None, said: str = "") -> str | None:
+    """The lines the agent gets with a failed job's reminder: the kind, the line it was read from, the last
+    traceback when there is one (each left out when ``said`` already has it), and what the kind means."""
     if not failure:
         return None
-    evidence = "" if failure["evidence"] and failure["evidence"] in said else f" Evidence: {failure['evidence']}"
-    return f"Failure: {failure['kind'].replace('_', ' ')}.{evidence}\nFix: {failure['fix']}"
+    ev = failure.get("evidence") or ""
+    evidence = "" if ev and ev in said else f" Evidence: {ev}"
+    tb = failure.get("traceback") or ""
+    trace = f"\nLast traceback lines:\n{tb}" if tb and tb not in said and tb.strip() != ev.strip() else ""
+    facts = failure.get("facts") or {}
+    known = ("\nFacts (recorded by OpenTrain when it raised this): "
+             + "; ".join(f"{k} {v}" for k, v in facts.items() if v not in (None, ""))) if facts else ""
+    return (f"Failure: {str(failure.get('kind') or UNKNOWN).replace('_', ' ')}.{evidence}{known}{trace}\n"
+            f"About: {about(failure)}")
 
 
 # ------------------------------------------------------------------ smoke runs
@@ -204,7 +375,7 @@ def smoke_gate(jobs: list[dict[str, Any]]) -> str | None:
             failed = []
     if len(failed) < 2:
         return None
-    kinds = ", ".join(dict.fromkeys((j.get("failure") or {}).get("kind", "other").replace("_", " ") for j in failed))
+    kinds = ", ".join(dict.fromkeys((j.get("failure") or {}).get("kind", UNKNOWN).replace("_", " ") for j in failed))
     return (f"{len(failed)} full training runs in this chat failed in a row ({kinds}), with no smoke run passing "
             f"since. A smoke run (smoke=true) is {SMOKE_STEPS} steps on the same GPU, batch and sequence length.")
 
@@ -249,8 +420,6 @@ def smoke_result(job: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
            "gpu": status.get("gpu") or rt.get("device"),
            **{k: seen[k] for k in ("tokens_per_s", "utilization") if seen.get(k) is not None}}
     out["passed"] = status.get("state") == "succeeded" and (sane or not losses)
-    if notes := loss_notes(job):  # a note beside the verdict, never a reason to fail
-        out["loss_note"] = "; ".join(w["text"] for w in notes)
     return out
 
 
@@ -260,15 +429,16 @@ def smoke_note(result: dict[str, Any]) -> str:
     loss = (f", loss {result['loss_first']:.3f} → {result['loss_last']:.3f}" if result.get("loss_last") is not None
             else "")
     verdict = "passed (it ran, every loss finite)" if result.get("passed") else "did not pass (it failed, or a loss was not finite)"
-    note = f" Note: {result['loss_note']}." if result.get("loss_note") else ""
-    return f"Smoke run {verdict} ({sps}{mem}{loss}).{note}"
+    return f"Smoke run {verdict} ({sps}{mem}{loss})."
 
 
 # ------------------------------------------------------------------ quiet failures while a job runs
 
 def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = None) -> list[dict[str, str]]:
-    """Signs a running job is going wrong without failing: no new step or loss for a while, a NaN or rising
-    loss, cost running ahead of its estimate, saves that stopped landing. Each comes with the evidence."""
+    """Signs a running job is going wrong without failing: no new step or loss for a while, a loss that is not a
+    number, cost running ahead of its estimate, saves that stopped landing. Each comes with the evidence. Which way
+    a curve moves is not one of them: whether a rising loss or a falling reward is bad depends on the method and
+    its objective, so curves are reported as facts (``trend``, in the forecast and ``job_status``)."""
     now = now or time.time()
     out: list[dict[str, str]] = []
     moved = job.get("moved_at") or (job.get("time") or {}).get("started") or now
@@ -276,15 +446,8 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
     if now - moved > QUIET_MINUTES * 60 and not job.get("command_done_at"):
         out.append({"kind": "quiet", "text": f"no new step, loss or progress for {int((now - moved) // 60)} min"})
     loss = status.get("loss")
-    curve = [p[1] for p in job.get("curve") or [] if isinstance(p[1], (int, float))]
     if isinstance(loss, (int, float)) and not math.isfinite(loss):
         out.append({"kind": "loss_nan", "text": f"loss is {loss}"})
-    elif len(curve) >= 10:
-        head, tail = sum(curve[:5]) / 5, sum(curve[-5:]) / 5
-        if math.isfinite(head) and tail > head * 1.2:
-            out.append({"kind": "loss_rising", "text": f"loss rising: {head:.3f} at the start → {tail:.3f} lately"})
-    if not (isinstance(loss, (int, float)) and not math.isfinite(loss)):
-        out += loss_notes(job)
     out += overruns(job, status.get("cost_usd") or job.get("cost_usd"), status.get("spend_limit_usd"))
     if not is_smoke(job):
         started = (job.get("time") or {}).get("started")
@@ -299,73 +462,52 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
     return out
 
 
-NEAR_ZERO_LOSS = 0.1
-"""A next-token loss is the mean negative log-probability of each right token, so a loss L means the model already
-gives the right token about exp(-L) of its probability: below 0.1 that is over 90% before training, and the rows
-have little left to teach (the answer in the prompt, rows the base model already writes, a mask that leaves only
-easy tokens). The one fixed number here, derived from what the loss means rather than from any model or task."""
-FLAT_SHARE = 0.05
-"""A curve is flat when its start-to-end change is within its own step-to-step noise and under this share of
-where it started: what is left after the noise is too small to call learning."""
-FLAT_AFTER = 10
-"""Loss readings past the warm-up before a curve is judged flat (as for a rising loss): fewer cannot tell a trend
-from noise."""
-WARMUP_SHARE = 0.2
-"""The first share of a run (of its planned steps; of its readings when the plan is unknown) is not judged for
-flatness: while the learning rate warms up the loss may not move yet."""
+# ------------------------------------------------------------------ which way a run's curves move, as facts
+
+TREND_WINDOW = 5
+"""Readings averaged at each end of a series when its trend is said: a single reading is mostly step noise. A way
+of reporting, not a judgment: nothing is called good or bad."""
+
+_NOT_A_CURVE = ("tokens_per_s", "memory_gb", "peak_memory_gb")
+"""A job's own throughput and memory numbers: the forecast says those, not their trend."""
 
 
-def curve_losses(job: dict[str, Any]) -> tuple[list[float], list[float] | None]:
-    """A job's loss readings and, when its curve knows them, how far into the run each was (0..1)."""
-    pts = [p for p in job.get("curve") or [] if isinstance(p[1], (int, float))]
-    progress = [float(p[0] or 0) for p in pts]
-    return [p[1] for p in pts], (progress if any(x > 0 for x in progress) else None)
+def trend(values: list[Any]) -> dict[str, Any] | None:
+    """Where a series started and where it is now: the mean of its first and of its last ``TREND_WINDOW`` readings
+    (fewer when it is short), the change between them and that change as a share of the start, its range and how
+    many readings there are. None for fewer than two finite readings."""
+    ys = [float(y) for y in values if isinstance(y, (int, float)) and not isinstance(y, bool) and math.isfinite(y)]
+    if len(ys) < 2:
+        return None
+    k = max(1, min(TREND_WINDOW, len(ys) // 2))
+    first, recent = sum(ys[:k]) / k, sum(ys[-k:]) / k
+    return {"readings": len(ys), "window": k, "first_mean": round(first, 5), "recent_mean": round(recent, 5),
+            "change": round(recent - first, 5),
+            "change_share": round((recent - first) / abs(first), 4) if first else None,
+            "min": round(min(ys), 5), "max": round(max(ys), 5)}
 
 
-def loss_notes(job: dict[str, Any]) -> list[dict[str, str]]:
-    """``teaches_little`` for a job's curve when its loss can be a next-token loss: not for a run with a reward
-    curve, one whose own logs show rewards or KL (``rl_like``), or one whose chat designed a method other than
-    SFT (``design_method``)."""
-    if job.get("rl_like") or job.get("reward_curve") or (job.get("design_method") or "sft") != "sft":
-        return []
-    losses, progress = curve_losses(job)
-    return teaches_little(losses, job.get("method"), progress)
+def trend_text(name: str, t: dict[str, Any]) -> str:
+    """One series' trend in words: numbers and a direction, no verdict."""
+    way = "up" if t["change"] > 0 else "down" if t["change"] < 0 else "unchanged"
+    share = f", {t['change_share']:+.0%}" if t.get("change_share") is not None and t["change"] else ""
+    by = f" {abs(t['change']):.4g}{share}" if t["change"] else ""
+    return (f"{name} {way}{by}: mean {t['first_mean']:.4g} over its first {t['window']} readings, "
+            f"{t['recent_mean']:.4g} over its last {t['window']} ({t['readings']} readings, range "
+            f"{t['min']:.4g} to {t['max']:.4g})")
 
 
-def teaches_little(losses: list[float], method: str | None = None,
-                   progress: list[float] | None = None) -> list[dict[str, str]]:
-    """Signs the training loss says the data teaches little: it starts near zero, or it stays flat past the
-    warm-up (``WARMUP_SHARE``; judged against the curve's own noise, ``FLAT_SHARE``). A note for the agent, never
-    a stop. Only for a next-token loss: an RL method's loss, or any curve with a negative value, is not one, and
-    nothing is said. ``progress``: how far into the run each reading was, when known."""
-    if method not in (None, "", "sft") or not losses or any(not math.isfinite(x) or x < 0 for x in losses):
-        return []
-    out: list[dict[str, str]] = []
-    k = min(3, len(losses))
-    head = sum(losses[:k]) / k
-    if len(losses) >= 2 and head < NEAR_ZERO_LOSS:
-        out.append({"kind": "loss_near_zero",
-                    "text": f"training loss starts at {head:.3f}: if it is a next-token loss, the model already "
-                            f"gives the right tokens about {math.exp(-head):.0%} of their probability before "
-                            "training, so these rows teach little. Look at a few rows (is the answer in the prompt? "
-                            "does the base model already write them? are only easy tokens trained?)"})
-    if progress is not None and len(progress) == len(losses):
-        later = [x for x, at in zip(losses, progress) if at >= WARMUP_SHARE]
-    else:
-        later = losses[int(len(losses) * WARMUP_SHARE) or 1:] if len(losses) >= 2 * FLAT_AFTER else []
-    if len(later) >= FLAT_AFTER:
-        third = max(3, len(later) // 3)
-        first, last = sum(later[:third]) / third, sum(later[-third:]) / third
-        steps = sorted(abs(b - a) for a, b in zip(later, later[1:]))
-        noise = steps[len(steps) // 2]
-        change = abs(first - last)
-        if first > 0 and change <= noise and change < FLAT_SHARE * first:
-            out.append({"kind": "loss_flat",
-                        "text": f"training loss is flat past the warm-up: {first:.3f} over {third} readings, "
-                                f"{last:.3f} over the last {third}, a change within its own step-to-step noise "
-                                f"({noise:.3f}) and under {FLAT_SHARE:.0%} of where it was. If it is a next-token "
-                                "loss, the data may teach little, or the learning rate or the loss mask leaves "
-                                "nothing to learn"})
+def trends(job: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The trend of every series a job reported (loss, reward, KL, and anything its trainer or script logs)."""
+    from opentrain.kernel.charts import series_of
+
+    out = {}
+    for name, pts in series_of(job).items():
+        if name in _NOT_A_CURVE:
+            continue
+        t = trend([p[1] for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2])
+        if t:
+            out[name] = t
     return out
 
 
@@ -393,15 +535,18 @@ def observe(job: dict[str, Any], now: float | None = None) -> dict[str, Any] | N
     if first and last and last[1] > first[1] and last[0] > first[0]:
         a, b = (recent[0], recent[-1]) if len(recent) >= 3 and recent[-1][1] > recent[0][1] else (first, last)
         sps = (b[0] - a[0]) / (b[1] - a[1])
-        out.update(seconds_per_step=round(sps, 2), step=last[1], steps_measured=last[1] - first[1],
-                   seconds_measured=round(last[0] - first[0], 1), basis="steps")
+        # earlier containers of the run (a restart starts the worker's clock again) count with their own time
+        b0, n0, k0 = clock.get("before") or [0.0, 0, 0]
+        secs, steps = b0 + last[0] - first[0], n0 + last[1] - first[1]
+        out.update(seconds_per_step=round(sps, 2), step=last[1], steps_measured=steps,
+                   seconds_measured=round(secs, 1), basis="steps")
         if a[2] is not None and b[2] is not None and b[2] > a[2] and b[0] > a[0]:
             out["tokens_per_s"] = round((b[2] - a[2]) / (b[0] - a[0]))
         # the whole run's rate beside the recent one: the recent pace forecasts what is left, the whole run's is
         # what this model, GPU and shape cost (what a later quote should be built from), less swayed by a slow end
-        out["seconds_per_step_run"] = round((last[0] - first[0]) / (last[1] - first[1]), 2)
+        out["seconds_per_step_run"] = round(secs / steps, 2)
         if first[2] is not None and last[2] is not None and last[2] > first[2]:
-            out["tokens_per_s_run"] = round((last[2] - first[2]) / (last[0] - first[0]))
+            out["tokens_per_s_run"] = round((k0 + last[2] - first[2]) / secs)
         total = int(clock.get("total") or 0)
         if total:
             out["steps_total"] = total
@@ -494,6 +639,9 @@ def forecast(job: dict[str, Any], seen: dict[str, Any] | None, now: float | None
     if settings:
         parts.append("runs with " + ", ".join(f"{k} {settings[k]}" for k in (
             "device_batch", "accumulation", "gradient_checkpointing", "packing") if k in settings))
+    if curves := trends(job):
+        parts.append("; ".join(trend_text(k, t) for k, t in list(curves.items())[:6])
+                     + (f" ({len(curves) - 6} more series in job_status)" if len(curves) > 6 else ""))
     notes = (job.get("runtime") or {}).get("notices") or []
     if notes and not said_n:  # said with the first forecast only
         parts.append("the libraries said at start" + (f" (first 5 of {len(notes)})" if len(notes) > 5 else "")
@@ -524,10 +672,10 @@ def _passed(start: tuple[float, ...], ratio: float) -> float | None:
     return m
 
 
-def over_time(expected_minutes: Any, seconds: float, stops_at: Any = None) -> list[dict[str, str]]:
+def over_time(expected_minutes: Any, seconds: float, stops_at: Any = None, paid: bool = True) -> list[dict[str, str]]:
     """The run-time alert a paid job has reached against what it was expected to take: the highest multiple
     passed, each its own kind so each is said once. It never stops the job: only the person does, or the spend
-    limit they set (``stops_at``, ``_until``)."""
+    limit they set (``stops_at``, ``_until``). ``paid``: whether anything bills it while it runs."""
     if not (isinstance(expected_minutes, (int, float)) and expected_minutes > 0):
         return []
     m = _passed(LATE, seconds / (expected_minutes * 60))
@@ -536,7 +684,7 @@ def over_time(expected_minutes: Any, seconds: float, stops_at: Any = None) -> li
     took = f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
     return [{"kind": f"over_time_{m:g}x",
              "text": f"it has run {took}, past {'its' if m == 1 else f'{m:g}x its'} expected {expected_minutes:g} "
-                     f"min, and it keeps running (and billing){_until(stops_at)}. Tell the person what it has cost, "
+                     f"min, and it keeps running{' (and billing)' if paid else ''}{_until(stops_at)}. Tell the person what it has cost, "
                      "whether it is still making progress, and that it runs until they say stop"
                      + (" or it reaches that limit" if isinstance(stops_at, (int, float)) else "")}]
 
@@ -682,3 +830,33 @@ def crash_in_log(lines: list[str], window: int = 40) -> str | None:
     after = tail[starts[-1]:]
     exc = next((x.strip() for x in reversed(after) if _EXC.match(x.strip())), None)
     return (exc or after[0].strip())[:300]
+
+
+_TB_HEAD = re.compile(r"Traceback \(most recent call last\)")
+_FRAME = re.compile(r'^\s*File "[^"]+", line \d+')
+
+
+def last_traceback(lines: list[str], window: int = 40) -> list[str]:
+    """The last Python traceback a log ends in, with the ones it was chained from ("During handling of the above
+    exception..."), from its header to its exception line; [] when there is none near the end (within ``window``
+    non-empty lines, as for ``crash_in_log``). A tail cut short (``| tail -5``) still counts from its first frame.
+    A traceback Python printed and ignored ("Exception ignored in: ...") is not one."""
+    tail = _without_harmless([x for x in clean(lines) if x.strip()])
+    heads = [i for i, x in enumerate(tail) if _TB_HEAD.search(x)]
+    if not heads:
+        frames = [i for i, x in enumerate(tail) if _FRAME.match(x)]
+        if not frames:
+            return []
+        start = frames[-1]
+        while start > 0 and (_FRAME.match(tail[start - 1]) or tail[start - 1][:1].isspace()):
+            start -= 1
+        heads = [start]
+    k = len(heads) - 1
+    while k > 0 and any(_CHAINED.match(x.strip()) for x in tail[heads[k - 1]:heads[k]]):
+        k -= 1
+    start = heads[k]
+    if len(tail) - heads[-1] > window:
+        return []
+    block = tail[start:]
+    end = max((i for i, x in enumerate(block) if _EXC.match(x.strip())), default=len(block) - 1)
+    return block[:end + 1]

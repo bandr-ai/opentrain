@@ -269,7 +269,7 @@ async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any],
         begin()
     from opentrain.kernel import plan
 
-    call = plan.Call()  # a plan step this call takes is its own until it links a job or ends
+    call = plan.Call(tool.name, args)  # a plan step this call takes is its own until it links a job or ends
     token = plan.CALL.set(call)
     try:
         if inspect.iscoroutinefunction(tool.execute):

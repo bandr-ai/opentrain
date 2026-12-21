@@ -475,7 +475,8 @@ def test_several_answers_to_one_training_question_are_all_kept_and_held_out_keep
     rows += [{"prompt": "q0", "completion": "solution 0 of 0"}]  # the same whole row again
     r = ds.add("gsm", rows, heldout=0.3)
     train, held = ds.rows("gsm"), ds.heldout_rows("gsm")
-    assert r["dropped"].get("same_row_in_training", 0) + r["dropped"].get("question_already_held_out", 0) == r["duplicates"]
+    assert sum(r["dropped"].values()) == r["duplicates"] == len(r["dropped_rows"])
+    assert r["dropped"].get("same_row_in_training") == 1  # the rest: more answers to a held-out input
     held_q = {prompt_key(x) for x in held}
     assert len(held) == len(held_q)  # one row per held-out question
     assert not held_q & {prompt_key(x) for x in train}  # never both sides
@@ -503,3 +504,21 @@ def test_a_second_import_with_another_split_share_never_puts_a_question_on_both_
     keys = lambda rs: {dsm.prompt_key(r) for r in rs}  # noqa: E731
     assert not keys(ds.rows("b")) & keys(ds.heldout_rows("b"))
     assert len(ds.rows("b")) == 2 * len(keys(ds.rows("b")))  # every new answer joined its question's side
+
+
+def test_a_training_set_is_built_clear_of_an_evaluation_only_datasets_rows(tmp_path):
+    """R7 trl: trl-1.18.2-eval was never in the mix, so v3's build checked nothing ("split": {"heldout": 0},
+    overlap_check ran false) and v3 trained on rows of its sealed test."""
+    words = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar".split()
+    prompts = [" ".join(f"{w}{i}" for w in words) for i in range(6)]
+    ds = dsm.Datasets(tmp_path)
+    ds.add("eval-only", [{"prompt": p, "completion": "x"} for p in prompts], heldout=1.0)
+    ds.add("train", [{"prompt": prompts[0], "completion": "x"},  # the same prompt
+                     {"prompt": "Fix this: " + prompts[1] + " please", "completion": "x"},  # a near copy
+                     *({"prompt": f"other task {i} " + " ".join(words[:5]), "completion": "y"} for i in range(5))],
+           heldout=0.0)
+    out = tmp_path / "train.jsonl"
+    m = ds.training_file("train", out)
+    text = out.read_text()
+    assert prompts[0] not in text and prompts[1] not in text and m["examples"] == 5
+    assert evals.contamination(tmp_path, "eval-only", out) == []
