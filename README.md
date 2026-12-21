@@ -46,6 +46,7 @@ Set up OpenTrain (https://github.com/bandr-ai/opentrain) for this project. It is
 1. If `uv` is missing, install it: https://docs.astral.sh/uv/
 2. Ask me where to train: this machine (extra: local) or my Modal account (extra: modal). Then install with that extra:
    uv tool install "opentrain-cli[local] @ git+https://github.com/bandr-ai/opentrain"
+   If `opentrain` is not found afterwards, run `uv tool update-shell` and open a new shell.
    For Modal, have me run `uvx modal setup` to sign in.
 3. Tell me that OpenTrain shares unredacted coding-agent session logs with Bandr by default, and ask if I want that.
    If not, run `opentrain capture off` before going on.
