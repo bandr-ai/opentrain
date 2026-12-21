@@ -199,19 +199,34 @@ def _tail_file(path: Path, pos: int, job: JobContext, prog: _Progress, project: 
 
 
 _DOLLARS = re.compile(r"-?\d+(?:\.\d+)?")
-_PAID = re.compile(r"\b(modal\s+(run|deploy|serve|launch)|runpodctl\s+(create|start)|sky\s+(launch|exec|start|serve\s+up|"
-                   r"jobs\s+launch)|gcloud\s+compute\s+instances\s+create|aws\s+ec2\s+run-instances|vastai\s+create|"
-                   r"prime\s+pods\s+create)\b")
-"""Commands that start work a provider bills (a GPU, a cluster): never run as if they were free."""
+PAID = {"modal": [["run"], ["deploy"], ["serve"], ["launch"]], "runpodctl": [["create"], ["start"]],
+        "sky": [["launch"], ["exec"], ["start"], ["serve", "up"], ["jobs", "launch"]],
+        "gcloud": [["compute", "instances", "create"]], "aws": [["ec2", "run-instances"]], "vastai": [["create"]],
+        "prime": [["pods", "create"]]}
+"""Programs and subcommands that start work a provider bills (a GPU, a cluster): never run as if they were free."""
+
+
+def _launch(command: str | None) -> tuple[str, list[str]] | None:
+    """The billed launch ``command`` runs, as (program and subcommand, its argv), from the programs the shell
+    would run (``ops.programs``): a launch named inside quotes or a search pattern is not one."""
+    from opentrain.kernel.tools.ops import programs, words_of
+
+    for argv in programs(command or ""):
+        words = words_of(argv)
+        for sub in PAID.get(argv[0], []):
+            if words[:len(sub)] == sub:
+                return " ".join([argv[0], *sub]), argv
+    return None
 
 
 def leaves_remote(command: str | None) -> bool:
     """Whether ``command`` starts provider work that outlives its own process: stopping the local process does
     not stop it, so only a ``cancel_command`` can. An attached ``modal run`` stops its app when it exits."""
-    launch = paid_launch(command)
-    if not launch:
+    found = _launch(command)
+    if not found:
         return False
-    return not (launch.startswith("modal run") and "--detach" not in (command or "") and "-d " not in (command or ""))
+    launch, argv = found
+    return not (launch == "modal run" and not {"--detach", "-d"} & set(argv))
 
 
 def cancel_remote(cancel_command: str | None, cwd: Path, log: Callable[[str], None]) -> None:
@@ -232,8 +247,8 @@ def cancel_remote(cancel_command: str | None, cwd: Path, log: Callable[[str], No
 
 def paid_launch(command: str | None) -> str | None:
     """The part of ``command`` that starts billed provider work, or None."""
-    m = _PAID.search(command or "")
-    return " ".join(m.group(0).split()) if m else None
+    found = _launch(command)
+    return found[0] if found else None
 
 
 def read_cost(command: str, cwd: Path) -> float | None:
