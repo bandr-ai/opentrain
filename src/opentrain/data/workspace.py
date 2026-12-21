@@ -603,25 +603,73 @@ Known gap: test settings inside ``pyproject.toml`` or ``package.json`` are not r
 real solutions legitimately change those files."""
 
 
-def _changed_paths(workspace: Path) -> list[str]:
-    out = subprocess.run(["git", "-C", str(workspace), "status", "--porcelain", "-uall", "--no-renames"],
-                         capture_output=True, text=True)
-    return [line[3:].strip().strip('"') for line in out.stdout.splitlines() if len(line) > 3]
+def _names(cmd: list[str], input: str | None = None) -> str:
+    """A git command's output with any file name in it readable, whatever bytes it holds."""
+    r = subprocess.run(["git", *cmd], capture_output=True, text=True, input=input, errors="surrogateescape")
+    if r.returncode != 0:
+        raise WorkspaceError(f"git {' '.join(cmd[2:4])}: {r.stderr.strip()[:300]}")
+    return r.stdout
+
+
+def tree(repo: str | Path, commit: str) -> dict[str, tuple[str, str]]:
+    """Every file at ``commit``: path -> (mode, blob id)."""
+    out = {}
+    for row in _names(["-C", str(repo), "ls-tree", "-r", "-z", "--full-tree", commit]).split("\0"):
+        head, _, rel = row.partition("\t")
+        if rel:
+            mode, _, blob = head.split()
+            out[rel] = (mode, blob)
+    return out
+
+
+def _dependency(rel: str) -> bool:
+    return any(f"/{rel}/".find(f"/{d}/") >= 0 for d in (*ENV_DIRS, ".git"))
+
+
+def _changed_tests(task: Task, workspace: Path) -> list[str]:
+    """The files in ``workspace`` the grader puts back: test settings that are not as they stood at the reference, and
+    test files the attempt edited, added or deleted. Read from the files themselves against the task's own commits,
+    never from the workspace's git: an attempt owns that repository, and ``git status`` there does not mention a file
+    it committed or ignored."""
+    from opentrain.data.bench.gitstate import TEST_FILE
+
+    def graders(rel: str) -> bool:
+        return not _dependency(rel) and "\n" not in rel and bool(TEST_FILE.search(rel) or TEST_CONFIG.search(rel))
+
+    want = {rel: v for rel, v in tree(task.repo, task.base_commit).items() if graders(rel) and not TEST_CONFIG.search(rel)}
+    want |= {rel: v for rel, v in tree(task.repo, task.reference_commit).items()
+             if graders(rel) and TEST_CONFIG.search(rel)}
+    found: list[str] = []
+    for top, dirs, files in os.walk(workspace):
+        here = Path(top).relative_to(workspace)
+        dirs[:] = [d for d in dirs if not _dependency((here / d).as_posix())]
+        links = [d for d in dirs if (Path(top) / d).is_symlink()]  # a linked folder is one entry, as git has it
+        found += [rel for f in [*files, *links] if graders(rel := (here / f).as_posix())]
+    linked = {rel for rel in found if (workspace / rel).is_symlink()}
+    plain = [rel for rel in found if rel not in linked]
+    # hashed as git would store them (line endings, large-file filters): a file only checked out differently is no change
+    ids = _names(["-C", str(workspace), "hash-object", "--stdin-paths"], "".join(f"{p}\n" for p in plain)).split()
+    now = dict(zip(plain, ids, strict=True))
+    for rel in linked:
+        same = want.get(rel, ("", ""))[0] == "120000" and os.readlink(workspace / rel) == _names(
+            ["-C", str(task.repo), "cat-file", "blob", want[rel][1]])
+        now[rel] = want[rel][1] if same else ""
+    return sorted(rel for rel in {*now, *want} if now.get(rel) != want.get(rel, ("", None))[1])
 
 
 def overlay_tests(task: Task, workspace: Path) -> None:
     """Put the task's test files in place, exactly as they stood at the reference commit, and undo
     any change the attempt made to other test files or to test configuration."""
-    from opentrain.data.bench.gitstate import TEST_FILE
-
-    protected = [p for p in _changed_paths(workspace)
-                 if (TEST_FILE.search(p) or TEST_CONFIG.search(p)) and p not in task.test_files]
+    protected = [p for p in _changed_tests(task, workspace) if p not in task.test_files]
     for rel in [*task.test_files, *protected]:
         dest = workspace / rel
         content = subprocess.run(["git", "-C", task.repo, "show", f"{task.reference_commit}:{rel}"],
                                  capture_output=True)
-        if content.returncode != 0 or not content.stdout.strip():  # deleted, or emptied, at the reference
-            if dest.is_file() or dest.is_symlink():
+        emptied = rel in task.test_files and not content.stdout.strip()
+        if dest.is_symlink():  # written through, a link would change what it points at
+            dest.unlink()
+        if content.returncode != 0 or emptied:  # deleted, or emptied, at the reference
+            if dest.is_file():
                 dest.unlink()  # deleted (or never present) at the reference
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -647,13 +695,15 @@ def pytest_outcomes(output: str) -> dict[str, str] | None:
     are only an ImportError: the test never got to check behaviour), ``xfailed``, ``xpassed``. None when there
     is no summary to read."""
     out: dict[str, str] = {}
+    failed: set[str] = set()  # pytest lists a test as failed or passed, never both: a second word is not pytest's
     for m in _SUMMARY.finditer(output or ""):
         word, node, msg = m.group(1), m.group(2).strip(), (m.group(3) or "").strip()
         if word == "FAILED" and "::" in node and not _IMPORT_FAIL.match(msg):
             out[node] = "failed"
+            failed.add(node)
         elif word in ("FAILED", "ERROR"):
             out.setdefault(node, "error")
-        else:
+        elif node not in failed:
             out[node] = {"PASSED": "passed", "XFAIL": "xfailed", "XPASS": "xpassed"}[word]
     return out or None
 
@@ -674,6 +724,19 @@ def _passed_lines_dropped(output: str, tests: dict[str, str] | None) -> str:
     return "".join(kept) + (f"({n} PASSED lines left out)\n" if n else "")
 
 
+def run_box(command: str, workspace: Path, env: dict[str, str], timeout: float,
+            capped: bool = True) -> tuple[int | None, str, bool, bool]:
+    """Run ``command`` over an attempt's work, which it may execute: in the sandbox, away from OpenTrain's server,
+    and stopped at ``timeout`` and, when ``capped``, past ``MEMORY_MB``. ``(exit code, output, timed out, over memory)``; no code when it was
+    stopped. ``env``: from ``box_env``, so it holds none of the person's keys."""
+    from opentrain.kernel.sandbox import wrap
+
+    proc = subprocess.Popen(wrap(["bash", "-c", command], server=False), cwd=workspace, env=env, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    out, timed_out, over_memory = _watch(proc, timeout, capped)
+    return None if (timed_out or over_memory) else proc.returncode, out or "", timed_out, over_memory
+
+
 def run_tests(task: Task, workspace: Path, timeout: float = 900) -> Verdict:
     """Run the task's tests in ``workspace``. The verdict is the exit code, except for a pytest task whose
     controls recorded its fail-to-pass and pass-to-pass tests: then it passes when every one of those passes
@@ -692,13 +755,8 @@ def run_tests(task: Task, workspace: Path, timeout: float = 900) -> Verdict:
     # worktree's own source first makes the tests import the code under test, not the user's copy.
     own = [str(p) for p in (workspace / "src", workspace) if p.is_dir()]
     env["PYTHONPATH"] = os.pathsep.join(own + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
-    from opentrain.kernel.sandbox import wrap
-
-    proc = subprocess.Popen(wrap(["bash", "-c", task.test_command], server=False), cwd=workspace, env=env, text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-    out, timed_out, over_memory = _watch(proc, timeout)
+    code, out, timed_out, over_memory = run_box(task.test_command, workspace, env, timeout)
     secs = time.monotonic() - start
-    code = None if (timed_out or over_memory) else proc.returncode
     tests = pytest_outcomes(out) if pytest else None
     out = _passed_lines_dropped(out or "", tests)
     passed = code == 0
@@ -727,8 +785,8 @@ def _group_rss_mb(pgid: int) -> float:
     return kb / 1024
 
 
-def _watch(proc: subprocess.Popen, timeout: float) -> tuple[str, bool, bool]:
-    """Wait for ``proc``; kill its process group on the timeout or past ``MEMORY_MB``."""
+def _watch(proc: subprocess.Popen, timeout: float, capped: bool = True) -> tuple[str, bool, bool]:
+    """Wait for ``proc``; kill its process group on the timeout or, when ``capped``, past ``MEMORY_MB``."""
     import threading
 
     chunks: list[str] = []
@@ -739,7 +797,7 @@ def _watch(proc: subprocess.Popen, timeout: float) -> tuple[str, bool, bool]:
     while proc.poll() is None:
         if time.monotonic() > deadline:
             timed_out = True
-        elif MEMORY_MB and _group_rss_mb(proc.pid) > MEMORY_MB:
+        elif capped and MEMORY_MB and _group_rss_mb(proc.pid) > MEMORY_MB:
             over_memory = True
         if timed_out or over_memory:
             try:

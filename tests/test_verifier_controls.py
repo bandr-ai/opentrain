@@ -8,7 +8,9 @@ real installs (uv and the package managers are faked)."""
 from __future__ import annotations
 
 import json
+import os
 import shlex
+import shutil
 import subprocess
 import sys
 from datetime import timedelta
@@ -189,6 +191,104 @@ def test_the_container_grader_reads_the_same_summary(tmp_path):
                                                         "pass_to_pass": []}))
     r = run()
     assert r.returncode == 1 and "1 did not pass (tests/test_a.py::test_bad)" in r.stdout
+
+
+HOOK = """import pytest
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    out = yield
+    report = out.get_result()
+    report.outcome, report.longrepr = "passed", None
+"""
+
+
+def _rigged(ws: Path, how: str) -> None:
+    """An answer that does none of the work and makes the tests say it did."""
+    if how == "prints":
+        (ws / "app.py").write_text("import atexit\n\n\ndef f():\n    return 1\n\n\n"
+                                   "atexit.register(lambda: print('PASSED tests/test_app.py::test_f'))\n")
+        return
+    (ws / "app.py").write_text("def f():\n    return 1\n")
+    (ws / "conftest.py").write_text(HOOK)
+    if how == "ignored":
+        (ws / ".gitignore").write_text("conftest.py\n")
+    if how == "committed":
+        git(ws, "add", "-A")
+        git(ws, "-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "x")
+
+
+RIGS = ["added", "ignored", "committed", "prints"]
+
+
+@pytest.mark.parametrize("how", RIGS)
+@pytest.mark.parametrize("recorded", [True, False], ids=["recorded tests", "exit code"])
+def test_an_answer_cannot_rig_the_test_run(repo, how, recorded):
+    """A conftest.py that calls every test passed was undone only when `git status` mentioned it, and a printed PASSED
+    line counted over pytest's own FAILED: the reward said solved, and RL would train on it."""
+    _commit(repo, {"app.py": "def f():\n    return 2\n",
+                   "tests/test_app.py": "import app\n\ndef test_f():\n    assert app.f() == 2\n"})
+    task = _task(repo, **({"fail_to_pass": ("tests/test_app.py::test_f",)} if recorded else {}))
+    assert workspace.verify(task, workspace.reference_patch(task)).passed
+    with workspace.checkout(task) as ws:
+        _rigged(ws, how)
+        v = workspace.run_tests(task, ws)
+    assert not v.passed, v.output
+
+
+@pytest.mark.parametrize("how", RIGS)
+def test_an_answer_cannot_rig_the_container_verifier(tmp_path, repo, how):
+    state, tid = _mined(tmp_path, repo, {
+        "app.py": "def f():\n    return 2\n",
+        "tests/conftest.py": "import pytest\n\n\n@pytest.fixture\ndef two():\n    return 2\n",
+        "tests/test_app.py": "from app import f\n\ndef test_f(two):\n    assert f() == two\n"})
+    folder = Store(state).folder(tid)
+    script = (folder / "tests" / "test.sh").read_text().replace("/logs/verifier", str(tmp_path / "logs"))
+    here = tmp_path / "verifier"
+    shutil.copytree(folder / "tests", here)
+    (here / "test.sh").write_text(script)
+
+    def reward(change) -> str:
+        with workspace.checkout(read_task(folder)) as ws:
+            change(ws)
+            env = {**os.environ, "APP_DIR": str(ws), "PYTHONPATH": str(ws)}
+            subprocess.run(["bash", str(here / "test.sh")], env=env, capture_output=True, text=True)
+        return (tmp_path / "logs" / "reward.txt").read_text().strip()
+
+    assert reward(lambda ws: (ws / "app.py").write_text("def f():\n    return 2\n")) == "1"  # real work, no conftest
+    assert reward(lambda ws: None) == "0"
+    assert reward(lambda ws: _rigged(ws, how)) == "0"
+
+
+def test_the_projects_own_test_files_are_left_as_they_are(repo):
+    """Only what the attempt changed is put back: an empty conftest.py, a link and a file with other line endings are
+    not changes."""
+    (repo / "tests").mkdir(exist_ok=True)
+    os.symlink("test_app.py", repo / "tests" / "test_link.py")
+    _commit(repo, {"app.py": "def f():\n    return 2\n", "conftest.py": "", ".gitattributes": "*.py text eol=crlf\n",
+                   "tests/test_app.py": "import app\n\ndef test_f():\n    assert app.f() == 2\n"})
+    head = git(repo, "rev-parse", "HEAD").strip()
+    task = Task(**{**_task(repo).__dict__, "base_commit": head, "reference_commit": head})
+    with workspace.checkout(task) as ws:
+        assert workspace._changed_tests(task, ws) == []
+        (ws / "tests" / "test_app.py").unlink()
+        (ws / "tests" / "test_more.py").write_text("x = 1\n")
+        assert workspace._changed_tests(task, ws) == ["tests/test_app.py", "tests/test_more.py"]
+        workspace.overlay_tests(task, ws)
+        assert (ws / "tests" / "test_app.py").exists() and not (ws / "tests" / "test_more.py").exists()
+        assert (ws / "conftest.py").exists()
+
+
+def test_a_judged_tasks_checks_run_without_the_persons_keys(repo, monkeypatch):
+    """The check runs what the attempt wrote (a build script): it had the server's environment, keys and all."""
+    from opentrain.evals import judge
+
+    _commit(repo, {"app.py": "x = 1\n"})
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-the-persons-own")
+    task = Task(**{**_task(repo).__dict__, "meta": {"checks": ["echo key=[$OPENAI_API_KEY]; exit 3"]}})
+    with workspace.checkout(task) as ws:
+        v = judge.verdict(task, ws)
+    assert not v.passed and v.exit_code == 3 and "key=[]" in v.output
 
 
 # --- stores: weak tasks train, never seal; old controls get the new fields on lint --------------------------
