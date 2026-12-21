@@ -2886,9 +2886,8 @@ def tools() -> list[Tool]:
           "own load (requests running and waiting, KV cache use, output and prompt tokens/s, prefix cache hits). "
           "A running job's result wakes you with its report when it ends.", S({"job_id": {"type": "string"}}, ["job_id"]),
           job_status),
-        T("job_watch", "Set what wakes you while a sampling or scoring job's attempts run, counted from now: first "
-          "(once the next wave has finished), a number N (each time another N have finished), or none. Its end wakes "
-          "you either way.", S({"job_id": {"type": "string"}, "wake_on_attempts": {"type": ["string", "integer"]}},
+        T("job_watch", "Set what wakes you while a sampling or scoring job's attempts run, from now: first (once the next "
+          "wave has finished), a number N (each time another N have finished), or none. Its end wakes you either way.", S({"job_id": {"type": "string"}, "wake_on_attempts": {"type": ["string", "integer"]}},
                                ["job_id", "wake_on_attempts"]), job_watch, changes_state=True),
         T("job_charts", "Choose which of a training job's charts the person sees, and why. job_status lists every "
           "series the job reports (loss, reward, val_loss, kl, signal, length, solved, kept, or a script's own "
