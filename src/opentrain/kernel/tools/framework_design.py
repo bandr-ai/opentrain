@@ -207,8 +207,8 @@ def tools() -> list[Tool]:
              "adapter_glob": {"type": "string"}, "sources": arr, "notes": {"type": "string"}},
             ["name", "models", "pip", "command", "sources"]), framework_file),
         T("deps_check", "Free: whether these pinned packages install together on a Linux GPU image (uv's resolver, "
-          "for Python `python`, default 3.12): every version it picks, or what caps what. Check a stack before a "
-          "paid build: a framework to file, extra packages for a run, an image of your own.",
+          "for Python `python`, default 3.12): every version it picks, or what caps what. Works for a framework to "
+          "file, extra packages for a run, an image of your own.",
           S({"packages": strs, "python": {"type": "string"}}, ["packages"]), deps_check,
           title=lambda a: "deps: " + ", ".join((a.get("packages") or [])[:3])[:60]),
         T("frameworks_list", "The researched frameworks: models, method, GPUs, whether a smoke run proved each, and "

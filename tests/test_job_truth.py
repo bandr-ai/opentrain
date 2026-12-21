@@ -277,7 +277,7 @@ def test_detached_work_that_stops_on_the_provider_ends_the_job_without_claiming_
     assert not stopped.exists()  # it stopped by itself: nothing to stop
     step = next(s for s in plan.show(env.project, env.ctx.session_id)["steps"] if s.get("job_id") == jid)
     assert step["verified"] is False  # it ended; whether it worked was not seen, so it is not a step done well
-    assert "read its own output" in step["check"]
+    assert "says where its own output is" in step["check"]
     from opentrain.kernel.turn_state import turn_state
 
     assert "0 of 4 steps done (1 more ended unverified)" in turn_state(env.project, env.ctx.session_id)
