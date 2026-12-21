@@ -277,7 +277,7 @@ def _prompt_recipe(kind: str, rows: int, base_model: str, plan: list[str], promp
         raise ValueError(f"prompt needs the base model callable for inference (e.g. modal/{base_model}); pass "
                          "settings.model")
     if not reflection_model:
-        reflection_model = "anthropic/claude-opus-5-5"
+        reflection_model = "anthropic/claude-opus-5-6"
         defaulted = {**defaulted, "reflection_model": reflection_model}
     val = max(3, min(GEPA["val_rows"], rows // 3))
     budget = max(val * 3, min(400, GEPA["budget"] + 2 * val))

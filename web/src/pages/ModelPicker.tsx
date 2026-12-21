@@ -21,28 +21,9 @@ function providerLabel(id: string, name: string) {
   return SHORT[id] || name.replace(/ \(.*\)$/, "");
 }
 
-/** The version in a model name, for picking the newest of a family: "Claude Opus 5.5" -> [5, 5]. */
-function version(name: string): number[] {
-  const m = name.match(/(\d+(?:\.\d+)*)\s*$/);
-  return m ? m[1].split(".").map(Number) : [];
-}
-function newer(a: number[], b: number[]) {
-  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
-  return false;
-}
-
-/** A model's full name, as its maker calls it: "Codex · GPT-6.3-Astra (your login)" -> "GPT-6.3-Astra".
- *  Claude Code's aliases ("opus") name the newest model of that family: "Claude Opus 5.5". */
-function prettyName(m: ModelRow, all: ModelRow[]): string {
+/** A model's full name, as its maker calls it: "Codex · GPT-6.3-Astra (your login)" -> "GPT-6.3-Astra". */
+function prettyName(m: ModelRow): string {
   if (m.ref.endsWith("/default")) return "Default";
-  if (m.provider === "claude-code") {
-    const family = m.ref.split("/")[1];
-    let best: ModelRow | undefined;
-    for (const x of all)
-      if (x.provider === "anthropic" && x.name.toLowerCase().includes(family) && (!best || newer(version(x.name), version(best.name)))) best = x;
-    if (best) return best.name;
-    return `Claude ${family.charAt(0).toUpperCase()}${family.slice(1)}`;
-  }
   return m.name.replace(/[\u200b-\u200d\ufeff]/g, "").replace(/\s*\((?:your|NO ZDR)[^)]*\)/gi, "")
     .replace(/^[^·]*·\s*/, "").trim() || m.name;
 }
@@ -66,7 +47,7 @@ function modelGroups(models: ModelRow[], keep: string[], extra: ModelGroup[] = [
   const fromModels = ids.map((id) => ({
     id,
     label: providerLabel(id, by.get(id)![0].provider_name),
-    options: by.get(id)!.map((m) => ({ value: m.ref, label: prettyName(m, models), provider: m.provider, context: m.context, inp: m.input_price, out: m.output_price })),
+    options: by.get(id)!.map((m) => ({ value: m.ref, label: prettyName(m), provider: m.provider, context: m.context, inp: m.input_price, out: m.output_price })),
   }));
   return [...extra.filter((g) => g.options.length), ...fromModels];
 }

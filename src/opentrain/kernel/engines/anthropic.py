@@ -89,6 +89,18 @@ def _params(req: Request) -> dict[str, Any]:
     return kwargs
 
 
+# What the API says when a thinking block is sent back after the system prompt, the tools or an earlier message
+# changed (a compaction, a tool that appeared). Newer models refuse such a request by default.
+STALE_THINKING = "bound to a different conversation"
+
+
+def _dropping_stale_thinking(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """The same request, with the API leaving out the thinking blocks that no longer match what is before them."""
+    thinking = {**(kwargs.get("thinking") or {"type": "adaptive"}),
+                "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
+    return {**kwargs, "thinking": thinking, "extra_headers": {"anthropic-beta": "thinking-binding-controls-2026-08-01"}}
+
+
 class AnthropicProvider:
     id = "anthropic"
     kind = "step"
@@ -100,11 +112,27 @@ class AnthropicProvider:
             raise ProviderError("the anthropic package is not installed: pip install 'opentrain-cli[anthropic]'") from None
         self._anthropic = anthropic
         self.client = anthropic.AsyncAnthropic(api_key=api_key)
+        self.stale: set[str] = set()  # chats whose earlier thinking the API refused once
 
     async def stream(self, req: Request) -> AsyncIterator[Event]:
+        kwargs = _params(req)
+        if req.session not in self.stale:
+            try:
+                async for ev in self._stream(kwargs):
+                    yield ev
+                return
+            except ProviderError as exc:  # refused before anything was streamed, so nothing is said twice
+                if exc.status != 400 or STALE_THINKING not in str(exc):
+                    raise
+            if req.session:
+                self.stale.add(req.session)
+        async for ev in self._stream(_dropping_stale_thinking(kwargs)):
+            yield ev
+
+    async def _stream(self, kwargs: dict[str, Any]) -> AsyncIterator[Event]:
         a = self._anthropic
         try:
-            async with self.client.messages.stream(**_params(req)) as stream:
+            async with self.client.messages.stream(**kwargs) as stream:
                 async for ev in stream:
                     if ev.type == "text":
                         yield Delta(ev.text)

@@ -1,5 +1,5 @@
 ---
-description: Score a model or version on held-out data, e.g. /eval v3 or /eval anthropic/claude-opus-5-5
+description: Score a model or version on held-out data, e.g. /eval v3 or /eval anthropic/claude-opus-5-6
 agent: train
 ---
 Score $1 on held-out data: on the dataset I name or the one we are working on (eval dataset), or

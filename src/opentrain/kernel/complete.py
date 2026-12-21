@@ -2,7 +2,7 @@
 
 A *target* is either
 
-- an engine model ref, ``provider/model`` (``anthropic/claude-opus-5-5``, ``claude-code/haiku``,
+- an engine model ref, ``provider/model`` (``anthropic/claude-opus-5-6``, ``claude-code/haiku``,
   ``openrouter/qwen/qwen3-8b``): the same providers the agent runs on, or
 - a model version from the registry, ``v3`` (or ``version:v3``): its OpenAI-compatible endpoint
   (Tinker, Modal, Fireworks, a local vLLM/MLX server); weights made outside OpenTrain become one with
