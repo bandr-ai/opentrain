@@ -127,7 +127,9 @@ def seatbelt_profile() -> str:
     sealed = f'"{state}(heldout|evaluator)(/|$)"'
     db = f'"{state}opentrain\\.db(-wal|-shm)?$"'
     # what was spent and the person's spend limit: readable, never written from a shell (only the server writes)
-    money = f'"{state}runs/(ledger\\.jsonl|limits\\.json|limits\\.tmp)$"'
+    from opentrain.kernel.spend import RECORDS
+
+    money = f'"{state}runs/({"|".join(_rx(n) for n in RECORDS)})$"'
     exact = ""
     for known in sorted(_KNOWN):
         q = known.replace("\\", "\\\\").replace('"', '\\"')
@@ -170,7 +172,7 @@ def wrap(argv: list[str], *, server: bool = True, own_code: bool = False) -> lis
                 p = Path(state) / name
                 if p.exists():
                     out += ["--ro-bind", "/dev/null", str(p)]
-            for name in ("ledger.jsonl", "limits.json"):  # what was spent, the person's limit: read-only here
+            for name in ("ledger.jsonl", "limits.json", "live.json"):  # what was spent, the person's limit: read-only here
                 p = Path(state) / "runs" / name
                 if p.exists():
                     out += ["--ro-bind", str(p), str(p)]

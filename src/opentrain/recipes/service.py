@@ -56,6 +56,17 @@ def training_token_cap(base_model: str, trainer: str, requested: int | None = No
     return value
 
 
+def bind_spend(state: Path, job_id: str, run_id: str, rid: str) -> None:
+    """Tell a trainer's own worker which chat and reservation its job spends under, so it holds the person's limit
+    by itself too (``modal_backend._at_limit``), with or without this server."""
+    from opentrain.recipes.backends import JobStore
+
+    try:
+        JobStore(state).update(job_id, spend={"run_id": run_id, "reservation": rid})
+    except (KeyError, OSError):
+        pass  # a backend that keeps no job file here
+
+
 def _with_framework(spec: TrainSpec, trainer: str, chosen: dict[str, Any]) -> TrainSpec:
     """The spec with the framework its estimate settled on by default (``frameworks.resolved``), so the launch,
     the worker and the run's record all name the loop that trains."""
@@ -561,12 +572,7 @@ class RunService:
         if self.tf.trainer == "modal":
             # the run's chat and reservation: its spend guard checks the chat's live total against the person's
             # limit, so runs going at once never pass it together (modal_backend._at_limit)
-            from opentrain.recipes.backends import JobStore
-
-            try:
-                JobStore(self.state).update(job_id, spend={"run_id": self.run.run_id, "reservation": rid})
-            except (KeyError, OSError):
-                pass  # a backend that keeps no job file here
+            bind_spend(self.state, job_id, self.run.run_id, rid)
         from opentrain.recipes.frameworks import framework_of
         from opentrain.recipes.models import thinking_for
 
@@ -663,6 +669,15 @@ class RunService:
             kept = st.state == "succeeded" and bool(st.checkpoint)
             out["why"] = (f"stopped early by {why}: it ended at a step and kept the adapter trained so far" if kept
                           else f"stopped by {why}: it did not end at a step, so it was cancelled and nothing was kept")
+        if not st.done and launched.get("reservation") and st.cost_usd and self._stop_asked(job_id) is None:
+            from opentrain.kernel.spend import at_limit
+
+            if seen := at_limit(self.state, launched["reservation"], st.cost_usd):
+                by = f"the ${seen[1]:.2f} spend limit the person set"
+                if not self.t_train_stop(job_id, by):  # a trainer that cannot end at a step: it stops now
+                    if not self._note(job_id, "cancel"):
+                        self._note(job_id, "cancel", by)
+                    get_backend(launched["backend"], self.state).cancel(job_id)
         asked = self._stop_asked(job_id)
         method = str((launched.get("spec") or {}).get("method") or "")
         grace = STOP_GRACE_SLOW_S if method in SLOW_METHODS else STOP_GRACE_S

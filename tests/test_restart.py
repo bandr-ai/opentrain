@@ -156,3 +156,22 @@ def test_status_names_the_running_code_only_on_opentrain_itself(monkeypatch, tmp
     assert "server" not in train.status(ctx)
     monkeypatch.setattr(paths, "is_opentrain", lambda project: True)
     assert train.status(ctx)["server"]["code"].endswith("opentrain")
+
+
+@pytest.mark.parametrize("command", [
+    "cd proj\nmodal deploy app.py", "set -e\n\ncd proj && \\\n  modal deploy app.py",
+    "cat > note.md <<'EOF'\nhello\nEOF\nmodal deploy app.py", "# it's a launch\nmodal deploy app.py"])
+def test_a_launch_on_any_line_of_a_script_is_seen(command):
+    """A shell ends a command at a line end; read as one line, everything after the first line was its arguments."""
+    from opentrain.kernel.tools.command import paid_launch
+
+    assert paid_launch(command) == "modal deploy"
+
+
+@pytest.mark.parametrize("command", [
+    "cat > run.sh <<'EOF'\nmodal deploy app.py\nEOF", "cat <<EOF > run.sh\nif x; then\nmodal deploy app.py\nfi\nEOF",
+    "echo 'first\nmodal deploy app.py'", "ls  # then\n# modal deploy app.py", "grep -n \"x\nmodal deploy\" docs"])
+def test_text_that_mentions_a_launch_is_not_one(command):
+    from opentrain.kernel.tools.command import paid_launch
+
+    assert paid_launch(command) is None

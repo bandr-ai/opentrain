@@ -146,12 +146,24 @@ _WRAPPERS = {"nohup", "exec", "time", "sudo", "nice", "env", "command", "uvx"}
 """Programs that run the command after them (their own options and NAME=value settings skipped)."""
 
 
+_HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1([^\n]*)\n.*?^\s*\2[ \t]*$", re.S | re.M)
+_LINE_PARTS = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\\n|\\.|(?:(?<=\s)|^)\#[^\n]*|\n""", re.M)
+
+
+def _one_line(command: str) -> str:
+    """``command`` with its line ends as ``;``, as the shell reads them: a line end inside quotes stays, a continued
+    line joins the next, a comment goes, and so does a here-document's text (words for a file, not commands)."""
+    text = _HEREDOC.sub(lambda m: m.group(3), command)
+    return _LINE_PARTS.sub(lambda m: " " if m.group() == "\\\n" else ";" if m.group() == "\n" else
+                           "" if m.group().startswith("#") else m.group(), text)
+
+
 def programs(command: str) -> list[list[str]]:
     """The argv of every program a shell line runs, as the shell splits it: one per simple command (split at
-    unquoted ``;``, ``&&``, ``|``, ``(``, ``)``; redirections dropped), through wrappers (``nohup``, ``env``,
+    unquoted ``;``, ``&&``, ``|``, ``(``, ``)`` and line ends; redirections and here-documents dropped), through wrappers (``nohup``, ``env``,
     ``uv run``...), the code of ``sh -c``/``bash -lc``/``eval``, and ``python -m <module>`` (the module is the
     program). A word inside quotes is an argument, never a command: ``grep "modal run" docs`` runs grep."""
-    lex = shlex.shlex(command or "", posix=False, punctuation_chars=True)
+    lex = shlex.shlex(_one_line(command or ""), posix=False, punctuation_chars=True)
     lex.whitespace_split = True
     try:
         tokens = list(lex)

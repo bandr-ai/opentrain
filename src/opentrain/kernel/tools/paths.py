@@ -41,6 +41,19 @@ def sealed(project: Any, p: Path) -> bool:
     return False
 
 
+def spend_record(project: Any, p: Path) -> bool:
+    """Whether ``p`` is a spend file of this project or of another one in OpenTrain's home (what the shell's sandbox
+    keeps read-only too)."""
+    from opentrain.kernel.spend import RECORDS
+
+    p = p.resolve()
+    if p.name not in RECORDS or p.parent.name != "runs":
+        return False
+    state = p.parent.parent
+    return (state in (Path(project.state).resolve(), (Path(project.directory) / ".opentrain").resolve())
+            or state.name == ".opentrain" or (state.parent.name == "projects" and state.parent.parent.name == ".opentrain"))
+
+
 OWN_SOURCE = ("OpenTrain's own code is read-only from here: an edit would change the installed tool for every "
               "project.")
 
@@ -88,5 +101,8 @@ def guard(project: Any, p: Path, write: bool = False) -> None:
     if sealed(project, p):
         raise ToolError(f"{rel(project, p)} is sealed: held-out tasks and the run record are only reachable "
                         "through the server's tools")
+    if write and spend_record(project, p):
+        raise ToolError(f"{rel(project, p)} is the record of what was spent and of the person's limit: only the server "
+                        "writes it. `plan_limit` sets a limit")
     if write and reads_own_source(project, str(Path(p).resolve())):
         raise ToolError(OWN_SOURCE)

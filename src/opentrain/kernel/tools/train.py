@@ -207,7 +207,7 @@ def plan_approve(ctx: ToolContext, quote: str, skip: list[str] | None = None) ->
 
 
 async def plan_limit(ctx: ToolContext, usd: float | None = None, quote: str = "") -> Any:
-    """The reservation limit for new work in this chat. Setting or lowering it is always allowed: it only restricts. Raising or
+    """The most this chat may spend. Setting or lowering it is always allowed: it only restricts. Raising or
     removing it asks the person, on a card only they answer (autonomous mode does not)."""
     import math
 
@@ -232,8 +232,9 @@ async def plan_limit(ctx: ToolContext, usd: float | None = None, quote: str = ""
     set_limit(state, run_id, None if usd is None else float(usd))
     now = limit(state, run_id)
     return {"limit_usd": now, "spent_usd": spent,
-            "note": (f"New reservations are limited to ${now:.2f} total. Existing jobs keep their deadlines. "
-                     "Modal training uses a runtime budget based on estimated rates. Actual bills may differ." if now is not None else
+            "note": (f"This chat's work stops at ${now:.2f}: nothing starts that would pass it, and a running job stops when "
+                     "the chat's work reaches it (training keeps its adapter where its trainer can end at a step). "
+                     "Costs are read at list rates while work runs, so the provider's bill may differ a little." if now is not None else
                      "No limit: spend is shown as it goes")}
 
 
@@ -445,7 +446,7 @@ def project_status(project: Any, session_id: str | None = None) -> dict[str, Any
     from opentrain.evals.personal import report as personal_report
     from opentrain.evals.registry import Registry
     from opentrain.kernel import trainfile
-    from opentrain.kernel.spend import chat_summary, summary
+    from opentrain.kernel.spend import chat_run_id, chat_summary, limit, summary
     from opentrain.serve.serving import live_version
 
     state, d = project.state, project.directory
@@ -469,7 +470,7 @@ def project_status(project: Any, session_id: str | None = None) -> dict[str, Any
         "spend": {"this_chat": chat_summary(project, session_id),
                   "project": summary(state, None),
                   "covers": "GPU time (training, serving, scoring) and API calls made by jobs; running work counts "
-                            "at its estimate until it settles. Nothing is capped."},
+                            "at its estimate until it settles.", "limit_usd": limit(state, chat_run_id(project, session_id))},
         "datasets": [summarize(state, n) for n in Datasets(state).names()],
         "training_readiness": {
             "sft_requires_mined_tasks": False,
@@ -1432,12 +1433,18 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
         except Exception:
             srv.ledger.release(rid)  # nothing started: nothing spent
             raise
+        from opentrain.recipes.service import bind_spend
+
+        bind_spend(state, jid, srv.run.run_id, rid)
+        job.note(holds=rid)
         job.log(f"training {jid} on {trainer}")
         try:
             while True:
                 st = backend.status(jid)
                 if st.state in ("succeeded", "failed", "cancelled"):
                     break
+                if st.cost_usd:
+                    job.cost(float(st.cost_usd))
                 if job.cancel_event.is_set():
                     backend.cancel(jid)
                 time.sleep(10)
@@ -1448,8 +1455,9 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
         srv.ledger.settle(rid, spent)
         if spent:
             srv.run.add("spend", usd=spent, what=f"RL update on {trainer}")
-        job.cost(float(st.cost_usd or 0.0))
+        job.cost(float(st.cost_usd or 0.0), final=True)
         if st.state != "succeeded":
+            job.check()  # stopped on purpose (the person, their limit): it ends saying so
             raise RuntimeError(f"training {jid} {st.state}: {st.detail}")
         checkpoint = st.checkpoint or (f"modal://{jid}" if trainer == "modal" else "")
         v = Registry(state).add(run_id=srv.run.run_id, base_model=base, backend=trainer, checkpoint=checkpoint,
@@ -1557,6 +1565,7 @@ def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: l
         from opentrain.kernel.progress import reporting
 
         job.progress(0.0, f"0/{attempts} teacher attempts")
+        job.note(holds=rid)
         started, endpoint, stop, gpu_rate = time.time(), None, (lambda: None), 0.0
         r: dict[str, Any] = {}
         try:
@@ -1585,7 +1594,7 @@ def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: l
                 srv.run.add("spend", usd=spent, what=f"teacher {who.model}")
         if gpu_rate:
             r["cost_usd"], r["cost_source"] = spent, "GPU time on Modal at list price"
-        job.cost(spent, "estimate" if gpu_rate else "reported")
+        job.cost(spent, "estimate" if gpu_rate else "reported", final=True)
         srv.run.add("data", source="teacher", teacher=who.model, k=k, per_task=r["per_task"])
         return {**r, "estimate_usd": est["usd"]}
 
@@ -2698,8 +2707,8 @@ def tools() -> list[Tool]:
           "the Plan tab's checkboxes would.",
           S({"quote": {"type": "string"}, "skip": {"type": "array", "items": {"type": "string"}}}, ["quote"]),
           plan_approve, changes_state=True),
-        T("plan_limit", "Limit new reservations for this chat. Existing jobs keep their deadlines. "
-          "Modal training gets an estimated runtime budget, which cannot guarantee the final bill. Set it as soon as they give one ('$20 max', 'keep it under 50'), with "
+        T("plan_limit", "The most this chat may spend: nothing starts that would pass it, and running work stops when it is "
+          "reached. Set it as soon as they give one ('$20 max', 'keep it under 50'), with "
           "`quote`: their words. Lowering is immediate; raising or removing it (`usd` left out) asks the person "
           "on a card only they answer. No limit unless they give one.",
           S({"usd": {"type": "number"}, "quote": {"type": "string"}}, []), plan_limit, changes_state=True),

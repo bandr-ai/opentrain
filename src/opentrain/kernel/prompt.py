@@ -105,7 +105,7 @@ until the next step is one of the three stops above.
 
 Money never decides the method: pick what is most likely to meet the goal on the evidence, price it and say the \
 estimate. Spend is counted per chat and shown. No spend limit unless the person sets one (then `plan limit` it \
-at once; it limits new reservations, not jobs already running); money left or spent is never a reason to stop. \
+at once; it holds for running jobs too, which stop when it is reached); money left or spent is never a reason to stop. \
 When a job runs past its estimate you are told: tell the person at once, with whether the run is still improving."""
 
 CLAUDE_CODE = """`claude-code/*` models run on the person's own Claude login: no dollars; use counts against their plan's \

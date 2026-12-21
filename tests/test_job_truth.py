@@ -114,6 +114,20 @@ def test_an_error_python_printed_and_ignored_at_shutdown_is_not_a_crash():
     assert failures.crash_in_log(["step 3", *IGNORED_AT_SHUTDOWN, *crash]) == "ValueError: bad shape"
 
 
+def test_a_running_command_stops_at_the_persons_limit_and_says_so(env, monkeypatch):
+    """The limit only kept new work from starting: a running job metered past it went on to its end."""
+    from opentrain.kernel.spend import set_limit
+    from opentrain.kernel.tools.train import _server
+
+    monkeypatch.setattr(command, "read_cost", lambda c, cwd: 4.0)
+    set_limit(env.project.state, _server(env.ctx).run.run_id, 3.0)
+    jid = _run(env, title="pricey", command="sleep 20", cost_usd=1.0, expected_minutes=1, cost_command="echo 4",
+               cancel_command="touch stopped")
+    j = _wait(env, jid, timeout=20)
+    assert j["state"] == "failed" and "$3.00 spend limit the person set" in j["error"], j
+    assert (env.dir / "stopped").exists()  # what it started on the provider is stopped too
+
+
 def test_a_run_that_exits_0_with_an_ignored_shutdown_error_succeeds(env):
     script = env.dir / "noise.txt"
     script.write_text("\n".join(["step 10/10", *IGNORED_AT_SHUTDOWN]) + "\n")

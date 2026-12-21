@@ -67,6 +67,14 @@ The Excalidraw-style look was taken out of the app on Dec 15, but some of it sta
 - The Excalidraw pastel colours, the wobbly cost tag, the Kalam font and the "Lettering" choice in Settings
   are gone. The test grid on a running job uses the theme's own colours.
 
+### A spend limit holds for running work
+- The limit a person sets stops running jobs of every kind when the chat's work reaches it, on every trainer. Before,
+  only Modal training stopped; other work was only kept from starting.
+- Training on Modal is asked to stop a little before the limit, so it can finish its step and save its adapter.
+- A job followed after a server restart is metered from its own start.
+- The file tools cannot write the spend record or the limit (the shell already could not), and a paid launch on any
+  line of a multi-line command is seen.
+
 ### Spend, not a budget
 OpenTrain now estimates each paid step and counts what each chat has spent. It no longer caps spend or
 stops work over money.

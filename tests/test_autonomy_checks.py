@@ -4,6 +4,8 @@ cannot start."""
 import subprocess
 import types
 
+import pytest
+
 from opentrain.recipes import deps
 from opentrain.recipes.backends import modal_backend
 
@@ -235,6 +237,53 @@ def test_two_runs_at_once_never_take_the_chat_past_the_persons_limit(monkeypatch
     # no limit: nothing stops for money
     set_limit(state, "r", None)
     assert modal_backend._at_limit(store, "B", {}, 50.0, room_b) is None
+
+
+def test_a_run_nearing_the_limit_is_asked_to_save_before_the_gpu_is_stopped(monkeypatch):
+    """It was asked to stop at the limit and killed seconds later, before its step and its save: the adapter was lost."""
+    st = {"per_s": 0.01, "limit": 10.0, "others": 4.0}
+    assert modal_backend._nears_limit(st, 5.3) is None
+    assert modal_backend._nears_limit(st, 5.5) == (9.5, 10.0)  # the last tenth of its own $6 is less than 2 min here
+    st["per_s"] = 0.001
+    assert modal_backend._nears_limit(st, 5.8) is None  # 2 minutes at this rate is $0.12
+    assert modal_backend._nears_limit(st, 5.9) == (9.9, 10.0)
+    assert modal_backend._nears_limit({"per_s": 1.0, "limit": None, "others": 0.0}, 99.0) is None
+
+
+@pytest.mark.parametrize("ends_at_a_step", [True, False])
+def test_every_trainer_stops_at_the_persons_limit(tmp_path, monkeypatch, ends_at_a_step):
+    """Only Modal training held the limit: a run on any other trainer went on past it."""
+    from opentrain.kernel.spend import set_limit
+    from opentrain.kernel.state import ensure
+    from opentrain.recipes import service
+
+    did = []
+
+    class Trainer:
+        cost = 3.0
+
+        def status(self, job_id):
+            return types.SimpleNamespace(state="running", progress=0.5, cost_usd=self.cost, detail="", logs=[],
+                                         loss=None, reward=None, metrics={}, runtime={}, done=False, checkpoint=None)
+
+        def cancel(self, job_id):
+            did.append("cancel")
+
+    trainer = Trainer()
+    if ends_at_a_step:
+        trainer.stop_early = lambda job_id: did.append("stop at a step") or True
+    monkeypatch.setattr("opentrain.recipes.backends.get_backend", lambda name, state: trainer)
+    state = ensure(tmp_path)
+    srv = service.RunService(state, "trainer", None)
+    rid = srv.ledger.reserve(2.0, "training", srv.run.run_id)
+    srv.run.add("job", job_id="j1", backend="other", state="launched", reservation=rid)
+    srv.t_train_status("j1")  # past its estimate, no limit: it goes on
+    set_limit(state, srv.run.run_id, 5.0)
+    srv.t_train_status("j1")
+    assert did == []
+    trainer.cost = 5.0
+    srv.t_train_status("j1")
+    assert did == (["stop at a step"] if ends_at_a_step else ["cancel"])
 
 
 def test_a_job_may_spend_what_the_chat_has_left_under_the_limit_not_its_own_estimate(tmp_path):

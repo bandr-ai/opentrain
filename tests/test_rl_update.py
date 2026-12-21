@@ -53,7 +53,7 @@ def world(tmp_path, monkeypatch):
         def start_local(self, sid, kind, title, fn, run_id=None, summarize=None):
             ctx = SimpleNamespace(job_id="t1", cancel_event=SimpleNamespace(is_set=lambda: False),
                                   note=lambda **kw: None, progress=lambda *a: None, log=lambda _: None,
-                                  cost=lambda _: None)
+                                  cost=lambda _, final=False: None, check=lambda: None)
             out = fn(ctx)
             ran.append(out)
             return {"id": "t1", "summary": summarize(out)}

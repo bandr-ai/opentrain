@@ -11,9 +11,12 @@ calls jobs make (sampling, evals, judges, labelling, a teacher on an API model; 
 carries the chat's run, so spend is shown per chat and for the whole project. The agent's own model (the one
 you chat with) is not on this ledger.
 
-A chat limit rejects new reservations above the limit, and a Modal training run stops (adapter kept) once the
-chat's work, every running job at what it has cost so far (``live_total``), reaches the limit. Nothing else stops work for money: a run past its
-estimate is reported and keeps going. Settlements always reflect incurred costs.
+A limit the person set holds for every job, whoever runs it: new work that would pass it does not start, and running
+work stops once the chat's work, every running job at what it has cost so far (``live_total``), reaches it. The check
+is where jobs report their cost (``JobContext.cost`` for work this server runs, ``RunService.t_train_status`` for a
+trainer's), so a new kind of job has it without asking; Modal's own worker checks too, for when the server is away.
+A job whose cost cannot be read while it runs (no rate, no meter) counts at its estimate. With no limit nothing stops
+for money: a run past its estimate is reported and keeps going. Settlements always reflect incurred costs.
 """
 
 from __future__ import annotations
@@ -306,6 +309,19 @@ def live_total(state: Path, run_id: str, rid: str, usd: float) -> tuple[float, f
         tmp.replace(path)
         total = sum(live.get(k, s["amount"]) if s["open"] else s["amount"] for k, s in ledger._states(run_id).items())
     return round(total, 4), cap
+
+
+RECORDS = ("ledger.jsonl", "limits.json", "limits.tmp", "live.json", "live.tmp")
+"""The files under a state folder's ``runs/`` that say what was spent and what the person's limit is: any tool may
+read them, only the server writes them (``sandbox`` for the shell, ``tools.paths`` for the file tools)."""
+
+
+def at_limit(state: Path, rid: str, usd: float) -> tuple[float, float] | None:
+    """``(the chat's total, the person's limit)`` once the running job that holds reservation ``rid``, at ``usd`` so
+    far, has taken its chat to the limit; None before, and with no limit."""
+    entry = Ledger(state).entry(rid)
+    seen = live_total(state, entry["run_id"], rid, usd) if entry and entry.get("run_id") else None
+    return seen if seen and seen[0] >= seen[1] - 1e-9 else None
 
 
 def room(state: Path, run_id: str | None) -> float | None:
