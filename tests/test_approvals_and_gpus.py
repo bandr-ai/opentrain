@@ -370,6 +370,7 @@ def test_serving_state_is_locked_across_processes(tmp_path):
 
 
 def test_adapters_from_two_writers_are_both_kept(monkeypatch):
+    monkeypatch.setattr(mb, "fit_gpus", lambda base, gpus, chosen: gpus)  # "Qwen/Q" has no size; not what this tests
     monkeypatch.setattr(mb, "serving_key", lambda: "k")
     monkeypatch.setattr(mb, "_live_url", lambda base: "unknown")
     monkeypatch.setattr("opentrain.kernel.progress.note_server", lambda line: None)

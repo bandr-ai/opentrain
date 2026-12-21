@@ -14,6 +14,7 @@ def test_a_server_gone_from_this_account_comes_back_only_when_asked(tmp_path, mo
     state = tmp_path / "modal.json"
     state.write_text(json.dumps({"Qwen/Q": {"url": "https://old-workspace--opentrain-serve-qwen-q.modal.run", "adapters": {}}}))
     monkeypatch.setenv("OPENTRAIN_MODAL_STATE", str(state))
+    monkeypatch.setattr(mb, "fit_gpus", lambda base, gpus, chosen: gpus)  # "Qwen/Q" has no size; not what this tests
     monkeypatch.setattr(mb, "serving_key", lambda: "k")
     deployed = []
     monkeypatch.setattr(mb, "deploy", lambda base, adapters=None, gpu=None: deployed.append(base) or "https://new--opentrain-serve-qwen-q.modal.run")

@@ -131,9 +131,12 @@ def _size_limit(trainer: str, method: str, size: float, teacher: str | None = No
     """Why the built-in loop of a self-hosted trainer does not fit a model of ``size`` billions for ``method`` on
     one GPU, or None. ``teacher``: the distillation teacher (opd), sized with the student."""
     from opentrain.recipes.backends import modal_backend as mb
+    from opentrain.recipes.models import no_hub
 
-    probe = f"probe/model-{size:g}B"  # sized by name: the GPU rule reads the size from it
-    if mb.fit_warning(probe, method, (teacher or "probe/teacher-8B") if method == "opd" else None):
+    probe = f"probe/model-{size:g}B"  # sized by name: the GPU rule reads the size from it, never the Hub
+    with no_hub():
+        warn = mb.fit_warning(probe, method, (teacher or "probe/teacher-8B") if method == "opd" else None)
+    if warn:
         return f"about {size:g}B is more than one GPU holds for the built-in {method} loop"
     return None
 

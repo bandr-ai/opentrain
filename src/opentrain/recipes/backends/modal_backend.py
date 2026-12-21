@@ -398,6 +398,41 @@ def serve_gpu(model: str, choice: str | list[str] | None = None) -> list[str]:
     return serve_fit(model)["gpus"]
 
 
+def fit_gpus(base: str, gpus: list[str], chosen: bool) -> list[str]:
+    """The GPUs in ``gpus`` that hold ``base`` (its size as the Hub gives it: ``hardware.serve_memory``), before a
+    server starts on them. A chosen GPU that cannot hold it is left out and said; when none can, ``ModalError``
+    says what would (a server that cannot load its weights fails after its cold start, every time). When the
+    model's size is unknown: chosen GPUs are kept as they are (nothing to check them against), and with no choice
+    ``ModalError`` asks for one, since GPUs picked for a guessed size are a guess."""
+    from opentrain.kernel import settings
+    from opentrain.kernel.progress import say
+    from opentrain.recipes import hardware
+    from opentrain.recipes.models import serve_context
+
+    ctx = int(settings.get("serve_max_model_len") or serve_context(base))
+    need = hardware.serve_memory(base, ctx)
+    if need["assumed"]:
+        if chosen:
+            say(f"serving {base} on {' or '.join(gpus)}: its size is unknown "
+                f"({need.get('unknown_because') or 'not on the Hub'}), so whether they hold it is not checked")
+            return gpus
+        raise ModalError(f"{base}'s size is unknown ({need.get('unknown_because') or 'not on the Hub'}), so "
+                         "which GPUs hold it is not known. Find its size (its model card, the Hub page's files), "
+                         "then give the GPU to serve it on (gpu, e.g. H200 or H200:2), or check the id")
+    hold = [g for g in gpus if hardware.serve_fits(g, gpu_count([g]), need)]
+    said = f"~{need['need_gb']:.0f} GB ({need['weights_gb']:.0f} GB of weights, {need['kv_gb']:.1f} GB of KV cache)"
+    if not hold:
+        try:
+            what = serve_fit(base, ctx)["note"]
+        except ModalError as exc:
+            what = str(exc)
+        raise ModalError(f"{' or '.join(gpus)} cannot hold {base}: it needs {said}. {what}")
+    if len(hold) < len(gpus):
+        say(f"serving {base}: left out {', '.join(g for g in gpus if g not in hold)}, which cannot hold its "
+            f"{said}; it runs on {' or '.join(hold)}")
+    return hold
+
+
 def gpu_count(gpus: str | list[str] | None) -> int:
     """How many GPUs one container gets (``H200:2`` -> 2): the first choice's, which every fallback shares."""
     g = str((gpus[0] if gpus else "") if isinstance(gpus, list) else (gpus or ""))
@@ -1586,7 +1621,12 @@ def _plan_serving(base: str, adapter: str | None, rank: int, gpu: str | list[str
             raise ModalError(f"adapter {adapter} has rank {rank}; the server loads adapters up to rank "
                              f"{RUNTIME_MAX_RANK}. Train at rank {RUNTIME_MAX_RANK} or lower.")
         want[adapter] = rank  # recorded only: the server loads it by name, no redeploy
-    gpus = serve_gpu(base, gpu) if gpu else (cur.get("gpu") or serve_gpu(base))
+    asked = serve_gpu(base, gpu) if gpu else None
+    if cur.get("url") and cur.get("gpu") and asked in (None, cur["gpu"]):
+        gpus = cur["gpu"]  # the server stands on what was asked: it is not checked again, nor moved
+    else:  # a server about to start on these GPUs (asked now, else where it last ran): they must hold it
+        mine = asked or cur.get("gpu")
+        gpus = fit_gpus(base, mine or serve_gpu(base), chosen=bool(mine))
     moving = bool(cur.get("url") and cur.get("gpu") and gpus != cur["gpu"])
     # A server built from other settings (another vLLM, flags or idle window; or one deployed before adapters
     # loaded at runtime) is replaced, its old containers stopped.

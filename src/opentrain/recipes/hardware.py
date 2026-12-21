@@ -66,22 +66,26 @@ CUDA_GB = 3.0
 
 
 def model_memory(model_id: str) -> dict[str, Any]:
-    """What a model holds in GPU memory: ``weights_gb`` (as the Hub's safetensors give it, else 2 bytes a parameter),
-    ``kv_per_token`` (bytes, from its layers, KV heads and head size, else ``KV_PER_B``) and ``assumed`` (what was
-    not known, in words: "size unknown, assumed 8B")."""
-    from opentrain.recipes.models import cached, get, size_b
+    """What a model holds in GPU memory: ``weights_gb`` (its weights as served, from the Hub's safetensors counts,
+    else 2 bytes a parameter), ``kv_per_token`` (bytes, from its layers, KV heads and head size, else ``KV_PER_B``)
+    and ``assumed`` (what was not known, in words: "size unknown, assumed 8B"), with ``unknown_because`` (why the
+    Hub gave no size). Every model is looked up on the Hub the first time it is sized (a teacher, a judge, a base
+    model: whatever is about to be served or trained); the catalog's figure or the name are used only when the Hub
+    cannot answer, so no GPU is picked from a name or a rounded record when the model's own figures exist."""
+    from opentrain.recipes.models import hub_facts, size_b
 
     base = model_id.split(":")[0]
-    p, assumed = size_b(base), []
+    seen, why = hub_facts(base)
+    p, assumed = (float(seen["params_b"]) if seen.get("params_b") else size_b(base)), []
     if p is None:
         p = ASSUMED_B
         assumed.append(f"size unknown, assumed {ASSUMED_B:g}B")
-    seen = {} if get(base) else (cached(base) or {})
     weights = seen.get("weights_gb") or p * 2
     shape = [seen.get(k) for k in ("layers", "kv_heads", "head_dim")]
     kv = (2 * shape[0] * shape[1] * shape[2] * 2 if all(isinstance(x, int) and x > 0 for x in shape)
           else KV_PER_B * p if p <= 8 else KV_PER_B * 8 * (p / 8) ** 0.5)
-    return {"params_b": p, "weights_gb": float(weights), "kv_per_token": float(kv), "assumed": assumed}
+    return {"params_b": p, "weights_gb": float(weights), "kv_per_token": float(kv), "assumed": assumed,
+            **({"unknown_because": why} if assumed and why else {})}
 
 
 FRAMEWORK_MEMORY = {

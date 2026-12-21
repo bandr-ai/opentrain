@@ -90,6 +90,7 @@ def _offline_model_hub(monkeypatch):
         raise OSError("offline in tests")
 
     monkeypatch.setattr(models, "_fetch", offline)
+    monkeypatch.setattr(models, "_HUB_MISS", {})  # what one test's Hub could not answer is not another's
     import urllib.request
 
     real = urllib.request.urlopen

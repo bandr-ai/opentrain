@@ -384,6 +384,7 @@ def test_a_stopped_serving_app_is_never_redeployed_until_asked(monkeypatch, tmp_
     state = tmp_path / "modal.json"
     state.write_text(json.dumps({"Qwen/Q": {"url": "https://ws--opentrain-serve-qwen-q.modal.run", "adapters": {}}}))
     monkeypatch.setenv("OPENTRAIN_MODAL_STATE", str(state))
+    monkeypatch.setattr(mb, "fit_gpus", lambda base, gpus, chosen: gpus)  # "Qwen/Q" has no size; not what this tests
     monkeypatch.setattr(mb, "serving_key", lambda: "k")
     monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (True, f"Modal app {a} stopped"))
     monkeypatch.setattr(gpus, "modal_gone", lambda app_id, timeout=30.0: True)

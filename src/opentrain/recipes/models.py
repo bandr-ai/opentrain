@@ -13,6 +13,8 @@ its config.json and model info, cached under the OpenTrain home), so the tables 
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import datetime
 import hashlib
 import json
@@ -934,6 +936,50 @@ def sampling_for(model_id: str | None, decoding: Any) -> dict[str, Any]:
         return {"params": {"temperature": 0}, "basis": "greedy"}
     params, basis = generation_sampling(model_id)
     return {"params": {**params, "seed": EVAL_SEED}, "basis": basis}
+
+
+_NO_HUB = contextvars.ContextVar("opentrain_no_hub", default=False)
+
+
+@contextlib.contextmanager
+def no_hub():
+    """Within it, ``hub_facts`` answers from the catalog and the cache only: for code that must not leave the
+    machine (a search listing many models, sizing a hypothetical model)."""
+    token = _NO_HUB.set(True)
+    try:
+        yield
+    finally:
+        _NO_HUB.reset(token)
+
+
+_HUB_MISS: dict[str, tuple[float, str]] = {}
+"""Models the Hub could not answer for in this process, with when and why: asked again after ``HUB_RETRY_S``."""
+HUB_RETRY_S = 600
+
+
+def hub_facts(model_id: str) -> tuple[dict[str, Any], str | None]:
+    """What the Hub says about a model (``resolve``: read once, then cached) and, when it says nothing, why not
+    (``({}, reason)``: the Hub has no such model, or cannot be reached). Catalog models too: the Hub's safetensors
+    and config are the model's own figures, the catalog's a rounded record. A model the Hub could not answer for is
+    not asked again for ``HUB_RETRY_S``."""
+    import time
+
+    base = model_id.split(":")[0].strip().strip("/")
+    if seen := cached(base):
+        return seen, None
+    if _NO_HUB.get():
+        return {}, "not looked up"
+    miss = _HUB_MISS.get(base)
+    if miss and time.time() - miss[0] < HUB_RETRY_S:
+        return {}, miss[1]
+    try:
+        return resolve(base), None
+    except ModelNotFound as exc:
+        why = str(exc)
+    except (OSError, ValueError) as exc:
+        why = f"could not ask Hugging Face ({exc})"
+    _HUB_MISS[base] = (time.time(), why)
+    return {}, why
 
 
 def cached(model_id: str) -> dict[str, Any] | None:
