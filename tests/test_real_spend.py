@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 
+from harness import told
 from test_job_truth import FAKE_MODAL, _run, _wait, env  # noqa: F401 - the fixture
 
 from opentrain.kernel import billing, cost, failures
