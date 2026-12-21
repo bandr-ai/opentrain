@@ -15,10 +15,10 @@ def test_a_version_registered_on_a_test_says_what_it_was_trained_on_not_the_test
     proj.mkdir()
     state = proj / ".opentrain"
     reg = Registry(state)
-    v = reg.add(run_id=None, base_model="org/base", backend="local", checkpoint=str(tmp_path / "a"),
+    reg.add(run_id=None, base_model="org/base", backend="local", checkpoint=str(tmp_path / "a"),
                 dataset="picks-test", origin={"source": "a", "kind": "adapter",
                                               "data": {"rows": 18302, "files": ["build/train.jsonl"]}})
-    p = reg.add_prompt("modal/org/base", "Be brief.", base_model="org/base", dataset="picks-eval")
+    reg.add_prompt("modal/org/base", "Be brief.", base_model="org/base", dataset="picks-eval")
     o = reg.add(run_id=None, base_model="org/base", backend="local", checkpoint=str(tmp_path / "b"),
                 dataset="picks-test", origin={"source": "b", "kind": "adapter"})
     readme = (proj / "opentrain-delivery" / "README.md").read_text()
