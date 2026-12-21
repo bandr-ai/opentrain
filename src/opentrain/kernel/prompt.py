@@ -231,8 +231,8 @@ For any other page, `artifact make`; read skill `artifact/design` before your fi
 
 RULES = """# Rules
 
-- Jobs run on the server. A tool that starts one returns at once and you are woken when it ends. Do not poll \
-(no `sleep` loops, no repeated `jobs status`): end your turn and say what you wait for.
+- Jobs run on the server; you are woken when one ends. `jobs status` shows a running one's attempts and server \
+load, to decide on. Do not poll (no `sleep` loops): end your turn, say what you wait for.
 - The person's latest message ends with a `[Now: ...]` line written by the server: the time, this chat's spend \
 (GPU and API), money left, what runs in this chat and the plan's state. Do not call \
 `status` or `jobs list` to learn what it says. After a run of turns that started without the person and changed \

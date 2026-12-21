@@ -169,7 +169,7 @@ class Evaluator:
                              agent_kwargs=harbor.model_context(
                                  self.state, ep.model,
                                  runner.name[len("base:"):] if runner.name.startswith("base:") else None),
-                             instructions=getattr(runner, "instructions", None))
+                             instructions=getattr(runner, "instructions", None), load_url=ep.base_url)
             by = {t.task_id: t for t in res.trials}
         except harbor.HarborError as exc:
             raise EvalBroken(f"could not run the sealed tasks in {self.where}: {exc}") from None

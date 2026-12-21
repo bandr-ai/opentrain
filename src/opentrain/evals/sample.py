@@ -289,7 +289,7 @@ def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, wher
     res = harbor.run(folders, agent="pi", env=where, work=work, model=endpoint.model,
                      base_url=container_url(endpoint.base_url, where), api_key_env=key_env, attempts=n,
                      concurrent=concurrent, agent_kwargs=harbor.model_context(state, endpoint.model, base_model),
-                     instructions=instructions)
+                     instructions=instructions, load_url=endpoint.base_url)
     out: list[Attempt] = []
     for tr in res.trials:
         att = trial_attempt(tr, name or endpoint.model, where)

@@ -47,9 +47,10 @@ CYCLE_NOTE = ("You have made the same {n} calls in the same order twice now ({na
 
 WATCHES_TO_REMIND = 3
 WATCHES_TO_STOP = 6
-WATCH_NOTE = ("The job is still running, and checking it again changes nothing: it runs on the OpenTrain server "
-              "and you are woken with its result when it ends. Do other useful work that does not depend on it, or "
-              "end your turn now with one line on what you are waiting for.")
+WATCH_NOTE = ("The job is still running, and checking it again and again does not bring its end closer: it runs on "
+              "the OpenTrain server and you are woken with its result when it ends (and, for a job's attempts, as "
+              "`wake_on_attempts` says). Act on what the last look showed, do other useful work that does not "
+              "depend on it, or end your turn now with one line on what you are waiting for.")
 _RUNNING = re.compile(r'"status":\s*"(running|queued|pending)"|^status:\s*(running|queued)', re.I | re.M)
 _SLEEP = re.compile(r"(^|[;&|\s])sleep\s+\d|while\s.*sleep", re.S)
 
