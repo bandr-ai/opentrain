@@ -1,0 +1,121 @@
+"""What OpenTrain assumes of Modal, checked against the real Modal. Opt-in: runs only with OPENTRAIN_LIVE_MODAL=1.
+
+Each test is one assumption another part of OpenTrain depends on, on CPU containers only (a few cents at most):
+
+- ``remote.follow`` / ``managed_job`` main: a call spawned by a ``modal run --detach`` local entrypoint goes on
+  after the local client is killed (``.remote()`` is cancelled about 2 min after its client dies; ``.spawn()``
+  is not), and ``remote.call_state`` reads it by its function call id from another process;
+- the spend meter (``kernel.metering``) and the app lookup (``managed_job.apps_of``): the field names of
+  ``modal container list --json`` (container_id, app_id, app_name, start_time) and ``modal app list --json``
+  (app_id, description, state);
+- ``managed_job._wire``: a function's return value made plain data unpickles where the job image's packages do
+  not import.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(os.environ.get("OPENTRAIN_LIVE_MODAL") != "1",
+                                reason="live Modal contract: set OPENTRAIN_LIVE_MODAL=1 (CPU only, a few cents)")
+
+APP = textwrap.dedent('''
+    import json, os, sys, time
+    import modal
+
+    app = modal.App(os.environ["OT_CONTRACT_APP"])
+    image = modal.Image.debian_slim(python_version="3.12").pip_install("packaging")
+
+
+    @app.function(image=image, cpu=0.25, timeout=900)
+    def sleeper(seconds: int) -> dict:
+        for i in range(seconds // 10):
+            print(f"tick {i}", flush=True)
+            time.sleep(10)
+        return {"code": 0}
+
+
+    @app.function(image=image, cpu=0.25, timeout=300)
+    def versioned() -> dict:
+        from packaging.version import Version  # only the image has it here
+
+        v = Version("2.8.0")
+        return json.loads(json.dumps({"version": v}, default=str))  # managed_job._wire
+
+
+    @app.local_entrypoint()
+    def main(mode: str = "spawn"):
+        out = os.environ["OT_CONTRACT_OUT"]
+        if mode == "probe":
+            open(out, "w").write(json.dumps(versioned.remote()))
+            return
+        call = sleeper.spawn(300)
+        open(out, "w").write(json.dumps({"app_id": app.app_id, "function_call_id": call.object_id}))
+        print("spawned", flush=True)
+        time.sleep(600)  # the client stays until the test kills it
+''')
+
+
+def _modal(*args: str, timeout: float = 120) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", "modal", *args], capture_output=True, text=True, timeout=timeout)
+
+
+@pytest.fixture
+def app_file(tmp_path):
+    p = tmp_path / "contract_app.py"
+    p.write_text(APP)
+    return p
+
+
+def test_a_spawned_call_outlives_its_killed_client_and_is_read_by_its_id(app_file, tmp_path):
+    name = f"opentrain-contract-{uuid.uuid4().hex[:6]}"
+    out = tmp_path / "launch.json"
+    env = {**os.environ, "OT_CONTRACT_APP": name, "OT_CONTRACT_OUT": str(out)}
+    client = subprocess.Popen([sys.executable, "-m", "modal", "run", "--detach", str(app_file)], env=env,
+                              stdout=open(tmp_path / "client.log", "ab"), stderr=subprocess.STDOUT,
+                              start_new_session=True)
+    try:
+        end = time.time() + 300
+        while not out.exists() and time.time() < end:
+            time.sleep(2)
+        ref = json.loads(out.read_text())
+        os.killpg(client.pid, signal.SIGKILL)  # the server and its client die (kill -9)
+        client.wait(timeout=30)
+        time.sleep(150)  # past the ~2 min after which Modal cancels a .remote() call whose client died
+        from opentrain.kernel.remote import call_state
+
+        seen = call_state(ref["function_call_id"])  # another process, by the id alone
+        assert seen.state == "running", seen
+        apps = json.loads(_modal("app", "list", "--json").stdout)
+        mine = [a for a in apps if a.get("app_id") == ref["app_id"]]
+        assert mine and {"app_id", "description", "state"} <= set(mine[0])
+        assert not str(mine[0]["state"]).lower().startswith("stop")
+        rows = json.loads(_modal("container", "list", "--json").stdout)
+        ours = [r for r in rows if r.get("app_id") == ref["app_id"]]
+        assert ours and {"container_id", "app_id", "app_name", "start_time"} <= set(ours[0])
+    finally:
+        if out.exists():
+            _modal("app", "stop", "-y", json.loads(out.read_text())["app_id"])
+
+
+def test_a_return_value_made_plain_unpickles_without_the_images_packages(app_file, tmp_path):
+    name = f"opentrain-contract-{uuid.uuid4().hex[:6]}"
+    out = tmp_path / "probe.json"
+    env = {**os.environ, "OT_CONTRACT_APP": name, "OT_CONTRACT_OUT": str(out)}
+    r = subprocess.run([sys.executable, "-c", "import sys; sys.modules['packaging'] = None; "
+                        "sys.modules['packaging.version'] = None; import runpy; "
+                        f"sys.argv = ['modal', 'run', {str(app_file)!r}, '--mode', 'probe']; "
+                        "runpy.run_module('modal', run_name='__main__')"],
+                       env=env, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    assert json.loads(Path(out).read_text()) == {"version": "2.8.0"}
