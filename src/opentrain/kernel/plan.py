@@ -516,10 +516,12 @@ _holds: dict[str, tuple[Call, float]] = {}  # "<root session>:<step>" -> (the ca
 
 
 class Call:
-    """One tool call while it runs (``kernel.tool.run`` sets it): a step it took is free again once it ends."""
+    """One tool call while it runs (``kernel.tool.run`` sets it): a step it took is free again once it ends.
+    ``tool`` and ``args``: what was called, for the input a job it starts runs on (``jobs.call_fingerprint``)."""
 
-    def __init__(self) -> None:
+    def __init__(self, tool: str = "", args: dict | None = None) -> None:
         self.ended = False
+        self.tool, self.args = tool, dict(args or {})
 
     def done(self) -> bool:
         return self.ended

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
+import json
 import logging
 import re
 import shlex
@@ -68,6 +69,32 @@ def fingerprint(command: str, cwd: Path) -> str:
                 h.update(word.encode() + b"\0" + p.read_bytes())
         except (OSError, ValueError):
             continue
+    return h.hexdigest()[:16]
+
+
+def call_fingerprint(cwd: Path, extra: str | None = None) -> str | None:
+    """What the tool call now running gives a job as its input: the tool, every argument it was called with, and
+    the content of every file an argument names (``fingerprint``), plus ``extra`` (what a call site adds, such as
+    a command's files under its own workdir). None outside a tool call, with no ``extra``."""
+    from opentrain.kernel.plan import CALL
+
+    call = CALL.get()
+    if call is None or not call.tool:
+        return extra
+    h = hashlib.sha256(json.dumps({"tool": call.tool, "args": call.args}, sort_keys=True, default=str).encode())
+
+    def files(v: Any) -> None:
+        if isinstance(v, str) and len(v) < 20_000:  # a path, a command, a script line: not a pasted body
+            h.update(fingerprint(v, cwd).encode())
+        elif isinstance(v, dict):
+            for x in v.values():
+                files(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                files(x)
+
+    files(call.args)
+    h.update((extra or "").encode())
     return h.hexdigest()[:16]
 
 
@@ -377,7 +404,10 @@ class Jobs:
                     run_id: str | None = None, summarize: Callable[[Any], str] | None = None,
                     job_id: str | None = None, fingerprint: str | None = None) -> dict[str, Any]:
         """Run ``fn`` in a thread as a job. ``job_id`` carries on an existing job's record (after a restart).
-        ``fingerprint``: what the job runs (a command and the scripts it names), when the title does not say it all."""
+        ``fingerprint``: what a call site adds to the job's input; the input itself is always the tool call's
+        arguments and the files they name (``call_fingerprint``), so a changed command or script is a new input."""
+        if not job_id:
+            fingerprint = call_fingerprint(Path(self.project.directory), fingerprint)
         if not job_id and session_id:
             self._refuse_repeat(session_id, kind, title, fingerprint)
         if job_id:
