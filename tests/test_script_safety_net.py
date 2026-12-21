@@ -139,12 +139,14 @@ def test_own_progress_regex_is_left_alone(tmp_path):
 
 def test_the_round_7_runs_told_their_data_teaches_little_get_no_such_verdict():
     """trl, round 7: cu3v3SMG and zNZhh03N were warned "flat past the warm-up ... the data may teach little"; the
-    versions they started gained about 57 points. Their curves now get the trend in numbers and no verdict."""
+    versions they started gained about 57 points. Their curves, read as they grew, get no verdict."""
     for path in sorted((Path(__file__).parent / "fixtures" / "r7_curves").glob("*.json")):
-        job = {**json.loads(path.read_text()), "time": {"started": time.time()}, "moved_at": time.time()}
-        said = warnings(job, {"loss": job["curve"][-1][1]})
-        assert not {w["kind"] for w in said} & {"loss_flat", "loss_near_zero"}, path.stem
-        assert "teach little" not in " ".join(w["text"] for w in said)
+        rec = json.loads(path.read_text())
+        for n in range(2, len(rec["curve"]) + 1):  # every point the running job was looked at
+            job = {**rec, "curve": rec["curve"][:n], "time": {"started": time.time()}, "moved_at": time.time()}
+            said = warnings(job, {"loss": job["curve"][-1][1]})
+            assert not {w["kind"] for w in said} & {"loss_flat", "loss_near_zero"}, (path.stem, n)
+            assert "teach little" not in " ".join(w["text"] for w in said)
         res = smoke_result({**job, "smoke": True}, {"state": "succeeded"})
         assert "loss_note" not in res and "teach" not in smoke_note(res)
 
