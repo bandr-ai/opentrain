@@ -391,3 +391,45 @@ def test_the_persons_stop_ends_an_autonomous_run_and_its_jobs(live):
     got = c.post(f"/api/session/{s2['id']}/interrupt", {"stop_subagents": True, "end_autonomous_run": True})
     assert "autonomous_ended" not in got and [x["id"] for x in got["running"]] == [j2["id"]]
     jobs.cancel(j2["id"], quiet=True)
+
+
+def _stamped(lines, at):
+    import datetime as dt
+
+    return "".join(f"{dt.datetime.fromtimestamp(t).astimezone().isoformat(sep=' ', timespec='seconds')} {ln}\n"
+                   for t, ln in zip(at, lines))
+
+
+def test_a_followed_app_whose_log_modal_sends_again_from_its_start_counts_each_line_once(env, monkeypatch, tmp_path):
+    """Round 7, search-picks job nAYtetZ2: after the 20:01 restart the follower's `modal app logs` sent the app's
+    lines from its start again, and steps 10 to 330 went into the job's log, its metrics and its progress twice."""
+    fix = json.loads((Path(__file__).parent / "fixtures" / "r7_replayed_app_log.json").read_text())
+    j = _managed_record(env)
+    for ln in fix["client"]:  # what its client showed before the restart
+        env.jobs.append_log(j["id"], ln)
+    now = time.time()
+    shown = len(fix["client"])
+    at = [now - 900 + 15 * i for i in range(shown)] + [now + 2 + i for i in range(len(fix["followed"]) - shown)]
+    stream = tmp_path / "modal_logs.txt"
+    stream.write_text(_stamped(fix["followed"], at))
+    looks = []
+
+    def app(self, ref):
+        looks.append(1)
+        ref["app_id"] = "ap-tDs6maC9uOtZImGFUi3I3Y"
+        return remote.Seen("running" if len(looks) < 3 else "stopped", said="app ap-tDs6maC9uOtZImGFUi3I3Y")
+
+    monkeypatch.setattr(remote.ModalJob, "_app_state", app)
+    monkeypatch.setattr(command, "REMOTE_POLL", 0.5)
+    monkeypatch.setattr(command, "app_logs", lambda app_id: subprocess.Popen(
+        ["bash", "-c", f"cat {stream}; sleep 30"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        start_new_session=True))
+    monkeypatch.setattr(mj, "left_on_volume", lambda key: {"path": "/vol/jobs/k1", "files": 1, "exit": {"code": 0}})
+    monkeypatch.setattr(mj, "fetch_small", lambda key, out, facts=None: 0)
+    assert command.resume(env.jobs, j)
+    assert _wait(env, j["id"])["state"] == "succeeded"
+    log = env.jobs.logs(j["id"], 1000)
+    steps = [ln.split("step=")[1].split()[0] for ln in log if "OPENTRAIN_METRIC" in ln and "loss=" in ln]
+    assert len(steps) == len(set(steps)) and steps[-3:] == ["340", "350", "360"]
+    loss = (env.jobs.get(j["id"]).get("series") or {}).get("loss") or []
+    assert [p[2]["step"] for p in loss] == [340, 350, 360]  # only the lines it had not read are new metrics

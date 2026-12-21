@@ -19,7 +19,9 @@ app, ``managed_job``) implements it here; other launches keep their own ways unt
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import re
 import subprocess
 import threading
 import time
@@ -171,12 +173,47 @@ def keep_ref(job: JobContext, ref: dict[str, Any]) -> None:
     job.note(provider_ref={k: ref.get(k) for k in ("provider", "app_id", "function_call_id")}, modal_apps=apps)
 
 
+_STAMP = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:[+-]\d\d:\d\d)?) (.*)$", re.S)
+"""The time ``modal app logs --timestamps`` puts before a line (``isoformat(sep=" ", timespec="seconds")``)."""
+
+
+class LogCursor:
+    """How far a provider's log of one app was read: the time Modal logged the last line read (``at``) and how many
+    lines at that time were read (``n``). Following the app again (after a server restart) Modal sends its earlier
+    lines too; a line logged before the cursor, or one of the first ``n`` at its time, was read already and is
+    skipped, so its metrics and steps are not counted twice. Lines are told apart by Modal's time and order, never by
+    their text (a training log repeats lines). A line with no time passes."""
+
+    def __init__(self, at: float, n: int = 0):
+        self.at, self.n, self._k = float(at), int(n), 0
+
+    def take(self, raw: str) -> str | None:
+        """The line without Modal's time, or None when it was read before."""
+        m = _STAMP.match(raw)
+        if not m:
+            return raw
+        try:
+            ts = dt.datetime.fromisoformat(m.group(1)).timestamp()
+        except ValueError:
+            return raw
+        if ts < self.at:
+            return None
+        if ts == self.at:
+            self._k += 1
+            if self._k <= self.n:
+                return None
+            self.n = self._k
+        else:
+            self.at, self.n, self._k = ts, 1, 1
+        return m.group(2)
+
+
 # ---------------------------------------------------------------------------------------------------- the follower
 
 
 def follow(job: JobContext, remote: Remote, ref: dict[str, Any], *, on_line: Callable[[str], None],
            tick: Callable[[], None], on_cancel: Callable[[], None] | None = None, poll: float = POLL,
-           sleep: float = 1.0) -> Seen:
+           sleep: float = 1.0, read_to: float = 0.0) -> Seen:
     """Follow the provider's work until it stops: its state every ``poll`` seconds (the first look at once), kept
     on the job as ``seen`` (by the provider, when); its log stream into ``on_line``; ``tick`` each second (spend,
     late notes, a timeout's ``job.stop``). A cancel (or a timeout) runs ``on_cancel`` (default: the provider's own
@@ -188,8 +225,16 @@ def follow(job: JobContext, remote: Remote, ref: dict[str, Any], *, on_line: Cal
 
     def pump(proc: subprocess.Popen) -> None:
         assert proc.stdout is not None
+        app = ref.get("app_id")
+        cur = (job.jobs.store.get("job", job.job_id) or {}).get("log_cursor") or {}
+        cursor = LogCursor(cur["at"], cur.get("n", 0)) if app and cur.get("app") == app else LogCursor(read_to)
         for raw in proc.stdout:
-            on_line(raw.decode(errors="replace").rstrip("\n") if isinstance(raw, bytes) else str(raw).rstrip("\n"))
+            text = cursor.take(raw.decode(errors="replace").rstrip("\n") if isinstance(raw, bytes)
+                               else str(raw).rstrip("\n"))
+            if text is None:
+                continue
+            on_line(text)
+            job.note(log_cursor={"app": app, "at": cursor.at, "n": cursor.n})
 
     try:
         while True:

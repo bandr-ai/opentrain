@@ -1182,11 +1182,14 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
 
 
 def app_logs(app_id: str) -> subprocess.Popen:
-    """``modal app logs <app>``: the app's own output as it runs (a free call), as a process to read lines from."""
+    """``modal app logs <app> --timestamps``: the app's own output (a free call), each line prefixed with the time
+    Modal logged it, as a process to read lines from. Modal sends the app's earlier lines too (``LogCursor``)."""
     import sys
 
-    return subprocess.Popen([sys.executable, "-m", "modal", "app", "logs", app_id], stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    return subprocess.Popen([sys.executable, "-m", "modal", "app", "logs", app_id, "--timestamps"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            start_new_session=True)
+
 
 
 def _ended_on_volume(job: JobContext, key: str, local_out: Path, seen: Any) -> tuple[int | None, dict[str, Any], int]:
@@ -1268,6 +1271,9 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
     project = jobs.project
     backend = rm.backend_for(j) or rm.ModalJob(key)
 
+    log_file = jobs.dir / f"{j['id']}.log"
+    read_to = log_file.stat().st_mtime if log_file.exists() else 0.0  # what the client showed before the restart
+
     def work(job: JobContext) -> Any:
         prog = _Progress(job, workdir, None, None, None).follow(usd_per_hour=per_hour)
 
@@ -1317,7 +1323,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
         seen = first
         try:
             if live:
-                seen = rm.follow(job, backend, ref, on_line=line, tick=each, poll=REMOTE_POLL,
+                seen = rm.follow(job, backend, ref, on_line=line, tick=each, poll=REMOTE_POLL, read_to=read_to,
                                  on_cancel=lambda: cancel_remote(j.get("cancel_command"), workdir, job.log))
             prog.tick()
         finally:
