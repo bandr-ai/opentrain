@@ -171,7 +171,7 @@ def facts(state: Path) -> dict[str, Any]:
     from opentrain.evals.candidates import listed
 
     return {"by": "opentrain", "updated_at": time.time(), "live": cur.version if cur else None,
-            "best_recorded": _leaders(scores), "versions": versions, "candidates": listed(state), "spend": spent}
+            "best_recorded": _leaders(scores), "versions": versions, "candidates": [{k: v for k, v in c.items() if k != "key"} for c in listed(state)], "spend": spent}
 
 
 def _num(x: Any) -> str:
@@ -217,23 +217,19 @@ def render(f: dict[str, Any]) -> str:
             lines.append("- Recorded scores: none yet")
         lines += ["- Try it:", "", "```sh", *v["try"], "```", ""]
     if f.get("candidates"):
-        lines += ["## Weights used by finished jobs, not versions", "",
-                  "Folders of weights on this machine that a finished job's command or an eval's predictions command "
-                  "named. They are not registry versions: not gated, not served, and no score below is a frozen "
-                  "test's unless an eval id says so.", ""]
+        lines += ["## Model folders finished jobs wrote, not versions", "",
+                  "Folders of weights that a finished OpenTrain job wrote (from the job's record of the files it "
+                  "created or changed). They are not registry versions: not gated and not served. A score is listed "
+                  "only from an eval that named the folder as its model.", ""]
         for c in f["candidates"]:
-            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(c["written_at"])) if c.get("written_at") else "?"
-            lines += [f"### `{c['path']}`", "", f"- {c['kind']}, base {c.get('base') or 'not named in its config'}; "
-                      f"config written {when}"]
+            lines += [f"### `{c['where']}`", "", f"- {c['kind']}, base {c.get('base') or 'not named in its config'}"]
             for u in c["used_by"]:
                 if u.get("by") == "eval":
                     lines.append(f"- Eval {u['eval']} (recorded as {u.get('recorded_as')}) on {u.get('dataset')} "
                                  f"{u.get('split')}: mean score {_num(u.get('mean_score'))} over {u.get('graded')} rows")
                 else:
-                    lines.append(f"- Job {u.get('job')} ({u.get('title')}) ended exit 0"
-                                 + (": printed " + ", ".join(f"{s['metric']} {_num(s['value'])}"
-                                                             for s in u["self_scored"]) if u.get("self_scored") else ""))
-                lines.append(f"  - command: `{u.get('command')}`" + (f" in {u['workdir']}" if u.get("workdir") else ""))
+                    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(u["ended"])) if u.get("ended") else "?"
+                    lines.append(f"- Written by job {u.get('job')} ({u.get('title')}), ended {when}")
             lines.append("")
     sp = f.get("spend")
     if sp:
@@ -287,5 +283,5 @@ def line(state: Path) -> str:
     return (f"OpenTrain's deliverable (written from the record): {out / 'README.md'}, "
             + (f"live version {live}" if live else "no version promoted by the gate")
             + f", {len(f.get('versions') or [])} version(s) listed with location, try commands and recorded scores"
-            + (f", and {len(f['candidates'])} folder(s) of weights finished jobs used that are not versions"
+            + (f", and {len(f['candidates'])} model folder(s) finished jobs wrote that are not versions"
                if f.get("candidates") else "") + ".")

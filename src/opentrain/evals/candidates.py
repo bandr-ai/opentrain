@@ -1,57 +1,86 @@
-"""Weights on this machine that finished jobs or evals used, kept as candidates until one is a version.
+"""Model folders finished jobs wrote, kept as candidates until one is a version.
 
-A script can train, export and score a model without it ever becoming a registry version: the weights sit in a
-folder the agent made, and the only record of them is the command that read them. When such a job finishes (exit
-0) or an eval scores predictions a command made, every local folder of weights its command names is recorded here
-with what used it, so the deliverable (``app.delivery``) can list it as an available candidate however the run
-ends. Facts only: nothing here picks, gates, serves or ships one; a folder registered as a version (its path a
-version's checkpoint or one of its names) leaves this list.
+A script can train and export a model without it ever becoming a registry version. What OpenTrain knows about
+such weights is what a job's ``wrote`` record says (``job_facts.wrote``: the files created or changed while the
+job ran, in the folders it looked in). When a job finishes, every folder in that record holding a model (a
+``config.json`` or ``adapter_config.json`` beside weight files, the weight files among what the job wrote) is
+recorded here as written by that job, so the deliverable (``app.delivery``) can list it however the run ends. A
+score is tied to one only when an eval names that folder as its model. Facts only: nothing here picks, gates,
+serves or ships one; a folder registered as a version (its path a version's checkpoint or one of its names) leaves
+this list.
 
-    <state>/models/candidates.jsonl   one line per use: {path, kind, base, written_at, by: job | eval, ...}
+    <state>/models/candidates.jsonl   one line per fact: {key, where, kind, base, by: job | eval, ...}
 """
 
 from __future__ import annotations
 
 import json
-import shlex
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
+
+CONFIGS = ("adapter_config.json", "config.json")
 
 
 def _file(state: Path) -> Path:
     return Path(state) / "models" / "candidates.jsonl"
 
 
-def weights_named(directory: Path | None, command: str | None) -> list[dict[str, Any]]:
-    """Each folder of saved weights (a ``config.json`` or ``adapter_config.json`` in it or in its newest checkpoint
-    folder) that ``command`` names and that exists on this machine: its path, whether it is an adapter or a full
-    model, the base its config names, and when its config was written. Read from local files only."""
-    from opentrain.evals.frozen import _resolve
-    from opentrain.kernel.script_run import _weights_dir
+def is_weights(name: str) -> bool:
+    """A file of model weights: ``*.safetensors``, ``adapter_model.*``, or a ``pytorch_model*.bin``."""
+    return (name.endswith(".safetensors") or name.startswith("adapter_model.")
+            or (name.startswith("pytorch_model") and name.endswith(".bin")))
 
+
+def _place_name(job: dict[str, Any], folder: str) -> str:
+    """Which of the job's folders ``folder`` is, in words with no machine path."""
     try:
-        words = shlex.split(command or "")
-    except ValueError:
-        words = (command or "").split()
-    out: dict[str, dict[str, Any]] = {}
-    for w in words:
-        w = w.split("=", 1)[1] if w.startswith("--") and "=" in w else w
-        if not w or w.startswith("-") or "://" in w:
-            continue
-        p = _resolve(directory, w)
-        if not p.is_dir() or (found := _weights_dir(p)) is None:
-            continue
-        adapter = (found / "adapter_config.json").is_file()
-        cfg = found / ("adapter_config.json" if adapter else "config.json")
-        try:
-            c = json.loads(cfg.read_text())
-        except (OSError, ValueError):
-            c = {}
-        base = c.get("base_model_name_or_path" if adapter else "_name_or_path") or c.get("model_type")
-        out[str(found.resolve())] = {"path": str(found.resolve()), "kind": "adapter" if adapter else "full model",
-                                     "base": base, "written_at": cfg.stat().st_mtime}
-    return list(out.values())
+        if job.get("outputs") and Path(job["outputs"]).resolve() == Path(folder).resolve():
+            return f"job {job.get('id')}'s output folder"
+        if job.get("workdir") and Path(job["workdir"]).resolve() == Path(folder).resolve():
+            return f"job {job.get('id')}'s working folder"
+    except OSError:
+        pass
+    return f"a folder job {job.get('id')} wrote to"
+
+
+def written(job: dict[str, Any], project_dir: Path | None) -> list[dict[str, Any]]:
+    """Each model folder in a job's ``wrote`` record: ``key`` (its resolved path here, or the remote folder as the
+    record names it), ``where`` (relative to the project folder when inside it, else relative to the job's folder,
+    named), whether it is an adapter or a full model, and the base its config names when the config is on this
+    machine."""
+    out: list[dict[str, Any]] = []
+    for place in (job.get("wrote") or {}).get("places") or []:
+        folder = str(place.get("folder") or "")
+        local = Path(folder).is_dir()
+        groups: dict[str, set[str]] = {}
+        for f in place.get("files") or []:
+            rel = PurePosixPath(str(f.get("path") or ""))
+            groups.setdefault(str(rel.parent), set()).add(rel.name)
+        for sub, names in sorted(groups.items()):
+            if not any(is_weights(n) for n in names):
+                continue  # the job wrote no weights here
+            d = (Path(folder) / sub).resolve() if local else None
+            cfg = next((c for c in CONFIGS if c in names or (d is not None and (d / c).is_file())), None)
+            if cfg is None:
+                continue
+            base = None
+            if d is not None:
+                try:
+                    c = json.loads((d / cfg).read_text())
+                    base = c.get("base_model_name_or_path" if cfg == CONFIGS[0] else "_name_or_path") or c.get("model_type")
+                except (OSError, ValueError, AttributeError):
+                    base = None
+            rel_sub = "" if sub == "." else sub
+            if d is not None and project_dir is not None and d.is_relative_to(Path(project_dir).resolve()):
+                where = str(d.relative_to(Path(project_dir).resolve())) or "."
+            elif d is not None:
+                where = f"{rel_sub or '.'} in {_place_name(job, folder)}"
+            else:
+                where = f"{rel_sub or '.'} under {folder}"
+            out.append({"key": str(d) if d is not None else f"{folder}/{rel_sub}", "where": where,
+                        "kind": "adapter" if cfg == CONFIGS[0] else "full model", "base": base})
+    return out
 
 
 def _write(state: Path, rows: list[dict[str, Any]]) -> None:
@@ -67,34 +96,42 @@ def _write(state: Path, rows: list[dict[str, Any]]) -> None:
     changed(state)  # the deliverable lists it now, whatever happens to the run next
 
 
-def from_job(state: Path, job: dict[str, Any], directory: Path | None) -> list[dict[str, Any]]:
-    """Record the weights a finished job's command names, with the job (id, title, command, where it ran, when it
-    ended) and the scores it printed itself, if any (``self_scored``). Returns what was recorded."""
-    own = job.get("self_scored") or {}
-    rows = [{**w, "by": "job", "job": job.get("id"), "title": job.get("title"), "command": job.get("command"),
-             "workdir": str(directory) if directory else None, "ended": time.time(),
-             **({"self_scored": own.get("scores")} if own.get("scores") else {})}
-            for w in weights_named(directory, job.get("command"))]
+def from_job(state: Path, job: dict[str, Any], project_dir: Path | None) -> list[dict[str, Any]]:
+    """Record each model folder a finished job wrote (``written``), as written by that job (id, title, when it
+    ended). Returns what was recorded."""
+    ended = (job.get("time") or {}).get("ended") or time.time()
+    rows = [{**w, "by": "job", "job": job.get("id"), "title": job.get("title"), "ended": ended}
+            for w in written(job, project_dir)]
     _write(state, rows)
     return rows
 
 
-def from_eval(state: Path, rec: dict[str, Any], directory: Path | None) -> list[dict[str, Any]]:
-    """Record the weights named by the command that made an eval's predictions, with the eval (id, the label it
-    is recorded under, dataset, split, its summary score)."""
-    command = (rec.get("source") or {}).get("run")
+def from_eval(state: Path, rec: dict[str, Any], project_dir: Path | None) -> list[dict[str, Any]]:
+    """Tie an eval's score to a recorded folder when the eval names that folder as its model (``target``, a path
+    absolute or relative to the project folder). Returns what was recorded."""
+    label = str(rec.get("target") or "")
+    if not label or project_dir is None:
+        return []
+    try:
+        p = Path(label).expanduser()
+        key = str((p if p.is_absolute() else Path(project_dir) / p).resolve())
+    except (OSError, ValueError):
+        return []
+    known = {c["key"]: c for c in listed(state)}
+    if key not in known:
+        return []
     s = rec.get("summary") or {}
-    rows = [{**w, "by": "eval", "eval": rec.get("id"), "recorded_as": rec.get("target"), "command": command,
-             "dataset": rec.get("dataset"), "split": rec.get("slice") or rec.get("split"),
-             "mean_score": s.get("mean_score"), "graded": s.get("graded"), "ended": time.time()}
-            for w in weights_named(directory, command)]
+    row = {k: known[key][k] for k in ("key", "where", "kind", "base")}
+    rows = [{**row, "by": "eval", "eval": rec.get("id"), "recorded_as": label, "dataset": rec.get("dataset"),
+             "split": rec.get("slice") or rec.get("split"), "mean_score": s.get("mean_score"),
+             "graded": s.get("graded"), "ended": time.time()}]
     _write(state, rows)
     return rows
 
 
 def listed(state: Path) -> list[dict[str, Any]]:
-    """Every recorded folder not yet a version, newest use last: its path, kind, base and write time, and each job
-    and eval that used it."""
+    """Every recorded folder not yet a version: where it is, kind, base, the job that wrote it and each eval that
+    named it as its model."""
     p = _file(state)
     if not p.is_file():
         return []
@@ -108,9 +145,8 @@ def listed(state: Path) -> list[dict[str, Any]]:
             r = json.loads(line)
         except ValueError:
             continue
-        if r.get("path") in taken:
-            continue
-        c = out.setdefault(r["path"], {k: r.get(k) for k in ("path", "kind", "base", "written_at")} | {"used_by": []})
-        c["written_at"] = r.get("written_at") or c["written_at"]
-        c["used_by"].append({k: v for k, v in r.items() if k not in ("path", "kind", "base", "written_at")})
+        if not r.get("key") or r["key"] in taken:
+            continue  # a line from before this record kept a key, or a folder that is a version now
+        c = out.setdefault(r["key"], {k: r.get(k) for k in ("key", "where", "kind", "base")} | {"used_by": []})
+        c["used_by"].append({k: v for k, v in r.items() if k not in ("key", "where", "kind", "base")})
     return list(out.values())

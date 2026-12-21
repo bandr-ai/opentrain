@@ -741,12 +741,12 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 job.note(self_scored=own)
         except Exception:  # noqa: BLE001 - a note about the result, never a reason to lose it
             logging.getLogger("opentrain").exception("self-scored lines of %s", job.job_id)
-        try:  # weights its command read: a candidate the deliverable lists until one is a version
+        try:  # model folders it wrote: candidates the deliverable lists until one is a version
             from opentrain.evals.candidates import from_job
 
-            from_job(ctx.project.state, _jobs(ctx).get(job.job_id), cwd)
+            from_job(ctx.project.state, _jobs(ctx).get(job.job_id), ctx.project.directory)
         except Exception:  # noqa: BLE001 - a record beside the result, never a reason to lose it
-            logging.getLogger("opentrain").exception("weights named by %s", job.job_id)
+            logging.getLogger("opentrain").exception("model folders written by %s", job.job_id)
         return {"exit": code, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
                 "outputs": str(local_out), **({"predictions": pred["path"]} if pred else {}),
                 **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}

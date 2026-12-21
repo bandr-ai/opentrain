@@ -1222,10 +1222,9 @@ def _predicted(ctx: ToolContext, name: str, label: str, split: str, predictions:
         rec = frozen.score_predictions(state, directory, name, answers, which=split, label=label,
                                        untrained=untrained, source=source, judge_model=judge, meter=meter,
                                        session_id=ctx.session_id)
-        if command:  # weights the predictions command read: a candidate the deliverable lists
-            from opentrain.evals.candidates import from_eval
+        from opentrain.evals.candidates import from_eval
 
-            from_eval(state, rec, directory)
+        from_eval(state, rec, directory)  # a model folder a job wrote, named as this eval's model: its score
         from opentrain.evals.datasets import paired_with_others
 
         return {"eval": rec["id"], "model": label, "dataset": name, "split": split, **rec["summary"],
