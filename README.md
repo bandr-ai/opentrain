@@ -2,11 +2,13 @@
 
 **The agent that post-trains open models. Tell it what to get better at; it finds the data, picks the method, trains the model and ships it.**
 
+On OpenTrain Bench Lite it beat Claude Code on all five tasks, with the same agent and the same base model.
+
 [![test](https://github.com/bandr-ai/opentrain/actions/workflows/test.yml/badge.svg)](https://github.com/bandr-ai/opentrain/actions/workflows/test.yml)
 ![python](https://img.shields.io/badge/python-3.11%E2%80%933.14-blue)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/bandr-ai/opentrain/blob/main/LICENSE)
 
-[Quickstart](#quickstart) · [How it works](#how-it-works) · [Results](#results) · [Run it locally](#run-it-on-your-own-machine) · [Docs](https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md)
+[Quickstart](#quickstart) · [How it works](#how-it-works) · [Results](#results) · [Write-up](https://bandr.ai/write-up/opentrain/) · [Run it locally](#run-it-on-your-own-machine) · [Docs](https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md)
 
 ![OpenTrain turning a goal into a priced plan](https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/demo.gif)
 
@@ -79,14 +81,25 @@ gate rejects is never promoted, whatever the agent decides.
 
 ## Results
 
-| Run | Base | Trained | Cost |
-| --- | --- | --- | --- |
-| Support tickets → four labels | Qwen2.5-0.5B: 42% | **96–100%** (LoRA, 30 s on an L40S) | **$0.02** of GPU |
-| USMLE questions, starting from no data | Qwen3.5-4B: 76% | The agent found MedQA, built and fixed its own grader, trained twice, and kept the base because neither version beat it | **$0.32** all in |
+**Same agent, same base model, same GPU budget: Claude Code alone vs Claude Code inside OpenTrain.**
+OpenTrain wins all five tasks of OTB Lite (OpenTrain Bench Lite).
 
-The first is a 0.5B model taken from 42% to near-perfect for two cents. The second is the one that
-matters: from one sentence and a $3 cap, it did the whole job and refused to ship a model that wasn't
-better. Details in [docs/RECIPES.md](https://github.com/bandr-ai/opentrain/blob/main/docs/RECIPES.md).
+| Task | OpenTrain | Claude Code | Gain |
+| --- | --- | --- | --- |
+| Search result selection | **74.9%** | 59.0% | +15.9 pts |
+| Technical dictation | **84.2%** | 69.0% | +15.2 pts |
+| Messy data | **72.5%** | 58.75% | +13.75 pts |
+| BFCL (function calling) | **82.49%** | 73.01% | +9.48 pts |
+| GSM8K, base model | **80.7%** | 78.7% | +2.0 pts |
+
+- **BFCL, three paired rounds** on Qwen3-4B-Base (16.0% untrained): OpenTrain won every round, 78.09% vs
+  72.87% on average, on **a third less GPU** ($12.48 vs $18.67 in total).
+- **On an open agent too:** driven by DeepSeek V4.1 Flash, OpenTrain beat opencode with the same model on
+  every task: order-desk tool calls 98.96% vs 77.08%, banking intent routing 81.82% vs 71.43%. It took
+  Qwen3-1.7B-Base from 35.7% to 80.67% on GSM8K.
+- **Cheap:** a 0.5B support-ticket model went from 42% to 96–100% for **$0.02** of GPU.
+
+The full write-up, with every run: [Introducing OpenTrain](https://bandr.ai/write-up/opentrain/).
 
 ## Where it trains
 
