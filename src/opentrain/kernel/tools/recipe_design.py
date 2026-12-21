@@ -443,10 +443,13 @@ def _found_lines(plan: list[dict[str, str]], answers: list[dict[str, Any]]) -> l
 
 
 async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list[str]], asked: list[str],
-                   goal: str = "", observations: str = "") -> list[str]:
+                   goal: str = "", observations: str = "") -> tuple[list[str], Any]:
     """The research before the design: the code searches the person's words, the lead splits the work into
     questions, the researchers answer them at the same time, and the lead reviews everything they found, sending
-    focused follow-ups while a gap could change the recipe. Returns the brief's lines."""
+    focused follow-ups while a gap could change the recipe. Returns the brief's lines from the first round and its
+    review, and, when that review asked for follow-ups, an async callable that runs them (after the recipe is filed
+    from the first round, so research leads without holding training back) and returns the brief's lines with
+    every round; else None."""
     import asyncio
 
     from opentrain.kernel.tools.general import _subagent
@@ -474,7 +477,7 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
     lead_sid = (lead.metadata or {}).get("session_id")
     plan = meta(lead, "research_plan") or []
     if not plan:
-        return first
+        return first, None
 
     async def answer(asks: list[dict[str, str]], round_no: int) -> list[dict[str, Any]]:
         def task(q: dict[str, str]) -> str:
@@ -490,32 +493,53 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
         return [meta(r, "research_found") or {} for r in runs]
 
     asked_qs, answers = list(plan), await answer(plan, 1)
-    review: dict[str, Any] = {}
-    for n in range(REVIEW_ROUNDS + 1):
+    first_ctx = ctx
+
+    async def review(n: int) -> dict[str, Any]:
         text = ["Review brief: what the researchers found, from every round so far.", *_found_lines(asked_qs, answers),
                 "", "Review with `research review`: for each gap that could change the recipe, a follow-up a source "
                 "could settle, what only a measurement on their task can settle, and a summary. No "
                 "follow-ups when nothing left would change the recipe. A finding's size, amount or cost is never "
                 "cut on a belief about time or budget: price it (`research price`) or put it under measure, with "
-                "a subset to try and the finding's numbers."]
+                "a subset to try and the finding's numbers."
+                + (" The recipe is filed from what is found now and training starts on it; follow-ups run after, "
+                   "and their findings go to the agent running the work." if n == 0 else "")]
         rev = await _subagent(ctx, LEAD_AGENT, "\n".join(text), description=f"recipe: research review {n + 1}",
                               session_id=lead_sid)
-        review = meta(rev, "research_review") or {}
-        asks = review.get("follow_ups") or []
-        if not asks or n == REVIEW_ROUNDS:
-            break
-        asked_qs += asks
-        answers += await answer(asks, n + 2)
-    links = [f["url"] for a in answers for f in a.get("findings") or []]
-    write_meta(ctx.project, chat, {"recipe_found": {"links": links}}, keys=("recipe_found",))
-    out = _found_lines(asked_qs, answers)
-    if review.get("summary"):
-        out.append(f"The lead's review: {review['summary']} (where it cuts an amount a finding gave, for a time or "
-                   "cost nobody measured or priced, the finding's amount stays an option to measure on a subset)")
-    if review.get("measure"):
-        out.append("Only a measurement on their task can settle (propose the comparison in the recipe): "
-                   + "; ".join(review["measure"]))
-    return out
+        return meta(rev, "research_review") or {}
+
+    def lines(last: dict[str, Any]) -> list[str]:
+        links = [f["url"] for a in answers for f in a.get("findings") or []]
+        write_meta(ctx.project, chat, {"recipe_found": {"links": links}}, keys=("recipe_found",))
+        out = _found_lines(asked_qs, answers)
+        if last.get("summary"):
+            out.append(f"The lead's review: {last['summary']} (where it cuts an amount a finding gave, for a time or "
+                       "cost nobody measured or priced, the finding's amount stays an option to measure on a subset)")
+        if last.get("measure"):
+            out.append("Only a measurement on their task can settle (propose the comparison in the recipe): "
+                       + "; ".join(last["measure"]))
+        return out
+
+    first_review = await review(0)
+    if not (asks := first_review.get("follow_ups") or []):
+        return lines(first_review), None
+
+    async def follow_ups(later_ctx: Any = None) -> list[str]:
+        """The follow-up rounds the first review asked for, run after the recipe is filed (on ``later_ctx``, the
+        follow-up job's, so its Stop stops them): the brief's lines with every round's findings."""
+        nonlocal asked_qs, answers, ctx
+        ctx = later_ctx or first_ctx
+        pending, last = asks, first_review
+        for n in range(1, REVIEW_ROUNDS + 1):
+            asked_qs += pending
+            answers += await answer(pending, n + 1)
+            last = await review(n)
+            pending = last.get("follow_ups") or []
+            if not pending:
+                break
+        return lines(last)
+
+    return lines(first_review), follow_ups
 
 
 ASKED_WORDS = 40   # one sentence of theirs at most: it leaves this machine as a query
@@ -682,33 +706,17 @@ def _running_design(ctx, chat: str) -> dict[str, Any] | None:
     return next((j for j in jobs.list(chat, active=True) if j.get("recipe_design")), None)
 
 
-async def recipe_design(ctx, goal: str | None = None, tried: str = "",
-                        observations: str = "", asked_for: Any = None) -> ToolResult:
-    """The `recipe design` tool: starts the whole design (``design``: the meaning lookups, the research or explore
-    subagents, the recipe agent) as a background job and returns at once, so the turn is free to measure the
-    unchanged base model meanwhile. Research still leads: training data and training wait for the filed recipe
-    (``train.has_recipe``). When
-    it ends, its result (the filed recipe, or the note that none was) reaches the chat as a reminder that wakes it.
-    While one runs for the chat, another call returns that one. The person's Stop stops it (``Runner.stop``)."""
+def background(ctx, chat: str, title: str, make: Any, mark: str = "recipe_design") -> dict[str, Any]:
+    """Run ``make(bg)`` (a coroutine on a copy of ``ctx``) as a background job of the chat, marked ``mark`` (the
+    design's ``recipe_design``, so `recipe design` sees it running), and return the job at once. Its result reaches the chat as a reminder
+    that wakes it; its subagents' tool calls show as the job's progress; job_stop and the person's Stop stop it."""
     import asyncio
     import concurrent.futures
     import copy
     import threading
 
     from opentrain.kernel.jobs import JobCancelled
-    from opentrain.ot import speak
 
-    chat = _chat(ctx)
-    if running := _running_design(ctx, chat):
-        return ToolResult(speak(f"A recipe design is already running for this chat as job {running['id']}: its "
-                                "recipe reaches you as a reminder when it is filed. Meanwhile keep working; "
-                                f"job_stop {running['id']} stops it."), title="recipe: already running",
-                          metadata={"job_id": running["id"]})
-    if not getattr(ctx.agent, "primary", True) or (ctx.project.session(ctx.session_id) or {}).get("parent_id"):
-        raise ToolError("subagents cannot start subagents")
-    said = _goal(ctx, goal)  # a brief that repeats a sealed task is refused now, not in a reminder later
-    if R.leaks([said, tried or "", observations or ""], _sealed_texts(ctx)):
-        raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
     runner = ctx.project.services["runner"]
     loop = getattr(runner, "loop", None) or asyncio.get_running_loop()
     project = ctx.project
@@ -724,7 +732,7 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
 
         async def run() -> ToolResult:
             try:
-                return await design(bg, goal, tried, observations, asked_for)
+                return await make(bg)
             finally:
                 ended.set()
 
@@ -750,9 +758,35 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                         job.log(did)
                         job.progress(detail=did[:120])
 
-    job = project.services["jobs"].start_local(chat, "subagent", "recipe: " + (said or "design")[:60], work,
+    job = project.services["jobs"].start_local(chat, "subagent", title, work,
                                                summarize=lambda r: f"Its result:\n{r}")
-    project.store.update("job", job["id"], {"recipe_design": True})
+    project.store.update("job", job["id"], {mark: True})
+    return job
+
+
+async def recipe_design(ctx, goal: str | None = None, tried: str = "",
+                        observations: str = "", asked_for: Any = None) -> ToolResult:
+    """The `recipe design` tool: starts the whole design (``design``: the meaning lookups, the research or explore
+    subagents, the recipe agent) as a background job and returns at once, so the turn is free to measure the
+    unchanged base model meanwhile. Research still leads: training data and training wait for the filed recipe
+    (``train.has_recipe``). When
+    it ends, its result (the filed recipe, or the note that none was) reaches the chat as a reminder that wakes it.
+    While one runs for the chat, another call returns that one. The person's Stop stops it (``Runner.stop``)."""
+    from opentrain.ot import speak
+
+    chat = _chat(ctx)
+    if running := _running_design(ctx, chat):
+        return ToolResult(speak(f"A recipe design is already running for this chat as job {running['id']}: its "
+                                "recipe reaches you as a reminder when it is filed. Meanwhile keep working; "
+                                f"job_stop {running['id']} stops it."), title="recipe: already running",
+                          metadata={"job_id": running["id"]})
+    if not getattr(ctx.agent, "primary", True) or (ctx.project.session(ctx.session_id) or {}).get("parent_id"):
+        raise ToolError("subagents cannot start subagents")
+    said = _goal(ctx, goal)  # a brief that repeats a sealed task is refused now, not in a reminder later
+    if R.leaks([said, tried or "", observations or ""], _sealed_texts(ctx)):
+        raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
+    job = background(ctx, chat, "recipe: " + (said or "design")[:60],
+                     lambda bg: design(bg, goal, tried, observations, asked_for))
     return ToolResult(speak(f"Research started as job {job['id']}: the lead, researchers and recipe agent work in "
                             "the background, and the recipe reaches you as a reminder when it is filed. Meanwhile "
                             "measure the unchanged base model (baselines, eval sets, sample_base, command about: "
@@ -782,8 +816,10 @@ async def design(ctx, goal: str | None = None, tried: str = "",
 
     write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}, "recipe_map": {},
                                    "recipe_found": {}}, keys=("recipe_terms", "recipe_map", "recipe_found"))
+    later = None
     if research_on():
-        lines = [*lines, *([""] if lines else []), *await research(ctx, chat, lines, terms, words, goal, observations)]
+        found, later = await research(ctx, chat, lines, terms, words, goal, observations)
+        lines = [*lines, *([""] if lines else []), *found]
     elif explore_on():
         from opentrain.kernel.tools.research import EXPLORE_AGENT
 
@@ -809,8 +845,19 @@ async def design(ctx, goal: str | None = None, tried: str = "",
     fit = filed.get("fit") or {}
     from opentrain.kernel import worklist
 
+    more, why_not = None, ""
+    if later is not None:  # the first review asked for follow-ups: they run now, after the recipe is filed
+        try:
+            more = background(ctx, chat, "recipe: follow-up research", lambda bg: follow_up(bg, later),
+                              mark="research_follow_up")
+        except ToolError as exc:  # the filed recipe still reaches the chat; only the follow-ups are lost
+            why_not = str(exc)
     work = worklist.shown(ctx.project, chat)
     out = {"recipe": filed["recipe"], "page": filed["page"], **({"asked_for": asked_notes} if asked_notes else {}),
+           **({"follow_up_research": f"Job {more['id']} researches the gaps the lead's first review found. Its "
+               "findings reach you as a reminder; this recipe stays as filed. Plan and train from it meanwhile; "
+               "do not wait on it."} if more else {}),
+           **({"follow_up_research": f"The lead's follow-ups did not start: {why_not}"} if why_not else {}),
            **({"work": {"items": [f"{i['id']} {i['title']}: {i['status']}" for i in work["items"]],
                         "note": "Research proposed these; `plan item` records what each one showed."}}
               if work else {}),
@@ -832,6 +879,17 @@ async def design(ctx, goal: str | None = None, tried: str = "",
                    + _runs_with((filed["recipe"].get("training") or {}).get("method"))}
     return ToolResult(json.dumps(out, indent=1, default=str), title="recipe: designed",
                       metadata={**(res.metadata or {}), "artifact": filed["page"]})
+
+
+async def follow_up(ctx, later: Any) -> ToolResult:
+    """The follow-up research for a recipe already filed: the lead's follow-up rounds, reported to the chat. It
+    never files over the recipe: the run may already train on it, and a filing replaces the chat's recipe, work
+    list and maybe its model. Whether the findings change the work is the main agent's call."""
+    found = await later(ctx)
+    return ToolResult("Follow-up research finished. The filed recipe is unchanged. What every round found:\n"
+                      + "\n".join(found) + "\n\nIf this changes what you would run, say what and why in a line, "
+                      "then change it yourself (`recipe set`, or `recipe design` with `tried`); if not, say so in "
+                      "a line.", title="recipe: follow-up research")
 
 
 def _runs_with(method: Any) -> str:
