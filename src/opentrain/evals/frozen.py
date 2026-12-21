@@ -59,10 +59,16 @@ from typing import Any
 
 from opentrain import jsonl
 from opentrain.data.datasets import Datasets, prompt_of, prompt_text, reference_of, with_system
+from opentrain.kernel.failures import JobFailure
 
 
 class FrozenError(ValueError):
     pass
+
+
+class FrozenFailure(JobFailure, FrozenError):
+    """A FrozenError whose kind OpenTrain knows where it raises it (a predict command that timed out or exited, a
+    frozen test that changed): a job that dies of it is stored with that kind, never read back from text."""
 
 
 _LOCK = threading.Lock()  # one final claim at a time in this process
@@ -305,9 +311,10 @@ def check_unchanged(state: Path, directory: Path | None, dataset: str) -> dict[s
                               f"measure something else. A changed test is frozen anew with replaces={t['id']}")
         return t
     if content_hash(state, directory, dataset) != t["hash"]:
-        raise FrozenError(f"{dataset} changed since it was frozen as {t['id']} (its rows, grader, system prompt or "
-                          "settings no longer match the hash), so scores on it would measure something else. A "
-                          f"changed test is a new dataset frozen with replaces={t['id']}")
+        raise FrozenFailure(f"{dataset} changed since it was frozen as {t['id']} (its rows, grader, system prompt or "
+                            "settings no longer match the hash), so scores on it would measure something else. A "
+                            f"changed test is a new dataset frozen with replaces={t['id']}",
+                            kind="sealed_changed", facts={"dataset": dataset, "test": t["id"]})
     return t
 
 
@@ -432,12 +439,17 @@ def predict(state: Path, directory: Path | None, dataset: str, which: str, comma
             p = subprocess.run(walled, capture_output=True, text=True, timeout=timeout,
                                cwd=str(directory) if directory else None, env=env)
         except subprocess.TimeoutExpired:
-            raise FrozenError(f"the predict command ran past {int(timeout)}s" + _wall_said(wall)) from None
+            raise FrozenFailure(f"the predict command ran past {int(timeout)}s" + _wall_said(wall), kind="predict_timeout",
+                                facts={"timeout_s": timeout, "slice": which}) from None
         if p.returncode != 0 or not out.is_file():
-            tail = "" if sealed else f": {(p.stderr or p.stdout).strip()[-600:]}"
-            raise FrozenError(f"the predict command exited {p.returncode}"
-                              + ("" if out.is_file() else " without writing $OPENTRAIN_PREDICTIONS") + tail
-                              + _wall_said(wall))
+            printed = "" if sealed else (p.stderr or p.stdout).strip()
+            tail = f": {printed[-600:]}" if printed else ""
+            raise FrozenFailure(f"the predict command exited {p.returncode}"
+                                + ("" if out.is_file() else " without writing $OPENTRAIN_PREDICTIONS") + tail
+                                + _wall_said(wall),
+                                kind="predict_exit",
+                                facts={"exit": p.returncode, "wrote_predictions": out.is_file(), "slice": which},
+                                output=printed.splitlines()[-60:])
         return read_predictions(out), hashlib.sha256(command.encode()).hexdigest()[:12]
     finally:
         import shutil

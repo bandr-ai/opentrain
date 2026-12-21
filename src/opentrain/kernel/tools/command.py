@@ -1215,8 +1215,14 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
         ended = facts.get("exit") if isinstance(facts.get("exit"), dict) else None
         if not ended or ended.get("code") not in (0, "0"):
             how = f"its entry exited {ended.get('code')}" if ended else "no record of its entry ending was found"
-            raise RuntimeError(f"followed after a server restart: {how}. {said} Last log lines:\n"
-                               + "\n".join(jobs.logs(j["id"], TAIL)))
+            message = f"followed after a server restart: {how}. {said} Last log lines:\n" + "\n".join(
+                jobs.logs(j["id"], TAIL))
+            if ended:  # its own code's exit: what it printed says why
+                raise RuntimeError(message)
+            from opentrain.kernel.failures import JobFailure
+
+            raise JobFailure(message, kind="provider_stopped" if live else "restart_lost",
+                             facts={"app": app_id, "provider_state": state or "not listed", "left_on_volume": said})
         return {"exit": 0, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
                 "outputs": str(local_out), "copied": copied, "left_on_volume": facts,
                 **({"predictions": pred["path"]} if pred else {})}

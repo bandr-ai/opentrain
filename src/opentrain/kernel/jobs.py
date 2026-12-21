@@ -23,7 +23,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from opentrain.kernel.failures import classify, clean, observe, smoke_note, smoke_result, track_steps, warnings
+from opentrain.kernel.failures import (
+    JobFailure,
+    classify,
+    clean,
+    observe,
+    smoke_note,
+    smoke_result,
+    track_steps,
+    warnings,
+)
 from opentrain.kernel.failures import note as failure_note
 
 log = logging.getLogger("opentrain.jobs")
@@ -421,6 +430,7 @@ class Jobs:
             )
 
             servers: list[str] = []
+            raised = None  # a failure OpenTrain raised itself (failures.JobFailure): stored as raised
             try:
                 # deep waits (a GPU starting) can see a cancel; servers it used are named at the end; what the
                 # job records (attempts, scores) belongs to its chat
@@ -437,8 +447,10 @@ class Jobs:
                 from opentrain.app import telemetry
 
                 telemetry.exception("job", exc)
-                self.append_log(job["id"], traceback.format_exc())
+                for tb_line in traceback.format_exc().splitlines():  # OpenTrain's own frames: never evidence
+                    self.append_log(job["id"], tb_line, own=True)
                 result, state, err = None, "failed", f"{type(exc).__name__}: {exc}"
+                raised = exc if isinstance(exc, JobFailure) else None
             finally:
                 self.contexts.pop(job["id"], None)
                 self.moved.pop(job["id"], None)
@@ -457,7 +469,8 @@ class Jobs:
             for line in servers:  # never end a job silent about a GPU that is still up
                 self.append_log(job["id"], line, own=True)
             cost = result.get("cost_usd") if isinstance(result, dict) else None
-            failure = classify(self.logs(job["id"]), err) if state == "failed" else None
+            failure = None if state != "failed" else (raised.record(kind) if raised is not None
+                                                       else classify(self.logs(job["id"]), err, job_kind=kind))
             self.store.update("job", job["id"], {"state": state, "result": _jsonable(result), "error": err,
                                                  "progress": 1.0 if state == "succeeded" else None,
                                                  **({"cost_usd": cost} if isinstance(cost, (int, float)) else {}),
@@ -594,7 +607,7 @@ class Jobs:
                 patch["error" if st["state"] != "succeeded" else "detail"] = (
                     f"{st['why']}" + ("" if st["state"] != "succeeded" else f" · {st.get('detail') or ''}"))
             if st["state"] == "failed":
-                patch["failure"] = classify(self.logs(job_id), patch.get("error"))
+                patch["failure"] = classify(self.logs(job_id), patch.get("error"), job_kind=j.get("kind"))
             if j.get("smoke"):
                 patch["smoke_result"] = smoke_result({**j, **patch}, st)
                 if patch["smoke_result"].get("passed") and j.get("framework"):  # a researched framework proved

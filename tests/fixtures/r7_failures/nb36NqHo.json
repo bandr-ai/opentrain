@@ -1,0 +1,19 @@
+{
+ "job": "nb36NqHo",
+ "run": "search-picks",
+ "job_kind": "eval",
+ "stored_kind": "hub_kernels",
+ "error": "FrozenError: the predict command ran past 1800s",
+ "log": [
+  "[opentrain] warning: no new step, loss or progress for 15 min",
+  "Traceback (most recent call last):",
+  "  File \"/work/opentrain/src/opentrain/kernel/jobs.py\", line 429, in work",
+  "    result = fn(ctx)",
+  "  File \"/work/opentrain/src/opentrain/kernel/tools/data.py\", line 1211, in work",
+  "    answers, sha = frozen.predict(state, directory, name, \"practice\", command or \"\")",
+  "                   ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+  "  File \"/work/opentrain/src/opentrain/evals/frozen.py\", line 427, in predict",
+  "    raise FrozenError(f\"the predict command ran past {int(timeout)}s\") from None",
+  "opentrain.evals.frozen.FrozenError: the predict command ran past 1800s"
+ ]
+}

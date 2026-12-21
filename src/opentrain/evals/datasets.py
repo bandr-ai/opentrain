@@ -78,8 +78,15 @@ from opentrain.kernel.complete import (
     template_kwargs,
     with_prompt,
 )
+from opentrain.kernel.failures import JobFailure
 from opentrain.kernel.progress import carry, say
 from opentrain.kernel.spend import Meter
+
+
+class GraderChanged(JobFailure, GraderError):
+    """A dataset's grader changed after held-out rows were scored with it: OpenTrain's own rule, raised with its
+    kind (``grader_changed``) so a job that stops on it is stored as that, never read back from text."""
+
 
 CONCURRENCY = {"claude-code": 4, "anthropic": 8, "openai": 8, "openrouter": 8, "fireworks": 16, "tinker": 16,
                "river": 16, "modal": 32, "runpod": 32}
@@ -249,9 +256,9 @@ def _seal(state: Path, directory: Path, dataset: str, spec: dict[str, Any],
     else:
         rec = json.loads(p.read_text())
     if is_script(spec) and rec.get("grader") != now:
-        raise GraderError(f"the grader of {dataset} changed after its first held-out eval; a grader is fixed once "
-                          "held-out rows have been scored. Ask the person to set or approve this grader in the "
-                          "OpenTrain app.")
+        raise GraderChanged(f"the grader of {dataset} changed after its first held-out eval; a grader is fixed "
+                            "once held-out rows have been scored. Ask the person to set or approve this grader in the "
+                            "OpenTrain app.", kind="grader_changed", facts={"dataset": dataset})
     if scoring and rec.get("scoring") is None:  # sealed before this was recorded: from now on
         p.write_text(json.dumps({**rec, "scoring": scoring}))
     elif scoring and rec["scoring"].get("inference") != scoring["inference"]:

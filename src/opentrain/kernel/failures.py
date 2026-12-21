@@ -3,7 +3,10 @@
 A failed training, sampling or eval job is read once, from its own error and then its log, never from what
 OpenTrain itself wrote into that log (lines that start with ``OWN``: its warnings, forecasts and notes). In the
 error, a known crash, out-of-memory, a kill or a refusal anywhere names the kind of failure; otherwise the newest
-line that matches a known sign does. In the log, a traceback is the evidence when there is one: the kind comes
+line that matches a known sign does; only exception lines and plain output are read, never a traceback's frame
+lines (paths, function names, line numbers) or the source under them. A failure OpenTrain raises itself (a restart
+that lost a job, a predict command that timed out, a frozen test that changed) is a ``JobFailure`` with its kind
+and facts, stored as raised and never read back from text. In the log, a traceback is the evidence when there is one: the kind comes
 from the last traceback alone (its exception line first), so a library's name or a setting printed elsewhere in
 the log cannot outrank the exception the job died of. A log with no traceback is read like the error. Nothing
 here guesses past the evidence: what matches no sign is ``unknown``, with the last traceback quoted as it was
@@ -60,8 +63,14 @@ SIGNS: list[tuple[str, str]] = [
     # known crashes with a known cause: listed before the generic kinds below
     ("flashinfer", r"flashinfer.*(?:error|fail|jit|compile|abort)|(?:error|fail).*flashinfer|"
                    r"sampling_from_probs|top_k_top_p_sampling_from_probs"),
-    ("hub_kernels", r"hub kernels?|kernels-community/|get_kernel\(|use_kernels|"
-                    r"(?:untrusted|not trusted).*kernel|kernel.*(?:untrusted|not trusted|429|rate.?limit)"),
+    # only an error about fetching a hub kernel: a kernel repo or the hub's kernel fetch named next to a refusal, a
+    # rate limit or an HTTP 429 (never a setting such as ``use_kernels``, a load notice, or a path or line number)
+    ("hub_kernels", r"(?:hub kernels?|kernels-community/|get_kernel\()"
+                    r".{0,120}(?:untrusted|not trusted|rate.?limit|too many requests|" + _HTTP + r"429\b|"
+                    r"\b(?:error|failed|refused|denied)\b)|"
+                    r"(?:untrusted|not trusted|rate.?limit|too many requests|" + _HTTP + r"429\b|"
+                    r"\b(?:error|failed|refused|denied)\b).{0,120}(?:hub kernels?|kernels-community/|get_kernel\()|"
+                    r"(?:untrusted|not trusted).{0,80}\bkernels?\b|\bkernels?\b.{0,80}(?:untrusted|not trusted)"),
     ("server_crash", r"crashed while starting|failed during startup|"
                      r"Runner failed with exception(?!.*(?:" + _LOST_WORKER + r"))"),
     # a kill with no memory message: the signal is a fact, who sent it is not in the line
@@ -158,6 +167,26 @@ ABOUT: dict[str, str] = {
                 "tool's own output, such as a CLI's --json) has other fields than the code expected.",
     "infrastructure": "The provider reported a failure of its own (a server error, a lost or preempted worker, a "
                       "container that exited), not the run's code; the evidence line is the provider's words.",
+    # failures OpenTrain raises itself (``JobFailure``): known where raised, never read from text
+    "restart_lost": "The OpenTrain server restarted while this job's work ran, and when it came back the provider "
+                    "already showed the work stopped, with no record of how its entry ended. The facts say what "
+                    "was found on the provider (its state, the files on its volume); work saved there before it "
+                    "stopped is still there.",
+    "provider_stopped": "OpenTrain followed this job again after a restart and the provider then reported its app "
+                        "stopped, with no record of its entry ending. The facts say what was found on the provider "
+                        "(its state, the files on its volume).",
+    "predict_timeout": "The predict command ran past its time limit (the facts give the limit) and was stopped; no "
+                       "predictions were read. How long it takes depends on the rows, the model's speed where the "
+                       "command runs it, and the answer cap.",
+    "predict_exit": "The predict command exited without predictions to read (the facts give its exit code and "
+                    "whether it wrote $OPENTRAIN_PREDICTIONS). What it printed last is the output evidence when the "
+                    "slice shows it.",
+    "sealed_changed": "The frozen test no longer matches the hash taken when it was frozen (its rows, grader, "
+                      "system prompt, settings, or its scoring command and files), so scores on it would measure "
+                      "something else. A changed test is a new dataset frozen with replaces=<the old test id>.",
+    "grader_changed": "This dataset's grader differs from the one its first held-out eval used, and a grader is "
+                      "fixed once held-out rows are scored. The person sets or approves a grader in the OpenTrain "
+                      "app.",
     UNKNOWN: "No known sign in the error or the log. The evidence is the last traceback (or, without one, the last "
              "line) as the job printed it.",
 }
@@ -168,10 +197,34 @@ def _theirs(text_lines: list[str]) -> list[str]:
     return [ln for ln in text_lines if not ln.lstrip().startswith(OWN)]
 
 
+def _frames(lines: list[str]) -> set[int]:
+    """Indexes of traceback frame lines (``File "...", line N, in f``) and the source and marker lines printed
+    under each: where code ran, not what went wrong. A path, a function name or a line number there is never a
+    sign of a kind (``kernel/jobs.py", line 429`` is not an HTTP 429 from a kernel hub)."""
+    out: set[int] = set()
+    in_frame = False
+    for i, line in enumerate(lines):
+        if _FRAME_AT.search(line) and line.lstrip().startswith("File "):
+            out.add(i)
+            in_frame = True
+        elif in_frame and line[:1].isspace() and line.strip():
+            out.add(i)  # the frame's source line, or its ~~~^^^ markers
+        else:
+            in_frame = False
+    return out
+
+
+_FRAME_AT = re.compile(r'File "[^"]*", line \d+')
+
+
 def _match(source: list[str], decisive_only: bool = False) -> tuple[str, str] | None:
-    """(kind, line) for ``source``: a decisive kind anywhere, else the newest line that matches a sign."""
+    """(kind, line) for ``source``: a decisive kind anywhere, else the newest line that matches a sign. Only
+    exception lines and plain output are read, never a traceback's frames or the source lines under them."""
     hits = []  # (rank, kind, line), newest line first
+    skip = _frames(source)
     for i in range(len(source) - 1, -1, -1):
+        if i in skip:
+            continue
         line = source[i]
         rank = next((r for r, (_, rx) in enumerate(_SIGNS) if line.strip() and rx.search(line)), None)
         if rank is not None:
@@ -188,10 +241,12 @@ def _match(source: list[str], decisive_only: bool = False) -> tuple[str, str] | 
     return None
 
 
-def classify(lines: list[str], error: str | None = None) -> dict[str, str]:
+def classify(lines: list[str], error: str | None = None, job_kind: str | None = None) -> dict[str, str]:
     """``{kind, evidence, about}`` for a failed job, and ``traceback`` (its last lines) when the log has one. The
     error is read first, then the log's last traceback alone, then (when the log has no traceback) the log's lines;
-    lines OpenTrain wrote itself (``OWN``) are never evidence."""
+    lines OpenTrain wrote itself (``OWN``) are never evidence, nor is any traceback frame (``_frames``). ``job_kind``: the job's kind, for the facts a
+    kind's note gives (``about_for``). This reads what other code printed: a failure OpenTrain raised itself is a
+    ``JobFailure`` and is stored as raised, never read back from text."""
     err = _theirs((error or "").splitlines())
     log = _theirs(list(lines or []))
     tb = last_traceback(log)
@@ -206,9 +261,51 @@ def classify(lines: list[str], error: str | None = None) -> dict[str, str]:
         found = _match(log)
     if found:
         kind, line = found
-        return {"kind": kind, "evidence": line[:300], "about": ABOUT[kind], **extra}
-    tail = next((ln.strip() for ln in [*err[::-1], *log[::-1]] if ln.strip()), "")
+        return {"kind": kind, "evidence": line[:300], "about": about_for(kind, job_kind), **extra}
+    said = [ln for src in (err, log) for ln in reversed([x for i, x in enumerate(src) if i not in _frames(src)])]
+    tail = next((ln.strip() for ln in said if ln.strip()), "")
     return {"kind": UNKNOWN, "evidence": tail[:300], "about": ABOUT[UNKNOWN], **extra}
+
+
+class JobFailure(Exception):
+    """An error OpenTrain raises itself, whose kind it knows where it raises it: a restart that lost the job's
+    client, a provider that stopped it, a predict command that timed out or exited, a frozen test or grader that
+    changed. The job's runner stores ``record()`` as the job's failure directly; nothing reads it back from text.
+    ``facts``: what was measured when it was raised. ``output``: lines another program printed (a command's own
+    last output), the only part the classifier reads, for the kind of what failed inside it."""
+
+    def __init__(self, message: str, *, kind: str, facts: dict[str, Any] | None = None,
+                 output: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.kind, self.facts, self.output = kind, dict(facts or {}), list(output or [])
+
+    def record(self, job_kind: str | None = None) -> dict[str, Any]:
+        """The stored failure: its kind, its message's first line as evidence, its facts and its note. When the
+        output another program printed names a known kind (out of memory in the predict command), that is the
+        kind, with the one OpenTrain raised kept as ``raised``."""
+        head = (str(self).strip().splitlines() or [""])[0][:300]
+        mine = {"kind": self.kind, "evidence": head, "about": about_for(self.kind, job_kind), "facts": self.facts}
+        inner = classify(self.output, job_kind=job_kind) if self.output else None
+        if inner and not is_unknown(inner["kind"]):
+            return {**inner, "raised": self.kind, "facts": self.facts}
+        return {**mine, **({"traceback": inner["traceback"]} if inner and inner.get("traceback") else {})}
+
+
+LOCAL_KINDS = {"eval", "score", "check"}
+"""Job kinds that run where OpenTrain runs them for a measurement (an eval, a predict command, a data check),
+not a training run on a GPU: their out-of-memory note is about what they load, not training settings."""
+
+OOM_LOCAL = ("Out of memory while measuring, not training (the evidence line says on which device and how much was "
+             "in use). What this job holds is the model it loads, the rows or requests in flight at once, the answer "
+             "cap, and anything else on that device at the same time (another eval, a server); a training run's "
+             "settings (device_batch, accumulation, checkpointing, the GPU type it trains on) do not change it.")
+
+
+def about_for(kind: str, job_kind: str | None = None) -> str:
+    """The note for a kind of failure, with the facts that hold for this kind of job."""
+    if kind == "oom" and job_kind in LOCAL_KINDS:
+        return OOM_LOCAL
+    return ABOUT.get(kind, ABOUT[UNKNOWN])
 
 
 def about(failure: dict[str, Any] | None) -> str:
@@ -244,7 +341,11 @@ def note(failure: dict[str, Any] | None, said: str = "") -> str | None:
     evidence = "" if ev and ev in said else f" Evidence: {ev}"
     tb = failure.get("traceback") or ""
     trace = f"\nLast traceback lines:\n{tb}" if tb and tb not in said and tb.strip() != ev.strip() else ""
-    return f"Failure: {str(failure.get('kind') or UNKNOWN).replace('_', ' ')}.{evidence}{trace}\nAbout: {about(failure)}"
+    facts = failure.get("facts") or {}
+    known = ("\nFacts (recorded by OpenTrain when it raised this): "
+             + "; ".join(f"{k} {v}" for k, v in facts.items() if v not in (None, ""))) if facts else ""
+    return (f"Failure: {str(failure.get('kind') or UNKNOWN).replace('_', ' ')}.{evidence}{known}{trace}\n"
+            f"About: {about(failure)}")
 
 
 # ------------------------------------------------------------------ smoke runs
