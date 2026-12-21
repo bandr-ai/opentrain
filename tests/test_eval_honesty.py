@@ -44,54 +44,32 @@ def _training_file(ctx, prompts):
 # ------------------------------------------------------------------ overlap
 
 
-def test_an_eval_counts_exact_and_near_copies_of_training_prompts(tmp_path):
-    from opentrain.evals.overlap import overlap, said
-
-    ctx = _chat(tmp_path)
-    path = _training_file(ctx, [_prompt(i) for i in range(10)])
-    near = _prompt(3) + " and one more clause"
-    ov = overlap(["  " + _prompt(1).upper() + " ", near, _prompt(50), _prompt(51)], path, "the training set")
-    assert {k: ov[k] for k in ("rows", "of", "exact", "near")} == {"rows": 2, "of": 4, "exact": 1, "near": 1}
-    assert ov["against"].startswith("the training set ")
-    assert "2 of the 4 rows overlap" in said(ov) and "not a score on unseen inputs" in said(ov)
-
-    none = overlap([_prompt(50), _prompt(51)], path)
-    assert (none["rows"], none["exact"], none["near"]) == (0, 0, 0) and "None of the 2 rows" in said(none)
-
-
-def test_no_training_set_means_no_overlap_field(tmp_path):
-    from opentrain.evals.overlap import for_eval, overlap, said
-
-    ctx = _chat(tmp_path)
-    Datasets(ctx.project.state).add("ev", [{"prompt": _prompt(i), "completion": "x"} for i in range(5)], heldout=0)
-    rows = Datasets(ctx.project.state).rows("ev")
-    rec = {"id": "e1", "dataset": "ev", "split": "train", "rows": [{"id": r["id"]} for r in rows]}
-    missing = ctx.project.state / "data" / "train.jsonl"
-    assert overlap([_prompt(1)], missing) is None and for_eval(ctx.project.state, rec, missing) is None
-    assert "overlap" not in rec and said(None) == ""
-
-
-def test_a_finished_eval_records_its_overlap_with_the_chats_training_set(tmp_path):
-    from opentrain.evals.overlap import for_eval
+def test_a_practice_eval_of_an_evaluation_only_set_records_the_gates_overlap(tmp_path):
+    """R7 trl: every trl-1.18.2-eval record (practice and final) had overlap None: a practice slice read the
+    training rows of an evaluation-only dataset, found none, and the gate found 22 leaked rows only at promote."""
+    from opentrain.evals.datasets import leaked
+    from opentrain.evals.overlap import for_eval, said
 
     ctx = _chat(tmp_path)
     ds = Datasets(ctx.project.state)
-    ds.add("ev", [{"prompt": _prompt(i), "completion": "x"} for i in range(8)], heldout=0.5)
-    path = _training_file(ctx, [_prompt(i) for i in range(4)])
-    held = {r["id"] for r in ds.heldout_rows("ev")}
-    rec = {"id": "e1", "dataset": "ev", "split": "heldout", "rows": [{"id": i} for i in held]}
-    ov = for_eval(ctx.project.state, rec, path)
-    want = sum(1 for r in ds.heldout_rows("ev") if r["messages"][0]["content"] in {_prompt(i) for i in range(4)})
-    assert ov["of"] == len(held) and ov["exact"] == want and rec["overlap"] == ov
-    assert ov["against"].startswith("training set from docs ")
+    ds.add("ev", [{"prompt": _prompt(i), "completion": "x"} for i in range(8)], heldout=1.0)
+    path = _training_file(ctx, [_prompt(i) for i in range(3)] + [_prompt(i) for i in range(40, 50)])
+    held = [r["id"] for r in ds.heldout_rows("ev")]
+    rec = {"id": "e1", "dataset": "ev", "split": "practice", "rows": [{"id": i} for i in held]}
+    seen = {"files": [path], "text": ""}
+    ov = for_eval(ctx.project.state, rec, seen)
+    assert ov["rows"] == 3 and ov["of"] == 8 and rec["overlap"] == ov
+    assert ov["rows"] == len(leaked(ctx.project.state, "ev", seen))  # the gate's count on the same rows
+    assert ov["against"] == "training set from docs" and "3 of the 8 rows overlap" in said(ov)
+    assert for_eval(ctx.project.state, rec, None) is None and said(None) == ""
 
 
-def test_only_a_version_trained_on_a_frozen_set_is_compared_and_with_that_set(tmp_path):
+def test_only_a_version_is_compared_and_with_the_set_its_job_froze(tmp_path):
     """#174 review: every eval was compared with the chat's current training set, so a base model's score was
     called "not a score on unseen inputs", and a version with the set built after it trained."""
-    from opentrain.evals.overlap import for_eval, trained_on
     from opentrain.evals.registry import Registry
     from opentrain.kernel.record import RunRecord
+    from opentrain.kernel.tools.data import _learned_from
 
     ctx = _chat(tmp_path)
     state = ctx.project.state
@@ -104,20 +82,11 @@ def test_only_a_version_trained_on_a_frozen_set_is_compared_and_with_that_set(tm
     run.add("job", job_id="j1", data_snapshot={"data": str(frozen), "data_sha256": "d" * 64})
     reg = Registry(state)
     trained = reg.add(run_id=run.run_id, base_model="Qwen/Qwen3-4B", backend="modal", checkpoint="modal://j1")
-    prompt = reg.add(run_id=run.run_id, base_model="Qwen/Qwen3-4B", backend="prompt", checkpoint="base")
     untracked = reg.add(run_id=None, base_model="Qwen/Qwen3-4B", backend="modal", checkpoint="modal://j0")
-    second = state / "other.jsonl"
-    run.add("job", job_id="j2", data_snapshot={"data": str(second)})
-    newer = reg.add(run_id=run.run_id, base_model="other", backend="local", checkpoint="path", training_job_id="j2")
-    assert trained_on(state, newer.version) == second
-    assert trained_on(state, trained.version) == frozen
-    assert trained_on(state, f"version:{trained.version}") == frozen
-    for model in ("modal/Qwen/Qwen3-4B", prompt.version, untracked.version, "v99"):
-        assert trained_on(state, model) is None, model
-
-    Datasets(state).add("ev", [{"prompt": _prompt(i), "completion": "x"} for i in range(8)], heldout=0)
-    rec = {"id": "e1", "dataset": "ev", "split": "train", "rows": [{"id": r["id"]} for r in Datasets(state).rows("ev")]}
-    assert for_eval(state, rec, frozen)["exact"] == 2  # the 2 it trained on, not the 8 in the chat's set now
+    assert _learned_from(state, trained.version)["files"] == [frozen]
+    assert _learned_from(state, f"version:{trained.version}")["files"] == [frozen]
+    for model in ("modal/Qwen/Qwen3-4B", untracked.version, "v99"):
+        assert _learned_from(state, model) is None, model
 
 
 # ------------------------------------------------------------------ launch vs design

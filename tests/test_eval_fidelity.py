@@ -203,7 +203,22 @@ def test_rows_record_their_source_and_an_eval_states_what_it_shares_with_trainin
     tf.write_text("")
     (tf.parent / "manifest.json").write_text(json.dumps({"dataset": "d", "rows": [r["id"] for r in ds.rows("d")]}))
     rec = {"dataset": "d", "split": "heldout", "rows": [{"id": r["id"]} for r in held]}
-    pv = provenance_for_eval(state, rec, tf)
+    pv = provenance_for_eval(state, rec, {"files": [tf], "text": ""})
     assert pv["shared_sources"] == {"file data.jsonl": 2} and pv["training_labellers"] == ["judge/model"]
     assert pv["shared_labellers"] == []
     assert "2 of the 2 eval rows come from a source the training rows also come from" in provenance_said(pv)
+
+
+def test_a_train_and_a_test_split_of_one_dataset_are_one_source(tmp_path):
+    """RC4 (When2Call train_pref vs test, GSM8K train vs test, HotpotQA...): the provenance compared the whole
+    record, split included, and said "no source in common"; and it ran for trained versions only, after training."""
+    from opentrain.evals.overlap import at_freeze
+
+    state = tmp_path / "state"
+    ds = dsm.Datasets(state)
+    ds.add("tr", [{"prompt": f"t{i}", "completion": "a"} for i in range(3)], heldout=0.0,
+           source={"hf": "org/set", "config": "default", "split": "train"})
+    ds.add("te", [{"prompt": f"e{i}", "completion": "a"} for i in range(2)], heldout=1.0,
+           source={"hf": "org/set", "config": "default", "split": "test"})
+    line = provenance_said(at_freeze(state, "te"), "this project's training rows")
+    assert "same dataset, eval split test, training split train" in line and "no source in common" not in line

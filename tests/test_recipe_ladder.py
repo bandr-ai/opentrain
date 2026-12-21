@@ -402,16 +402,16 @@ def test_the_custom_rung_trains_on_decontaminated_rows_and_declares_them_to_the_
     custom = next(r for r in job["result"]["rungs"] if r["rung"] == "custom")
     assert f"{len(dropped)} overlapping held-out rows" in custom["note"]
     v = Registry(ladder.project.state).get(versions[0])
-    why, note = D.judged_elsewhere(ladder.project.state, v, "long")
+    why, note, _ = D.judged_elsewhere(ladder.project.state, v, "long")
     assert why is None and "checked against the training files declared" in note
-    # the gate reads the declared file: the same rows with a near copy in them are refused
+    # the gate reads the declared file: the near copies in it are left out of both sides
     leaky = tmp_path / "leaky.jsonl"
     leaky.write_text(seen.read_text() + "".join(json.dumps(r) + "\n" for r in ds.rows("long") if r["id"] in copies))
     v2 = Registry(ladder.project.state).add(run_id=None, base_model="Qwen/Qwen2.5-0.5B-Instruct", backend="fake",
                                             checkpoint="me/lora2", dataset="long", origin={
                                                 "kind": "adapter", "data": _freeze_declared(ladder.project.state,
                                                                                             [str(leaky)])})
-    assert "held-out rows appear in what" in (D.judged_elsewhere(ladder.project.state, v2, "long")[0] or "")
+    assert D.judged_elsewhere(ladder.project.state, v2, "long")[2] >= copies & set(ds.heldout_ids("long"))
 
 
 def test_the_custom_rungs_settings_are_checked_whole_before_any_rung_spends(ladder, monkeypatch):

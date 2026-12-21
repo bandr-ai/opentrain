@@ -49,7 +49,7 @@ import statistics
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
@@ -895,12 +895,14 @@ def _missing(scan: Scan, target: str, role: str) -> str:
     return said
 
 
-def contamination(state: Path, dataset: str, training_file: Path, extra_text: str = "") -> list[dict[str, Any]]:
+def contamination(state: Path, dataset: str, training_file: Path, extra_text: str = "",
+                  split: str = "heldout") -> list[dict[str, Any]]:
     """Held-out rows whose prompt or reference appears (13-gram overlap >= 50%) in the training file, and
     held-out prompts that some training prompt equals, normalized, whatever their length. The n-grams come from
     each row's messages as text (``messages_text``), not its JSON. ``extra_text``: more that the model learned
     from beside the file (a prompt version's own system prompt, with its few-shot examples). The measure is
-    ``integrity.leaks``, the one the ``decontaminate`` step sheds to."""
+    ``integrity.leaks``, the one the ``decontaminate`` step sheds to. ``split="train"``: the training rows instead
+    (a look at training rows)."""
     from opentrain.kernel.integrity import leaks
 
     if not training_file.exists() and not extra_text:
@@ -912,10 +914,24 @@ def contamination(state: Path, dataset: str, training_file: Path, extra_text: st
                 rows.append(json.loads(line).get("messages") or [])
             except (ValueError, AttributeError):
                 continue
-    held_rows = Datasets(state).heldout_rows(dataset)
+    held_rows = Datasets(state).rows(dataset) if split == "train" else Datasets(state).heldout_rows(dataset)
     rules: dict[tuple[int, str], str] = {}
     found = leaks([(prompt_text(r), reference_of(r) or "") for r in held_rows], rows, extra_text, rules=rules)
     return [{"id": held_rows[k]["id"], "what": what, "rule": rules.get((k, what), "")} for k, what in found]
+
+
+def leaked(state: Path, dataset: str, seen: dict[str, Any], split: str = "heldout") -> dict[str, str]:
+    """{row id: the rule that found it} for ``dataset``'s held-out rows (training rows with ``split="train"``) that
+    appear in what a model learned from (``seen``: ``kernel.tools.data.trained_on``'s training files and prompt
+    text), by ``contamination``. The one count the gate and every eval's overlap fact read."""
+    out: dict[str, str] = {}
+    for f in seen.get("files") or []:
+        for r in contamination(state, dataset, Path(f), split=split):
+            out.setdefault(r["id"], r["rule"])
+    if seen.get("text"):
+        for r in contamination(state, dataset, Path("/nonexistent"), extra_text=seen["text"], split=split):
+            out.setdefault(r["id"], r["rule"])
+    return out
 
 
 def path_of(rec: dict[str, Any]) -> str | None:
@@ -958,10 +974,11 @@ def tries(state: Path, dataset: str, baseline: str | None = None, scan: Scan | N
 
 
 def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows: int | None = None,
-           rule: Any = None, scan: Scan | None = None) -> dict[str, Any]:
+           rule: Any = None, scan: Scan | None = None, exclude: Iterable[str] = ()) -> dict[str, Any]:
     """The dataset gate: is ``candidate`` better than ``baseline`` on the held-out rows both graded, by the bar
     ``rule`` sets (``opentrain.evals.rule``)? ``verdict`` says it in plain words. ``scan``: the dataset's evals
-    read once for several decisions."""
+    read once for several decisions. ``exclude``: rows that never count (they appear in what the candidate
+    learned from), left out of both sides; fewer than the minimum left refuses as any short set does."""
     from opentrain.evals.gate import noise_hint
     from opentrain.evals.harness.decisions.stats import paired_test
     from opentrain.evals.rule import Rule, luck
@@ -989,8 +1006,9 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows
     if refuse:
         return {"promote": False, "reasons": [mixed], "candidate": candidate, "baseline": baseline,
                 "candidate_eval": cand["id"], "baseline_eval": base["id"]}
-    c_rows = {r["id"]: r for r in cand["rows"]}
-    b_rows = {r["id"]: r for r in base["rows"]}
+    out = set(exclude)
+    c_rows = {r["id"]: r for r in cand["rows"] if r["id"] not in out}
+    b_rows = {r["id"]: r for r in base["rows"] if r["id"] not in out}
     both = set(c_rows) & set(b_rows)
     # rows the baseline graded and the candidate did not (errored, or never ran): comparing the rest could
     # select away the candidate's hardest inputs, so the gate refuses, as the coding gate does
@@ -1034,6 +1052,7 @@ def decide(state: Path, dataset: str, candidate: str, baseline: str, *, min_rows
         reasons.append(f"{len(regressed)} rows regressed, and the Trainfile says no row may regress")
     verdict = rule.verdict(counts, t, k)
     return {"promote": not reasons, "reasons": reasons, "rows": len(common), "errored": len(errored),
+            **({"excluded": sum(1 for r in cand["rows"] if r["id"] in out)} if out else {}),
             "candidate": candidate,
             "baseline": baseline, "candidate_score": round(c_mean, 4), "baseline_score": round(b_mean, 4),
             "gain_interval": [low, high], "interval_level": t["level"], "p": t["p"], "chance_bar": round(bar, 5),

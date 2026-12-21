@@ -1286,7 +1286,7 @@ class Datasets:
         the ``clean`` preset) and return its manifest: what the recipe was, its hash, what each step dropped and
         why (with a few training ids, never held-out ones), and rows per dataset. The recipe's ``mix`` names
         other datasets to draw from. Rows with no answer, and rows whose prompt is a held-out row's, never go
-        in. ``grade(row, answer, reference) -> bool | None`` is the grader the grading steps use (and the rejection
+        in, whichever dataset of the project holds the held-out row. ``grade(row, answer, reference) -> bool | None`` is the grader the grading steps use (and the rejection
         step, to grade a sample again when its verdict is stale). ``directory`` is the project, where a python or
         command grader's code lives: a saved verdict is trusted only while that code is unchanged. ``exclude``:
         row ids of ``name`` kept out (a ladder's dev slice)."""
@@ -1304,11 +1304,14 @@ class Datasets:
             if not self.exists(n):
                 raise DatasetError(f"the data recipe mixes in {n!r}, which is not a dataset"
                                    + (f"; have: {', '.join(self.names())}" if self.names() else ""))
+            system = self.meta(n).get("system")
+            rows += [(n, with_system(r, system)) for r in self.rows(n)]
+        # every held-out row in the project is checked against, not only the mixed datasets': an evaluation-only
+        # dataset or a frozen test the mix never names is still sealed
+        for n in self.names():
             sealed = self.heldout_rows(n)
             held_keys |= {prompt_key(r) for r in sealed}
             heldout += [(prompt_text(r), reference_of(r) or "") for r in sealed]
-            system = self.meta(n).get("system")
-            rows += [(n, with_system(r, system)) for r in self.rows(n)]
         sealed_twins = [r for r in rows if prompt_key(r[1]) in held_keys]
         rows = [r for r in rows if prompt_key(r[1]) not in held_keys]  # never trained on, whatever the recipe
         skip = set(exclude)
