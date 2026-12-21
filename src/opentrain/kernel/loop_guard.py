@@ -10,9 +10,6 @@ Three things, per turn:
 - A cycle of two to five calls repeated back to back (A, B, A, B) gets one reminder, added to the result of
   the call that closed the cycle. If the cycle comes round again after that, the turn stops.
 - The existing last resort stays: the same call returning the same result again and again ends the turn.
-- Watching a running job (its status or log while it still runs, or ``sleep`` in the shell) gets one reminder
-  at the third check and ends the turn at the sixth: the job wakes the agent when it ends. On 2026-12-08 an
-  engine checked one eval 84 times, re-sending ~100k tokens each time.
 - Failures of the same kind in a row from one tool (``walls.signature``: the same key or missing tool, the same
   failure class, or the same error with only numbers, paths or names changed) get one note at the ``walls.STREAK``th: change approach. The streak is kept in ``streak_hits`` for
   the loop to record. The call still runs; nothing is refused for it.
@@ -43,23 +40,6 @@ REPEATS_TO_STOP = 3
 CYCLE_NOTE = ("You have made the same {n} calls in the same order twice now ({names}). Going round again will not "
               "change the outcome. Stop, say what you are trying to find out and what is blocking it, and take a "
               "different route (another tool, different arguments, or ask for the one thing you are missing).")
-
-
-WATCHES_TO_REMIND = 3
-WATCHES_TO_STOP = 6
-WATCH_NOTE = ("The job is still running, and checking it again and again does not bring its end closer: it runs on "
-              "the OpenTrain server and you are woken with its result when it ends (and, for a job's attempts, as "
-              "`wake_on_attempts` says). Act on what the last look showed, do other useful work that does not "
-              "depend on it, or end your turn now with one line on what you are waiting for.")
-_RUNNING = re.compile(r'"status":\s*"(running|queued|pending)"|^status:\s*(running|queued)', re.I | re.M)
-_SLEEP = re.compile(r"(^|[;&|\s])sleep\s+\d|while\s.*sleep", re.S)
-
-
-def _watching(name: str, args: dict[str, Any], output: str) -> bool:
-    if name in ("job_status", "job_logs", "job_wait", "jobs"):
-        return bool(_RUNNING.search(output[:2000]))
-    return name == "shell" and bool(_SLEEP.search(str(args.get("command") or "")))
-
 
 def _said(name: str) -> str:
     """A call as the model makes it: the internal ``job_status`` the loop records is ``jobs status`` to it."""
@@ -128,7 +108,6 @@ class LoopGuard:
     refused: int = 0  # calls refused for having failed twice already
     stop: bool = False
     reason: str = ""  # why the turn stops, for the note the person sees
-    watches: int = 0  # checks on a job that was still running
     streaks: dict[str, tuple[str, int]] = field(default_factory=dict)  # tool -> (failure signature, in a row)
     streak_hits: list[dict[str, Any]] = field(default_factory=list)  # streaks that reached walls.STREAK, to record
 
@@ -187,13 +166,6 @@ class LoopGuard:
         if len(self.outcomes) >= REPEATS_TO_STOP and len(set(self.outcomes[-REPEATS_TO_STOP:])) == 1:
             self._halt("the agent made the same tool call and got the same result several times in a row")
             return None
-        if _watching(name, args, output):
-            self.watches += 1
-            if self.watches >= WATCHES_TO_STOP:
-                self._halt("the agent kept checking a running job instead of waiting to be woken when it ends")
-                return None
-            if self.watches == WATCHES_TO_REMIND:
-                return WATCH_NOTE
         k = self._cycle()
         if not k:
             return None

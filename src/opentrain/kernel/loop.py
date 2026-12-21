@@ -207,7 +207,7 @@ class Repeats:
                           f"{output}", title=title, metadata=metadata)
 
 
-OUTSIDE_WAIT = re.compile(r"(?i)you will get a system reminder[^.]*\.(\s*Do not poll\.)?")
+OUTSIDE_WAIT = re.compile(r"(?i)you will get a system reminder[^.]*\.")
 
 
 def _now() -> float:

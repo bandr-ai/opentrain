@@ -379,15 +379,13 @@ def _started(job: dict[str, Any], what: str, ctx: ToolContext | None = None,
     also = _sft_ready_alongside(ctx) if ctx is not None else ""
     if attempts is None:
         return ToolResult(f"Started job {job['id']} ({what}). It runs on the server; you will get a system reminder "
-                          "when it ends. Do not poll; continue with other work or end your turn." + also,
+                          "when it ends." + also,
                           title=what, metadata={"job_id": job["id"]})
     woken = {"first": " and once its first wave of attempts has finished", "none": ""}.get(
         attempts, f" and each time another {attempts} attempts have finished") if isinstance(attempts, (str, int)) else ""
     return ToolResult(f"Started job {job['id']} ({what}). It runs on the server; you will get a system reminder "
-                      f"when it ends{woken}. Meanwhile `jobs status` gives its attempts so far (how each ended, "
-                      "minutes, tokens) and its model server's own load; look when a decision depends on it, never in "
-                      "a waiting loop, and `jobs watch` changes what wakes you. Continue with other work or end your "
-                      "turn." + also, title=what, metadata={"job_id": job["id"]})
+                      f"when it ends{woken}. `jobs status` gives its attempts so far (how each ended, minutes, "
+                      "tokens) and its model server's own load; `jobs watch` changes what wakes you." + also, title=what, metadata={"job_id": job["id"]})
 
 
 WAKE_VALUES = ("first", "none")
@@ -2124,11 +2122,10 @@ def jobs_list(ctx: ToolContext, active_only: bool = False) -> Any:
             for j in _jobs(ctx).list(active=active_only)[:20]]
 
 
-RUNNING_NOTE = ("Still running. Its result wakes you with its report when it ends, so there is no need to check it "
-                "again to wait for it: meanwhile do other work, or end your turn.")
+RUNNING_NOTE = "Still running. Its result wakes you with its report when it ends."
 RUNNING_ATTEMPTS_NOTE = ("Still running. `attempts` is how its attempts stand now (and `server`, its model server's own "
                          "load). Its end wakes you with its report, and `wake_on_attempts` says what wakes you before "
-                         "that (`jobs watch` changes it); there is no need to check again just to wait.")
+                         "that (`jobs watch` changes it).")
 
 
 def _woken(ctx: ToolContext) -> bool:

@@ -16,7 +16,9 @@ says so here.
   Before, nothing reached it until the whole job ended: on 21 Dec a 484-attempt job had 7 of its first 8
   attempts time out, and the agent heard nothing for what would have been hours. `wake_on_attempts` on
   `run sample` and `eval version` (first, a number N, or none) and `jobs watch` on a running job change it.
-- The rule against polling now bans waiting loops, not looking: a running job's numbers are there to decide on.
+- No more "do not poll": the rule in the agent's prompt, the "Do not poll" on job starts and the guard that
+  ended the agent's turn after six checks of a running job are gone. When to look at a running job is the
+  agent's call; a call that returns the same result again and again still ends the turn.
 
 ### Data steps say what they did; judge a model on your own evaluation set
 - The default data recipe for a dataset (`clean`) is now exact duplicates, overlap with held-out rows and

@@ -24,7 +24,7 @@ def test_every_chat_carries_the_guarantees(tmp_path, monkeypatch):
     for text in (prompt.DEFAULT, prompt.build(_project(tmp_path))):
         for rule in ("TRAINING ON SEALED DATA", "SPENDING BEFORE THE GO-AHEAD", "SHIPPING PAST THE GATE",
                      "REPORTING A NUMBER THAT WAS NOT MEASURED", "never read `.opentrain/heldout/`",
-                     "the gate decides", "Do not poll", "The guards are in code"):
+                     "the gate decides", "The guards are in code"):
             assert rule in text, rule
         assert text.count("spend nothing") + text.count("Spend nothing") >= 2  # restated where it is broken
         assert text.count("held-out") >= 4

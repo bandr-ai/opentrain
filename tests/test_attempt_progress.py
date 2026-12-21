@@ -267,7 +267,7 @@ def test_the_start_message_says_what_wakes_it_and_that_status_shows_attempts():
     assert "once its first wave of attempts has finished" in text and "`jobs status`" in text
     assert "you will get a system reminder" in text  # an outside agent's rewrite still finds the sentence
     plain = _started({"id": "job_2"}, "training", None).output
-    assert "Do not poll" in plain  # jobs with no attempts are as before
+    assert "poll" not in (text + plain).lower()  # facts about what wakes it; no rule on when to look
 
 
 def test_tokens_from_the_harbor_hook_reach_the_attempt_row(tmp_path, monkeypatch):
