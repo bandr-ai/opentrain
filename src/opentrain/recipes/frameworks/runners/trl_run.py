@@ -11,9 +11,8 @@ import common
 
 
 def lora(spec: dict[str, Any]):
-    from peft import LoraConfig
-
     import runtime
+    from peft import LoraConfig
 
     r = int(spec["lora_rank"])
     tune = runtime.tuning(spec.get("extra"), r)
