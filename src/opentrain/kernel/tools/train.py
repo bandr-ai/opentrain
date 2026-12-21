@@ -831,7 +831,9 @@ def backends(ctx: ToolContext) -> Any:
             row["trains_base_model"] = n in m.trainers
         if d := _default_loop(n):
             row["default_framework"] = d
-        elif n == "local" and ok:  # this machine: Unsloth where its package trains, else why not
+        if n == "local":  # this machine: only when the person asks for it; GPU work goes to the cloud trainer
+            row["use"] = "this machine: only when the person asks to train here; otherwise train on Modal"
+        if n == "local" and ok and not d:  # this machine: Unsloth where its package trains, else why not
             from opentrain.recipes.backends.local import unsloth_here
 
             try:

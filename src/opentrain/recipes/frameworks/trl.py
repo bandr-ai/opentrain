@@ -10,6 +10,7 @@ results go through the model's chat template, with the loss on every assistant t
 
 from __future__ import annotations
 
+from opentrain.recipes.backends.runtime import TUNING
 from opentrain.recipes.frameworks.remote import External
 from opentrain.recipes.models import SERVE_VLLM
 
@@ -19,8 +20,10 @@ FRAMEWORK = External(
     pins=("trl[vllm,peft]==1.19.0", f"vllm=={SERVE_VLLM}", "datasets==5.2.0"),
     methods=("sft", "rl", "opd"),
     # thinking: the host stamps it on every row (``modal_backend.template_rows``) and the runner renders with it
-    options={"sft": ("thinking", "lora_target"), "rl": ("thinking", "length_penalty", "lora_target"),
-             "opd": ("thinking", "lora_target")},
+    # SFT applies every tuning setting (``runtime.tuning``); RL and OPD the LoRA ones
+    options={"sft": ("thinking", "lora_target", *TUNING),
+             "rl": ("thinking", "length_penalty", "lora_target", "lora_alpha", "lora_dropout"),
+             "opd": ("thinking", "lora_target", "lora_alpha", "lora_dropout")},
     docs="trl 1.19.0: SFTTrainer, GRPOTrainer(reward_funcs, peft_config), trl.experimental.gkd.GKDTrainer",
     env={"VLLM_ENABLE_V1_MULTIPROCESSING": "0"},
     traces=True,

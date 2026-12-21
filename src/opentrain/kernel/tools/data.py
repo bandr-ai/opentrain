@@ -2008,7 +2008,9 @@ def designed_options(ctx: ToolContext, t: dict[str, Any], method: str, extra: di
     tf = _tf(ctx)
     asked = str((extra or {}).get("framework") or "")
     fw = "" if asked else designed_framework(t)  # the recipe's framework trains unless the call names another
-    name = str(asked or fw or getattr(tf, "framework", "") or F.NATIVE.get(tf.trainer, "own"))
+    from opentrain.recipes.fit import _default
+
+    name = str(asked or fw or getattr(tf, "framework", "") or _default(tf.trainer, method))
     try:
         cap = F.capabilities(name, tf.trainer)
     except ValueError:

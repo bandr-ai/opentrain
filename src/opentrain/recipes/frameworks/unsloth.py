@@ -25,6 +25,7 @@ build, opt-in, and not changed here.
 
 from __future__ import annotations
 
+from opentrain.recipes.backends.runtime import TUNING
 from opentrain.recipes.frameworks.remote import External
 from opentrain.recipes.models import SERVE_VLLM
 
@@ -44,8 +45,9 @@ FRAMEWORK = External(
           "pillow==13.0.0"),
     methods=("sft", "rl", "opd"),
     # thinking: the host stamps it on every row (``modal_backend.template_rows``) and the runner renders with it
-    options={"sft": ("thinking", "lora_target"), "rl": ("thinking", "length_penalty", "lora_target"),
-             "opd": ("thinking", "lora_target")},
+    # TUNING: LoRA alpha and dropout, warmup, schedule, weight decay, clipping, optimizer (``runtime.tuning``)
+    options={"sft": ("thinking", "lora_target", *TUNING), "rl": ("thinking", "length_penalty", "lora_target", *TUNING),
+             "opd": ("thinking", "lora_target", *TUNING)},
     docs="unsloth main @ 9daf086: FastLanguageModel.from_pretrained(fast_inference=...) / get_peft_model, then "
          "trl 1.19.0 SFTTrainer, GRPOTrainer, trl.experimental.gkd.GKDTrainer",
     # no statistics call to the Hub on load; its compile cache in the container; vLLM in this process
