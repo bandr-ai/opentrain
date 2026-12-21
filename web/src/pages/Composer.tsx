@@ -298,8 +298,12 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
   const [text, setTextState] = useState("");
   const [ncites, setNcites] = useState(0);
   const ed = useRef<EditorHandle>(null);
-  /** Put text in the box (it reads back as the box shows it: Markdown, normalised). */
-  const setText = (t: string) => setTextState(ed.current ? ed.current.set(t) : t);
+  /** Put text in the box; gives back how the box reads it back (what later drafts are compared with). */
+  const setText = (t: string) => {
+    const now = ed.current ? ed.current.set(t) : t;
+    setTextState(now);
+    return now;
+  };
   const [sending, setSending] = useState(false);
   const [pick, setPick] = useState(0);
   // a starter offered over the person's own draft, waiting on "Insert starter" or "Keep draft"
@@ -368,8 +372,7 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
       if (submit) { latest.current(t, false); return; }
       const cur = draft.current;
       if (!cur.trim() || cur === filled.current) {
-        setText(t);
-        filled.current = t;
+        filled.current = setText(t);
         setOffer(null);
       } else if (cur.trim() !== t.trim()) setOffer(t);
       focusEnd();

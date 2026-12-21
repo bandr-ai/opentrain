@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import types
+from pathlib import Path
 
+import opentrain
 from opentrain.kernel import prompt
 
 
@@ -42,8 +44,18 @@ def test_sections_that_do_not_apply_are_left_out(tmp_path, monkeypatch):
     gpu = prompt.build(_project(tmp_path / "g"))
     assert "is not a hang" in gpu and "modal container stop" in gpu
     assert len(plain) < len(prompt.DEFAULT)
-    # every section on: about 6.4k tokens before 2026-12-10
-    assert len(prompt.DEFAULT) / 4 < 4800
+    # every section on: about 6.4k tokens before 2026-12-10 (less the install path, whose length is the machine's)
+    assert (len(prompt.DEFAULT) - len(str(Path(opentrain.__file__).resolve().parent))) / 4 < 4800
+
+
+def test_only_a_chat_on_opentrain_itself_is_told_where_its_code_runs():
+    """Round 7: an agent read another checkout of OpenTrain, so the prompt named where the running code is. A
+    benchmark agent then spent its first 23 minutes reading that code: a path to it, and "read the source", read
+    as a place to look. Only a chat whose project is OpenTrain gets the path; no chat is pointed at the source."""
+    code = str(Path(opentrain.__file__).resolve().parent)
+    assert code in prompt.build(known={"own_code": True})
+    assert code not in prompt.build(known={}) and code not in prompt.build(known={"own_code": False})
+    assert "read the source" not in prompt.DEFAULT
 
 
 def test_the_prompt_is_the_same_turn_after_turn(tmp_path):

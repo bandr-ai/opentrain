@@ -81,16 +81,20 @@ function chip(c: CiteRef): string {
  *  (and at the start, any the words never place). */
 export function renderMarkdown(text: string, mine = false, cites: CiteRef[] = []): string {
   const placed = new Set<number>();
-  const src = cites.length ? (text || "").replace(/\[quote (\d+)\]/g, (m, n: string) => {
-    const i = Number(n) - 1;
-    if (!cites[i]) return m;
-    placed.add(i);
-    return `\u2063CITE${i}\u2063`;
-  }) : text || "";
+  // markers outside code only (inside code they are just text); the sentinel can't come from the message itself
+  // fenced code (``` or longer, ~~~) and inline code (any run of backticks) are left alone
+  const src = !cites.length ? text || "" : (text || "").replace(/\u2063/g, "").replace(
+    /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|(`+)[^\n]*?\2|\[quote (\d+)\]/g,
+    (m, _fence, _tick, n?: string) => {
+      const i = n ? Number(n) - 1 : -1;
+      if (!n || !cites[i]) return m;
+      placed.add(i);
+      return `\u2063CITE${i}\u2063`;
+    });
   let html = DOMPurify.sanitize((mine ? person : agent).parse(src, { async: false }) as string, { ADD_ATTR: ["target"] });
   if (cites.length) {
     // the chips go in after sanitising: they are built here from escaped text, nothing of the message's own HTML
-    html = html.replace(/\u2063CITE(\d+)\u2063/g, (_, n: string) => chip(cites[Number(n)]));
+    html = html.replace(/\u2063CITE(\d+)\u2063/g, (m, n: string) => (cites[Number(n)] ? chip(cites[Number(n)]) : ""));
     const loose = cites.filter((_, i) => !placed.has(i));
     if (loose.length) html = `<p class="cite-loose">${loose.map(chip).join(" ")}</p>` + html;
   }
