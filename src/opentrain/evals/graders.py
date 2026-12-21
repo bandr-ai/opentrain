@@ -27,15 +27,16 @@ A dataset names its grader in ``meta.json``::
                                                project modules it imports (``reward_modules``).
 
 ``passed`` is ``score >= threshold`` (default 1.0 for exact kinds, 0.7 for the judge and scripts). A grader that
-fails on an answer (a script that crashes or prints no score) is ``GraderError``: the row is ungraded and counts as
-a failure in ``pass_rate``. A judge that could not be reached or gave no score is ``JudgeUnavailable``: nothing was
+fails on an answer (a python reward that crashes or runs past its ``timeout``, a script that prints no score) is
+``GraderError``: the row gets no verdict and is counted apart, with its error. A judge that could not be reached or gave no score is ``JudgeUnavailable``: nothing was
 said about the answer, so the row is left out of both, like a model that gave no answer.
 
 ``controls`` tries a grader on answers whose verdict is known (an empty one, another row's reference, the
 row's own reference) before it scores held-out rows.
 
-A script (command or python) grading held-out rows is handed their prompts and references, so it runs
-in a tighter sandbox: no network, no writes outside a scratch folder of its own (``sandbox.confine``).
+A script (command or python) grading test rows (held-out, practice or final) is handed their prompts and
+references, so it runs in a tighter sandbox: no network, no writes outside a scratch folder of its own
+(``sandbox.confine``). Practice runs in the same wall as the final, so what the wall stops shows on practice.
 And whatever the sandbox, the grader is frozen at the dataset's first held-out eval (``evals.datasets``).
 """
 
@@ -272,6 +273,16 @@ def _walled(argv: list[str], heldout_state: Path | None):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+WALL = ("no network and no writes outside its own scratch folder (so a local server or the Docker socket is out of "
+        "reach)")
+"""What the confined sandbox (``sandbox.confine``) a grader or predict command runs in forbids, as a fact."""
+
+
+def _wall_note(argv0: str) -> str:
+    """The wall a failed script ran in, said as a fact, so a failure the wall caused reads as one."""
+    return f" (it ran in OpenTrain's eval sandbox: {WALL})" if argv0 in ("sandbox-exec", "bwrap") else ""
+
+
 def _command(spec, prompt, answer, reference, thr, directory, heldout_state=None) -> Grade:
     argv = ["/bin/sh", "-c", spec["command"]] if isinstance(spec["command"], str) else list(spec["command"])
     try:
@@ -425,6 +436,7 @@ def _python(spec, prompt, answer, reference, thr, directory, heldout_state=None)
     import sys
 
     src = reward_source(spec, directory)
+    wall = ""
     pkg = str(Path(__file__).resolve().parents[2])
     where = {}
     if directory is not None and spec.get("path"):  # its own folder first on sys.path, as running the file would
@@ -435,15 +447,16 @@ def _python(spec, prompt, answer, reference, thr, directory, heldout_state=None)
             pass
     try:
         with _walled([sys.executable, "-c", _RUNNER % pkg], heldout_state) as (argv, env):
+            wall = argv[0]
             p = subprocess.run(argv, input=json.dumps({"source": src, "function": spec.get("function", "reward"),
                                                        "prompt": prompt, "answer": answer, "reference": reference,
                                                        **where}),
                                capture_output=True, text=True, timeout=float(spec.get("timeout", 60)),
                                cwd=str(directory) if directory else None, env=env)
-    except subprocess.TimeoutExpired:
-        return Grade(0.0, False, "reward timed out")
-    if p.returncode != 0:  # the exception as raised, with the traceback lines that lead to it
-        return Grade(0.0, False, "reward failed: " + _traceback_tail(p.stderr))
+    except subprocess.TimeoutExpired:  # the reward's own budget ran out: no verdict on the answer, never a 0
+        raise GraderError(f"reward timed out after {float(spec.get('timeout', 60)):g}s" + _wall_note(wall)) from None
+    if p.returncode != 0:  # the exception as raised, with the traceback lines that lead to it: no verdict
+        raise GraderError("reward failed" + _wall_note(wall) + ": " + _traceback_tail(p.stderr))
     out = json.loads(p.stdout.strip().splitlines()[-1])
     s = float(out["score"])
     return Grade(s, s >= thr, out.get("reason", "")[:200] if s < thr else "")

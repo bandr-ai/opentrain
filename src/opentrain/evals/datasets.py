@@ -339,7 +339,9 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
         test = frozen.check_unchanged(state, directory, dataset)
         want = set(frozen.slice_ids(state, dataset, split))
         rows = [r for r in rows if r["id"] in want]
-    sealed = split in ("heldout", "final")  # practice answers are the agent's to read; final ones stay sealed
+    # practice answers are the agent's to read; final ones stay sealed. Every test slice is graded in the same
+    # wall (``graders._walled``), so what the wall stops shows on the free practice slice first
+    sealed = split in ("heldout", "final")
     stored = "heldout" if split == "final" else split  # the gate reads a final eval as a held-out one
     if ids:
         want = set(ids)
@@ -391,7 +393,7 @@ def run(state: Path, directory: Path, dataset: str, target: str, *, split: str =
                 st["streak"], st["answered"] = 0, time.time()
             out.update(seconds=round(c.seconds, 3), tokens=c.output_tokens, cost=c.cost, answer=c.text)
             g: Grade = grade(spec, prompt_text(row), c.text, reference_of(row), directory=directory,
-                             default_model=judge_model, heldout_state=state if sealed else None)
+                             default_model=judge_model, heldout_state=state if split != "train" else None)
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=c.cost + g.cost)
             if split == "train":  # the reference this verdict was graded against, so a later edit makes it stale
                 out["ref"] = reference_hash(row)

@@ -168,12 +168,13 @@ def setup_check(state: Path, directory: Path | None, dataset: str, spec: dict[st
             if rid is not None:
                 meter.settle(rid, cost)
 
-    def one(label: str, prompt: str, answer: str, ref: str | None, right: bool, sealed: bool) -> None:
+    def one(label: str, prompt: str, answer: str, ref: str | None, right: bool) -> None:
+        # every case runs in the wall test rows are graded in (practice and final alike), known examples too
         rid = meter.hold() if meter is not None else None
         cost = 0.0
         try:
             g = grade(spec, prompt, answer, ref, directory=directory, default_model=judge_model,
-                      heldout_state=state if sealed else None)
+                      heldout_state=state)
             cost = g.cost
         except GraderError as exc:
             problems.append(f"{label}: no verdict ({str(exc)[:160]})")
@@ -188,12 +189,12 @@ def setup_check(state: Path, directory: Path | None, dataset: str, spec: dict[st
     refs = [reference_of(r) for r in rows]
     for i, r in enumerate(rows):
         ref = refs[i]
-        one(f"test row {i + 1}'s own reference", prompt_text(r), ref, ref, True, True)
+        one(f"test row {i + 1}'s own reference", prompt_text(r), ref, ref, True)
         if str(ref).strip():  # an empty reference makes the empty answer the right one: no "empty fails" check
-            one(f"an empty answer on test row {i + 1}", prompt_text(r), "", ref, False, True)
+            one(f"an empty answer on test row {i + 1}", prompt_text(r), "", ref, False)
         other = next((x for x in refs[i + 1:] + refs[:i] if x and x.strip() != ref.strip()), None)
         if other is not None and uses_reference(spec):
-            one(f"another row's reference on test row {i + 1}", prompt_text(r), other, ref, False, True)
+            one(f"another row's reference on test row {i + 1}", prompt_text(r), other, ref, False)
         if prompt_text(r).strip() and prompt_text(r).strip() != str(ref).strip():
             fact(f"the prompt echoed back on test row {i + 1}", prompt_text(r), prompt_text(r), ref)
         cross = next((j for j in range(len(rows)) if group[i] and group[j] and group[j] != group[i]
@@ -211,7 +212,7 @@ def setup_check(state: Path, directory: Path | None, dataset: str, spec: dict[st
             raise FrozenError(f"known[{j}]: no training row {k['row_id']} in {dataset}")
         prompt = prompt_text(row) if row else str(k.get("prompt") or "")
         ref = k.get("reference", reference_of(row) if row else None)
-        one(f"known-{expect} example {j + 1}", prompt, _answer_text(k["answer"]), ref, expect == "right", False)
+        one(f"known-{expect} example {j + 1}", prompt, _answer_text(k["answer"]), ref, expect == "right")
     if not scores["right"] or not scores["wrong"]:
         problems.append("nothing showed the grader telling right from wrong: no test row has a reference; give "
                         "known examples (known=[{prompt, answer, expect: right}, {..., expect: wrong}])")
@@ -389,11 +390,17 @@ def read_predictions(path: Path) -> dict[str, Any]:
     return out
 
 
+def _wall_said(wall: bool) -> str:
+    from opentrain.evals.graders import WALL
+
+    return f". It ran in OpenTrain's eval sandbox: {WALL}" if wall else ""
+
+
 def predict(state: Path, directory: Path | None, dataset: str, which: str, command: str,
             timeout: float = 1800) -> tuple[dict[str, Any], str]:
     """Run ``command`` on a slice's inputs: ``$OPENTRAIN_INPUTS`` (JSONL: id, prompt, messages) in,
-    ``$OPENTRAIN_PREDICTIONS`` (JSONL: id, answer) out. On the final slice it runs in the confined sandbox (no
-    network, writes only to its own scratch folder) and nothing it prints comes back. Returns (answers, sha of
+    ``$OPENTRAIN_PREDICTIONS`` (JSONL: id, answer) out. On either slice it runs in the confined sandbox (no
+    network, writes only to its own scratch folder); on the final nothing it prints comes back. Returns (answers, sha of
     the command)."""
     from opentrain.kernel.sandbox import confine, wrap
 
@@ -411,24 +418,26 @@ def predict(state: Path, directory: Path | None, dataset: str, which: str, comma
                                ensure_ascii=False) + "\n")
     argv = ["/bin/sh", "-c", command]
     try:
-        if sealed:
-            walled = confine(argv, scratch)
-            if walled is None:
-                raise FrozenError("the final slice runs a command only inside the OS sandbox, and there is none "
-                                  "here; score the final on a model OpenTrain answers instead")
-        else:
-            walled = wrap(argv, server=False)
+        # practice runs in the final's wall too (no network, writes only to its scratch folder), so a command
+        # that needs what the wall stops fails on the free, readable practice slice, not first on the final
+        walled = confine(argv, scratch)
+        if walled is None and sealed:
+            raise FrozenError("the final slice runs a command only inside the OS sandbox, and there is none "
+                              "here; score the final on a model OpenTrain answers instead")
+        wall = walled is not None
+        walled = walled or wrap(argv, server=False)
         env = {**os.environ, "OPENTRAIN_INPUTS": str(inputs), "OPENTRAIN_PREDICTIONS": str(out),
                "TMPDIR": str(scratch), "HF_HUB_OFFLINE": "1" if sealed else os.environ.get("HF_HUB_OFFLINE", "0")}
         try:
             p = subprocess.run(walled, capture_output=True, text=True, timeout=timeout,
                                cwd=str(directory) if directory else None, env=env)
         except subprocess.TimeoutExpired:
-            raise FrozenError(f"the predict command ran past {int(timeout)}s") from None
+            raise FrozenError(f"the predict command ran past {int(timeout)}s" + _wall_said(wall)) from None
         if p.returncode != 0 or not out.is_file():
             tail = "" if sealed else f": {(p.stderr or p.stdout).strip()[-600:]}"
             raise FrozenError(f"the predict command exited {p.returncode}"
-                              + ("" if out.is_file() else " without writing $OPENTRAIN_PREDICTIONS") + tail)
+                              + ("" if out.is_file() else " without writing $OPENTRAIN_PREDICTIONS") + tail
+                              + _wall_said(wall))
         return read_predictions(out), hashlib.sha256(command.encode()).hexdigest()[:12]
     finally:
         import shutil
@@ -466,7 +475,7 @@ def score_predictions(state: Path, directory: Path | None, dataset: str, answers
         out: dict[str, Any] = {"id": row["id"], "answer": text}
         try:
             g = grade(spec, prompt_text(row), text, reference_of(row), directory=directory,
-                      default_model=judge_model, heldout_state=state if sealed else None)
+                      default_model=judge_model, heldout_state=state if which != "train" else None)
             out.update(score=round(g.score, 4), passed=g.passed, reason=g.reason, cost=g.cost)
         except JudgeUnavailable as exc:  # the judge could not be reached: no verdict on the answer, left out
             out.update(score=None, passed=None, error=str(exc)[:300])

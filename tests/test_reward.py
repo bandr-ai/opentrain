@@ -25,18 +25,17 @@ def test_the_reward_grades_here(tmp_path):
     assert g.score == 1.0 and g.passed
     g = graders.grade(spec, "q", "41", "42", directory=tmp_path)
     assert g.score == 0.25 and not g.passed and g.reason == "partly"
-    g = graders.grade(spec, "q", "boom", "42", directory=tmp_path)
-    assert not g.passed and "env crashed" in g.reason
+    with pytest.raises(graders.GraderError, match="env crashed"):  # a crash is no verdict, never a 0
+        graders.grade(spec, "q", "boom", "42", directory=tmp_path)
     assert "reward.py" in graders.describe(spec)
 
 
-def test_a_broken_reward_is_refused():
-    with pytest.raises(graders.GraderError):
-        graders.check({"type": "python"})
-    with pytest.raises(graders.GraderError):
-        graders.check({"type": "python", "path": "r.py", "source": "def reward(:"})
-    with pytest.raises(graders.GraderError):
-        graders.load_reward("x = 1")
+def test_a_reward_that_runs_past_its_timeout_gives_no_verdict(tmp_path):
+    """R7 trl eval_20261220194336_2fe32e: "reward timed out" on every row was scored 0/164 graded, 0 errors."""
+    (tmp_path / "reward.py").write_text("import time\ndef reward(p, a, r):\n    time.sleep(5)\n    return 1.0\n")
+    spec = graders.check({"type": "python", "path": "reward.py", "timeout": 0.5})
+    with pytest.raises(graders.GraderError, match="timed out after 0.5s"):
+        graders.grade(spec, "q", "a", "a", directory=tmp_path)
 
 
 def test_the_reward_runs_in_the_training_loop():

@@ -412,3 +412,33 @@ def test_a_judge_that_cannot_be_reached_is_no_verdict_never_a_failure_of_the_ans
     with pytest.raises(graders.JudgeUnavailable):
         graders._judge({"type": "judge"}, "q", "a", "r", 0.7, "m")
     assert issubclass(graders.JudgeUnavailable, graders.GraderError)
+
+
+def test_practice_grades_in_the_finals_wall_so_a_grader_that_needs_more_fails_there_first(tmp_path):
+    """R7 trl: a reward whose runner needed what the wall stops (Docker) passed its setup on cached references and
+    unwalled practice, then gave 0/164 on held-out rows. Practice now grades in the same wall."""
+    if sandbox.kind() not in ("seatbelt", "bwrap"):
+        pytest.skip("no OS sandbox here")
+    (tmp_path / "reward.py").write_text(
+        "def reward(prompt, answer, reference):\n"
+        "    if answer == 'model':  # a new answer: the runner reaches outside (cached ones did not)\n"
+        f"        open({str(tmp_path / 'runner.out')!r}, 'w').write('x')\n"
+        "    return float(answer == reference)\n")
+    state, ds = _test(tmp_path, grader={"type": "python", "path": "reward.py", "threshold": 1.0})
+    frozen.freeze(state, tmp_path, "t")
+    practice = frozen.test_of(state, "t")["practice"]
+    with pytest.raises(frozen.FrozenError, match="no row got a verdict from the grader: reward failed .it ran in OpenTrain's eval sandbox: no network"):
+        frozen.score_predictions(state, tmp_path, "t", {i: "model" for i in practice}, which="practice", label="m")
+    assert not (tmp_path / "runner.out").exists()
+
+
+def test_a_practice_predict_command_runs_in_the_finals_wall(tmp_path):
+    """R7 search-picks: a practice predict ran with network and writes, the final without; what the wall stops
+    now fails on practice, with its error shown."""
+    if sandbox.kind() not in ("seatbelt", "bwrap"):
+        pytest.skip("no OS sandbox here")
+    state, _ = _test(tmp_path)
+    frozen.freeze(state, tmp_path, "t")
+    cmd = f"echo x > {tmp_path / 'outside.txt'}"
+    with pytest.raises(frozen.FrozenError, match="no network and no writes outside its own scratch folder"):
+        frozen.predict(state, tmp_path, "t", "practice", cmd)
