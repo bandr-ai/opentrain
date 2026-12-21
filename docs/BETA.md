@@ -6,7 +6,7 @@ send feedback.
 
 ## What you need
 
-- macOS or Linux, Python 3.11 to 3.14 and [uv](https://docs.astral.sh/uv/).
+- macOS, Linux or Windows, Python 3.11 to 3.14 and [uv](https://docs.astral.sh/uv/).
 - **A model for the agent**: [Claude Code](https://claude.com/claude-code), signed in (run `claude` once),
   so the agent runs on your own Claude login with no API key; or an API key (`ANTHROPIC_API_KEY`, or another
   provider in Settings > The agent's model). Claude is also the teacher whose runs the small model learns
@@ -91,11 +91,3 @@ prints what happened in the project as counts only: agents found, sessions that 
 built and certified, scores, spend, and the first line of any error. No code, prompts, file or repo
 names. Paste it with a line on what you expected and what happened. `--names` adds the names of the
 themes you were shown, if you are happy to share them.
-
-## Known limits in this beta
-
-- Most laptops hold few sessions that end in a tested commit; your repos' commit history usually
-  supplies most tasks.
-- Readers for Cursor, opencode, Gemini CLI, Cline, aider, pi and Copilot follow those agents'
-  documented formats; tell us if one misses your logs (`opentrain report` shows what was found).
-- The trained coding model's first live runs are happening now; expect rough edges there first.

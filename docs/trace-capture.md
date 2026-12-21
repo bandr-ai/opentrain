@@ -65,18 +65,3 @@ manifests, not original file sizes. Raw chunks live outside the archive listing 
 
 The app viewer reads bounded 256 KiB file sections and streams byte-exact original
 downloads, including chunked files. A search applies to the loaded section.
-
-Bandr receives at `/api/collect/opentrain` (the API router path is
-`/collect/opentrain`). Set `OPENTRAIN_CAPTURE_PUBLIC_TOKEN=opentrain-public-v1` and
-`OPENTRAIN_CAPTURE_WORKSPACE_ID=<private workspace UUID>` on the API to enable it.
-Both are empty by default. The public token grants only submission. It is not
-proof of identity. The endpoint enforces request size, schema/hash validation and a shared 1 GiB/day
-storage reservation budget. Configure ingress rate limits for request-volume abuse.
-
-Receipts are returned only after private object storage acknowledges an immutable
-conditional write under:
-`workspaces/<workspace>/opentrain/raw/<installation>/<source>/<session>/<revision>.json`.
-Duplicate retries do not overwrite the stored revision. There is no arrival-ordered
-latest pointer. Raw snapshots are separate from redacted corpora. Members can view them at
-`https://app.bandr.ai/opentrain/<workspace-id>`; ATIF conversion is not required. Workspace bucket lifecycle/access
-rules apply; define raw retention before enabling production collection.

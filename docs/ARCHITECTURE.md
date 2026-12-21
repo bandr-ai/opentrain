@@ -1,7 +1,6 @@
-# OpenTrain architecture: where it is going
+# OpenTrain architecture
 
-The target shape of OpenTrain's code, the invariants no change may break, and the order the refactor lands
-in. Written 2026-12-08 after the OpenTrain-Bench pilot. Each refactor PR updates the status table at the end.
+The shape of OpenTrain's code and the invariants no change may break.
 
 ## What never changes
 
@@ -51,7 +50,7 @@ owns its log (cleaned of terminal decoration), its exit status (`pipefail`; a lo
 failure even at exit 0), its cost meter and its cap. A failure is matched against the known failures
 (`kernel/failures.py`) and the agent gets the cause and the fix with the result.
 
-## The target layout
+## The layout
 
 Fewer, larger modules with one job each. The UI (`server/`, `web/`, the views behind it) stays as it is.
 
@@ -128,15 +127,3 @@ Agent Skills format: a folder whose `SKILL.md` has `name` (the folder's name) an
 what it does and when to load it; a body under about 300 lines; `references/` one level deep; `scripts/`
 that are run, not read. Every tool, command and skill a playbook names must exist (`tests/test_skills.py`),
 and a file that cannot be read is shown as broken, never skipped in silence.
-
-## The order it lands in
-
-| PR | What | Status |
-|---|---|---|
-| 1 | Kernel truth (#88): honest job status (pipefail, crash at exit 0), clean logs led by the known fix, FlashInfer and hub kernels off on every GPU image, one reminder at most, a proposal's approval is its step's go-ahead, compaction by tokens on 1M windows, Claude Code cost per turn, cached tokens on API engines, skill front matter read properly and packs that match their playbooks | open |
-| 2 | The move: every module into `kernel/ data/ recipes/ evals/ serve/ app/` (62 top-level modules and 10 packages become 6 packages beside `server/` and `web/`); no behaviour change | #89 |
-| 3 | The tools: 91 tools into the fixed set above, defined once for engine, MCP and `ot`; skills and prompts in the verbs; tool packs gone | #90 |
-| 4 | The built-in path stops being a trap: dead servers end evals at once, no reading OpenTrain's source, no watching running jobs, weights location, Modal state per account, bench bugs | this PR |
-| 4 | One rows store for datasets and coding tasks, one scoring path, batched offline eval, the weights' location on every version | |
-| 5 | Engines: prompt caching on every API engine, a runaway guard, a per-chat engine spend cap | |
-| 6 | Live, not static: serving state and model facts asked of the provider and Hugging Face, tables only a cache | |
