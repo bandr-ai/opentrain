@@ -185,7 +185,8 @@ def serve_memory(model_id: str, context: int) -> dict[str, Any]:
     m = model_memory(model_id)
     kv = m["kv_per_token"] * int(context) / 1e9
     return {"weights_gb": m["weights_gb"], "kv_gb": kv, "need_gb": m["weights_gb"] + kv + CUDA_GB,
-            "context": int(context), "assumed": m["assumed"]}
+            "context": int(context), "assumed": m["assumed"],
+            **({"unknown_because": m["unknown_because"]} if m.get("unknown_because") else {})}
 
 
 def serve_fits(gpu: str, count: int, need: dict[str, Any]) -> bool:

@@ -386,21 +386,24 @@ def serve_fit(model: str, max_len: int | None = None) -> dict[str, Any]:
                      "or a quantized build of it")
 
 
-def serve_gpu(model: str, choice: str | list[str] | None = None) -> list[str]:
+def serve_gpu(model: str, choice: str | list[str] | None = None, ctx: int | None = None) -> list[str]:
     """The GPUs that serve ``model``, in order of preference: ``choice`` when given (the Trainfile's
-    ``serve gpu``: a list, or text like ``L40S or H100``, ``H100:2``), else the ones that hold it (``serve_fit``).
-    Every serving path (a server, a batched eval or sample, their prices) takes its GPUs from here, so each is
-    checked against the model's size as the Hub gives it (``fit_gpus``)."""
+    ``serve gpu``: a list, or text like ``L40S or H100``, ``H100:2``), else the ones its deployed server runs on
+    (its record), else the ones that hold it (``serve_fit``). Every serving path (a server, a batched eval or
+    sample, their prices) takes its GPUs from here, so each is checked against the model's size as the Hub gives
+    it (``fit_gpus``), for ``ctx`` tokens of context (unset: the server's own, ``serve_max_model_len`` first)."""
     if choice:
         if isinstance(choice, str):
             from opentrain.kernel.trainfile import gpu_list
 
             choice = gpu_list(choice)
-        return fit_gpus(model, list(choice), chosen=True)
-    return fit_gpus(model, serve_fit(model)["gpus"], chosen=False)
+        return fit_gpus(model, list(choice), chosen=True, ctx=ctx)
+    if ctx is None and (ran := (_deployments().get(model) or {}).get("gpu")):
+        return list(ran)  # where its server was placed: a server that runs there is not asked to move
+    return fit_gpus(model, serve_fit(model, ctx)["gpus"], chosen=False, ctx=ctx)
 
 
-def fit_gpus(base: str, gpus: list[str], chosen: bool) -> list[str]:
+def fit_gpus(base: str, gpus: list[str], chosen: bool, ctx: int | None = None) -> list[str]:
     """The GPUs in ``gpus`` that hold ``base`` (its size as the Hub gives it: ``hardware.serve_memory``). A chosen
     GPU that cannot hold it is left out and said; when none can, ``ModalError`` says what would (a server that
     cannot load its weights fails after its cold start, every time). When the model's size is unknown, chosen GPUs
@@ -410,7 +413,7 @@ def fit_gpus(base: str, gpus: list[str], chosen: bool) -> list[str]:
     from opentrain.recipes import hardware
     from opentrain.recipes.models import serve_context
 
-    ctx = int(settings.get("serve_max_model_len") or serve_context(base))
+    ctx = int(ctx or settings.get("serve_max_model_len") or serve_context(base))
     need = hardware.serve_memory(base, ctx)
     if need["assumed"]:
         if chosen:
@@ -1991,8 +1994,10 @@ def eval_options(base: str, rows: int, max_tokens: int, gpus: list[str] | None =
     minutes and dollars (a cold start and the answers at ``EVAL_TOKENS_PER_S``, most stopping well before
     ``max_tokens``), in ``hardware.options``' order."""
     from opentrain.recipes import hardware
+    from opentrain.recipes.models import serve_context
 
-    held = serve_gpu(base, gpus)  # checked against its size: a choice that cannot hold it is left out or refused
+    # checked against its size at the context the batch loads it with: a choice that cannot hold it is left out
+    held = serve_gpu(base, gpus, ctx=serve_context(base))
     p = max(hardware.model_memory(base)["params_b"], 0.5)
     seconds = rows * max_tokens * EVAL_ANSWER_SHARE / (EVAL_TOKENS_PER_S / max(1.0, p / 2))  # slower past 2B
     opts = hardware.options(held, seconds, rate=rate, setup_s=EVAL_LOAD_S,
@@ -2005,10 +2010,14 @@ def eval_gpus(base: str, rows: int | None = None, max_tokens: int | None = None,
     """GPUs for a batched eval, in the order Modal tries them: ``gpus`` when chosen (the chat's ``serve gpu``),
     else the ones that serve ``base`` in ``eval_options``' order when its size is known."""
     if gpus:
-        return serve_gpu(base, gpus)
+        from opentrain.recipes.models import serve_context
+
+        return serve_gpu(base, gpus, ctx=serve_context(base))  # the context the batch loads it with
     if rows and max_tokens:
         return [o["gpu"] for o in eval_options(base, rows, max_tokens)]
-    return serve_gpu(base)
+    from opentrain.recipes.models import serve_context
+
+    return serve_gpu(base, ctx=serve_context(base))
 
 
 def eval_estimate(base: str, rows: int, max_tokens: int, gpus: list[str] | None = None) -> float:
