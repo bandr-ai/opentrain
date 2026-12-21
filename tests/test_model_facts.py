@@ -419,3 +419,60 @@ def test_turning_thinking_on_samples_by_default_and_decoding_can_be_set(live):
     assert not err and json.loads(out)["inference"]["decoding"] == {"temperature": 0.7, "top_p": 0.8}
     err, out = edit(thinking=True, decoding="beam")
     assert err and "inference.decoding" in out
+
+
+def _jinja_hub(template, *, with_files=True):
+    """A Hub whose model ships its template only as chat_template.jinja (nothing under tokenizer_config's key)."""
+    import io
+
+    def hub(url, timeout=15):
+        if url.endswith("config.json") and "tokenizer" not in url:
+            return {"architectures": ["GraniteForCausalLM"], "model_type": "granite"}
+        if url.endswith("tokenizer_config.json"):
+            return {"eos_token": "<|end_of_text|>"}
+        return {"id": "acme/jinja-3b", "pipeline_tag": "text-generation", "config": {"tokenizer_config": {}},
+                **({"siblings": [{"rfilename": f} for f in ("config.json", "tokenizer_config.json",
+                                                             "chat_template.jinja")]} if with_files else {})}
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout=15):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if url.endswith("chat_template.jinja"):
+            return Resp(template.encode())
+        raise OSError("not faked")
+    return hub, urlopen
+
+
+def test_a_template_shipped_as_chat_template_jinja_is_read(monkeypatch):
+    """R7 trl: granite-4.2-3b ships chat_template.jinja only; it was cached as "no template, does not think", so no
+    enable_thinking was sent and the template's default (on) broke the SFT smoke and the eval records."""
+    import urllib.request
+
+    template = "{% if enable_thinking %}<think>\n{% else %}<think></think>{% endif %}{{ messages }}"
+    hub, urlopen = _jinja_hub(template)
+    monkeypatch.setattr(models, "_fetch", hub)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    got = models.resolve("acme/jinja-3b")
+    assert got["chat_template"] is True and "enable_thinking" in got["template_marks"] and got["template_sha"]
+    assert models.thinks("acme/jinja-3b")
+    assert models.chat_template_kwargs("acme/jinja-3b", False) == {"enable_thinking": False}
+    assert models.chat_template_kwargs("acme/jinja-3b", True) == {"enable_thinking": True}
+
+
+def test_a_record_cached_before_templates_files_were_read_is_read_again(monkeypatch):
+    import urllib.request
+
+    _hub("acme/jinja-3b", chat_template=False, template_marks=[])  # what the old resolve cached
+    hub, urlopen = _jinja_hub("{% if enable_thinking %}<think>{% endif %}")
+    monkeypatch.setattr(models, "_fetch", hub)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert models.resolve("acme/jinja-3b")["chat_template"] is True
+    _hub("acme/stale-3b", chat_template=False, template_marks=[])
+    monkeypatch.setattr(models, "_fetch", lambda url, timeout=15: (_ for _ in ()).throw(OSError("offline")))
+    assert models.resolve("acme/stale-3b")["chat_template"] is False  # the Hub is out of reach: the old record

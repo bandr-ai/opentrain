@@ -3,6 +3,7 @@ sessions on Modal, any Hugging Face model, and a trained adapter you can take aw
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import sys
@@ -283,7 +284,8 @@ def test_a_model_is_read_from_the_hub_once_and_cached(monkeypatch):
                  "params_b": 4.02, "vision": False, "context": 40960, "chat_template": True, "thinking": True,
                  "template_marks": ["<think>", "enable_thinking"], "gated": False, "pipeline": "text-generation",
                  "transformers_version": None, "custom_code": False, "weights_gb": None, "layers": None,
-                 "kv_heads": None, "head_dim": None}
+                 "kv_heads": None, "head_dim": None,
+                 "template_sha": hashlib.sha256(b"{% if enable_thinking %}<think>{% endif %}").hexdigest()[:16]}
     monkeypatch.setattr(models, "_fetch", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
     assert models.resolve("someone/Tiny-Reasoner") == m and len(calls) == 2  # from the cache
     # the size every recipe and GPU choice uses: from the Hub, not "8B" for a name without one

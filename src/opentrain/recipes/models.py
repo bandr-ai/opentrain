@@ -14,6 +14,7 @@ its config.json and model info, cached under the OpenTrain home), so the tables 
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -312,7 +313,7 @@ def turn_end_ids(model_id: str) -> list[int]:
     eos = cfg.get("eos_token")
     eos = eos.get("content") if isinstance(eos, dict) else eos
     eos_ids = {i for i, t in specials.items() if t == eos}
-    out = turn_end(cfg.get("chat_template") or "", specials, eos_ids)
+    out = turn_end(template_text(model_id, cfg) or "", specials, eos_ids)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(out))
     return out
@@ -342,7 +343,7 @@ def turn_end_row(model_id: str) -> dict[str, Any] | None:
     specials = {int(i): str(t.get("content") or "") for i, t in added.items() if isinstance(t, dict) and t.get("special")}
     eos = cfg.get("eos_token")
     eos = eos.get("content") if isinstance(eos, dict) else eos
-    turn = gpu_train.turn_end(cfg.get("chat_template") or "", specials, set())
+    turn = gpu_train.turn_end(template_text(model_id, cfg) or "", specials, set())
     facts = {"specials": specials, "eos": next((i for i, t in specials.items() if t == eos), None),
              "turn_end": turn[0] if turn else None, "regular": min((int(i) for i in added), default=0)}
     try:
@@ -493,15 +494,43 @@ def _cache(model_id: str, kind: str = "models"):
     return home() / "cache" / kind / (model_id.replace("/", "__") + ".json")
 
 
-def _fetch(url: str, timeout: float = 15) -> Any:
-    """GET JSON from the Hub, with the person's token when they connected one (gated models need it).
-    ``urllib.error.HTTPError`` for an answer, ``OSError`` when the Hub cannot be reached."""
+def _fetch_text(url: str, timeout: float = 15) -> str:
+    """GET a text file from the Hub (``_fetch``'s headers)."""
     headers = {"User-Agent": "opentrain"}
     token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
     with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:  # noqa: S310
-        return json.loads(r.read().decode())
+        return r.read().decode()
+
+
+def template_text(model_id: str, tokenizer_config: dict[str, Any] | None = None) -> str | None:
+    """The model's chat template as the libraries render it: the ``chat_template`` key of tokenizer_config.json (a
+    string, or named templates joined), else the repo's ``chat_template.jinja``. ``tokenizer_config``: that file
+    when already read. ``""`` when the repo has neither; None when neither could be read."""
+    q = urllib.parse.quote((model_id or "").split(":")[0].strip().strip("/"), safe="/")
+    if tokenizer_config is None:
+        try:
+            tokenizer_config = _fetch(f"{HF}/{q}/resolve/main/tokenizer_config.json")
+        except (OSError, ValueError):
+            tokenizer_config = None
+    t = (tokenizer_config or {}).get("chat_template")
+    if isinstance(t, list):  # several named templates
+        t = " ".join(str(x.get("template", "")) for x in t if isinstance(x, dict))
+    if t:
+        return str(t)
+    try:
+        return _fetch_text(f"{HF}/{q}/resolve/main/chat_template.jinja")
+    except urllib.error.HTTPError as exc:
+        return "" if exc.code == 404 and tokenizer_config is not None else None
+    except OSError:
+        return None
+
+
+def _fetch(url: str, timeout: float = 15) -> Any:
+    """GET JSON from the Hub, with the person's token when they connected one (gated models need it).
+    ``urllib.error.HTTPError`` for an answer, ``OSError`` when the Hub cannot be reached."""
+    return json.loads(_fetch_text(url, timeout))
 
 
 _SERVED_BYTES = {"F64": 2, "F32": 2, "BF16": 2, "F16": 2, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1, "I64": 8,
@@ -517,11 +546,15 @@ def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
     when it cannot be reached (and nothing is cached)."""
     model_id = model_id.split(":")[0].strip().strip("/")
     path = _cache(model_id)
+    old: dict[str, Any] | None = None
     if path.is_file() and not refresh:
         try:
-            return json.loads(path.read_text())
+            old = json.loads(path.read_text())
         except ValueError:
-            pass
+            old = None
+        if old is not None and "template_sha" in old:
+            return old
+        # cached before chat_template.jinja was read: read again, the old record if the Hub is out of reach
     q = urllib.parse.quote(model_id, safe="/")
     try:
         info = _fetch(f"{HF}/api/models/{q}")
@@ -530,16 +563,20 @@ def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
             gated = "" if os.environ.get("HF_TOKEN") else " (if it is gated or private: /connect huggingface)"
             raise ModelNotFound(f"Hugging Face has no model {model_id!r}{gated}; check the id, "
                                 "e.g. org/model") from None
+        if old is not None:
+            return old
         raise OSError(f"Hugging Face answered HTTP {exc.code}") from None
+    except OSError:
+        if old is not None:
+            return old
+        raise
     try:
         config = _fetch(f"{HF}/{q}/resolve/main/config.json")
     except (urllib.error.HTTPError, OSError, ValueError):
         config = info.get("config") or {}
     text = config.get("text_config") or config
     tok = (info.get("config") or {}).get("tokenizer_config")
-    template = (tok or {}).get("chat_template") or ""
-    if isinstance(template, list):  # several named templates
-        template = " ".join(str(t.get("template", "")) for t in template)
+    template = template_text(model_id, tok)  # the tokenizer config's key, else chat_template.jinja
     total = (info.get("safetensors") or {}).get("total")
     archs = config.get("architectures") or (info.get("config") or {}).get("architectures") or []
     by_dtype = (info.get("safetensors") or {}).get("parameters") or {}
@@ -550,9 +587,11 @@ def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
            "model_type": config.get("model_type"),
            "params_b": round(total / 1e9, 2) if total else None,
            "vision": bool(config.get("vision_config")) or info.get("pipeline_tag") == "image-text-to-text",
-           "context": text.get("max_position_embeddings"), "chat_template": bool(template) if tok is not None else None,
+           "context": text.get("max_position_embeddings"),
+           "chat_template": bool(template) if template is not None else None,  # None: could not be read
            "thinking": ("enable_thinking" in template or "<think>" in template) if template else None,
-           "template_marks": [k for k in TEMPLATE_MARKS if k in template] if tok is not None else None,
+           "template_marks": [k for k in TEMPLATE_MARKS if k in template] if template is not None else None,
+           "template_sha": hashlib.sha256(template.encode()).hexdigest()[:16] if template else None,
            "gated": bool(info.get("gated")), "pipeline": info.get("pipeline_tag"),
            # what loading it needs: the transformers it was saved with, and its own code (``auto_map``)
            "transformers_version": config.get("transformers_version"), "custom_code": bool(config.get("auto_map")),
