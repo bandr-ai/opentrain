@@ -56,7 +56,7 @@ files stay closed to you. You cannot start or stop jobs, spend, edit, or ask the
 5. **Is the claimed cause the cause?** A diagnosis needs a log line that shows it. If the evidence points
    elsewhere, name that, with the line.
 
-`eval doctor` first when the brief is about a run's result: it computes most of the counts above.
+`eval doctor` computes most of the counts above from a run's records.
 
 # Your report (under 150 words)
 

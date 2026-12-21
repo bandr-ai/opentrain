@@ -285,8 +285,7 @@ class Runner:
         found = ("What this start found: " + ". ".join(said) + ".") if said else \
             "This start found no job or process of this chat still to follow or stop."
         return ("The OpenTrain server restarted during your last turn; tool calls that were running then ended with "
-                f"\"the server restarted\". {found} Check `status` and the plan, then carry on with the approved "
-                "work, or say in one line what is left.")
+                f"\"the server restarted\". {found}")
 
     def _settle_crashed(self) -> list[str]:
         """Parts and messages left running by a process that died are closed as interrupted. Returns the
@@ -374,9 +373,7 @@ class Runner:
         return item
 
     PLAN_NUDGES = 2  # reminders per turn to carry on with an approved plan
-    PLAN_NUDGE = ("The plan was approved and has steps left, and nothing of this chat is running. Run the next "
-                  "approved step, or, if something blocks it, say what blocks it and what you need. "
-                  "(Ignore this if you are waiting on the person for an answer.)")
+    PLAN_NUDGE = ("The plan was approved and has steps left, and nothing of this chat is running.")
 
     AUTO_NUDGES = 6  # in autonomous mode: reminders per chat (not per turn) to make the call and carry on
 

@@ -591,6 +591,6 @@ def brief(project: Any, root: str, rec: dict[str, Any], at_step: dict[str, Any] 
         if ds.names():
             lines.append("When a step trains on these files, count its answers in the files it reads, not in an "
                          "imported dataset above it may not use.")
-    lines += ["", "Start with `data measure` (free) for imported data. File with `data review_file`, then reply in "
+    lines += ["", "File with `data review_file`, then reply in "
               "under 120 words."]
     return "\n".join(lines)

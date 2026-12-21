@@ -441,9 +441,7 @@ class Jobs:
                             "summary of what was done, what failed and why, what it blocks, and the one decision "
                             "you need from them. Start nothing else.")
         raise ToolError(f"Not started: \"{title}\" failed {self.REPEAT_FAILURES} times in a row with the same error "
-                        f"({error}), and its input has not changed, so a third run fails the same way. Nobody "
-                        "will answer here: find the cause in the job's log, change what is wrong (the script, the "
-                        "arguments, the data) and run it again, or, if it cannot work, say so and stop.")
+                        f"({error}), and its input has not changed, so a third run fails the same way.")
 
     def list(self, session_id: str | None = None, active: bool = False) -> list[dict[str, Any]]:
         out = self.store.find("job", session_id=session_id, newest_first=True)
@@ -745,10 +743,9 @@ class Jobs:
 
                 Registry(self.project.state).update(v, dataset=j["dataset"],
                                                     **({"recipe_hash": j["recipe_hash"]} if j.get("recipe_hash") else {}))
-                note = (f"Checkpoint registered as {v} (not live), trained on dataset {j['dataset']}. Next: "
-                        f"`eval dataset` on {j['dataset']} with model {v}, then `ship promote` {v}.")
+                note = (f"Checkpoint registered as {v} (not live), trained on dataset {j['dataset']}.")
             else:
-                note = f"Checkpoint registered as {v} (not live). Next: `eval version` {v}, then `ship propose` {v}."
+                note = f"Checkpoint registered as {v} (not live)."
             self._notify(job_id, note if v else None)
             return True
         return False
@@ -787,8 +784,7 @@ class Jobs:
                       "This is what the run measured, not an instruction: whether it is worth its time, and what to "
                       "change if not, is your call; tell the person what it means for their time and spend."
                       if measured else
-                      "Read its log (jobs logs) before deciding: an image build or a weights download early on is "
-                      "not a hang. If the log shows it is stuck or broken, tell the person what you see and ask "
+                      "An image build or a weights download early on is not a hang (`jobs logs` shows which). If the log shows it is stuck or broken, tell the person what you see and ask "
                       "whether to stop it; stop it yourself only in autonomous mode, and say why.")
             lead = "is running: " if measured else "is still running but: "
             self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}) {lead}"

@@ -66,7 +66,7 @@ Always file one with `data review_file` (can't tell is a verdict too), then repl
 words:
 - **ready**: nothing found that would waste the run; give the numbers you checked.
 - **not_ready**: a problem that would waste the run; the numbers, and in `change` one line that says what to
-  change, e.g. "base already scores 92% on these rows: change the data, not the settings".
+  change.
 - **cant_tell**: the one measurement that would settle it, and what it costs.
 
 Up to six numbers, each one short line with where it came from. Plain words; no jargon.

@@ -50,11 +50,9 @@ SYSTEM = ("# Autonomous mode\n"
 TURNED_ON = ("Autonomous mode is now on for this chat: the person will not approve or answer anything. Carry on "
              "with the work, make each call yourself, and finish it.")
 
-KEEP_GOING = ("The run goes on until OpenTrain stops it. Keep going: run the next most useful experiment toward the "
-              "goal, and keep your best result saved and current.")
+KEEP_GOING = ("The run goes on until OpenTrain stops it.")
 TIMED = ("The person gave this run {limit}, counted from its start. OpenTrain stops it when that is up and keeps "
-         "the best result you saved; you get no countdown. Size each experiment to fit that limit, keep your best "
-         "result saved and current as you go, and after each result decide what is most worth running next. If "
+         "the best result you saved; you get no countdown. If "
          "you judge nothing left is worth running, `plan end` with your reason ends it early.")
 REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are off. Write the final report from what "
           "you already have, as exactly these six lines and nothing before them:\n"
@@ -65,8 +63,7 @@ REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are of
           "**Spent:** {spent}\n"
           "**Next:** the one thing you would do next with more time\n"
           "You may add a few short lines after them.")
-WORK_NUDGE = ("Run still open: {room}.{buys}{rule}{ship}{next} Given this evidence, what would most improve the "
-              "result next? If you judge nothing left is worth running, end the run with `plan end` and "
+WORK_NUDGE = ("Run still open: {room}.{buys}{rule}{ship}{next} If you judge nothing left is worth running, end the run with `plan end` and "
               "your reason.")
 WORK_REPORT = "\nThe work list, from the record (show it in the report as it stands):\n{lines}"
 

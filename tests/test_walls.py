@@ -1,6 +1,6 @@
 """When the agent hits a wall, OpenTrain offers routes: what this machine can use reaches every agent that plans
 (names only, never a secret), a failure on a missing key, tool or dependency comes back with the other routes
-here, failures of the same kind in a row get a note to change approach and are recorded, and a fixed-price job
+here, failures of the same kind in a row get a note saying so and are recorded, and a fixed-price job
 that ran a fraction of its expected time is counted for that fraction, not the whole estimate."""
 
 from __future__ import annotations
@@ -96,7 +96,6 @@ def test_failures_of_the_same_kind_in_a_row_get_one_note_and_are_recorded():
     notes = [g.record("data_generate", {"n": i}, f"ModuleNotFoundError: No module named 'pkg{i}'", failed=True)
              for i in range(3)]
     assert notes[:2] == [None, None] and "3 failures of the same kind in a row" in notes[2]
-    assert "change approach" in notes[2]
     assert [{k: h[k] for k in ("source", "kind", "n")} for h in g.streak_hits] == [{"source": "tool", "kind": "import",
                                                                                    "n": 3}]
     assert not g.stop  # a note, never a stop or a refusal

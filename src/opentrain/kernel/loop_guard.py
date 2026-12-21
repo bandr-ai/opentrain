@@ -40,9 +40,7 @@ CYCLE_LENGTHS = range(2, 6)
 REPEATS_TO_STOP = 3
 """The same call with the same result this many times in a row ends the turn (the last resort)."""
 
-CYCLE_NOTE = ("You have made the same {n} calls in the same order twice now ({names}). Going round again will not "
-              "change the outcome. Stop, say what you are trying to find out and what is blocking it, and take a "
-              "different route (another tool, different arguments, or ask for the one thing you are missing).")
+CYCLE_NOTE = ("You have made the same {n} calls in the same order twice now ({names}).")
 
 
 WATCHES_TO_REMIND = 3
@@ -148,8 +146,7 @@ class LoopGuard:
             if self.refused > FAILS_ALLOWED:  # it keeps asking for calls it was told will not run
                 self._halt("the agent kept retrying a call that had already failed with the same arguments")
             return (f"Not run: this exact `{_said(name)}` call already failed {n} times with these arguments, and the same "
-                    "input fails the same way. Read the last error, then change the arguments, use another tool, "
-                    "or say what is blocking you.")
+                    "input fails the same way.")
         return None
 
     def record(self, name: str, args: dict[str, Any], output: str, failed: bool) -> str | None:
