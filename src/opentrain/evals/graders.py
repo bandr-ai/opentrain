@@ -583,16 +583,19 @@ def variants(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *,
 
 
 def fingerprint(spec: dict[str, Any], directory: Path | None = None) -> str:
-    """What a grader is, as a hash: its spec, and the code it runs now. For a python grader, its file; for a
-    command grader, every file the command names, the project's own Python modules those scripts import
-    (followed), and the files the spec lists under ``files``: editing a script behind an unchanged command
-    changes the grader."""
+    """What a grader is, as a hash: its spec, and the code it runs now. For a python grader, its file's code and
+    the project modules it imports (``reward_modules``), not where the file is: the same code under another path
+    is the same grader, and editing a module behind an unchanged reward file changes it. For a command grader,
+    every file the command names, the project's own Python modules those scripts import (followed), and the files
+    the spec lists under ``files``: editing a script behind an unchanged command changes the grader."""
     import hashlib
 
     body: dict[str, Any] = {"spec": {k: v for k, v in spec.items() if k not in ("source", "modules")}}
     if spec.get("type") == "python":
+        body["spec"].pop("path", None)
         try:
             body["source"] = reward_source(spec, directory)
+            body["modules"] = spec.get("modules") or reward_modules(spec, directory)
         except GraderError:
             body["source"] = None
     if spec.get("type") == "command" and directory is not None:

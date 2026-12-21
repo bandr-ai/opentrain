@@ -107,7 +107,9 @@ def _seal_file(state: Path, dataset: str) -> Path:
 
 
 def _own_scored(state: Path, dataset: str) -> bool:
-    return _seal_file(state, dataset).exists() or any(e["split"] == "heldout" for e in list_evals(state, dataset))
+    """A model has been scored on these held-out rows under this name: a practice, held-out or final eval exists.
+    A seal alone is not a score (``eval freeze`` writes one before any model runs)."""
+    return any(e["split"] != "train" for e in list_evals(state, dataset))
 
 
 def _content_of(state: Path, dataset: str) -> str | None:
@@ -140,9 +142,9 @@ def twins(state: Path, dataset: str) -> list[str]:
 
 
 def heldout_evaluated(state: Path, dataset: str) -> bool:
-    """Whether ``dataset``'s held-out rows have been scored, under this name or another (``twins``): they are then
-    fixed, and so is the grader."""
-    return _own_scored(state, dataset) or bool(twins(state, dataset))
+    """Whether ``dataset``'s held-out rows are fixed, and so is its grader: sealed under this name (frozen, or held-out
+    scored), or scored under another (``twins``). A copy of a frozen test no model was scored on is not fixed."""
+    return _seal_file(state, dataset).exists() or _own_scored(state, dataset) or bool(twins(state, dataset))
 
 
 def scored_before(state: Path, dataset: str) -> dict[str, Any]:

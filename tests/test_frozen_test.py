@@ -442,3 +442,18 @@ def test_a_practice_predict_command_runs_in_the_finals_wall(tmp_path):
     cmd = f"echo x > {tmp_path / 'outside.txt'}"
     with pytest.raises(frozen.FrozenError, match="no network and no writes outside its own scratch folder"):
         frozen.predict(state, tmp_path, "t", "practice", cmd)
+
+
+def test_a_reimported_copy_of_a_frozen_test_no_model_was_scored_on_is_not_fixed(tmp_path):
+    """R7 trl (N17): trl-1.18.2-test re-imported the frozen rows; its grader edit and its delete were refused as
+    "scored" though no model had been scored yet: the freeze's seal was read as a score."""
+    state, ds = _test(tmp_path)
+    frozen.freeze(state, tmp_path, "t")
+    ds.add("copy", [{"prompt": f"item {i}", "completion": "done" if i % 2 else f"answer {i}"} for i in range(12)],
+           heldout=1.0)
+    assert evals.heldout_evaluated(state, "t") and not evals.heldout_evaluated(state, "copy")
+    rows = {r["id"]: r for r in ds.heldout_rows("t")}
+    practice = frozen.test_of(state, "t")["practice"]
+    frozen.score_predictions(state, tmp_path, "t", {i: dsm.reference_of(rows[i]) for i in practice},
+                             which="practice", label="m")
+    assert evals.heldout_evaluated(state, "copy")  # scored under t now: the copy carries the seal
