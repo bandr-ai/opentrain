@@ -59,6 +59,10 @@ says so here.
 - Job logs hide keys, as tool output already did.
 - `opentrain model serve --host <not loopback>` needs `--password`; clients send it as their API key.
 
+### Coding sessions train by default
+- SFT on Modal picks OpenTrain's own loop when the rows are whole sessions or have turns marked `train: false`. It
+  picked Unsloth, which cannot train them, and the launch was refused.
+
 ### No hand-drawn look left
 The Excalidraw-style look was taken out of the app on Dec 15, but some of it stayed. Now it is all gone.
 - Flow boxes on agent pages (`flow` block) are plain bordered rounded boxes, not a wobbly SVG outline.

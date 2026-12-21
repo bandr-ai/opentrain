@@ -76,7 +76,7 @@ def default_for(spec: TrainSpec, trainer: str, rows: list[dict[str, Any]] | None
                 jobs: list[dict[str, Any]] | None = None) -> tuple[str, str]:
     """``(framework, why)`` for a job that names no framework: ``DEFAULT[trainer]`` when its capabilities cover the
     method and every recipe option the job sets (``check``), else the trainer's own loop, with the reason. Also the
-    own loop for what only it runs: weighted transcripts (agent RL), a start from an earlier adapter, ``own_loop``,
+    own loop for what only it runs: weighted transcripts (agent RL), whole sessions and masked turns, a start from an earlier adapter, ``own_loop``,
     and for a resume, the loop that made the saves. ``jobs``: this project's job records; a model the default
     failed to start on here before (``FALLBACK_KEY``) stays on the own loop."""
     native = NATIVE.get(trainer, "own")
@@ -88,6 +88,12 @@ def default_for(spec: TrainSpec, trainer: str, rows: list[dict[str, Any]] | None
         return native, "own loop: the job starts from an earlier adapter or asks for OpenTrain's loop"
     if rows and any("advantage" in r for r in rows):
         return native, "own loop: weighted transcripts (agent RL) train only there"
+    from opentrain.recipes.backends import trains_whole_sessions, whole_session
+
+    if (rows and not trains_whole_sessions(trainer, pick) and trains_whole_sessions(trainer, native)
+            and any(whole_session(r) for r in rows)):
+        return native, (f"own loop: these rows are whole sessions or have turns marked train: false, and {pick} would "
+                        "train those turns and cut long sessions short")
     if extra.get("resume_from"):
         before = next((j for j in jobs or [] if j.get("job_id") == extra["resume_from"]), None)
         was = str((before or {}).get("framework") or native)
