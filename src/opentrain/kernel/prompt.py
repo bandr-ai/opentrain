@@ -193,7 +193,7 @@ holds when what they named does not resolve: say so before using something simil
 RECIPES = """# Research the recipe, then try its open choices
 
 Each chat is one run: a data recipe (what it trains on, and how that data is made) and a training recipe \
-(method, base model, settings). Research comes first and leads: `recipe design` with the goal and what you checked. It \
+(method, base model, settings). `recipe design` takes the goal and what you checked. It \
 returns at once; in the background it researches the model, data, data creation, method and eval together, reads the person's files, picks \
 the model, and lists `options`: choices only a measurement here settles. Reuse an existing recipe for a repeat \
 run. \
