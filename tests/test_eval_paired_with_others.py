@@ -1,0 +1,98 @@
+"""A finished eval states, for every other model scored on the same rows with the same grader, the paired
+difference and its 95% interval, and names the others it could not pair and why. Facts only: no verdict word, no
+pick. The same for any task: it reads only the records."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+from opentrain.evals import datasets as ds
+
+R7 = Path(__file__).parent / "fixtures" / "r7_paired"
+"""Per-row scores of two R7 search-picks practice evals (picker-1.7b, picker-0.6b) on the same 328 rows and grader:
+the agent shipped 0.6B reading only each eval's own mean score."""
+
+
+def _save(state, eid, target, passed, t, split="train", grader=None, inference=None, sha=None, errors=()):
+    d = ds._dir(state)
+    d.mkdir(parents=True, exist_ok=True)
+    eid = f"eval_{t:04d}_{eid}"  # saved eval ids sort by time
+    rec = {"id": eid, "dataset": "d", "target": target, "split": split, "time": t,
+           "grader": grader or {"type": "exact"}, "inference": inference or {}, "summary": {},
+           **({"heldout_sha": sha} if sha else {}),
+           "rows": [{"id": f"r{i}", "error": "timed out", "score": None} if i in errors else
+                    {"id": f"r{i}", "score": float(p), "passed": p >= 1} for i, p in enumerate(passed)]}
+    (d / f"{eid}.json").write_text(json.dumps(rec))
+    return rec
+
+
+def test_the_r7_picker_evals_are_paired_with_their_interval(tmp_path):
+    d = ds._dir(tmp_path)
+    d.mkdir(parents=True)
+    for f in R7.glob("*.json"):
+        shutil.copy(f, d / f.name)
+    rec = json.loads((d / "eval_20261220220520_af2d90.json").read_text())  # picker-1.7b, scored second
+    found = ds.paired_with_others(tmp_path, rec)
+    (p,) = found["paired"]
+    assert p["against"] == "picker-0.6b" and p["eval"] == "eval_20261220211334_68106c" and p["rows"] == 328
+    assert p["difference"] == 0.003 and p["rows_better"] == 32 and p["rows_worse"] == 29
+    lo, hi = p["interval_95"]
+    assert -0.03 < lo < -0.02 and 0.025 < hi < 0.035  # about +0.003 [-0.025, +0.032]: 328 rows cannot place it
+    said = ds.paired_said(found)
+    assert "picker-0.6b (eval_20261220211334_68106c) +0.003 [-0.025, +0.032] on 328 rows" in said
+    for word in ("noise", "inconclusive", "beyond", "better model", "ship", "tie"):
+        assert word not in said.lower().replace("rows better", "")
+
+
+def test_every_other_model_is_paired_and_swapping_flips_the_sign(tmp_path):
+    _save(tmp_path, "e1", "a", [0] * 100, 1)
+    _save(tmp_path, "e2", "b", [1] * 40 + [0] * 60, 2)
+    _save(tmp_path, "e3", "b", [1] * 10 + [0] * 90, 3)  # b's newest eval is the one paired
+    rec = _save(tmp_path, "e4", "c", [1] * 20 + [0] * 80, 4)
+    got = {p["against"]: p for p in ds.paired_with_others(tmp_path, rec)["paired"]}
+    assert set(got) == {"a", "b"} and got["b"]["eval"] == "eval_0003_e3"
+    assert got["a"]["difference"] == 0.2 and got["b"]["difference"] == 0.1
+    other = tmp_path / "o"
+    _save(other, "e1", "c", [1] * 20 + [0] * 80, 1)
+    back = ds.paired_with_others(other, _save(other, "e2", "a", [0] * 100, 2))["paired"][0]
+    assert back["difference"] == -0.2 and back["p_two_sided"] == got["a"]["p_two_sided"]
+    assert back["interval_95"][1] < 0 < got["a"]["interval_95"][0]
+
+
+def test_a_different_grader_or_different_rows_is_named_not_paired(tmp_path):
+    _save(tmp_path, "e1", "a", [1, 0, 1], 1, grader={"type": "judge"})
+    _save(tmp_path, "e2", "b", [1, 0, 1, 1], 2)
+    _save(tmp_path, "e3", "e", [1, 0, 1], 3, errors={1})
+    rec = _save(tmp_path, "e4", "c", [1, 1, 1], 4)
+    got = ds.paired_with_others(tmp_path, rec)
+    assert "paired" not in got
+    assert {p["against"]: p["differs_in"] for p in got["not_paired"]} == {
+        "a": ["grader"], "b": ["rows", "rows graded"], "e": ["rows graded"]}
+    assert "Not paired: e (eval_0003_e3) differs in rows graded" in ds.paired_said(got)
+
+
+def test_different_answer_settings_are_paired_and_said(tmp_path):
+    _save(tmp_path, "e1", "a", [1, 0, 1], 1, inference={"max_tokens": 512})
+    rec = _save(tmp_path, "e2", "b", [1, 1, 1], 2, inference={"max_tokens": 2048})
+    (p,) = ds.paired_with_others(tmp_path, rec)["paired"]
+    assert "max_tokens 2048" in p["settings"] and "max_tokens 512" in p["settings"]
+
+
+def test_nothing_to_pair_says_nothing(tmp_path):
+    assert ds.paired_with_others(tmp_path, _save(tmp_path, "e1", "base", [1], 1)) == {}
+    _save(tmp_path, "e0", "base", [1], 0, split="heldout", sha="x")
+    assert ds.paired_with_others(tmp_path, _save(tmp_path, "e2", "base", [0], 2)) == {}  # the same model
+
+
+def test_the_scorer_check_reports_how_the_grader_treats_case_and_spacing_and_never_rules():
+    from opentrain.evals.graders import variants
+
+    cases = [("r1", "q", "Paris"), ("r2", "q", "New York"), ("r3", "q", "42")]
+    exact = variants({"type": "exact"}, cases)
+    assert exact["reference"] == "3/3 pass" and exact["controls"].startswith("empty and wrong answers fail")
+    assert "case changed" in exact and "spacing changed" in exact  # reported, whatever the task's rule is
+    strict = variants({"type": "regex", "ignore_case": False}, cases)  # a case-sensitive match of the reference
+    assert exact["case changed"] == "2/2 pass" and strict["case changed"] == "0/2 pass"
+    assert variants({"type": "judge"}, cases) is None  # a judge costs a call per check: not tried

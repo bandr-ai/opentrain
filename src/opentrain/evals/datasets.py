@@ -1155,24 +1155,55 @@ def _per_row(*recs: dict[str, Any]) -> float | None:
     return total or None
 
 
-def against_previous(state: Path, rec: dict[str, Any]) -> str | None:
-    """How a finished eval compares with the newest eval of another model on the same dataset and split
-    (``compare_paired``), and, when that one was not the untrained model, with the untrained model's newest eval
-    too, so a run of tries is read against where it started. Any task, any model: it reads only the records.
-    These are exploratory reads after each eval; the held-out gate (``decide``) is what promotes."""
-    from opentrain.kernel.complete import is_version
+def paired_with_others(state: Path, rec: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """A finished eval against every other model scored on the same dataset and split (each one's newest eval):
+    ``paired``, where the grader, the rows and the rows graded are identical, with the paired difference (this eval
+    minus the other), its 95% interval and the rows each way (``stats.paired_test`` at a two-sided 95%); else
+    ``not_paired`` with what differs. Facts only: no verdict, no pick. Held-out evals give counts, never rows."""
+    from opentrain.evals.harness.decisions.stats import paired_test
 
-    pool = [r for r in _records(state, rec["dataset"]) if r["id"] != rec["id"] and not _cancelled(r)
-            and r.get("split") == rec.get("split") and r.get("target") != rec.get("target")]
-    if not pool:
-        return None
-    prev = pool[0]
-    out = compare_paired(rec, prev)
-    start = next((r for r in pool if not is_version(r.get("target") or "")), None)
-    if start is not None and start["id"] != prev["id"] and is_version(rec.get("target") or ""):
-        out += " " + compare_paired(rec, start, f"the untrained {start['target']} ({start['id']})")
-    tried = len({r["target"] for r in pool if is_version(r.get("target") or "")})
-    if tried >= 3:
-        out += (f" {tried} other versions were read against these rows: the best of many by this read alone "
-                "overstates it, and the held-out gate decides.")
-    return out
+    mine, seen = _graded(rec), set()
+    out: dict[str, list[dict[str, Any]]] = {"paired": [], "not_paired": []}
+    for other in _records(state, rec["dataset"]):
+        if (other["id"] == rec["id"] or _cancelled(other) or other.get("split") != rec.get("split")
+                or other.get("target") == rec.get("target") or other.get("target") in seen):
+            continue
+        seen.add(other.get("target"))
+        theirs = _graded(other)
+        differ = [what for what, same in (
+            ("grader", _same_grader(other.get("grader"), rec.get("grader") or {"type": "judge"})),
+            ("rows", other.get("heldout_sha") == rec.get("heldout_sha")
+             and {r["id"] for r in other.get("rows") or []} == {r["id"] for r in rec.get("rows") or []}),
+            ("rows graded", set(theirs) == set(mine))) if not same]
+        about = {"against": other.get("target"), "eval": other["id"]}
+        if differ or not mine:
+            out["not_paired"].append({**about, "differs_in": differ or ["rows graded (none)"]})
+            continue
+        ids = sorted(mine)
+        a, b = [mine[i]["score"] for i in ids], [theirs[i]["score"] for i in ids]
+        t, back = paired_test(a, b, chance=0.025), paired_test(b, a, chance=0.025)
+        row = {**about, "rows": t["rows"], "difference": t["gain"], "interval_95": list(t["interval"]),
+               "rows_better": t["fixed"], "rows_worse": t["regressed"],
+               "p_two_sided": round(min(1.0, 2 * min(t["p"], back["p"])), 4),
+               "test": "exact sign test on the rows that changed" if t["kind"] == "pass/fail"
+                       else "sign-flip permutation test of the mean difference"}
+        if settings(other.get("inference")) != settings(rec.get("inference")):
+            row["settings"] = f"{_describe(settings(rec.get('inference')))} vs {_describe(settings(other.get('inference')))}"
+        out["paired"].append(row)
+    return {k: v for k, v in out.items() if v}
+
+
+def paired_said(found: dict[str, list[dict[str, Any]]]) -> str:
+    """``paired_with_others`` in a sentence for the eval's finish message."""
+    parts = []
+    if found.get("paired"):
+        parts.append("Paired with other models on these same rows and grader (this minus other, 95% interval): "
+                     + "; ".join(f"{p['against']} ({p['eval']}) {p['difference']:+.3f} [{p['interval_95'][0]:+.3f}, "
+                                 f"{p['interval_95'][1]:+.3f}] on {p['rows']} rows, {p['rows_better']} better, "
+                                 f"{p['rows_worse']} worse, two-sided p {p['p_two_sided']:.2f}"
+                                 + (f", answered with {p['settings']}" if p.get("settings") else "")
+                                 for p in found["paired"]) + ".")
+    if found.get("not_paired"):
+        parts.append("Not paired: " + "; ".join(f"{p['against']} ({p['eval']}) differs in {', '.join(p['differs_in'])}"
+                                                for p in found["not_paired"]) + ".")
+    return " ".join(parts)

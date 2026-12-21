@@ -901,11 +901,10 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                   cancelled=lambda: job.cancel_event.is_set(), session_id=ctx.session_id, serve_gpus=sg)
         out = {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
         _facts(state, rec, trained, out)
-        from opentrain.evals.datasets import against_previous
+        from opentrain.evals.datasets import paired_with_others
 
-        compared = against_previous(state, rec)  # conditions and noise against the last other model here
-        if compared:
-            out["compared"] = compared
+        if found := paired_with_others(state, rec):  # every other model scored on these rows
+            out["compared"] = found
         check = _scorer_check(ctx, name, meta.get("grader") or {"type": "judge"})
         if check:
             out["scorer_check"] = check
@@ -914,7 +913,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
         return out
 
     def summary(r: Any) -> str:
-        from opentrain.evals.datasets import groups_line
+        from opentrain.evals.datasets import groups_line, paired_said
         from opentrain.evals.overlap import provenance_said, said
 
         before = r.get("scored_before") or {}
@@ -926,7 +925,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                 + (f" Before this eval these held-out rows were scored in {before['evals']} held-out evals, under "
                    + "; ".join(before["graders"]) + "." if before.get("evals") else "")
                 + said(r.get("overlap")) + provenance_said(r.get("provenance"))
-                + (f" {r['compared']}" if r.get("compared") else "")
+                + (f" {paired_said(r['compared'])}" if r.get("compared") else "")
                 + (" Grader on variants of the reference: " + ", ".join(f"{k} {v}" for k, v in r["scorer_check"].items())
                    + " (whether case or spacing should count is the task's rule)." if r.get("scorer_check") else ""))
 
@@ -1223,13 +1222,19 @@ def _predicted(ctx: ToolContext, name: str, label: str, split: str, predictions:
         rec = frozen.score_predictions(state, directory, name, answers, which=split, label=label,
                                        untrained=untrained, source=source, judge_model=judge, meter=meter,
                                        session_id=ctx.session_id)
+        from opentrain.evals.datasets import paired_with_others
+
         return {"eval": rec["id"], "model": label, "dataset": name, "split": split, **rec["summary"],
-                "failed_ids": [r["id"] for r in rec["rows"] if r["passed"] is False][:40]}
+                "failed_ids": [r["id"] for r in rec["rows"] if r["passed"] is False][:40],
+                **({"compared": found} if (found := paired_with_others(state, rec)) else {})}
 
     def summary(r: Any) -> str:
+        from opentrain.evals.datasets import paired_said
+
         return (f"{r['model']} on {r['dataset']} ({r['split']}, predictions): mean score {r['mean_score']:.3f}, "
                 f"{r['passed']}/{r['graded']} passed, {r['missing']} rows had no prediction (counted wrong), "
-                f"{r['extra_ids']} ids not in the set. Eval id {r['eval']}; `eval results eval_id=` shows each row.")
+                f"{r['extra_ids']} ids not in the set. Eval id {r['eval']}; `eval results eval_id=` shows each row."
+                + (f" {paired_said(r['compared'])}" if r.get("compared") else ""))
 
     job = ctx.project.services["jobs"].start_local(ctx.session_id, "eval", f"score {label} on {name}", work,
                                                    summarize=summary)
