@@ -6,6 +6,20 @@ says so here.
 
 ## [Unreleased]
 
+### The agent sees a sampling or scoring job's attempts while they run
+- `jobs status` on a sampling or scoring job gives `attempts`: how many finished and how each ended (passed,
+  failed, timed_out, ...), minutes against the attempt limit, tokens in and out per attempt, how long the
+  running ones have gone, and `server`: the model server's own load (requests running and waiting, KV cache
+  use, output and prompt tokens per second, prefix cache hits), read from vLLM's `/metrics` only while the
+  attempts run, so a reading never starts a stopped server.
+- The agent is woken once the first wave of attempts has finished (as many as run at once), with those facts.
+  Before, nothing reached it until the whole job ended: on 21 Dec a 484-attempt job had 7 of its first 8
+  attempts time out, and the agent heard nothing for what would have been hours. `wake_on_attempts` on
+  `run sample` and `eval version` (first, a number N, or none) and `jobs watch` on a running job change it.
+- No more "do not poll": the rule in the agent's prompt, the "Do not poll" on job starts and the guard that
+  ended the agent's turn after six checks of a running job are gone. When to look at a running job is the
+  agent's call; a call that returns the same result again and again still ends the turn.
+
 ### Data steps say what they did; judge a model on your own evaluation set
 - The default data recipe for a dataset (`clean`) is now exact duplicates, overlap with held-out rows and
   malformed rows out. `near_dedup` is still there to add; it now leaves out the template rows share (an

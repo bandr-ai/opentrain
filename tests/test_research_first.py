@@ -356,7 +356,7 @@ def test_recipe_design_returns_at_once_and_its_result_wakes_the_chat(live):
         [["one", "two", "three"]], child_delay=1.0)
     job = _until(lambda: next((j for j in jobs.list(s["id"]) if j.get("recipe_design")), None))
     call = _until(lambda: next((t for t in _calls(c, s["id"]) if t["state"] == "completed"), None))
-    assert f"Research started as job {job['id']}" in call["output"] and "Do not poll" in call["output"]
+    assert f"Research started as job {job['id']}" in call["output"]
     assert jobs.get(job["id"])["state"] == "running" and sp.started  # it returned while the recipe agent works
     assert _until(lambda: jobs.get(job["id"])["state"] == "succeeded")
     told = _until(lambda: [pt["text"] for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"

@@ -74,10 +74,12 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
             "pre-flight and the order rules it checks are there",
             {"ladder": "dataset_ladder", "dataset": "dataset_train", "build": "data_build", "train": "job_start",
              "sample": "sample_run", "rl": "rl_update", "prompt": "prompt_version", "command": "job_command"}),
-    "jobs": ("Jobs: what runs, one job's state and charts, its log (cleaned, the crash and its known fix first); "
-             "`charts`: choose which of a run's charts the person sees, and on what x axis",
+    "jobs": ("Jobs: what runs, one job's state and charts (a sampling or scoring job: its attempts so far and its "
+             "model server's load), its log (cleaned, the crash and its known fix first); "
+             "`charts`: choose which of a run's charts the person sees, and on what x axis; `watch`: what wakes you "
+             "while a job's attempts run",
              {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop",
-              "charts": "job_charts"}),
+              "charts": "job_charts", "watch": "job_watch"}),
     "eval": ("Measure: freeze a test, score on sealed rows or tasks, past results, the before/after page, one "
              "prompt, the person's own eval, and why the latest run went the way it did",
              {"dataset": "dataset_eval", "freeze": "test_freeze", "tests": "tests_show", "version": "eval_request",
@@ -125,7 +127,8 @@ READS: frozenset[str] = frozenset({
 shows is one of these: a verb that also writes (``data`` shows and labels) is listed as writing."""
 
 CHEAP_WRITES: frozenset[str] = frozenset({
-    "artifact_make", "data_card", "eval_comparison", "framework_file", "goal_set", "init", "job_charts", "key_request",
+    "artifact_make", "data_card", "eval_comparison", "framework_file", "goal_set", "init", "job_charts", "job_watch",
+    "key_request",
     "plan_set", "plan_limit", "plan_item", "plan_end", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
     "review_file", "run_doctor", "tasks_lint", "tasks_pick", "themes_choose", "themes_set", "traces_profile", "traces_scan",
     "trainer_set", "web_search_engine", "research_plan", "research_review", "findings_file", "explore_file",

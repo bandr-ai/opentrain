@@ -99,7 +99,7 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
         left = follow_leftovers(ctx, proc.pid, command, cwd)
     if left:
         out += (f"\n[this command left processes running in the background; OpenTrain follows them as job {left}: "
-                "it shows in Live and Runs, `jobs stop` ends them, and you are told when they finish. Do not poll it.]")
+                "it shows in Live and Runs, `jobs stop` ends them, and you are told when they finish.]")
     from opentrain.kernel.walls import shell_wall
 
     # a refused or missing key, or a missing command, in the output of a command that failed is a wall like a

@@ -787,7 +787,7 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                      lambda bg: design(bg, goal, tried, observations, asked_for))
     return ToolResult(speak(f"Research started as job {job['id']}: the lead, researchers and recipe agent work in "
                             "the background, and the recipe reaches you as a reminder when it is filed. Every other "
-                            f"tool stays open meanwhile. Do not poll it. job_stop {job['id']} stops it."), title="recipe: researching",
+                            f"tool stays open meanwhile. job_stop {job['id']} stops it."), title="recipe: researching",
                       metadata={"job_id": job["id"]})
 
 

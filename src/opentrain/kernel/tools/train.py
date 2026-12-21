@@ -327,11 +327,38 @@ def _jobs(ctx: ToolContext):
     return ctx.project.services["jobs"]
 
 
-def _started(job: dict[str, Any], what: str, ctx: ToolContext | None = None) -> ToolResult:
+def _started(job: dict[str, Any], what: str, ctx: ToolContext | None = None,
+             attempts: str | int | None = None) -> ToolResult:
     also = _sft_ready_alongside(ctx) if ctx is not None else ""
+    if attempts is None:
+        return ToolResult(f"Started job {job['id']} ({what}). It runs on the server; you will get a system reminder "
+                          "when it ends." + also,
+                          title=what, metadata={"job_id": job["id"]})
+    woken = {"first": " and once its first wave of attempts has finished", "none": ""}.get(
+        attempts, f" and each time another {attempts} attempts have finished") if isinstance(attempts, (str, int)) else ""
     return ToolResult(f"Started job {job['id']} ({what}). It runs on the server; you will get a system reminder "
-                      "when it ends. Do not poll; continue with other work or end your turn." + also,
-                      title=what, metadata={"job_id": job["id"]})
+                      f"when it ends{woken}. `jobs status` gives its attempts so far (how each ended, minutes, "
+                      "tokens) and its model server's own load; `jobs watch` changes what wakes you." + also, title=what, metadata={"job_id": job["id"]})
+
+
+WAKE_VALUES = ("first", "none")
+
+
+def wake_setting(value: str | int | None) -> str | int:
+    """``wake_on_attempts`` as given: ``first`` (the default), ``none``, or a whole number of attempts."""
+    if value is None or value == "":
+        return "first"
+    if isinstance(value, bool):
+        raise ToolError("wake_on_attempts: first, none, or a number of attempts")
+    if isinstance(value, (int, float)) or (isinstance(value, str) and value.strip().isdigit()):
+        n = int(value)
+        if n < 1:
+            raise ToolError("wake_on_attempts: a number of attempts must be 1 or more (none: no wake-ups)")
+        return n
+    v = str(value).strip().lower()
+    if v not in WAKE_VALUES:
+        raise ToolError(f"wake_on_attempts {value!r}: first, none, or a number of attempts")
+    return v
 
 
 def scope_note(asked: int, cuts: list[tuple[int, str]], what: str) -> str:
@@ -1230,11 +1257,12 @@ def _where(where: str, teacher: str) -> str:
 
 
 def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, teacher: str = "base",
-               where: str = "auto") -> ToolResult:
+               where: str = "auto", wake_on_attempts: str | int | None = None) -> ToolResult:
     need_model(ctx)
     srv = _server(ctx)
     if not (1 <= int(n) <= 16):
         raise ToolError("n must be between 1 and 16")
+    wake = wake_setting(wake_on_attempts)
     where = _where(where, teacher)
     step = _plan_step(ctx, "sample_frontier" if teacher == "frontier" else "sample_base" if teacher == "base"
                       else "sample_version", spend=f"sampling ×{n}")
@@ -1242,7 +1270,7 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
     def work(job: JobContext) -> Any:
         from opentrain.kernel.progress import reporting
 
-        job.note(target=teacher, settings={"attempts_per_task": int(n)})
+        job.note(target=teacher, settings={"attempts_per_task": int(n)}, wake_on_attempts=wake)
         job.progress(None, f"{n} attempts per task with the {teacher} model")
         stop = _metered(job, srv.tf, teacher != "frontier")
         try:
@@ -1278,7 +1306,7 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
     job = _jobs(ctx).start_local(ctx.session_id, "sample", f"sample {teacher} ×{n}", work,
                                  run_id=srv.run.run_id, summarize=summary)
     _plan_link(ctx, step, job)
-    return _started(job, "sampling", ctx)
+    return _started(job, "sampling", ctx, attempts=wake)
 
 
 def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None, updates: int | None = None,
@@ -2044,8 +2072,10 @@ def jobs_list(ctx: ToolContext, active_only: bool = False) -> Any:
             for j in _jobs(ctx).list(active=active_only)[:20]]
 
 
-RUNNING_NOTE = ("Still running. Its result wakes you with its report when it ends, so there is no need to check it "
-                "again to wait for it: meanwhile do other work, or end your turn.")
+RUNNING_NOTE = "Still running. Its result wakes you with its report when it ends."
+RUNNING_ATTEMPTS_NOTE = ("Still running. `attempts` is how its attempts stand now (and `server`, its model server's own "
+                         "load). Its end wakes you with its report, and `wake_on_attempts` says what wakes you before "
+                         "that (`jobs watch` changes it).")
 
 
 def _woken(ctx: ToolContext) -> bool:
@@ -2062,8 +2092,31 @@ def job_status(ctx: ToolContext, job_id: str) -> Any:
     """One job as it stands; for a running job, the fact that its result wakes the chat when it ends."""
     out = _job_view(ctx, job_id)
     if out.get("state") not in ("succeeded", "failed", "cancelled") and _woken(ctx):
-        out = {**out, "note": RUNNING_NOTE}
+        out = {**out, "note": RUNNING_ATTEMPTS_NOTE if out.get("attempts") else RUNNING_NOTE}
     return out
+
+
+def job_watch(ctx: ToolContext, job_id: str, wake_on_attempts: str | int) -> Any:
+    """What wakes the chat while a sampling or scoring job's attempts run, counted from now: ``first`` (once the
+    next wave has finished), a number N (each time another N have finished), or ``none``. Its end wakes the chat
+    either way."""
+    j = _jobs(ctx).get(job_id)
+    if not j:
+        raise ToolError(f"no job {job_id}")
+    if j.get("state") in ("succeeded", "failed", "cancelled"):
+        raise ToolError(f"{job_id} has ended ({j['state']}): nothing more will wake you from it")
+    if not j.get("experiment") and j.get("kind") not in ("sample", "eval"):
+        raise ToolError(f"{job_id} is a {j.get('kind')} job: it runs no attempts. A script job wakes you on its "
+                        "metric lines (wake_on_metrics when it starts)")
+    wake = wake_setting(wake_on_attempts)
+    from opentrain.kernel.experiments import counts, summary
+
+    exp = j.get("experiment")
+    # counted from now: "first" wakes once the next wave finishes, a number N once N more have
+    ctx.project.store.update("job", job_id, {"wake_on_attempts": wake,
+                                             "wake_from": counts(exp)["completed"] if exp else 0})
+
+    return {"job_id": job_id, "wake_on_attempts": wake, "attempts": summary(j.get("experiment"))}
 
 
 def _job_view(ctx: ToolContext, job_id: str) -> dict[str, Any]:
@@ -2081,6 +2134,11 @@ def _job_view(ctx: ToolContext, job_id: str) -> dict[str, Any]:
         out["seen"] = line
     out.update({k: j[k] for k in ("outputs", "predictions", "lineage", "wrote", "kernels", "kernel_fallbacks",
                                   "wake_on_metrics") if j.get(k)})  # what it wrote, from what, on which kernels
+    from opentrain.kernel.experiments import summary
+
+    if attempts := summary(j.get("experiment")):  # a sampling or scoring job's attempts as they stand, as facts
+        out["attempts"] = attempts
+        out["wake_on_attempts"] = j.get("wake_on_attempts", "first")
     if j.get("metric_events"):  # the metric and result lines a script printed, newest last
         out["metric_events"] = j["metric_events"][-20:]
         out["metric_events_n"] = j.get("metric_events_n") or len(j["metric_events"])
@@ -2264,9 +2322,11 @@ def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
     return doctor.report(doctor.diagnose(signals), seen)
 
 
-def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolResult:
+def eval_request(ctx: ToolContext, version: str, where: str = "auto",
+                 wake_on_attempts: str | int | None = None) -> ToolResult:
     need_model(ctx)
     srv = _server(ctx)
+    wake = wake_setting(wake_on_attempts)
     state, run_id = ctx.project.state, srv.run.run_id
     where = _where(where, "base")
     step = _plan_step(ctx, "eval", about="base" if version == "base" else "version")
@@ -2281,7 +2341,7 @@ def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolRes
 
         if fresh:
             job.log(fresh)
-        job.note(target=version, split="heldout")
+        job.note(target=version, split="heldout", wake_on_attempts=wake)
         job.progress(None, f"scoring {version} on held-out tasks (evaluator process, {where})")
         stop = _metered(job, srv.tf, True)
         held = contextlib.nullcontext()
@@ -2304,7 +2364,7 @@ def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolRes
     job = _jobs(ctx).start_local(ctx.session_id, "eval", f"score {version} on held-out", work,
                                  run_id=srv.run.run_id, summarize=summary)
     _plan_link(ctx, step, job)
-    return _started(job, f"scoring {version}", ctx)
+    return _started(job, f"scoring {version}", ctx, attempts=wake)
 
 
 def version_propose(ctx: ToolContext, version: str) -> Any:
@@ -2670,7 +2730,8 @@ def tools() -> list[Tool]:
           "cloud Harbor environment (modal, daytona, e2b, ...) for many attempts at once. Metered in the chat's spend.",
           S({"task_ids": ids, "n": {"type": "integer"},
              "teacher": {"type": "string", "description": "base (default), a version id like v1, or frontier (counts against the person's plan limits)"},
-             "where": {"type": "string", "description": "auto (default), local, docker, modal, daytona, e2b, runloop, ssh"}}),
+             "where": {"type": "string", "description": "auto (default), local, docker, modal, daytona, e2b, runloop, ssh"},
+             "wake_on_attempts": {"type": ["string", "integer"], "description": "what wakes you before it ends: first (the default: once the first wave of attempts has finished), a number N (each time another N have finished), or none"}}),
           sample_run, permission=lambda a: []),
         T("rl_update", "Job: one RL update from one batch of the model's own attempts (`sample`: a sample_run job id), "
           "trainer modal or tinker. Each attempt scores 1 passed / 0 not by its task's tests, less its task's mean; "
@@ -2756,9 +2817,15 @@ def tools() -> list[Tool]:
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
-        T("job_status", "One job's state, progress, cost and result. A running job's result wakes you with its "
-          "report when it ends.", S({"job_id": {"type": "string"}}, ["job_id"]),
+        T("job_status", "One job's state, progress, cost and result. A sampling or scoring job also gives "
+          "`attempts`: how many finished and how each ended (passed, failed, timed_out, ...), minutes against the "
+          "attempt limit, tokens in and out, how long the running ones have gone, and `server`, its model server's "
+          "own load (requests running and waiting, KV cache use, output and prompt tokens/s, prefix cache hits). "
+          "A running job's result wakes you with its report when it ends.", S({"job_id": {"type": "string"}}, ["job_id"]),
           job_status),
+        T("job_watch", "Set what wakes you while a sampling or scoring job's attempts run, from now: first (once the next "
+          "wave has finished), a number N (each time another N have finished), or none. Its end wakes you either way.", S({"job_id": {"type": "string"}, "wake_on_attempts": {"type": ["string", "integer"]}},
+                               ["job_id", "wake_on_attempts"]), job_watch, changes_state=True),
         T("job_charts", "Choose which of a training job's charts the person sees, and why. job_status lists every "
           "series the job reports (loss, reward, val_loss, kl, signal, length, solved, kept, or a script's own "
           "OPENTRAIN_METRIC lines), what is recommended, and any warning (e.g. no prompts with signal). "
@@ -2859,7 +2926,8 @@ def tools() -> list[Tool]:
           "served on the modal or runpod trainer) as the baseline. where: auto (pi in each sealed task's own "
           "container on Docker when available, the same way attempts run, so base and trained are scored alike), local, "
           "or a cloud Harbor environment."
-          " Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing.", S({"version": {"type": "string"}, "where": {"type": "string"}}, ["version"]),
+          " Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing.", S({"version": {"type": "string"}, "where": {"type": "string"},
+                                                "wake_on_attempts": {"type": ["string", "integer"], "description": "what wakes you before it ends: first (the default: once the first wave of attempts has finished), a number N (each time another N have finished), or none"}}, ["version"]),
           eval_request),
         T("version_propose", "Submit a scored version to the promotion gate. The gate decides and deploys.",
           S({"version": {"type": "string"}}, ["version"]), version_propose,

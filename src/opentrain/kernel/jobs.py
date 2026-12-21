@@ -136,6 +136,7 @@ class JobContext:
         from opentrain.kernel.experiments import Observer
 
         self._observed: dict[str, tuple[str, str]] = {}
+        self._peak = 0
         self.observe = Observer(self.record_experiment)
 
     def record_experiment(self, value: dict[str, Any]) -> None:
@@ -146,6 +147,40 @@ class JobContext:
                 self.log(f"{row['task']} · attempt {row['attempt']}: {row['stage']} · {row['outcome']}")
             self._observed[row["id"]] = state
         self.note(experiment=value)
+        try:
+            self._attempt_news(value)
+        except Exception:  # noqa: BLE001 - news about the job is never why the job fails
+            log.warning("attempt news for %s failed", self.job_id, exc_info=True)
+
+    def _attempt_news(self, value: dict[str, Any]) -> None:
+        """Wake the chat while the attempts run, as the agent chose with ``wake_on_attempts``: ``first`` (the
+        default) once the first wave has finished (as many attempts as ran at once at the most), a number ``N``
+        each time another N have finished, ``none`` never. The job's end reports as always, so a wake-up that would
+        land on the last attempt is left to it."""
+        from opentrain.kernel.experiments import counts, summary, summary_line
+
+        c = counts(value)
+        self._peak = max(self._peak, c["active"])  # the most attempts seen running at once
+        finished, expected = c["completed"], int(value.get("expected") or 0)
+        if not finished or finished >= expected or value.get("ended"):
+            return
+        rec = self.jobs.store.get("job", self.job_id) or {}
+        wake = rec.get("wake_on_attempts", "first")
+        woke = list(rec.get("attempt_wakes") or [])
+        start = int(rec.get("wake_from") or 0)  # finished attempts when the setting was made (jobs watch)
+        due = False
+        if wake == "first":  # one wave: as many as run at once (the job's setting, else the most seen)
+            wave = max(1, int(value.get("concurrent") or 0) or self._peak)
+            due = not [w for w in woke if w > start] and finished - start >= wave
+        elif type(wake) is int and wake > 0:
+            due = finished - max([start, *woke]) >= wake
+        if not due:
+            return
+        self.note(attempt_wakes=(woke + [finished])[-50:])
+        how = ("a wave of attempts finished (wake_on_attempts first)" if wake == "first"
+               else f"another {wake} attempts finished (wake_on_attempts {wake})")
+        self.jobs.report(self.job_id, f"Still running; {how}. " + summary_line(summary(value) or {})
+                         + " jobs status shows these numbers as they change; jobs watch sets what wakes you next.")
 
     def touch(self) -> None:
         """The work showed a sign of life (output that is not a whole line yet, such as a progress bar redrawn

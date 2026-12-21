@@ -35,6 +35,11 @@ def main() -> None:
                   "event": event.event.value, "at": event.timestamp.timestamp(),
                   "reward": rewards.get("reward"),
                   "error_type": exc.exception_type if exc else None}
+        agent = getattr(result, "agent_result", None)
+        for key, field in (("tokens_in", "n_input_tokens"), ("tokens_out", "n_output_tokens")):
+            value = getattr(agent, field, None)  # sizes only: integers, never content
+            if type(value) is int:
+                record[key] = value
         payload = json.dumps(record)
         signature = hmac.new(event_secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
         print(PREFIX + json.dumps({"payload": payload, "signature": signature}), file=sys.stderr, flush=True)

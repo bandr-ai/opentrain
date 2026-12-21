@@ -250,19 +250,20 @@ def test_an_engine_with_its_own_loop_is_resumed_when_it_stops_mid_plan(live, mon
     assert len([m for m in msgs if m["role"] == "synthetic"]) == 1
 
 
-def test_watching_a_running_job_is_reminded_once_then_stopped():
-    from opentrain.kernel.loop_guard import WATCH_NOTE, LoopGuard
+def test_looking_at_a_running_job_is_the_agents_call():
+    """Checking a running job whose numbers move is never cut off: what they say is the agent's to act on. A call
+    that returns the same thing again and again still ends the turn (the last resort)."""
+    from opentrain.kernel.loop_guard import LoopGuard
 
     g = LoopGuard()
-    notes = [g.record("job_status", {"job_id": "j"}, f'{{"status": "running", "progress": {i / 10}}}', False)
-             for i in range(5)]
-    assert notes.count(WATCH_NOTE) == 1 and not g.stop
+    for i in range(12):
+        assert g.record("job_status", {"job_id": "j"}, f'{{"status": "running", "finished": {i}}}', False) is None
     g.record("shell", {"command": "sleep 60 && tail log"}, "step 40", False)
-    assert g.stop and "running job" in g.reason
-    done = LoopGuard()
-    for i in range(8):  # a finished job read many times, or plain work, is not watching
-        done.record("job_logs", {"job_id": "j", "tail": i}, '{"status": "succeeded"}', False)
-    assert not done.stop
+    assert not g.stop
+    stuck = LoopGuard()
+    for _ in range(3):
+        stuck.record("job_status", {"job_id": "j"}, '{"status": "running", "finished": 3}', False)
+    assert stuck.stop
 
 
 def test_the_guards_name_calls_as_the_model_makes_them():

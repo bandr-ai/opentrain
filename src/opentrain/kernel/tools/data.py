@@ -944,7 +944,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                                                     "settings": now, "eval_hash": admitted.get("heldout_sha")})
     _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (evaluating {model} on {name}, {split}). You will get a system "
-                      "reminder with the score when it ends. Do not poll." + (f" {seen_controls}." if seen_controls
+                      "reminder with the score when it ends." + (f" {seen_controls}." if seen_controls
                                                                              else ""), title=f"eval {model}",
                       metadata={"job_id": job["id"]})
 
@@ -1131,7 +1131,7 @@ def _final(ctx: ToolContext, name: str, pick: str, test: dict[str, Any], base: l
     _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (the final slice of {name}: {', '.join(bases)} and your "
                       f"pick{'s' if len(chosen) > 1 else ''} {', '.join(chosen)}). You will get a system reminder "
-                      "with the scores when it ends. Do not poll.", title=f"final {pick}",
+                      "with the scores when it ends.", title=f"final {pick}",
                       metadata={"job_id": job["id"]})
 
 
@@ -2337,7 +2337,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
     ctx.project.store.update("job", job["id"], {"dataset": name, "method": "prompt", "recipe": {**r, "extra": x}})
     _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (GEPA prompt optimization on {name}'s training rows, ~"
-                      f"${est['usd']:.2f}). You will get a system reminder when it ends. Do not poll.",
+                      f"${est['usd']:.2f}). You will get a system reminder when it ends.",
                       title=f"prompt on {name}", metadata={"job_id": job["id"]})
 
 

@@ -526,8 +526,12 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
         model: str | None = None, base_url: str | None = None, api_key_env: str | None = None,
         attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
         agent_kwargs: dict[str, str] | None = None, say=None, sealed: bool = False, per_trial: float | None = None,
-        instructions: str | None = None, secrets_env: dict[str, str] | None = None) -> Run:
+        instructions: str | None = None, secrets_env: dict[str, str] | None = None,
+        load_url: str | None = None) -> Run:
     """Run ``agent`` on every task in ``folders`` in ``env``; ``attempts`` tries per task.
+
+    ``load_url``: the model server's address as this machine reaches it (``base_url`` is the one the boxes use).
+    While the attempts run, its own load numbers (``serve.load``) go to the job as ``server`` events.
 
     ``secrets_env``: variables Harbor gets on top of this process's environment (a key from OpenTrain's key
     store, e.g. ``ANTHROPIC_API_KEY`` for pi on Claude); never logged, and set only for this run.
@@ -591,14 +595,20 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     from opentrain.kernel.progress import event
 
     task_names = list(names)
-    event({"event": "begin", "tasks": task_names, "n": attempts, "sealed": sealed})
+    agent_cap = max((phase_seconds(tasks_root / n, "agent") for n in names), default=900.0)
+    event({"event": "begin", "tasks": task_names, "n": attempts, "sealed": sealed, "agent_seconds": agent_cap,
+           "concurrent": concurrent})
     limit = timeout if timeout is not None else job_timeout(len(folders) * attempts, concurrent, per_trial)
+    from opentrain.serve.load import Watch
+
+    watch = Watch(load_url, api_key_env, lambda f: event({"event": "server", **f}))
     try:
-        agent_cap = max((phase_seconds(tasks_root / n, "agent") for n in names), default=900.0)
-        code, log = _execute(_harbor(*args, env=env), work, limit, sealed=sealed, say=say, trials_dir=work / job / "trials",
-                             extra_secret=os.environ.get(api_key_env or "", ""), secrets_env=secrets_env,
-                             per_trial=per_trial + OVERDUE_GRACE if env == "docker" else None,
-                             agent_seconds=agent_cap if env == "docker" and agent == "pi" else None)
+        with watch:
+            code, log = _execute(_harbor(*args, env=env), work, limit, sealed=sealed, say=say, trials_dir=work / job / "trials",
+                                 extra_secret=os.environ.get(api_key_env or "", ""), secrets_env=secrets_env,
+                                 per_trial=per_trial + OVERDUE_GRACE if env == "docker" else None,
+                                 agent_seconds=agent_cap if env == "docker" and agent == "pi" else None,
+                                 on_event=watch.saw)
     except BaseException:
         from opentrain.kernel.progress import cancelled
 
@@ -606,7 +616,8 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
         # arrived. Finalized verifier files preserve those completed outcomes.
         for trial in read_job(work / job / "trials", names):
             event({"event": "end", "id": trial.trial_id or trial.task_id, "task": trial.task_id,
-                   "at": time.time(), "reward": trial.reward, "error_type": trial.error_type, "reconcile": True})
+                   "at": time.time(), "reward": trial.reward, "error_type": trial.error_type, "reconcile": True,
+                   **_sizes(trial)})
         event({"event": "settled", "cancelled": cancelled()})
         raise
     finally:
@@ -617,12 +628,19 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     # files show (an endpoint's refusal in pi's session) corrects what the live hook reported
     for trial in trials:
         event({"event": "end", "id": trial.trial_id or trial.task_id, "task": trial.task_id,
-               "at": time.time(), "reward": trial.reward, "error_type": trial.error_type, "reconcile": True})
+               "at": time.time(), "reward": trial.reward, "error_type": trial.error_type, "reconcile": True,
+               **_sizes(trial)})
     event({"event": "settled"})
     if code != 0 and not trials:
         raise HarborError(f"harbor exited {code}: {log[-800:] if not sealed else 'sealed execution failed'}")
     return Run(trials=trials, job_dir=work / job / "trials", log=log)
 
+
+
+def _sizes(trial: Trial) -> dict[str, Any]:
+    """A finished trial's content-free sizes for its progress row: tokens in and out, seconds."""
+    return {k: v for k, v in (("tokens_in", trial.tokens_in), ("tokens_out", trial.tokens_out),
+                              ("seconds", trial.seconds)) if v is not None}
 
 
 def prompt_template(instructions: str, folder: Path) -> Path:
@@ -668,8 +686,10 @@ def prove(folders: list[Path], *, env: str = "docker", work: Path, concurrent: i
 
 def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = False, say=None, extra_secret: str = "",
              trials_dir: Path | None = None, per_trial: float | None = None,
-             agent_seconds: float | None = None, secrets_env: dict[str, str] | None = None) -> tuple[int, str]:
-    """Drain both pipes continuously; use lifecycle hooks, never log keywords, for stages."""
+             agent_seconds: float | None = None, secrets_env: dict[str, str] | None = None,
+             on_event: Any = None) -> tuple[int, str]:
+    """Drain both pipes continuously; use lifecycle hooks, never log keywords, for stages. ``on_event``: called
+    with each signed lifecycle record as it arrives (the server-load watch starts at the first agent-start)."""
     from opentrain.kernel.progress import check, event
     from opentrain.kernel.progress import say as report
 
@@ -744,6 +764,8 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
                             watch.track(record)
                         record.pop("name", None)
                         event(record)
+                        if on_event is not None:
+                            on_event(record)
                 except (KeyError, ValueError, TypeError):
                     pass
                 continue
