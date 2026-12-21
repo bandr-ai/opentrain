@@ -45,14 +45,13 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
         raise ToolError(f"`{launch}` starts work a provider bills. Run it with `run command` (cost_usd and "
                         "expected_minutes, or cost_command), so it is a plan step the person approved, its spend is "
                         "counted and it can be stopped; the shell is for free work")
-    from opentrain.kernel.tools.paths import OWN_SOURCE, writes_own_source
-
-    if writes_own_source(ctx.project, f"{cwd.resolve()} {command}", cwd):
-        raise ToolError(OWN_SOURCE)
     timeout = max(1.0, min(float(timeout), 3600.0))
     from opentrain.kernel.sandbox import wrap
+    from opentrain.kernel.tools.paths import is_opentrain
 
-    proc = await asyncio.create_subprocess_exec(*wrap(["bash", "-lc", "set -o pipefail\n" + command]), cwd=str(cwd),
+    # OpenTrain's running code is read-only by the OS sandbox (a write fails with EPERM), never by reading the command
+    argv = wrap(["bash", "-lc", "set -o pipefail\n" + command], own_code=is_opentrain(ctx.project))
+    proc = await asyncio.create_subprocess_exec(*argv, cwd=str(cwd),
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                                 stdin=asyncio.subprocess.DEVNULL, start_new_session=True,
                                                 env={**os.environ, "OPENTRAIN_AGENT": ctx.agent.name})
