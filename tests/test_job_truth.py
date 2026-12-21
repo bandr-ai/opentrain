@@ -39,6 +39,12 @@ def _run(env, **kw):
     return job_command(env.ctx, **kw).metadata["job_id"]
 
 
+
+FAKE_MODAL = 'modal() { echo "modal $* (pretend)"; }; '
+"""A shell function named ``modal`` before the command: the line runs ``modal`` as a real launch would, and no
+Modal CLI is ever reached."""
+
+
 def _wait(env, jid, timeout=30.0):
     end = time.time() + timeout
     while time.time() < end:
@@ -228,7 +234,7 @@ def test_a_timeout_fails_the_job_saying_so(env):
 
 def test_detached_work_at_its_timeout_fails_and_runs_its_stop(env):
     stopped = env.dir / "stopped"
-    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.5, expected_minutes=30,
+    jid = _run(env, title="deploy", command=FAKE_MODAL + "modal deploy app.py", cost_usd=0.5, expected_minutes=30,
                timeout_minutes=0.02, cancel_command=f"touch {stopped}")
     j = _wait(env, jid)
     assert j["state"] == "failed" and "stopped at its timeout" in j["error"], j
@@ -238,7 +244,7 @@ def test_detached_work_at_its_timeout_fails_and_runs_its_stop(env):
 
 def test_a_persons_cancel_of_detached_work_is_a_cancel(env):
     stopped = env.dir / "stopped"
-    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.5, expected_minutes=30,
+    jid = _run(env, title="deploy", command=FAKE_MODAL + "modal deploy app.py", cost_usd=0.5, expected_minutes=30,
                timeout_minutes=5, cancel_command=f"touch {stopped}")
     for _ in range(100):
         if any("keeps running" in ln for ln in env.jobs.logs(jid)):
@@ -260,7 +266,8 @@ def test_detached_work_that_stops_on_the_provider_ends_the_job_without_claiming_
     monkeypatch.setattr(command, "remote_state", fake)
     monkeypatch.setattr(command, "REMOTE_POLL", 0.05)
     stopped = env.dir / "stopped"
-    jid = _run(env, title="detached", command="echo 'modal run --detach app.py; View run at .../ap-abc123'",
+    jid = _run(env, title="detached",
+               command=FAKE_MODAL + "modal run --detach app.py; echo 'View run at .../ap-abc123'",
                cost_usd=0.5, expected_minutes=30, timeout_minutes=5, cancel_command=f"touch {stopped}")
     j = _wait(env, jid)
     assert j["state"] == "succeeded"
@@ -353,7 +360,7 @@ def test_a_command_job_claims_the_modal_app_its_output_names_while_another_job_r
 def test_a_fixed_paid_job_says_its_cost_is_an_estimate(env):
     jid = _run(env, title="eval harness", command="echo ok", cost_usd=0.3, timeout_minutes=5)
     _wait(env, jid)
-    assert "Cost: $0.30 (not measured: its whole estimate, held until the provider's bill is read)" in _ended(env, jid)
+    assert "Cost: $0.30 (quote: its quote (no rate to measure it by))" in _ended(env, jid)
 
 
 def test_a_fixed_paid_job_naming_its_biller_stays_an_estimate_for_the_time_it_ran(env):
@@ -363,9 +370,9 @@ def test_a_fixed_paid_job_naming_its_biller_stays_an_estimate_for_the_time_it_ra
 
     jid = _run(env, title="prep", command="echo ok; exit 1", cost_usd=0.4, expected_minutes=40, cost_source="modal")
     j = _wait(env, jid)
-    assert j["state"] == "failed" and j["cost_source"] == "pending" and j["provider"] == "modal"
+    assert j["state"] == "failed" and j["cost_source"] == "accrued" and j["provider"] == "modal"
     assert 0 < j["cost_usd"] < 0.01 and Ledger(env.project.state).committed() == pytest.approx(j["cost_usd"])
-    assert "its run time at the rate given or its quote implies, held until the provider's bill" in _ended(env, jid)
+    assert "the rate its $0.4 quote for 40 min implies" in _ended(env, jid)
 
 
 # ------------------------------------------------------------------ nothing graded

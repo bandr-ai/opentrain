@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 
-from test_job_truth import _run, _wait, env  # noqa: F401 - the fixture
+from test_job_truth import FAKE_MODAL, _run, _wait, env  # noqa: F401 - the fixture
 
 from opentrain.kernel import billing, cost, failures
 from opentrain.kernel.spend import Ledger, spend_text, summary
@@ -88,7 +88,7 @@ def test_a_finished_command_whose_app_stays_up_is_not_reported_as_running_late(e
 
     monkeypatch.setattr(command, "remote_state", fake)
     monkeypatch.setattr(command, "REMOTE_POLL", 0.3)
-    jid = _run(env, title="deploy", command="echo 'modal deploy app.py (pretend)'", cost_usd=0.3,
+    jid = _run(env, title="deploy", command=FAKE_MODAL + "modal deploy app.py", cost_usd=0.3,
                expected_minutes=0.001, timeout_minutes=5, cancel_command="true")
     j = _wait(env, jid)
     assert j["state"] == "succeeded"
