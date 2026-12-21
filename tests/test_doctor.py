@@ -121,6 +121,14 @@ def test_timeouts_that_got_no_tokens_back_are_the_setup():
     assert f and f.evidence["timed_out"] == 3 and f.evidence["timed_out_no_tokens"] == 3
 
 
+def test_any_timeout_is_a_finding_ranked_by_the_share_it_explains():
+    few = [att(f"t{i}", end="timed_out", calls=[EDIT]) for i in range(3)] + [att(f"f{i}", calls=[EDIT]) for i in range(7)]
+    most = [att(f"t{i}", end="timed_out", calls=[EDIT]) for i in range(8)] + [att(f"f{i}", calls=[EDIT]) for i in range(2)]
+    f3, f8 = D.rule_budget(D.Signals(attempts=few)), D.rule_budget(D.Signals(attempts=most))
+    assert f3.rule == f8.rule == "timeouts"  # 3 of 10 is stated too: no share threshold decides what is a fact
+    assert f3.evidence["share"] == 0.3 and f8.evidence["share"] == 0.8 and f3.weight < f8.weight
+
+
 def test_budget_is_quiet_when_attempts_finish():
     assert D.rule_budget(D.Signals(attempts=[att(calls=[EDIT])] * 4)) is None
 

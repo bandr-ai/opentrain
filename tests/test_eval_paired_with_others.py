@@ -87,10 +87,20 @@ def test_a_different_grader_or_different_rows_is_named_not_paired(tmp_path):
     _save(tmp_path, "e3", "e", [1, 0, 1], 3, errors={1})
     rec = _save(tmp_path, "e4", "c", [1, 1, 1], 4)
     got = ds.paired_with_others(tmp_path, rec)
-    assert "paired" not in got
-    assert {p["against"]: p["differs_in"] for p in got["not_paired"]} == {
-        "a": ["grader"], "b": ["rows", "rows graded"], "e": ["rows graded"]}
-    assert ds.paired_said(got).startswith("3 models not paired (what differs is listed) in the eval's record")
+    assert {p["against"]: p["differs_in"] for p in got["not_paired"]} == {"a": ["grader"], "b": ["rows"]}
+    (e,) = got["paired"]  # one row its grader could not grade: paired on the other two, and that row counted
+    assert e["against"] == "e" and e["rows"] == 2 and e["ungraded_there"] == 1 and e["ungraded_here"] == 0
+    said = ds.paired_said(got)
+    assert "on 2 rows" in said and "(1 row ungraded for e: left out)" in said
+    assert "2 models not paired (what differs is listed) in the eval's record" in said
+
+
+def test_a_grader_crash_on_one_row_still_pairs_on_the_rows_both_graded(tmp_path):
+    _save(tmp_path, "e1", "a", [1] * 80 + [0] * 20, 1)
+    rec = _save(tmp_path, "e2", "b", [1] * 85 + [0] * 15, 2, errors={99})
+    (p,) = ds.paired_with_others(tmp_path, rec)["paired"]
+    assert p["rows"] == 99 and p["ungraded_here"] == 1 and p["ungraded_there"] == 0
+    assert "(1 row ungraded here: left out)" in ds.paired_said({"paired": [p]})
 
 
 def test_different_answer_settings_are_paired_and_said(tmp_path):

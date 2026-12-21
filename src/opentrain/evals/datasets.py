@@ -1162,8 +1162,9 @@ def is_base(target: Any, base: str | None) -> bool:
 
 def paired_with_others(state: Path, rec: dict[str, Any], base: str | None = None) -> dict[str, list[dict[str, Any]]]:
     """A finished eval against every other model scored on the same dataset and split (each one's newest eval):
-    ``paired``, where the grader, the rows and the rows graded are identical, with the paired difference (this eval
-    minus the other), its 95% interval, the rows each way (``stats.paired_test`` at a two-sided 95%) and the other's
+    ``paired``, where the grader and the rows are the same, on the rows both graded (a row one side could not grade,
+    a crashed grader or an endpoint error, is left out and counted: ``ungraded_here``, ``ungraded_there``), with the
+    paired difference (this eval minus the other), its 95% interval, the rows each way (``stats.paired_test`` at a two-sided 95%) and the other's
     mean on those rows (``their_mean``), marked ``base`` when the other is the base model ``base``; else
     ``not_paired`` with what differs. Facts only: no verdict, no pick. Held-out evals give counts, never rows.
     Kept whole on the eval's own record (``compared``)."""
@@ -1181,17 +1182,19 @@ def paired_with_others(state: Path, rec: dict[str, Any], base: str | None = None
             ("grader", _same_grader(other.get("grader"), rec.get("grader") or {"type": "judge"})),
             ("rows", other.get("heldout_sha") == rec.get("heldout_sha")
              and {r["id"] for r in other.get("rows") or []} == {r["id"] for r in rec.get("rows") or []}),
-            ("rows graded", set(theirs) == set(mine))) if not same]
+            ("rows graded", bool(set(theirs) & set(mine)))) if not same]
         about = {"against": other.get("target"), "eval": other["id"]}
         if differ or not mine:
-            out["not_paired"].append({**about, "differs_in": differ or ["rows graded (none)"]})
+            out["not_paired"].append({**about, "differs_in": [d if d != "rows graded" else "rows graded (none in common)"
+                                                              for d in differ] or ["rows graded (none)"]})
             continue
-        ids = sorted(mine)
+        ids = sorted(set(mine) & set(theirs))
         a, b = [mine[i]["score"] for i in ids], [theirs[i]["score"] for i in ids]
         t, back = paired_test(a, b, chance=0.025), paired_test(b, a, chance=0.025)
         row = {**about, "rows": t["rows"], "difference": t["gain"], "interval_95": list(t["interval"]),
                "their_mean": round(sum(b) / len(b), 4), "rows_better": t["fixed"], "rows_worse": t["regressed"],
                "p_two_sided": round(min(1.0, 2 * min(t["p"], back["p"])), 4),
+               "ungraded_here": len(set(theirs) - set(mine)), "ungraded_there": len(set(mine) - set(theirs)),
                "test": "exact sign test on the rows that changed" if t["kind"] == "pass/fail"
                        else "sign-flip permutation test of the mean difference"}
         if settings(other.get("inference")) != settings(rec.get("inference")):
@@ -1211,6 +1214,14 @@ def paired_with_others(state: Path, rec: dict[str, Any], base: str | None = None
     return found
 
 
+def _left_out(p: dict[str, Any]) -> str:
+    """The rows a paired comparison left out because one side did not grade them, if any."""
+    here, there = int(p.get("ungraded_here") or 0), int(p.get("ungraded_there") or 0)
+    parts = [f"{n} row{'s' if n != 1 else ''} ungraded {where}" for n, where in
+             ((here, "here"), (there, f"for {p['against']}")) if n]
+    return f" ({', '.join(parts)}: left out)" if parts else ""
+
+
 def paired_said(found: dict[str, list[dict[str, Any]]]) -> str:
     """``paired_with_others`` for the eval's finish message: against the base model, if it was paired, and against
     the other model with the highest mean on these rows; how many more comparisons the eval's record holds."""
@@ -1225,6 +1236,7 @@ def paired_said(found: dict[str, list[dict[str, Any]]]) -> str:
         return (f"against {what} {p['against']} ({p['eval']}{mean}) {p['difference']:+.3f} "
                 f"[{p['interval_95'][0]:+.3f}, {p['interval_95'][1]:+.3f}] on {p['rows']} rows, {p['rows_better']} "
                 f"better, {p['rows_worse']} worse, two-sided p {p['p_two_sided']:.2f}"
+                + _left_out(p)
                 + (f", answered with {p['settings']}" if p.get("settings") else ""))
 
     parts = []

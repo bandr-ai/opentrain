@@ -341,13 +341,19 @@ def rule_format(s: Signals) -> Finding | None:
 
 
 def rule_budget(s: Signals) -> Finding | None:
-    """3. Attempts ran out of tokens (or turns, or time): the per-turn or per-attempt budget."""
+    """3. Attempts ran out of tokens, steps or time: the per-turn or per-attempt budget. No share threshold: any
+    attempt that hit a budget is a fact worth stating; the finding names the budget most attempts hit, and its rank
+    among the findings is the share of the attempts it explains (so a few timeouts in a large run rank low, and
+    most of a run timing out ranks near the top)."""
     ended, n = _ended(s)
     if not n:
         return None
     oot, steps, slow = ended.get("out_of_tokens", 0), ended.get("max_steps", 0), ended.get("timed_out", 0)
-    top = ended.most_common(1)[0][0]
-    if oot and (oot >= n / 3 or top == "out_of_tokens"):
+    if not (oot or steps or slow):
+        return None
+    hit = {"out_of_tokens": oot, "max_steps": steps, "timed_out": slow}
+    worst = max(hit, key=lambda k: hit[k])
+    if worst == "out_of_tokens":
         tok = sorted({(a.settings or {}).get("max_tokens") for a in s.attempts} - {None})
         return Finding(
             "out_of_tokens", "budget",
@@ -358,15 +364,15 @@ def rule_budget(s: Signals) -> Finding | None:
             "Raise max tokens per turn (OPENTRAIN_TURN_TOKENS / the request's max_tokens) or turn thinking off, and "
             "trim the context in the data recipe (shorter tool outputs, fewer turns); re-run the same tasks.",
             _few([a.task_id for a in s.attempts if a.end_reason == "out_of_tokens"]),
-            PRIORITY["budget"] + 10 * oot / n)
-    if steps >= n / 3:
+            PRIORITY["budget"] * oot / n)
+    if worst == "max_steps":
         return Finding(
             "max_steps", "budget", "Attempts used every step they were allowed without finishing.",
             {"attempts": n, "max_steps": steps, "share": round(steps / n, 2)},
             "Read two of them (attempt_show): if they loop, see the trajectory findings; if they make progress, "
             "raise the step limit before training.",
-            _few([a.task_id for a in s.attempts if a.end_reason == "max_steps"]), PRIORITY["budget"] + 5 * steps / n)
-    if slow >= n / 3:
+            _few([a.task_id for a in s.attempts if a.end_reason == "max_steps"]), PRIORITY["budget"] * steps / n)
+    if worst == "timed_out":
         facts = time_facts(s)
         return Finding(
             "timeouts", "budget",
@@ -380,7 +386,7 @@ def rule_budget(s: Signals) -> Finding | None:
             "fewer steps or tokens per attempt (shorter attempts; some tasks may no longer fit). Timed-out "
             "attempts count as failures in the pass rate.",
             _few([a.task_id for a in s.attempts if a.end_reason == "timed_out"]),
-            PRIORITY["budget"] + 10 * slow / n)
+            PRIORITY["budget"] * slow / n)
     return None
 
 
