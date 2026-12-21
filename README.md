@@ -1,6 +1,11 @@
+<div align="center">
+
 # OpenTrain
 
-**The agent that post-trains open models. Tell it what to get better at; it finds the data, picks the method, trains the model and ships it.**
+### The agent that post-trains open models
+
+Tell it what to get better at. It finds the data, picks the method, trains the model and ships it.<br>
+**Works with the Claude, ChatGPT or Cursor subscription you already pay for. Trains on your laptop or your own GPU account.**
 
 On OpenTrain Bench Lite it beat Claude Code on all five tasks in our [write-up](https://bandr.ai/write-up/opentrain/), with the same agent and the same base model.
 
@@ -9,6 +14,8 @@ On OpenTrain Bench Lite it beat Claude Code on all five tasks in our [write-up](
 [![license](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/bandr-ai/opentrain/blob/main/LICENSE)
 
 [Quickstart](#quickstart) · [Set up with your agent](#let-your-agent-set-it-up) · [How it works](#how-it-works) · [Results](#results) · [Write-up](https://bandr.ai/write-up/opentrain/) · [Run it locally](#train-and-run-on-your-own-machine) · [Docs](https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md)
+
+</div>
 
 ![OpenTrain turning a goal into a researched, priced plan](https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/demo.gif)
 
@@ -19,16 +26,31 @@ nothing spent until the plan is approved.</sub>
 
 Post-training is the work that turns an open model into *your* model: finding the data, building a check,
 choosing between a better prompt, SFT, distillation and RL, tuning the run, and proving the new version
-is better. OpenTrain's agent does all of it. You say what the model should get better at; it trains on
-**your own GPU account or your own machine**, scores every version, and ships the one that wins. The
-weights are yours.
+is better. OpenTrain's agent does all of it.
 
-**No GPU account needed.** OpenTrain post-trains and runs small models right on your laptop: SFT, rejection
-sampling, distillation and RL on a Mac or your own GPU, then your model served there as an
-OpenAI-compatible endpoint. Reach for a cloud GPU only when the model outgrows your machine.
+- **Your subscription.** The agent runs on your Claude, ChatGPT or Cursor plan. Sign in once: no API key to
+  set up, no per-token bill.
+- **Your machine.** Post-train and run small models right on your laptop, with SFT, rejection sampling,
+  distillation and RL. No GPU account needed; reach for a cloud GPU only when the model outgrows your machine.
+- **Your model.** It scores every version and ships the one that wins, as an OpenAI-compatible endpoint. The
+  weights are yours.
 
-**Use the subscription you already have.** The agent runs on your Claude plan through Claude Code, or your
-ChatGPT plan through Codex, or your Cursor plan. Sign in once and there is no API key to set up and no per-token bill.
+**Run the agent on**
+<a href="https://claude.com/claude-code"><kbd>Claude Code</kbd></a>
+<a href="https://github.com/openai/codex"><kbd>Codex</kbd></a>
+<a href="https://cursor.com/docs/cli/install"><kbd>Cursor</kbd></a>
+<a href="https://ollama.com"><kbd>Ollama</kbd></a>
+<a href="https://lmstudio.ai"><kbd>LM Studio</kbd></a>
+<kbd>+ an API key, or any OpenAI-compatible server</kbd>
+
+**Train on**
+<kbd>Your Mac</kbd>
+<kbd>Your GPU</kbd>
+<a href="https://modal.com"><kbd>Modal</kbd></a>
+<a href="https://runpod.io"><kbd>RunPod</kbd></a>
+<a href="https://thinkingmachines.ai/tinker"><kbd>Tinker</kbd></a>
+<a href="https://fireworks.ai"><kbd>Fireworks</kbd></a>
+<kbd>River</kbd>
 
 The headline use: **your own coding model**, trained on your repos and your coding agent's sessions,
 with your repos' tests as the reward. The same loop works for any task with data or a way to check an
