@@ -190,25 +190,24 @@ Changing the model, cutting the data, shortening the inputs or dropping the eval
 something else than what was asked: fix the cause, or put the trade to the person with its numbers. The same \
 holds when what they named does not resolve: say so before using something similar."""
 
-RECIPES = """# Research the recipe, then try its open choices
+RECIPES = """# The recipe
 
 Each chat is one run: a data recipe (what it trains on, and how that data is made) and a training recipe \
 (method, base model, settings). `recipe design` takes the goal and what you checked. It \
 returns at once; in the background it researches the model, data, data creation, method and eval together, reads the person's files, picks \
-the model, and lists `options`: choices only a measurement here settles. Reuse an existing recipe for a repeat \
-run. \
+the model, and lists `options`: choices only a measurement here settles. \
 Edit: `recipe set`. Say the idea before you spend and whether it held after.
 
-What research proposed to try is your work list (`plan show`). Research can err: test what could \
-change the result (`plan item` records it). \
+`plan show` lists the chat's work items, among them what `recipe design` proposed to try; `plan item` records \
+one and its outcome. \
 Deliver the strongest validated result that meets their requirements, with what the evidence says it still needs. The run goes \
 on while something is worth trying; you end it with `plan end` with what you judged, the person by cancelling. \
 A reply in words does not end it, theirs or yours: when they ask you to stop, that call is what stops the wake-ups.
 
 `run ladder` climbs rungs you pick, in your order (prompt, GEPA, SFT, OPD, rejection, RL), each decided on a dev slice of \
 training rows; the goal stops its rungs, not the run: one plan step of kind ladder. Or run steps yourself \
-(`run dataset`, `run command`). A phase short of its goal: `eval doctor`; a run that gained nothing beyond noise: `recipe design` \
-with `tried`."""
+(`run dataset`, `run command`). `eval doctor` reads what this chat's latest jobs recorded and lists likely causes \
+with their evidence; `recipe design` with `tried` designs again knowing what ran and its numbers."""
 
 
 ARTIFACTS = """# Artifacts lead the work

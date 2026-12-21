@@ -2935,12 +2935,11 @@ def tools() -> list[Tool]:
           "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). The training "
           "set is built through this run's data recipe (recipe set data={recipe}; default: the clean preset) and the "
           "result says what each step dropped and the recipe's hash. Checks held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess. "
-          "`run ladder` runs several methods. "
-          "Refused before the chat has a designed recipe (`recipe design`).",
+          "`run ladder` runs several methods.",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["prompt", "sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "settings": obj, "smoke": {"type": "boolean", "description": "about 5 steps on the same GPU, batch "
-                                        "and sequence length first; needed after two failed runs"}},
+                                        "and sequence length"}},
             ["name"]), dataset_train, permission=lambda a: []),
         T("prompt_version", "A version that is a model with a hand-written system prompt (system), or a file such as "
           "the repo's CLAUDE.md (path): a baseline training must beat. model: a target (modal/<base>), "
