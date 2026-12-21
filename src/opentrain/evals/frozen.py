@@ -435,14 +435,22 @@ def predict(state: Path, directory: Path | None, dataset: str, which: str, comma
         walled = walled or wrap(argv, server=False)
         env = {**os.environ, "OPENTRAIN_INPUTS": str(inputs), "OPENTRAIN_PREDICTIONS": str(out),
                "TMPDIR": str(scratch), "HF_HUB_OFFLINE": "1" if sealed else os.environ.get("HF_HUB_OFFLINE", "0")}
-        try:
-            p = subprocess.run(walled, capture_output=True, text=True, timeout=timeout,
-                               cwd=str(directory) if directory else None, env=env)
-        except subprocess.TimeoutExpired:
-            raise FrozenFailure(f"the predict command ran past {int(timeout)}s" + _wall_said(wall), kind="predict_timeout",
-                                facts={"timeout_s": timeout, "slice": which}) from None
+        from opentrain.kernel import procs
+        from opentrain.kernel.progress import current_job, current_session
+
+        # its own session, recorded as OpenTrain's: a restart stops it instead of leaving it running unseen
+        p = subprocess.Popen(walled, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                             cwd=str(directory) if directory else None, start_new_session=True)
+        with procs.owned(state, p, owner=current_job() or current_session(), what=f"predict: {command}"):
+            try:
+                stdout, stderr = p.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                procs.stop_group(p.pid)
+                p.communicate()
+                raise FrozenFailure(f"the predict command ran past {int(timeout)}s" + _wall_said(wall),
+                                    kind="predict_timeout", facts={"timeout_s": timeout, "slice": which}) from None
         if p.returncode != 0 or not out.is_file():
-            printed = "" if sealed else (p.stderr or p.stdout).strip()
+            printed = "" if sealed else (stderr or stdout).strip()
             tail = f": {printed[-600:]}" if printed else ""
             raise FrozenFailure(f"the predict command exited {p.returncode}"
                                 + ("" if out.is_file() else " without writing $OPENTRAIN_PREDICTIONS") + tail

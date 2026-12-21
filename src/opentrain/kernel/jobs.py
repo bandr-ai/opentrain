@@ -102,12 +102,33 @@ class JobCancelled(Exception):
     pass
 
 
+PRE_RESTART = "pre-restart record"
+"""``job["seen"]["by"]`` for a job not looked at since the server came back: what it says is from before."""
+
+
+def seen_line(j: dict[str, Any]) -> str | None:
+    """Who last saw a job that is not over in the state it shows, and when: "last seen running at 19:47:30
+    (pre-restart record); not checked since the restart". None when nothing recorded it."""
+    seen = j.get("seen") if isinstance(j, dict) else None
+    if not isinstance(seen, dict) or j.get("state") in TERMINAL:
+        return None
+    at = seen.get("at")
+    when = time.strftime("%H:%M:%S", time.localtime(float(at))) if isinstance(at, (int, float)) else "an unknown time"
+    what = seen.get("state") or j.get("state")
+    by = seen.get("by") or "unknown"
+    if by == PRE_RESTART:
+        return f"last seen {what} at {when}, before the server restarted; not checked since the restart"
+    return f"seen {what} by the {by} at {when}" + (f" ({seen['said']})" if seen.get("said") else "")
+
+
 class JobContext:
     """Handed to a local job's function: report progress, write log lines, notice cancellation."""
 
     def __init__(self, jobs: Jobs, job_id: str):
         self.jobs, self.job_id = jobs, job_id
         self.cancel_event = threading.Event()
+        # the server is going away: a follower stops following and leaves the work running (``park``); never a cancel
+        self.detach_event = threading.Event()
         self.stopped: str | None = None  # why the job stopped itself (its timeout, a failed check): it failed
         self.cancelled_by: str | None = None  # who cancelled it: the person, the agent
         self.quiet = False  # cancelled without telling its chat (the person stopped the whole chat)
@@ -204,7 +225,7 @@ class JobContext:
         t0 = time.time()
 
         def tick() -> None:
-            while not stop.wait(20):
+            while not stop.wait(20) and not self.detach_event.is_set():
                 if not callable(usd_per_second):
                     self.cost(usd_per_second * (time.time() - t0))
                 elif (got := usd_per_second()) is not None:
@@ -217,6 +238,18 @@ class JobContext:
         if self.cancel_event.is_set():
             raise JobCancelled()
 
+    def park(self) -> None:
+        """The server is shutting down (``Jobs.close``): stop following here and leave the work running, on the
+        provider or as a local process, for the next server to follow (``Jobs._resume``). Never returns: nothing
+        after it (booking, a final state, a stop) may run, since the work did not end and the store is closing."""
+        while True:
+            time.sleep(3600)
+
+    def follow_point(self) -> None:
+        """Where a follower loop checks the server's shutdown: parks on it (``park``)."""
+        if self.detach_event.is_set():
+            self.park()
+
 
 class Jobs:
     def __init__(self, project: Any, loop: asyncio.AbstractEventLoop | None = None, poll: float = POLL):
@@ -228,12 +261,24 @@ class Jobs:
         self._closed = False
         self.moved: dict[str, float] = {}  # when each running local job last wrote a line or moved
         self.watch_every = WATCH
+        # what this start found and did, as facts: the restart reminder is built from it (``restart_report``)
+        self.restart_report: dict[str, Any] = {"at": _now(), "followed": [], "stopped": [], "failed": []}
+        adopted: set[int] = set()
         for j in self.store.find("job"):  # resume: local jobs died with the process; backend jobs go on
             if j["state"] in TERMINAL:
                 continue
+            # what the record says is from before the restart until someone looks again (the provider, the process)
+            self.store.update("job", j["id"], {"seen": self._seen_before(j)})
             if j.get("backend_job"):
                 self._schedule_poll(j["id"])
+                self.restart_report["followed"].append({"job": j["id"], "title": j.get("title"),
+                                                        "how": f"its trainer ({j.get('backend')}) is asked again"})
             elif self._resume(j):
+                if isinstance(j.get("pid"), int):
+                    adopted.add(int(j["pid"]))
+                how = ("its work on the provider is asked about again" if j.get("provider_ref") or j.get("run_key")
+                       else f"its local process {j.get('pid')} is followed again")
+                self.restart_report["followed"].append({"job": j["id"], "title": j.get("title"), "how": how})
                 continue
             else:
                 if exp := j.get("experiment"):
@@ -245,8 +290,38 @@ class Jobs:
                 self.store.update("job", j["id"], {"state": "failed", "error": "the server restarted during the job"
                                                    + (f"; {note}" if note else ""),
                                                    "time": {"ended": _now()}, **self._settle_holds(j)})
+                self.restart_report["failed"].append({"job": j["id"], "title": j.get("title"), "why": (
+                    note or "its work ran inside the server process, which a restart ends")})
                 if j.get("kind") == "subagent":
                     self._subagent_cut(j)
+        self._sweep_procs(adopted)
+
+    @staticmethod
+    def _seen_before(j: dict[str, Any]) -> dict[str, Any]:
+        """``seen`` for a job the restart found not over: what its record says, and the last time anything
+        recorded it (a provider look, a local process check, its last log line), from before the restart."""
+        prior = j.get("seen") if isinstance(j.get("seen"), dict) else {}
+        at = prior.get("at") or (j.get("provider_state") or {}).get("at") or (j.get("time") or {}).get("started")
+        return {"by": PRE_RESTART, "at": at, "state": j.get("state"),
+                **({"before": {k: prior[k] for k in ("by", "at") if k in prior}} if prior.get("by") else {})}
+
+    def _sweep_procs(self, adopted: set[int]) -> None:
+        """Processes an earlier server started and recorded (``kernel.procs``) that no job here follows again are
+        stopped, their whole group; each is said in the restart report and on the job that owned it."""
+        from opentrain.kernel import procs
+
+        try:
+            done = procs.sweep(self.project.state, lambda rec: int(rec["pid"]) in adopted)
+        except Exception:  # noqa: BLE001 - a broken record must not stop the server starting
+            log.exception("could not sweep the processes an earlier server started")
+            return
+        for fact in done["stopped"]:
+            self.restart_report["stopped"].append(fact)
+            owner = fact.get("owner")
+            j = self.store.get("job", owner) if owner else None
+            if j is not None:
+                self.store.update("job", owner, {"stopped_at_restart": {k: fact.get(k) for k in ("pid", "ran_s",
+                                                                                                  "what")}})
 
     def _subagent_cut(self, j: dict[str, Any]) -> None:
         """A subagent the restart cut: its chat is told (queued, so the restart wakes it) with the session that
@@ -867,12 +942,21 @@ class Jobs:
         return out
 
     def close(self) -> None:
+        """The server is going away. Shutdown is a detach, never a cancel: every running job's follower stops
+        following and leaves its work running (on a provider, or as a local process writing to its own file), noted
+        with ``detached_at``; the next server follows it again. Only an explicit stop (the person, the agent, a
+        timeout) runs a job's stop. In-process work ends with the process, as on a crash, and the next server says
+        so."""
         self._closed = True
         for t in self.pollers.values():
             t.cancel()
-        for ctx in self.contexts.values():
-            ctx.cancelled_by = "the server shutting down"
-            ctx.cancel_event.set()
+        now = _now()
+        for job_id, ctx in list(self.contexts.items()):
+            ctx.detach_event.set()
+            try:
+                self.store.update("job", job_id, {"detached_at": now})
+            except Exception:  # noqa: BLE001 - a closing store loses only the note
+                log.debug("could not note the detach of %s", job_id, exc_info=True)
 
 
 def provider_warnings(events: list[dict[str, Any]] | None) -> list[dict[str, str]]:

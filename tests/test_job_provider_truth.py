@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from opentrain.kernel import managed_job as mj
-from opentrain.kernel import plan
+from opentrain.kernel import plan, remote
 from opentrain.kernel.jobs import Jobs, provider_warnings
 from opentrain.kernel.project import Project
 from opentrain.kernel.tools import command
@@ -284,11 +284,12 @@ def _managed_record(env, **more):
 def test_a_restart_follows_a_detached_job_still_running_on_modal_and_reads_how_it_ended(env, monkeypatch):
     looks = []
 
-    def app(jobs, j):
+    def app(self, ref):
         looks.append(1)
-        return ("ap-live01", "ephemeral (detached)") if len(looks) < 3 else ("ap-live01", "stopped")
+        ref["app_id"] = "ap-live01"
+        return remote.Seen("running" if len(looks) < 3 else "stopped", said="app ap-live01 is ephemeral (detached)")
 
-    monkeypatch.setattr(command, "_managed_app", app)
+    monkeypatch.setattr(remote.ModalJob, "_app_state", app)
     monkeypatch.setattr(command, "REMOTE_POLL", 0.05)
     monkeypatch.setattr(command, "app_logs", lambda app_id: subprocess.Popen(
         ["bash", "-c", "echo 'OPENTRAIN_METRIC phase=train step=320 total=2000'; sleep 30"],
@@ -308,7 +309,8 @@ def test_a_restart_follows_a_detached_job_still_running_on_modal_and_reads_how_i
 
 
 def test_a_restart_after_the_app_stopped_records_what_it_saved_so_the_agent_can_resume(env, monkeypatch):
-    monkeypatch.setattr(command, "_managed_app", lambda jobs, j: ("ap-gone01", "stopped"))
+    monkeypatch.setattr(remote.ModalJob, "_app_state", lambda self, ref: remote.Seen("stopped", said="app ap-gone01 "
+                                                                                                   "is stopped"))
     monkeypatch.setattr(mj, "left_on_volume", lambda key: {"path": "/vol/jobs/k1", "files": 9, "checkpoints": [
         {"path": "/vol/jobs/k1/ck/step-250", "step": 250}], "weights": ["/vol/jobs/k1/ck/step-250"]})
     monkeypatch.setattr(mj, "fetch_small", lambda key, out, facts=None: 0)
@@ -322,7 +324,8 @@ def test_a_restart_after_the_app_stopped_records_what_it_saved_so_the_agent_can_
 
 def test_a_restart_cancel_of_a_followed_job_stops_it_on_modal(env, monkeypatch):
     stops = env.dir / "stopped"
-    monkeypatch.setattr(command, "_managed_app", lambda jobs, j: ("ap-live01", "ephemeral (detached)"))
+    monkeypatch.setattr(remote.ModalJob, "_app_state", lambda self, ref: (
+        ref.update(app_id="ap-live01"), remote.Seen("running", said="app ap-live01 is ephemeral (detached)"))[1])
     monkeypatch.setattr(command, "app_logs", lambda app_id: subprocess.Popen(["sleep", "30"], stdout=subprocess.PIPE,
                                                                              start_new_session=True))
     monkeypatch.setattr(mj, "left_on_volume", lambda key: {"path": "/vol/jobs/k1", "files": 0})

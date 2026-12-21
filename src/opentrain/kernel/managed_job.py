@@ -46,6 +46,11 @@ of the same input after it (Modal running it again) returns without running the 
 lost the job's local client reads how it ended from it."""
 STARTS_FILE = "opentrain_starts.json"
 """When each container of the job started its entry: more than one means Modal ran the input again."""
+KERNELS_FILE = "opentrain_kernels.json"
+"""Written to the job's output folder on the volume before its entry runs: what kernel packages were installed."""
+LAUNCH_FILE = "launch.json"
+"""Written by the job's local client to its local output folder once Modal holds the work: the provider ref
+(``{"provider": "modal", "app_id", "function_call_id"}``) the job is followed by from then on."""
 IGNORE = [".git", "**/__pycache__", ".venv", "**/.venv", "node_modules", ".opentrain", "**/.opentrain", "**/.DS_Store"]
 
 
@@ -178,7 +183,12 @@ With a base model named (``S["kernels"]``), the kernel packages its modeling cod
 found (``fastpath``) on a CPU container of the job's image, any missing one is built once for the image's torch,
 CUDA and Python (in the image itself when it has the CUDA compiler, else on a CUDA compiler image with the job's
 packages) and kept on the volume, and installed in the GPU container before the entry runs. What was installed,
-and what was not and why, is printed and written to ``kernels.json`` in the job's local output folder."""
+and what was not and why, is printed and written to ``kernels.json`` in the job's local output folder.
+
+The local entrypoint only launches: it spawns ``run`` and writes the call's ids to ``launch.json``, then exits.
+Everything ``run`` leaves (how its entry exited, what kernels it installed, its files) is on the volume, so the
+job's result never depends on a local process living to its end. Every function returns plain JSON data
+(``_wire``): the client that reads a return value does not have the job image's packages."""
 import json
 import os
 import subprocess
@@ -237,25 +247,17 @@ def _fp():
     return fastpath
 
 
+def _wire(x):
+    """A return value as plain JSON data: no object of a package only the job image has (torch's version string
+    is a ``TorchVersion``, which unpickles only where torch imports)."""
+    return json.loads(json.dumps(x, default=str))
+
+
 def _reload():
     try:
         vol.reload()
     except Exception:  # noqa: BLE001 - an open file blocks a reload; the folder is read anyway
         pass
-
-
-def _collect(out, code):
-    files, listing, total = {}, [], 0
-    for root, _, names in os.walk(out):
-        for n in sorted(names):
-            f = os.path.join(root, n)
-            rel, size = os.path.relpath(f, out), os.path.getsize(f)
-            listing.append([rel, size])
-            if size <= S["small"] and n.endswith(tuple(S["small_suffixes"])) and total + size <= S["small_total"]:
-                with open(f, "rb") as fh:
-                    files[rel] = fh.read()
-                total += size
-    return {"code": code, "files": files, "listing": listing}
 
 
 if BUILD_CUDA:
@@ -266,7 +268,7 @@ if BUILD_CUDA:
         _reload()
         built = fp.build(FASTPATH, packages, lines.append, refresh=refresh)
         vol.commit()
-        return {"image": fp.image_key(), "built": built, "lines": lines}
+        return _wire({"image": fp.image_key(), "built": built, "lines": lines})
 
     @app.local_entrypoint()
     def main():
@@ -291,7 +293,7 @@ else:
 
             out.update(torch=torch.__version__, cuda=torch.version.cuda)
         except ImportError:
-            return {**out, "error": "torch does not import in the job image"}
+            return _wire({**out, "error": "torch does not import in the job image"})
         try:
             out["transformers"] = version("transformers")
         except PackageNotFoundError:
@@ -311,7 +313,7 @@ else:
             out["built"] = fp.build(FASTPATH, missing, lines.append, refresh=refresh)
             out["lines"] = lines
             vol.commit()
-        return out
+        return _wire(out)
 
     @app.function(image=image, gpu=S["gpu"], timeout=S["timeout"], secrets=_secrets(), volumes=VOLUMES)
     def run(install: list = ()):
@@ -331,7 +333,7 @@ else:
             code = int(ended.get("code") or 0)
             print(f"OpenTrain: this job's entry already ended (exit {code}) in an earlier container; not run again",
                   flush=True)
-            return {**_collect(out, code), "kernels": kern}
+            return _wire({"code": code, "kernels": kern})
         try:
             with open(starts_file) as f:
                 starts = json.load(f)
@@ -363,6 +365,8 @@ else:
             kern = {"installed": {p: v for p, v in got.items() if v}, "not_installed": [p for p, v in got.items()
                                                                                          if not v],
                     "said": said, "into": sys.executable}
+            with open(os.path.join(out, S["kernels_file"]), "w") as f:
+                json.dump(_wire(kern), f)
         env = {**os.environ, "OT_OUT": out, "OT_INPUTS": S["remote_inputs"], "OT_PARENT": S["parent"] or "",
                "OT_JOB_KEY": S["key"], "OT_ATTEMPT": str(len(starts))}
         p = subprocess.Popen(["bash", "-lc", S["entry"]], cwd=S["remote_workdir"], env=env, stdout=subprocess.PIPE,
@@ -376,7 +380,7 @@ else:
             vol.commit()
         except Exception as exc:  # noqa: BLE001 - said, the job's exit code stands
             print(f"OpenTrain: committing the volume failed: {exc}", flush=True)
-        return {**_collect(out, code), "kernels": kern}
+        return _wire({"code": code, "kernels": kern})
 
     def _build(info: dict, need: list) -> dict:
         """Build ``need`` on a CPU container of the CUDA compiler image with the job's packages: the same file as
@@ -437,26 +441,20 @@ else:
 
     @app.local_entrypoint()
     def main():
+        """Launch only: the kernel check, then ``run`` spawned on Modal, its ids written for OpenTrain to follow it
+        by. With ``modal run --detach`` the spawned call goes on after this client exits."""
         local = Path(S["local_out"])
         kern, install = _kernels()
-        r = run.remote(install)
-        kern.update(r.get("kernels") or {})
         (local / "kernels.json").write_text(json.dumps(kern, indent=1))
         if K.get("mode") in ("auto", "refresh"):
-            told = {k: kern[k] for k in ("packages", "installed", "not_installed", "error") if k in kern}
+            told = {k: kern[k] for k in ("packages", "missing", "error") if k in kern}
             print("OpenTrain kernels: " + json.dumps(told), flush=True)
-        for rel, data in r["files"].items():
-            dest = (local / rel).resolve()
-            if local.resolve() not in dest.parents:
-                continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
-        (local / "remote_files.json").write_text(json.dumps(
-            {"volume": S["volume"], "path": S["remote_out"], "files": r["listing"]}, indent=1))
-        print(f"OpenTrain: outputs on the {S['volume']} volume at {S['remote_out']}; "
-              f"{len(r['files'])} small files copied to {local}", flush=True)
-        if r["code"]:
-            sys.exit(r["code"])
+        call = run.spawn(install)
+        ref = {"provider": "modal", "app_id": getattr(app, "app_id", None),
+               "function_call_id": getattr(call, "object_id", None), "app": S["app"], "launched_at": time.time()}
+        (local / S["launch_file"]).write_text(json.dumps(ref))
+        print(f"OpenTrain: launched on Modal (app {ref['app_id']}, call {ref['function_call_id']}); it runs there "
+              "on its own, and this local client exits", flush=True)
 '''
 
 
@@ -487,7 +485,8 @@ def modal_spec(key: str, entry: str, cwd: Path, local_out: Path, *, gpu: str | N
             "parent": parent, "secrets": sorted({"HF_TOKEN", *(secrets or [])}), "timeout": timeout, "env": env,
             "small": SMALL, "small_total": SMALL_TOTAL, "small_suffixes": list(SMALL_SUFFIXES),
             "kernels": kernels or {"mode": "none"},
-            "exit_file": EXIT_FILE, "starts_file": STARTS_FILE}
+            "exit_file": EXIT_FILE, "starts_file": STARTS_FILE, "kernels_file": KERNELS_FILE,
+            "launch_file": LAUNCH_FILE}
 
 
 # ---------------------------------------------------------------------------------------------------- kernels
@@ -542,6 +541,19 @@ def record_kernels(state: Path, local_out: Path, spec: dict[str, Any] | None) ->
         if report["packages"] is not None:
             fastpath.remember(str(state), str(spec["base_model"]), spec["signature"], report)
     return got
+
+
+def merge_kernels(local_out: Path) -> None:
+    """What the job's container installed (``KERNELS_FILE``, copied back from the volume) merged into the launch's
+    kernel check (``kernels.json``), so ``record_kernels`` reads one record."""
+    try:
+        got = json.loads((local_out / KERNELS_FILE).read_text())
+        path = local_out / "kernels.json"
+        kern = json.loads(path.read_text()) if path.is_file() else {}
+    except (OSError, ValueError):
+        return
+    if isinstance(got, dict) and isinstance(kern, dict):
+        path.write_text(json.dumps({**kern, **got}, indent=1))
 
 
 def kernels_line(k: dict[str, Any] | None) -> str:

@@ -55,6 +55,10 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                                 stdin=asyncio.subprocess.DEVNULL, start_new_session=True,
                                                 env={**os.environ, "OPENTRAIN_AGENT": ctx.agent.name})
+    from opentrain.kernel import procs
+
+    # recorded as OpenTrain's own while the call runs: a restart that cuts the call stops it (``procs.sweep``)
+    owned = procs.record(ctx.project.state, proc.pid, owner=ctx.session_id, what=f"shell: {command}")
     chunks: list[bytes] = []
     last = 0.0
     timed_out = False
@@ -81,6 +85,7 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
         if proc.returncode is None:
             _kill(proc)
             await proc.wait()
+        procs.forget(owned)
     out = hide_secrets(b"".join(chunks).decode(errors="replace"))
     if timed_out:
         out += f"\n[timed out after {timeout:.0f}s and was killed]"

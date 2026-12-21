@@ -71,7 +71,8 @@ def test_a_job_that_writes_nothing_says_so(live):
     assert _wait(c, jid)["state"] == "succeeded"
     st = _status(c, jid)
     assert st["wrote"]["files"] == 0
-    assert jf.wrote_line(st["wrote"]).startswith("Wrote (files created or changed since it began): 0 files (0 B)")
+    assert jf.wrote_line(st["wrote"]).startswith("Wrote (files created or changed since it began, in the folders named; no other "
+                                                "folder was looked at): 0 files (0 B)")
 
 
 # ---------------------------------------------------------------------------------------------- pieces
@@ -186,6 +187,15 @@ def _load_app(tmp_path, monkeypatch, kernels, image=None):
     return mod, fake, local
 
 
+def _back_from_the_volume(tmp_path, local):
+    """What the server does once Modal says the job stopped: the container's kernel record comes back with the small
+    files and is merged into the launch's (``managed_job.merge_kernels``)."""
+    import shutil
+
+    shutil.copy(tmp_path / "container" / "out" / mj.KERNELS_FILE, local / mj.KERNELS_FILE)
+    mj.merge_kernels(local)
+
+
 def _probe(info):
     return types.SimpleNamespace(remote=lambda model, refresh: dict(info))
 
@@ -204,6 +214,7 @@ def test_the_app_builds_what_is_missing_and_installs_it_before_the_entry(tmp_pat
     installed = []
     mod._fp = lambda: types.SimpleNamespace(install=lambda root, pk, say: installed.append(pk) or {p: "1.6.0" for p in pk})
     fake.App.entry()
+    _back_from_the_volume(tmp_path, local)
     k = json.loads((local / "kernels.json").read_text())
     assert built == [["causal_conv1d"]] and installed == [["causal_conv1d"]]  # fla already imports
     assert k["installed"] == {"causal_conv1d": "1.6.0"} and k["built"]["fla"] == "0.4.0"
@@ -217,6 +228,7 @@ def test_a_custom_image_without_a_compiler_says_why_its_kernel_is_not_available(
     mod.kernels_probe = _probe(INFO)
     mod._fp = lambda: types.SimpleNamespace(install=lambda root, pk, say: {p: None for p in pk})
     fake.App.entry()
+    _back_from_the_volume(tmp_path, local)
     line = mj.kernels_line(json.loads((local / "kernels.json").read_text()))
     assert "not available: causal_conv1d (the job image has no CUDA compiler (nvcc)" in line
 

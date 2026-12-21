@@ -157,9 +157,11 @@ def metric_values(text: str, metric_line: re.Pattern[str]) -> dict[str, float]:
 
 # ------------------------------------------------------------------------------------------------ what it wrote
 
-OURS = {"modal_job.py", "remote_files.json", "kernels.json"}
+OURS = {"modal_job.py", "remote_files.json", "kernels.json", "launch.json", "opentrain_kernels.json"}
 """Files OpenTrain itself writes in a job's output folder: not the job's own output."""
 TABULAR = (".jsonl", ".csv", ".tsv")
+SKIPPED = {"node_modules", "__pycache__", "venv", "site-packages"}
+"""Folders never scanned for what a job wrote (with every hidden one: .git, .venv, OpenTrain's own state)."""
 COUNT_MAX = 500 << 20
 """Largest file whose rows are counted (reading it costs about a second per few hundred MB)."""
 FILES_MAX = 20000
@@ -181,11 +183,15 @@ def _rows(path: Path) -> int | None:
     return max(0, n - 1) if path.suffix.lower() in (".csv", ".tsv") else n
 
 
-def _scan(root: Path, since: float | None, limit: int) -> tuple[list[dict[str, Any]], int, bool]:
-    """The files under ``root`` changed at or after ``since``: ``(files, unchanged count, cut short)``."""
+def _scan(root: Path, since: float | None, limit: int, skip: Path | None = None,
+          slack: float = 2.0) -> tuple[list[dict[str, Any]], int, bool]:
+    """The files under ``root`` changed at or after ``since``: ``(files, unchanged count, cut short)``. ``skip``: a
+    folder not looked in (OpenTrain's own state)."""
     out: list[dict[str, Any]] = []
     old, n = 0, 0
-    for dirpath, _dirs, names in os.walk(root):
+    for dirpath, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIPPED
+                   and (skip is None or Path(dirpath, d).resolve() != skip)]
         for name in names:
             n += 1
             if n > limit:
@@ -197,7 +203,7 @@ def _scan(root: Path, since: float | None, limit: int) -> tuple[list[dict[str, A
                 st = p.stat()
             except OSError:
                 continue
-            if since is not None and st.st_mtime < since - 2:
+            if since is not None and st.st_mtime < since - slack:
                 old += 1
                 continue
             item: dict[str, Any] = {"path": str(p.relative_to(root)), "bytes": st.st_size}
@@ -207,10 +213,14 @@ def _scan(root: Path, since: float | None, limit: int) -> tuple[list[dict[str, A
     return out, old, False
 
 
-def wrote(local_out: Path, output_dir: str | None, cwd: Path, began: float | None) -> dict[str, Any]:
-    """What a job wrote, as facts: per folder, the files created or changed since it began, their bytes and the
-    row counts of its jsonl/csv/tsv files. A Modal job's volume folder is read from the listing it sent back
-    (``remote_files.json``: every file and its size; rows only for the small files that came back)."""
+def wrote(local_out: Path, output_dir: str | None, cwd: Path, began: float | None,
+          in_workdir: bool = False, state: Path | None = None) -> dict[str, Any]:
+    """What a job wrote, as facts: per folder looked in, the files created or changed since it began, their bytes
+    and the row counts of its jsonl/csv/tsv files. The folders are its output folder, ``output_dir`` and, for a
+    command that ran here (``in_workdir``), its working folder (hidden folders, environments and OpenTrain's own
+    ``state`` skipped): only
+    those were looked at, and the record names them. A Modal job's volume folder is read from the listing it
+    sent back (``remote_files.json``: every file and its size; rows only for the small files that came back)."""
     places: list[dict[str, Any]] = []
     remote = local_out / "remote_files.json"
     seen: set[str] = set()
@@ -233,15 +243,19 @@ def wrote(local_out: Path, output_dir: str | None, cwd: Path, began: float | Non
     if output_dir and "://" not in output_dir:
         p = Path(output_dir).expanduser()
         roots.append(p if p.is_absolute() else cwd / p)
+    if in_workdir:
+        roots.append(cwd)
     for root in roots:
         try:
             r = root.resolve()
         except OSError:
             continue
-        if str(r) in seen or not r.is_dir():
+        if str(r) in seen or not r.is_dir() or any(str(r).startswith(s + os.sep) for s in seen):
             continue
         seen.add(str(r))
-        files, old, cut = _scan(r, began, FILES_MAX)
+        # the working folder holds what the agent wrote just before it ran (its script): only what changed after
+        files, old, cut = _scan(r, began, FILES_MAX, Path(state).resolve() if state is not None else None,
+                                slack=0.0 if in_workdir and root is cwd else 2.0)
         place: dict[str, Any] = {"folder": str(r), "files": files}
         if old:
             place["unchanged_files"] = old
@@ -277,4 +291,5 @@ def wrote_line(w: dict[str, Any] | None) -> str:
                            + (f", {f['rows']:,} rows" if isinstance(f.get("rows"), int) else "") + ")" for f in named)
         more = f", +{len(files) - len(named)} more" if len(files) > len(named) else ""
         parts.append(f"{head} under {p['folder']}" + (f": {detail}{more}" if detail else ""))
-    return "Wrote (files created or changed since it began): " + "; ".join(parts) + "."
+    return ("Wrote (files created or changed since it began, in the folders named; no other folder was looked at): "
+            + "; ".join(parts) + ".")
