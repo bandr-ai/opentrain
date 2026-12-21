@@ -14,6 +14,12 @@ says so here.
 - Opus 5.6 refuses a chat whose earlier turns changed, as they do when a long chat is compacted. On an API key,
   OpenTrain now sends such a request again and lets the API drop the thinking that no longer matches.
 
+### Approvals and sign-in secrets stay with the person
+- A chat whose rules allow spending, uploads, promotion or serving can only be started by the person, as an
+  autonomous one already could.
+- The file tools no longer open saved keys or the sign-in key (the shell already could not).
+- A downloaded tar archive cannot write outside its folder.
+
 ### The agent sees a sampling or scoring job's attempts while they run
 - `jobs status` on a sampling or scoring job gives `attempts`: how many finished and how each ended (passed,
   failed, timed_out, ...), minutes against the attempt limit, tokens in and out per attempt, how long the

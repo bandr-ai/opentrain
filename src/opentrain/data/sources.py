@@ -15,6 +15,7 @@ import json
 import re
 import shutil
 import subprocess
+import tarfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -83,8 +84,12 @@ def unpack(path: Path) -> Path:
         tmp = path.parent / (path.name + ".part")
         shutil.rmtree(tmp, ignore_errors=True)
         try:
-            shutil.unpack_archive(str(path), str(tmp), format="zip" if _is_zip(path) else None)
-        except (shutil.ReadError, ValueError, OSError) as exc:
+            if _is_zip(path) or n.endswith(".zip"):  # unpacked with names that leave the folder skipped
+                shutil.unpack_archive(str(path), str(tmp), format="zip")
+            else:  # a tar may name files, and link, outside its folder: the filter refuses both
+                shutil.unpack_archive(str(path), str(tmp), filter="data")
+        except (shutil.ReadError, tarfile.TarError, ValueError, OSError) as exc:
+            shutil.rmtree(tmp, ignore_errors=True)
             raise DatasetError(f"could not unpack {path.name}: {exc}") from None
         tmp.rename(out)
     return out

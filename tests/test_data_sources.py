@@ -224,3 +224,41 @@ def test_kaggle_datasets_and_competitions_are_unpacked_on_disk(tmp_path, monkeyp
     assert read_kaggle("competitions/titanic", cache=tmp_path)[0][0] == {"q": "1", "a": "2"}
     with pytest.raises(DatasetError, match="accept the competition's rules"):
         read_kaggle("competitions/secret", cache=tmp_path)
+
+
+@pytest.mark.parametrize("name", ["../../escaped.txt", "link/escaped.txt"])
+def test_a_downloaded_tar_cannot_write_outside_its_folder(tmp_path, name):
+    import io
+    import tarfile
+
+    from opentrain.data import sources
+    from opentrain.data.datasets import DatasetError
+
+    path = tmp_path / "a" / "b" / "set.tar.gz"
+    path.parent.mkdir(parents=True)
+    with tarfile.open(path, "w:gz") as tar:
+        link = tarfile.TarInfo("link")
+        link.type, link.linkname = tarfile.SYMTYPE, str(tmp_path)
+        tar.addfile(link)
+        body = tarfile.TarInfo(name)
+        body.size = 2
+        tar.addfile(body, io.BytesIO(b"hi"))
+    with pytest.raises(DatasetError, match="could not unpack"):
+        sources.unpack(path)
+    assert not list(tmp_path.rglob("escaped.txt"))
+
+
+def test_an_ordinary_archive_still_unpacks_and_a_broken_one_is_said(tmp_path):
+    import tarfile
+
+    from opentrain.data import sources
+    from opentrain.data.datasets import DatasetError
+
+    (tmp_path / "rows.csv").write_text("a,b\n1,2\n")
+    with tarfile.open(tmp_path / "set.tgz", "w:gz") as tar:
+        tar.add(tmp_path / "rows.csv", "in/rows.csv")
+    assert (sources.unpack(tmp_path / "set.tgz") / "in" / "rows.csv").read_text() == "a,b\n1,2\n"
+    for broken in ("x.zip", "x.tar"):
+        (tmp_path / broken).write_text("not an archive")
+        with pytest.raises(DatasetError, match="could not unpack"):
+            sources.unpack(tmp_path / broken)
