@@ -66,6 +66,9 @@ def test_modal_running_an_input_again_is_a_fact_on_the_job_told_once(env):
         "Worker disappeared, in-progress inputs will be re-scheduled"]  # the same line twice is one event
     said = [t for t in env.told if "): the provider reported" in t]
     assert len(said) == 1 and "re-scheduled" in said[0] and "runs again from its start" in said[0]
+    until = time.time() + 10  # the chat is told just after the end is recorded
+    while not any(f"Job {jid}" in t and "succeeded" in t for t in env.told) and time.time() < until:
+        time.sleep(0.05)
     end = next(t for t in env.told if f"Job {jid}" in t and "succeeded" in t)
     assert "The provider reported: Worker disappeared" in end
     assert j["steps_seen"]["last"][1] == 3  # the new start's steps, not the lost container's 90/90
