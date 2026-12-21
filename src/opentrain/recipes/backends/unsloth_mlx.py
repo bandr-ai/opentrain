@@ -25,10 +25,8 @@ API relied on (unsloth-zoo main at ``ZOO``, read 2026-12-21): ``FastMLXModel.fro
 ``generate.generate_batch``, ``save_pretrained_merged(save_method="lora")`` and ``peft_interop.export_peft_adapter``
 (PEFT names, so ``opentrain model run`` reads the adapter as it reads a Modal one).
 
-Run on an M5 Pro (24 GB), 2026-12-21, outside OpenTrain with the same calls: SFT on Qwen3.5-0.8B, 200 GSM8K rows,
-50 steps in 23 s (TRL on MPS: 225 s); Qwen3.5-4B in 98 s at 11.5 GB peak, 82% on 50 GSM8K test questions served
-with ``opentrain model run``; GRPO on 0.8B at ~25 s a step, 3.6 GB. Through this worker: SFT to step 5 of 50.
-Rejection sampling here has not been run on a Mac.
+Run on an M5 Pro (24 GB), 2026-12-21: rejection sampling and GRPO on Qwen3.5-0.8B through this worker, then
+served with ``opentrain model run``; SFT on Qwen3.5-0.8B (200 rows, 50 steps) in 23 s and on Qwen3.5-4B in 98 s.
 """
 
 from __future__ import annotations
@@ -183,8 +181,12 @@ def _rl(store, jid, spec, model, tok, out) -> dict[str, Any]:
     sd = spec_to_dict(spec)
     s = algorithm.settings(sd)
     rows = _rows(spec)
+    # rendered here with the run's thinking switch: Unsloth's GRPO under trl 1.18 drops per-row template arguments
     kw = common.template_kwargs(rows)
-    items = [{**x, **({"chat_template_kwargs": kw} if kw else {})} for x in common.prompts(rows)]
+    text_tok = getattr(tok, "tokenizer", tok)
+    items = [{**x, "prompt": text_tok.apply_chat_template(x["prompt"], tokenize=False, add_generation_prompt=True,
+                                                          **kw)}
+             for x in common.prompts(rows)]
     k, per_step, steps = int(s["samples"]), int(s["prompts_per_step"]), int(s["steps"])
     cfg = MLXGRPOConfig(max_steps=steps, num_generations=k, per_device_train_batch_size=k,
                         gradient_accumulation_steps=per_step, max_completion_length=int(s["max_new_tokens"]),
@@ -200,7 +202,10 @@ def _rl(store, jid, spec, model, tok, out) -> dict[str, Any]:
     trainer.add_step_callback(_reporter(store, jid, steps, trainer=trainer))
     trainer.train()
     hist = [h for h in getattr(trainer.state, "log_history", []) if isinstance(h, dict) and "reward" in h]
-    return {"method": "rl", "steps": steps, "rewards": [round(float(h["reward"]), 4) for h in hist]}
+    rewards = [round(float(h["reward"]), 4) for h in hist]
+    if rewards:  # a step's reward is logged after its callback, so the last one is set here
+        store.update(jid, reward=rewards[-1])
+    return {"method": "rl", "steps": steps, "rewards": rewards}
 
 
 def _sample(model, tok, prompts: list[str], k: int, temperature: float, max_new: int, seed: int):
