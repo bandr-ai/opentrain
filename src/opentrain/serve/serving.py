@@ -44,7 +44,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 import threading
 import time
 import urllib.error
@@ -255,44 +254,36 @@ def anthropic_base_for(version: Version) -> str | None:
 
 
 def local_server_command(version: Version, port: int = LOCAL_SERVER_PORT) -> list[str]:
-    """The command that serves a local adapter, or ``ServingError`` naming what to install."""
+    """The vLLM command that serves a local adapter unmerged, as Modal and RunPod do (``models.serve_command``), or
+    ``ServingError``. Other runtimes (MLX, Ollama, llama.cpp) serve merged weights: ``serve.local``."""
     s = version.serving or {}
     name = s.get("model") or f"opentrain-{version.version}"
-    if shutil.which("vllm"):  # the command Modal and RunPod serve with (models.serve_command), on this machine
-        from opentrain.recipes.models import serve_command
+    if not shutil.which("vllm"):
+        raise ServingError("vLLM is not on PATH (Linux with an NVIDIA GPU: pip install vllm); on a Mac, "
+                           "`opentrain model run <version>` serves it with MLX")
+    from opentrain.recipes.models import serve_command
 
-        return serve_command(version.base_model, adapters={name: (version.checkpoint, int(s.get("lora_rank", 64)))},
-                             host="127.0.0.1", port=port)
-    if shutil.which("mlx_lm.server"):
-        # unverified: mlx_lm.server --adapter-path expects an MLX-format adapter; a PEFT adapter from
-        # the local backend may need converting first. Logged loudly by start_local_server.
-        return ["mlx_lm.server", "--model", version.base_model, "--adapter-path", version.checkpoint,
-                "--port", str(port)]
-    raise ServingError("no local inference server found. Install vLLM (Linux + CUDA: pip install vllm) to "
-                       "serve LoRA adapters with --enable-lora, or mlx-lm on Apple silicon (pip install mlx-lm; "
-                       "PEFT adapters may need converting to MLX format)")
+    return serve_command(version.base_model, adapters={name: (version.checkpoint, int(s.get("lora_rank", 64)))},
+                         host="127.0.0.1", port=port)
 
 
-def start_local_server(version: Version, state: Path, port: int = LOCAL_SERVER_PORT) -> tuple[Endpoint, int]:
-    """Launch the local server for a version, detached, logging to ``.opentrain/serving/``."""
+def start_local_server(version: Version, state: Path, port: int = LOCAL_SERVER_PORT) -> tuple[Endpoint, int | None]:
+    """Serve a version trained on this machine here (``serve.local.run``: vLLM where it is installed, else MLX,
+    Ollama or llama.cpp), recorded so its endpoint (``port``, ``model``) answers."""
+    from opentrain.serve import local
+
     if version.backend != "local":
-        raise ServingError(f"{version.version} is a {version.backend} version; nothing to start locally")
-    cmd = local_server_command(version, port)
-    folder = Path(state) / "serving"
-    folder.mkdir(parents=True, exist_ok=True)
-    log = (folder / f"local-{version.version}.log").open("a")
-    if cmd[0] == "mlx_lm.server":
-        log.write(f"{_now()} WARNING: mlx_lm.server may not load a PEFT adapter directly (unverified)\n")
-        log.flush()
-    proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                            start_new_session=True)
-    log.close()
-    model = (version.serving or {}).get("model") or f"opentrain-{version.version}"
-    if cmd[0] == "mlx_lm.server":
-        model = version.base_model
-    Registry(Path(state)).update(version.version, serving={**(version.serving or {}), "port": port,
-                                                           "model": model, "pid": proc.pid})
-    return Endpoint(base_url=f"http://127.0.0.1:{port}/v1", model=model), proc.pid
+        raise ServingError(f"{version.version} is a {version.backend} version: `opentrain model run "
+                           f"{version.version}` runs it here")
+    try:
+        rec = local.run(Path(state), version.version, port=port)
+    except local.LocalError as exc:
+        raise ServingError(str(exc)) from None
+    v = Registry(Path(state)).get(version.version)
+    port = int(rec["base_url"].rsplit(":", 1)[-1].split("/")[0])
+    Registry(Path(state)).update(version.version, serving={**(v.serving or {}), "port": port, "model": rec["model"],
+                                                           "pid": rec.get("pid")})
+    return Endpoint(base_url=rec["base_url"], model=rec["model"]), rec.get("pid")
 
 
 # ---------------------------------------------------------------- which version is live

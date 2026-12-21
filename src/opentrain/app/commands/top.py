@@ -709,8 +709,9 @@ def parser() -> argparse.ArgumentParser:
     ex.add_argument("--out", default=None)
     ex.set_defaults(fn=cmd_export)
 
-    m = sub.add_parser("model", help="serve a trained version, list or switch versions, connect a coding agent")
-    m.add_argument("what", choices=["serve", "ls", "use", "connect"])
+    m = sub.add_parser("model", help="serve a trained version, list or switch versions, export or run one on this "
+                                    "machine, connect a coding agent")
+    m.add_argument("what", choices=["serve", "ls", "use", "export", "run", "stop", "connect"])
     m.add_argument("rest", nargs=argparse.REMAINDER)
     m.set_defaults(fn=cmd_model)
 
