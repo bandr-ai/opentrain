@@ -11,8 +11,17 @@
     "e2e": "node --test e2e/*.test.mjs"
   },
   "dependencies": {
+    "@lexical/code": "0.53.0",
+    "@lexical/link": "0.53.0",
+    "@lexical/list": "0.53.0",
+    "@lexical/markdown": "0.53.0",
+    "@lexical/react": "0.53.0",
+    "@lexical/rich-text": "0.53.0",
+    "@lexical/utils": "0.53.0",
     "@paper-design/shaders-react": "0.0.84",
     "dompurify": "3.2.6",
+    "highlight.js": "11.11.1",
+    "lexical": "0.53.0",
     "marked": "15.0.12",
     "react": "18.3.1",
     "react-dom": "18.3.1"

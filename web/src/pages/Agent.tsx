@@ -9,6 +9,7 @@ import { PermissionAsk, ProposalCard, QuestionAsk } from "./Asks";
 import { AgentHello } from "./AgentHello";
 import { Composer, send, SentFile, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
 import { JobCard, MessageView } from "./Transcript";
+import { CiteSelection } from "./Cite";
 import { Working } from "./Working";
 
 // The agent sits beside the board: it does the work, proposes one step at a time, and you steer it.
@@ -209,6 +210,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
         stick.current = true;
         setAway(false);
       }}>Latest ↓</button>}
+      <CiteSelection root={scroller} />
       </div>
       <div className="agent-foot">
         {decisions.length > 0 && <div className="decision-stack" aria-live="polite">

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api, Job, Message, Part } from "../api";
 import { dur, Icon, Markdown, money, Monkey } from "../ui";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
+import { splitCites } from "./Cite";
 import { attachmentUrl, AutoMark, FileGlyph, short } from "./Composer";
 
 // The conversation as it reads: messages, the steps the agent took (folded once done), its jobs.
@@ -27,7 +28,8 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
   const text = (ps: Part[]) => ps.filter((p) => p.type === "text").map((p) => p.text || "").join("\n");
   if (m.hidden) return null;
   if (m.role === "user") {
-    const { words, images, files } = attachedFiles(text(m.parts));
+    const { words: said, images, files } = attachedFiles(text(m.parts));
+    const { words, cites } = splitCites(said);
     return (
       <div className="msg-user" aria-label="You wrote"><div>
         {images.length > 0 && <div className="msg-images">{images.map((p) => (
@@ -36,7 +38,7 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
         {files.length > 0 && <div className="msg-files">{files.map((f) => (
           <a key={f.path} className="msg-file" href={attachmentUrl(f.path)} title={`Download ${f.name}`}><FileGlyph /> {f.name}</a>
         ))}</div>}
-        {words}
+        {(words || cites.length > 0) && <Markdown text={words} mine cites={cites} />}
       </div></div>
     );
   }
