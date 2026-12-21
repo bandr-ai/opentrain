@@ -125,7 +125,8 @@ function $inline(nodes: LexicalNode[], cite: (n: CiteNode) => string): string {
 }
 
 function $list(list: ListNode, depth: number, cite: (n: CiteNode) => string): string {
-  const pad = "   ".repeat(depth);
+  // Lexical keeps a nested list in an item of its own (no words, just the list): it goes one level in
+  const pad = "    ".repeat(depth);
   const lines: string[] = [];
   let i = list.getStart();
   for (const item of list.getChildren()) {
@@ -133,10 +134,12 @@ function $list(list: ListNode, depth: number, cite: (n: CiteNode) => string): st
     const kids = item.getChildren();
     const nested = kids.filter($isListNode);
     const words = $inline(kids.filter((k) => !$isListNode(k)), cite);
-    const type = list.getListType();
-    const mark = type === "number" ? `${i++}. ` : type === "check" ? `- [${item.getChecked() ? "x" : " "}] ` : "- ";
-    if (words || !nested.length) lines.push(pad + mark + words.replace(/\n/g, "\n" + pad + "   "));
-    for (const sub of nested) lines.push($list(sub, nested.length && !words ? depth : depth + 1, cite));
+    if (words || !nested.length) {
+      const type = list.getListType();
+      const mark = type === "number" ? `${i++}. ` : type === "check" ? `- [${item.getChecked() ? "x" : " "}] ` : "- ";
+      lines.push(pad + mark + words.replace(/\n/g, "\n" + pad + " ".repeat(mark.length)));
+    }
+    for (const sub of nested) lines.push($list(sub, depth + 1, cite));
   }
   return lines.join("\n");
 }
@@ -158,7 +161,8 @@ function $block(n: LexicalNode, cite: (n: CiteNode) => string): string {
 function $message(): { md: string; cites: Cite[] } {
   const cites: Cite[] = [];
   const cite = (n: CiteNode) => { cites.push(n.__cite); return `[quote ${cites.length}]`; };
-  const md = $getRoot().getChildren().map((b) => $block(b, cite)).join("\n\n").replace(/\n{3,}/g, "\n\n");
+  // empty blocks are dropped; what is inside a block (blank lines in code) stays exactly as it is
+  const md = $getRoot().getChildren().map((b) => $block(b, cite)).filter((t) => t.trim() !== "").join("\n\n");
   return { md, cites };
 }
 
@@ -224,7 +228,17 @@ function Keys({ onKey, onFiles }: { onKey: OnKey; onFiles: (f: File[]) => void }
     }, COMMAND_PRIORITY_HIGH);
     const p = editor.registerCommand(PASTE_COMMAND, (e) => {
       const list = e instanceof ClipboardEvent ? [...(e.clipboardData?.files || [])] : [];
-      if (!list.length) return false; // text pastes as text
+      if (!list.length) {
+        // into a code block, text goes in exactly as it is (a blank line would otherwise end the block)
+        const text = e instanceof ClipboardEvent ? e.clipboardData?.getData("text/plain") : "";
+        if (!text) return false;
+        // (a command runs inside the editor's update, so the selection is read and changed right here)
+        const sel = $getSelection();
+        if (!$isRangeSelection(sel) || !$findMatchingParent(sel.anchor.getNode(), $isCodeNode)) return false; // text pastes as text
+        e.preventDefault();
+        sel.insertRawText(text);
+        return true;
+      }
       e.preventDefault();
       files.current(list);
       return true;
@@ -270,6 +284,14 @@ export const MdEditor = forwardRef<EditorHandle, {
       ed.update(() => {
         let sel = $getSelection();
         if (!$isRangeSelection(sel)) { $getRoot().selectEnd(); sel = $getSelection(); }
+        // a chip can't live in a code block (it would be its text): it goes on a new line after the block
+        const code = $isRangeSelection(sel) ? $findMatchingParent(sel.anchor.getNode(), $isCodeNode) : null;
+        if (code) {
+          const p = $createParagraphNode();
+          code.insertAfter(p);
+          p.select();
+          sel = $getSelection();
+        }
         // a space between the chip and a word it would touch
         const a = $isRangeSelection(sel) ? sel.anchor : null;
         const prev = a && a.type === "text" ? a.getNode().getTextContent().slice(0, a.offset) : "";

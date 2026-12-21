@@ -113,6 +113,7 @@ export function CiteSelection({ root }: { root: RefObject<HTMLElement | null> })
   const [pick, setPick] = useState<{ cite: Omit<Cite, "comment">; left: number; top: number; below: boolean } | null>(null);
   const [commenting, setCommenting] = useState(false);
   const range = useRef<Range | null>(null);
+  const mine = useRef<HTMLDivElement>(null); // this comment box (a chip's own comment box is another)
   const busy = useRef(false); // the comment box is open: the selection may go, the citation stays
   busy.current = commenting;
 
@@ -169,7 +170,7 @@ export function CiteSelection({ root }: { root: RefObject<HTMLElement | null> })
   useEffect(() => {
     if (!commenting) return;
     const away = (e: MouseEvent) => {
-      const box = document.querySelector<HTMLElement>(".cite-float");
+      const box = mine.current;
       if (!box || box.contains(e.target as Node)) return;
       if (!box.querySelector("textarea")?.value.trim()) { setCommenting(false); setPick(null); range.current = null; }
     };
@@ -200,7 +201,7 @@ export function CiteSelection({ root }: { root: RefObject<HTMLElement | null> })
     let top = pick.below ? pick.top : pick.top + BTN_H - BOX_H;
     top = Math.max(GAP, Math.min(top, window.innerHeight - BOX_H - GAP));
     return createPortal(
-      <div className="cite-float" style={{ left, top, width: BOX_W }}>
+      <div ref={mine} className="cite-float" style={{ left, top, width: BOX_W }}>
         <CommentBox onCancel={close} onSave={(c) => finish(c, false)} onSend={(c) => finish(c, true)} />
       </div>,
       document.body,
