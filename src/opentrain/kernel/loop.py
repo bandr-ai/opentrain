@@ -899,6 +899,24 @@ class Runner:
                             for j in active if j.get("kind") != "subagent" and j["id"] not in gone],
                 **({"cancelled": cancelled, "autonomous_ended": True} if ended else {})}
 
+    async def end_chat(self, sid: str) -> list[dict[str, Any]]:
+        """The person deletes the chat: its turn, its subagents and the jobs it left running stop, since nobody
+        could see or stop them afterwards. A training run ends at its next step and keeps its adapter. Returns the
+        jobs that were stopped."""
+        jobs = self.project.services["jobs"]
+        chats = [sid, *(c["id"] for c in self.store.find("session", parent_id=sid))]
+        await self.stop(sid)
+        stopped = []
+        for s in chats:
+            for j in jobs.list(s, active=True):
+                try:  # a trainer is asked over the network
+                    await asyncio.to_thread(jobs.cancel, j["id"], by="the person, who deleted its chat",
+                                            keep=j.get("kind") == "train", quiet=True)
+                    stopped.append({k: j.get(k) for k in ("id", "kind", "title")})
+                except Exception:  # noqa: BLE001 - one job that cannot be stopped does not keep the rest running
+                    log.exception("could not stop job %s of a deleted chat", j.get("id"))
+        return stopped
+
     async def wait_idle(self, sid: str, timeout: float | None = None) -> None:
         t = self.tasks.get(sid)
         if t and not t.done():

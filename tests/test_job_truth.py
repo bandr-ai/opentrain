@@ -468,3 +468,20 @@ def test_a_file_the_job_writes_counts_as_moving(tmp_path, monkeypatch):
     (out / "ckpt" / "adapter.bin").write_bytes(b"x")
     assert command._wrote(out, None, seen)
     assert not command._wrote(out, None, seen)
+
+
+@pytest.mark.parametrize("breaks", ["classify", "summarize"])
+def test_a_job_whose_ending_cannot_be_read_still_ends_and_wakes_its_chat(env, monkeypatch, breaks):
+    """An error while reading what a job showed left it running forever, or ended with the chat never told."""
+    def boom(*a, **k):
+        raise RuntimeError("broken evidence")
+
+    def work(job):
+        if breaks == "classify":
+            raise ValueError("the work failed")
+        return {"ok": True}
+
+    if breaks == "classify":
+        monkeypatch.setattr("opentrain.kernel.jobs.classify", boom)
+    job = env.jobs.start_local(env.ctx.session_id, "command", "x", work, summarize=boom)
+    assert _wait(env, job["id"])["state"] == ("failed" if breaks == "classify" else "succeeded")

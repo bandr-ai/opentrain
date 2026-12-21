@@ -192,7 +192,9 @@ class Store:
         else:
             cur.execute("DELETE FROM object WHERE kind=? AND id=?", (kind, oid))
             if kind == "session":
-                cur.execute("DELETE FROM object WHERE session_id=?", (oid,))
+                # a job still ending keeps its record until it has: its cost is booked and its adapter kept through it
+                cur.execute("DELETE FROM object WHERE session_id=? AND NOT (kind='job' AND "
+                            "json_extract(data, '$.state') NOT IN ('succeeded', 'failed', 'cancelled'))", (oid,))
 
     # ------------------------------------------------------------------ read
 

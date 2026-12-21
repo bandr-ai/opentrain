@@ -205,6 +205,27 @@ def client_log(jobs: Any, job_id: str) -> Path:
     return jobs.dir / f"{job_id}.out"
 
 
+_KEEP_EXIT = 'bash -lc "$1"; c=$?; printf %s "$c" > "$2.tmp" && mv -f "$2.tmp" "$2"; exit "$c"'
+"""Runs a job's command and writes its exit code beside its output, so how it ended outlives the server that
+started it: only a parent process is told an exit code, and after a restart that parent is gone."""
+
+
+def exit_file(out_file: Path) -> Path:
+    return out_file.with_suffix(".exit")
+
+
+def kept_exit(out_path: str | None) -> tuple[int, float] | None:
+    """``(exit code, when it ended)`` a command job's process left on disk; None when it left none (it still runs,
+    or it was killed before it could)."""
+    if not out_path:
+        return None
+    p = exit_file(Path(out_path))
+    try:
+        return int(p.read_text()), p.stat().st_mtime
+    except (OSError, ValueError):
+        return None
+
+
 def read_new(path: Path, pos: int, line: Callable[[str], None], final: bool = False) -> int:
     """The lines written to ``path`` past ``pos`` (whole lines only, at most 1 MB a read), each to ``line``;
     ``final``: the writer has ended, so everything left, a last line with no newline too. Returns the new position:
@@ -611,13 +632,15 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 # script it runs (`bash run.sh`): SHELLOPTS carries the option to every bash started under it.
                 # SAFE_ENV turns off known crashes (FlashInfer's sampler, hub kernels) unless the user set them.
                 out_file = client_log(_jobs(ctx), job.job_id)
+                exit_file(out_file).unlink(missing_ok=True)
                 with open(out_file, "ab") as out_fh:  # a file, not a pipe: the process outlives a server that dies
-                    proc = subprocess.Popen(wrap(["bash", "-lc", "set -o pipefail; export SHELLOPTS\n" + command]),
-                                            cwd=str(cwd), stdout=out_fh, stderr=subprocess.STDOUT,
+                    proc = subprocess.Popen(wrap(["bash", "-c", _KEEP_EXIT, "job",
+                                                  "set -o pipefail; export SHELLOPTS\n" + command,
+                                                  str(exit_file(out_file))]), cwd=str(cwd), stdout=out_fh, stderr=subprocess.STDOUT,
                                             stdin=subprocess.DEVNULL, start_new_session=True,
                                             env={**SAFE_ENV, **os.environ, "OPENTRAIN_AGENT": ctx.agent.name,
                                                  "OPENTRAIN_JOB": job.job_id, **(env or {})})
-                job.note(pid=proc.pid, out_path=str(out_file), out_pos=0)
+                job.note(pid=proc.pid, out_path=str(out_file), out_pos=0, keeps_exit=True)
                 procs.record(ctx.project.state, proc.pid, owner=job.job_id, what=f"job {job.job_id}: {command}",
                              log_path=str(out_file), resumable=True)
                 out_pos, out_saved, out_seen = 0, time.time(), 0
@@ -1081,13 +1104,19 @@ def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> st
 
 def resume(jobs: Any, j: dict[str, Any]) -> bool:
     """The server restarted while this command job's processes ran on: follow them again under the same job,
-    with its log, its meter and its spend entry, instead of marking it failed."""
+    with its log, its meter and its spend entry, instead of marking it failed. One that ended while the server was
+    down ends as it did, by the exit code it left (``kept_exit``)."""
+    from opentrain.kernel import procs
+
     pid = int(j["pid"])
     try:
         group = os.getpgid(pid) == pid
         alive = _alive(pid, group)
     except ProcessLookupError:
         group, alive = False, False
+    if alive and procs.reused(jobs.project.state, j["id"], pid):  # another program has that pid now: not ours to
+        group, alive = False, False                               # follow, and never ours to stop
+    ours = alive
     if j.get("entry") and j.get("run_key"):
         # OpenTrain's own Modal app runs detached: what it does is asked of Modal, not of its local client (whose
         # output went to the server that is gone)
@@ -1098,7 +1127,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
     workdir = Path(j.get("workdir") or ".")
     # what the command started on a provider bills on after its process ended: keep standing for it
     holding = leaves_remote(j.get("command")) and bool(j.get("cancel_command"))
-    if not alive and not holding:  # it ended while the server was down: booked when it is marked failed
+    if not alive and not holding and kept_exit(j.get("out_path")) is None:  # it ended while the server was down: booked when it is marked failed
         try:  # what the provider says of the apps its output named: a fact on the failed job
             st = remote_state(j.get("command"), jobs.logs(j["id"], 400), j.get("modal_apps") or ())
         except Exception:  # noqa: BLE001 - the job is marked failed either way
@@ -1115,10 +1144,22 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
     out_file = Path(j["out_path"]) if j.get("out_path") else None  # the process's own output, past what was read
 
     def work(job: JobContext) -> Any:
-        job.log(f"the server restarted; following process {pid} again", own=True)
-        job.note(seen={"by": "local process", "at": time.time(), "state": "running",
-                       "said": f"process {pid} is running"})
+        if ours:
+            job.log(f"the server restarted; following process {pid} again", own=True)
+            job.note(seen={"by": "local process", "at": time.time(), "state": "running",
+                           "said": f"process {pid} is running"})
+        else:
+            job.log(f"process {pid} ended while the server was down", own=True)
         prog = _Progress(job, workdir, None, None, None).follow(usd_per_hour=per_hour)
+
+        def up() -> bool:
+            return ours and _alive(pid, group)
+
+        def ended() -> float:
+            """When it ended: when it left its exit code, unless what it started ran on after that."""
+            kept = None if holding else kept_exit(j.get("out_path"))
+            return kept[1] if kept else time.time()
+
         out_pos, out_saved = int(j.get("out_pos") or 0), time.time()
 
         def _line(text: str) -> None:
@@ -1134,7 +1175,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         meter = Meter(j.get("modal_apps") or [])  # its apps' containers still up, from the start Modal gives each
         sampled = 0.0
         try:
-            while _alive(pid, group) or holding:
+            while up() or holding:
                 job.follow_point()
                 out_pos = read_new(out_file, out_pos, _line) if out_file else out_pos
                 if out_file and time.time() - out_saved >= 5:
@@ -1143,7 +1184,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                 if meter.apps and time.time() - sampled >= ModalWatch.EVERY:
                     sampled = time.time()
                     meter.sample()
-                if holding and time.time() - looked >= REMOTE_POLL and not _alive(pid, group):
+                if holding and time.time() - looked >= REMOTE_POLL and not up():
                     looked = time.time()
                     st = remote_state(j.get("command"), jobs.logs(j["id"], 200), j.get("modal_apps") or ())
                     if st and st[1] == "stopped":
@@ -1153,7 +1194,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                     if st:
                         job.note(command_done_at=j.get("command_done_at") or time.time())
                         _remote_up(job, f"Modal app {st[0]} ({st[1]})", time.time() - t0, j.get("cancel_command"))
-                if _alive(pid, group):  # a finished command whose app is still up is not running late
+                if up():  # a finished command whose app is still up is not running late
                     _late(job, j.get("expected_minutes"), time.time() - t0,
                           bool(estimate or per_hour or j.get("cost_command")))
                 if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
@@ -1163,7 +1204,8 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                     try:
                         cancel_remote(j.get("cancel_command"), workdir, job.log)
                     finally:
-                        _stop(pid, group)
+                        if up():
+                            _stop(pid, group)
                     raise JobCancelled()
                 if log_file:
                     pos = _tail_file(log_file, pos, job, prog, project)
@@ -1173,8 +1215,6 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                 _tail_file(log_file, pos, job, prog, project)
             if out_file:
                 job.note(out_pos=read_new(out_file, out_pos, _line, final=True))
-            from opentrain.kernel import procs
-
             procs.forget_owner(project.state, j["id"])
             prog.tick()
         finally:
@@ -1184,13 +1224,25 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
             spent = 0.0
             if j.get("reservation") or meter.apps:  # paid, or it started Modal apps
                 spent, _, _ = cost.book(project, j["id"], metered=cost.metered(meter.reading() if meter.apps else None),
-                                        accrued=cost.accrued(j, time.time(), "to its end, followed after a restart"))
-        return {"exit": None, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
+                                        accrued=cost.accrued(j, ended(), "to its end, followed after a restart"))
+        code = (kept_exit(j.get("out_path")) or (None, 0.0))[0]
+        from opentrain.kernel.failures import crash_in_log
+
+        crash = None if code else crash_in_log(jobs.logs(j["id"], 80))
+        # it writes its exit code last, whatever the code: with none, it was killed
+        killed = code is None and bool(j.get("keeps_exit")) and not remote
+        if code or crash or killed:
+            why = (f"exit code {code}" if code else f"the log ends in a crash: {crash}" if crash else
+                   "the process was killed before it could finish (it left no exit code)")
+            raise RuntimeError(_with_report(f"{why}. Last log lines:\n" + "\n".join(jobs.logs(j["id"], TAIL)),
+                                            jobs.get(j["id"]), workdir, project))
+        return {"exit": code, "seconds": round(ended() - t0, 1), "cost_usd": spent or None,
                 **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
 
     def summary(r: Any) -> str:
         head = (_ended_remote(r["remote"], r["seconds"]) if r.get("remote") else
-                f"The process ended after {r['seconds']:.0f}s")
+                (f"Exit code {r['exit']}" if r.get("exit") is not None else "The process ended")
+                + f" after {r['seconds']:.0f}s")
         return _with_report(f"{head} (followed again after a server restart). Last log lines:\n"
                             + "\n".join(jobs.logs(j["id"], TAIL)), jobs.get(j["id"]), workdir, project)
 

@@ -28,6 +28,15 @@ says so here.
   ended the agent's turn after six checks of a running job are gone. When to look at a running job is the
   agent's call; a call that returns the same result again and again still ends the turn.
 
+### A job ends as its work did, also across a restart
+- A command job keeps its exit code on disk. After a server restart a crashed one is recorded as failed (it was
+  recorded as succeeded), and one that finished while the server was down is recorded with how it finished (it was
+  recorded as failed).
+- A process id that now belongs to another program is not followed, and never stopped, after a restart.
+- An error while reading what a job showed no longer leaves it running forever or its chat never told.
+- Deleting a chat stops the jobs it left running, which nothing could show or stop afterwards. A training run ends at
+  its next step and keeps its adapter.
+
 ### Data steps say what they did; judge a model on your own evaluation set
 - The default data recipe for a dataset (`clean`) is now exact duplicates, overlap with held-out rows and
   malformed rows out. `near_dedup` is still there to add; it now leaves out the template rows share (an

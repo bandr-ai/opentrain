@@ -642,9 +642,10 @@ async def delete_session(request: web.Request):
     sid = request.match_info["sid"]
     s = p.session(sid)
     run_id = ((s or {}).get("metadata") or {}).get("run_id")
+    stopped = await p.services["runner"].end_chat(sid) if s and "runner" in p.services else []
     p.store.delete("session", sid)
     gone = forget_run(p.state, run_id, sid)  # its pages and training-set drafts; shared data stays
-    return ok({"deleted": sid, **gone})
+    return ok({"deleted": sid, "stopped": stopped, **gone})
 
 
 @routes.get("/api/session/{sid}/message")
