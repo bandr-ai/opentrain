@@ -28,6 +28,9 @@ weights are yours.
 sampling, distillation and RL on a Mac or your own GPU, then your model served there as an
 OpenAI-compatible endpoint. Reach for a cloud GPU only when the model outgrows your machine.
 
+**Use the subscription you already have.** The agent runs on your Claude plan through Claude Code, or your
+ChatGPT plan through Codex, or your Cursor plan. Sign in once and there is no API key to set up and no per-token bill.
+
 The headline use: **your own coding model**, trained on your repos and your coding agent's sessions,
 with your repos' tests as the reward. The same loop works for any task with data or a way to check an
 answer.
@@ -50,9 +53,17 @@ make Qwen3.5-4B better at answering our support tickets
 here is my data: tickets.csv, find the cheapest model that handles it
 ```
 
-**You need:** [uv](https://docs.astral.sh/uv/), and Claude Code signed in (or an Anthropic, OpenAI,
-OpenRouter, Together, Groq or Fireworks key, or a local model) to run the agent. No Node: the app comes
-built.
+**You need:** [uv](https://docs.astral.sh/uv/) and one way to run the agent. No Node: the app comes built.
+
+| To run the agent | Set up | Billed to |
+| --- | --- | --- |
+| **Claude subscription** | [Claude Code](https://claude.com/claude-code): run `claude` once and sign in | Your plan's usage limits |
+| **ChatGPT subscription** | [Codex](https://github.com/openai/codex): run `codex login`, then pick a Codex model in the chat | Your plan's usage limits |
+| **Cursor subscription** | Cursor's command-line agent, signed in, then pick a Cursor model in the chat | Your plan's usage limits |
+| **API key** | Anthropic, OpenAI, OpenRouter, Together, Groq or Fireworks, in Settings | Per token |
+| **Local model** | Any OpenAI-compatible server, in Settings | Nothing |
+
+Cloud GPU time is separate, billed by the provider you pick. Training on your own machine costs nothing extra.
 
 <details>
 <summary>Install it as a command, or run it with no app</summary>
