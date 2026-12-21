@@ -277,12 +277,3 @@ def test_run_doctor_reads_a_chats_jobs_and_attempts(tmp_path, monkeypatch):
     assert found[0] == "setup_broken" and "out_of_tokens" in found and "within_noise" in found
     assert out["next_change"].startswith("Fix the serving")
     assert "run_doctor" in {t.name for t in train.tools()}
-
-
-def test_a_version_that_is_not_better_points_to_the_doctor_first(monkeypatch):
-    from opentrain.kernel.tools import train
-    from opentrain.web import api
-
-    monkeypatch.setattr(api, "version_scores", lambda state, v: {"t1": {"passed": True}})
-    msg = train._next_after_score(None, "v1", {"per_task": [{"task_id": "t1", "passed": False}]})
-    assert msg.index("run_doctor") < msg.index("recipe_design")

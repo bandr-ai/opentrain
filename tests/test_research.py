@@ -110,7 +110,7 @@ def test_paper_read_refuses_what_it_cannot_read():
         research_search(None, ["x"], sources=["google"])
 
 
-def test_a_trained_version_that_does_not_beat_the_base_points_to_research(monkeypatch):
+def test_a_scored_version_states_the_base_and_itself_on_shared_tasks_and_no_next_step(monkeypatch):
     from opentrain.kernel.tools import train
     from opentrain.web import api
 
@@ -118,11 +118,11 @@ def test_a_trained_version_that_does_not_beat_the_base_points_to_research(monkey
     monkeypatch.setattr(api, "version_scores", lambda state, v: base)
     flat = {"per_task": [{"task_id": "t1", "passed": True}, {"task_id": "t2", "passed": False},
                          {"task_id": "t3", "passed": False}]}
-    msg = train._next_after_score(None, "v1", flat)
-    assert "not better" in msg and "recipe_design" in msg
-    better = {"per_task": [{"task_id": "t1", "passed": True}, {"task_id": "t2", "passed": True},
-                           {"task_id": "t3", "passed": False}]}
-    assert "version_propose v1" in train._next_after_score(None, "v1", better)
+    msg = train._against_base(None, "v1", flat)
+    assert msg == "On the 3 tasks both were graded on: base 1/3, v1 1/3."
+    for word in ("Next", "not better", "recipe_design", "run_doctor", "version_propose"):
+        assert word not in msg
+    assert train._against_base(None, "base", flat) == ""
 
 
 def test_a_query_that_repeats_a_sealed_task_is_caught_and_an_endpoint_error_keeps_only_its_head():

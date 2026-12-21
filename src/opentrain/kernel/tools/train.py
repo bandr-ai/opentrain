@@ -367,8 +367,7 @@ def _sft_ready_alongside(ctx: ToolContext) -> str:
         if step is None:
             return ""
         return (f"\n\nAlso ready now, and it does not wait for this job: the plan step \"{step.get('label')}\". SFT "
-                "on the person's imported sessions needs no tasks and no score. Start it in this same turn "
-                "(data_build if the training set is not built, then job_start), then end your turn.")
+                "on the person's imported sessions needs no tasks and no score.")
     except Exception:  # noqa: BLE001 - a hint, never a reason to fail the call that started a job
         return ""
 
@@ -692,13 +691,11 @@ def model_search(ctx: ToolContext, query: str = "", trainer: str | None = None, 
                         "ids): often a fine-tune built for this very task; its base_model is what it was built on.")
     if any(m.get("kind") == "unknown" for m in out):
         res["note"] += (" kind: unknown is a repo whose lineage neither the Hub's tags nor its weights settle: a "
-                        "re-saved copy and a release its org builds nothing on look alike there. Judge by author, "
-                        "downloads, likes, gated and created, and check its card before relying on one.")
+                        "re-saved copy and a release its org builds nothing on look alike there.")
     if any(m.get("kind") == "mirror" for m in out):
         res["note"] += " kind: mirror holds the very weights of `of`, uploaded earlier: prefer `of`."
     if failed:
-        res["note"] += (" Not searched: " + "; ".join(failed) + ", so models listed only there are missing: search "
-                        "again before concluding a model is not on the Hub.")
+        res["note"] += (" Not searched: " + "; ".join(failed) + ", so models listed only there are missing.")
     from opentrain.kernel.tools.research import note_links
 
     note_links(ctx, res)  # a model found here is one a recipe may cite
@@ -1265,10 +1262,9 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
         cost = f" About ${r['gpu_cost_usd']:.2f} of GPU time." if r.get("gpu_cost_usd") else ""
         warn = ""
         if r["passed"] == 0 and r.get("no_edits") == r["attempts"]:
-            warn = (" No attempt changed any file: that points at the setup (how attempts ended, the model's "
-                    "settings), not at the model's coding. Read one with attempt_show before going on.")
+            warn = " No attempt changed any file."
         elif r["passed"] == 0:
-            warn = " Nothing passed: read a failed attempt with attempt_show before deciding why."
+            warn = " Nothing passed."
         unknown = f"; {r['no_record']} left no record of what they did" if r.get("no_record") else ""
         nxt = " Passes can become training data with data_build." if r["passed"] else ""
         if r.get("mixed") and teacher != "frontier":  # what an RL update learns from
@@ -1437,8 +1433,7 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
         said = (f" Defaulted, not chosen: {', '.join(f'{k} {v:g}' for k, v in out['defaulted'].items())}."
                 if out.get("defaulted") else "")
         return (f"Registered {out['version']}: one RL update from {out['trained_on']} of {out['attempts']} attempts in "
-                f"{sample} (from {out['from']}, {out['updates']} small updates).{said} Score it, or sample it "
-                f"(sample_run teacher={out['version']}) and update again from that batch.")
+                f"{sample} (from {out['from']}, {out['updates']} small updates).{said}")
 
     job = _jobs(ctx).start_local(ctx.session_id, "train", f"RL update from {sample}", work,
                                  run_id=srv.run.run_id, summarize=summary)
@@ -2243,11 +2238,10 @@ def evaluate_in_process(state: Path, version: str, run_id: str | None, job: JobC
     return result
 
 
-def _next_after_score(state: Any, version: str, r: dict) -> str:
-    """What a score means for the next step: a trained version that does not beat the base is a failure to
-    research (after ruling out the setup), not a version to propose."""
+def _against_base(state: Any, version: str, r: dict) -> str:
+    """The base's and this version's passes on the tasks both were graded on, as a fact ("" for the base itself)."""
     if version == "base":
-        return "Next: train, then score the trained version on the same tasks."
+        return ""
     try:
         from opentrain.web.api import version_scores
 
@@ -2257,13 +2251,9 @@ def _next_after_score(state: Any, version: str, r: dict) -> str:
     mine = {t["task_id"]: t["passed"] for t in r.get("per_task", []) if t.get("graded", True)}
     both = [t for t in mine if t in base and base[t].get("graded", True)]
     if not both:
-        return f"Next: score the base on the same tasks to compare, then eval_comparison {version}."
+        return "The base has no score on these tasks."
     pa, pb = sum(1 for t in both if base[t]["passed"]), sum(1 for t in both if mine[t])
-    if pb > pa:
-        return f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}. Next: eval_comparison, version_propose {version}."
-    return (f"Base {pa}/{len(both)} → {version} {pb}/{len(both)}: not better. Next: eval_comparison, then run_doctor "
-            f"(version {version}) to rule out the setup, the format, the token budget and noise; only when it finds none of "
-            "those, recipe_design with tried before the next run.")
+    return f"On the {len(both)} tasks both were graded on: base {pa}/{len(both)}, {version} {pb}/{len(both)}."
 
 
 def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
@@ -2309,7 +2299,7 @@ def eval_request(ctx: ToolContext, version: str, where: str = "auto") -> ToolRes
         failed = [t["task_id"] for t in r.get("per_task", []) if not t["passed"]]
         head = (f"{version}: {r.get('passed')}/{r.get('tasks')} held-out tasks passed, median "
                 f"{r.get('median_seconds')}s. Failed ids: {', '.join(failed[:20]) or 'none'}. ")
-        return head + _next_after_score(state, version, r)
+        return head + _against_base(state, version, r)
 
     job = _jobs(ctx).start_local(ctx.session_id, "eval", f"score {version} on held-out", work,
                                  run_id=srv.run.run_id, summarize=summary)
@@ -2438,8 +2428,7 @@ def tools() -> list[Tool]:
     T = lambda *a, **k: Tool(*a, group="train", **k)  # noqa: E731
     return [
         T("status", "Policy (Trainfile), spend (this chat and the project), task counts, what is live, recent "
-          "versions and running jobs. "
-          "Call this first.", S(), status),
+          "versions and running jobs.", S(), status),
         T("init", "Write a Trainfile for this project (only when none exists and the person wants one; nothing "
           "needs one). Pass only what they chose. Paid work still waits for the person's go-ahead on the plan.",
           S({"goal": {"type": "string", "description": "only for the command line's built-in recipes (speed, fix, "
@@ -2449,7 +2438,7 @@ def tools() -> list[Tool]:
         T("goal_set", "Record this chat's goal: what the model should get better at, in the user's words. Each chat "
           "has its own goal; the Trainfile (trainer, limits) is shared by the project and has none.",
           S({"goal": {"type": "string"}}, ["goal"]), goal_set, title=lambda a: a["goal"][:60], changes_state=True),
-        T("problem_report", "Report a problem with OpenTrain or its environment, then carry on. For example a tool that "
+        T("problem_report", "Report a problem with OpenTrain or its environment. For example a tool that "
           "fails without saying why, a description that does not say what a call needs, a credential that does "
           "not work, a job or eval result that looks wrong.",
           S({"kind": {"type": "string", "enum": list(PROBLEMS)},
@@ -2686,9 +2675,7 @@ def tools() -> list[Tool]:
         T("rl_update", "Job: one RL update from one batch of the model's own attempts (`sample`: a sample_run job id), "
           "trainer modal or tinker. Each attempt scores 1 passed / 0 not by its task's tests, less its task's mean; "
           "tasks whose attempts all agree carry no signal. The update starts from the model that made the attempts "
-          "(the base, or that version with its optimizer) and is registered as a new version. You drive the rounds: "
-          "sample the tasks the model solves sometimes, update, sample the new version, update again, and stop when "
-          "its pass rate or a held-out score stops rising. updates: small optimizer steps, a task's attempts together "
+          "(the base, or that version with its optimizer) and is registered as a new version. updates: small optimizer steps, a task's attempts together "
           "(default one per task); from a fresh optimizer they ramp up (warmup: over this many, 0 for none). learning_rate: 4e-5 unless set (reported as defaulted). "
           "timeouts: an attempt that ran out of time counts as a fail (fail, default: stalling to the cap is "
           "penalised) or is left out (skip: the cap is tight for the task), for all or per task {task_id: fail|skip, "
@@ -2703,8 +2690,7 @@ def tools() -> list[Tool]:
           rl_update, permission=lambda a: []),
         T("attempt_show", "One saved attempt on a training task (the last, or `index`). It shows passed or not, how it ended "
           "(finished, stopped, out_of_tokens, max_steps, timed_out, model_error, crashed), the error, its settings, "
-          "the patch and its last steps. Read one whenever attempts fail and the reason is not plain from the "
-          "counts, before you say why they failed.",
+          "the patch and its last steps.",
           S({"task_id": {"type": "string"}, "index": {"type": "integer"}}, ["task_id"]), attempt_show, verbatim=True),
         T("recipe_set", "Write this run's recipes as you mean them: `data` (what the training set is made of and "
           "why) and/or `training` (how the model learns). data: a short name, the sources, what is left out and "
@@ -2734,7 +2720,7 @@ def tools() -> list[Tool]:
           "{filters: [dedup, decontaminate, drop_tool_loops, max_turns:N, max_chars:N, edits_only], "
           "mix: {attempts: w, traces: w, public: w}, upsample, traces: {min_score, top}, seed}; default filters dedup, "
           "decontaminate, drop_tool_loops, max_turns:80. The result says what each step dropped and why, and the "
-          "recipe's hash: change one thing between runs and compare.",
+          "recipe's hash.",
           S({"task_ids": ids, "traces": {"type": "string", "enum": ["auto", "all", "themes", "none"]},
              "recipe": {"type": "object", "properties": {"preset": {"type": "string", "enum": list(PRESETS)},
                                                          "filters": {"type": "array", "items": {"type": "string"}},
