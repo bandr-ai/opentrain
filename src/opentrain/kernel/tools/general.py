@@ -42,9 +42,11 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
     from opentrain.kernel.tools.command import paid_launch
 
     if launch := paid_launch(command):  # billed work runs, but where it is priced, approved and counted
-        raise ToolError(f"`{launch}` starts work a provider bills. Run it with `run command` (cost_usd and "
-                        "expected_minutes, or cost_command), so it is a plan step the person approved, its spend is "
-                        "counted and it can be stopped; the shell is for free work")
+        raise ToolError(f"`{launch}` starts work a provider bills, so nothing in this call ran. Run it with `run "
+                        "command` (cost_usd and expected_minutes, or cost_command), so it is a plan step the person "
+                        "approved, its spend is counted and it can be stopped; the shell is for free work. Give it "
+                        "this whole command as it is: the steps before and after the launch (a cd, an eval) run in "
+                        "the same job, in order")
     from opentrain.kernel.tools.paths import OWN_SOURCE, writes_own_source
 
     if writes_own_source(ctx.project, f"{cwd.resolve()} {command}", cwd):

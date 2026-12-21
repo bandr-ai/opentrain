@@ -79,8 +79,9 @@ def _params(req: Request) -> dict[str, Any]:
         system.append({"type": "text", "text": per_chat})
     kwargs: dict[str, Any] = {"model": req.model, "max_tokens": max(req.max_tokens, 16_000),
                               "system": system,
-                              "messages": _messages(req),
-                              "thinking": {"type": "adaptive", "display": "summarized"}}
+                              "messages": _messages(req)}
+    if not req.reasoning:  # a request that asks for little thinking (a chat's summary) is sent without it
+        kwargs["thinking"] = {"type": "adaptive", "display": "summarized"}
     if tools:
         kwargs["tools"] = tools
         if req.tool_choice == "none":

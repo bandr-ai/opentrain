@@ -51,6 +51,15 @@ def test_what_the_recipe_proposes_is_an_item_and_unsupported_fields_are_not_run(
     assert "all the" not in worklist.SHIP_DETAIL.lower()  # the delivery step prescribes no method or data share
     lines = worklist.report_lines(p, "ses_a")
     assert lines[0] == "Delivered: nothing scored; delivery step not done: not started"
+    # the chat's own eval script scored the model: said as self-scored, not "nothing scored"
+    from opentrain.evals.frozen import record_self_scored
+
+    record_self_scored(p.state, "job_9", ['{"metric": "pass@1", "value": 0.61, "higher_is_better": true}'],
+                       session_id="ses_a")
+    record_self_scored(p.state, "job_0", ['{"metric": "pass@1", "value": 0.2}'], session_id="ses_other")
+    first = worklist.report_lines(p, "ses_a")[0]
+    assert first.startswith("Delivered: no recorded score; self-scored by its own scripts (not frozen): "
+                            "pass@1 0.61 (job job_9)") and "job_0" not in first
     assert "w1 Main plan: sft on org/base: not done" in lines[2]
     assert any("not_run (unsupported: training.reward)" in ln for ln in lines)
 

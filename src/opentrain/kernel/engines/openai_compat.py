@@ -69,6 +69,8 @@ class OpenAICompatProvider:
         self.id, self.base_url, self.api_key = id, base_url.rstrip("/"), api_key
         self.blind: set[str] = set()
         """Models that refused an image: they get the description only from then on."""
+        self.no_effort: set[str] = set()
+        """Models that refused a reasoning-effort setting: it is left out for them from then on."""
         self.headers = {"Content-Type": "application/json", **(headers or {})}
         if api_key:
             self.headers["Authorization"] = f"Bearer {api_key}"
@@ -84,6 +86,8 @@ class OpenAICompatProvider:
             body["tools"] = [{"type": "function", "function": {"name": t.name, "description": t.description,
                                                                "parameters": t.schema}} for t in req.tools]
             body["tool_choice"] = "none" if req.tool_choice == "none" else "auto"
+        if req.reasoning and req.model not in self.no_effort:
+            body["reasoning_effort"] = req.reasoning
         headers = dict(self.headers)
         if req.session:
             body["user"] = req.session
@@ -107,6 +111,17 @@ class OpenAICompatProvider:
                     r.release()
                     self.blind.add(req.model)
                     body, headers = self.request(req, pictures=False)
+                    r = await s.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
+                if "reasoning_effort" in body and r.status in (400, 422):
+                    # Only an error that names the setting means the model takes none: send again without it and
+                    # remember. Any other 400 (too long a context, a bad message) is surfaced as it is.
+                    text = (await r.text())[:500]
+                    r.release()
+                    if "reasoning" not in text.lower():
+                        raise ProviderError(f"{self.id} HTTP {r.status}: {text}", retryable=r.status in RETRY,
+                                            status=r.status)
+                    self.no_effort.add(req.model)
+                    body, headers = self.request(req, pictures=req.model not in self.blind)
                     r = await s.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
                 async with r:
                     if r.status >= 400:

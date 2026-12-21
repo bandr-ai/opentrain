@@ -284,6 +284,39 @@ def measured_cost(cost_usd: Any, usd_per_hour: Any, expected_minutes: Any, secon
     return round(float(cost_usd or 0.0), 4), "its estimate (no rate to measure it by)"
 
 
+WROTE_EVERY = 30.0
+"""Seconds between looks at the files a running job writes."""
+
+
+def _wrote(out: Path, log_file: Path | None, seen: dict[str, float], limit: int = 2000) -> bool:
+    """Whether the job's output folder or its log file changed since the last look (at most every
+    ``WROTE_EVERY`` seconds, and at most ``limit`` files read). ``seen`` keeps the last look and the newest time."""
+    now = time.time()
+    if now - seen.get("looked", 0.0) < WROTE_EVERY:
+        return False
+    seen["looked"] = now
+    newest, n = 0.0, 0
+    for path in [p for p in (log_file,) if p is not None] + [out]:
+        try:
+            if path.is_file():
+                newest = max(newest, path.stat().st_mtime)
+                continue
+            for root, _dirs, files in os.walk(path):
+                for f in files:
+                    n += 1
+                    if n > limit:
+                        break
+                    try:
+                        newest = max(newest, os.stat(os.path.join(root, f)).st_mtime)
+                    except OSError:
+                        pass
+        except OSError:
+            continue
+    moved = "newest" in seen and newest > seen["newest"]
+    seen["newest"] = max(newest, seen.get("newest", 0.0))
+    return moved
+
+
 def _billed_seconds(t0: float, done_at: float | None, busy_at_done: float, watch: ModalWatch | None) -> float:
     """The seconds a finished job is booked for: while its command ran, all of them; after it finished (what it
     left on the provider was held), only those its apps had containers running, when its watch saw them (a deployed
@@ -434,6 +467,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         remote: tuple[str, str] | None = None
         done_at: float | None = None
         busy_at_done = 0.0
+        wrote: dict[str, float] = {}
 
         def _cancel(pid: int, group: bool) -> None:
             try:
@@ -448,6 +482,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             _bill()
             if watch is not None:
                 watch.check()
+            if _wrote(local_out, log_file, wrote):
+                job.touch()  # a save or a file it writes is the job moving, with or without output
             if done_at is None:  # once the command finished, it is not running late: what it left up is said apart
                 _late(job, expected_minutes, time.time() - t0)
             if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
@@ -468,9 +504,19 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 job.note(pid=proc.pid)
 
                 def pump() -> None:
+                    """The command's output, line by line. Any output counts as the job moving, also a
+                    progress bar redrawn in place (``\\r``, no new line) that gives no whole line for minutes."""
                     assert proc.stdout is not None
-                    for raw in proc.stdout:
-                        line = raw.decode(errors="replace").rstrip("\n")
+                    buf = b""
+                    while chunk := proc.stdout.read1(1 << 16):
+                        job.touch()
+                        *whole, buf = (buf + chunk).split(b"\n")
+                        for raw in whole:
+                            line = raw.decode(errors="replace")
+                            job.log(line)
+                            prog.line(line)
+                    if buf:
+                        line = buf.decode(errors="replace")
                         job.log(line)
                         prog.line(line)
 

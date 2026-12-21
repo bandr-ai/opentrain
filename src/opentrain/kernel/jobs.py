@@ -87,6 +87,13 @@ class JobContext:
             self._observed[row["id"]] = state
         self.note(experiment=value)
 
+    def touch(self) -> None:
+        """The work showed a sign of life (output that is not a whole line yet, such as a progress bar redrawn
+        in place, or a file it wrote): it is not quiet."""
+        moved = getattr(self.jobs, "moved", {})
+        if self.job_id in moved:
+            moved[self.job_id] = time.time()
+
     def progress(self, fraction: float | None = None, detail: str | None = None) -> None:
         patch: dict[str, Any] = {}
         if fraction is not None:
