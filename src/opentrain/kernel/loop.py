@@ -493,7 +493,7 @@ class Runner:
         turn.idle = turn.idle + 1 if self._declined(turn) else 0
         if turn.idle >= autonomy.TIMED_IDLE:
             return False
-        text = autonomy.KEEP_GOING.format(left=autonomy.say_left(left))
+        text = autonomy.KEEP_GOING  # never a countdown: the limit the person set is in the prompt
         try:
             from opentrain.kernel import worklist
 
@@ -608,8 +608,7 @@ class Runner:
         from opentrain.kernel import autonomy
 
         if self._timed_root(sid) and (autonomy.time_left(self.project, sid) or 0) > 0 and not self._pending(sid):
-            left = autonomy.time_left(self.project, sid) or 0
-            self.store.create("inbox", {"session_id": sid, "text": autonomy.KEEP_GOING.format(left=autonomy.say_left(left)),
+            self.store.create("inbox", {"session_id": sid, "text": autonomy.KEEP_GOING,
                                         "delivery": "queue", "status": "pending", "synthetic": True, "hidden": True,
                                         "files": [], "time": {"created": _now()}})
 

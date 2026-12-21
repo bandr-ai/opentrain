@@ -338,3 +338,42 @@ def test_a_target_over_the_base_is_read_against_the_base_on_the_same_final_and_m
     _final(monkeypatch, [("asr", "speech", {"v1": _score("e_w", 0.1, value=0.1, **wer)})],
            {"e_w": {"id": "e_w", "summary": {"mean_score": 0.1, "value": 0.1, **wer}}})
     assert autonomy.target_check(p, sid) is None
+
+
+def test_plan_end_in_a_timed_run_is_the_agents_call(live):
+    """The agent decides whether a timed run is worth going on with: `plan end` ends it as in any chat, and the
+    prompt gives it the limit the person set (never a countdown) to judge by."""
+    timed = {"metadata": {"autonomous": True, "auto_minutes": 120}}
+    turns = [[{"tool": "plan_end", "input": {"reason": "nothing more to try"}}], ["done"], ["unused"]]
+    c, s = _session(live, "w40", turns, **timed)
+    _run(c, s["id"], "go")
+    end = next(t for t in _calls(c, s["id"]) if t["name"] == "plan_end")
+    assert end["state"] == "completed"
+    p = live.hub.project(live.proj)
+    assert worklist.ended(p, s["id"])["reason"] == "nothing more to try"
+    assert p.services["runner"]._run_ended(s["id"])
+    assert "The person gave this run 2 hours" in autonomy.system(p, s["id"])
+
+
+def test_a_timed_runs_agent_is_never_shown_the_clock(live):
+    """No deadline in the system prompt, no time left in the state line, the reminder or the budget line; the
+    untimed run's state line still has the time."""
+    import time
+
+    from opentrain.kernel import turn_state, walls
+
+    until = time.time() + 3600
+    c, s = _session(live, "w42", [["x"]], metadata={"autonomous": True, "auto_minutes": 60, "auto_until": until})
+    p = live.hub.project(live.proj)
+    said = autonomy.system(p, s["id"])
+    assert "you get no countdown" in said and time.strftime("%H:%M", time.gmtime(until)) not in said
+    assert "The person gave this run 1 hour" in said  # the limit they set is known, its countdown is not
+    assert "date -u" not in said
+    assert [autonomy.say_limit(m) for m in (90, 120, 240, 1)] == ["90 minutes", "2 hours", "4 hours", "1 minute"]
+    line = turn_state.turn_state(p, s["id"])
+    assert line.startswith("[Now: state") and " UTC" not in line and "time limit" not in line
+    assert "left" not in walls._budget(p, s["id"]).split(";")[-1]
+    assert not any(ch.isdigit() for ch in autonomy.KEEP_GOING)
+    c2, u = _session(live, "w43", [["x"]], **AUTO)
+    assert autonomy.system(p, u["id"]) == autonomy.SYSTEM
+    assert " UTC" in turn_state.turn_state(p, u["id"])

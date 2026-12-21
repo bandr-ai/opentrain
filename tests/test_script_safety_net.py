@@ -295,7 +295,7 @@ def test_a_failed_script_job_carries_its_report(live):
 # ------------------------------------------------------------------ time and money left in every turn
 
 
-def test_state_line_says_time_and_money_left_only_under_a_limit(tmp_path):
+def test_state_line_says_money_left_only_under_a_limit_and_never_the_time_of_a_timed_run(tmp_path):
     from opentrain.kernel.spend import set_limit
     from opentrain.kernel.turn_state import turn_state
 
@@ -307,10 +307,10 @@ def test_state_line_says_time_and_money_left_only_under_a_limit(tmp_path):
                                                  "auto_until": time.time() + 90 * 60, "run_id": "r1"}})
     set_limit(p.state, "r1", 25.0)
     line = turn_state(p, sid)
-    assert "1 hour 29 minutes left of the time limit" in line or "1 hour 30 minutes left" in line
+    assert "minutes" not in line and "time limit" not in line and " UTC" not in line  # a timed run: no clock
     assert "$25.00 left of the $25.00 spend limit the person set" in line
     p.store.update("session", sid, {"metadata": {"auto_until": time.time() - 5}})
-    assert "time up" in turn_state(p, sid)
+    assert "time up" not in turn_state(p, sid)
 
 
 # ------------------------------------------------------------------ OpenTrain says what it left out

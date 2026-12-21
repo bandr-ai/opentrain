@@ -2057,7 +2057,29 @@ def jobs_list(ctx: ToolContext, active_only: bool = False) -> Any:
                                    "error")} for j in _jobs(ctx).list(active=active_only)[:20]]
 
 
+RUNNING_NOTE = ("Still running. Its result wakes you with its report when it ends, so there is no need to check it "
+                "again to wait for it: meanwhile do other work, or end your turn.")
+
+
+def _woken(ctx: ToolContext) -> bool:
+    """A job's end wakes this chat with its report (not so for an outside agent, which waits with job_wait)."""
+    try:
+        from opentrain.kernel.plan import root_session
+
+        return not (ctx.project.session(root_session(ctx.project, ctx.session_id)).get("metadata") or {}).get("outside")
+    except Exception:  # noqa: BLE001 - unknown: say nothing about waking
+        return False
+
+
 def job_status(ctx: ToolContext, job_id: str) -> Any:
+    """One job as it stands; for a running job, the fact that its result wakes the chat when it ends."""
+    out = _job_view(ctx, job_id)
+    if out.get("state") not in ("succeeded", "failed", "cancelled") and _woken(ctx):
+        out = {**out, "note": RUNNING_NOTE}
+    return out
+
+
+def _job_view(ctx: ToolContext, job_id: str) -> dict[str, Any]:
     j = _jobs(ctx).get(job_id)
     if j.get("backend_job") and j["state"] not in ("succeeded", "failed", "cancelled"):
         _jobs(ctx).refresh(job_id)
@@ -2108,7 +2130,7 @@ async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
     For agents outside OpenTrain, which get no reminder when a job ends."""
     end = time.time() + max(5, min(int(timeout), 900))
     while True:
-        j = await asyncio.to_thread(job_status, ctx, job_id)
+        j = await asyncio.to_thread(_job_view, ctx, job_id)
         if j["state"] in ("succeeded", "failed", "cancelled") or time.time() >= end or ctx.abort.is_set():
             return {**j, "waited": "finished" if j["state"] != "running" else "timed out; call job_wait again"}
         await asyncio.sleep(3)
@@ -2719,7 +2741,8 @@ def tools() -> list[Tool]:
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
-        T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),
+        T("job_status", "One job's state, progress, cost and result. A running job's result wakes you with its "
+          "report when it ends.", S({"job_id": {"type": "string"}}, ["job_id"]),
           job_status),
         T("job_charts", "Choose which of a training job's charts the person sees, and why. job_status lists every "
           "series the job reports (loss, reward, val_loss, kl, signal, length, solved, kept, or a script's own "
