@@ -607,7 +607,8 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
             code, log = _execute(_harbor(*args, env=env), work, limit, sealed=sealed, say=say, trials_dir=work / job / "trials",
                                  extra_secret=os.environ.get(api_key_env or "", ""), secrets_env=secrets_env,
                                  per_trial=per_trial + OVERDUE_GRACE if env == "docker" else None,
-                                 agent_seconds=agent_cap if env == "docker" and agent == "pi" else None)
+                                 agent_seconds=agent_cap if env == "docker" and agent == "pi" else None,
+                                 on_event=watch.saw)
     except BaseException:
         from opentrain.kernel.progress import cancelled
 
@@ -685,8 +686,10 @@ def prove(folders: list[Path], *, env: str = "docker", work: Path, concurrent: i
 
 def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = False, say=None, extra_secret: str = "",
              trials_dir: Path | None = None, per_trial: float | None = None,
-             agent_seconds: float | None = None, secrets_env: dict[str, str] | None = None) -> tuple[int, str]:
-    """Drain both pipes continuously; use lifecycle hooks, never log keywords, for stages."""
+             agent_seconds: float | None = None, secrets_env: dict[str, str] | None = None,
+             on_event: Any = None) -> tuple[int, str]:
+    """Drain both pipes continuously; use lifecycle hooks, never log keywords, for stages. ``on_event``: called
+    with each signed lifecycle record as it arrives (the server-load watch starts at the first agent-start)."""
     from opentrain.kernel.progress import check, event
     from opentrain.kernel.progress import say as report
 
@@ -761,6 +764,8 @@ def _execute(command: list[str], work: Path, limit: float, *, sealed: bool = Fal
                             watch.track(record)
                         record.pop("name", None)
                         event(record)
+                        if on_event is not None:
+                            on_event(record)
                 except (KeyError, ValueError, TypeError):
                     pass
                 continue

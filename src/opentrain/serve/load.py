@@ -4,9 +4,10 @@ vLLM serves Prometheus metrics at ``/metrics`` beside its OpenAI routes (``--api
 readings a little apart give rates: output and prompt tokens per second, and the share of prompt tokens the prefix
 cache served. These are facts for the agent (``job_status``, the first-wave wake-up); nothing here decides anything.
 
-Only a job that is sending the server attempts reads it (``Watch`` runs while Harbor runs), so a reading never
-starts a server that has scaled to zero. A server with no such page (a hosted API, a local proxy) gives no reading
-and is not asked again.
+Only a job whose attempts are working reads it: ``Watch`` starts reading at the first attempt's agent start and
+stops when Harbor ends, so a reading never starts a server that has scaled to zero. A server that answers with no
+such page (a hosted API, a local proxy) is not asked again; one that does not answer (a network blip, a restart)
+is asked again later, less often, for as long as the attempts run.
 """
 
 from __future__ import annotations
@@ -23,7 +24,9 @@ from typing import Any
 EVERY = 30.0
 """Seconds between readings."""
 GIVE_UP = 3
-"""Failed readings in a row after which the server is not asked again in this job."""
+"""Answers in a row that are not a vLLM metrics page after which the server is not asked again in this job."""
+BACKOFF_MAX = 300.0
+"""Longest wait between readings while the server does not answer."""
 
 GAUGES = {"running": ("vllm:num_requests_running",), "waiting": ("vllm:num_requests_waiting",),
           "kv_cache_used": ("vllm:kv_cache_usage_perc", "vllm:gpu_cache_usage_perc")}
@@ -115,9 +118,16 @@ class Watch:
         self.publish, self.every = publish, every
         self.get = get or (lambda url, key: fetch(url, key))
         self.stop = threading.Event()
+        self.working = threading.Event()  # an attempt's agent has started: the server is in use
         self.before: dict[str, Any] | None = None
-        self.failures = 0
+        self.failures = 0  # answers that were not a metrics page
+        self.misses = 0  # readings with no answer at all
         self.thread: threading.Thread | None = None
+
+    def saw(self, record: dict[str, Any]) -> None:
+        """A lifecycle record from Harbor: the first agent start opens the readings."""
+        if record.get("event") == "agent-start":
+            self.working.set()
 
     def once(self) -> bool:
         """One reading; False once the server is not to be asked again."""
@@ -125,14 +135,23 @@ class Watch:
             return False
         try:
             now = reading(parse(self.get(self.url, self.key)), time.time())
-        except (OSError, urllib.error.URLError, ValueError):
+        except urllib.error.HTTPError as exc:  # it answered, with no metrics page there
             now = None
+            if exc.code in (404, 405, 410, 501):
+                self.failures += 1
+                return self.failures < GIVE_UP
+            self.misses += 1
+            return True
+        except (OSError, urllib.error.URLError):  # no answer: asked again later
+            self.misses += 1
+            return True
         except Exception:  # noqa: BLE001 - a reading is never why a job fails
-            now = None
-        if now is None:
+            self.misses += 1
+            return True
+        if now is None:  # an answer that is not vLLM's metrics
             self.failures += 1
             return self.failures < GIVE_UP
-        self.failures = 0
+        self.failures = self.misses = 0
         try:
             self.publish(facts(now, self.before))
         except Exception:  # noqa: BLE001 - as above
@@ -140,8 +159,15 @@ class Watch:
         self.before = now
         return True
 
+    def wait(self) -> float:
+        """Seconds to the next reading: ``every``, doubled for each reading in a row with no answer."""
+        return min(BACKOFF_MAX, self.every * (2 ** min(self.misses, 8)))
+
     def _loop(self) -> None:
-        while not self.stop.wait(self.every):
+        while not self.working.is_set():
+            if self.stop.wait(1.0):
+                return
+        while not self.stop.wait(self.wait()):
             if not self.once():
                 return
 

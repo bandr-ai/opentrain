@@ -67,11 +67,42 @@ def test_the_watch_publishes_and_stops_asking_a_server_without_numbers():
     assert w.once() and w.once()
     assert len(got) == 2 and "output_tokens_per_s" in got[1]
 
-    def refuse(url, key):
-        raise OSError("404")
-    w = load.Watch("https://x/v1", None, got.append, get=refuse)
-    assert [w.once() for _ in range(load.GIVE_UP)][-1] is False
+    import urllib.error
+
+    def no_page(url, key):
+        raise urllib.error.HTTPError(url, 404, "not found", {}, None)
+    w = load.Watch("https://x/v1", None, got.append, get=no_page)
+    assert [w.once() for _ in range(load.GIVE_UP)][-1] is False  # it answered: there is no such page
     assert load.Watch(None, None, got.append).once() is False  # no server named: nothing is read
+
+
+def test_a_server_that_does_not_answer_is_asked_again_less_often_not_given_up():
+    import urllib.error
+
+    def blip(url, key):
+        raise urllib.error.URLError("connection reset")
+    w = load.Watch("https://x/v1", None, lambda f: None, every=30.0, get=blip)
+    assert all(w.once() for _ in range(10))  # never given up while the attempts run
+    assert w.wait() == load.BACKOFF_MAX
+    w.get = lambda url, key: page()
+    assert w.once() and w.wait() == 30.0  # an answer resets the pace
+
+
+def test_nothing_is_read_before_an_attempt_starts_working():
+    calls = []
+    w = load.Watch("https://x/v1", None, lambda f: None, every=0.01,
+                   get=lambda url, key: calls.append(1) or page())
+    with w:
+        time.sleep(0.3)
+        assert calls == []  # boxes still building: the server is not touched
+        w.saw({"event": "start"})
+        time.sleep(0.2)
+        assert calls == []
+        w.saw({"event": "agent-start"})
+        deadline = time.monotonic() + 3
+        while not calls and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert calls
 
 
 # ------------------------------------------------------------------------------------------------ attempt facts
@@ -317,6 +348,9 @@ def test_harbor_run_reads_the_server_only_while_its_attempts_run(tmp_path, monke
 
         def __exit__(self, *exc):
             opened[-1]["open"] = False
+
+        def saw(self, record):
+            pass
 
     def fake_execute(*a, **k):
         assert opened and opened[-1]["open"]  # reading while the attempts run
