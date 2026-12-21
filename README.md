@@ -19,11 +19,6 @@ On OpenTrain Bench Lite it beat Claude Code on all five tasks in our [write-up](
 
 ![OpenTrain turning a goal into a researched, priced plan](https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/demo.gif)
 
-<sub>A real run on main, sped up. From one sentence, the agent read the project, asked two questions,
-found Hermes function-calling, xLAM-60k and τ-bench's retail domain on Hugging Face, read the papers, and
-priced a plan: SFT on checked calls, then RL on a reward that checks each call. About 25 minutes, and
-nothing spent until the plan is approved.</sub>
-
 Post-training is the work that turns an open model into *your* model: finding the data, building a check,
 choosing between a better prompt, SFT, distillation and RL, tuning the run, and proving the new version
 is better. OpenTrain's agent does all of it.
