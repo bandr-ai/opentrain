@@ -647,7 +647,8 @@ class Policy:
         self.spec, self.out_dir, self.log = spec, out_dir, log
         self.stop = _stopper(None, log)
         self.s = settings(spec)
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        mps = getattr(torch.backends, "mps", None)
+        self.device = "cuda" if torch.cuda.is_available() else "mps" if mps and mps.is_available() else "cpu"
         self.dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
         self.tok = tok or load_tokenizer(spec["base_model"])
         self.vllm = None
@@ -670,7 +671,8 @@ class Policy:
         targets = lora_targets(self.s)
         self.model = get_peft_model(model, LoraConfig(r=r, lora_alpha=2 * r, lora_dropout=0.0,
                                                       target_modules=targets, task_type="CAUSAL_LM"))
-        log(f"LoRA rank {r} on {'every linear layer' if targets == 'all-linear' else ', '.join(targets)}")
+        log(f"LoRA rank {r} on {'every linear layer' if targets == 'all-linear' else ', '.join(targets)}, "
+            f"training on {self.device}")
         params = [p for p in self.model.parameters() if p.requires_grad]
         self.opt = torch.optim.AdamW(params, lr=float(spec["learning_rate"]), betas=(algorithm.ADAM["beta1"], algorithm.ADAM["beta2"]),
                                      weight_decay=0.0)

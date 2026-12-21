@@ -10,8 +10,8 @@
     <out>/manifest.json    what is in the export, with digests, counts and the opentrain version
 
 ``push_weights`` uploads such a folder to a Hugging Face model repo (private unless asked), after the person's
-approval. Merging the adapter into the base weights is not done here: load the adapter on the base with PEFT
-(``PeftModel.from_pretrained(base, folder).merge_and_unload()``), or serve it with vLLM's ``--lora-modules``.
+approval. Merged weights, GGUF and MLX are built from this adapter by ``serve.local`` (``opentrain model export
+--as gguf``), which also runs a version on this machine (``opentrain model run``).
 
 Held-out tasks are left out by default. The held-out set is only a fair test while no model has
 trained on it, and an export is made to leave this machine and be fed to other tools, which

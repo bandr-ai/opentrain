@@ -14,7 +14,7 @@ Wanted, not built yet.
 
 ## Training recipes
 - Inkling-2-Mini and its fine-tunes as students on Modal (needs a vLLM build with Inkling support; today Tinker only).
-- Export the trained model as merged weights, quantized (NVFP4, GGUF) to run on a Mac.
+- Export the trained model quantized as NVFP4 (merged weights, GGUF and MLX ship: `opentrain model export`).
 - On-policy distillation for agent traces (today single answers only; needs an open teacher for token probabilities).
 - DPO on the preference pairs.
 

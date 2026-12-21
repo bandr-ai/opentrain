@@ -16,11 +16,13 @@ Unsloth: on a GPU its Python package trains on (NVIDIA through CUDA, AMD through
 unsloth.ai/docs/get-started/install, /basics/amd, /get-started/install/intel), with ``unsloth`` installed, SFT loads
 the model with Unsloth's loader and the settings its guides give and OpenTrain's Modal runner uses
 (``frameworks/runners/unsloth_run``: 16-bit LoRA, its projections, dropout 0, no bias, Unsloth's gradient
-checkpointing, the loss on the answers only). Elsewhere (Apple silicon: Unsloth trains on a Mac only through its
-Studio/Desktop app on MLX, not the package; CPU) the TRL path below, and the estimate says what Unsloth runs on and
-what the same run costs on Modal with it (``LocalBackend.advice``). A job that names the own loop keeps TRL.
+checkpointing, the loss on the answers only). On Apple silicon Unsloth trains on MLX (``unsloth_mlx``: its own
+environment through uv, 8x faster than TRL on MPS for the same 0.8B job here). On a CPU the TRL path below, and the
+estimate says what Unsloth runs on and what the same run costs on Modal with it (``LocalBackend.advice``). A job that
+names the own loop keeps TRL.
 
-Not run end to end here (no GPU, and the extras are not installed in this environment).
+Run end to end (2026-12-21): TRL SFT on Apple silicon (MPS), Qwen3.5-0.8B, 32 rows in 30 s, then served with
+``opentrain model run``; rejection sampling and RL through ``gpu_train`` on an NVIDIA L4 (CUDA), Qwen3.5-0.8B.
 Unverified: ``assistant_only_loss=True`` needs a chat template with generation markers; TRL
 patches known families such as Qwen3 and errors otherwise (set ``extra assistant_only_loss=false``
 to train on the whole sequence). bf16 is used only on CUDA devices that report support; MPS and
@@ -52,8 +54,7 @@ def device() -> str:
 
 
 UNSLOTH_RUNS_ON = ("NVIDIA GPUs (CUDA), AMD GPUs (ROCm: Radeon RX 5000 to 9000, Instinct MI100 to MI350) and Intel "
-                   "GPUs (XPU); on a Mac it trains only through the Unsloth Studio/Desktop app (MLX), not the Python "
-                   "package OpenTrain runs")
+                   "GPUs (XPU), and Apple silicon through MLX (unsloth_zoo.mlx)")
 """Where Unsloth's Python package trains, per its docs (install, AMD and Intel pages, read 2026-12-18)."""
 
 
@@ -75,9 +76,14 @@ def unsloth_here(spec: TrainSpec | None = None, dev: str | None = None) -> tuple
     if spec is not None and named(spec) and named(spec) != "unsloth":
         return False, f"the job names {named(spec)}"
     kind = gpu_kind(dev)
+    if kind == "apple":
+        import shutil
+
+        if not shutil.which("uv"):
+            return False, "Unsloth on Apple silicon runs in its own environment, which needs uv; install uv to use it"
+        return True, "Unsloth on Apple silicon (MLX, default)"
     if kind not in ("nvidia", "amd", "intel"):
-        what = {"apple": "Apple silicon (MPS)", "cpu": "a CPU"}[kind]
-        return False, f"this machine trains on {what}; Unsloth's package trains on {UNSLOTH_RUNS_ON}"
+        return False, f"this machine trains on a CPU; Unsloth's package trains on {UNSLOTH_RUNS_ON}"
     if missing_modules("unsloth"):
         return False, (f"this {kind} GPU is one Unsloth trains on, but it is not installed here (`pip install unsloth`); "
                        "on Modal Unsloth is the default loop")
@@ -139,10 +145,21 @@ class LocalBackend:
         if not Path(spec.data).is_file():
             raise FileNotFoundError(f"training data {spec.data} does not exist")
         use, why = unsloth_here(spec)
+        from opentrain.recipes.backends.unsloth_mlx import METHODS as MLX_METHODS
+
+        mac = use and gpu_kind() == "apple" and spec.method in MLX_METHODS
+        use = mac or (use and spec.method == "sft" and gpu_kind() != "apple")  # what trains it: Unsloth, else own
         job = self.store.new(self.name, spec, detail="starting worker", framework="unsloth" if use else "own",
                              **({"framework_default": why} if use else {}))
         out = self.state / "models" / job["job_id"]
         self.store.update(job["job_id"], output_dir=str(out))
+        if mac:
+            from opentrain.recipes.backends import unsloth_mlx
+
+            prefix, env = unsloth_mlx.launcher()
+            self.store.update(job["job_id"], trainer_env=f"unsloth_zoo {unsloth_mlx.ZOO[:7]} on MLX (uv)")
+            self.store.spawn("opentrain.recipes.backends.unsloth_mlx", job["job_id"], python=prefix, env=env)
+            return job["job_id"]
         self.store.spawn("opentrain.recipes.backends.local", job["job_id"])
         return job["job_id"]
 
@@ -186,9 +203,51 @@ def _unsloth_parts(spec: TrainSpec, rows: list[dict[str, Any]]) -> tuple[Any, An
     return model, tok, how, data
 
 
+def sampling(store: JobStore, job: dict[str, Any]) -> None:
+    """Rejection sampling, OPD and RL on this machine's GPU: ``gpu_train.run``, the loop Modal and RunPod run, with
+    the grader sandboxed (a python reward runs in a child process here, as in evals)."""
+    from opentrain.recipes.backends import gpu_train, spec_to_dict
+    from opentrain.recipes.backends.algorithm import metrics_of
+    from opentrain.recipes.backends.modal_backend import _rows, prompt_completion, template_rows
+
+    jid = job["job_id"]
+    spec = spec_from_dict(job["spec"])
+    rows = [prompt_completion(r) for r in template_rows(spec, _rows(spec.data))]
+    adapter = Path(job["output_dir"]) / "adapter"
+    store.log(jid, f"{len(rows)} prompts; {spec.method} on {spec.base_model} with gpu_train on this machine")
+
+    def emit(ev: dict[str, Any]) -> None:
+        if ev["event"] == "step":
+            total = ev.get("total") or 1
+            extra = {k: ev[k] for k in ("reward", "kl") if k in ev}
+            shown = f" · reward {ev['reward']:.0%}" if "reward" in ev else ""
+            store.update(jid, progress=round(ev["step"] / total, 4), loss=ev["loss"], metrics=metrics_of(ev),
+                         detail=f"step {ev['step']}/{total} · loss {ev['loss']:.3f}{shown}", **extra)
+            store.log(jid, f"step {ev['step']}/{total} loss {ev['loss']:.4f}"
+                           + "".join(f" {k}={v}" for k, v in extra.items()))
+        elif ev["event"] == "log":
+            store.log(jid, ev["note"])
+            store.update(jid, detail=ev["note"])
+        elif ev["event"] == "notice":
+            store.log(jid, f"notice: {ev.get('text')}")
+        elif ev["event"] == "checkpoint":
+            store.log(jid, f"saved at step {ev['step']} ({ev['path']})")
+
+    grade = gpu_train.grader_fn((spec.extra or {}).get("grader"), inprocess=False)
+    summary = gpu_train.run(spec_to_dict(spec), rows, str(adapter), emit, grade,
+                            should_stop=lambda: store.cancel_requested(jid))
+    stopped = store.cancel_requested(jid)
+    store.update(jid, state="cancelled" if stopped else "succeeded", progress=None if stopped else 1.0,
+                 checkpoint=str(adapter), cost_usd=0.0, trained_with="own loop (gpu_train)", summary=summary,
+                 detail=("cancelled; the adapter as it stood is kept at " if stopped else "done; adapter at ")
+                        + str(adapter))
+
+
 def run(store: JobStore, job: dict[str, Any]) -> None:
     jid = job["job_id"]
     spec = spec_from_dict(job["spec"])
+    if spec.method != "sft":
+        return sampling(store, job)
     use, why = unsloth_here(spec)
     if use:
         try:

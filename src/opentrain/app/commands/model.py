@@ -1,4 +1,5 @@
-"""``opentrain model``: serve the live version (OpenAI-compatible), list or switch versions, connect a coding agent."""
+"""``opentrain model``: serve the live version (OpenAI-compatible), list or switch versions, export or run a version
+on this machine, connect a coding agent."""
 
 from __future__ import annotations
 
@@ -97,6 +98,60 @@ def cmd_model_use(args) -> int:
     return 0
 
 
+def cmd_export(args) -> int:
+    from opentrain.serve import local
+
+    d = ensure(args.state)
+    try:
+        res = local.export(d, args.version, args.as_, quant=args.quant, out=args.out)
+    except local.LocalError as exc:
+        print(f"opentrain model export: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return 0
+    print(f"{res['version']} as {res['format']}: {res['path']} ({res['bytes'] / 1e9:.2f} GB, base {res['base_model']})")
+    if args.as_ == "gguf":
+        print(f"Ollama:    printf 'FROM {res['path']}\\n' > Modelfile && ollama create opentrain-{res['version']} -f Modelfile")
+        print("LM Studio: lms import " + res["path"])
+    elif args.as_ == "mlx":
+        print(f"Serve:     mlx_lm.server --model {res['path']}")
+    return 0
+
+
+def cmd_run(args) -> int:
+    from opentrain.serve import local
+
+    d = ensure(args.state)
+    try:
+        rec = local.run(d, args.version, args.runtime, port=args.port, quant=args.quant, name=args.name)
+    except local.LocalError as exc:
+        print(f"opentrain model run: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rec, indent=2))
+        return 0
+    print(f"Running   {args.version} with {rec['runtime']} at {rec['base_url']} (model {rec['model']!r})")
+    if rec.get("pid"):
+        print(f"Stop      opentrain model stop {args.version}   (or opentrain gpus --stop)")
+    print(f"Try       curl {rec['base_url']}/chat/completions -H 'content-type: application/json' "
+          f"-d '{{\"model\": \"{rec['model']}\", \"messages\": [{{\"role\": \"user\", \"content\": \"hi\"}}]}}'")
+    return 0
+
+
+def cmd_stop(args) -> int:
+    from opentrain.serve import local
+
+    d = ensure(args.state)
+    try:
+        stopped = local.stop(d, args.version)
+    except local.LocalError as exc:
+        print(f"opentrain model stop: {exc}", file=sys.stderr)
+        return 1
+    print(f"Stopped {args.version}'s local server" if stopped else f"{args.version} had no local server running")
+    return 0
+
+
 def cmd_connect(args) -> int:
     from opentrain.serve.serving import client_config
 
@@ -129,6 +184,32 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--why", default="manual", help="recorded with the switch")
     _state(p)
     p.set_defaults(fn=cmd_model_use)
+
+    from opentrain.serve.local import FORMATS, PORT, RUNTIMES
+
+    p = sub.add_parser("export", help="a version's weights for other tools: adapter, merged, mlx or gguf")
+    p.add_argument("version")
+    p.add_argument("--as", dest="as_", choices=FORMATS, default="gguf")
+    p.add_argument("--quant", help="gguf: q8_0 (default), bf16 or f16; mlx: 4 or 8 bits")
+    p.add_argument("--out", help="copy the result into this folder (default: it stays in .opentrain/models/local/)")
+    p.add_argument("--json", action="store_true", help="print machine-readable output")
+    _state(p)
+    p.set_defaults(fn=cmd_export)
+
+    p = sub.add_parser("run", help="run a version on this machine as an OpenAI-compatible server")
+    p.add_argument("version")
+    p.add_argument("--runtime", choices=RUNTIMES, help="default: mlx on Apple silicon, else vllm, ollama or llama.cpp")
+    p.add_argument("--port", type=int, default=PORT)
+    p.add_argument("--quant", help="mlx: 4 or 8 bits; gguf runtimes: q8_0 (default), bf16, or for Ollama q4_K_M")
+    p.add_argument("--name", help="the model name it answers to (default opentrain-<version>)")
+    p.add_argument("--json", action="store_true", help="print machine-readable output")
+    _state(p)
+    p.set_defaults(fn=cmd_run)
+
+    p = sub.add_parser("stop", help="stop a version's local server")
+    p.add_argument("version")
+    _state(p)
+    p.set_defaults(fn=cmd_stop)
 
     p = sub.add_parser("connect", help="print config for a coding agent to use opentrain serve")
     p.add_argument("client", choices=["pi", "opencode", "claude"])

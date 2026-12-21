@@ -333,6 +333,8 @@ them cannot be batched, which the verdict then says.
 | `opentrain login runpod` | sign in to RunPod in the browser |
 | `opentrain export` | tasks and training set in open formats, for any trainer |
 | `opentrain model serve` | a trained version as an OpenAI-compatible endpoint (`model ls`, `model use`, `model connect`) |
+| `opentrain model run <version>` | the version on this machine: merged and served with MLX (Apple silicon), Ollama, llama.cpp or vLLM (`model stop` ends it) |
+| `opentrain model export <version> --as gguf\|mlx\|merged\|adapter` | its weights for other tools: one GGUF file (Ollama, LM Studio), an MLX folder, merged safetensors |
 | `opentrain traces` | every coding agent's logs on this machine: what is there, and import it |
 | `opentrain gpus` | everything OpenTrain has running on any GPU provider, with $/hour (`--stop` stops it all) |
 | `opentrain frameworks` | training loops and where they run; with a name, a dry run of one job |
@@ -416,7 +418,9 @@ that beats what you use today on cost per solved task with nothing regressing. T
 | Fireworks training (SFT, rejection, RL) | Tested against a fake SDK; **no live run yet** |
 | Dataset search (Hugging Face, Kaggle), Kaggle import | Search run live; Kaggle import tested against a recorded zip |
 | Tinker training | SFT **run** against a real key; rejection, OPD and RL written against SDK 0.40 and tested on a fake client, **no real run yet** |
-| Local training (TRL + PEFT) | Written; untested here |
+| Local SFT (Unsloth or TRL + PEFT) | **Run live** on Apple silicon (MPS): Qwen3.5-0.8B SFT in 30 s, then served with `model run` |
+| Local rejection, OPD, RL (`gpu_train` on this machine's GPU; Unsloth MLX on Apple silicon for SFT, rejection, RL) | **Run live**: rejection and RL on Qwen3.5-0.8B through Unsloth MLX on an M5 Pro (RL version served with `model run`) and through `gpu_train` on an NVIDIA L4; Unsloth MLX SFT on Qwen3.5-4B in 98 s |
+| Running a Modal-trained version on a Mac (`model run`, `model export`) | **Run live** on an M5 Pro: Qwen3.5-0.8B, Qwen3-1.7B-Base and an Unsloth Qwen3.5-4B adapter merged (matches PEFT's merge to one bf16 step), served with MLX, tool calls parsed; GGUF written and read back |
 
 ## Development
 

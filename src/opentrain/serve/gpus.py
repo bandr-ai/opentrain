@@ -374,15 +374,23 @@ def runpod_terminate(pod_id: str, *, retries: int = 2) -> tuple[bool, str]:
 
 
 def kill_group(pid: int, *, grace: float = 10.0) -> tuple[bool, str]:
-    """SIGTERM a detached worker's process group (it was started in its own session, so the group id is
-    its pid), wait, then SIGKILL. The worker's own cleanup (closing a remote session) runs on SIGTERM."""
+    """SIGTERM the process group ``pid`` is in (a detached worker leads its own; a server ``uv run`` started is in
+    uv's), wait, then SIGKILL. The worker's own cleanup (closing a remote session) runs on SIGTERM. A process in
+    this one's own group is signalled alone."""
     from opentrain.recipes.backends import pid_alive  # reaps a child of ours first, so an exited one is not "alive"
 
     if not pid_alive(pid):
         return True, f"process {pid} is not running"
+    try:
+        group = os.getpgid(pid)
+    except ProcessLookupError:
+        return True, f"process {pid} stopped"
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
-            os.killpg(pid, sig)
+            if group == os.getpgrp():
+                os.kill(pid, sig)
+            else:
+                os.killpg(group, sig)
         except ProcessLookupError:
             return True, f"process {pid} stopped"
         except PermissionError:
@@ -731,9 +739,11 @@ def _local_items(procs: list[tuple[int, str]]) -> list[Running]:
                                      job_id=job, tracked=True, detail=note))
                 break
         else:
-            if ("vllm" in cmd and "serve" in cmd and "opentrain-" in cmd) or ("mlx_lm.server" in cmd and "--adapter-path" in cmd):
+            launcher = bool(cmd.split()) and cmd.split()[0].rsplit("/", 1)[-1] == "uv"  # `uv run` and its server: one
+            if not launcher and (("vllm" in cmd and "serve" in cmd and ("opentrain-" in cmd or "/models/local/" in cmd))
+                                 or (("mlx_lm.server" in cmd or "llama-server" in cmd) and "/models/local/" in cmd)):
                 items.append(Running("local", "serving", f"pid:{pid}", cmd.split()[0].rsplit("/", 1)[-1], "running",
-                                     detail="a local model server OpenTrain started (opentrain model serve)"))
+                                     detail="a local model server OpenTrain started (opentrain model run)"))
     return items
 
 

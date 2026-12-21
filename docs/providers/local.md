@@ -6,10 +6,47 @@ and `serving.py` (`start_local_server`).
 
 ## What OpenTrain starts
 
-- **A training worker:** `python -m opentrain.recipes.backends.local <job.json>`. It runs TRL + PEFT, in its
-  own process group, detached from the server.
-- **`opentrain model serve`:** a local OpenAI-compatible server (vLLM, or `mlx_lm.server` on a Mac).
-  It runs detached, and its pid is kept in the version's record.
+- **A training worker:** `python -m opentrain.recipes.backends.local <job.json>`. It runs Unsloth (an NVIDIA, AMD
+  or Intel GPU with `unsloth` installed) or TRL + PEFT, in its own process group, detached from the server.
+- **On Apple silicon, an Unsloth MLX worker:** `uv run ... python -m opentrain.recipes.backends.unsloth_mlx
+  <job.json>`, in its own environment (unsloth-zoo pinned, a CPU torch); uv must be installed. It runs SFT,
+  rejection sampling and RL (GRPO) with Unsloth's MLX trainers.
+- **Rejection sampling, OPD and RL on any other GPU:** the training worker runs `gpu_train`, the loop Modal and
+  RunPod run (vLLM sampling when it is installed).
+- A python grader runs sandboxed on this machine, as in evals.
+- **`opentrain model run <version>`:** a local OpenAI-compatible server for any version with weights, wherever it
+  was trained (Modal, RunPod, this machine). It runs detached, and its pid is kept in the version's record
+  (`serving.local`). See [Running a version here](#running-a-version-here).
+
+## Running a version here
+
+```bash
+opentrain model run v3                     # MLX on Apple silicon; elsewhere vLLM, Ollama or llama.cpp
+opentrain model run v3 --runtime ollama --quant q4_K_M
+opentrain model export v3 --as gguf        # one file for Ollama, LM Studio, llama.cpp
+opentrain model export v3 --as mlx --quant 4
+opentrain model stop v3
+```
+
+Each step is built from the one before and kept in `.opentrain/models/local/<version>/`, so the second run starts
+in seconds:
+
+1. **adapter:** the PEFT files, downloaded from the Modal volume (or copied, for a local run).
+2. **merged:** the base model's safetensors with the adapter added in (`serve/merge_lora.py`, `W += scale * B @ A`
+   on the stored tensors, so any architecture merges, vision-language checkpoints included). The adapter's
+   tokenizer and chat template replace the base's: they are what training rendered with. DoRA adapters and
+   adapters on raw parameters (MoE experts) are refused with the reason.
+3. **mlx** (`mlx_lm.convert`, `mlx-lm` 0.32.2) or **gguf** (llama.cpp's converter at release `b13565`, the chat
+   template embedded; `q8_0` by default, `bf16`/`f16` on request; Ollama makes K-quants such as `q4_K_M` itself
+   from a `bf16` file).
+
+The merge and the converters run under `uv run --no-project --with ...`, so OpenTrain's own environment installs
+nothing for them; uv must be on PATH. The base model comes from the Hugging Face cache (downloaded once).
+Every server is started with the thinking setting the version was trained with (`--chat-template-args` for MLX,
+`--chat-template-kwargs` for llama.cpp, vLLM's defaults); Ollama takes `think` per request.
+
+Hosted trainers (Tinker, River, Fireworks) keep the weights on their side: download the adapter with their own
+tools, then register the folder (the agent's `version register`) to run it here.
 
 ## Lifecycle
 
