@@ -43,10 +43,9 @@ TERMINAL = ("succeeded", "failed", "cancelled")
 def _runpod_idle_minutes() -> float:
     """The idle time a RunPod serving pod deletes itself after (``OPENTRAIN_RUNPOD_IDLE`` seconds, default 900),
     as this machine sets it for the pods it starts."""
-    try:
-        return round(int(os.environ.get("OPENTRAIN_RUNPOD_IDLE", "900")) / 60, 1)
-    except ValueError:
-        return 15.0
+    from opentrain.recipes.backends.runpod_backend import idle_seconds
+
+    return round(idle_seconds() / 60, 1)
 
 @dataclass
 class Running:

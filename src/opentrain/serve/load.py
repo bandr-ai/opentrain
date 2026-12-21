@@ -7,7 +7,15 @@ cache served. These are facts for the agent (``job_status``, the first-wave wake
 Only a job whose attempts are working reads it: ``Watch`` starts reading at the first attempt's agent start and
 stops when Harbor ends, so a reading never starts a server that has scaled to zero. A server that answers with no
 such page (a hosted API, a local proxy) is not asked again; one that does not answer (a network blip, a restart)
-is asked again later, less often, for as long as the attempts run.
+is asked again later, less often, for as long as the attempts run. One that refuses the key (401, 403) is
+not asked again either: asking again does not change a refusal.
+
+A URL can stand for several servers (Modal starts more containers under load and sends each request to one of
+them). Each reading names the server process it came from (``process_start_time_seconds``, which prometheus_client
+gives every process), so a rate is only ever the change between two readings of the same process, and
+``servers_seen`` says how many processes have answered. A reading's running and waiting requests and KV cache are
+that one process's. A server whose page has no process start time is read as one server; a counter that goes down
+between readings still gives no rate.
 """
 
 from __future__ import annotations
@@ -34,7 +42,9 @@ GAUGES = {"running": ("vllm:num_requests_running",), "waiting": ("vllm:num_reque
 COUNTERS = {"generation_tokens": ("vllm:generation_tokens_total",), "prompt_tokens": ("vllm:prompt_tokens_total",),
             "cache_queries": ("vllm:prefix_cache_queries_total", "vllm:gpu_prefix_cache_queries_total"),
             "cache_hits": ("vllm:prefix_cache_hits_total", "vllm:gpu_prefix_cache_hits_total")}
-"""Running totals; a rate is the change between two readings."""
+"""Running totals; a rate is the change between two readings of the same process."""
+PROCESS = ("process_start_time_seconds",)
+"""When the server process started: which process a reading came from."""
 
 _LINE = re.compile(r"^([A-Za-z_:][\w:]*)(\{[^}]*\})?\s+(-?[\d.eE+-]+|NaN|\+Inf|-Inf)(\s+\d+)?\s*$")
 
@@ -68,19 +78,22 @@ def reading(values: dict[str, float], at: float) -> dict[str, Any] | None:
     for key, names in {**GAUGES, **COUNTERS}.items():
         if (v := _first(values, names)) is not None:
             out[key] = v
+    if (started := _first(values, PROCESS)) is not None:
+        out["process"] = started
     return out if "running" in out or "generation_tokens" in out else None
 
 
 def facts(now: dict[str, Any], before: dict[str, Any] | None) -> dict[str, Any]:
     """What the agent is shown: requests running and waiting, KV cache in use, and the rates since the reading
-    before (``None`` when there is none yet or the server restarted between them)."""
+    before (``None`` when there is none yet, the server restarted between them, or the two readings came from
+    different server processes)."""
     out: dict[str, Any] = {"at": round(now["at"], 1)}
     for key in ("running", "waiting"):
         if key in now:
             out[key] = int(now[key])
     if "kv_cache_used" in now:
         out["kv_cache_used"] = round(float(now["kv_cache_used"]), 3)
-    if before:
+    if before and before.get("process") == now.get("process"):
         dt = now["at"] - before["at"]
         delta = {k: now[k] - before[k] for k in COUNTERS if k in now and k in before}
         if dt > 0 and all(v >= 0 for v in delta.values()):  # a counter that went down: the server restarted
@@ -119,7 +132,7 @@ class Watch:
         self.get = get or (lambda url, key: fetch(url, key))
         self.stop = threading.Event()
         self.working = threading.Event()  # an attempt's agent has started: the server is in use
-        self.before: dict[str, Any] | None = None
+        self.before: dict[Any, dict[str, Any]] = {}  # the last reading of each server process
         self.failures = 0  # answers that were not a metrics page
         self.misses = 0  # readings with no answer at all
         self.thread: threading.Thread | None = None
@@ -137,7 +150,7 @@ class Watch:
             now = reading(parse(self.get(self.url, self.key)), time.time())
         except urllib.error.HTTPError as exc:  # it answered, with no metrics page there
             now = None
-            if exc.code in (404, 405, 410, 501):
+            if exc.code in (401, 403, 404, 405, 410, 501):  # no page, or the key refused: asking again won't help
                 self.failures += 1
                 return self.failures < GIVE_UP
             self.misses += 1
@@ -153,10 +166,13 @@ class Watch:
             return self.failures < GIVE_UP
         self.failures = self.misses = 0
         try:
-            self.publish(facts(now, self.before))
+            out = facts(now, self.before.get(now.get("process")))
+            if now.get("process") is not None:
+                out["servers_seen"] = len({*self.before, now["process"]} - {None})
+            self.publish(out)
         except Exception:  # noqa: BLE001 - as above
             pass
-        self.before = now
+        self.before[now.get("process")] = now
         return True
 
     def wait(self) -> float:

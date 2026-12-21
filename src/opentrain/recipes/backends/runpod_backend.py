@@ -220,11 +220,24 @@ def _rate(gpu: str) -> float:
     return HOURLY[kind] * int(n or 1) / 3600  # only GPUs RunPod prices here reach it (_job_gpus)
 
 
+IDLE_DEFAULT = 900
+
+
+def idle_seconds() -> int:
+    """How long a RunPod serving pod waits without a request before it deletes itself: ``OPENTRAIN_RUNPOD_IDLE``
+    seconds, or 900 when it is unset or not a positive number (a bad value never breaks a job or the pod)."""
+    try:
+        value = int(float(os.environ.get("OPENTRAIN_RUNPOD_IDLE", IDLE_DEFAULT)))
+    except (TypeError, ValueError, OverflowError):
+        return IDLE_DEFAULT
+    return value if value > 0 else IDLE_DEFAULT
+
+
 def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "SECURE")) -> dict[str, Any]:
     """A pod running the agent on the first GPU with capacity. Raises with every refusal if none."""
     agent = base64.b64encode((HERE / "runpod_agent.py").read_bytes()).decode()
     env = {"OT_BOOT": agent, "OT_TOKEN": serving_key(), "OT_RUNPOD_KEY": api_key() or "",
-           "OT_IDLE": os.environ.get("OPENTRAIN_RUNPOD_IDLE", "900"),
+           "OT_IDLE": str(idle_seconds()),
            "OT_MAX_HOURS": os.environ.get("OPENTRAIN_RUNPOD_MAX_HOURS", "12"), "HF_HUB_ENABLE_HF_TRANSFER": "0",
            # known crashes, off on every GPU (the same as SAFE_ENV in opentrain_modal.py)
            "VLLM_USE_FLASHINFER_SAMPLER": "0", "USE_HUB_KERNELS": "0", "HF_HUB_DISABLE_KERNELS": "1"}
@@ -491,7 +504,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                     keep = True
                     patch = {"rounds": ev["rounds"]} if ev.get("rounds") else {}
                     capped = f"{cap_note(ev.get('step') or 0)} · " if ev.get("stopped_at_cap") else ""
-                    idle_min = round(int(os.environ.get("OPENTRAIN_RUNPOD_IDLE", "900")) / 60, 1)
+                    idle_min = round(idle_seconds() / 60, 1)
                     store.update(jid, state="succeeded", progress=1.0, checkpoint=f"runpod://{jid}", cost_usd=cost,
                                  adapter_rank=spec.lora_rank, **patch,
                                  release=release_record("not_needed", f"pod {pod['id']} was handed to serving the "
@@ -559,8 +572,8 @@ def endpoint(base: str, adapter: str | None = None, rank: int = 32, gpu: str | l
     from opentrain.kernel.progress import note_server
 
     ep = _endpoint(base, adapter, rank, gpu)
-    idle = int(os.environ.get("OPENTRAIN_RUNPOD_IDLE", "900"))
-    note_server(f"the RunPod pod serving {base} stays up until {idle // 60} idle minutes pass, then deletes itself "
+    idle = idle_seconds()
+    note_server(f"the RunPod pod serving {base} stays up until {round(idle / 60, 1):g} idle minutes pass, then deletes itself "
                 f"(${hourly(base):.2f}/h while up; OPENTRAIN_RUNPOD_IDLE sets the wait). `opentrain gpus --stop` "
                 "deletes it now")
     return ep

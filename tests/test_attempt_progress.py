@@ -368,3 +368,38 @@ def test_harbor_run_reads_the_server_only_while_its_attempts_run(tmp_path, monke
     harbor.run([task], env="modal", work=tmp_path / "work", base_url="https://box-sees/v1",
                load_url="https://this-machine-sees/v1", api_key_env="KEY")
     assert opened == [{"url": "https://this-machine-sees/v1", "key_env": "KEY", "open": False}]
+
+
+def test_readings_from_two_servers_behind_one_url_never_make_one_rate(monkeypatch):
+    clock = iter([100.0, 130.0, 160.0])
+    monkeypatch.setattr(load.time, "time", lambda: next(clock))
+
+    def on(process, gen, prompt):
+        return page(gen=gen, prompt=prompt) + f"process_start_time_seconds {process}\n"
+    pages = iter([on(1000.0, 10_000, 100_000), on(2000.0, 900_000, 9_000_000), on(1000.0, 13_000, 130_000)])
+    got = []
+    w = load.Watch("https://x/v1", None, got.append, get=lambda url, key: next(pages))
+    assert w.once() and w.once() and w.once()
+    assert "output_tokens_per_s" not in got[1]  # another container's totals: no rate across the two
+    assert got[1]["servers_seen"] == 2
+    assert got[2]["output_tokens_per_s"] == 50.0 and got[2]["over_s"] == 60.0  # reading 1 to 3: the same process
+
+
+def test_a_refused_key_is_not_asked_again_and_again():
+    import urllib.error
+
+    def refused(url, key):
+        raise urllib.error.HTTPError(url, 401, "unauthorized", {}, None)
+    w = load.Watch("https://x/v1", None, lambda f: None, get=refused)
+    assert [w.once() for _ in range(load.GIVE_UP)][-1] is False
+
+
+def test_a_bad_runpod_idle_setting_never_breaks_anything(monkeypatch):
+    from opentrain.recipes.backends import runpod_backend as rb
+    from opentrain.serve import gpus
+
+    for bad in ("15m", "", "-5", "0", "nan", "1e999"):
+        monkeypatch.setenv("OPENTRAIN_RUNPOD_IDLE", bad)
+        assert rb.idle_seconds() == 900 and gpus._runpod_idle_minutes() == 15.0
+    monkeypatch.setenv("OPENTRAIN_RUNPOD_IDLE", "1200.0")
+    assert rb.idle_seconds() == 1200 and gpus._runpod_idle_minutes() == 20.0
