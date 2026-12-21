@@ -2505,7 +2505,7 @@ def tools() -> list[Tool]:
           "causes in order, each with its evidence, and the one change to try next. It reads how attempts ended, "
           "tool-call errors, loops in the trajectories, sealed scores against the base with a confidence interval, "
           "flaky verifiers, the job's state and spend; each cause has a kind (setup, format, budget, data, overfit, "
-          "noise, verifier, infrastructure). Free: no model call. Run it after a job ends short of its goal, before research or more spend.",
+          "noise, verifier, infrastructure). Free: no model call.",
           S({"version": {"type": "string", "description": "the scored version to compare with the base (default: "
                                                           "the latest one scored in this chat)"}}), run_doctor),
         T("tasks_generate", "Job: short coding tasks from one of the person's "

@@ -486,12 +486,11 @@ class _Climb:
         undecided = [r["rung"] for r in res["rungs"] if str(r.get("decision") or "").startswith("undecided")]
         if not w and undecided:
             lines.append(f"No rung beat {self.pm} beyond noise on the dev slice of {len(self.dev)} rows, and "
-                         f"{', '.join(undecided)} came back undecided: the slice is too small to tell, not a sign of no "
-                         "gain. Nothing was scored on the held-out rows. Add training rows or pass a larger dev_rows "
-                         "before reading this as a failure.")
+                         f"{', '.join(undecided)} came back undecided: this slice cannot tell them apart. Nothing was "
+                         "scored on the held-out rows.")
         elif not w:
             lines.append(f"No rung beat {self.pm} beyond noise on the dev slice, so nothing was scored on the held-out "
-                         "rows. Run `eval doctor`, or `recipe design` with `tried` before another rung.")
+                         "rows.")
         elif h.get("error"):
             lines.append(f"Winner {w['version']} ({w['rung']}); its {'practice' if h.get('practice') else 'held-out'} "
                          f"eval failed: {h['error']}")
