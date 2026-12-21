@@ -435,6 +435,14 @@ def fold(rt: dict[str, Any], ev: dict[str, Any], **facts: Any) -> dict[str, Any]
         point = [float(ev.get("seconds") or 0.0), int(ev["step"]),
                  int(ev["tokens"]) if isinstance(ev.get("tokens"), (int, float)) else None]
         clock = dict(rt.get("clock") or {})
+        last = clock.get("last")
+        if last and point[0] < last[0]:  # the worker's seconds went back: a new container's clock (a restart)
+            # what the earlier containers measured is kept apart (``before``: their own seconds, steps, tokens), so
+            # no rate mixes two clocks, and the time between containers is never counted as steps
+            first, done = clock.get("first") or last, clock.get("before") or [0.0, 0, 0]
+            toks = last[2] - first[2] if last[2] is not None and first[2] is not None else 0
+            clock.update(before=[round(done[0] + last[0] - first[0], 1), done[1] + last[1] - first[1], done[2] + toks],
+                         first=None, recent=[])
         recent = [p for p in (clock.get("recent") or []) if p[1] < point[1]][-(RECENT - 1):] + [point]
         clock.update(first=clock.get("first") or point, last=point, recent=recent, total=int(ev.get("total") or 0))
         rt["clock"] = clock

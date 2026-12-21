@@ -535,15 +535,18 @@ def observe(job: dict[str, Any], now: float | None = None) -> dict[str, Any] | N
     if first and last and last[1] > first[1] and last[0] > first[0]:
         a, b = (recent[0], recent[-1]) if len(recent) >= 3 and recent[-1][1] > recent[0][1] else (first, last)
         sps = (b[0] - a[0]) / (b[1] - a[1])
-        out.update(seconds_per_step=round(sps, 2), step=last[1], steps_measured=last[1] - first[1],
-                   seconds_measured=round(last[0] - first[0], 1), basis="steps")
+        # earlier containers of the run (a restart starts the worker's clock again) count with their own time
+        b0, n0, k0 = clock.get("before") or [0.0, 0, 0]
+        secs, steps = b0 + last[0] - first[0], n0 + last[1] - first[1]
+        out.update(seconds_per_step=round(sps, 2), step=last[1], steps_measured=steps,
+                   seconds_measured=round(secs, 1), basis="steps")
         if a[2] is not None and b[2] is not None and b[2] > a[2] and b[0] > a[0]:
             out["tokens_per_s"] = round((b[2] - a[2]) / (b[0] - a[0]))
         # the whole run's rate beside the recent one: the recent pace forecasts what is left, the whole run's is
         # what this model, GPU and shape cost (what a later quote should be built from), less swayed by a slow end
-        out["seconds_per_step_run"] = round((last[0] - first[0]) / (last[1] - first[1]), 2)
+        out["seconds_per_step_run"] = round(secs / steps, 2)
         if first[2] is not None and last[2] is not None and last[2] > first[2]:
-            out["tokens_per_s_run"] = round((last[2] - first[2]) / (last[0] - first[0]))
+            out["tokens_per_s_run"] = round((k0 + last[2] - first[2]) / secs)
         total = int(clock.get("total") or 0)
         if total:
             out["steps_total"] = total
