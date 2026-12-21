@@ -1,6 +1,7 @@
 """OpenTrain's own loop: ``backends/gpu_train.py`` (vLLM sampler + PEFT trainer on one GPU) with the shared
 ``backends/algorithm.py`` recipes. On Modal, SFT goes through TRL's ``SFTTrainer``; the other methods, and
-every method on RunPod, run ``gpu_train``. On this machine (``local``) only SFT, through TRL."""
+every method on RunPod, run ``gpu_train``. On this machine (``local``) every method too: SFT through Unsloth or TRL,
+the sampling methods through ``gpu_train``, and on Apple silicon Unsloth's MLX trainers (``backends/unsloth_mlx``)."""
 
 from __future__ import annotations
 
@@ -24,6 +25,10 @@ def capabilities(trainer: str) -> Capabilities | None:
         return Capabilities("own", "runpod", ("sft", "rejection", "opd", "rl"),
                             {"sft": ("thinking", "lora_target"), **_SAMPLING}, traces=True)
     if trainer == "local":
-        return Capabilities("own", "local", ("sft",), {"sft": ("thinking",)}, traces=True,
-                            note="TRL SFT on this machine's GPU, MPS or CPU")
+        return Capabilities("own", "local", ("sft", "rejection", "opd", "rl"),
+                            {"sft": ("thinking",), **_SAMPLING}, traces=True,
+                            note="this machine: SFT through Unsloth or TRL, the sampling methods through gpu_train on "
+                                 "its GPU; on Apple silicon Unsloth's MLX trainers (backends/unsloth_mlx) run SFT, "
+                                 "rejection and RL; a python grader runs sandboxed here")
     return None
+

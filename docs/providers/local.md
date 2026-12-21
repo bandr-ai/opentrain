@@ -6,8 +6,14 @@ and `serving.py` (`start_local_server`).
 
 ## What OpenTrain starts
 
-- **A training worker:** `python -m opentrain.recipes.backends.local <job.json>`. It runs TRL + PEFT, in its
-  own process group, detached from the server.
+- **A training worker:** `python -m opentrain.recipes.backends.local <job.json>`. It runs Unsloth (an NVIDIA, AMD
+  or Intel GPU with `unsloth` installed) or TRL + PEFT, in its own process group, detached from the server.
+- **On Apple silicon, an Unsloth MLX worker:** `uv run ... python -m opentrain.recipes.backends.unsloth_mlx
+  <job.json>`, in its own environment (unsloth-zoo pinned, a CPU torch); uv must be installed. It runs SFT,
+  rejection sampling and RL (GRPO) with Unsloth's MLX trainers.
+- **Rejection sampling, OPD and RL on any other GPU:** the training worker runs `gpu_train`, the loop Modal and
+  RunPod run (vLLM sampling when it is installed).
+- A python grader runs sandboxed on this machine, as in evals.
 - **`opentrain model run <version>`:** a local OpenAI-compatible server for any version with weights, wherever it
   was trained (Modal, RunPod, this machine). It runs detached, and its pid is kept in the version's record
   (`serving.local`). See [Running a version here](#running-a-version-here).

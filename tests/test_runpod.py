@@ -65,11 +65,13 @@ def test_estimates_per_method(keys, tmp_path):
     assert 0 < costs["sft"] < costs["rejection"] and costs["sft"] < costs["rl"] and all(c < 5 for c in costs.values())
 
 
-def test_backends_that_only_do_sft_refuse_the_rest(tmp_path):
+def test_this_machine_takes_every_method(tmp_path):
     data = tmp_path / "t.jsonl"
     data.write_text(json.dumps({"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}))
-    with pytest.raises(ValueError, match="rl runs on: modal, runpod"):
-        get_backend("local", tmp_path).estimate(TrainSpec(base_model="Qwen/Qwen3-0.6B", data=data, method="rl"))
+    for method in ("sft", "rejection", "opd", "rl"):
+        extra = {"teacher": "Qwen/Qwen3-1.7B"} if method == "opd" else {}
+        assert get_backend("local", tmp_path).estimate(TrainSpec(base_model="Qwen/Qwen3-0.6B", data=data,
+                                                                 method=method, extra=extra)) == 0.0
 
 
 def test_recipes_pick_a_method_plan():

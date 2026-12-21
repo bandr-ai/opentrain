@@ -406,8 +406,14 @@ def test_local_uses_unsloth_on_a_gpu_its_package_trains_on(monkeypatch):
                                                              "rocm": "amd", "xpu": "intel"}[dev])
     for dev in ("cuda", "rocm", "xpu"):
         assert local.unsloth_here(None, dev)[0] is True
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/uv")
     ok, why = local.unsloth_here(None, "mps")
-    assert not ok and "Apple silicon" in why and "Studio/Desktop" in why
+    assert ok and "MLX" in why
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    ok, why = local.unsloth_here(None, "mps")
+    assert not ok and "uv" in why
     assert not local.unsloth_here(None, "cpu")[0]
     present["unsloth"] = False
     ok, why = local.unsloth_here(None, "cuda")
@@ -420,11 +426,11 @@ def test_local_uses_unsloth_on_a_gpu_its_package_trains_on(monkeypatch):
 def test_local_without_unsloth_hardware_says_so_with_the_cloud_alternative(tmp_path, monkeypatch):
     from opentrain.recipes.backends import local
 
-    monkeypatch.setattr(local, "device", lambda: "mps")
+    monkeypatch.setattr(local, "device", lambda: "cpu")
     monkeypatch.setattr(mb, "quote", lambda spec, **kw: {"gpus": ["L40S"], "minutes": 12.0, "usd": 0.41,
                                                          "seen": spec.framework})
     a = local.LocalBackend(tmp_path).advice(_spec(tmp_path))
-    assert a["framework"] == "own" and "Apple silicon" in a["why"]
+    assert a["framework"] == "own" and "CPU" in a["why"]
     assert a["cloud"]["framework"] == "unsloth" and a["cloud"]["gpu"] == "L40S"
     assert "~12 min on L40S, ~$0.41" in a["cloud"]["note"]
     assert "NVIDIA" in a["unsloth_runs_on"] and "AMD" in a["unsloth_runs_on"]

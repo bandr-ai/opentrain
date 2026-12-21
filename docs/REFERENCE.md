@@ -419,6 +419,7 @@ that beats what you use today on cost per solved task with nothing regressing. T
 | Dataset search (Hugging Face, Kaggle), Kaggle import | Search run live; Kaggle import tested against a recorded zip |
 | Tinker training | SFT **run** against a real key; rejection, OPD and RL written against SDK 0.40 and tested on a fake client, **no real run yet** |
 | Local training (TRL + PEFT; SFT only) | **Run live** on Apple silicon (MPS): Qwen3.5-0.8B SFT in 30 s, then served with `model run`; not yet on CUDA |
+| Local training: rejection, OPD, RL (`gpu_train` on this machine's GPU; Unsloth MLX on Apple silicon for SFT, rejection, RL) | SFT and GRPO with Unsloth MLX **run live** outside OpenTrain with the same calls (0.8B SFT 23 s, 4B SFT 98 s, GRPO ~25 s a step); through the workers **not yet run** |
 | Running a Modal-trained version on a Mac (`model run`, `model export`) | **Run live** on an M5 Pro: Qwen3.5-0.8B, Qwen3-1.7B-Base and an Unsloth Qwen3.5-4B adapter merged (matches PEFT's merge to one bf16 step), served with MLX, tool calls parsed; GGUF written and read back, not yet served by llama.cpp or Ollama |
 
 ## Development
