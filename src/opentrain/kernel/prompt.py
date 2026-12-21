@@ -48,7 +48,7 @@ Besides files, shell, `skill`, \
 - `recipe` design, show and price this run's recipe · `run` a recipe step as a job · `jobs` watch and read them
 - `eval` measure on sealed rows · `ship` through the gate · `gpus` what runs and bills
 
-Read the action's `help` before paying and load the relevant skill. If blocked, check `recipe deps`, pin `packages`, or read the source. The guards are in code for built-in tools. Route paid work through the plan and scripts through `run command`. Report bugs with `status report` and keep working."""
+Read the action's `help` before paying and load the relevant skill. If blocked, check `recipe deps` or pin `packages`. The guards are in code for built-in tools. Route paid work through the plan and scripts through `run command`. Report bugs with `status report` and keep working."""
 
 WHAT_THEY_WANT = """# Start from what the person wants
 
@@ -309,25 +309,28 @@ def facts(project: Any = None) -> dict[str, bool]:
     """What the assembly depends on. Worked out once when a chat starts and kept in its session
     (``context.chat_facts``), so a folder or a connection that appears mid-chat does not change the prompt."""
     if project is None:  # everything on: the full prompt, for reading and for agents.get("train").prompt
-        return {"coding": True, "gpu_accounts": True, "modal": True, "claude_code": True}
+        return {"coding": True, "gpu_accounts": True, "modal": True, "claude_code": True, "own_code": True}
     import shutil
 
     trainer = _trainer(project)
     modal = trainer == "modal" or _connected("modal")
     runpod = trainer == "runpod" or _connected("runpod")
+    from opentrain.kernel.tools.paths import is_opentrain
+
     return {"coding": _coding(project), "gpu_accounts": modal or runpod, "modal": modal,
-            "claude_code": bool(shutil.which("claude"))}
+            "claude_code": bool(shutil.which("claude")), "own_code": is_opentrain(project)}
 
 
 def running_code() -> str:
     """Where the OpenTrain that runs this chat is, read from the running process (``train.server_code``): another
-    checkout of OpenTrain on this machine is not what runs."""
+    checkout of OpenTrain on this machine is not what runs. Only in a chat whose project is OpenTrain itself: any
+    other chat has no use for OpenTrain's code, and a path to it reads as a place to look."""
     from opentrain.kernel.tools.train import server_code
 
     code = server_code()
     commit = f" (commit {code['commit']})" if code.get("commit") else ""
-    return (f"- OpenTrain runs from {code['code']}{commit}: read-only unless the project is OpenTrain "
-            "(then `gpus restart` after an edit). Never stop or start the server from a shell.")
+    return (f"- OpenTrain runs from {code['code']}{commit}; `gpus restart` after an edit. Never stop or start the "
+            "server from a shell.")
 
 
 def build(project: Any = None, known: dict[str, bool] | None = None) -> str:
@@ -336,7 +339,8 @@ def build(project: Any = None, known: dict[str, bool] | None = None) -> str:
     f = {**facts(None), **known} if known is not None else facts(project)
     steps = STEPS + "".join(f"\n\n{note}" for on, note in ((f["claude_code"], CLAUDE_CODE),
                                                           (f["gpu_accounts"], GPU_ACCOUNTS)) if on)
-    rules = RULES + (f"\n{MODAL_RULES}" if f["modal"] else "") + f"\n{running_code()}"
+    own = known.get("own_code", False) if known is not None else f["own_code"]  # a chat kept before it: not OpenTrain
+    rules = RULES + (f"\n{MODAL_RULES}" if f["modal"] else "") + (f"\n{running_code()}" if own else "")
     sections = [IDENTITY, NEVER, TOOLS, WHAT_THEY_WANT, DECIDE, steps, RESULT,
                 CODING if f["coding"] else CODING_POINTER, FAILURES, OWN_CODE, RECIPES, ARTIFACTS, rules, TALK]
     return "\n\n".join(sections)
