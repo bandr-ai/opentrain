@@ -601,8 +601,8 @@ def stop_command(key: str) -> str:
 
 
 def apps_of(key: str, ids: list[str] | tuple[str, ...] = ()) -> list[dict[str, Any]] | None:
-    """The job's apps in Modal's app list (by its name, or the app ids its output printed), live ones first; None
-    when Modal could not be asked."""
+    """The job's apps in Modal's app list (by its name, or the app ids its records hold: ``provider_ref``,
+    ``modal_apps``), live ones first; None when Modal could not be asked."""
     from opentrain.serve.gpus import _modal_apps, modal_stopped
 
     apps = _modal_apps()
