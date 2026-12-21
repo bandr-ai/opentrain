@@ -20,7 +20,8 @@ checkpointing, the loss on the answers only). Elsewhere (Apple silicon: Unsloth 
 Studio/Desktop app on MLX, not the package; CPU) the TRL path below, and the estimate says what Unsloth runs on and
 what the same run costs on Modal with it (``LocalBackend.advice``). A job that names the own loop keeps TRL.
 
-Not run end to end here (no GPU, and the extras are not installed in this environment).
+Run end to end on Apple silicon (MPS, 2026-12-21): Qwen3.5-0.8B, 32 rows, one epoch in 30 s, then served with
+``opentrain model run``. Not yet run on CUDA here.
 Unverified: ``assistant_only_loss=True`` needs a chat template with generation markers; TRL
 patches known families such as Qwen3 and errors otherwise (set ``extra assistant_only_loss=false``
 to train on the whole sequence). bf16 is used only on CUDA devices that report support; MPS and

@@ -3630,7 +3630,9 @@ langs = [
 local = [
     { name = "datasets" },
     { name = "peft" },
+    { name = "pillow" },
     { name = "torch" },
+    { name = "torchvision" },
     { name = "transformers" },
     { name = "trl" },
 ]
@@ -3663,6 +3665,7 @@ requires-dist = [
     { name = "modal", marker = "extra == 'modal'", specifier = ">=1.6" },
     { name = "openpyxl", marker = "extra == 'data'", specifier = ">=3.1" },
     { name = "peft", marker = "extra == 'local'", specifier = ">=0.13" },
+    { name = "pillow", marker = "extra == 'local'", specifier = ">=10" },
     { name = "pyarrow", marker = "extra == 'data'", specifier = ">=15" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
@@ -3674,6 +3677,7 @@ requires-dist = [
     { name = "tml-renderers", marker = "extra == 'tinker'" },
     { name = "torch", marker = "extra == 'local'", specifier = ">=2.4" },
     { name = "torch", marker = "extra == 'tinker'", specifier = ">=2.11" },
+    { name = "torchvision", marker = "extra == 'local'", specifier = ">=0.19" },
     { name = "transformers", marker = "extra == 'local'", specifier = ">=4.57" },
     { name = "tree-sitter", marker = "extra == 'langs'", specifier = ">=0.25" },
     { name = "tree-sitter-language-pack", marker = "extra == 'langs'", specifier = ">=2.1" },
