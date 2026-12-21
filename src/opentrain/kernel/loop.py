@@ -221,6 +221,20 @@ def _recorded_scores(project: Any, sid: str) -> dict[str, Any] | None:
         return None
 
 
+LATE_S = 60
+"""A reminder handed over this long after it was written carries the time it was written."""
+
+
+def handed_over(item: dict[str, Any], now: float) -> str:
+    """An inbox item's text as handed to the agent: a reminder OpenTrain wrote earlier (queued behind a turn, or
+    before a restart) says when it was written, so what it reports is read as of then."""
+    made = (item.get("time") or {}).get("created")
+    if not item.get("synthetic") or not isinstance(made, (int, float)) or now - made < LATE_S:
+        return item["text"]
+    at = time.strftime("%H:%M:%S", time.localtime(made))
+    return f"[written at {at}, {(now - made) / 60:.0f} min before it was handed over] {item['text']}"
+
+
 class Runner:
     def __init__(self, project: Project, loop: asyncio.AbstractEventLoop | None = None):
         self.project = project
@@ -239,9 +253,36 @@ class Runner:
 
     # ------------------------------------------------------------------ admission
 
-    RESTARTED = ("The OpenTrain server restarted during your last turn: tool calls that were running were stopped "
-                 "(jobs on a trainer keep running and report when they end). Check `status` and the plan, then carry "
-                 "on with the approved work, or say in one line what is left.")
+    def restarted(self, sid: str) -> str:
+        """The restart reminder for chat ``sid``, from what this start found and did (``Jobs.restart_report``):
+        which of its jobs are followed again, which processes were stopped, which jobs ended with the old server.
+        Never a fixed claim about what happened."""
+        for _ in range(100):  # the jobs service starts right after this one, and makes the report as it starts
+            if "jobs" in self.project.services:
+                break
+            time.sleep(0.1)
+        rep = getattr(self.project.services.get("jobs"), "restart_report", None) or {}
+        mine = {j["id"] for j in self.store.find("job", session_id=sid)} | {sid}  # its jobs, and its shell calls
+
+        def named(rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+            return [r for r in rows if r.get(key) in mine]
+
+        said = []
+        if f := named(rep.get("followed") or [], "job"):
+            said.append("followed again: " + "; ".join(f"job {r['job']} ({r.get('title')}): {r['how']}" for r in f)
+                        + " (`jobs` shows when each was last seen and by what)")
+        if st := [r for r in rep.get("stopped") or [] if r.get("owner") in mine or not r.get("owner")]:
+            said.append("stopped, as no job here follows them: " + "; ".join(
+                f"process {r['pid']} ({str(r.get('what') or '')[:80]}, {round(r.get('ran_s') or 0) // 60} min "
+                f"after it started)" + ("" if r.get("stopped", True) else ", which did not stop") for r in st))
+        if fl := named(rep.get("failed") or [], "job"):
+            said.append("ended with the old server: " + "; ".join(f"job {r['job']} ({r.get('title')}): {r['why']}"
+                                                                  for r in fl))
+        found = ("What this start found: " + ". ".join(said) + ".") if said else \
+            "This start found no job or process of this chat still to follow or stop."
+        return ("The OpenTrain server restarted during your last turn; tool calls that were running then ended with "
+                f"\"the server restarted\". {found} Check `status` and the plan, then carry on with the approved "
+                "work, or say in one line what is left.")
 
     def _settle_crashed(self) -> list[str]:
         """Parts and messages left running by a process that died are closed as interrupted. Returns the
@@ -275,7 +316,7 @@ class Runner:
             except Exception:  # noqa: BLE001 - resuming is a help, never a reason the server cannot start
                 go_on = False
             if go_on and not self._pending(sid):
-                self.store.create("inbox", {"session_id": sid, "text": self.RESTARTED, "delivery": "queue",
+                self.store.create("inbox", {"session_id": sid, "text": self.restarted(sid), "delivery": "queue",
                                             "status": "pending", "synthetic": True, "files": [],
                                             "time": {"created": _now()}})
         woken = {i["session_id"] for i in self.store.find("inbox") if i.get("status") == "pending" and i.get("session_id")}
@@ -885,7 +926,7 @@ class Runner:
                                                 **({"answered_in_turn": True} if answered else {}),
                                                 **({"hidden": True} if it.get("hidden") else {})})
             self.store.create("part", {"session_id": it["session_id"], "message_id": msg["id"], "type": "text",
-                                       "text": it["text"], "time": {"created": _now()}})
+                                       "text": handed_over(it, _now()), "time": {"created": _now()}})
             self.store.update("inbox", it["id"], {"status": "delivered", "message_id": msg["id"]})
 
     def _server_stopping(self) -> bool:

@@ -2058,8 +2058,11 @@ def rendering_note(base: str, method: str, extra: dict[str, Any] | None) -> str:
 
 
 def jobs_list(ctx: ToolContext, active_only: bool = False) -> Any:
-    return [{k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "version",
-                                   "error")} for j in _jobs(ctx).list(active=active_only)[:20]]
+    from opentrain.kernel.jobs import seen_line
+
+    return [{**{k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "version",
+                                      "error")}, **({"seen": line} if (line := seen_line(j)) else {})}
+            for j in _jobs(ctx).list(active=active_only)[:20]]
 
 
 def job_status(ctx: ToolContext, job_id: str) -> Any:
@@ -2071,6 +2074,10 @@ def job_status(ctx: ToolContext, job_id: str) -> Any:
 
     out = {k: j.get(k) for k in ("id", "kind", "title", "state", "progress", "detail", "cost_usd", "estimate_usd",
                                  "estimate_minutes", "version", "error", "result", "time")}
+    from opentrain.kernel.jobs import seen_line
+
+    if line := seen_line(j):  # who last saw it in this state, and when: a record from before a restart says so
+        out["seen"] = line
     out.update({k: j[k] for k in ("outputs", "predictions", "lineage", "wrote", "kernels", "kernel_fallbacks",
                                   "wake_on_metrics") if j.get(k)})  # what it wrote, from what, on which kernels
     if j.get("metric_events"):  # the metric and result lines a script printed, newest last
