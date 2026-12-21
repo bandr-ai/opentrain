@@ -4,7 +4,31 @@ on:
     branches: [main]
   pull_request:
 jobs:
+  changes:
+    # Whether the Python tests have anything to test: a pull request that only changes the web app (its source
+    # under web/ and the bundle built from it) is checked by the web job below, and runs only the Python tests that
+    # read that bundle (marked web_bundle), on one Python. Pushes to main always run everything.
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.files.outputs.python }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: files
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "python=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # --no-renames: a file moved into web/ is listed at the place it left too
+          git diff --no-renames --name-only "$BASE" HEAD > changed.txt
+          cat changed.txt
+          if grep -qvE '^(web/|src/opentrain/web/app/)' changed.txt; then echo "python=true"; else echo "python=false"; fi >> "$GITHUB_OUTPUT"
+
   test:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -15,7 +39,19 @@ jobs:
       - run: uv sync --extra dev --extra langs --extra modal --python ${{ matrix.python }}
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: uv run ruff check .
-      - run: uv run pytest -q
+      - run: uv run pytest -q -n auto  # one worker per core (pytest-xdist)
+
+  web-bundle:
+    # A web-only pull request still runs the Python tests that read the built app (the page, its assets, its sounds).
+    needs: changes
+    if: needs.changes.outputs.python == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --extra dev --python 3.12
+      - run: git config --global user.email ci@example.com && git config --global user.name ci
+      - run: uv run pytest -q -m web_bundle
 
   package:
     # Build what a release would publish and run it from a clean install, so a packaging break

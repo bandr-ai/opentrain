@@ -43,7 +43,7 @@ prompt = ["gepa>=0.1.4"]
 # Parquet and Excel tables in data import (without them OpenTrain reads those through uv when it is installed).
 data = ["pyarrow>=15", "openpyxl>=3.1"]
 serve-local = ["vllm"]  # Linux + CUDA only
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.9", "gepa>=0.1.4"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-xdist>=3.6", "ruff>=0.9", "gepa>=0.1.4"]
 
 [project.scripts]
 opentrain = "opentrain.cli:main"
@@ -68,7 +68,10 @@ packages = ["src/opentrain"]
 [tool.pytest.ini_options]
 faulthandler_timeout = 120  # a test stuck for 2 minutes prints every thread's stack
 testpaths = ["tests"]
-markers = ["no_recipe: the chat has no designed recipe unless the test files one (tests of the recipe gate)"]
+markers = [
+  "no_recipe: the chat has no designed recipe unless the test files one (tests of the recipe gate)",
+  "web_bundle: reads the built web app (src/opentrain/web/app); CI runs these even on a pull request that only changes the web app",
+]
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]

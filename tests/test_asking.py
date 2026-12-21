@@ -198,6 +198,7 @@ def test_a_plans_go_ahead_grants_the_whole_run(live):
         c.post(f"/api/artifacts/{a['id']}/decide", {"option": "Run it"})  # decided once
 
 
+@pytest.mark.web_bundle
 def test_the_app_learns_when_it_runs_old_code(live, monkeypatch):
     from opentrain.server import dashboard
 

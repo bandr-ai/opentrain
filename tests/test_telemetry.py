@@ -204,6 +204,7 @@ def test_named_checks():
     assert telemetry.clean("opentrain_engine_model_chosen", {"model": "my-finetune-v2"}) == {}
 
 
+@pytest.mark.web_bundle
 def test_ui_labels_only_the_apps_own_text():
     ok = telemetry.NAMED_CHECKS["ui"]
     assert ok("Settings") or ok("Save")  # literals in the shipped web app

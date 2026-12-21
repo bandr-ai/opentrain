@@ -131,6 +131,7 @@ def test_the_web_promote_also_requires_beating_the_best_prompt_only_version(live
     assert c.get("/api/version")["current"] != trained.version
 
 
+@pytest.mark.web_bundle
 def test_web_app_is_served(live, monkeypatch):
     # sign-in is always required: data needs it; pages and assets do not
     with urllib.request.urlopen(live.url + "/") as r:

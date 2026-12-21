@@ -148,6 +148,7 @@ def test_registration_file_roundtrip(tmp_path, monkeypatch):
     assert service.discover() is None  # nothing answers
 
 
+@pytest.mark.web_bundle
 def test_a_remembered_folder_that_is_gone_falls_back_instead_of_failing(live, tmp_path):
     gone = tmp_path / "moved-away"
     stale = {"Cookie": f"opentrain_dir={gone}", **_auth()}
