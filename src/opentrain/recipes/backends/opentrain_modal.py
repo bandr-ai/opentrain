@@ -381,6 +381,7 @@ if MODE == "train":
                     events.put({"event": "notice", "text": batch["note"]})
                 # saves on the volume, next to where the adapter lands; the trainer keeps the newest few
                 # warmup_steps under 1 is a ratio of the steps: transformers 5 dropped warmup_ratio
+                tune = runtime.tuning(extra, int(spec["lora_rank"]))
                 config = SFTConfig(
                     output_dir=_saves_of(job_id), num_train_epochs=spec["epochs"],
                     # 1 until measured: what fits differs by model, vocabulary and length, so "auto" probes the
@@ -388,10 +389,11 @@ if MODE == "train":
                     per_device_train_batch_size=batch["device_batch"],
                     gradient_accumulation_steps=batch["accumulation"],
                     include_num_input_tokens_seen="non_padding",  # real tokens, for speed and GPU use
-                    learning_rate=spec["learning_rate"], lr_scheduler_type="cosine", warmup_steps=0.05,
+                    learning_rate=spec["learning_rate"],
                     max_length=spec["max_tokens"], bf16=True, logging_steps=1, save_strategy="no",
                     save_total_limit=every["keep"], report_to="none", seed=int(extra.get("seed", 0)),
                     gradient_checkpointing=True,
+                    **tune["args"],  # the recipe's warmup, schedule, weight decay, clipping (5% cosine unless set)
                 )
 
                 def saved(step: int) -> None:
@@ -407,7 +409,7 @@ if MODE == "train":
                                          events.put({"event": "log", "note": "near the time cap: saving and stopping"})))
                 from gpu_train import lora_targets
 
-                lora = LoraConfig(r=spec["lora_rank"], lora_alpha=2 * spec["lora_rank"], lora_dropout=0.0,
+                lora = LoraConfig(r=spec["lora_rank"], lora_alpha=tune["lora_alpha"], lora_dropout=tune["lora_dropout"],
                                   target_modules=lora_targets(extra), task_type="CAUSAL_LM")
 
                 class Report(TrainerCallback):

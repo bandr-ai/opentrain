@@ -437,3 +437,34 @@ def test_the_safe_env_matches_opentrains_own_images():
         text = (src / f).read_text()
         for k, v in failures.SAFE_ENV.items():
             assert f'"{k}": "{v}"' in text, (f, k)
+
+
+def test_a_progress_bar_redrawn_in_place_keeps_the_job_from_looking_quiet(env):
+    """A bar that rewrites one line (``\\r``, no new line) gives no whole log line for minutes: the job is still
+    moving, and is not warned about as quiet."""
+    bar = "import sys, time\nfor i in range(25):\n    sys.stdout.write(f'\\r{i}/25'); sys.stdout.flush(); time.sleep(0.1)\n"
+    (env.dir / "bar.py").write_text(bar)
+    jid = _run(env, title="bar", command="python3 bar.py")
+    t0, seen = time.time(), []
+    while env.jobs.get(jid)["state"] == "running" and time.time() - t0 < 20:
+        if jid in env.jobs.moved:
+            seen.append(env.jobs.moved[jid] - t0)
+        time.sleep(0.2)
+    assert seen and max(seen) > 1.5  # touched while the bar ran, though no new line came until the end
+    j = _wait(env, jid)
+    assert j["state"] == "succeeded" and any("24/25" in ln for ln in env.jobs.logs(jid))
+
+
+def test_a_file_the_job_writes_counts_as_moving(tmp_path, monkeypatch):
+    from opentrain.kernel.tools import command
+
+    monkeypatch.setattr(command, "WROTE_EVERY", 0.0)
+    seen: dict = {}
+    out = tmp_path / "out"
+    out.mkdir()
+    assert not command._wrote(out, None, seen)  # the first look only sets where it stands
+    (out / "ckpt").mkdir()
+    time.sleep(0.01)
+    (out / "ckpt" / "adapter.bin").write_bytes(b"x")
+    assert command._wrote(out, None, seen)
+    assert not command._wrote(out, None, seen)

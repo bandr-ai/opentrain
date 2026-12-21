@@ -218,8 +218,9 @@ def _budget(project: Any, sid: str | None) -> str:
     room = spend.room(project.state, run_id) if run_id else None
     cap = spend.limit(project.state, run_id) if run_id else None
     money = f"${spent:.2f} spent" + (f", ${room:.2f} of ${cap:.2f} left" if cap is not None else ", no spend cap")
-    left = autonomy.time_left(project, sid)
-    return money + "; " + (f"{autonomy.say_left(left)} left" if left is not None else "no time limit")
+    if autonomy.timed(project, sid):  # never how much is left: OpenTrain ends the run when the time is up
+        return money + "; a time limit the person set (OpenTrain stops the run when it is up)"
+    return money + "; no time limit"
 
 
 def capabilities(project: Any = None, sid: str | None = None) -> dict[str, Any]:

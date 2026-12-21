@@ -689,6 +689,26 @@ def shown(project: Any, sid: str) -> dict[str, Any] | None:
                                                          if rec.get("handed_over") else {})}
 
 
+def _self_scored_text(project: Any, sid: str) -> str:
+    """With no recorded score: what the chat's own scripts scored (the newest per metric), said as such, or
+    "nothing scored" when they scored nothing either."""
+    try:
+        from opentrain.evals.frozen import self_scored
+
+        rows = self_scored(project.state, sid)
+    except Exception:  # noqa: BLE001 - an unreadable note is no score
+        rows = []
+    newest: dict[str, tuple[float, str]] = {}
+    for r in rows:
+        for sc in r.get("scores") or []:
+            if isinstance(sc.get("value"), (int, float)):
+                newest[sc["metric"]] = (sc["value"], r.get("job") or "")
+    if not newest:
+        return "nothing scored"
+    said = ", ".join(f"{m} {v:.4g} (job {j})" for m, (v, j) in newest.items())
+    return f"no recorded score; self-scored by its own scripts (not frozen): {said}"
+
+
 def shipped_line(project: Any, sid: str, w: dict[str, Any]) -> str:
     """What shipped, from the record only: a model version the delivery step registered, else the best scored
     result so far and why the delivery step registered none. The agent may close the step whenever it judges; it
@@ -703,7 +723,7 @@ def shipped_line(project: Any, sid: str, w: dict[str, Any]) -> str:
         return (f"Delivered: delivery step ({ship['version']})"
                 + ("" if ship["status"] == "scored" else ", with no eval of it recorded"))
     tops = best(project, sid)
-    pilot = f"best so far: {_best_text(tops)}" if tops else "nothing scored"
+    pilot = f"best so far: {_best_text(tops)}" if tops else _self_scored_text(project, sid)
     if ship["status"] in ("scored", "done"):
         why = f"marked {ship['status']} by the agent, with no model version registered by it"
     elif ship["done"]:

@@ -110,3 +110,21 @@ def test_a_metric_in_pythons_exponent_format_is_read_whole(ctx):
     prog.line("OPENTRAIN_METRIC loss=1.5e+01 lr=2e-05 acc=3E2")
     series = c.project.store.get("job", jid)["series"]
     assert [series[k][0][1] for k in ("loss", "lr", "acc")] == [15.0, 2e-05, 300.0]
+
+
+def test_a_running_job_says_its_result_will_wake_the_chat(tmp_path):
+    """The fact that stops polling: a running job's result wakes the chat when it ends. The view is always whole."""
+    from opentrain.kernel.tools.train import RUNNING_NOTE
+
+    p = Project(tmp_path)
+    p.services["jobs"] = Jobs(p)
+    sid = p.store.create("session", {"title": "t"})["id"]
+    jid = p.store.create("job", {"session_id": sid, "kind": "train", "title": "sft", "state": "running",
+                                 "progress": 0.31, **_rl(0.5)})["id"]
+    c = SimpleNamespace(project=p, session_id=sid)
+    for _ in range(2):
+        got = job_status(c, jid)
+        assert got["note"] == RUNNING_NOTE and "charts" in got
+    p.store.update("job", jid, {"state": "succeeded", "progress": 1.0})
+    assert "note" not in job_status(c, jid)
+

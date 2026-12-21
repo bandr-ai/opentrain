@@ -476,3 +476,67 @@ def settings_of(trainer: Any, batch: dict[str, Any], **more: Any) -> dict[str, A
                                                                             getattr(args, "optim", None)) or "") or None,
            **dict(zip(("trainable_params", "total_params"), params(getattr(trainer, "model", None)) or ())), **more}
     return {k: v for k, v in out.items() if v is not None}
+
+
+# ------------------------------------------------------------------ the recipe's optimizer and LoRA settings
+
+TUNING = ("lora_alpha", "lora_dropout", "warmup", "lr_scheduler", "weight_decay", "max_grad_norm", "optim")
+"""Settings a recipe may give beyond the core ones (learning rate, epochs, rank, batch, length), which every
+Hugging Face loop OpenTrain runs on a GPU applies (``tuning``), under these names. One left out keeps the loop's
+own default."""
+
+NUMERIC_TUNING = ("lora_alpha", "lora_dropout", "warmup", "weight_decay", "max_grad_norm")
+
+
+def tuning_problem(key: str, value: Any) -> str | None:
+    """Why the loops cannot take ``value`` for tuning setting ``key`` (None when they can): checked before a job
+    starts, so a value such as "3%" is named back instead of failing on the GPU after its start is paid for. A
+    schedule name is checked against transformers' own list when transformers is installed here."""
+    if value in (None, ""):
+        return None
+    if key in NUMERIC_TUNING:
+        if isinstance(value, bool):
+            return f"{key} is a number"
+        try:
+            x = float(value)
+        except (TypeError, ValueError):
+            return f"{key} is a number (got {value!r})"
+        return f"{key} cannot be negative" if x < 0 else None
+    if key == "lr_scheduler":
+        try:
+            from transformers import SchedulerType
+        except Exception:  # noqa: BLE001 - not installed here: the GPU checks it
+            return None
+        names = [s.value for s in SchedulerType]
+        return None if str(value) in names else f"lr_scheduler is one of transformers' names: {', '.join(names)}"
+    return None
+
+
+def tuning(extra: dict[str, Any] | None, rank: int, *, weight_decay: float = 0.0,
+           optim: str | None = None) -> dict[str, Any]:
+    """The recipe's tuning settings as a loop applies them, each one it did not set at the loop's default:
+    ``lora_alpha`` (2 x rank), ``lora_dropout`` (0), and ``args`` for the trainer's config: warmup (5% of the
+    steps; under 1 a share of the steps, else a number of steps), the learning-rate schedule (cosine; any name
+    transformers takes, such as linear or constant_with_warmup), ``weight_decay`` and ``optim`` (the loop's own),
+    and ``max_grad_norm`` only when set (the trainer's default otherwise). ``set``: only the arguments the recipe
+    itself gave, for a loop whose other defaults are its own (RL and distillation)."""
+    e = dict(extra or {})
+    warm = float(e["warmup"]) if e.get("warmup") not in (None, "") else 0.05
+    args: dict[str, Any] = {"warmup_steps": warm if warm < 1 else int(warm),
+                            "lr_scheduler_type": str(e.get("lr_scheduler") or "cosine"),
+                            "weight_decay": float(e["weight_decay"]) if e.get("weight_decay") not in (None, "")
+                            else float(weight_decay)}
+    if e.get("max_grad_norm") not in (None, ""):
+        args["max_grad_norm"] = float(e["max_grad_norm"])
+    if e.get("optim") or optim:
+        args["optim"] = str(e.get("optim") or optim)
+    alpha = float(e["lora_alpha"]) if e.get("lora_alpha") not in (None, "") else 2.0 * int(rank)
+    given = [k for k in TUNING if e.get(k) not in (None, "")]
+    return {"lora_alpha": int(alpha) if alpha == int(alpha) else alpha,
+            "lora_dropout": float(e.get("lora_dropout") or 0.0), "args": args,
+            "set": {a: v for a, v in args.items() if TUNING_ARG.get(a) in given}}
+
+
+TUNING_ARG = {"warmup_steps": "warmup", "lr_scheduler_type": "lr_scheduler", "weight_decay": "weight_decay",
+              "max_grad_norm": "max_grad_norm", "optim": "optim"}
+"""Each trainer-config argument ``tuning`` gives, to the recipe setting it comes from."""

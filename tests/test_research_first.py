@@ -1,5 +1,5 @@
-"""Research is a required step: nothing that trains, is priced or picks the model runs before `recipe design`
-files a recipe. The recipe agent sees the person's own files, and cites them before they are imported."""
+"""Research leads and never holds the turn: `recipe design` runs in the background while the base model is
+measured, and nothing that trains or builds training data runs before its recipe files. The recipe agent sees the person's own files, and cites them before they are imported."""
 
 import asyncio
 
@@ -362,3 +362,100 @@ def test_promote_says_the_shipped_version_trains_on_the_runs_own_dev_rows():
 
     promote = next(t for t in tools() if t.name == "dataset_promote")
     assert "trained on everything you held out only to choose the recipe" in promote.description
+
+
+# ------------------------------------------------------------------ research runs beside the work, never before it
+
+
+def test_research_leads_while_it_runs_only_base_measurements_open(tmp_path):
+    """`recipe design` no longer holds the turn, but research still leads: while it runs, only measurements of the
+    unchanged base model are open; training data and training wait for the filed recipe."""
+    from opentrain.kernel.tools.train import after_recipe, has_recipe, need_model, needs_recipe_first
+
+    ctx = _filing(tmp_path)
+    p, sid = ctx.project, ctx.session_id
+    p.store.create("job", {"session_id": sid, "kind": "subagent", "title": "recipe: x", "state": "running",
+                                 "recipe_design": True})
+    assert not has_recipe(p, sid)
+    assert needs_recipe_first(ctx, ["eval"]) is None  # the base is measured while research works
+    assert "after the recipe" in needs_recipe_first(ctx, ["train"])
+    assert "returns at once" in needs_recipe_first(ctx, ["train"])
+    with pytest.raises(ToolError, match="after the recipe"):
+        after_recipe(ctx, "building the training set")
+    with pytest.raises(ToolError, match="no recipe yet"):
+        need_model(ctx)
+
+
+def _design_chat(live, name, parent, child, child_delay=0.0):
+    from test_tools import _split
+
+    c = live.client(live.proj)
+    sp = _split(name, parent, child, child_delay=child_delay)
+    s = c.post("/api/session", {"model": f"scripted/{name}",
+                                "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]})
+    sp.parent_sid = s["id"]
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "train a support helper"})
+    p = live.hub.project(live.proj)
+    return c, s, sp, p, p.services["jobs"], p.services["runner"]
+
+
+def _calls(c, sid, name="recipe_design"):
+    return [p["tool"] for m in c.get(f"/api/session/{sid}/message") for p in m["parts"]
+            if p["type"] == "tool" and p["tool"]["name"] == name]
+
+
+def test_recipe_design_returns_at_once_and_its_result_wakes_the_chat(live):
+    """The design runs as a job: the turn goes on while the recipe agent works, the gate is open meanwhile, and the
+    design's result (here: no recipe filed) reaches the chat as a reminder."""
+    from test_tools import _until
+
+    c, s, sp, p, jobs, runner = _design_chat(
+        live, "rdbg", [[{"tool": "recipe_design", "input": {"goal": "a support helper"}}], ["carrying on"],
+                       ["noted"]],
+        [["one", "two", "three"]], child_delay=1.0)
+    job = _until(lambda: next((j for j in jobs.list(s["id"]) if j.get("recipe_design")), None))
+    call = _until(lambda: next((t for t in _calls(c, s["id"]) if t["state"] == "completed"), None))
+    assert f"Research started as job {job['id']}" in call["output"] and "Do not poll" in call["output"]
+    assert jobs.get(job["id"])["state"] == "running" and sp.started  # it returned while the recipe agent works
+    assert _until(lambda: jobs.get(job["id"])["state"] == "succeeded")
+    told = _until(lambda: [pt["text"] for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"
+                           for pt in m["parts"] if job["id"] in (pt.get("text") or "")])
+    assert "No recipe was filed" in told[0]
+
+
+def test_a_second_design_while_one_runs_returns_the_running_one(live):
+    from test_tools import _until
+
+    c, s, sp, p, jobs, runner = _design_chat(
+        live, "rdtwo", [[{"tool": "recipe_design", "input": {"goal": "a support helper"}}],
+                        [{"tool": "recipe_design", "input": {"goal": "a support helper, again"}}], ["ok"], ["ok"]],
+        [["one", "two", "three", "four"]], child_delay=1.0)
+    calls = _until(lambda: [t for t in _calls(c, s["id"]) if t["state"] == "completed"][1:] and _calls(c, s["id"]))
+    job = next(j for j in jobs.list(s["id"]) if j.get("recipe_design"))
+    assert "already running" in calls[1]["output"] and job["id"] in calls[1]["output"]
+    assert len([j for j in jobs.list(s["id"]) if j.get("recipe_design")]) == 1
+    jobs.cancel(job["id"], quiet=True)
+
+
+def test_stop_stops_a_background_recipe_design_and_its_subagents(live):
+    """The person's Stop cancels the design's job without waking the chat, stops the subagent it runs, and leaves
+    no job following that subagent."""
+    from test_tools import _until
+
+    c, s, sp, p, jobs, runner = _design_chat(
+        live, "rdstop", [[{"tool": "recipe_design", "input": {"goal": "a support helper"}}], ["carrying on"]],
+        [["one", "two", "three", "four", "five"]], child_delay=2.0)
+    job = _until(lambda: next((j for j in jobs.list(s["id"]) if j.get("recipe_design")), None))
+    _until(lambda: sp.started)
+    _until(lambda: not runner.busy(s["id"]))
+    got = c.post(f"/api/session/{s['id']}/interrupt", {"stop_subagents": True})
+    assert got["subagents"] >= 1
+    assert _until(lambda: jobs.get(job["id"])["state"] == "cancelled")
+    kids = [x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]]
+    assert kids and not any(runner.busy(k["id"]) for k in kids)
+    import time
+
+    time.sleep(1.0)  # a job left following its subagent, or a design going on, would show by now
+    assert [j for j in jobs.list(s["id"]) if j["kind"] == "subagent" and j["id"] != job["id"]] == []
+    assert len([x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]]) == len(kids)
+    assert not runner.busy(s["id"])

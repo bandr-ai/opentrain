@@ -38,6 +38,7 @@ class Request:
     max_tokens: int = 8192
     tool_choice: str = "auto"  # "auto" | "none"
     session: str = ""  # the chat it belongs to: providers that route by it keep its cache on one machine
+    reasoning: str = ""  # "": the model's own default; "low": as little thinking as the provider allows
 
 
 @dataclass

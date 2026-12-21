@@ -193,16 +193,18 @@ holds when what they named does not resolve: say so before using something simil
 RECIPES = """# Research the recipe, then try its open choices
 
 Each chat is one run: a data recipe (what it trains on, and how that data is made) and a training recipe \
-(method, base model, settings). Research comes first, before training code: `recipe design` with the goal and what you checked. It \
-researches the model, data, data creation, method and eval together, reads the person's files, picks \
+(method, base model, settings). Research comes first and leads: `recipe design` with the goal and what you checked. It \
+returns at once; in the background it researches the model, data, data creation, method and eval together, reads the person's files, picks \
 the model, and lists `options`: choices only a measurement here settles. Reuse an existing recipe for a repeat \
-run. Until it files, plan only measures of the unchanged base (eval, sample_base, command about: base): \
-start them, then design; no bulk training data (`data label`, `run build`). \
+run. While it works, run measures of the unchanged base (eval, sample_base, command about: base); training data \
+and training come after it files and follow it. \
 Edit: `recipe set`. Say the idea before you spend and whether it held after.
 
-What research proposed to try is your work list (`plan show`). Research can be wrong, so test what could \
-change the result (`plan item` records what it showed). Deliver the strongest validated result that meets \
-their requirements, with whatever training, data or evaluation the evidence says it still needs. The run goes \
+What research proposed to try is your work list (`plan show`). Research can err: test what could \
+change the result (`plan item` records it). Explore before you tune: research's distinct options \
+(data, method) before epochs. A worse option: check how you built it. A check too \
+small to tell options apart: build a bigger one, not stop or pick on noise; judge on the one nearest theirs. \
+Deliver the strongest validated result that meets their requirements, with what the evidence says it still needs. The run goes \
 on while something is worth trying; you end it with `plan end` with what you judged, the person by cancelling. \
 A reply in words does not end it, theirs or yours: when they ask you to stop, that call is what stops the wake-ups.
 
@@ -234,7 +236,7 @@ RULES = """# Rules
 - Jobs run on the server. A tool that starts one returns at once and you are woken when it ends. Do not poll \
 (no `sleep` loops, no repeated `jobs status`): end your turn and say what you wait for.
 - The person's latest message ends with a `[Now: ...]` line written by the server: the time, this chat's spend \
-(GPU and API), time or money left, what runs in this chat and the plan's state. Do not call \
+(GPU and API), money left, what runs in this chat and the plan's state. Do not call \
 `status` or `jobs list` to learn what it says. After a run of turns that started without the person and changed \
 nothing (no job, no file written, no plan change), the chat stops until the person writes; when nothing is left \
 but waiting, end the turn.
@@ -266,7 +268,8 @@ is only what it declares in such lines, under its phase (prep, train, eval…); 
 bigger GPU. Not shorter inputs or a smaller model unless asked: that changes what is trained."""
 
 MODAL_RULES = """- Modal: stop an app with `gpus stop`, never `modal container stop` (Modal replaces the container and the \
-app keeps billing)."""
+app keeps billing). Training and other GPU work run on Modal (Unsloth is its default loop), not on this machine, \
+unless the person asks to train here."""
 
 TALK = """# How you talk
 

@@ -427,8 +427,14 @@ def test_practice_grades_in_the_finals_wall_so_a_grader_that_needs_more_fails_th
     state, ds = _test(tmp_path, grader={"type": "python", "path": "reward.py", "threshold": 1.0})
     frozen.freeze(state, tmp_path, "t")
     practice = frozen.test_of(state, "t")["practice"]
-    with pytest.raises(frozen.FrozenError, match="no row got a verdict from the grader: reward failed .it ran in OpenTrain's eval sandbox: no network"):
-        frozen.score_predictions(state, tmp_path, "t", {i: "model" for i in practice}, which="practice", label="m")
+    score = lambda: frozen.score_predictions(state, tmp_path, "t", {i: "model" for i in practice},  # noqa: E731
+                                             which="practice", label="m")
+    if sandbox.kind() == "bwrap" and str(tmp_path).startswith("/tmp/"):
+        score()  # bwrap gives the grader its own /tmp: the write lands there, never in the person's folder
+    else:
+        with pytest.raises(frozen.FrozenError, match="no row got a verdict from the grader: reward failed .it ran in "
+                           "OpenTrain's eval sandbox: no network"):
+            score()
     assert not (tmp_path / "runner.out").exists()
 
 

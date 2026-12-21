@@ -341,6 +341,7 @@ def test_a_paid_script_hears_the_note_once_and_an_unpaid_one_never(live):
     from opentrain.kernel.engines.scripted import ScriptedProvider
     from opentrain.recipes import recipe as rc
 
+    (live.proj / "opentrain.jsonc").write_text('{"review": {"minutes": 0}}')  # no reviewer taking the script's turns
     project = live.hub.project(live.proj)
     c = live.client(live.proj)
     s = c.post("/api/session", {"model": "scripted/main",

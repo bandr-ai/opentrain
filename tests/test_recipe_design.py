@@ -157,6 +157,28 @@ def test_reads_have_no_limit_and_the_same_read_twice_is_refused():
 ALLOW = [{"action": "*", "resource": "*", "effect": "allow"}]
 
 
+def _designed(live, name, args, text, child):
+    """A chat whose main agent calls `recipe design` with ``args`` and ends its turn; the design runs as a job
+    (``child``: the recipe agent's script) and its report wakes the chat. Returns the chat, the design's job when it
+    has ended, and the main agent's recipe_design call."""
+    from test_tools import _split, _until
+
+    c = live.client(live.proj)
+    sp = _split(name, [[{"tool": "recipe_design", "input": args}], ["started the research"], ["The recipe."]],
+                child)
+    s = c.post("/api/session", {"model": f"scripted/{name}", "permissions": ALLOW})
+    sp.parent_sid = s["id"]
+    c.post(f"/api/session/{s['id']}/prompt", {"text": text})
+    jobs = live.hub.project(live.proj).services["jobs"]
+    job = _until(lambda: next((j for j in jobs.list(s["id"]) if j.get("recipe_design")
+                               and j["state"] in ("succeeded", "failed", "cancelled")), None))
+    _until(lambda: any(job["id"] in (p.get("text") or "") for m in c.get(f"/api/session/{s['id']}/message")
+                       if m["role"] == "synthetic" for p in m["parts"]))  # its report reached the chat
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
+    tools = [p["tool"] for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"] if p["type"] == "tool"]
+    return s, job, tools[0]
+
+
 def test_recipe_agent_searches_compares_and_files_a_recipe_whose_every_source_it_saw(live, monkeypatch):
     from opentrain.data import datasets as dsm
 
@@ -171,9 +193,7 @@ def test_recipe_agent_searches_compares_and_files_a_recipe_whose_every_source_it
     monkeypatch.setattr(dsm, "peek_hf", lambda hf, **kw: peeked.append(hf) or {"id": hf, "license": "cc-by-4.0"})
     made_up = {**RECIPE, "sources": [*RECIPE["sources"], {"claim": "warmup 10%", "url": "https://blog.example/tts"}]}
     c = live.client(live.proj)
-    ScriptedProvider.register("rd", [
-        # the main agent hands the goal over
-        [{"tool": "recipe_design", "input": {"goal": RECIPE["goal"], "asked_for": ["design the recipe"]}}],
+    s, job, parent = _designed(live, "rd", {"goal": RECIPE["goal"], "asked_for": ["design the recipe"]}, "design the recipe", [
         # the recipe agent, in its own session
         [{"tool": "recipe_library", "input": {}}],  # what exists: open whenever it helps
         [{"tool": "dataset_search", "input": {"queries": ["tts speech dataset", "call center audio"]}}],
@@ -188,18 +208,15 @@ def test_recipe_agent_searches_compares_and_files_a_recipe_whose_every_source_it
         [{"tool": "recipe_file", "input": {**RECIPE, "model_why": {  # no model picked yet: the recipe chooses it
             "why": "the paper fine-tuned a 4B model on this data", "url": "https://arxiv.org/abs/2501.00001"}}}],
         ["Recommended: LibriTTS-R plus support clips, custom fine-tune. Also considered: from scratch (budget)."],
-        # back in the main agent
-        ["The recipe: LibriTTS-R plus support clips, fine-tuned at lr 1e-4 for 2 epochs."],
     ])
-    s = c.post("/api/session", {"model": "scripted/rd", "permissions": ALLOW})
-    c.post(f"/api/session/{s['id']}/prompt", {"text": "design the recipe"})
-    c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
-
-    parent = [p["tool"] for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"] if p["type"] == "tool"]
-    assert parent[0]["name"] == "recipe_design" and parent[0]["state"] == "completed", parent[0]
-    out = json.loads(parent[0]["output"])
+    assert parent["name"] == "recipe_design" and parent["state"] == "completed", parent
+    assert job["state"] == "succeeded", job
+    out = json.loads(job["result"])  # what the chat is told when the job ends
     assert out["recipe"]["method"] == "custom" and out["recipe"]["datasets"][0]["name"] == "LibriTTS-R"
-    assert "considered" in out["next"]
+    assert "considered" in out["next"] and "compare" not in out
+    told = [p["text"] for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"
+            for p in m["parts"] if p["type"] == "text"]
+    assert any(job["id"] in t and "LibriTTS-R" in t for t in told), told  # the report woke the chat
 
     child = next(x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"])
     assert child["agent"] == "recipe"
@@ -740,19 +757,14 @@ def test_a_library_request_keeps_the_persons_words_and_the_agents_plan_stays_an_
     persons_quote = {**LIB_RECIPE, "sources": [{"claim": "acmelib 2.4, on Modal", "url": "said:acmelib 2.4"},
                                                {"claim": "SFT", "url": "default:sft"}]}
     c = live.client(live.proj)
-    ScriptedProvider.register("lib", [
-        [{"tool": "recipe_design", "input": {"goal": LIB_GOAL, "asked_for": [
-            "Train me a small model that understands this version"]}}],
+    s, _, _ = _designed(live, "lib", {"goal": LIB_GOAL, "asked_for": [
+        "Train me a small model that understands this version"]}, LIB_ASK, [
         [{"tool": "dataset_peek", "input": {"hf": "mythicinfinity/libritts_r"}}],
         [{"tool": "dataset_peek", "input": {"hf": "example/support"}}],
         [{"tool": "recipe_file", "input": agents_quote}],
         [{"tool": "recipe_file", "input": persons_quote}],
         ["Recommended: SFT."],
-        ["The recipe: SFT."],
     ])
-    s = c.post("/api/session", {"model": "scripted/lib", "permissions": ALLOW})
-    c.post(f"/api/session/{s['id']}/prompt", {"text": LIB_ASK})
-    c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
 
     child = next(x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"])
     msgs = c.get(f"/api/session/{child['id']}/message")
@@ -910,7 +922,7 @@ def test_a_message_that_repeats_a_sealed_task_never_reaches_the_recipe_agent(tmp
     ctx = _chat(tmp_path)
     _said(ctx, "train a coding helper")
     _said(ctx, "make sure it can do this: " + sealed)
-    asyncio.run(RD.recipe_design(ctx, goal="a coding helper", asked_for=["a coding helper"]))
+    asyncio.run(RD.design(ctx, goal="a coding helper", asked_for=["a coding helper"]))
     assert seen and "QuotaError" not in seen[0] and RD.WITHHELD in seen[0] and "train a coding helper" in seen[0]
 
 
@@ -946,7 +958,7 @@ def test_a_suggested_model_tells_the_main_agent_how_to_switch_to_it(tmp_path, mo
         return ToolResult("filed", title="", metadata={})
 
     monkeypatch.setattr(general, "_subagent", subagent)
-    out = asyncio.run(RD.recipe_design(ctx, goal="a support helper", asked_for=["use qwen3.5-4b"])).output
+    out = asyncio.run(RD.design(ctx, goal="a support helper", asked_for=["use qwen3.5-4b"])).output
     assert _trains(ctx) == "Qwen/Qwen3.5-4B"
     assert "`recipe trainer base_model=Qwen/Qwen3.5-9B`" in json.loads(out)["next"]
 
@@ -982,13 +994,13 @@ def test_the_terms_in_the_persons_words_are_looked_up_and_only_named_quotes_beco
     ctx = _filing(tmp_path)
     _said(ctx, "i want a small fast invoice tagger for my accounting agent. train it on modal")
     # their reading, not their words: left out with a note, never a refusal; nothing named, nothing requested
-    res = asyncio.run(RD.recipe_design(ctx, goal="a classifier", asked_for=["a small fast classifier"]))
+    res = asyncio.run(RD.design(ctx, goal="a classifier", asked_for=["a small fast classifier"]))
     assert "not in their messages word for word: left out" in res.output
     assert REQ.entries(ctx.project, ctx.session_id) == []
     # their own sentences are still searched: the term lookup runs on them without any quote named
     assert '- "invoice tagger": org/d1 (https://huggingface.co/org/d1)' in seen[0]
     seen.clear()
-    asyncio.run(RD.recipe_design(ctx, goal="a classifier", asked_for=asked))
+    asyncio.run(RD.design(ctx, goal="a classifier", asked_for=asked))
     assert [e["quote"] for e in REQ.entries(ctx.project, ctx.session_id)] == asked
     text = seen[0]
     assert '- "invoice tagger": org/d1 (https://huggingface.co/org/d1)' in text and "org/only-one" not in text
@@ -1059,7 +1071,7 @@ def test_the_explorer_maps_the_approaches_before_the_recipe_agent_picks(tmp_path
         return ToolResult("notes", title="", metadata={})
 
     monkeypatch.setattr(general, "_subagent", subagent)
-    asyncio.run(RD.recipe_design(ctx, goal="a classifier", asked_for=["i want a small fast invoice tagger"]))
+    asyncio.run(RD.design(ctx, goal="a classifier", asked_for=["i want a small fast invoice tagger"]))
     (who1, explore_brief), (who2, recipe_brief) = briefs
     assert who1 == "explore" and who2 == "recipe"
     assert "Goal summary" not in explore_brief and "i want a small fast invoice tagger" in explore_brief

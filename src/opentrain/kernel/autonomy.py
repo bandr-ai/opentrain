@@ -20,8 +20,9 @@ In it:
 A time limit (``metadata.auto_minutes``, chosen beside the switch: 1h, 4h, 24h, any number of minutes, or none
 for "until done") changes when the run ends. Until ``metadata.auto_until`` (stamped when the mode is turned on in a chat
 already under way, else at its first step), the agent is pushed on even once the work is finished: to check it and keep improving
-toward the goal. Only three replies in a row with no work in them end it early. Once the time is up the cutoff is
-hard (``Runner.cutoff``, within ``Runner.DEADLINE_EVERY`` seconds): the turn and its subagents are stopped, every
+toward the goal. The agent is told the limit the person set (its whole length) but never a countdown or the clock;
+it decides what to run and whether to end early (``plan end``, with its reason). Only
+three replies in a row with no work in them end it early. Once the time is up the cutoff is hard (``Runner.cutoff``, within ``Runner.DEADLINE_EVERY`` seconds): the turn and its subagents are stopped, every
 job of the chat is cancelled (a training run ends at its next step, keeping its adapter), autonomous mode turns
 off, and the agent gets one last turn with no tools to write the final report.
 
@@ -49,7 +50,12 @@ SYSTEM = ("# Autonomous mode\n"
 TURNED_ON = ("Autonomous mode is now on for this chat: the person will not approve or answer anything. Carry on "
              "with the work, make each call yourself, and finish it.")
 
-KEEP_GOING = "About {left} of your time is left. Keep going: carry on, or improve the result toward the goal."
+KEEP_GOING = ("The run goes on until OpenTrain stops it. Keep going: run the next most useful experiment toward the "
+              "goal, and keep your best result saved and current.")
+TIMED = ("The person gave this run {limit}, counted from its start. OpenTrain stops it when that is up and keeps "
+         "the best result you saved; you get no countdown. Size each experiment to fit that limit, keep your best "
+         "result saved and current as you go, and after each result decide what is most worth running next. If "
+         "you judge nothing left is worth running, `plan end` with your reason ends it early.")
 REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are off. Write the final report from what "
           "you already have, as exactly these six lines and nothing before them:\n"
           "**Best:** the best result, how much it improved on the start, and where it is\n"
@@ -400,23 +406,30 @@ def time_left(project: Any, sid: str | None) -> float | None:
     return None if until is None else max(0.0, until - time.time())
 
 
-def say_left(seconds: float) -> str:
-    m = int(seconds // 60)
-    if m >= 120:
-        return f"about {round(m / 60)} hours"
-    if m >= 60:
-        return f"1 hour {m - 60} minutes" if m > 60 else "1 hour"
-    return f"{max(1, m)} minute{'s' if m != 1 else ''}"
+def timed(project: Any, sid: str | None) -> bool:
+    """An autonomous run with a time limit. Its agent is told the limit the person set, never a countdown: a
+    clock in view made agents rush and end runs with most of their time unused, on reasons the time did not bear."""
+    return deadline(project, sid) is not None
 
 
 def system(project: Any, sid: str | None) -> str:
-    """The prompt's autonomous-mode section, with the time limit when there is one (a fixed clock time, so the
-    prompt stays the same from step to step)."""
-    until = deadline(project, sid)
-    if until is None:
+    """The prompt's autonomous-mode section; with a time limit, the limit the person set (its whole length, so the
+    agent sizes its work to it) and that OpenTrain ends it, never a countdown of what is left."""
+    if not timed(project, sid):
         return SYSTEM
-    end = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
-    return SYSTEM + f"\nYou have until {end} (check with `date -u`). Plan your work to fit it."
+    minutes = float(((_root(project, sid).get("metadata") or {}).get("auto_minutes")) or 0)
+    return SYSTEM + "\n" + TIMED.format(limit=say_limit(minutes))
+
+
+def say_limit(minutes: float) -> str:
+    """The whole time limit the person set, in words ("2 hours", "90 minutes"): the size of the run, not what is
+    left of it."""
+    m = int(round(minutes))
+    if m >= 120 and m % 60 == 0:
+        return f"{m // 60} hours"
+    if m == 60:
+        return "1 hour"
+    return f"{m} minute{'s' if m != 1 else ''}"
 
 
 def is_on(project: Any, sid: str | None) -> bool:

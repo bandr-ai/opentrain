@@ -42,9 +42,11 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
     from opentrain.kernel.tools.command import paid_launch
 
     if launch := paid_launch(command):  # billed work runs, but where it is priced, approved and counted
-        raise ToolError(f"`{launch}` starts work a provider bills. Run it with `run command` (cost_usd and "
-                        "expected_minutes, or cost_command), so it is a plan step the person approved, its spend is "
-                        "counted and it can be stopped; the shell is for free work")
+        raise ToolError(f"`{launch}` starts work a provider bills, so nothing in this call ran. Run it with `run "
+                        "command` (cost_usd and expected_minutes, or cost_command), so it is a plan step the person "
+                        "approved, its spend is counted and it can be stopped; the shell is for free work. Give it "
+                        "this whole command as it is: the steps before and after the launch (a cd, an eval) run in "
+                        "the same job, in order")
     timeout = max(1.0, min(float(timeout), 3600.0))
     from opentrain.kernel.sandbox import wrap
     from opentrain.kernel.tools.paths import is_opentrain
@@ -462,10 +464,15 @@ def _report(project: Any, sid: str) -> str:
 
 async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str = "",
                     session_id: str | None = None) -> ToolResult:
-    """Run a subagent and wait for its report (``recipe design`` and ``framework`` need the result in the same
-    call). Interrupting the parent's turn stops only the parent: the subagent goes on as a background job and its
-    report reaches the parent when it ends. The person's Stop stops both (``Runner.stop``)."""
+    """Run a subagent and wait for its report (``recipe design``'s job and ``framework`` need the result in the
+    same call). Interrupting the parent's turn stops only the parent: the subagent goes on as a background job and
+    its report reaches the parent when it ends. The person's Stop stops both (``Runner.stop``). A caller that is
+    itself a background job (a recipe design) says when that job is stopped (``ctx.cancelled()``): then the
+    subagent stops with it, is never left as a job of its own, and no further one starts."""
     runner = ctx.project.services["runner"]
+    cancelled = getattr(ctx, "cancelled", None)
+    if cancelled and cancelled():
+        raise asyncio.CancelledError()
     child = _child(ctx, agent, prompt, description, session_id)
     ctx.progress(session_id=child["id"], agent=agent)
     item = runner.prompt(child["id"], prompt)
@@ -475,7 +482,12 @@ async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str 
         while runner.busy(child["id"]) or _waiting(ctx.project, child["id"], item):
             await asyncio.sleep(0.2)
             await runner.wait_idle(child["id"])
+        if cancelled and cancelled():  # Stop interrupted it while its job was being stopped: no report to use
+            raise asyncio.CancelledError()
     except asyncio.CancelledError:  # the parent was stopped, not the subagent: follow it as a job
+        if cancelled:  # the job that ran it was stopped: so is the subagent
+            await runner.interrupt(child["id"])
+            raise
         if _stopped(ctx.project, child["id"]):
             raise  # the person's Stop stopped it too (``Runner.stop``): there is no report to follow
         try:

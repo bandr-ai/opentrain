@@ -28,6 +28,7 @@ difference.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 import logging
@@ -52,7 +53,10 @@ if TYPE_CHECKING:
 log = logging.getLogger("opentrain.runner")
 
 MAX_RETRIES = 4
-SUMMARY_TRIES = 2  # a compaction's summary call is tried again once before the turn fails
+SUMMARY_TRIES = 2  # a compaction's summary call is tried again once before a summary is written without it
+SUMMARY_TOKENS = 16_000  # room for the summary and whatever thinking the model still does before it
+DIGEST_CHARS = 60_000  # a summary written from the transcript keeps about this much of it
+DIGEST_LINE = 600  # and cuts each message, call and result to this many characters
 COMPACT_AT = 0.75  # of the model's context window
 COMPACT_TOKENS = 150_000  # and never later than this: a 1M window re-sent whole on every call costs more than it helps
 KEEP_RECENT = 6  # messages kept verbatim after a compaction
@@ -534,7 +538,7 @@ class Runner:
         turn.idle = turn.idle + 1 if self._declined(turn) else 0
         if turn.idle >= autonomy.TIMED_IDLE:
             return False
-        text = autonomy.KEEP_GOING.format(left=autonomy.say_left(left))
+        text = autonomy.KEEP_GOING  # never a countdown: the limit the person set is in the prompt
         try:
             from opentrain.kernel import worklist
 
@@ -653,8 +657,7 @@ class Runner:
         from opentrain.kernel import autonomy
 
         if self._timed_root(sid) and (autonomy.time_left(self.project, sid) or 0) > 0 and not self._pending(sid):
-            left = autonomy.time_left(self.project, sid) or 0
-            self.store.create("inbox", {"session_id": sid, "text": autonomy.KEEP_GOING.format(left=autonomy.say_left(left)),
+            self.store.create("inbox", {"session_id": sid, "text": autonomy.KEEP_GOING,
                                         "delivery": "queue", "status": "pending", "synthetic": True, "hidden": True,
                                         "files": [], "time": {"created": _now()}})
 
@@ -853,8 +856,8 @@ class Runner:
 
     async def stop(self, sid: str, end_autonomous_run: bool = False) -> dict[str, Any]:
         """The person's Stop: the turn is interrupted, and so is every subagent of the chat that is working: those
-        running as jobs (their jobs are cancelled without waking this chat) and one the turn waited on inline
-        (``subagent wait=true``, recipe design). The agent was told a background subagent's report reaches it:
+        running as jobs (their jobs are cancelled without waking this chat; a background recipe design is one, and
+        its subagents stop with it) and one the turn waited on inline (``subagent wait=true``). The agent was told a background subagent's report reaches it:
         it is told at its next turn that none will. Other jobs (training, GPUs, evals) go on: they are returned,
         so the person is shown what is still running.
 
@@ -1496,17 +1499,24 @@ class Runner:
         chunks = [transcript[i:i + COMPACT_CHARS] for i in range(0, len(transcript), COMPACT_CHARS)]
         self.store.publish("session.status", {"session_id": sid, "status": "compacting"}, durable=False)
         model, spent = _model_info(ref), llm.Usage(cost=0.0)
-        text = ""
+        text, why = "", ""
         try:
             for n, chunk in enumerate(chunks):  # a long transcript goes in parts, each folded into the summary
                 if n:
                     chunk = (f"The summary so far:\n\n{text}\n\nPart {n + 1} of {len(chunks)} of the transcript, "
                              f"which goes on from there:\n\n{chunk}")
-                req = llm.Request(model=ref.split("/", 1)[1], system=SUMMARY_PROMPT, max_tokens=4000, session=sid,
+                req = llm.Request(model=ref.split("/", 1)[1], system=SUMMARY_PROMPT, max_tokens=SUMMARY_TOKENS,
+                                  session=sid, reasoning="low",
                                   messages=[{"role": "user", "content": [{"type": "text", "text": chunk}]}])
-                text = await self._summarise(provider, req, model, spent)
+                part, why = await self._summarise(provider, req, model, spent)
+                if not part:
+                    break
+                text = part
         finally:
             self._account(sid, "", spent, spent.cost or 0.0)  # what the summary calls cost, even when they fail
+        if why:  # the model gave no summary: one is written from the transcript itself, so the turn goes on
+            log.warning("compaction of %s fell back to a transcript digest: %s", sid, why)
+            text = _digest(neutral(earlier + old), text)
         head = self._standing(sid)
         msg = self.store.create("message", {"session_id": sid, "role": "compaction", "time": {"created": _now()},
                                             "cost": round(spent.cost or 0.0, 6),
@@ -1519,9 +1529,11 @@ class Runner:
         self.store.update("message", msg["id"], {"finish": "stop", "time": {"completed": _now()}, "kept_ids": kept})
 
     @staticmethod
-    async def _summarise(provider: Any, req: llm.Request, model: llm.Model, spent: llm.Usage) -> str:
-        """One summary call, tried again once if it fails or comes back empty. What every try cost is added to
-        ``spent``."""
+    async def _summarise(provider: Any, req: llm.Request, model: llm.Model,
+                         spent: llm.Usage) -> tuple[str, str]:
+        """One summary call, tried again once if it fails or comes back empty. Returns the summary and, when there
+        is none, why. Reasoning text is never taken as the summary (it may be musing, not a summary): with no answer
+        text the caller writes one from the transcript (``_digest``). What every try cost is added to ``spent``."""
         why = ""
         for _ in range(SUMMARY_TRIES):
             text, usage, finish, failed = "", None, None, ""
@@ -1544,10 +1556,11 @@ class Runner:
             if not failed and finish is not None and finish.reason == "error":
                 failed = finish.error or "the model returned an error"
             if not failed and text.strip():
-                return text
+                return text, ""
             why = failed or "the summary came back empty"
-        raise RuntimeError(f"compacting this chat failed twice ({why}); nothing was summarised. Try again, or start "
-                           "a new chat (the project's data, tasks and models stay).")
+            if failed and req.reasoning:  # the next try asks plainly, in case the thinking setting was the trouble
+                req = dataclasses.replace(req, reasoning="")
+        return "", why
 
     def _standing(self, sid: str) -> str:
         """What holds for the whole chat, stated above a summary: its goal and its plan as it stands."""
@@ -1641,6 +1654,42 @@ def neutral(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if results:
                 out.append({"role": "tool", "content": results})
     return out
+
+
+def _digest(msgs: list[dict[str, Any]], summary: str = "") -> str:
+    """A summary written without the model, from the transcript itself: what was summarised before, then the
+    messages from the latest back, each cut short, as many as fit. Used when the model gave no summary, so a
+    compaction never ends the turn."""
+    lines: list[str] = []
+    for m in msgs:
+        for c in m.get("content") or []:
+            if c.get("type") == "text" and c.get("text"):
+                lines.append(f"[{m['role']}] {_cut(c['text'], DIGEST_LINE)}")
+            elif c.get("type") == "tool_call":
+                lines.append(f"[call {c.get('name')}] {_cut(json.dumps(c.get('input'), default=str), DIGEST_LINE)}")
+            elif c.get("type") == "tool_result":
+                lines.append(f"[{'error' if c.get('is_error') else 'result'}] "
+                             f"{_cut(str(c.get('output') or ''), DIGEST_LINE)}")
+    kept, size = [], 0
+    for line in reversed(lines):  # the latest first: what the chat was doing last matters most
+        if size + len(line) > DIGEST_CHARS:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    kept.reverse()
+    head = ("(The model gave no summary, so this one was written from the transcript: older messages, "
+            "each cut short" + (f", {len(lines) - len(kept)} of the earliest left out" if len(kept) < len(lines)
+                                else "") + ".)")
+    parts = [head]
+    if summary:
+        parts.append(f"Summary of the first parts of the transcript:\n{summary}")
+    parts.append("\n".join(kept))
+    return "\n\n".join(parts)
+
+
+def _cut(text: str, n: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[:n] + " …"
 
 
 def _model_info(ref: str) -> llm.Model:

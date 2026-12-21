@@ -33,6 +33,7 @@ NAMES = {"lr": "learning_rate", "learning_rate": "learning_rate", "epochs": "epo
 INTS = ("epochs", "lora_rank", "batch_size", "max_tokens")
 
 
+
 def canon(key: str) -> str:
     return NAMES.get(str(key).strip().lower(), str(key).strip())
 
@@ -75,7 +76,7 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
     named = next((str(v).strip().lower() for k, v in settings.items()
                   if str(k).lower() == "framework" and isinstance(v, str) and v.strip()), "")
     settings = {k: v for k, v in settings.items() if str(k).lower() != "framework"}  # the choice, not a setting
-    fw = framework or named or F.NATIVE.get(trainer, "own")
+    fw = framework or named or _default(trainer, method)
     try:
         cap = F.capabilities(fw, trainer)
     except ValueError:
@@ -107,13 +108,20 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
                 out["applied"][k] = got
             continue
         if k in applies:
-            out["applied"][k] = value
+            from opentrain.recipes.backends.runtime import tuning_problem
+
+            if why := tuning_problem(k, value):
+                out["not_applied"].append({"setting": key, "value": value, "why": why})
+            else:
+                out["applied"][k] = value
             continue
         where = [f"{c.framework}@{c.trainer}" for c in F.everywhere()
                  if method in c.methods and k in c.options.get(method, ()) and (c.trainer, c.framework) != (trainer, fw)
                  and (c.framework not in specs.names() or any(s.name == c.framework for s in researched))]
         why = (f"{fw}@{trainer} does not apply it" if k in RECIPE_OPTIONS or where else
-               "no training loop here applies it yet")
+               "no training loop here applies it under this name")
+        if applies:  # the names this loop does read, so a setting written in another library's words can be renamed
+            why += f"; {fw}@{trainer} reads: {', '.join(sorted(applies | set(CORE)))}"
         out["not_applied"].append({"setting": key, "value": value, "why": why, **({"where": where} if where else {})})
     out["framework"] = fw
     if not runs:
@@ -130,6 +138,19 @@ def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = 
                    "run depends on, several together if needed, in the order you judge; leave out what it does not "
                    "depend on. Tell the person in a line what you chose.")
     return out
+
+
+def _default(trainer: str, method: str) -> str:
+    """The framework a job that names none trains on (``frameworks.DEFAULT``, Unsloth on Modal) when it runs the
+    method, else the trainer's own loop: what `run dataset` will use, so the check reads that loop's settings."""
+    from opentrain.recipes import frameworks as F
+
+    pick = F.DEFAULT.get(trainer)
+    try:
+        cap = F.capabilities(pick, trainer) if pick else None
+    except ValueError:
+        cap = None
+    return pick if cap and method in cap.methods else F.NATIVE.get(trainer, "own")
 
 
 def constraints(f: dict[str, Any]) -> list[dict[str, str]]:

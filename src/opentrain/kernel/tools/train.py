@@ -57,8 +57,9 @@ def need_model(ctx: ToolContext) -> Any:
 
 MEASURE_FIRST = ("Before it files, a plan holds only steps that measure the unchanged base model: an eval, "
                  "sample_base, or a command step with about: base (a script that scores or samples the untrained "
-                 "model, such as its baseline or which prompt format gives usable samples). Plan and run those now "
-                 "so they run while the research does, and plan the rest after the recipe files")
+                 "model, such as its baseline or which prompt format gives usable samples). Start `recipe design` "
+                 "(it returns at once and researches in the background), run those measurements while it works, "
+                 "and plan the rest from the recipe once it files")
 
 
 def needs_recipe_first(ctx: ToolContext, steps: list[Any]) -> str | None:
@@ -138,8 +139,9 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
     """The approved plan step this paid or long job is for; refuses (to the agent, never a prompt) when the
     plan is missing, not approved, or the person dropped that step. A rung of a recipe ladder is covered by the
     ladder's own step (""). ``spend``: a job run from a worker thread asks for its spend here (``usd``, when it
-    is known up front), checked against the step (``plan.covers``). A training step whose data review waited for
-    data starts that review here (``review.on_step``), with the files ``command`` names, read from ``cwd``."""
+    is known up front), checked against the step (``plan.covers``). A step that trains on the data or builds it
+    starts its data review here when one is due (``review.on_step``: it waited for data, or the data changed since),
+    with the files ``command`` names, read from ``cwd``."""
     from opentrain.kernel.plan import PlanError, require
 
     if getattr(ctx, "under_ladder", False):
@@ -311,7 +313,32 @@ def work_end(ctx: ToolContext, reason: str) -> Any:
         out = worklist.end(ctx.project, ctx.session_id, reason)
     except worklist.WorkError as exc:
         raise ToolError(str(exc)) from None
-    return {"ended": out, "note": "Recorded. No more wake-ups for this run unless a new job starts."}
+    left = what_is_left(ctx.project, ctx.session_id)
+    return {"ended": out, **({"left": left} if left else {}),
+            "note": "Recorded. No more wake-ups for this run unless a new job starts."
+                    + (" `left` is what the run leaves behind, as facts: whether any of it is worth running is "
+                       "your call, and a new job resumes the run." if left else "")}
+
+
+def what_is_left(project: Any, sid: str) -> dict[str, Any]:
+    """What a run that ends now leaves behind: the work items research proposed that have no outcome yet (the ship
+    step aside), and the money still there (no clock: a timed run gets no countdown). Facts for the agent's own
+    call; never a refusal."""
+    from opentrain.kernel import autonomy, worklist
+
+    out: dict[str, Any] = {}
+    try:
+        untried = [f"{i['id']} {i['title']}: {i['status']}" for i in worklist.open_items(project, sid)
+                   if i.get("kind") != "final"]
+    except Exception:  # noqa: BLE001 - no work list: nothing to list
+        untried = []
+    if untried:
+        out["not_tried"] = untried
+    try:
+        out["spend"] = autonomy.room_text(worklist.room(project, sid))
+    except Exception:  # noqa: BLE001 - no ledger: nothing known
+        pass
+    return out
 
 
 def _refuse(fn):
@@ -806,7 +833,9 @@ def backends(ctx: ToolContext) -> Any:
             row["trains_base_model"] = n in m.trainers
         if d := _default_loop(n):
             row["default_framework"] = d
-        elif n == "local" and ok:  # this machine: Unsloth where its package trains, else why not
+        if n == "local":  # this machine: only when the person asks for it; GPU work goes to the cloud trainer
+            row["use"] = "this machine: only when the person asks to train here; otherwise train on Modal"
+        if n == "local" and ok and not d:  # this machine: Unsloth where its package trains, else why not
             from opentrain.recipes.backends.local import unsloth_here
 
             try:
@@ -2065,7 +2094,29 @@ def jobs_list(ctx: ToolContext, active_only: bool = False) -> Any:
             for j in _jobs(ctx).list(active=active_only)[:20]]
 
 
+RUNNING_NOTE = ("Still running. Its result wakes you with its report when it ends, so there is no need to check it "
+                "again to wait for it: meanwhile do other work, or end your turn.")
+
+
+def _woken(ctx: ToolContext) -> bool:
+    """A job's end wakes this chat with its report (not so for an outside agent, which waits with job_wait)."""
+    try:
+        from opentrain.kernel.plan import root_session
+
+        return not (ctx.project.session(root_session(ctx.project, ctx.session_id)).get("metadata") or {}).get("outside")
+    except Exception:  # noqa: BLE001 - unknown: say nothing about waking
+        return False
+
+
 def job_status(ctx: ToolContext, job_id: str) -> Any:
+    """One job as it stands; for a running job, the fact that its result wakes the chat when it ends."""
+    out = _job_view(ctx, job_id)
+    if out.get("state") not in ("succeeded", "failed", "cancelled") and _woken(ctx):
+        out = {**out, "note": RUNNING_NOTE}
+    return out
+
+
+def _job_view(ctx: ToolContext, job_id: str) -> dict[str, Any]:
     j = _jobs(ctx).get(job_id)
     if j.get("backend_job") and j["state"] not in ("succeeded", "failed", "cancelled"):
         _jobs(ctx).refresh(job_id)
@@ -2124,7 +2175,7 @@ async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
     For agents outside OpenTrain, which get no reminder when a job ends."""
     end = time.time() + max(5, min(int(timeout), 900))
     while True:
-        j = await asyncio.to_thread(job_status, ctx, job_id)
+        j = await asyncio.to_thread(_job_view, ctx, job_id)
         if j["state"] in ("succeeded", "failed", "cancelled") or time.time() >= end or ctx.abort.is_set():
             return {**j, "waited": "finished" if j["state"] != "running" else "timed out; call job_wait again"}
         await asyncio.sleep(3)
@@ -2765,7 +2816,8 @@ def tools() -> list[Tool]:
              "max_tokens": {"type": "integer", "minimum": 2, "description": "longest training example, in tokens, as in train_estimate; give the same value to both"}}),
           job_start, permission=lambda a: []),
         T("jobs", "List jobs (mining, sampling, scoring, training).", S({"active_only": {"type": "boolean"}}), jobs_list),
-        T("job_status", "One job's state, progress, cost and result.", S({"job_id": {"type": "string"}}, ["job_id"]),
+        T("job_status", "One job's state, progress, cost and result. A running job's result wakes you with its "
+          "report when it ends.", S({"job_id": {"type": "string"}}, ["job_id"]),
           job_status),
         T("job_charts", "Choose which of a training job's charts the person sees, and why. job_status lists every "
           "series the job reports (loss, reward, val_loss, kl, signal, length, solved, kept, or a script's own "

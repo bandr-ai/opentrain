@@ -13,8 +13,10 @@ _SAMPLING = {"rejection": ("thinking", "prefer", "lora_target"),
 
 def capabilities(trainer: str) -> Capabilities | None:
     if trainer == "modal":  # SFT is TRL's SFTTrainer here: the chosen layers, the run's thinking switch per row
+        from opentrain.recipes.backends.runtime import TUNING
+
         return Capabilities("own", "modal", ("sft", "rejection", "opd", "rl"),
-                            {"sft": ("thinking", "lora_target"), **_SAMPLING}, traces=True, attempts=("rl",),
+                            {"sft": ("thinking", "lora_target", *TUNING), **_SAMPLING}, traces=True, attempts=("rl",),
                             note="rl also learns from a batch of scored attempts at coding tasks (rl_update: pi's "
                                  "transcripts, each task's tests the reward; the optimizer carries from update to "
                                  "update)")

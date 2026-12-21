@@ -35,7 +35,8 @@ def test_a_write_into_opentrains_code_fails_in_the_os_and_leaves_nothing(tmp_pat
     target = Path(opentrain.__file__).resolve().parent / "zz_shell_probe.py"
     try:
         r = asyncio.run(_shell(_ctx(tmp_path), f"echo x > {target}"))
-        assert r.metadata["exit"] != 0 and "Operation not permitted" in r.output
+        assert r.metadata["exit"] != 0 and ("Operation not permitted" in r.output  # seatbelt
+                                           or "Read-only file system" in r.output)  # bwrap
         assert not target.exists()
         ok = asyncio.run(_shell(_ctx(tmp_path), f"echo x > {tmp_path}/mine.py && cat {target.parent}/__init__.py"))
         assert ok.metadata["exit"] in (0, None) and (tmp_path / "mine.py").exists()

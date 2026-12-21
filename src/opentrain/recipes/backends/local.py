@@ -79,8 +79,8 @@ def unsloth_here(spec: TrainSpec | None = None, dev: str | None = None) -> tuple
         what = {"apple": "Apple silicon (MPS)", "cpu": "a CPU"}[kind]
         return False, f"this machine trains on {what}; Unsloth's package trains on {UNSLOTH_RUNS_ON}"
     if missing_modules("unsloth"):
-        return False, (f"this {kind} GPU is one Unsloth trains on, but it is not installed: `pip install unsloth` "
-                       "and local SFT uses it")
+        return False, (f"this {kind} GPU is one Unsloth trains on, but it is not installed here; on Modal Unsloth is "
+                       "the default loop (installing it here is for a person who wants to train on this machine)")
     return True, f"Unsloth on this {kind} GPU (default)"
 
 

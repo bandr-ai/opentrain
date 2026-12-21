@@ -251,11 +251,13 @@ def test_a_timed_run_keeps_working_past_finished_work_until_it_runs_dry(live):
     c, s = _session(live, "t1", turns, metadata={"autonomous": True, "auto_minutes": 60})
     _run(c, s["id"], "go")
     said = _synthetic(c, s["id"])
-    assert len(said) == 4 and all("left" in t for t in said)
+    assert len(said) == 4 and all(t.startswith(autonomy.KEEP_GOING) for t in said)
+    assert not any(w in t for t in said for w in ("minute", "hour", " left"))  # never the clock
     # three replies in a row with no work in them end it early, time or not
     assert len(ScriptedProvider.named("t1").requests) == 6
     assert c.get(f"/api/session/{s['id']}")["metadata"]["auto_until"] > 0
-    assert "You have until" in autonomy.system(live.hub.project(live.proj), s["id"])
+    said = autonomy.system(live.hub.project(live.proj), s["id"])
+    assert "you get no countdown" in said and "You have until" not in said and "date -u" not in said
 
 
 def test_when_the_time_is_up_the_work_is_cut_off_and_reported(live, monkeypatch):
@@ -331,8 +333,8 @@ def test_without_a_time_limit_finished_work_is_still_left_alone(live):
 
 
 def test_subagents_get_the_chats_clock_and_stop_with_it(live):
-    """The recipe, framework, data and check subagents plan to the same end time as their chat, and none of
-    them runs a tool once it is up."""
+    """The recipe, framework, data and check subagents are told, as their chat is, that the run has a time limit
+    OpenTrain ends (never the end time), and none of them runs a tool once it is up."""
     import time
 
     from opentrain.kernel import autonomy
@@ -344,7 +346,8 @@ def test_subagents_get_the_chats_clock_and_stop_with_it(live):
     child = p.create_session(title="sub", agent="recipe", parent_id=s["id"])
     agent = p.services["agents"].get("recipe")
     end = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(until))
-    assert f"You have until {end}" in system_prompt(p, agent, None, child["id"])
+    prompt = system_prompt(p, agent, None, child["id"])
+    assert "you get no countdown" in prompt and end not in prompt
     runner = p.services["runner"]
     assert not runner._out_of_time(child["id"])
     p.store.update("session", s["id"], {"metadata": {"auto_until": time.time() - 1}})

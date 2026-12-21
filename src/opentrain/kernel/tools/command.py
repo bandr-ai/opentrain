@@ -371,6 +371,46 @@ def _seen_alive(j: dict[str, Any], log_mtime: float) -> tuple[float, str]:
     return time.time(), "to when it was seen ended"
 
 
+WROTE_EVERY = 30.0
+"""Seconds between looks at the files a running job writes."""
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _wrote(out: Path, log_file: Path | None, seen: dict[str, float], limit: int = 2000) -> bool:
+    """Whether the job's output folder or its log file changed since the last look (at most every
+    ``WROTE_EVERY`` seconds, and at most ``limit`` files read). ``seen`` keeps the last look and the newest time."""
+    now = time.time()
+    if now - seen.get("looked", 0.0) < WROTE_EVERY:
+        return False
+    seen["looked"] = now
+    newest, n = 0.0, 0
+    for path in [p for p in (log_file,) if p is not None] + [out]:
+        try:
+            if path.is_file():
+                newest = max(newest, path.stat().st_mtime)
+                continue
+            for root, _dirs, files in os.walk(path):
+                for f in files:
+                    n += 1
+                    if n > limit:
+                        break
+                    try:
+                        newest = max(newest, os.stat(os.path.join(root, f)).st_mtime)
+                    except OSError:
+                        pass
+        except OSError:
+            continue
+    moved = "newest" in seen and newest > seen["newest"]
+    seen["newest"] = max(newest, seen.get("newest", 0.0))
+    return moved
+
+
 def _remote_up(job: JobContext, apps: str, seconds: float, cancel_command: str | None) -> None:
     """The command finished but what it started on the provider is still up: said once, in plain words."""
     stop = (f"`jobs stop {job.job_id}` (runs its cancel_command)" if cancel_command else f"`jobs stop {job.job_id}`")
@@ -541,6 +581,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         # with cost_command the biller's own figure is shown instead
         stop_meter = job.meter(_so_far) if (usd_per_hour or watch is not None) and not cost_command \
             else (lambda: None)
+        wrote: dict[str, float] = {}
 
         def _cancel(pid: int, group: bool) -> None:
             try:
@@ -555,6 +596,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             _bill()
             if watch is not None:
                 watch.check()
+            if _wrote(local_out, log_file, wrote):
+                job.touch()  # a save or a file it writes is the job moving, with or without output
             if done_at is None:  # once the command finished, it is not running late: what it left up is said apart
                 _late(job, expected_minutes, time.time() - t0, paid)
             if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
@@ -578,7 +621,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 job.note(pid=proc.pid, out_path=str(out_file), out_pos=0)
                 procs.record(ctx.project.state, proc.pid, owner=job.job_id, what=f"job {job.job_id}: {command}",
                              log_path=str(out_file), resumable=True)
-                out_pos, out_saved = 0, time.time()
+                out_pos, out_saved, out_seen = 0, time.time(), 0
 
                 def _line(text: str) -> None:
                     job.log(text)
@@ -592,6 +635,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                         raise JobCancelled()
                     _check()
                     out_pos = read_new(out_file, out_pos, _line)
+                    if (size := _size(out_file)) > out_seen:  # any output is the job moving, also a progress
+                        out_seen = size                       # bar redrawn in place that gives no whole line
+                        job.touch()
                     if time.time() - out_saved >= 5:
                         out_saved = time.time()
                         job.note(out_pos=out_pos)

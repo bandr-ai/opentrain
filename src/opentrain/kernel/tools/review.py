@@ -253,23 +253,40 @@ def measure_tasks(ctx: ToolContext) -> dict[str, Any]:
             "to_recheck": "tasks prove re-runs the controls in Docker (free, slow); tasks attempt shows one attempt"}
 
 
+def _reviewed_files(ctx: ToolContext) -> list[str]:
+    """The data files the review this session runs was given (the ones its plan's steps name)."""
+    rec = next((p for p in ctx.project.store.find("plan")
+                if (p.get("review") or {}).get("session_id") == ctx.session_id), None)
+    return list(((rec or {}).get("review") or {}).get("files") or [])
+
+
 def data_measure(ctx: ToolContext, dataset: str | None = None, max_tokens: int | None = None,
                  sample: int = SAMPLE) -> Any:
-    """Free numbers before training: no model is called and nothing is changed."""
+    """Free numbers before training: no model is called and nothing is changed. ``dataset`` may also be a data
+    file in the project (its rows counted the way an import reads them, ``review.file_rows``)."""
     from opentrain.data.datasets import Datasets
     from opentrain.data.tasks import Store
+    from opentrain.kernel import review
 
     if dataset == "tasks":
         return measure_tasks(ctx)
+    names = Datasets(ctx.project.state).names()
+    if dataset and dataset not in names and Path(dataset).suffix.lower() in review.DATA_FILES:
+        found = review.named_files(ctx.project, [dataset])
+        if not found:
+            raise ToolError(f"no data file {dataset} in this project (sealed files are never read)")
+        return review.file_rows(ctx.project, found[0])
     if dataset:
         return measure_dataset(ctx, dataset, max_tokens, sample)
-    names = Datasets(ctx.project.state).names()
     out: dict[str, Any] = {"datasets": [measure_dataset(ctx, n, max_tokens, sample) for n in names[:4]]}
     if len(names) > 4:
         out["more_datasets"] = names[4:]
     if Store(ctx.project.state).ids():
         out["tasks"] = measure_tasks(ctx)
-    if not names and "tasks" not in out:
+    files = _reviewed_files(ctx)
+    if files:
+        out["files"] = [review.file_rows(ctx.project, f) for f in files[:8]]
+    if not names and "tasks" not in out and not files:
         out["note"] = "no datasets or coding tasks in this project yet"
     return out
 
@@ -294,7 +311,9 @@ def tools() -> list[Tool]:
           "the token limit, near-copies of eval rows (a count), whether the reference, an empty answer, a stub "
           "answer or another row's answer passes the grader (local graders), recorded scores on training rows "
           "(the base model first), and what each step of the data recipe would drop. `dataset`: one dataset, "
-          "`tasks` for the coding tasks (weak tests, recorded attempts by model), or none for everything.",
+          "`tasks` for the coding tasks (weak tests, recorded attempts by model), a data file's path (its rows, how "
+          "many have an answer to learn from, the fields read as prompt and answer), or none for everything "
+          "(with the data files the review was given).",
           schema({"dataset": {"type": "string"}, "max_tokens": {"type": "integer"},
                   "sample": {"type": "integer", "description": f"rows graded per control (default {SAMPLE})"}}),
           data_measure),
