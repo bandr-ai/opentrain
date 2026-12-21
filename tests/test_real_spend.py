@@ -97,7 +97,7 @@ def test_a_finished_command_whose_app_stays_up_is_not_reported_as_running_late(e
     up = [t for t in env.told if t.startswith(f"Job {jid} (command: deploy): its command finished")]
     assert len(up) == 1 and "ap-abc123" in up[0] and "opentrain gpus --stop" in up[0] and f"jobs stop {jid}" in up[0]
     assert "still running" not in up[0]
-    ended = next(t for t in env.told if f"Job {jid}" in t and "succeeded" in t)
+    ended = told(env, f"Job {jid}", "succeeded")
     assert "Cost: $" in ended and "(accrued: " in ended  # its run time at the rate its quote implies
     assert j.get("command_done_at")
     # and a finished command is not "quiet" either

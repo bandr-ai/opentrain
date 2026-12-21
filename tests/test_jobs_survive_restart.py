@@ -19,6 +19,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from harness import told
 
 from opentrain.kernel import managed_job as mj
 from opentrain.kernel.jobs import Jobs
@@ -177,10 +178,7 @@ def test_after_a_restart_a_job_ends_as_its_process_did(env, down):
 def test_after_a_restart_a_crash_is_a_failure(env, down):
     done, _ = _through_a_restart(env, "sleep 1.5; echo 'torch.OutOfMemoryError: CUDA out of memory'; exit 3", down)
     assert done["state"] == "failed" and "exit code 3" in done["error"], done
-    end = time.time() + 10  # the chat is told just after the end is recorded
-    while not any("exit code 3" in t for t in env.told) and time.time() < end:
-        time.sleep(0.05)
-    assert any("exit code 3" in t for t in env.told)
+    assert told(env, "exit code 3")
 
 
 def test_a_job_killed_with_no_exit_code_is_not_a_success(env):

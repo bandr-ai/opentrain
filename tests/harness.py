@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from pathlib import Path
 
 from aiohttp import web
@@ -52,3 +53,15 @@ class LiveServer:
         finally:
             self.loop.call_soon_threadsafe(self.loop.stop)
             self.thread.join(10)
+
+
+def told(env, *words: str, timeout: float = 10.0) -> str:
+    """The message to the chat that holds all of ``words``. It is sent just after a job's end is recorded, so a test
+    that saw the job end waits for it here."""
+    end = time.time() + timeout
+    while True:
+        if found := next((t for t in env.told if all(w in t for w in words)), None):
+            return found
+        if time.time() > end:
+            raise AssertionError(f"the chat was never told {words}: {env.told}")
+        time.sleep(0.05)
