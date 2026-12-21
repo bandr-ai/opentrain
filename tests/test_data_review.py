@@ -8,6 +8,8 @@ import json
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from opentrain.kernel import plan, review
 from opentrain.kernel.engines.scripted import ScriptedProvider
 
@@ -109,18 +111,40 @@ def test_a_training_plan_starts_one_review_whose_verdict_lands_on_the_plan_and_w
     assert "Same data as the last review" in again["data_review"] and "not ready" in again["data_review"]
     assert len(_reviewers(project, s["id"])) == 1 and _review(c, s["id"])["verdict"] == "not_ready"
 
-    # new rows: a new review replaces the old verdict (here it only replies: no verdict is read out of its words)
+    # new rows: a new review replaces the old verdict (here it only replies, even when asked again to file: no
+    # verdict is read out of its words, and the plan and the builder hear "no verdict", never silence)
     from opentrain.data.datasets import Datasets
 
     Datasets(project.state).add("qa", _rows(10, start=100), heldout=0.0)
-    ScriptedProvider.register("rev", [["Ready\n- 0 of 40 stub answers pass the grader\n- 0 rows over the limit"]])
+    ScriptedProvider.register("rev", [["Ready\n- 0 of 40 stub answers pass the grader\n- 0 rows over the limit"],
+                                      ["Still ready: 0 of 40 stub answers pass the grader."]])
     ScriptedProvider.register("main", [[{"tool": "plan_set", "input": {"recipe": "sft", "steps": TRAIN}}], ["ok"]])
     c.post(f"/api/session/{s['id']}/prompt", {"text": "new data"})
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
     new = _until(lambda: _review(c, s["id"]).get("state") == "done" and _review(c, s["id"]).get("reply")
                  and _review(c, s["id"]))
     assert new.get("verdict") is None and "0 of 40 stub answers" in new["reply"]
-    assert len(_reviewers(project, s["id"])) == 2
+    assert new["text"].startswith("Data review: no verdict. The reviewer filed none, even when asked again.")
+    rev = _reviewers(project, s["id"])
+    assert len(rev) == 2
+    asked = [m["parts"][0]["text"] for m in c.get(f"/api/session/{rev[-1]['id']}/message") if m["role"] == "user"]
+    assert len(asked) == 2 and asked[1] == review.NUDGE
+    _until(lambda: "Data review: no verdict" in _texts(c, s["id"]))
+
+
+def test_a_reviewer_that_ends_without_filing_is_asked_once_more_and_its_verdict_lands(live):
+    ScriptedProvider.register("main", [[{"tool": "plan_set", "input": {"recipe": "sft", "steps": TRAIN}}], ["Planned."]])
+    ScriptedProvider.register("forgets", [
+        ["Looks ready to me: answers are short and the grader passes them."],
+        [{"tool": "review_file", "input": {"verdict": "ready", "numbers": ["30 of 30 references pass"]}}],
+        ["Ready. 30 of 30 references pass."],
+    ])
+    c, s, project = _setup(live, "forgets")
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "train it"})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
+    got = _until(lambda: _review(c, s["id"]).get("state") == "done" and _review(c, s["id"]))
+    assert got["verdict"] == "ready" and got["numbers"] == ["30 of 30 references pass"]
+    _until(lambda: (project.store.get("job", got["job_id"]) or {}).get("state") == "succeeded")
 
 
 def test_a_review_that_runs_out_of_time_says_so_and_blocks_nothing(live):
@@ -192,7 +216,7 @@ def test_a_reply_without_a_filed_verdict_is_handed_over_as_it_is_never_read_as_o
     for reply in ("Not yet ready: 40% of rows have empty answers", "Ready? No. 30% duplicates.",
                   "I could not tell whether it is ready"):
         r = {"state": "done", "verdict": None, "reply": reply}
-        assert review.line(r) == f"Data review: the reviewer filed no verdict. Its reply: {reply}"
+        assert review.line(r) == f"Data review: no verdict. The reviewer filed none. Its reply: {reply}"
         assert "Nothing to change" not in review.for_builder(r) and "blocks nothing" in review.for_builder(r)
     assert not hasattr(review, "parse")
 
@@ -409,21 +433,45 @@ def _with_recipe(p, method):
         "method": method, "training": {"method": method, "settings": {}}}, "at": 1}}})
 
 
-def test_a_paid_script_step_is_reviewed_when_the_recipe_trains_a_model(tmp_path, monkeypatch):
+def test_a_script_step_is_reviewed_whatever_its_price_unless_it_only_measures(tmp_path, monkeypatch):
+    """Two runs skipped the review because their script steps were stored at $0: what a step does decides, not
+    its price. A script that only scores or samples a model (``about``) is not one that touches the data."""
     started = []
     monkeypatch.setattr(review, "start", lambda p, root, rec, fp, limit: started.append(rec) or "started")
     p = _project(tmp_path)
-    plan.set_plan(p, "ses_a", "own script", SCRIPT)
-    assert review.on_plan(p, "ses_a") is None  # no recipe: a script step alone is not known to train
-    _with_recipe(p, "prompt")
-    assert review.on_plan(p, "ses_a") is None  # a prompt-only recipe trains no weights
-    _with_recipe(p, "sft")
     (tmp_path / "rows.jsonl").write_text('{"prompt": "q", "answer": "a"}\n')
-    plan.set_plan(p, "ses_a", "own script", [SCRIPT[0], {**SCRIPT[1], "note": "reads rows.jsonl"}])
-    assert review.on_plan(p, "ses_a") == "started" and len(started) == 1
-    assert [s["label"] for s in review.reviewed_steps(p, "ses_a", started[0]["steps"])] == ["Train with my script"]
-    plan.set_plan(p, "ses_a", "own script", [SCRIPT[0], {**SCRIPT[1], "estimate_usd": 0}])
-    assert review.on_plan(p, "ses_a") is None  # a free script step: not the paid work a review is for
+    for price in (4.0, 0, None):
+        step = {**SCRIPT[1], "note": "reads rows.jsonl"}
+        step = {k: v for k, v in step.items() if k != "estimate_usd"} if price is None else {**step, "estimate_usd": price}
+        plan.set_plan(p, "ses_a", "own script", [SCRIPT[0], step])
+        p.store.update("plan", plan._record(p, "ses_a")["id"], {"review": None})
+        assert review.on_plan(p, "ses_a") == "started", price
+        assert [s["label"] for s in review.reviewed_steps(p, "ses_a", started[-1]["steps"])] == ["Train with my script"]
+    plan.set_plan(p, "ses_a", "own script", [SCRIPT[0], {**SCRIPT[1], "about": "base"},
+                                             {"kind": "command", "label": "Score v1", "about": "version"}])
+    assert review.on_plan(p, "ses_a") is None  # scripts that only measure a model: no review
+
+
+def test_a_step_that_builds_training_data_is_reviewed_and_a_teacher_counts():
+    steps = [{"id": "s1", "kind": "teach", "label": "Teacher solves tasks"}, {"id": "s2", "kind": "eval", "about": "base"},
+             {"id": "s3", "kind": "sample_base"}, {"id": "s4", "kind": "train", "estimate_usd": 0.0}]
+    assert [s["id"] for s in review.training_steps(steps)] == ["s1", "s4"]
+
+
+def test_a_step_with_no_estimate_is_unpriced_never_zero_and_a_misnamed_price_is_named_back(tmp_path):
+    """A price under another name used to read as $0, which hid the step from anything keyed on a price. It is
+    named back as ignored, and the step stays unpriced (no figure), shown as such, until its real price arrives."""
+    p = _project(tmp_path)
+    out = plan.set_plan(p, "ses_a", "sft", [
+        {"kind": "eval", "label": "a", "estimate_usd": 1.5}, {"kind": "train", "label": "b", "cost_usd": 2.4},
+        {"kind": "train", "label": "c", "estimate_usd": 0}])
+    steps = plan._record(p, "ses_a")["steps"]
+    assert [s["estimate_usd"] for s in steps] == [1.5, None, 0.0]
+    assert [bool(s.get("unpriced")) for s in steps] == [False, True, False]
+    assert "cost_usd" in out["ignored"] and "estimate_usd" in out["ignored"] and "Unpriced" in out["ignored"]
+    assert out["ignored"].endswith(": b") and "b" in out["unpriced"] and out["estimate_usd"] == 1.5
+    with pytest.raises(plan.PlanError):
+        plan.set_plan(p, "ses_a", "sft", [{"kind": "train", "estimate_usd": "~10 min"}])
 
 
 def test_a_plan_set_before_any_data_waits_and_the_first_training_step_starts_the_review(tmp_path, monkeypatch):
@@ -465,3 +513,70 @@ def test_data_files_a_step_names_are_found_and_sealed_ones_never(tmp_path):
     got = review.named_files(p, ["train on a.jsonl --data=b.csv .opentrain/heldout/c.jsonl missing.jsonl run.py"],
                              cwd=tmp_path / "s")
     assert got == ["a.jsonl", "s/b.csv"]
+
+
+def test_a_step_starting_on_data_changed_since_its_review_starts_a_new_one_and_the_same_data_none(tmp_path,
+                                                                                                    monkeypatch):
+    """A teacher or a script that built new rows after the review: the step that uses them gets a review of them."""
+    started = []
+    monkeypatch.setattr(review, "start", lambda p, root, rec, fp, limit, at=None: started.append(fp) or "started")
+    p = _project(tmp_path)
+    (tmp_path / "train.py").write_text("print(1)")
+    (tmp_path / "sft.jsonl").write_text('{"prompt": "q", "answer": "a"}\n')
+    plan.set_plan(p, "ses_a", "own script", SCRIPT)
+    cmd = "python train.py --data sft.jsonl"
+    assert review.on_step(p, "ses_a", "s2", command=cmd, cwd=tmp_path) == "started"  # no review yet: one starts
+    rid = plan._record(p, "ses_a")["id"]
+    p.store.update("plan", rid, {"review": {"state": "running", "fingerprint": started[-1], "token": "t"}})
+    assert review.on_step(p, "ses_a", "s2", command=cmd, cwd=tmp_path) is None  # a running review is left to finish
+    p.store.update("plan", rid, {"review": {"state": "done", "verdict": "ready", "fingerprint": started[-1]}})
+    assert review.on_step(p, "ses_a", "s2", command=cmd, cwd=tmp_path) is None  # the same data: not again
+    assert review.on_step(p, "ses_a", "s1", command="python eval.py", cwd=tmp_path) is None  # scoring the base
+    time.sleep(1.1)
+    (tmp_path / "sft.jsonl").write_text('{"prompt": "q", "answer": "a"}\n{"prompt": "r", "answer": "b"}\n')
+    assert review.on_step(p, "ses_a", "s2", command=cmd, cwd=tmp_path) == "started" and len(started) == 2
+    # free work names no step: it is never guessed to be one (the plan and the data's fingerprint start reviews)
+    p.store.update("plan", rid, {"review": {"state": "waiting", "token": "w"}})
+    assert review.on_step(p, "ses_a", None, command=cmd, cwd=tmp_path) is None
+
+
+def test_a_data_files_rows_and_answers_are_counted_the_way_an_import_reads_them(tmp_path):
+    """A distill run's review reported 0 labels: its rows had their answers under a name a fixed key missed.
+    Rows are read the way an import reads them, whatever names hold the prompt and the answer."""
+    p = _project(tmp_path)
+    rows = [{"prompt": "Is my card payment reverted?", "answer": "reverted_card_payment"},
+            {"question": "how long are top ups pending", "label": "pending_top_up"},
+            {"messages": [{"role": "user", "content": "activate my card"},
+                          {"role": "assistant", "content": "activate_my_card"}]},
+            {"messages": [{"role": "user", "content": "weather?"},
+                          {"role": "assistant", "content": None,
+                           "tool_calls": [{"type": "function", "function": {"name": "weather", "arguments": "{}"}}]}]},
+            {"prompt": "no answer yet"},
+            {"id": 7}]
+    (tmp_path / "labeled.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    got = review.file_rows(p, "labeled.jsonl")
+    assert got["rows"] == 6 and got["with_answer"] == 4 and got["without_answer"] == 1 and got["no_prompt_found"] == 1
+    assert "prompt=prompt, answer=answer" in got["read_as"] and "chat turns" in got["read_as"]
+    (tmp_path / "rows.csv").write_text("input,output\nq,a\nr,\n")
+    assert review.file_rows(p, "rows.csv")["with_answer"] == 1
+    assert "not_counted" in review.file_rows(p, "missing.jsonl")
+    line = review.count_line(got)
+    assert line.startswith("labeled.jsonl: 6 rows, 4 with an answer to learn from, 1 with no prompt found")
+
+
+def test_the_brief_and_data_measure_count_the_files_a_step_trains_on(tmp_path):
+    from opentrain.kernel.tools.review import data_measure
+
+    p = _project(tmp_path)
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "train_lora.jsonl").write_text(
+        "\n".join(json.dumps({"messages": [{"role": "user", "content": f"q{i}"},
+                                           {"role": "assistant", "content": f"a{i}"}]}) for i in range(5)) + "\n")
+    plan.set_plan(p, "ses_a", "own script", [SCRIPT[0], {**SCRIPT[1], "note": "trains on work/train_lora.jsonl"}])
+    text = review.brief(p, "ses_a", plan._record(p, "ses_a"))
+    assert "work/train_lora.jsonl: 5 rows, 5 with an answer to learn from" in text
+    ctx = SimpleNamespace(project=p, session_id="ses_rev")
+    assert data_measure(ctx, "work/train_lora.jsonl")["with_answer"] == 5
+    p.store.update("plan", plan._record(p, "ses_a")["id"],
+                   {"review": {"state": "running", "session_id": "ses_rev", "files": ["work/train_lora.jsonl"]}})
+    assert data_measure(ctx)["files"][0]["rows"] == 5

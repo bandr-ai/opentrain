@@ -166,7 +166,15 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
         if kind == "eval" and about is None:
             about = "version" if trained else "base"
         trained = trained or kind in TRAINS
-        unpriced = s.get("estimate_usd") is None or bool(s.get("priced_after"))
+        usd = s.get("estimate_usd")
+        try:
+            usd = None if usd is None else float(usd)
+        except (TypeError, ValueError):
+            usd = -1.0
+        if usd is not None and (isinstance(s.get("estimate_usd"), bool) or usd < 0):
+            raise PlanError(f"step {i + 1}: estimate_usd is the step's price in dollars, a number (leave it out "
+                            "when the step has no price yet)")
+        unpriced = usd is None or bool(s.get("priced_after"))
         sid_ = str(s.get("id") or f"s{i + 1}")
         parallel = s.get("parallel_group")
         if parallel is not None and (not isinstance(parallel, str) or not parallel.strip() or len(parallel) > 60):
@@ -174,7 +182,8 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
         label = s.get("label") or s.get("title")  # models write either; a lost label fell back to the kind's text
         clean.append({"id": sid_, "kind": kind, "label": str(label or KINDS[kind])[:120],
                       "note": str(s.get("note") or ""),
-                      "estimate_usd": round(float(s.get("estimate_usd") or 0.0), 2),
+                      # no price given is unpriced, never $0: shown as such until the step's real price arrives
+                      "estimate_usd": round(float(usd), 2) if usd is not None else None,
                       "minutes": s.get("minutes"), "skipped": False, "then": _rules(i, s.get("then")),
                       "needs": _needs(i, s.get("needs")), "smoke": bool(s.get("smoke")),
                       **({"about": about} if about else {}),
@@ -199,8 +208,10 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
     out = show(project, sid)
     ignored = sorted({k for s in steps or [] if isinstance(s, dict) for k in s} - set(STEP_FIELDS))
     if ignored and isinstance(out, dict):
+        bare = [c["label"] for c, s in zip(clean, steps) if c["estimate_usd"] is None and set(s) & set(ignored)]
         out = {**out, "ignored": f"step fields not read, so not on the plan: {', '.join(ignored)} "
-                                 f"(a step holds {', '.join(STEP_FIELDS)})"}
+                                 f"(a step holds {', '.join(STEP_FIELDS)}; its price in dollars goes in estimate_usd)"
+                                 + (f". Unpriced, since no estimate_usd was given: {'; '.join(bare)}" if bare else "")}
     return out
 
 
@@ -365,8 +376,8 @@ def _assumes(assumes: Any) -> list[str]:
     return [" ".join(str(a).split()) for a in assumes if str(a).strip()]
 
 
-STEP_FIELDS = ("id", "kind", "label", "title", "note", "estimate_usd", "minutes", "then", "needs", "parallel_group", "about",
-               "priced_after", "approves", "smoke", "method", "rungs", "implements")
+STEP_FIELDS = ("id", "kind", "label", "title", "note", "estimate_usd", "minutes", "then", "needs", "parallel_group",
+               "about", "priced_after", "approves", "smoke", "method", "rungs", "implements")
 """What a step given to ``set_plan`` may hold (``title`` is read as ``label``). Anything else is named back in the
 result's ``ignored``, never dropped silently."""
 ABOUT = ("base", "version")
@@ -866,7 +877,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
                  (job or {}).get("state") or ("ready" if rec.get("approved") else "planned"))
         cost = (job or {}).get("cost_usd")
         if not s.get("skipped"):
-            estimate += s["estimate_usd"] or 0.0
+            estimate += s.get("estimate_usd") or 0.0
         spent += float(cost or 0.0)
         t = (job or {}).get("time") or {}
         from opentrain.kernel.experiments import outcome
@@ -882,8 +893,9 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
                       **{k: job[k] for k in ("rungs", "skip_reason") if (job or {}).get(k)}})
     from opentrain.kernel import review
 
+    unpriced = [s["label"] for s in steps if not s.get("skipped") and s.get("estimate_usd") is None]
     checked = review.shown(rec.get("review"))
-    for_ids = set((rec.get("review") or {}).get("steps") or ())  # the steps it reviewed, a paid script's included
+    for_ids = set((rec.get("review") or {}).get("steps") or ())  # the steps it reviewed, a script's and a teacher's included
     for st in steps:  # the data review's verdict sits beside each step that trains on the data
         if checked and not st.get("skipped") and (st["kind"] in review.TRAINING_KINDS or st["id"] in for_ids):
             st["review"] = checked
@@ -904,6 +916,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
             "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
             "approved_by": rec.get("approved_by") if rec.get("approved") else None,
             "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2),
+            **({"unpriced": f"not in estimate_usd, no price yet: {'; '.join(unpriced)}"} if unpriced else {}),
             "readiness": _setup(rec.get("readiness"), bool(rec.get("approved"))),
             **({"data_review": checked} if checked else {})}
 

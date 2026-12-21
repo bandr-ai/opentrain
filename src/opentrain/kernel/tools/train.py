@@ -139,8 +139,9 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
     """The approved plan step this paid or long job is for; refuses (to the agent, never a prompt) when the
     plan is missing, not approved, or the person dropped that step. A rung of a recipe ladder is covered by the
     ladder's own step (""). ``spend``: a job run from a worker thread asks for its spend here (``usd``, when it
-    is known up front), checked against the step (``plan.covers``). A training step whose data review waited for
-    data starts that review here (``review.on_step``), with the files ``command`` names, read from ``cwd``."""
+    is known up front), checked against the step (``plan.covers``). A step that trains on the data or builds it
+    starts its data review here when one is due (``review.on_step``: it waited for data, or the data changed since),
+    with the files ``command`` names, read from ``cwd``."""
     from opentrain.kernel.plan import PlanError, require
 
     if getattr(ctx, "under_ladder", False):
