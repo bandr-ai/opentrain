@@ -150,7 +150,9 @@ export default function App() {
 
   useEffect(() => {
     const f = (e: globalThis.KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+      // in the chat box Cmd/Ctrl+B makes bold instead
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b"
+        && !(e.target as HTMLElement).closest?.("#composer")) {
         e.preventDefault();
         toggleSide();
         return;

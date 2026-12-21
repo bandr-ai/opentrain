@@ -11,15 +11,16 @@ import { ListPlugin } from "@lexical/react/LexicalListPlugin";
 import { MarkdownShortcutPlugin } from "@lexical/react/LexicalMarkdownShortcutPlugin";
 import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin";
 import { RichTextPlugin } from "@lexical/react/LexicalRichTextPlugin";
-import { CodeHighlightNode, CodeNode } from "@lexical/code";
-import { AutoLinkNode, LinkNode } from "@lexical/link";
-import { ListItemNode, ListNode } from "@lexical/list";
-import { $convertFromMarkdownString, $convertToMarkdownString, $generateNodesFromMarkdownString, TextMatchTransformer, TRANSFORMERS } from "@lexical/markdown";
-import { HeadingNode, QuoteNode } from "@lexical/rich-text";
-import { $dfs } from "@lexical/utils";
+import { $isCodeNode, CodeHighlightNode, CodeNode } from "@lexical/code";
+import { $isLinkNode, AutoLinkNode, LinkNode } from "@lexical/link";
+import { $isListItemNode, $isListNode, ListItemNode, ListNode } from "@lexical/list";
+import { TRANSFORMERS } from "@lexical/markdown";
+import { $findMatchingParent } from "@lexical/utils";
+import { $isHeadingNode, $isQuoteNode, HeadingNode, QuoteNode } from "@lexical/rich-text";
 import {
-  $createTextNode, $getNodeByKey, $getRoot, $getSelection, $insertNodes, $isRangeSelection, COMMAND_PRIORITY_HIGH,
-  DecoratorNode, INSERT_PARAGRAPH_COMMAND, KEY_DOWN_COMMAND, LexicalEditor, LexicalNode, NodeKey, PASTE_COMMAND,
+  $createLineBreakNode, $createParagraphNode, $createTextNode, $getNodeByKey, $getRoot, $getSelection, $insertNodes,
+  $isElementNode, $isLineBreakNode, $isRangeSelection, $isTextNode, COMMAND_PRIORITY_HIGH, DecoratorNode,
+  INSERT_LINE_BREAK_COMMAND, INSERT_PARAGRAPH_COMMAND, KEY_DOWN_COMMAND, LexicalEditor, LexicalNode, NodeKey, PASTE_COMMAND,
   SerializedLexicalNode, Spread,
 } from "lexical";
 import { Cite, CiteGlyph, CommentBox } from "./Cite";
@@ -84,37 +85,103 @@ function CiteChip({ nodeKey, cite }: { nodeKey: NodeKey; cite: Cite }) {
   );
 }
 
-// exported as a placeholder carrying the node's key; the message numbers them in order ([quote 1], [quote 2], …)
-const CITE: TextMatchTransformer = {
-  dependencies: [CiteNode],
-  export: (node) => ($isCiteNode(node) ? `[[cite:${node.getKey()}]]` : null),
-  importRegExp: /\[\[cite:(\w+)\]\]/,
-  regExp: /\[\[cite:(\w+)\]\]$/,
-  replace: () => {},
-  type: "text-match",
-};
+// ------------------------------------------------------------------ the box as Markdown
+//
+// Written here, not with @lexical/markdown's exporter: that one escapes every plain character Markdown could read
+// (my_data → my\_data, <think> → &#60;think>, [1, 2] → &#91;1, 2&#93;), and the agent must get exactly what the person
+// typed or pasted. Only real formatting (bold, a quote, a code block, …) becomes Markdown here.
 
+function fenceFor(text: string, min: number): string {
+  const runs = text.match(/`+/g) || [];
+  return "`".repeat(Math.max(min, ...runs.map((r) => r.length + 1)));
+}
+
+function $inline(nodes: LexicalNode[], cite: (n: CiteNode) => string): string {
+  let out = "";
+  for (const n of nodes) {
+    if ($isCiteNode(n)) out += cite(n);
+    else if ($isLineBreakNode(n)) out += "\n";
+    else if ($isLinkNode(n)) out += `[${$inline(n.getChildren(), cite)}](${n.getURL()})`;
+    else if ($isTextNode(n)) {
+      const t = n.getTextContent();
+      if (n.hasFormat("code")) {
+        const f = fenceFor(t, 1);
+        out += f + (t.startsWith("`") || t.endsWith("`") ? ` ${t} ` : t) + f;
+        continue;
+      }
+      // marks hug the words: "**bold** " not "**bold **"
+      const [, lead, body, trail] = t.match(/^(\s*)([\s\S]*?)(\s*)$/) || ["", "", t, ""];
+      let w = body;
+      if (w) {
+        if (n.hasFormat("strikethrough")) w = `~~${w}~~`;
+        if (n.hasFormat("italic")) w = `*${w}*`;
+        if (n.hasFormat("bold")) w = `**${w}**`;
+      }
+      out += lead + w + trail;
+    } else if ($isElementNode(n)) out += $inline(n.getChildren(), cite);
+    else out += n.getTextContent();
+  }
+  return out;
+}
+
+function $list(list: ListNode, depth: number, cite: (n: CiteNode) => string): string {
+  const pad = "   ".repeat(depth);
+  const lines: string[] = [];
+  let i = list.getStart();
+  for (const item of list.getChildren()) {
+    if (!$isListItemNode(item)) continue;
+    const kids = item.getChildren();
+    const nested = kids.filter($isListNode);
+    const words = $inline(kids.filter((k) => !$isListNode(k)), cite);
+    const type = list.getListType();
+    const mark = type === "number" ? `${i++}. ` : type === "check" ? `- [${item.getChecked() ? "x" : " "}] ` : "- ";
+    if (words || !nested.length) lines.push(pad + mark + words.replace(/\n/g, "\n" + pad + "   "));
+    for (const sub of nested) lines.push($list(sub, nested.length && !words ? depth : depth + 1, cite));
+  }
+  return lines.join("\n");
+}
+
+function $block(n: LexicalNode, cite: (n: CiteNode) => string): string {
+  if ($isCodeNode(n)) {
+    const body = n.getTextContent();
+    const f = fenceFor(body, 3);
+    return `${f}${n.getLanguage() || ""}\n${body}\n${f}`;
+  }
+  if ($isQuoteNode(n)) return $inline(n.getChildren(), cite).replace(/\n+$/, "").split("\n").map((l) => (l ? `> ${l}` : ">")).join("\n");
+  if ($isHeadingNode(n)) return `${"#".repeat(Number(n.getTag().slice(1)))} ${$inline(n.getChildren(), cite)}`;
+  if ($isListNode(n)) return $list(n, 0, cite);
+  if ($isElementNode(n)) return $inline(n.getChildren(), cite);
+  return n.getTextContent();
+}
+
+/** The box as sent: Markdown with [quote N] where each citation sits, and the passages in that order. */
 function $message(): { md: string; cites: Cite[] } {
-  const byKey = new Map<string, Cite>();
-  for (const { node } of $dfs()) if ($isCiteNode(node)) byKey.set(node.getKey(), node.__cite);
   const cites: Cite[] = [];
-  const md = $convertToMarkdownString([...TRANSFORMERS, CITE]).replace(/\[\[cite:(\w+)\]\]/g, (_, k: string) => {
-    const c = byKey.get(k);
-    if (!c) return "";
-    cites.push(c);
-    return `[quote ${cites.length}]`;
-  });
+  const cite = (n: CiteNode) => { cites.push(n.__cite); return `[quote ${cites.length}]`; };
+  const md = $getRoot().getChildren().map((b) => $block(b, cite)).join("\n\n").replace(/\n{3,}/g, "\n\n");
   return { md, cites };
+}
+
+/** Plain text into the box as it is (a starter, a slash command): paragraphs at blank lines, line breaks kept. */
+function $plain(text: string): LexicalNode[] {
+  return text.split(/\n{2,}/).map((para) => {
+    const p = $createParagraphNode();
+    para.split("\n").forEach((line, i) => {
+      if (i) p.append($createLineBreakNode());
+      if (line) p.append($createTextNode(line));
+    });
+    return p;
+  });
 }
 
 // ------------------------------------------------------------------ the editor
 
 export type EditorHandle = {
-  /** Replace what is in the box with this Markdown; gives back the box's text as it now reads. */
+  /** Replace what is in the box with this text (as written, not read as Markdown); gives back the box's text. */
   set(md: string): string;
   /** What the box holds: Markdown with [quote N] markers, and the passages they stand for. */
   value(): { md: string; cites: Cite[] };
-  /** Add this Markdown below what is in the box (citations stay); gives back the box's text. */
+  /** Add this text below what is in the box (citations stay); gives back the box's text. */
   append(md: string): string;
   /** Put a citation at the cursor (the end when the box has none). */
   cite(c: Cite): void;
@@ -142,7 +209,15 @@ function Keys({ onKey, onFiles }: { onKey: OnKey; onFiles: (f: File[]) => void }
       if (e.key === "Enter" && e.shiftKey && !e.isComposing) {
         // a new line is a new block, so `> `, `- ` and ``` work on it too
         e.preventDefault();
-        editor.dispatchCommand(INSERT_PARAGRAPH_COMMAND, undefined);
+        // inside a quote a new line stays in the quote (a new block would leave it); an empty line leaves it
+        const inQuote = editor.getEditorState().read(() => {
+          const sel = $getSelection();
+          if (!$isRangeSelection(sel)) return false;
+          const q = $findMatchingParent(sel.anchor.getNode(), $isQuoteNode);
+          return !!q && !/\n$|^$/.test(q.getTextContent());
+        });
+        if (inQuote) editor.dispatchCommand(INSERT_LINE_BREAK_COMMAND, false);
+        else editor.dispatchCommand(INSERT_PARAGRAPH_COMMAND, undefined);
         return true;
       }
       return false;
@@ -176,14 +251,14 @@ export const MdEditor = forwardRef<EditorHandle, {
     set(md) {
       editor.current?.update(() => {
         $getRoot().clear();
-        if (md) $convertFromMarkdownString(md, TRANSFORMERS);
+        if (md) $getRoot().append(...$plain(md));
         $getRoot().selectEnd();
       }, { discrete: true });
       return read().md;
     },
     append(md) {
       editor.current?.update(() => {
-        $getRoot().append(...$generateNodesFromMarkdownString(md, TRANSFORMERS));
+        $getRoot().append(...$plain(md));
         $getRoot().selectEnd();
       }, { discrete: true });
       return read().md;

@@ -165,6 +165,20 @@ export function CiteSelection({ root }: { root: RefObject<HTMLElement | null> })
     };
   }, [root]);
 
+  // a click elsewhere closes the comment box (unless a comment is written in it); Escape anywhere closes it
+  useEffect(() => {
+    if (!commenting) return;
+    const away = (e: MouseEvent) => {
+      const box = document.querySelector<HTMLElement>(".cite-float");
+      if (!box || box.contains(e.target as Node)) return;
+      if (!box.querySelector("textarea")?.value.trim()) { setCommenting(false); setPick(null); range.current = null; }
+    };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { setCommenting(false); setPick(null); range.current = null; } };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+  }, [commenting]);
+
   // the cited passage stays marked while you write the comment (the page's own selection moves to the box)
   useEffect(() => {
     const hl = typeof CSS !== "undefined" && "highlights" in CSS ? CSS.highlights : null;
