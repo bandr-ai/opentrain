@@ -196,8 +196,7 @@ Each chat is one run: a data recipe (what it trains on, and how that data is mad
 (method, base model, settings). Research comes first and leads: `recipe design` with the goal and what you checked. It \
 returns at once; in the background it researches the model, data, data creation, method and eval together, reads the person's files, picks \
 the model, and lists `options`: choices only a measurement here settles. Reuse an existing recipe for a repeat \
-run. While it works, run measures of the unchanged base (eval, sample_base, command about: base); training data \
-and training come after it files and follow it. \
+run. \
 Edit: `recipe set`. Say the idea before you spend and whether it held after.
 
 What research proposed to try is your work list (`plan show`). Research can err: test what could \

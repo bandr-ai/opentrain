@@ -402,10 +402,8 @@ NO_BASE_MODEL = ("no base model is chosen: in a chat, `recipe design` picks it; 
                  "`base model` line in the Trainfile")
 
 
-NOT_CHOSEN = ("no recipe yet: `recipe design` first. It researches the model, the data, the method and the eval "
-              "together in the background (it returns at once; measure the unchanged base model meanwhile) and "
-              "picks the model; prices, plans, training data and training come after it files, and follow it. A model or a whole recipe "
-              "the person named themselves goes in the design's goal and observations, quoted")
+NOT_CHOSEN = ("no base model is chosen for this chat: a recipe filed by `recipe design` picks one, and `recipe trainer` "
+              "(base_model) sets one; a model the person named themselves goes in with their words quoted (`said`)")
 
 
 def load(path: Path | None = None) -> Trainfile:

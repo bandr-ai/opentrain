@@ -42,79 +42,35 @@ def _server(ctx: ToolContext, role: str = "trainer"):
 
 
 def need_model(ctx: ToolContext) -> Any:
-    """This chat's Trainfile, refusing (to the agent) until the chat has a designed recipe and the model it picked:
-    research comes first, then prices, plans and training. Only the agent hears the refusal."""
+    """This chat's Trainfile, refusing (to the agent) only when no base model is chosen: there is nothing to train
+    or price yet. Whether a recipe is filed is a fact (``recipe_state``), never a refusal."""
     from opentrain.kernel import trainfile
 
-    sid = getattr(ctx, "session_id", None)
-    tf = trainfile.for_chat(ctx.project, sid)
-    if not tf.chosen or (sid and not has_recipe(ctx.project, sid)):
+    tf = trainfile.for_chat(ctx.project, getattr(ctx, "session_id", None))
+    if not tf.chosen:
         raise ToolError(trainfile.NOT_CHOSEN)
     if not tf.base_model:  # outside a chat, with no `base model` line
         raise ToolError(trainfile.NO_BASE_MODEL)
     return tf
 
 
-MEASURE_FIRST = ("Before it files, a plan holds only steps that measure the unchanged base model: an eval, "
-                 "sample_base, or a command step with about: base (a script that scores or samples the untrained "
-                 "model, such as its baseline or which prompt format gives usable samples). Start `recipe design` "
-                 "(it returns at once and researches in the background), run those measurements while it works, "
-                 "and plan the rest from the recipe once it files")
-
-
-def needs_recipe_first(ctx: ToolContext, steps: list[Any]) -> str | None:
-    """Why these steps cannot be planned or proposed yet (the chat has no designed recipe), else None. A step that
-    only measures the unchanged base model does not wait (``plan.measures``): its numbers are what the recipe and
-    the run start from. Everything else (training, data a model or teacher writes, a command or script not
-    declared about the base, a server) comes after the recipe, which picks the model, the data and the method; a
-    command is in that list because a script can train. ``steps``: plan steps, or bare kinds."""
-    from opentrain.kernel.plan import measures
-
-    rows = [s if isinstance(s, dict) else {"kind": str(s or "")} for s in steps or []]
-    early = [s for s in rows if s.get("kind") and not measures(s)]
+def recipe_state(ctx: ToolContext) -> str | None:
+    """None when the chat has a filed recipe; else that none is filed yet, and whether `recipe design` is running
+    for it (its job id). A fact for results that plan or build, never a refusal."""
     sid = getattr(ctx, "session_id", None)
-    if not early or not sid or has_recipe(ctx.project, sid):
+    if not sid or has_recipe(ctx.project, sid):
         return None
-    from opentrain.kernel import trainfile
+    from opentrain.kernel.jobs import TERMINAL
+    from opentrain.kernel.plan import root_session
 
-    names = list(dict.fromkeys(f"{s['kind']}" + (f" ({s.get('label') or s.get('title')})"
-                                                  if s.get("label") or s.get("title") else "") for s in early))
-    return (f"Not planned: {', '.join(names)} {'comes' if len(names) == 1 else 'come'} after the recipe. "
-            + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ". " + MEASURE_FIRST + ".")
-
-
-def measures_only(ctx: ToolContext, step: str) -> None:
-    """Before the chat's recipe files, a paid job runs only for a plan step that measures (``plan.measures``):
-    the plan gate's half of ``needs_recipe_first``, so a step planned some other way never trains early."""
-    from opentrain.kernel.plan import step_measures
-
-    sid = getattr(ctx, "session_id", None)
-    if not step or not sid or has_recipe(ctx.project, sid) or step_measures(ctx.project, sid, step):
-        return
-    from opentrain.kernel import trainfile
-
-    raise ToolError("Not run: this job is for a plan step that is not a measurement, and it comes after the "
-                    "recipe. " + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ". " + MEASURE_FIRST)
-
-
-def after_recipe(ctx: ToolContext, what: str) -> None:
-    """Refuses (to the agent) building training data before the recipe: building the training set, and paid
-    teacher generation or labelling of training rows. How the data is made (which rows, which teacher, which
-    filters) is the recipe's decision, so data built first could not follow it. Importing, reading, inspecting and
-    writing rows, evaluation rows (``heldout=1``), single teacher calls and price estimates stay open: research
-    needs them."""
-    sid = getattr(ctx, "session_id", None)
-    if sid and not has_recipe(ctx.project, sid):
-        from opentrain.kernel import trainfile
-
-        raise ToolError(f"Not started: {what} comes after the recipe, which decides how the training data is made "
-                        "(one model call to try a teacher, `model_try`, and evaluation rows stay open). "
-                        + trainfile.NOT_CHOSEN[0].upper() + trainfile.NOT_CHOSEN[1:] + ".")
+    jobs = ctx.project.store.find("job", session_id=root_session(ctx.project, sid))
+    running = next((j for j in jobs if j.get("recipe_design") and j.get("state") not in TERMINAL), None)
+    return ("no recipe is filed for this chat yet; "
+            + (f"`recipe design` is running as job {running['id']}" if running else "no `recipe design` is running"))
 
 
 def has_recipe(project: Any, session_id: str) -> bool:
-    """The chat (a subagent counts as its parent) has a recipe filed by `recipe design`: the one gate before
-    anything that trains or is priced."""
+    """The chat (a subagent counts as its parent) has a recipe filed by `recipe design`."""
     from opentrain.kernel.plan import root_session
     from opentrain.recipes.recipe import get
 
@@ -155,10 +111,7 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
         step = require(ctx.project, ctx.session_id, kind, smoke=smoke, about=about, prefer=prefer,
                        named=bool(ref) and prefer == ref)
     except PlanError as exc:
-        sid = getattr(ctx, "session_id", None)
-        early = sid and not has_recipe(ctx.project, sid)
-        raise ToolError(str(exc) + (f". {MEASURE_FIRST}" if early else "")) from None
-    measures_only(ctx, step)
+        raise ToolError(str(exc)) from None
     from opentrain.kernel import review
 
     review.on_step(ctx.project, ctx.session_id, step, command, cwd)  # never raises, never waits
@@ -207,8 +160,6 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
     from opentrain.kernel.plan import PlanError, set_plan
     from opentrain.kernel.tools.data import plan_differs
 
-    if (early := needs_recipe_first(ctx, [s for s in steps or [] if isinstance(s, dict)])):
-        raise ToolError(early)
     try:
         differs = plan_differs(ctx, steps)
     except Exception as e:  # noqa: BLE001 - a record beside the plan: never a reason it cannot be set
@@ -240,6 +191,8 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
 
         if isinstance(out, dict) and (builtin := builtin_note(ctx)):
             out = {**out, "built_in_trainer": builtin}
+    if isinstance(out, dict) and (no_recipe := recipe_state(ctx)):
+        out = {**out, "recipe": no_recipe}
     return out
 
 
@@ -1677,7 +1630,6 @@ def attempt_show(ctx: ToolContext, task_id: str, index: int | None = None) -> An
 
 def data_build(ctx: ToolContext, task_ids: list[str] | None = None, traces: str = "auto",
                recipe: dict[str, Any] | None = None) -> Any:
-    after_recipe(ctx, "building the training set")
     from opentrain.recipes.recipe import declared_data, used
 
     if recipe is None:  # the data recipe this run declared with recipe set, when it fits coding data

@@ -767,9 +767,7 @@ def background(ctx, chat: str, title: str, make: Any, mark: str = "recipe_design
 async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                         observations: str = "", asked_for: Any = None) -> ToolResult:
     """The `recipe design` tool: starts the whole design (``design``: the meaning lookups, the research or explore
-    subagents, the recipe agent) as a background job and returns at once, so the turn is free to measure the
-    unchanged base model meanwhile. Research still leads: training data and training wait for the filed recipe
-    (``train.has_recipe``). When
+    subagents, the recipe agent) as a background job and returns at once, so the turn goes on meanwhile. When
     it ends, its result (the filed recipe, or the note that none was) reaches the chat as a reminder that wakes it.
     While one runs for the chat, another call returns that one. The person's Stop stops it (``Runner.stop``)."""
     from opentrain.ot import speak
@@ -788,10 +786,8 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     job = background(ctx, chat, "recipe: " + (said or "design")[:60],
                      lambda bg: design(bg, goal, tried, observations, asked_for))
     return ToolResult(speak(f"Research started as job {job['id']}: the lead, researchers and recipe agent work in "
-                            "the background, and the recipe reaches you as a reminder when it is filed. Meanwhile "
-                            "measure the unchanged base model (baselines, eval sets, sample_base, command about: "
-                            "base); training data and training come after the recipe files and follow it. Do not "
-                            f"poll or wait on it. job_stop {job['id']} stops it."), title="recipe: researching",
+                            "the background, and the recipe reaches you as a reminder when it is filed. Every other "
+                            f"tool stays open meanwhile. Do not poll it. job_stop {job['id']} stops it."), title="recipe: researching",
                       metadata={"job_id": job["id"]})
 
 
@@ -1609,8 +1605,7 @@ def tools() -> list[Tool]:
           "with its source. The recipe becomes this chat's data and training recipe (its settings the starting points "
           "for its method's rung) and a page on the Live tab. "
           "It returns at once: the research runs in the background as a job, and the recipe reaches you as a "
-          "reminder when it is filed (one design runs per chat at a time). Research leads: measure the unchanged base "
-          "model while it works; training data and training come after it files and follow it. "
+          "reminder when it is filed (one design runs per chat at a time); every other tool stays open meanwhile. "
           "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "
           "Their messages are kept whole. `asked_for` (optional): the sentence(s) that say what they want, copied "
           "word for word; these go on the request record and are searched as written first (then their other "

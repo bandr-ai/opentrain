@@ -547,9 +547,6 @@ def _scorer_check(ctx: ToolContext, name: str, spec: dict[str, Any]) -> dict[str
 def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_missing: bool = True,
                   limit: int = 500, parallel: int = 4) -> ToolResult:
     """Fill reference answers on training rows with a teacher model (distillation), several rows at a time."""
-    from opentrain.kernel.tools.train import after_recipe
-
-    after_recipe(ctx, "labelling training rows with a teacher")
     from opentrain.data.datasets import prompt_of, reference_of, with_system
     from opentrain.data.generate import run_parallel
     from opentrain.kernel.complete import complete
@@ -626,10 +623,6 @@ def dataset_generate(ctx: ToolContext, into: str, instruction: str, mode: str = 
                         "it from what you found works for this kind of task")
     if not 0 <= float(heldout) <= 1:
         raise ToolError("heldout is a fraction from 0 to 1")
-    if float(heldout) < 1:  # training rows follow the recipe; evaluation rows (heldout=1) are written first
-        from opentrain.kernel.tools.train import after_recipe
-
-        after_recipe(ctx, "generating training rows with a teacher")
     ds = _ds(ctx)
     src_rows: list[dict[str, Any]] = []
     src_meta: dict[str, Any] = {}
