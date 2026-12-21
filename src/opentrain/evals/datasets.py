@@ -1155,11 +1155,18 @@ def _per_row(*recs: dict[str, Any]) -> float | None:
     return total or None
 
 
-def paired_with_others(state: Path, rec: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+def is_base(target: Any, base: str | None) -> bool:
+    """Whether an eval's model is the base model ``base`` (as named, or called through a trainer: ``modal/<id>``)."""
+    return bool(base) and isinstance(target, str) and (target == base or target.endswith("/" + str(base)))
+
+
+def paired_with_others(state: Path, rec: dict[str, Any], base: str | None = None) -> dict[str, list[dict[str, Any]]]:
     """A finished eval against every other model scored on the same dataset and split (each one's newest eval):
     ``paired``, where the grader, the rows and the rows graded are identical, with the paired difference (this eval
-    minus the other), its 95% interval and the rows each way (``stats.paired_test`` at a two-sided 95%); else
-    ``not_paired`` with what differs. Facts only: no verdict, no pick. Held-out evals give counts, never rows."""
+    minus the other), its 95% interval, the rows each way (``stats.paired_test`` at a two-sided 95%) and the other's
+    mean on those rows (``their_mean``), marked ``base`` when the other is the base model ``base``; else
+    ``not_paired`` with what differs. Facts only: no verdict, no pick. Held-out evals give counts, never rows.
+    Kept whole on the eval's own record (``compared``)."""
     from opentrain.evals.harness.decisions.stats import paired_test
 
     mine, seen = _graded(rec), set()
@@ -1183,27 +1190,52 @@ def paired_with_others(state: Path, rec: dict[str, Any]) -> dict[str, list[dict[
         a, b = [mine[i]["score"] for i in ids], [theirs[i]["score"] for i in ids]
         t, back = paired_test(a, b, chance=0.025), paired_test(b, a, chance=0.025)
         row = {**about, "rows": t["rows"], "difference": t["gain"], "interval_95": list(t["interval"]),
-               "rows_better": t["fixed"], "rows_worse": t["regressed"],
+               "their_mean": round(sum(b) / len(b), 4), "rows_better": t["fixed"], "rows_worse": t["regressed"],
                "p_two_sided": round(min(1.0, 2 * min(t["p"], back["p"])), 4),
                "test": "exact sign test on the rows that changed" if t["kind"] == "pass/fail"
                        else "sign-flip permutation test of the mean difference"}
         if settings(other.get("inference")) != settings(rec.get("inference")):
             row["settings"] = f"{_describe(settings(rec.get('inference')))} vs {_describe(settings(other.get('inference')))}"
+        if is_base(other.get("target"), base):
+            row["base"] = True
         out["paired"].append(row)
-    return {k: v for k, v in out.items() if v}
+    found = {k: v for k, v in out.items() if v}
+    p = _dir(state) / f"{rec['id']}.json"
+    if found and p.is_file():  # the whole list stays on the eval's own record; the finish message shows two
+        try:
+            saved = json.loads(p.read_text())
+            saved["compared"] = found
+            p.write_text(json.dumps(saved, indent=1))
+        except (OSError, ValueError):
+            pass
+    return found
 
 
 def paired_said(found: dict[str, list[dict[str, Any]]]) -> str:
-    """``paired_with_others`` in a sentence for the eval's finish message."""
+    """``paired_with_others`` for the eval's finish message: against the base model, if it was paired, and against
+    the other model with the highest mean on these rows; how many more comparisons the eval's record holds."""
+    paired = found.get("paired") or []
+    base = next((p for p in paired if p.get("base")), None)
+    rest = [p for p in paired if p is not base]
+    top = max(rest, key=lambda p: p["their_mean"] if p.get("their_mean") is not None else float("-inf"), default=None)
+    shown = [p for p in (base, top) if p is not None]
+
+    def one(p: dict[str, Any], what: str) -> str:
+        mean = f", mean {p['their_mean']:.3f}" if p.get("their_mean") is not None else ""
+        return (f"against {what} {p['against']} ({p['eval']}{mean}) {p['difference']:+.3f} "
+                f"[{p['interval_95'][0]:+.3f}, {p['interval_95'][1]:+.3f}] on {p['rows']} rows, {p['rows_better']} "
+                f"better, {p['rows_worse']} worse, two-sided p {p['p_two_sided']:.2f}"
+                + (f", answered with {p['settings']}" if p.get("settings") else ""))
+
     parts = []
-    if found.get("paired"):
-        parts.append("Paired with other models on these same rows and grader (this minus other, 95% interval): "
-                     + "; ".join(f"{p['against']} ({p['eval']}) {p['difference']:+.3f} [{p['interval_95'][0]:+.3f}, "
-                                 f"{p['interval_95'][1]:+.3f}] on {p['rows']} rows, {p['rows_better']} better, "
-                                 f"{p['rows_worse']} worse, two-sided p {p['p_two_sided']:.2f}"
-                                 + (f", answered with {p['settings']}" if p.get("settings") else "")
-                                 for p in found["paired"]) + ".")
-    if found.get("not_paired"):
-        parts.append("Not paired: " + "; ".join(f"{p['against']} ({p['eval']}) differs in {', '.join(p['differs_in'])}"
-                                                for p in found["not_paired"]) + ".")
+    if shown:
+        parts.append("Paired on these same rows and grader (this minus other, 95% interval): "
+                     + "; ".join(one(p, "the base model" if p is base else "the highest-mean other model")
+                                 for p in shown) + ".")
+    more, unpaired = len(paired) - len(shown), len(found.get("not_paired") or [])
+    counts = [x for x in (f"{more} more paired comparison{'s' if more != 1 else ''}" if more else "",
+                          f"{unpaired} model{'s' if unpaired != 1 else ''} not paired (what differs is listed)"
+                          if unpaired else "") if x]
+    if counts:
+        parts.append(", ".join(counts) + " in the eval's record (`eval results eval_id=` shows `compared`).")
     return " ".join(parts)

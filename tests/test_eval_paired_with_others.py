@@ -41,7 +41,9 @@ def test_the_r7_picker_evals_are_paired_with_their_interval(tmp_path):
     lo, hi = p["interval_95"]
     assert -0.03 < lo < -0.02 and 0.025 < hi < 0.035  # about +0.003 [-0.025, +0.032]: 328 rows cannot place it
     said = ds.paired_said(found)
-    assert "picker-0.6b (eval_20261220211334_68106c) +0.003 [-0.025, +0.032] on 328 rows" in said
+    assert "picker-0.6b (eval_20261220211334_68106c, mean " in said and "+0.003 [-0.025, +0.032] on 328 rows" in said
+    kept = json.loads((d / "eval_20261220220520_af2d90.json").read_text())["compared"]
+    assert kept == found  # the whole list stays on the eval's record
     for word in ("noise", "inconclusive", "beyond", "better model", "ship", "tie"):
         assert word not in said.lower().replace("rows better", "")
 
@@ -61,6 +63,24 @@ def test_every_other_model_is_paired_and_swapping_flips_the_sign(tmp_path):
     assert back["interval_95"][1] < 0 < got["a"]["interval_95"][0]
 
 
+def test_the_finish_shows_the_base_and_the_highest_mean_other_and_counts_the_rest(tmp_path):
+    _save(tmp_path, "e1", "modal/Qwen/Qwen3.5-4B", [1] * 30 + [0] * 70, 1)  # the base, called through Modal
+    _save(tmp_path, "e2", "v1", [1] * 50 + [0] * 50, 2)
+    _save(tmp_path, "e3", "v2", [1] * 70 + [0] * 30, 3)  # the highest mean of the others
+    _save(tmp_path, "e4", "v3", [1] * 40 + [0] * 60, 4)
+    _save(tmp_path, "e5", "j", [1] * 40 + [0] * 60, 5, grader={"type": "judge"})
+    rec = _save(tmp_path, "e6", "v4", [1] * 60 + [0] * 40, 6)
+    found = ds.paired_with_others(tmp_path, rec, base="Qwen/Qwen3.5-4B")
+    assert len(found["paired"]) == 4 and [p["against"] for p in found["paired"] if p.get("base")] == [
+        "modal/Qwen/Qwen3.5-4B"]
+    said = ds.paired_said(found)
+    assert "against the base model modal/Qwen/Qwen3.5-4B (eval_0001_e1, mean 0.300) +0.300" in said
+    assert "against the highest-mean other model v2 (eval_0003_e3, mean 0.700) -0.100" in said
+    assert "v1 (" not in said and "v3 (" not in said  # in the record, not the message
+    assert "2 more paired comparisons, 1 model not paired (what differs is listed) in the eval's record" in said
+    assert json.loads((ds._dir(tmp_path) / f"{rec['id']}.json").read_text())["compared"] == found
+
+
 def test_a_different_grader_or_different_rows_is_named_not_paired(tmp_path):
     _save(tmp_path, "e1", "a", [1, 0, 1], 1, grader={"type": "judge"})
     _save(tmp_path, "e2", "b", [1, 0, 1, 1], 2)
@@ -70,7 +90,7 @@ def test_a_different_grader_or_different_rows_is_named_not_paired(tmp_path):
     assert "paired" not in got
     assert {p["against"]: p["differs_in"] for p in got["not_paired"]} == {
         "a": ["grader"], "b": ["rows", "rows graded"], "e": ["rows graded"]}
-    assert "Not paired: e (eval_0003_e3) differs in rows graded" in ds.paired_said(got)
+    assert ds.paired_said(got).startswith("3 models not paired (what differs is listed) in the eval's record")
 
 
 def test_different_answer_settings_are_paired_and_said(tmp_path):

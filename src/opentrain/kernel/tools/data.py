@@ -49,6 +49,14 @@ def _tf(ctx: ToolContext):
     return trainfile.for_chat(ctx.project, getattr(ctx, "session_id", None))
 
 
+def _base_model(ctx: ToolContext) -> str | None:
+    """The chat's base model, or None when no Trainfile names one."""
+    try:
+        return _tf(ctx).base_model or None
+    except Exception:  # noqa: BLE001 - no Trainfile: no model is the base
+        return None
+
+
 def _engine_model(ctx: ToolContext) -> str:
     s = ctx.project.session(ctx.session_id)
     from opentrain.kernel.engines import default_model
@@ -903,7 +911,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
         _facts(state, rec, trained, out)
         from opentrain.evals.datasets import paired_with_others
 
-        if found := paired_with_others(state, rec):  # every other model scored on these rows
+        if found := paired_with_others(state, rec, _base_model(ctx)):  # every other model scored on these rows
             out["compared"] = found
         check = _scorer_check(ctx, name, meta.get("grader") or {"type": "judge"})
         if check:
@@ -1229,7 +1237,7 @@ def _predicted(ctx: ToolContext, name: str, label: str, split: str, predictions:
 
         return {"eval": rec["id"], "model": label, "dataset": name, "split": split, **rec["summary"],
                 "failed_ids": [r["id"] for r in rec["rows"] if r["passed"] is False][:40],
-                **({"compared": found} if (found := paired_with_others(state, rec)) else {})}
+                **({"compared": found} if (found := paired_with_others(state, rec, _base_model(ctx))) else {})}
 
     def summary(r: Any) -> str:
         from opentrain.evals.datasets import paired_said
@@ -1351,7 +1359,8 @@ def evals_list(ctx: ToolContext, dataset: str | None = None, eval_id: str | None
         from opentrain.evals.datasets import answers
 
         rec = _err(get)(ctx.project.state, eval_id)
-        out = {k: rec[k] for k in ("id", "dataset", "target", "split", "summary", "overlap") if k in rec}
+        out = {k: rec[k] for k in ("id", "dataset", "target", "split", "summary", "overlap", "compared")
+               if k in rec}
         if rec["split"] == "heldout":  # aggregate only: which held-out rows pass is part of the seal
             out["rows"] = "held-out rows are sealed: only the summary is shown"
         else:  # training rows are yours to read: show each answer next to its score
