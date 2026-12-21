@@ -114,3 +114,9 @@ def test_the_runs_spend_comes_to_what_modal_billed_once_the_bill_is_read(registr
     billing.reconcile(project, now=last + 7 * 3600, report=lambda **k: _bill_rows(listing), apps=listing)
     s = summary(project.state, RUN)
     assert s["total_usd"] == pytest.approx(FIX["billed_r7"], abs=0.05) and s["billed_usd"] == s["total_usd"]
+    from opentrain.app.commands import top
+
+    # The chat's footer in run.log said "[ses_… · train · $0.0000]": the agent ran on a plan, so its own calls cost
+    # nothing, and its jobs' work was not in it.
+    footer = top.spent_line({"agent": "train", "cost": 0.0, "spend": s})
+    assert "$0.0000" not in footer and f"billed ${s['billed_usd']:.2f}" in footer, footer

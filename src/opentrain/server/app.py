@@ -615,7 +615,12 @@ async def create_session(request: web.Request):
 
 @routes.get("/api/session/{sid}")
 async def get_session(request: web.Request):
-    return ok(project_of(request).session(request.match_info["sid"]))
+    """The chat, with what its jobs' work has spent (``spend``: GPU and API, by how each figure is known) beside
+    ``cost``, what the agent's own model calls cost."""
+    from opentrain.kernel.spend import chat_summary
+
+    p, sid = project_of(request), request.match_info["sid"]
+    return ok({**p.session(sid), "spend": chat_summary(p, sid)})
 
 
 @routes.patch("/api/session/{sid}")

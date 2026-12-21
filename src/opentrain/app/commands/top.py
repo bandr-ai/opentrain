@@ -169,8 +169,17 @@ def cmd_run(a: argparse.Namespace) -> int:
     print()
     if not a.json:
         s = c.get(f"/api/session/{sid}")
-        print(f"\n[{sid} · {s.get('agent')} · ${s.get('cost') or 0:.4f}]", file=sys.stderr)
+        print(f"\n[{sid} · {s.get('agent')} · {spent_line(s)}]", file=sys.stderr)
     return 1 if (last and last.get("error") and last.get("finish") != "interrupted") else 0
+
+
+def spent_line(s: dict[str, Any]) -> str:
+    """What a chat cost, each part named: the agent's own model calls (only when they were priced: on a plan nothing
+    is charged per token, so no figure is shown), and its jobs' GPU and API work by how each figure is known."""
+    from opentrain.kernel.spend import work_line
+
+    parts = [f"agent tokens ${float(s['cost']):.4f}"] if s.get("cost") else []
+    return " · ".join(parts + ([work_line(s["spend"], "GPU and API work")] if s.get("spend") else []))
 
 
 FOLLOW_MAX = 24 * 3600
