@@ -1,6 +1,6 @@
 ---
 name: artifact/design
-description: How to make an artifact page that someone can decide from in a minute. Read it before artifact_make, every time you make a new kind or a page with charts or custom HTML.
+description: How to make an artifact page that someone can decide from in a minute. Read it before artifact_make when you make a new kind or a page with charts or custom HTML.
 ---
 
 # artifact/design
@@ -43,12 +43,14 @@ decision, a step that needs explaining), and then write them, plainly and short.
 
 ## Order of the page
 
+An order that reads well for most pages:
+
 1. **Title**: what it is, in their words. "Your model on your 6 held-out tasks", not
    "Evaluation report".
 2. **Summary** (one or two sentences): the answer to the question the page exists for.
 3. **One callout** when something needs their attention before they decide: a risk, a cost, a
    reason the numbers are weak. Tone `warn` or `bad` for that, `good` when the news is the
-   point. One per page; two at most. Never decorate with callouts.
+   point. More than one or two dilutes them all. Never decorate with callouts.
 4. **Stats**: three or four numbers that carry the decision, each with a short note saying what
    it is out of ("12 of 14", "median; 90% under 4,100").
 5. **Evidence**: a chart, a table or a side-by-side, most important first (regressions before

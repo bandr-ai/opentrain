@@ -777,15 +777,22 @@ class Jobs:
                 return
             if all(w["kind"] == "remote_up" for w in new):  # the command is done; only what it left up bills
                 self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}): "
-                              + "; ".join(w["text"] for w in new) + ". Stop it once it is no longer needed; tell "
-                              "the person if it should keep running.")
+                              + "; ".join(w["text"] for w in new) + ". What it left up bills until it is stopped "
+                              "(job_stop); tell the person if you keep it up, and why.")
                 return
-            advice = ("Do not stop it for this: tell the person and let them decide." if money else
+            cost, started = j.get("cost_usd"), (j.get("time") or {}).get("started")
+            rate = (f" It has billed about ${cost / ((time.time() - started) / 60):.3f}/min so far."
+                    if isinstance(cost, (int, float)) and cost > 0 and isinstance(started, (int, float))
+                    and time.time() - started > 60 else "")
+            advice = (rate + " Letting it run or stopping it (job_stop; keep=true keeps what a trainer has trained) "
+                      "is your call from what it shows; tell the person what it has cost, what you did, and why."
+                      if money else
                       "This is what the run measured, not an instruction: whether it is worth its time, and what to "
                       "change if not, is your call; tell the person what it means for their time and spend."
                       if measured else
-                      "An image build or a weights download early on is not a hang (`jobs logs` shows which). If the log shows it is stuck or broken, tell the person what you see and ask "
-                      "whether to stop it; stop it yourself only in autonomous mode, and say why.")
+                      "An image build or a weights download early on looks quiet too (`jobs logs` shows which). "
+                      "Letting it run or stopping it is your call from what the log shows; tell the person what you "
+                      "saw, what you did, and why.")
             lead = "is running: " if measured else "is still running but: "
             self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}) {lead}"
                           + "; ".join(w["text"] for w in new) + ". " + advice

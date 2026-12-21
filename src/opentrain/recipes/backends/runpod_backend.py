@@ -491,12 +491,13 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                     keep = True
                     patch = {"rounds": ev["rounds"]} if ev.get("rounds") else {}
                     capped = f"{cap_note(ev.get('step') or 0)} · " if ev.get("stopped_at_cap") else ""
+                    idle_min = round(int(os.environ.get("OPENTRAIN_RUNPOD_IDLE", "900")) / 60, 1)
                     store.update(jid, state="succeeded", progress=1.0, checkpoint=f"runpod://{jid}", cost_usd=cost,
                                  adapter_rank=spec.lora_rank, **patch,
                                  release=release_record("not_needed", f"pod {pod['id']} was handed to serving the "
-                                                        "adapter; it deletes itself after 15 idle minutes"),
+                                                        f"adapter; it deletes itself after {idle_min:g} idle minutes"),
                                  detail=f"{capped}done in {round((time.time() - t0) / 60, 1)} min on {pod['gpu']} · "
-                                        f"${cost:.2f}; the pod now serves it and stops itself after 15 idle minutes")
+                                        f"${cost:.2f}; the pod now serves it and stops itself after {idle_min:g} idle minutes")
                     return
             time.sleep(5)
     finally:

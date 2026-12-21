@@ -1,4 +1,4 @@
-"""The run doctor: what went wrong in a finished sampling, eval or training job, and the one change to try next.
+"""The run doctor: what went wrong in a finished sampling, eval or training job, with its evidence and the levers.
 
 It reads only what OpenTrain already records: the sampling result (``RunService.t_sample_run``: how attempts
 ended, how many edited nothing), the saved attempts (``sample.load_attempts``: end reason, error, transcript),
@@ -7,7 +7,8 @@ record (state, error, loss curve, cost against its estimate) and the tasks' own 
 and nothing is spent.
 
 ``diagnose`` is a table of rules, each a pure function from ``Signals`` to at most one ``Finding`` (a cause,
-its evidence as numbers, the next step, and a kind). Findings come back most likely cause first: a broken
+its evidence as numbers, the levers that fit it with their trade-offs, and a kind). Which lever, if any, is
+the agent's call. Findings come back most likely cause first: a broken
 setup explains everything after it, so it outranks a claim about the data. ``gather`` builds the signals for
 a chat's latest jobs.
 """
@@ -259,6 +260,28 @@ def _few(ids: list[str], n: int = 5) -> list[str]:
     return sorted(dict.fromkeys(ids))[:n]
 
 
+TIMED_OUT_AFTER = re.compile(r"timed out after (\d+(?:\.\d+)?)\s*s")
+
+
+def time_facts(s: Signals) -> dict[str, Any]:
+    """How the attempts that timed out spent their time, from the saved attempts: their median minutes, the
+    limit they hit (from their error), the median share of that time spent waiting on the model, and the median
+    tokens they got back. Empty without saved timed-out attempts."""
+    slow = [a for a in s.attempts if a.end_reason == "timed_out"]
+    if not slow:
+        return {}
+    limits = [float(m.group(1)) for a in slow if (m := TIMED_OUT_AFTER.search(a.error or ""))]
+    out: dict[str, Any] = {"timed_out_minutes_median": round(statistics.median(a.seconds for a in slow) / 60, 1),
+                           "tokens_out_median": statistics.median(a.tokens_out for a in slow),
+                           "steps_median": statistics.median(a.steps for a in slow)}
+    if limits:
+        out["limit_minutes"] = round(max(limits) / 60, 1)
+    shares = [a.model_seconds / a.seconds for a in slow if a.seconds > 0]
+    if shares:
+        out["model_time_share_median"] = round(statistics.median(shares), 2)
+    return out
+
+
 def rule_setup(s: Signals) -> Finding | None:
     """1. Nothing edited, or nothing reached the model: the setup, not the model's coding."""
     ended, n = _ended(s)
@@ -268,7 +291,8 @@ def rule_setup(s: Signals) -> Finding | None:
         no_edits = sum(1 for a in s.attempts if (a.messages or (a.patch or "").strip()) and not edited(a))
     else:
         no_edits = int((s.sample or {}).get("no_edits") or 0)
-    dead = ended.get("model_error", 0) + ended.get("crashed", 0)
+    stalled = sum(1 for a in s.attempts if a.end_reason == "timed_out" and not a.tokens_out and not edited(a))
+    dead = ended.get("model_error", 0) + ended.get("crashed", 0) + stalled
     if not unreached and not (n and (no_edits == n or dead == n)):
         return None
     passed = sum(a.passed is True for a in s.attempts) if s.attempts else int((s.sample or {}).get("passed") or 0)
@@ -279,12 +303,15 @@ def rule_setup(s: Signals) -> Finding | None:
     errs += [str(j.get("error"))[:160] for j in unreached[:2]]
     return Finding(
         "setup_broken", "setup",
-        "No attempt changed a file or reached the model, so nothing about the model's coding was measured: the "
-        "serving, the tool-call parser or the task image is broken.",
-        {"attempts": n, "no_edits": no_edits, "model_error": ended.get("model_error", 0),
-         "crashed": ended.get("crashed", 0), "failed_jobs": len(unreached), "errors": errs},
-        "Fix the serving / tool parser / image (read one attempt with attempt_show, curl the endpoint), then re-run "
-        "a 3-task smoke test (sample_run with 3 task_ids, n 1). Spend nothing more until it edits files.",
+        "No attempt changed a file or reached the model, so these attempts measured nothing about the model's "
+        "coding. What fits that: the serving, the tool-call parser, the task image, or a time limit the model's "
+        "replies do not fit in (timed-out attempts that got no tokens back).",
+        {"attempts": n, "ended": dict(ended), "no_edits": no_edits, "model_error": ended.get("model_error", 0),
+         "crashed": ended.get("crashed", 0), "timed_out": ended.get("timed_out", 0),
+         "timed_out_no_tokens": stalled, "failed_jobs": len(unreached), "errors": errs, **time_facts(s)},
+        "Levers: one attempt (attempt_show) and the endpoint's own reply show which part failed; a sampling run "
+        "on a few task_ids costs little and shows whether a change made attempts edit files; a larger run before "
+        "that spends on a setup that has measured nothing yet.",
         _few([a.task_id for a in s.attempts]), PRIORITY["setup"] + 9)
 
 
@@ -339,14 +366,21 @@ def rule_budget(s: Signals) -> Finding | None:
             "Read two of them (attempt_show): if they loop, see the trajectory findings; if they make progress, "
             "raise the step limit before training.",
             _few([a.task_id for a in s.attempts if a.end_reason == "max_steps"]), PRIORITY["budget"] + 5 * steps / n)
-    if slow >= n / 2:  # many at once is the box or the server, rarely the model
+    if slow >= n / 3:
+        facts = time_facts(s)
         return Finding(
-            "timeouts", "infrastructure",
-            "Most attempts timed out at once: the serving or the boxes are too slow or too crowded.",
-            {"attempts": n, "timed_out": slow, "share": round(slow / n, 2)},
-            "Lower concurrency (OPENTRAIN_EVAL_WORKERS) or use a faster GPU, check the server's KV cache, then re-run "
-            "the same tasks.", _few([a.task_id for a in s.attempts if a.end_reason == "timed_out"]),
-            PRIORITY["infrastructure"] - 10 + 10 * slow / n)
+            "timeouts", "budget",
+            f"{slow} of {n} attempts ran out of time. The timings below tell apart a slow or crowded server (most of "
+            "the time spent waiting on the model, few tokens back) from attempts that work and need longer (many "
+            "steps, many tokens).",
+            {"attempts": n, "timed_out": slow, "share": round(slow / n, 2), "ended": dict(ended), **facts},
+            "Levers: a longer per-attempt limit (a container task's agent timeout_sec in its task.toml: more "
+            "minutes per attempt); fewer attempts at once (setting eval_workers, OPENTRAIN_EVAL_WORKERS: less load "
+            "on the server, a longer run); a faster or larger GPU, or a server with more KV cache (more per hour); "
+            "fewer steps or tokens per attempt (shorter attempts; some tasks may no longer fit). Timed-out "
+            "attempts count as failures in the pass rate.",
+            _few([a.task_id for a in s.attempts if a.end_reason == "timed_out"]),
+            PRIORITY["budget"] + 10 * slow / n)
     return None
 
 
@@ -370,12 +404,16 @@ def rule_data(s: Signals) -> Finding | None:
         return None
     return Finding(
         "flat_after_training", "data",
-        "Training fit its data" + ("" if fell else " (no loss curve was recorded)") + " but the sealed score did "
-        "not move: the training set is too small or not like the sealed tasks.",
+        "Training fit its data" + (f" (loss {first} to {last})" if fell else " (no loss curve was recorded)")
+        + f" but the sealed score did not move ({c.base} to {c.trained} of {c.tasks}). What fits that: too little "
+        "training data, data unlike the sealed tasks, a sealed set too small to show a change (see the noise "
+        "finding), or a recipe that fits its data without carrying over.",
         {"sealed_tasks": c.tasks, "base_passed": c.base, "trained_passed": c.trained, "loss_first": first,
          "loss_last": last},
-        "More training tasks (tasks_generate on the person's repo), a mix closer to the sealed tasks' kinds, then "
-        "keep-what-passes (sample_run with the trained version as teacher, data_build) before training again.",
+        "Levers: more training tasks (tasks_generate on the person's repo: costs mining and proving); a mix closer "
+        "to the sealed tasks' kinds; keep-what-passes with the trained version as teacher (sample_run, data_build: "
+        "cheap, but it only teaches what the model already solves); other settings or another recipe (epochs, "
+        "learning rate, RL instead of SFT: each a new run to pay for).",
         [], PRIORITY["data"] + (5 if fell else 0))
 
 
@@ -406,12 +444,14 @@ def rule_noise(s: Signals) -> Finding | None:
     need = tasks_needed(c.base / c.tasks, c.trained / c.tasks)
     return Finding(
         "within_noise", "noise",
-        f"Base {c.base}/{c.tasks} vs {s.version} {c.trained}/{c.tasks}: the 95% interval on the difference includes "
-        "0, so the sealed set is too small to say either way.",
+        f"Base {c.base}/{c.tasks} vs {s.version} {c.trained}/{c.tasks}: the 95% interval on the difference "
+        f"({c.low:+.2f} to {c.high:+.2f}) includes 0, so these {c.tasks} sealed tasks do not tell the two apart"
+        + (f"; about {need} per side would, at these rates." if need else "."),
         {"sealed_tasks": c.tasks, "base_passed": c.base, "trained_passed": c.trained, "diff": round(c.diff, 3),
          "diff_low": round(c.low, 3), "diff_high": round(c.high, 3), "tasks_needed_per_side": need},
-        "Too few sealed tasks: grow the sealed set (mine more tasks; the split keeps a share sealed) before claiming "
-        "anything; do not research or promote on this gap.",
+        "Levers: grow the sealed set (mine more tasks; the split keeps a share sealed: costs mining and proving, "
+        "and makes every later comparison sharper); or report the result as within noise and change the recipe "
+        "on other evidence. A gain or a loss claimed from this gap is not what it measured.",
         [], PRIORITY["noise"] + (3 if c.trained <= c.base else 0))
 
 
@@ -533,8 +573,8 @@ def diagnose(s: Signals) -> list[Finding]:
 
 def report(findings: list[Finding], looked_at: dict[str, Any]) -> dict[str, Any]:
     if not findings:
-        return {"next_change": "No rule fired. Read two failed attempts (attempt_show) and run an open-ended "
-                               "comparison of passing and failing trajectories (skill train/trajectory-audit).",
+        return {"next_change": "No rule fired. Failed attempts (attempt_show) read next to passing ones (skill "
+                               "train/trajectory-audit) are one place to look further.",
                 "findings": [], "looked_at": looked_at}
     return {"next_change": findings[0].next_step, "cause": findings[0].cause,
             "findings": [f.as_dict() for f in findings], "looked_at": looked_at}

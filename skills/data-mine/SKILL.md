@@ -61,7 +61,8 @@ tasks their per-test fields.
 
 The newest ~30% of each repo's tasks (by when the work happened, never at random) go to the sealed
 set the evaluator alone reads. Once sealed, always sealed. Judged tasks (no tests) are training only.
-Under ~15 sealed tasks the score is a rough read: mine more before trusting a promotion. Never open
+With few sealed tasks the score is a rough read: one task is a large share, so the interval is wide (at 15
+tasks, one task moves the score by about 7 points); more tasks narrow it. Never open
 sealed tasks; you see only their ids and pass/fail.
 
 ## More tasks, and tasks that run anywhere
@@ -79,8 +80,9 @@ sealed tasks; you see only their ids and pass/fail.
 
 The result groups rejections by repo and reason, each with examples carrying the command that ran and
 the end of its output; every rejection is also logged (the result names the file). Read the output before
-deciding anything: it says whether the machine or the task is at fault. Fix the biggest group first. Then `tasks show` new tasks:
-does the instruction ask for what the patch does, and is the test command sane?
+deciding anything: it says whether the machine or the task is at fault. The biggest group is usually where a
+fix recovers the most tasks. `tasks show` on new tasks shows
+whether the instruction asks for what the patch does and the test command is sane.
 
 | Reason | Do |
 | --- | --- |

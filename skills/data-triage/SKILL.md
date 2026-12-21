@@ -25,8 +25,8 @@ Repeat, one batch at a time:
    have settled), or you have read every row. Small sets: read them all.
 
 When the set is too big to read enough of it, add a scaled check: `eval dataset` a strong model on
-`split=train` with a `limit` (it samples across the set; `claude-code/sonnet` costs no
-dollars but uses their Claude plan's limits: say so) and the
+`split=train` with a `limit` (it samples across the set; for example `claude-code/sonnet` when the
+person has a Claude login: no dollars, but it counts against their plan's limits, so say so) and the
 dataset's grader, then `evals eval_id=...` shows each answer next to its score. Rows where it
 disagrees with the reference are suspects; decide for a sample of them whether the reference or the
 model is wrong. The share of wrong references is a second estimate; report both.
@@ -34,16 +34,18 @@ model is wrong. The share of wrong references is a second estimate; report both.
 ## The verdict
 
 Report in a few lines: rows read, the share that is ok, the main problems with example ids, and a
-plan. Weigh the kind of problem, not just the share: wrong answers poison training far more than
-formatting does.
+plan. The kind of problem weighs more than the share: training on wrong answers teaches them, while
+formatting problems mostly cost format.
 
-- **Mostly ok, problems cosmetic:** train on it (`sft` first).
-- **A minority of wrong or broken rows:** remove the ones you found (`data edit remove_ids`);
-  if they are common enough that you cannot find them all, relabel with the best baseline as
-  teacher (`data label`, proposed with its cost).
-- **Answers mostly unreliable:** do not train on the references. Keep the prompts: distil new
-  answers from a strong teacher, or, when answers can be checked, use the prompts for `rejection`
-  or `rl` (see train/env).
+Common pictures:
+
+- **Mostly ok, problems cosmetic:** it can train as is.
+- **A minority of wrong or broken rows:** remove the ones you found (`data edit remove_ids`); when
+  there are more than you can find, relabelling with a strong teacher (`data label`, proposed with its
+  cost) replaces them all.
+- **Answers mostly unreliable:** the references teach their errors. The prompts are still worth
+  something: new answers from a strong teacher, or, when answers can be checked, `rejection` or `rl`
+  on the prompts (see train/env).
 - Near-copies across training and held-out rows make the eval lie: remove them first.
 - Private data (names, emails, keys) in rows that would be uploaded: tell the user before anything
   leaves the machine.

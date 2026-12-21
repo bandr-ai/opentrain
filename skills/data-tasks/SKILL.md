@@ -57,9 +57,9 @@ for a narrow task; open-ended tasks need fewer, better rows):
    see at run time, so put the needed context in the prompt. One right answer, varied wording and
    difficulty, no copies.
 3. Check the batch: read it back (`data show`) and for a batch you are unsure of, have a strong
-   model answer exactly those rows, 20 at most (`eval dataset model=claude-code/sonnet split=train ids=[...]`:
-   no dollars, but it uses their Claude plan's limits; then
-   `evals eval_id=...` for its answers). A failure is a reason to look at the row, not to drop it:
+   model you can call answer exactly those rows (`eval dataset model=... split=train ids=[...]`, then
+   `evals eval_id=...` for its answers; for example `claude-code/sonnet` when the person has a Claude
+   login: no dollars, but it counts against their plan's limits). A failure is a reason to look at the row, not to drop it:
    drop or fix it only when the reference is wrong or the prompt is ambiguous. Hard rows that are
    right are the valuable ones.
 4. Update the tally; next chunk.

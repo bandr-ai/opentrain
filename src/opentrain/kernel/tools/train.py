@@ -320,7 +320,7 @@ def after_launch(ctx: ToolContext, job_id: str, what: str, fn: Any, *args: Any, 
             _jobs(ctx).append_log(job_id, line, own=True)
         except Exception:  # noqa: BLE001
             pass
-        return f" Note: {line}; do not launch it again."
+        return f" Note: {line}; launching it again would start a second, billed copy."
 
 
 def _jobs(ctx: ToolContext):
@@ -2127,7 +2127,7 @@ async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
     while True:
         j = await asyncio.to_thread(_job_view, ctx, job_id)
         if j["state"] in ("succeeded", "failed", "cancelled") or time.time() >= end or ctx.abort.is_set():
-            return {**j, "waited": "finished" if j["state"] != "running" else "timed out; call job_wait again"}
+            return {**j, "waited": "finished" if j["state"] != "running" else "the wait ended with the job still running"}
         await asyncio.sleep(3)
 
 
@@ -2771,8 +2771,8 @@ def tools() -> list[Tool]:
              "x": {"type": "string", "enum": ["progress", "step", "epoch", "round", "candidate", "time"],
                    "description": "x axis for these charts, one of job_status charts.x_axes; left out: the recommended one"}},
             ["job_id", "live"]), job_charts),
-        T("job_wait", "Wait until a job ends (or up to `timeout` seconds, default 600) and return its result. Use it "
-          "instead of polling job_status.", S({"job_id": {"type": "string"}, "timeout": {"type": "integer"}},
+        T("job_wait", "Block until a job ends or `timeout` seconds pass (default 600, at most 900), then return what "
+          "job_status returns for it.", S({"job_id": {"type": "string"}, "timeout": {"type": "integer"}},
                                               ["job_id"]), job_wait),
         T("job_logs", "The last lines of a job's log.", S({"job_id": {"type": "string"}, "tail": {"type": "integer"}},
                                                          ["job_id"]), job_logs, verbatim=True),
@@ -2806,9 +2806,9 @@ def tools() -> list[Tool]:
              "expected_minutes": {"type": "number", "description": "how long you expect it to run; required for "
                                   "work a provider bills. Past it (and at 2x, 4x) you are told and must tell the "
                                   "person what it cost and whether it is still progressing. It is never stopped for it"},
-             "timeout_minutes": {"type": "number", "description": "a hard stop after this long: only when the person "
-                                 "gave a time or money limit up front, or as a hang guard on unpaid work. Leave it "
-                                 "out otherwise: paid work runs until the person says stop"},
+             "timeout_minutes": {"type": "number", "description": "a hard stop after this long. Left out, a Modal "
+                                 "container (gpu=) stops at 6x expected_minutes (at least 1 h, at most 24 h) and "
+                                 "other work runs until it ends or is stopped; a limit the person gave goes here"},
              "cost_source": {"type": "string", "description": "who bills it (modal, litellm, openai…)"},
              "method": {"type": "string", "description": "the training method the command runs, when it trains "
                         "(sft, rl or grpo, opd, rejection…): its measured cost is kept with jobs of the same method, "

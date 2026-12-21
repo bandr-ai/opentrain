@@ -4,23 +4,23 @@ Read from skill train/post-train when a run ends short. `eval doctor` reads what
 returns findings, most likely cause first. A broken setup explains every number after it, so fix it
 before reading anything else. Structure after the tinker-cookbook research and debug skills.
 
-## Three verdicts
+## Three readings
 
-| Verdict | What it means | What you do |
+| Reading | What it means | What it implies |
 | --- | --- | --- |
-| **Broken** | nothing about the model was measured: it could not act, the job died, the reward lied | fix the cause; re-run the same step on the same tasks; spend nothing new until it works |
-| **Noise** | the gap is inside the interval at this many sealed tasks | grow the sealed set; do not research, promote or change the recipe on this gap |
-| **Weak** | the run worked and the score did not move (or fell) beyond noise | one change, written down; `recipe design` with `tried` if the obvious one is used up |
+| **Broken** | nothing about the model was measured: it could not act, the job died, the reward lied | fix the cause and re-run the same step on the same tasks; new spend on top of it measures nothing |
+| **Noise** | the gap is inside the interval at this many sealed tasks | the gap says nothing either way: a bigger sealed set, or a tie stated plainly |
+| **Weak** | the run worked and the score did not move (or fell) beyond noise | change what the evidence points at and write it down (`recipe set`); `recipe design` with `tried` reads what others did |
 
-## Doctor findings, what they look like, the fix
+## Doctor findings, what they look like, options
 
-| Finding (kind) | Looks like | Fix |
+| Finding (kind) | Looks like | Options |
 | --- | --- | --- |
-| setup_broken (setup) | no attempt edited a file, or every one ended in a model error or crash | read one attempt (`tasks attempt`), curl the endpoint, check the tool parser; 3-task smoke (`run sample` with 3 `task_ids`, n 1) until attempts edit files |
+| setup_broken (setup) | no attempt edited a file, or every one ended in a model error or crash | read one attempt (`tasks attempt`), curl the endpoint, check the tool parser; a few-task smoke (`run sample` with a few `task_ids`, n 1) shows whether the fix took |
 | format_mismatch (format) | many calls to unknown tools, arguments that are not JSON, calls written as text | train and serve in pi's format (`run build` renders it); check the server's tool parser matches the student |
-| out_of_tokens (budget) | a third or more of attempts hit the per-turn token cap, often while thinking | raise the turn cap or turn thinking off; trim long tool outputs in the data recipe (max_chars) |
-| max_steps (budget) | attempts use every step without finishing | read two: looping is a trajectory problem; steady progress means raise the step limit before training |
-| timeouts (infrastructure) | half or more of the attempts time out together | lower concurrency or a faster GPU; check the server's KV cache; re-run the same tasks |
+| out_of_tokens (budget) | a third or more of attempts hit the per-turn token cap, often while thinking | a higher turn cap, thinking off (on both sides), or trimmed tool outputs in the data recipe (max_chars) |
+| max_steps (budget) | attempts use every step without finishing | read some: looping is a trajectory problem; steady progress means the step limit is tight for this work |
+| timeouts (infrastructure) | half or more of the attempts time out together | first tell load from speed (`jobs status` `server`: requests running and waiting, output tokens/s, cache hit rate). A long queue or a full KV cache: fewer at once (`eval_workers`, slower to finish). A lightly loaded server that is still slow: a faster GPU (more per hour), shorter contexts (`serve_max_model_len`, if the work fits), or a longer attempt limit (`eval_agent_seconds`, kept the same for before and after). Re-run the same tasks |
 | job_failed (infrastructure) | the training job failed, was cancelled, or cost over 1.5x its estimate | read `jobs logs`; resume or relaunch the same recipe after fixing the cause |
 | failed_oom (setup) | the log says out of memory (CUDA OOM, exit code 137) | the out-of-memory ladder below, one rung per smoke run |
 | failed_import, failed_data, failed_auth, failed_timeout (setup) | the job's failing line names packages, a column or format, a refused key, the time cap | the fix the job's failure note gives; then a smoke run (`smoke=true`) before the full run |
@@ -28,14 +28,14 @@ before reading anything else. Structure after the tinker-cookbook research and d
 | needs_smoke_run (setup) | two full training runs failed in a row and no smoke run passed since | `run train` or `run dataset` with `smoke=true`; the full run is refused until one passes |
 | flaky_tests (verifier) | the same patch, or the reference, both passes and fails a task | `tasks prove` those task ids; drop what stays flaky before building data or scoring |
 | within_noise (noise) | base vs trained interval includes zero | the eval.md tables: how many sealed tasks the gap needs |
-| regressed (overfit) | the trained version lost sealed tasks the base passed | fewer epochs or a lower rate; decontaminate; check pass-to-pass tests still run (`tasks lint`) |
-| flat_after_training (data) | loss fell, the sealed score did not move | more and more varied training tasks (`tasks generate`), a mix closer to the sealed tasks, then keep-what-passes |
+| regressed (overfit) | the trained version lost sealed tasks the base passed | fewer epochs or a lower rate; check decontamination; check pass-to-pass tests still run (`tasks lint`) |
+| flat_after_training (data) | loss fell, the sealed score did not move | more and more varied training tasks (`tasks generate`), a mix closer to the sealed tasks, keep-what-passes |
 | trajectory_patterns (data or verifier) | loops, long runs with no edits, re-edits, own happy-path tests, passes that edited tests | skill train/trajectory-audit on the example ids; keep such attempts out of training data |
 
 ## Out of memory: the ladder
 
-In order, one rung per smoke run (`smoke=true`: a few steps on the same GPU, batch and sequence length),
-and stop at the first that fits:
+Levers, from least to most change to the run; a smoke run (`smoke=true`: a few steps on the same GPU,
+batch and sequence length) shows whether one fits:
 1. Halve `device_batch` in the run's settings (4, then 2, then 1). Accumulation keeps the effective batch,
    so the recipe is unchanged.
 2. Keep gradient checkpointing on (OpenTrain's loops turn it on; a custom `run command` script must too).
@@ -56,8 +56,8 @@ shows. Its `hardware` field says where it starts and why; once two GPUs are meas
 
 ## Reading the training curve (SFT)
 
-- **Loss NaN or exploding in the first steps**: learning rate too high or broken examples. Halve the
-  rate; decode three examples and read them.
+- **Loss NaN or exploding in the first steps**: learning rate too high or broken examples. Decode a few
+  examples and read them; a lower rate tests the other cause.
 - **Loss flat from step one**: rate far too low, or the loss mask covers nothing (every assistant turn
   past max tokens is refused outright; a partial cut silently drops late turns). Check examples and
   their lengths against the cap.
@@ -71,8 +71,9 @@ shows. Its `hardware` field says where it starts and why; once two GPUs are meas
 
 ## Reading a keep-what-passes or RL round
 
-- **No passes on most training tasks**: the student is too weak for its tasks. Bigger student, easier
-  (generated) tasks, or more SFT first; a round with nothing kept teaches nothing.
+- **No passes on most training tasks**: see how they ended first. Timeouts and out_of_tokens are the
+  setup (see the table); failed tests mean the student is too weak for these tasks: a bigger student, easier
+  (generated) tasks, or SFT first. A round with nothing kept teaches nothing.
 - **Every task passed n of n**: the tasks are too easy; the round only teaches shorter paths.
 - **Reward rises, sealed score does not**: reward hacking or overfitting the training tasks. Look for
   passes that edited tests (passed_after_editing_tests) and read the patches.
@@ -86,17 +87,17 @@ shows. Its `hardware` field says where it starts and why; once two GPUs are meas
 
 ## Before calling a run weak
 
-1. `eval doctor` shows no setup, format, budget, infrastructure or verifier finding.
-2. The smoke test passed: attempts edit files and reach the tests.
-3. The gap is outside noise (eval.md), or a tie is the honest result at this N.
-4. You read at least two failed attempts and one passing one.
+- `eval doctor` shows no setup, format, budget, infrastructure or verifier finding.
+- The smoke test showed attempts edit files and reach the tests within their limit.
+- The gap is outside noise (eval.md), or a tie is the honest result at this N.
+- You read failed attempts and passing ones.
 
-Only then change the recipe, and only one thing. When the obvious changes are used up (more data,
-keep-what-passes, a bigger student, one rate sweep), go back to `recipe design` with `tried`.
+A change of one thing says what it did; several at once cannot tell which helped. Common next changes are
+more data, keep-what-passes, a bigger student, a rate sweep; `recipe design` with `tried` reads what others did.
 
 ## Sources
 
-- src/opentrain/recipes/doctor.py: the rules, thresholds and next steps quoted above.
+- src/opentrain/recipes/doctor.py: the thresholds and next steps quoted above.
 - tinker-cookbook skills/research/SKILL.md (monitoring) and skills/debug.
 - Golubev et al. (2025), arXiv:2508.03501; Agentica and Together AI, DeepSWE (2025);
   Yu et al., DAPO (2025), arXiv:2503.14476.

@@ -502,7 +502,7 @@ class _Climb:
         else:
             lines.append(f"Winner {w['version']} ({w['rung']}, dev {w['dev_score']:.3f}); held-out {h['candidate_score']} "
                          f"against {self.pm} at {h['baseline_score']}: the gate would "
-                         + ("pass. Next: `ship promote` " + w["version"] + f" with baseline {self.pm}."
+                         + ("pass; `ship promote` " + w["version"] + f" with baseline {self.pm} ships it."
                             if h["gate_would_pass"] else "refuse it: " + "; ".join(h["reasons"])))
         return "\n".join(lines)
 

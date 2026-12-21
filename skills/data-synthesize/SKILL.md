@@ -1,13 +1,14 @@
 ---
 name: data/synthesize
-description: Creating training data, for any task, when found data is thin, messy or shaped wrong. How the data is made is a researched choice (the recipe's data steps), not a fixed pipeline; this says what matters and the ways it can run.
+description: Creating training data, for any task, when found data is thin, messy or shaped wrong. How the data is made is a choice from evidence (the recipe's data steps), not a fixed pipeline; this says what matters and the ways it can run.
 ---
 
 # data/synthesize
 
-How to make the data is decided by research, like the method: `recipe design` reads how people created data for
-this kind of task and writes it into the recipe's `data_steps` and `options`, with sources. This skill is what to
-keep in mind while you build it. No step order is required.
+How to make the data is a choice from evidence, like the method: how people created data for this kind of task
+(`research search`, or `recipe design`, which writes it into the recipe's `data_steps` and `options` with
+sources) and what you measure here. This skill is what to keep in mind while you build it. No step order is
+required.
 
 **What decides the method.** What the student fails at today (score the base on training rows and read the
 failures), what the person's real inputs look like, and what the papers for this task measured. A method that

@@ -1,19 +1,20 @@
 ---
 name: recipe/design
-description: Before the first training run, design the recipe for the goal. A subagent keeps what the person said, searches datasets on Hugging Face and Kaggle and what papers measured, compares that with the recipes that already exist, and files one recommended recipe (datasets, data recipe, method and settings, eval) where every choice has a source it saw. It becomes the recipe the chat trains with.
+description: Research a recipe for the goal when that helps (optional; not needed when the person gave the whole recipe). A background subagent keeps what the person said, searches datasets on Hugging Face and Kaggle and what papers measured, compares that with the recipes that already exist, and files one recommended recipe (datasets, data recipe, method and settings, eval) where every choice has a source it saw. It becomes the recipe the chat trains with.
 ---
 
 # recipe/design
 
-Goal in, one recipe out, then train from it.
+Goal in, one recipe out. It runs in the background as a job; training does not wait for it.
 
 ## When
 
-- **Before the first training run**, every time, and before any price or paid plan (an eval excepted):
-  those refuse until a recipe is filed. What the person said decides how much it researches.
-- **After a run that worked and did not gain beyond noise**: `eval doctor` first. Broken setup is fixed and
-  run again; a gap within noise needs more held-out rows. Only then `recipe design` again, with `tried`
-  saying what ran and the numbers.
+- **When the choice of data, method or settings has no evidence here yet** and sources would settle it. Nothing
+  waits for it: a run can start meanwhile, and a filed recipe becomes this chat's recipe. When the person gave
+  the whole recipe, it only checks it can run.
+- **After a run that did not gain beyond noise**: `eval doctor` says whether the setup was broken (fixed and run
+  again) or the gap is within noise (more held-out rows narrow it). A new design with `tried` (what ran and the
+  numbers) is one option among those.
 
 ## How
 

@@ -1,14 +1,14 @@
 ---
 name: train/trajectory-audit
-description: Read the agent's trajectories when a run's numbers moved (or did not) and the counts do not say why. Pick the right attempts, label their stages, name the failure pattern with evidence, attribute it (capability, data, environment, infrastructure), and change one thing.
+description: Read the agent's trajectories when a run's numbers moved (or did not) and the counts do not say why. Pick the right attempts, label their stages, name the failure pattern with evidence, attribute it (capability, data, environment, infrastructure), and choose what to change.
 ---
 
 # train/trajectory-audit
 
 Adapted from "RL Training Notes: A Practical Guide to Reading Trajectories"
 (kokolerk.github.io/blog/rl-trajectory-audit). Aggregates tell you *whether* to look; trajectories tell
-you *why* the reward moved and what the averages hide. Start with `eval doctor`: it computes the counts
-below from what was recorded and names example task ids. This skill is for reading those examples.
+you *why* the reward moved and what the averages hide. `eval doctor` computes the counts below from what
+was recorded and names example task ids. This skill is for reading those examples.
 
 ## 1. Two layers
 
@@ -21,7 +21,7 @@ below from what was recorded and names example task ids. This skill is for readi
 A curve that jumps, stalls, or a tail that grows is the trigger. **Trajectories answer why**: what the
 agent did differently, and what a mean hides (a rising pass rate with a growing share of looping runs).
 
-## 2. Read the right ones first
+## 2. Where the signal usually is
 
 1. Errors: attempts that crashed, timed out or ran out of tokens (`tasks attempt` shows how each ended).
 2. Abnormally long ones, relative to this run's own distribution, not a fixed number.
@@ -74,8 +74,9 @@ nothing, so a looping task wastes its compute. Filter it or give it examples tha
 
 ## 6. The loop
 
-monitor → inspect → diagnose → **one** intervention (`recipe set` says which and how you will know) →
-re-run on the **same tasks** (`run sample` with the same `task_ids`) → check side effects. A change that
+monitor → inspect → diagnose → intervene (`recipe set` says what changed and how you will know) →
+re-run on the **same tasks** (`run sample` with the same `task_ids`) → check side effects. One change at a
+time makes its effect attributable; several at once is faster but leaves you unable to say which helped. A change that
 cuts repeated search can also stop exploration too early on hard tasks: compare the hard tasks' pass
 rate, not only the mean length.
 

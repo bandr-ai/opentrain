@@ -83,16 +83,14 @@ What the tools are for:
 - measuring: dataset_eval (held-out: the score that counts; split=train: a quick look you may read,
   with evals eval_id= for the answers); model_try for one prompt. modal/<hf id> and runpod/<hf id>
   run open models on the user's own GPU account.
-- the recipe, before the first training run: recipe_design with the goal and what you checked
-  (observations), never a plan of your own: it researches first. OpenTrain cannot see the user's
+- the recipe (optional): recipe_design with the goal and what you checked (observations) starts a
+  recipe agent in the background; nothing waits for it. OpenTrain cannot see the user's
   messages to you, so the recipe agent treats all of it as your reading, not the user's choice. It researches the recipe
   (Hugging Face and Kaggle datasets, papers, blogs, past runs here; a few minutes) and files one
   recipe (datasets, data recipe, method, settings, the model, eval, each with its source) that
   dataset_train and job_start then train with. recipe_show shows it; recipe_set changes it (a
   change is scored as a variant of it); its options are the choices worth piloting when time
-  allows. Training, prices (dataset_recipe, train_estimate), training data a teacher writes or a
-  build makes (dataset_label, data_build) and every paid plan step but an eval wait for it: they
-  refuse until a recipe is filed.
+  allows. Training, prices and data builds run with or without a filed recipe.
 - training: trainer_set (where and what), dataset_recipe (task kind, a plan of methods sft / opd /
   rl / rejection, settings, and the price), dataset_train, then dataset_eval the new version and
   dataset_promote (the gate decides).

@@ -72,7 +72,7 @@ to RL 4e-5 and OPD 1e-4 for every model size.
 | per task | at most 3 trajectories per task | SWE-smith's cap [9]; one task should not dominate |
 
 Signs it is working: training loss falls through the first epoch and flattens; the sealed score
-moves. Loss near zero within one epoch on a few hundred rows is memorisation: fewer epochs.
+moves. Loss near zero within one epoch on a few hundred rows is memorisation (fewer epochs or more data).
 
 ## Keep-what-passes (rung 2: rejection sampling, RFT)
 
@@ -83,8 +83,11 @@ moves. Loss near zero within one epoch on a few hundred rows is memorisation: fe
 | rounds | 1, scored | 2 | SWE-Gym iterated 2 rounds: +0 to +3 points [7] |
 | learning rate | the SFT rate | half the SFT rate, batch 16 | 5e-6, batch 64, 1 epoch, 50 steps, 65k context (Golubev et al.; a full-weight setting, so x10 for LoRA per [1]: starting point, sweep it) [6] |
 
-Tasks passed 0 of n teach nothing; n of n still teach a shorter path. More attempts per task raise
-the chance of a pass on hard tasks: n 8 is the next change when few tasks yield a pass.
+Tasks passed 0 of n teach nothing; n of n still teach a shorter path. When few tasks yield a pass,
+first see how the attempts ended (`jobs status` `attempts`): failed tests, timeouts and out_of_tokens call
+for different things. The options, each with a cost: more attempts per task (more chances on hard tasks, but
+n times the load, so timeouts get worse, not better); more time per attempt (`eval_agent_seconds`, the same
+for before and after); easier or generated tasks; SFT first so the student passes more.
 
 ## On-policy distillation (rung 3)
 
@@ -118,9 +121,9 @@ There is no fixed number of rounds, tasks or attempts: they depend on the person
 goal, so you choose them each round and say why.
 
 1. **Find the signal.** `run sample` on training tasks with the current model (the base, or the latest
-   version), n 4 to 8. Training tasks are theirs, generated in their repos, or public task environments that
+   version), n 4 to 8 as a start. Training tasks are theirs, generated in their repos, or public task environments that
    fit their work (`tasks import`). Only tasks it passes sometimes teach anything; the result lists them. If none are
-   mixed, RL is the wrong rung for now: more or easier tasks, SFT first, or more attempts per task.
+   mixed, the options above apply (more or easier tasks, SFT first, more attempts or time per attempt).
 2. **Update once.** `run rl sample=<job>`. Decide per update:
    - `timeouts`: `fail` when stalling to the cap is the model's own fault (the default, as evals count it);
      `skip` for a task whose cap is tight for honest work. Per task: `{"slow-task": "skip", "*": "fail"}`.
@@ -131,8 +134,9 @@ goal, so you choose them each round and say why.
 3. **Look before the next round.** Sample the new version on the same mixed tasks: did their pass rate move?
    Tasks it now always passes drop out; tasks that turned mixed come in. Every few rounds score it on sealed
    tasks (`eval version`) beside base.
-4. **Stop** when the sealed score or the mixed tasks' pass rate stops rising for two rounds, when no task is
-   mixed, or when the person says to. Each round costs a sampling job plus a short GPU update; say so in the plan step.
+4. **Another round or not** is your call from what each round reports: the mixed tasks' pass rate, the
+   sealed score when you scored it, how many tasks are still mixed, and the round's cost (a sampling job plus
+   a short GPU update; say so in the plan step). The person saying stop ends it.
 
 Guards that hold whatever you choose: attempts come from training tasks only; an update learns only from the
 model that made them (never a frontier teacher's attempts: those are SFT data); it goes on from that model's

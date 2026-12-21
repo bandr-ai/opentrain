@@ -1,7 +1,7 @@
 """Designing the training recipe: goal in, one recipe out (with the open choices worth piloting).
 
-``recipe_design`` starts the design as a background job and returns at once, so the run never waits on research
-(it still always happens: nothing trains until it has started). The job hands a brief to the recipe agent, which
+``recipe_design`` starts the design as a background job and returns at once, so the run never waits on research.
+It is optional: training, prices and data builds run with or without a filed recipe. The job hands a brief to the recipe agent, which
 works in its own session: it finds datasets (``dataset_search``, ``dataset_peek``) and what papers and practice measured (``research_search``,
 ``paper_read``, ``page_read``), then compares that with the recipes that already exist (``recipe_library``)
 and files one recipe with ``recipe_file``. The recipe lands as a page on the chat's Live tab, is saved to the recipe library, and
@@ -835,8 +835,7 @@ async def design(ctx, goal: str | None = None, tried: str = "",
     res = await _subagent(ctx, RECIPE_AGENT, text, description="recipe: design")
     filed = _meta(ctx, chat).get("recipe_design") or {}
     if not filed or filed.get("at", 0) < started:
-        return ToolResult(res.output + "\n\nNo recipe was filed: these are notes, not a recipe. Say so, and do not "
-                          "build a plan step on them." + "".join(f"\n{n}" for n in asked_notes),
+        return ToolResult(res.output + "\n\nNo recipe was filed: these are notes, not a recipe; tell the person so." + "".join(f"\n{n}" for n in asked_notes),
                           title="recipe: none filed", metadata=res.metadata)
     fit = filed.get("fit") or {}
     from opentrain.kernel import worklist

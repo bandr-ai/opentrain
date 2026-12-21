@@ -35,15 +35,16 @@ bill GPU time: see `recipe estimate`, never a guess.
 
 ## Facts that bite
 
-- **Thinking is off for coding students.** `request_extra` serves reasoning models with thinking off:
-  the student is trained on transcripts without a thinking block, so it is served and scored the
-  same way, before and after. Turning thinking on for one side of a comparison breaks it.
+- **Thinking: off by default, the same on both sides.** `request_extra` serves reasoning models with
+  thinking off because trace data has no thinking blocks to train on. On is a valid choice to measure; a
+  version is served with the setting it was trained and scored with. A comparison with thinking on for one
+  side only measures the setting, not the training.
 - **Tool calls need the right parser.** Each catalog entry carries its vLLM tool parser (qwen3_coder
   for Qwen3.5+, gemma4, inkling). A model outside the catalog serves through its family's parser, or
   without tool calling; then every attempt edits nothing (`eval doctor`: setup_broken).
 - **Same family for distillation.** On-policy distillation needs the teacher's tokenizer to match.
   Known pairs are `TEACHERS` in src/opentrain/recipes/defaults.py (Qwen3.5 0.8/2/4B → Qwen3.5-9B).
-  Qwen3.5-9B → Qwen3.8-27B is unverified: check the tokenizers match first (starting point, sweep it).
+  Qwen3.5-9B → Qwen3.8-27B is unverified: check the tokenizers match first.
 - **One GPU on Modal.** OpenTrain's own loop runs on one GPU, so what fits is set by memory (`loop_gpu`:
   the policy, for the sampling methods a sampler, for distillation the teacher); past that, a multi-GPU
   framework.

@@ -27,8 +27,8 @@ Hugging Face ones carry a sample row and a format match (`prompt+answer` imports
 needs labels, `preference` is pairs). Shortlist a few by:
 
 - **fit**: the same kind of input and output as the use case;
-- **size**: enough rows for the method (hundreds for SFT on a narrow task, more for broad ones;
-  RL needs a few hundred prompts);
+- **size**: enough rows for the method (SFT on a narrow task often starts from hundreds, broad ones
+  take more; RL runs commonly use a few hundred prompts or more);
 - **answers**: present, or checkable;
 - **health**: downloads, likes or Kaggle usability; not gated.
 
@@ -43,8 +43,8 @@ user instead (`data/tasks`).
 ## 3. Import and look
 
 Public datasets are free to import. `data import` with the right `config`,
-`split`, columns and a `system` prompt that asks for the format the grader checks. Reshape with
-templates rather than scripts: `input_template="{question}\n\n{options_lettered}"`,
+`split`, columns and a `system` prompt that asks for the format the grader checks. Templates
+cover most reshaping without a script: `input_template="{question}\n\n{options_lettered}"`,
 `output_template="{answer_idx}"` (or `{cop_letter}` for an index column). Start with a slice
 (a few hundred rows) to look at, then take what you need with `limit`.
 
@@ -62,4 +62,4 @@ dataset's own held-out rows.
 ## 5. Report
 
 The data you chose and why (fit, size), what you dropped and why, the grader, and the next
-step: baselines, then `recipe defaults`.
+step you plan (for example baselines, then `recipe defaults`).

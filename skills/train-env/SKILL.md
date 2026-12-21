@@ -18,8 +18,8 @@ an API, a scoring script)?"
 - **They have one:** step 2.
 - **They do not, but answers have one right form** (a number, a label, JSON, a pattern): set that
   grader (`data edit`).
-- **Neither:** RL is not the tool here. Say so plainly and go with `sft`, then `opd` if the recipe
-  names a teacher. A model judge does not run inside the loop.
+- **Neither:** there is no reward for RL to learn from, and a model judge does not run inside the loop.
+  `sft` and `opd` (with a teacher) need no reward; say so plainly when you choose.
 
 ## 2. Wrap their environment
 
@@ -41,8 +41,10 @@ each training job.
 1. Controls with `data grade` on a few training rows: the reference scores high; an empty
    answer, an off-task answer and an answer that stuffs in many candidates (numbers, labels) do
    not. A reward that a stuffed answer passes will be gamed by RL.
-2. The base model must get some rows right but not all: evaluate it (`modal/<base model>`). Near
-   zero, RL has nothing to reinforce: `sft` or `opd` first. Near perfect, there is little to learn.
+2. RL learns from rows the base gets right some of the time: `eval dataset` the base
+   (`model=modal/<base model>` for the open base on Modal) to see. Near
+   zero, RL has nothing to reinforce (`sft` or `opd` can lift it first); near perfect, there is little
+   to learn.
 
 ## 4. Then train
 

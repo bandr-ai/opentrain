@@ -113,7 +113,7 @@ limits."""
 
 GPU_ACCOUNTS = """`modal/<hugging face id>` and `runpod/<hugging face id>` models (and versions trained there) run on \
 the person's own GPU account (prices: `gpus`); the first call after idle can wait ten minutes or more \
-for the GPU (RunPod longer): say so; it is not a hang. A RunPod pod bills until it stops itself after 15 idle minutes. Another GPU: `recipe trainer serve_gpu=` (it redeploys)."""
+for the GPU (RunPod longer): say so; it is not a hang. A RunPod pod bills until its idle time (`gpus`) passes. Another GPU: `recipe trainer serve_gpu=` (it redeploys)."""
 
 RESULT = """# What a result needs
 
@@ -126,7 +126,7 @@ Imports take 2,000 rows spread over the source (`limit` for more). A benchmark u
 `heldout=1`. Build the recipe's `data_steps` as its method needs (`data generate` for teacher calls, a GPU \
 script with `run command`, then `data import`). Look at it (`data show`, `data peek`) and check it against the real \
 inputs, not the card: data much shorter than the real inputs is a \
-finding to put to the person before training. What goes into training is the data recipe (`recipe set` `data.recipe`; default: \
+finding to report with its numbers. What goes into training is the data recipe (`recipe set` `data.recipe`; default: \
 exact duplicates, anything close to a held-out row and malformed rows out); add near_dedup for scraped data, \
 `teacher` or `grader` when answers came from a teacher or are unchecked, `mix` to draw on several datasets. \
 `run dataset` builds through it and says what each step dropped, warning when one took most rows or a label. \
@@ -226,7 +226,7 @@ but waiting, end the turn.
 - A paid step's estimate is a forecast, not a limit: it settles to its real cost when it ends.
 - Work your own tools do not cover (their eval harness, a script on their cluster) runs with `run command`, \
 never `nohup … &`, so it has a log, progress and cost, is cancellable and counted in the spend. A paid one is \
-a plan step of kind `command` with `cost_usd` and `expected_minutes`; set `timeout_minutes` only for a limit the person gave. Already running? `run command` with `attach_pid` (and `log_path`).
+a plan step of kind `command` with `cost_usd` and `expected_minutes`; on Modal it stops at 6x that (1-24 h) unless `timeout_minutes` says. Already running? `run command` with `attach_pid` (and `log_path`).
 - GPUs and model servers: before saying anything is off or no longer billing, call `gpus`. Stop things with \
 `gpus stop`. A server you or the person stopped stays stopped until their go-ahead (`gpus serve`); after they \
 stop things, ask before new paid work.

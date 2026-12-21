@@ -39,7 +39,7 @@ def test_no_attempt_edited_a_file_is_the_setup_and_comes_first():
     atts = [att(f"t{i}", calls=[("read", {"path": "a.py"})]) for i in range(3)]
     fs = D.diagnose(D.Signals(attempts=atts, sample={"attempts": 3, "no_edits": 3}))
     assert fs[0].rule == "setup_broken" and fs[0].kind == "setup"
-    assert fs[0].evidence["no_edits"] == 3 and "3-task smoke test" in fs[0].next_step
+    assert fs[0].evidence["no_edits"] == 3 and "sampling run on a few task_ids" in fs[0].next_step
 
 
 def test_every_attempt_ended_model_error_is_the_setup():
@@ -106,9 +106,19 @@ def test_budget_reads_the_sampling_counts_without_attempts():
     assert f and f.evidence["share"] == 0.62
 
 
-def test_many_timeouts_at_once_are_infrastructure():
-    f = D.rule_budget(D.Signals(attempts=[att(f"t{i}", end="timed_out", calls=[EDIT]) for i in range(4)]))
-    assert f.kind == "infrastructure"
+def test_many_timeouts_say_how_the_time_went_and_the_levers():
+    atts = [att(f"t{i}", end="timed_out", calls=[EDIT], error="timed out after 900s", model_seconds=8,
+                tokens_out=300) for i in range(4)]
+    f = D.rule_budget(D.Signals(attempts=atts))
+    assert f.rule == "timeouts" and f.evidence["timed_out"] == 4 and f.evidence["limit_minutes"] == 15.0
+    assert f.evidence["model_time_share_median"] == 0.8 and f.evidence["tokens_out_median"] == 300
+    assert "eval_workers" in f.next_step and "timeout_sec" in f.next_step
+
+
+def test_timeouts_that_got_no_tokens_back_are_the_setup():
+    atts = [att(f"t{i}", end="timed_out", error="timed out after 900s") for i in range(3)]
+    f = D.rule_setup(D.Signals(attempts=atts))
+    assert f and f.evidence["timed_out"] == 3 and f.evidence["timed_out_no_tokens"] == 3
 
 
 def test_budget_is_quiet_when_attempts_finish():
@@ -275,5 +285,5 @@ def test_run_doctor_reads_a_chats_jobs_and_attempts(tmp_path, monkeypatch):
     assert out["looked_at"]["attempts"] == 3 and out["looked_at"]["version"] == "v1"
     found = [f["rule"] for f in out["findings"]]
     assert found[0] == "setup_broken" and "out_of_tokens" in found and "within_noise" in found
-    assert out["next_change"].startswith("Fix the serving")
+    assert out["next_change"].startswith("Levers:")
     assert "run_doctor" in {t.name for t in train.tools()}

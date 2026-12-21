@@ -228,8 +228,13 @@ def themes_set(ctx, themes: list[dict[str, Any]]) -> Any:
                     "trainable": t.get("trainable") is not False, "fix": str(t.get("fix") or "")[:400],
                     "chosen": old.get(name, {}).get("chosen", bool(t.get("chosen", False)))})
     path.write_text(json.dumps(out, indent=1))
-    return {"themes": out, "note": "They show on the data card as evidence. Train against a trainable theme seen in "
-                                   "5+ sessions (themes_choose) and say so in a line, without asking (skill data/diagnose)."}
+    total = len({r.get("trace") for r in _read_jsonl(_dir(ctx) / "index.jsonl")}) or None
+    for t in out:
+        t["share_of_sessions"] = round(t["sessions"] / total, 2) if total else None
+    return {"themes": out, "sessions_imported": total,
+            "note": "They show on the data card as evidence; `sessions` is the distinct traces each was seen in. "
+                    "Which to train against (themes_choose) is your call, within any goal the person gave; say "
+                    "which you chose and why (skill data/diagnose)."}
 
 
 LANGUAGES = {".py": "python", ".ts": "typescript", ".tsx": "typescript", ".js": "javascript", ".jsx": "javascript",

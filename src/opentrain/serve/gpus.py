@@ -39,6 +39,15 @@ from typing import Any
 TERMINAL = ("succeeded", "failed", "cancelled")
 
 
+
+def _runpod_idle_minutes() -> float:
+    """The idle time a RunPod serving pod deletes itself after (``OPENTRAIN_RUNPOD_IDLE`` seconds, default 900),
+    as this machine sets it for the pods it starts."""
+    try:
+        return round(int(os.environ.get("OPENTRAIN_RUNPOD_IDLE", "900")) / 60, 1)
+    except ValueError:
+        return 15.0
+
 @dataclass
 class Running:
     provider: str  # modal | runpod | fireworks | tinker | local
@@ -680,7 +689,7 @@ def _runpod_items(pods: list[dict[str, Any]], reg: dict[str, dict[str, Any]]) ->
                        "running" if status == "RUNNING" else ("idle" if status in ("STOPPED", "PAUSED") else "starting"),
                        usd_per_hour=per_h, job_id=entry.get("job_id"), tracked=bool(entry),
                        detail=f"{(p.get('gpu') or {}).get('id', '?')} · {status}"
-                              + (" · deletes itself after 15 idle minutes" if serving else ""),
+                              + (f" · deletes itself after {_runpod_idle_minutes():g} idle minutes" if serving else ""),
                        extra={"created_at": p.get("createdAt"),
                               **({"project": entry["state_dir"]} if entry.get("state_dir") else {})})
         if entry and not serving and _job_over(entry):
