@@ -115,8 +115,7 @@ async def framework_design(ctx, base_model: str | None = None, method: str = "sf
         ("" if on_modal else "Switch the chat's trainer to modal (`recipe trainer trainer=modal`): researched "
                              "frameworks run there. ")
         + f"Train with it: `extra={{framework: {filed['name']}}}`. Nothing has run it yet; `smoke=true` "
-          "runs a few steps of it. Tell the person in a line what it "
-          "runs and on which GPUs.")}
+          "runs a few steps of it.")}
     return ToolResult(json.dumps(out, indent=1, default=str), title=f"framework: {filed['name']}",
                       metadata=res.metadata)
 
@@ -187,7 +186,7 @@ def tools() -> list[Tool]:
     return [
         T("framework_design", "Find a way to train a model no loop here runs, or a recipe setting none applies. A "
           "subagent reads the model's card, its official repo and the frameworks that support it, and files a "
-          "framework that runs on Modal once a smoke run of it passes. Use it when `recipe fit` says so. "
+          "framework that runs on Modal once a smoke run of it passes. "
           "`base_model` defaults to the chat's model; `settings` to the recipe's settings that do not apply here; "
           "`why`: what failed or what is missing, in a line.",
           S({"base_model": {"type": "string"}, "method": {"type": "string"}, "settings": obj,

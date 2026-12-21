@@ -99,8 +99,7 @@ async def _shell(ctx: ToolContext, command: str, timeout: float = 120, descripti
         left = follow_leftovers(ctx, proc.pid, command, cwd)
     if left:
         out += (f"\n[this command left processes running in the background; OpenTrain follows them as job {left}: "
-                "it shows in Live and Runs, `jobs stop` ends them, and you are told when they finish. Do not poll it. "
-                "Next time start long work with `run command`, which also tracks progress and cost]")
+                "it shows in Live and Runs, `jobs stop` ends them, and you are told when they finish. Do not poll it.]")
     from opentrain.kernel.walls import shell_wall
 
     # a refused or missing key, or a missing command, in the output of a command that failed is a wall like a
@@ -614,7 +613,7 @@ async def _subagent_tool(ctx: ToolContext, agent: str, prompt: str, description:
     if len(siblings) + 1 >= MANY_SUBAGENTS:  # never refused: the model decides, with the cost in front of it
         calls = max((a.steps for a in ctx.project.services["agents"].subagents()), default=0)
         many = (f"\n\n{len(siblings) + 1} subagents are now running in this chat (each can make up to {calls} model "
-                "calls). Is each one needed?")
+                "calls).")
     return ToolResult(speak(f"Started subagent {sid} as job {job['id']}; it works in the background. Its report "
                             "reaches you as a reminder when it ends. Meanwhile do anything else, or end your turn; do "
                             f"not poll or wait on it. To add to its task while it runs, call subagent with "
@@ -730,11 +729,10 @@ def tools() -> list[Tool]:
                      "dataset": {"type": "string"}}, ["title"]),
              propose_tool, title=lambda a: a["title"], changes_state=True),
         Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/mine, data/find, data/tasks, "
-             "train/post-train (the method for any training run; its reference files sit beside its SKILL.md), "
-             "and read it before running that playbook.",
+             "train/post-train (the method for any training run; its reference files sit beside its SKILL.md).",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
         Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; recipe: "
-             "designs one training recipe, best started with `recipe design`, which writes its brief; check: whether a "
+             "designs one training recipe; `recipe design` writes its brief; check: whether a "
              "score, diagnosis or estimate holds, from the logs and records). "
              "It runs in its own session as a background job and returns at once; its final report reaches you as "
              "a reminder when it ends, so you can start several and keep working meanwhile. Pass session_id to "

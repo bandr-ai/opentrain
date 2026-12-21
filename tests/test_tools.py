@@ -293,8 +293,8 @@ def test_a_subagent_cut_at_its_call_limit_hands_the_decision_back():
     assert "call subagent with session_id=ses_k" in out
 
 
-def test_a_fourth_running_subagent_starts_with_a_question(live):
-    """Never refused: starting the fourth, the model is asked whether each is needed, each up to 120 calls."""
+def test_a_fourth_running_subagent_states_how_many_run(live):
+    """Never refused: starting the fourth, the result states how many run and how many calls each may make."""
     c = live.client(live.proj)
     sp = _split("sub5", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "more", "description": "e"}}],
                          ["ok"], ["ok"]], [["done"]])
@@ -309,8 +309,8 @@ def test_a_fourth_running_subagent_starts_with_a_question(live):
                              and p["tool"]["state"] == "completed"), None))
     assert "Started subagent" in t["output"]
     calls = max(a.steps for a in p.services["agents"].subagents())  # the most any subagent may make
-    assert (f"4 subagents are now running in this chat (each can make up to {calls} model calls). Is each one "
-            "needed?") in t["output"]
+    assert (f"4 subagents are now running in this chat (each can make up to {calls} model calls).") in t["output"]
+    assert "needed?" not in t["output"]
     started = [j for j in p.services["jobs"].list(s["id"]) if j["kind"] == "subagent" and j.get("subagent_session")]
     assert len(started) == 1
     _until(lambda: p.services["jobs"].get(started[0]["id"])["state"] == "succeeded")

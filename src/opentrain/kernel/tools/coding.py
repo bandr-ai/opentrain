@@ -132,8 +132,7 @@ def traces_import(ctx, sources: list[str] | None = None, since: str | None = Non
         agents = ", ".join(f"{n} {a}" for a, n in r["by_agent"].items())
         return (f"Imported {r['traces']} traces ({agents}); {r['coding_traces']} changed code in {r['repos']} repos. "
                 f"{r['examples']} training examples; {sum(r['moments'].values())} moments where something went wrong. "
-                + _history_reference(r) +
-                "Next: moments (what went wrong), tasks_mine and tasks_from_history (verified tasks).")
+                + _history_reference(r))
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "import", "import coding-agent traces", work,
                                            summarize=summary), "importing traces")
@@ -408,8 +407,7 @@ def repo_env(ctx, repo: str, kind: str | None = None, runner: str | None = None,
             "open_rejections": dict(_C(r["reason"] for r in env_rows)),
             "examples": [{"commit": r["commit"], "command": r.get("command"), "detail": r.get("detail", "")[:200],
                           "output": (r.get("output") or "")[-800:]} for r in env_rows[:3]],
-            "next": "Fix what the output shows (install the repo's dependencies in its clone, or set the runner "
-                    "it really uses), then tasks_from_history again: rejected commits are tried again."}
+            "next": "tasks_from_history tries rejected commits again."}
 
 
 def _rewrite_step(ctx, upload: str | None = None) -> str:
@@ -1025,8 +1023,7 @@ def tools() -> list[Tool]:
           S({"trace": {"type": "string"}, "request": {"type": "integer"}}, ["trace"]), trace_show, verbatim=True),
         T("moments", "Where imported traces may have gone wrong, newest first, paged. Kinds: pushback (the next "
           "prompt reads like disagreement, a keyword match you must read before counting it), the person stopped "
-          "the agent, a check kept failing, the same file edited over and over, tool errors. Read them in batches to "
-          "name themes (skill data/diagnose).",
+          "the agent, a check kept failing, the same file edited over and over, tool errors.",
           S({"kind": {"type": "string", "enum": ["pushback", "interrupted", "failing_check", "churn", "tool_errors"]},
              "offset": {"type": "integer"}, "limit": {"type": "integer"}}), moments_list, verbatim=True),
         T("themes_set", "Save the themes you named from the moments. Each: name (the person's terms), description, count "
@@ -1038,8 +1035,7 @@ def tools() -> list[Tool]:
           "Repos, languages and what goes wrong in their sessions; examples that ended well; training and sealed "
           "tasks.",
           S(), traces_profile),
-        T("themes_choose", "Train against these themes: the trainable ones seen in 5+ sessions you read as real "
-          "(data/diagnose), or ones the person named. Decide and say so in a line; never offer a menu of themes.",
+        T("themes_choose", "Train against these themes (read from moments, or named by the person).",
           S({"names": strs}, ["names"]), themes_choose, changes_state=True),
         T("coding_data_import", "Job: public coding-agent trajectories (Hugging Face, or kaggle=owner/name with "
           "file=) as training examples in "
@@ -1089,12 +1085,11 @@ def tools() -> list[Tool]:
           permission=lambda a: [("upload", "claude-code/sonnet: commit diffs")] if a.get("rewrite") else []),
         T("repo_env", "How one repo runs its tests here, and why its commits were rejected for the environment. "
           "It shows the test runner per folder (read from the person's sessions, or set by you), and the latest "
-          "environment and reference-fails rejections with their command and output. When the output shows a "
-          "missing tool or dependency, fix the repo's environment in its clone with the shell, or set the runner it "
-          "really uses: kind (python, js, go, rust) + runner (the command up to the test selection, e.g. "
+          "environment and reference-fails rejections with their command and output. Set the runner it "
+          "uses: kind (python, js, go, rust) + runner (the command up to the test selection, e.g. "
           "'uv run pytest', 'poetry run pytest', 'pnpm vitest run'), folder for a monorepo subfolder; or "
-          "test_command to run one command for every task from the repo; an empty string clears it. Then "
-          "tasks_from_history again. Certification still decides every task.",
+          "test_command to run one command for every task from the repo; an empty string clears it. tasks_from_history tries "
+          "rejected commits again. Certification still decides every task.",
           S({"repo": {"type": "string"}, "kind": {"type": "string", "enum": ["python", "js", "go", "rust"]},
              "runner": {"type": "string"}, "folder": {"type": "string"}, "test_command": {"type": "string"},
              "note": {"type": "string"}}, ["repo"]), repo_env),

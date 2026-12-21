@@ -601,8 +601,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             if done_at is None:  # once the command finished, it is not running late: what it left up is said apart
                 _late(job, expected_minutes, time.time() - t0, paid)
             if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
-                job.stop(f"stopped at its timeout ({timeout_minutes:g} min) {where(job.jobs.get(job.job_id))}. "
-                         "Raise timeout_minutes and run it again, or resume it from its last save.")
+                job.stop(f"stopped at its timeout ({timeout_minutes:g} min) {where(job.jobs.get(job.job_id))}.")
         try:
             if command:
                 from opentrain.kernel import procs
@@ -1116,8 +1115,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                           bool(estimate or per_hour or j.get("cost_command")))
                 if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
                     # also when it passed while the server was down: the first look stops it
-                    job.stop(f"stopped at its timeout {where(j)}. Raise timeout_minutes and run "
-                             "it again, or resume it from its last save.")
+                    job.stop(f"stopped at its timeout {where(j)}.")
                 if job.cancel_event.is_set():
                     try:
                         cancel_remote(j.get("cancel_command"), workdir, job.log)
@@ -1261,8 +1259,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
         def each() -> None:
             if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
                 # also when it passed while the server was down: the first look stops it
-                job.stop(f"stopped at its timeout {where(j)}. Raise timeout_minutes and run it again, or resume it "
-                         "from its last save.")
+                job.stop(f"stopped at its timeout {where(j)}.")
             _late(job, j.get("expected_minutes"), time.time() - t0)
             prog.tick()
 

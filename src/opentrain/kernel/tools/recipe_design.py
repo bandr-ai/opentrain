@@ -217,7 +217,7 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "",
     if screen:
         facts["base_screen"] = screen
         lines += ["Base screen (OpenTrain's record: untrained models scored on the frozen test's practice slice; "
-                  "aim the data at these mistakes):", *screen]
+                  "their mistakes):", *screen]
     known = what_is_known(goal, kind, base)
     facts["known"] = known
     lines += ["", "Known already (decide from this what to search; nothing here is a reason to skip a part "
@@ -248,7 +248,7 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
               + (f"; {len(saved)} saved recipe{'s' if len(saved) != 1 else ''} for similar goals" if saved else "")
               + " (`recipe library` shows them)") if (runs or nearby or saved) else "nothing measured for this kind of work yet"
     data = ("what is listed above as the person's data and files here, and what the observations say was looked "
-            "at; open the files yourself before deciding how to use them")
+            "at")
     context = (f"task kind {kind}" + (f", base model {base}" + (f" ({size:g}B)" if size else "") if base else "")
                + ". Add the field's own terms for the method and the data.")
     return {"data": data, "method": method, "context": context}
@@ -775,7 +775,7 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     chat = _chat(ctx)
     if running := _running_design(ctx, chat):
         return ToolResult(speak(f"A recipe design is already running for this chat as job {running['id']}: its "
-                                "recipe reaches you as a reminder when it is filed. Meanwhile keep working; "
+                                "recipe reaches you as a reminder when it is filed; "
                                 f"job_stop {running['id']} stops it."), title="recipe: already running",
                           metadata={"job_id": running["id"]})
     if not getattr(ctx.agent, "primary", True) or (ctx.project.session(ctx.session_id) or {}).get("parent_id"):
@@ -882,9 +882,7 @@ async def follow_up(ctx, later: Any) -> ToolResult:
     list and maybe its model. Whether the findings change the work is the main agent's call."""
     found = await later(ctx)
     return ToolResult("Follow-up research finished. The filed recipe is unchanged. What every round found:\n"
-                      + "\n".join(found) + "\n\nIf this changes what you would run, say what and why in a line, "
-                      "then change it yourself (`recipe set`, or `recipe design` with `tried`); if not, say so in "
-                      "a line.", title="recipe: follow-up research")
+                      + "\n".join(found), title="recipe: follow-up research")
 
 
 def _runs_with(method: Any) -> str:
@@ -1598,7 +1596,7 @@ def tools() -> list[Tool]:
     obj, arr = {"type": "object"}, {"type": "array", "items": {"type": "object"}}
     strs = {"type": "array", "items": {"type": "string"}}
     return [
-        T("recipe_design", "Design a training recipe with its sources, to plan the ladder with. A subagent with "
+        T("recipe_design", "Design a training recipe with its sources. A subagent with "
           "its own context finds datasets on Hugging Face and Kaggle and what papers and practice measured, "
           "compares that with the recipes that already exist (measured runs, past runs here, saved recipes), "
           "and files one recipe (datasets, data steps, method and settings, eval), every choice "

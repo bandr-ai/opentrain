@@ -394,7 +394,7 @@ def tools() -> list[Tool]:
           S({"url": {"type": "string"}, "find": {"type": "string"}, "offset": {"type": "integer"}}, ["url"]),
           page_read, title=lambda a: a.get("url", "") + (f" · {a['find']}" if a.get("find") else ""),
           verbatim=True),
-        T("research_price", "Price a scale before choosing it, free and read-only (nothing runs or is spent, no "
+        T("research_price", "What a scale costs, free and read-only (nothing runs or is spent, no "
           "recipe needed). `base_model` + `rows` + `tokens_per_row` + `epochs` (+ `method`, `gpu`): a training run's "
           "minutes and dollars on each Modal GPU that holds it. `teacher` + `generate_rows` + `max_tokens`: what "
           "that many teacher answers cost. Always: every GPU's hourly price and what work in this project measured "
