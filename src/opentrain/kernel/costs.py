@@ -90,8 +90,8 @@ def command_unit(method: str | None, base_model: str | None, gpu: str | None, sa
 
 
 def _unit(j: dict[str, Any]) -> str | None:
-    if j.get("state") != "succeeded" or j.get("cost_source") == "pending":
-        return None  # held at its estimate, nothing measured it: not a rate
+    if j.get("state") != "succeeded" or j.get("cost_source") in ("pending", "accrued", "quote"):
+        return None  # its run time at a rate it was given, or its quote: nothing measured it, so not a rate
     kind = j.get("kind")
     if kind in RUN_KINDS:
         return "smoke" if j.get("smoke") else run_unit(j.get("base_model"), _gpu(j), _method(j) or "sft")

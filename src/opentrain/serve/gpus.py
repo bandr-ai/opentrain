@@ -184,6 +184,21 @@ MODAL_APP_REF = re.compile(r"\b(ap-[A-Za-z0-9]{6,})\b|/deployed/([\w.-]+)")
 """How Modal names an app in what it prints: its id (``View run at .../ap-…``) or its deployed name
 (``.../deployed/<name>``)."""
 
+def own_work(app_id: str, name: str, reg: dict[str, dict[str, Any]]) -> bool:
+    """An app OpenTrain started for its own work, billed to the job that started it where it starts: a training or
+    eval app (registered under its id when it started, as another kind than a command's) or a model server
+    (recorded under its name when deployed). Told by those records, never by the app's name."""
+    entry = reg.get(app_id) or {}
+    if entry and entry.get("kind") != "command":
+        return True
+    from opentrain.recipes.backends import modal_backend as mb
+
+    try:
+        return name in {mb.app_name(base) for base in mb._deployments()}
+    except Exception:  # noqa: BLE001 - no deployments record: no server deployed from here
+        return False
+
+
 _watching: weakref.WeakSet[ModalWatch] = weakref.WeakSet()
 _watching_lock = threading.Lock()
 
@@ -193,8 +208,7 @@ class ModalWatch:
     call) is read before the command runs, and an app that appears while it runs is put down to the job when the
     job's own output names it (Modal prints the app's id or deployed name), or, when the output does not, only
     if no other job's watch was running when it appeared (else it could be either's, and it is billed to
-    neither). Never one another job claimed first. Apps named ``opentrain-*`` are OpenTrain's own and tracked
-    where they start. Only the Modal workspace and environment this process uses, and the watches of this
+    neither). Never one another job claimed first, nor one OpenTrain started for its own work (``own_work``). Only the Modal workspace and environment this process uses, and the watches of this
     process, are seen: an app a teammate starts in a shared workspace while one job runs alone is still put down
     to that job."""
 
@@ -245,7 +259,7 @@ class ModalWatch:
         new = []
         for a in apps:
             aid, name = a.get("app_id") or "", a.get("description") or ""
-            if not aid or aid in self.before or aid in self.claimed or name.startswith("opentrain-"):
+            if not aid or aid in self.before or aid in self.claimed or own_work(aid, name, reg):
                 continue
             if reg.get(aid, {}).get("job_id") not in (None, self.job_id):
                 continue  # another job's command started it

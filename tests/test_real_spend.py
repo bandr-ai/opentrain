@@ -9,21 +9,25 @@ import time
 
 from test_job_truth import _run, _wait, env  # noqa: F401 - the fixture
 
-from opentrain.kernel import billing, failures
+from opentrain.kernel import billing, cost, failures
 from opentrain.kernel.spend import Ledger, spend_text, summary
 from opentrain.kernel.tools import command
-from opentrain.kernel.tools.command import measured_cost
 
 H13 = 1764594000.0  # 2025-12-01 13:00 UTC
 
 
 def test_a_finished_job_is_booked_at_its_run_time_not_its_whole_estimate():
     # a $2.50 quote for 30 min that crashed after one minute: a minute at the rate the quote implies
-    usd, how = measured_cost(2.5, None, 30, 60)
-    assert usd == round(2.5 / 30, 4) and "$5.00/h" in how
-    assert measured_cost(2.5, 4.0, 30, 900)[0] == 1.0  # a rate given: its run time at that rate
-    assert measured_cost(2.5, None, 30, 3600)[0] == 5.0  # longer than quoted: what it ran, past the quote
-    assert measured_cost(0.4, None, None, 60)[0] == 0.4  # nothing to measure by: the estimate
+    def book(quote, per_h, minutes, secs):
+        j = {"estimate_usd": quote, "usd_per_hour": per_h, "expected_minutes": minutes, "began": 1000.0}
+        rec = {"quote": quote, "accrued": cost.accrued(j, 1000.0 + secs, "to its end")}
+        return (*cost.booked(rec), rec["accrued"])
+
+    usd, kind, acc = book(2.5, None, 30, 60)
+    assert usd == round(2.5 / 30, 4) and kind == "accrued" and "$5.00/h" in acc["basis"]
+    assert book(2.5, 4.0, 30, 900)[0] == 1.0  # a rate given: its run time at that rate
+    assert book(2.5, None, 30, 3600)[0] == 5.0  # longer than quoted: what it ran, past the quote
+    assert book(0.4, None, None, 60)[:2] == (0.4, "quote")  # nothing to measure by: the quote, said as one
 
 
 def test_a_crashed_command_billed_by_modal_is_not_booked_at_its_estimate_and_is_labelled(env):  # noqa: F811
@@ -34,14 +38,14 @@ def test_a_crashed_command_billed_by_modal_is_not_booked_at_its_estimate_and_is_
     j = _wait(env, jid)
     assert j["state"] == "failed"
     # no Modal app of it was seen, so nothing measured it: held at its run time at the quote's rate, pending its bill
-    assert j["cost_source"] == "pending" and j["cost_usd"] < 0.05  # seconds, not the $2.50 quote
+    assert j["cost_source"] == "accrued" and j["cost_usd"] < 0.05  # seconds, not the $2.50 quote
     rid = j["reservation"]
     run_id = Ledger(env.project.state).entry(rid)["run_id"]
     s = summary(env.project.state, run_id)
-    assert s["total_usd"] < 0.05 and s["pending_usd"] == s["total_usd"] and s["running_usd"] == 0
-    assert s["estimated_usd"] == 0
-    assert "nothing measured, held at its estimate" in spend_text(env.project, env.ctx.session_id)
-    assert any("booked $" in ln and "not measured" in ln for ln in env.jobs.logs(jid))
+    assert s["total_usd"] < 0.05 and s["accrued_usd"] == s["total_usd"] and s["running_usd"] == 0
+    assert s["measured_usd"] == 0 == s["billed_usd"]
+    assert f"accrued (not yet billed) ${s['accrued_usd']:.2f}" in spend_text(env.project, env.ctx.session_id)
+    assert any("booked $" in ln and "(accrued)" in ln for ln in env.jobs.logs(jid))
 
     # Modal's bill is read later: it replaces the figure in this chat's spend, and is no longer an estimate
     env.project.store.update("job", jid, {"modal_apps": ["ap-1"], "time": {"started": H13, "ended": H13 + 60}})
@@ -49,7 +53,7 @@ def test_a_crashed_command_billed_by_modal_is_not_booked_at_its_estimate_and_is_
     stopped = [{"app_id": "ap-1", "state": "stopped", "stopped_at": "2025-12-01 13:01:00+00:00"}]
     assert billing.reconcile(env.project, now=H13 + 3600, report=lambda **k: rows, apps=stopped) == 1
     s = summary(env.project.state, run_id)
-    assert s["total_usd"] == 0.07 and s["estimated_usd"] == 0 and s["pending_usd"] == 0
+    assert s["total_usd"] == 0.07 == s["billed_usd"] and s["accrued_usd"] == 0
     assert env.jobs.get(jid)["cost_source"] == "modal"
 
 
@@ -94,7 +98,7 @@ def test_a_finished_command_whose_app_stays_up_is_not_reported_as_running_late(e
     assert len(up) == 1 and "ap-abc123" in up[0] and "opentrain gpus --stop" in up[0] and f"jobs stop {jid}" in up[0]
     assert "still running" not in up[0]
     ended = next(t for t in env.told if f"Job {jid}" in t and "succeeded" in t)
-    assert "the whole estimate is counted" not in ended and "its run time" in ended
+    assert "Cost: $" in ended and "(accrued: " in ended  # its run time at the rate its quote implies
     assert j.get("command_done_at")
     # and a finished command is not "quiet" either
     quiet = failures.warnings({**j, "state": "running", "moved_at": time.time() - 3600}, {})
@@ -155,6 +159,9 @@ def test_after_its_command_finished_a_job_is_booked_only_for_the_containers_its_
     w.meter.sample(now=now - 180)  # the container is up: from the start Modal gives it
     rows[0] = []  # it scaled to zero; the app stays deployed for the rest of the hour
     w.meter.sample(now=now)
-    usd, source, how = command.booking(w, 5.0, 9.0, 60, 3600, True)
-    assert source == command.METERED and usd == round(120 * RATES["L4"], 4)  # 2 min of one L4, not 60 at $9/h
+    rec = {cost.METERED: cost.metered(command._reading(w)),
+           cost.ACCRUED: cost.accrued({"usd_per_hour": 9.0, "began": now - 3600}, now, "to its end")}
+    usd, kind = cost.booked(rec)
+    how = cost.how(rec, kind)
+    assert kind == cost.METERED and usd == round(120 * RATES["L4"], 4)  # 2 min of one L4, not 60 at $9/h
     assert "1 container" in how and "L4" in how

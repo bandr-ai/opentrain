@@ -346,10 +346,8 @@ class Jobs:
     def _settle_holds(self, j: dict[str, Any]) -> dict[str, Any]:
         """A local job ended by a restart leaves no hold open: what it reserved inside (serving, sampling
         attempts) is settled at what it held, the most it could have spent, since what it used is unknown.
-        A command's own reservation is settled at what it used up to the restart once its process ran
-        (``command.booked_after_restart``: its metered containers, else its run time, pending its bill), else
-        given back."""
-        source = "estimate"
+        A command's own reservation is booked at what it ran up to the restart once its process ran
+        (``cost.book``: its metered containers, else its run time to its log's last line), else given back."""
         try:
             from opentrain.kernel.spend import Ledger
 
@@ -357,18 +355,19 @@ class Jobs:
             held = ledger.settle_job(j["id"])
             if rid := j.get("reservation"):
                 if j.get("pid"):
-                    from opentrain.kernel.tools.command import PENDING, booked_after_restart
+                    from opentrain.kernel import cost
 
-                    usd, source, how = booked_after_restart(j, self.dir / f"{j['id']}.log")
-                    ledger.settle(rid, usd, estimate=source != PENDING, pending=source == PENDING)
-                    held += usd
-                    self.append_log(j["id"], f"booked ${usd:.2f} after the restart: {how}")
-                    return {"cost_usd": round(held, 4), "cost_source": source}
+                    p = self.dir / f"{j['id']}.log"
+                    to = p.stat().st_mtime if p.exists() else time.time()
+                    usd, kind, how = cost.book(self.project, j["id"], accrued=cost.accrued(
+                        j, to, "to its log's last line before the restart"))
+                    self.append_log(j["id"], f"booked ${usd:.2f} after the restart ({kind}): {how}")
+                    return {"cost_usd": round(held + usd, 4)}
                 ledger.release(rid)
         except Exception:  # noqa: BLE001 - a broken Trainfile must not stop the server starting
             log.exception("could not settle the spend held by job %s", j["id"])
             return {}
-        return {"cost_usd": round(held, 4), "cost_source": source} if held > (j.get("cost_usd") or 0) else {}
+        return {"cost_usd": round(held, 4), "cost_source": "estimate"} if held > (j.get("cost_usd") or 0) else {}
 
     def _resume(self, j: dict[str, Any]) -> bool:
         """A command job whose processes outlived the server is followed again, not marked failed."""
@@ -874,22 +873,11 @@ class Jobs:
         if j["state"] == "succeeded" and (where := weights_line(self.project.state, j.get("result"), j.get("version"))):
             lines.append(where)
         if j.get("cost_usd"):
-            guess = ""
-            if j.get("cost_source") == "estimate":  # a fixed figure with nothing measuring it is the whole estimate
-                fixed = (j.get("estimate_usd") and not j.get("usd_per_hour") and not j.get("cost_command")
-                         and not j.get("expected_minutes"))
-                guess = " (an estimate" + (": nothing measured it, so the whole estimate is counted" if fixed else
-                                           ": its run time at a GPU price; the provider's bill replaces it once it "
-                                           "can be read") + ")"
-            elif j.get("cost_source") == "metered":
-                guess = (" (measured here: its Modal containers' time at their GPUs' list price; the provider's bill "
-                         "replaces it once it can be read)")
-            elif j.get("cost_source") == "pending":
-                fixed = j.get("estimate_usd") and not j.get("usd_per_hour") and not j.get("expected_minutes")
-                guess = (" (not measured: " + ("its whole estimate" if fixed else
-                                               "its run time at the rate given or its quote implies")
-                         + ", held until the provider's bill is read)")
-            lines.append(f"Cost: ${j['cost_usd']:.2f}{guess}")
+            from opentrain.kernel import cost
+
+            rec = cost.record(j)
+            kind = cost.booked(rec)[1]
+            lines.append(f"Cost: ${j['cost_usd']:.2f}" + (f" ({kind}: {cost.how(rec, kind)})" if j.get("cost") else ""))
         lines += self._cost_lines(j)
         if (self.store.get("session", sid).get("metadata") or {}).get("outside"):
             # an outside agent (opentrain mcp) waits with job_wait; record the result, wake no model

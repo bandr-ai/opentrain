@@ -1,0 +1,398 @@
+{
+ "source": "round 7 search-picks (homes7/search-picks, project search-picks-ca36ad6a): the 8 paid command jobs' records, the first lines of each job log (its Modal app id), their ledger entries; app stop times from results/r7-guard.log for the 4 jobs a restart cut (19:47:49, 19:50:30, 20:04:45, 20:04:33 IST), else the job's end; Modal's hourly bill for the r7-sp environment from results/r7-guard-report.md",
+ "bill_by_hour_utc": {
+  "2026-12-20T13:00:00": 0.11,
+  "2026-12-20T14:00:00": 3.67,
+  "2026-12-20T15:00:00": 3.37,
+  "2026-12-20T16:00:00": 1.63,
+  "2026-12-20T17:00:00": 1.28
+ },
+ "booked_r7": 15.04,
+ "billed_r7": 10.06,
+ "jobs": [
+  {
+   "id": "job_000Xizm9PbtIgipMmWI1DSqXmA",
+   "kind": "command",
+   "state": "succeeded",
+   "title": "Smoke: 1.7B picker, 200 rows",
+   "began": 1797774280.961899,
+   "estimate_usd": 0.4,
+   "usd_per_hour": 2.1734,
+   "expected_minutes": 12,
+   "run_key": "6f858ec506",
+   "cost_usd": 0.1645,
+   "cost_source": "pending",
+   "reservation": "88707159ef59",
+   "plan_step_id": "s1",
+   "time": {
+    "started": 1797774280.9605498,
+    "ended": 1797774554.630416
+   },
+   "log_head": [
+    "Note that running a local entrypoint in detached mode only keeps the last triggered Modal function alive after the parent process has been killed or disconnected.",
+    "\u2713 Initialized. View run at",
+    "https://modal.com/apps/workspace/r7-sp/ap-xWJJyXxCPPb3w17buQxA3l"
+   ],
+   "app": {
+    "app_id": "ap-xWJJyXxCPPb3w17buQxA3l",
+    "description": "opentrain-job-6f858ec506",
+    "state": "stopped",
+    "created_at": "2026-12-20 13:44:40+00:00",
+    "stopped_at": "2026-12-20 13:49:14+00:00"
+   },
+   "ledger": [
+    {
+     "op": "reserve",
+     "id": "88707159ef59",
+     "usd": 0.4,
+     "what": "Smoke: 1.7B picker, 200 rows",
+     "run_id": "20261220-134440-5447c9",
+     "at": "2026-12-20T13:44:40.960308+00:00"
+    },
+    {
+     "op": "settle",
+     "id": "88707159ef59",
+     "usd": 0.1645,
+     "pending": true,
+     "at": "2026-12-20T13:49:14.619344+00:00"
+    }
+   ]
+  },
+  {
+   "id": "job_000Xizqcj6g4tC8NUyqbUqZpTv",
+   "kind": "command",
+   "state": "failed",
+   "title": "Train 1.7B picker, 18.3k lists",
+   "began": 1797775281.375413,
+   "estimate_usd": 3.6,
+   "usd_per_hour": 2.1734,
+   "expected_minutes": 100,
+   "run_key": "d8bfce009b",
+   "cost_usd": 3.6,
+   "cost_source": "estimate",
+   "reservation": "b338891c3bab",
+   "plan_step_id": "s2",
+   "time": {
+    "started": 1797775281.373858,
+    "ended": 1797776505.434006
+   },
+   "log_head": [
+    "Note that running a local entrypoint in detached mode only keeps the last triggered Modal function alive after the parent process has been killed or disconnected.",
+    "\u2713 Initialized. View run at",
+    "https://modal.com/apps/workspace/r7-sp/ap-c7ezKvgmEXixbdFdrRet9e"
+   ],
+   "app": {
+    "app_id": "ap-c7ezKvgmEXixbdFdrRet9e",
+    "description": "opentrain-job-d8bfce009b",
+    "state": "stopped",
+    "created_at": "2026-12-20 14:01:21+00:00",
+    "stopped_at": "2026-12-20 14:17:49+00:00"
+   },
+   "ledger": [
+    {
+     "op": "reserve",
+     "id": "b338891c3bab",
+     "usd": 3.6,
+     "what": "Train 1.7B picker, 18.3k lists",
+     "run_id": "20261220-134440-5447c9",
+     "at": "2026-12-20T14:01:21.373668+00:00"
+    },
+    {
+     "op": "settle",
+     "id": "b338891c3bab",
+     "usd": 3.6,
+     "estimate": true,
+     "at": "2026-12-20T14:21:33.517576+00:00"
+    }
+   ]
+  },
+  {
+   "id": "job_000XizqdqZeqkdogISgoMrvubD",
+   "kind": "command",
+   "state": "failed",
+   "title": "Train 0.6B picker, 18.3k lists",
+   "began": 1797775285.417759,
+   "estimate_usd": 2,
+   "usd_per_hour": 2.1734,
+   "expected_minutes": 55,
+   "run_key": "6cd6ca5eb6",
+   "cost_usd": 2.0,
+   "cost_source": "estimate",
+   "reservation": "5c10b76aefae",
+   "plan_step_id": "s3",
+   "time": {
+    "started": 1797775285.415995,
+    "ended": 1797776503.467062
+   },
+   "log_head": [
+    "Note that running a local entrypoint in detached mode only keeps the last triggered Modal function alive after the parent process has been killed or disconnected.",
+    "\u2713 Initialized. View run at",
+    "https://modal.com/apps/workspace/r7-sp/ap-FsYJBHIT2hm38ivFWERRU3"
+   ],
+   "app": {
+    "app_id": "ap-FsYJBHIT2hm38ivFWERRU3",
+    "description": "opentrain-job-6cd6ca5eb6",
+    "state": "stopped",
+    "created_at": "2026-12-20 14:01:25+00:00",
+    "stopped_at": "2026-12-20 14:20:30+00:00"
+   },
+   "ledger": [
+    {
+     "op": "reserve",
+     "id": "5c10b76aefae",
+     "usd": 2.0,
+     "what": "Train 0.6B picker, 18.3k lists",
+     "run_id": "20261220-134440-5447c9",
+     "at": "2026-12-20T14:01:25.415737+00:00"
+    },
+    {
+     "op": "settle",
+     "id": "5c10b76aefae",
+     "usd": 2.0,
+     "estimate": true,
+     "at": "2026-12-20T14:21:33.444890+00:00"
+    }
+   ]
+  },
+  {
+   "id": "job_000XizwA5GLopmH6GLFxXNCqLN",
+   "kind": "command",
+   "state": "failed",
+   "title": "Train 1.7B picker, 18.3k lists (rerun)",
+   "began": 1797776520.0415978,
+   "estimate_usd": 3.8,
+   "usd_per_hour": 2.1734,
+   "expected_minutes": 105,
+   "run_key": "d327b83ff0",
+   "cost_usd": 0.4817,
+   "cost_source": "estimate",
+   "reservation": "267ef3fe6d9a",
+   "plan_step_id": "a5",
+   "time": {
+    "started": 1797776520.0364318,
+    "ended": 1797777325.1177778
+   },
+   "log_head": [
+    "Note that running a local entrypoint in detached mode only keeps the last triggered Modal function alive after the parent process has been killed or disconnected.",
+    "\u2713 Initialized. View run at",
+    "https://modal.com/apps/workspace/r7-sp/ap-F5MGZbmq7LBGKuoLkMSrDW"
+   ],
+   "app": {
+    "app_id": "ap-F5MGZbmq7LBGKuoLkMSrDW",
+    "description": "opentrain-job-d327b83ff0",
+    "state": "stopped",
+    "created_at": "2026-12-20 14:22:00+00:00",
+    "stopped_at": "2026-12-20 14:34:45+00:00"
+   },
+   "ledger": [
+    {
+     "op": "reserve",
+     "id": "267ef3fe6d9a",
+     "usd": 3.8,
+     "what": "Train 1.7B picker, 18.3k lists (rerun)",
+     "run_id": "20261220-134440-5447c9",
+     "at": "2026-12-20T14:22:00.034415+00:00"
+    },
+    {
+     "op": "settle",
+     "id": "267ef3fe6d9a",
+     "usd": 0.4817,
+     "estimate": true,
+     "at": "2026-12-20T14:35:17.991780+00:00"
+    }
+   ]
+  },
+  {
+   "id": "job_000XizwBDFIWre39BLnAYtetZ2",
+   "kind": "command",
+   "state": "failed",
+   "title": "Train 0.6B picker, 18.3k lists (rerun)",
+   "began": 1797776524.1158059,
+   "estimate_usd": 2.1,
+   "usd_per_hour": 2.1734,
+   "expected_minutes": 60,
+   "run_key": "ead42c5916",
+   "cost_usd": 0.4792,
+   "cost_source": "estimate",
+   "reservation": "d64db2b8bbce",
+   "plan_step_id": "a6",
+   "time": {
+    "started": 1797776524.108681,
+    "ended": 1797777328.136013
+   },
+   "log_head": [
+    "Note that running a local entrypoint in detached mode only keeps the last triggered Modal function alive after the parent process has been killed or disconnected.",
+    "\u2713 Initialized. View run at",
+    "https://modal.com/apps/workspace/r7-sp/ap-tDs6maC9uOtZImGFUi3I3Y"
+   ],
+   "app": {
+    "app_id": "ap-tDs6maC9uOtZImGFUi3I3Y",
+    "description": "opentrain-job-ead42c5916",
+    "state": "stopped",
+    "created_at": "2026-12-20 14:22:04+00:00",
+    "stopped_at": "2026-12-20 14:34:33+00:00"
+   },
+   "ledger": [
+    {
+     "op": "reserve",
+     "id": "d64db2b8bbce",
+     "usd": 2.1,
+     "what": "Train 0.6B picker, 18.3k lists (rerun)",
+     "run_id": "20261220-134440-5447c9",
+     "at": "2026-12-20T14:22:04.107929+00:00"
+    },
+    {
+     "op": "settle",
+     "id": "d64db2b8bbce",
+     "usd": 0.4792,
+     "estimate": true,
+     "at": "2026-12-20T14:35:17.889568+00:00"
+    }
+   ]
+  },
+  {
+   "id": "job_000XizzvGzgmgVNP7GDcwKBZF7",
+   "kind": "command",
+   "state": "succeeded",
+   "title": "Train 1.7B picker (resumable)",
+   "began": 1797777361.294401,
+   "estimate_usd": 3.8,
+   "usd_per_hour": 2.1734,
+   "expected_minutes": 105,
+   "run_key": "948869172d",
+   "cost_usd": 3.8793,
+   "cost_source": "pending",
+   "reservation": "c28ab2ad4a4f",
+   "plan_step_id": "a7",
+   "time": {
+    "started": 1797777361.267425,
+    "ended": 1797783788.866953
+   },
+   "log_head": [
+    "Note that running a local entrypoint in detached mode only keeps the last triggered Modal function alive after the parent process has been killed or disconnected.",
+    "\u2713 Initialized. View run at",
+    "https://modal.com/apps/workspace/r7-sp/ap-mgMiQf315c53x7YdlKVv2d"
+   ],
+   "app": {
+    "app_id": "ap-mgMiQf315c53x7YdlKVv2d",
+    "description": "opentrain-job-948869172d",
+    "state": "stopped",
+    "created_at": "2026-12-20 14:36:01+00:00",
+    "stopped_at": "2026-12-20 16:23:08+00:00"
+   },
+   "ledger": [
+    {
+     "op": "reserve",
+     "id": "c28ab2ad4a4f",
+     "usd": 3.8,
+     "what": "Train 1.7B picker (resumable)",
+     "run_id": "20261220-134440-5447c9",
+     "at": "2026-12-20T14:36:01.237299+00:00"
+    },
+    {
+     "op": "settle",
+     "id": "c28ab2ad4a4f",
+     "usd": 3.8793,
+     "pending": true,
+     "at": "2026-12-20T16:23:08.855256+00:00"
+    }
+   ]
+  },
+  {
+   "id": "job_000XizzzO5kOWyqJUZCa2sCk4n",
+   "kind": "command",
+   "state": "succeeded",
+   "title": "Train 0.6B picker (resumable)",
+   "began": 1797777376.11831,
+   "estimate_usd": 2.1,
+   "usd_per_hour": 2.1734,
+   "expected_minutes": 60,
+   "run_key": "cad757779b",
+   "cost_usd": 2.214,
+   "cost_source": "pending",
+   "reservation": "a61e97586f0a",
+   "plan_step_id": "a8",
+   "time": {
+    "started": 1797777376.110946,
+    "ended": 1797781045.280339
+   },
+   "log_head": [
+    "Note that running a local entrypoint in detached mode only keeps the last triggered Modal function alive after the parent process has been killed or disconnected.",
+    "\u2713 Initialized. View run at",
+    "https://modal.com/apps/workspace/r7-sp/ap-lyZHZF4WJzr6lz21wbF4Gm"
+   ],
+   "app": {
+    "app_id": "ap-lyZHZF4WJzr6lz21wbF4Gm",
+    "description": "opentrain-job-cad757779b",
+    "state": "stopped",
+    "created_at": "2026-12-20 14:36:16+00:00",
+    "stopped_at": "2026-12-20 15:37:25+00:00"
+   },
+   "ledger": [
+    {
+     "op": "reserve",
+     "id": "a61e97586f0a",
+     "usd": 2.1,
+     "what": "Train 0.6B picker (resumable)",
+     "run_id": "20261220-134440-5447c9",
+     "at": "2026-12-20T14:36:16.104252+00:00"
+    },
+    {
+     "op": "settle",
+     "id": "a61e97586f0a",
+     "usd": 2.214,
+     "pending": true,
+     "at": "2026-12-20T15:37:25.269182+00:00"
+    }
+   ]
+  },
+  {
+   "id": "job_000Xj0W3GX9UvaHInTp1ZEMnIr",
+   "kind": "command",
+   "state": "succeeded",
+   "title": "0.6B picker: 2nd epoch (lr 5e-5)",
+   "began": 1797784547.390473,
+   "estimate_usd": 2.3,
+   "usd_per_hour": 2.1734,
+   "expected_minutes": 62,
+   "run_key": "fdfc31178e",
+   "cost_usd": 2.2209,
+   "cost_source": "pending",
+   "reservation": "1c56576ff1ae",
+   "plan_step_id": "s4",
+   "time": {
+    "started": 1797784547.388927,
+    "ended": 1797788227.27406
+   },
+   "log_head": [
+    "Note that running a local entrypoint in detached mode only keeps the last triggered Modal function alive after the parent process has been killed or disconnected.",
+    "\u2713 Initialized. View run at",
+    "https://modal.com/apps/workspace/r7-sp/ap-ZCJJwYI94PbCEaCCB444UG"
+   ],
+   "app": {
+    "app_id": "ap-ZCJJwYI94PbCEaCCB444UG",
+    "description": "opentrain-job-fdfc31178e",
+    "state": "stopped",
+    "created_at": "2026-12-20 16:35:47+00:00",
+    "stopped_at": "2026-12-20 17:37:07+00:00"
+   },
+   "ledger": [
+    {
+     "op": "reserve",
+     "id": "1c56576ff1ae",
+     "usd": 2.3,
+     "what": "0.6B picker: 2nd epoch (lr 5e-5)",
+     "run_id": "20261220-134440-5447c9",
+     "at": "2026-12-20T16:35:47.387232+00:00"
+    },
+    {
+     "op": "settle",
+     "id": "1c56576ff1ae",
+     "usd": 2.2209,
+     "pending": true,
+     "at": "2026-12-20T17:37:07.260108+00:00"
+    }
+   ]
+  }
+ ]
+}

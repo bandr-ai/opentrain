@@ -23,6 +23,8 @@ import logging
 import time
 from typing import Any
 
+from opentrain.kernel.cost import ACCRUED, BILLED, METERED, QUOTE, record
+
 log = logging.getLogger(__name__)
 SETTLE_AFTER = 15 * 60
 """Seconds after a job ends before its last hour is asked for (Modal reports complete hours, minutes late)."""
@@ -150,11 +152,16 @@ def _correct(project: Any, j: dict[str, Any], usd: float, source: str) -> None:
     ledger = Ledger(project.state)
     rid = j.get("reservation")  # a command job's own entry: its chat's run is there, not on the job
     run_id = j.get("run_id") or ((ledger.entry(rid) or {}).get("run_id") if rid else None)
+    final = source != "estimate"  # "estimate": an app still up, billed so far
     ledger.correct(f"bill:{j['id']}", round(usd - estimate, 6),
-                   f"{source} bill for {j.get('title') or j['id']} (correction of the estimate)", run_id)
-    if rid and source != "estimate":
+                   f"{source} bill for {j.get('title') or j['id']} (correction of the estimate)", run_id,
+                   how=BILLED if final else None)
+    if rid and final:
         ledger.billed(rid)
-    project.store.update("job", j["id"], {"cost_usd": usd, "cost_source": source, "estimate_usd_was": estimate})
+    fields: dict[str, Any] = {"cost_usd": usd, "cost_source": source, "estimate_usd_was": estimate}
+    if final:
+        fields["cost"] = {**record(j), BILLED: {"usd": usd, "source": source, "through": time.time()}}
+    project.store.update("job", j["id"], fields)
 
 
 def _ts(v: Any) -> float | None:
@@ -179,7 +186,7 @@ def _stops(j: dict[str, Any], listing: list[dict[str, Any]] | None, now: float) 
     return {aid: known.get(aid) for aid in j["modal_apps"]}
 
 
-OPEN = (None, "estimate", "metered", "pending")
+OPEN = (None, "estimate", "pending", METERED, ACCRUED, QUOTE)
 """The ``cost_source`` of a job whose figure the bill still replaces: measured here, or nothing measured it."""
 
 
@@ -204,7 +211,7 @@ def _match_apps(project: Any, j: dict[str, Any], jobs: list[dict[str, Any]], lis
     the project ran at the moment each was created: they were this job's. Recorded on the job, so its bill is read."""
     if listing is None:
         return []
-    from opentrain.serve.gpus import registry
+    from opentrain.serve.gpus import own_work, registry
 
     t = j.get("time") or {}
     start, end = t.get("started") or 0, t.get("ended") or now
@@ -213,7 +220,7 @@ def _match_apps(project: Any, j: dict[str, Any], jobs: list[dict[str, Any]], lis
     found = []
     for a in listing:
         aid, name, made = a.get("app_id"), str(a.get("description") or ""), _ts(a.get("created_at"))
-        if not aid or aid in claimed or name.startswith("opentrain-") or made is None or not start <= made <= end:
+        if not aid or aid in claimed or own_work(aid, name, reg) or made is None or not start <= made <= end:
             continue
         if (reg.get(aid) or {}).get("job_id") not in (None, j["id"]):
             continue
@@ -243,7 +250,8 @@ def reconcile(project: Any, now: float | None = None, report=None, apps: Any = .
         start, end = t.get("started"), t.get("ended")
         if not start or not end or now - end < SETTLE_AFTER:
             continue
-        if source == "pending" and not j.get("modal_apps") and j.get("kind") == "command":
+        if source in ("pending", ACCRUED, QUOTE) and not j.get("modal_apps") and j.get("kind") == "command" \
+                and not j.get("bill_not_found"):
             if now - end > GIVE_UP_AFTER:  # no bill was ever found for it: it stays at its estimate, said as one
                 _give_up(project, j)
                 continue
@@ -320,15 +328,11 @@ def reconcile(project: Any, now: float | None = None, report=None, apps: Any = .
 
 
 def _give_up(project: Any, j: dict[str, Any]) -> None:
-    """A pending job whose bill was never found: kept at its held figure, now said as an estimate, not pending."""
+    """A job whose bill was never found: it stays at what it accrued, and the job says no bill was found."""
     try:
-        if rid := j.get("reservation"):
-            from opentrain.kernel.spend import Ledger
-
-            Ledger(project.state).settle(rid, float(j.get("cost_usd") or 0.0), estimate=True)
-        project.store.update("job", j["id"], {"cost_source": "estimate", "bill_not_found": True})
+        project.store.update("job", j["id"], {"bill_not_found": True})
     except Exception:  # noqa: BLE001 - tried again next time
-        log.exception("could not close the pending bill of job %s", j["id"])
+        log.exception("could not record that no bill was found for job %s", j["id"])
 
 
 def _try_correct(project: Any, j: dict[str, Any], usd: float, source: str) -> int:

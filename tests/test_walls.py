@@ -10,9 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from opentrain.kernel import walls
+from opentrain.kernel import cost, walls
 from opentrain.kernel.loop_guard import FAILS_ALLOWED, LoopGuard
-from opentrain.kernel.tools.command import unmeasured_cost
 
 
 @pytest.fixture
@@ -361,8 +360,11 @@ def test_a_refused_key_is_a_wall_whatever_the_exit_code_a_missing_one_only_on_fa
 
 # ------------------------------------------------------------------ spend matches the bill
 
-def test_a_fixed_estimate_is_counted_for_the_share_of_its_expected_time_it_ran():
-    assert unmeasured_cost(0.4, 40, 131) == pytest.approx(0.4 * 131 / 2400, abs=1e-4)  # failed after two minutes
-    assert unmeasured_cost(1.0, 20, 3600) == 1.0  # ran long: never more than the estimate
-    assert unmeasured_cost(0.3, None, 5) == 0.3  # no expected time: the whole estimate, as before
-    assert unmeasured_cost(None, 10, 60) == 0.0
+def test_a_fixed_estimate_is_counted_for_the_time_it_ran_at_the_rate_it_implies():
+    def accrued(quote, minutes, secs):
+        got = cost.accrued({"estimate_usd": quote, "expected_minutes": minutes, "began": 100.0}, 100.0 + secs, "t")
+        return got and got["usd"]
+    assert accrued(0.4, 40, 131) == pytest.approx(0.4 * 131 / 2400, abs=1e-4)  # failed after two minutes
+    assert accrued(1.0, 20, 3600) == 3.0  # ran three times as long as priced: three times the quote
+    assert accrued(0.3, None, 5) is None  # no expected time: no rate, so it stays a quote
+    assert accrued(None, 10, 60) is None

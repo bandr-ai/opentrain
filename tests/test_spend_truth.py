@@ -119,7 +119,7 @@ def test_the_state_line_shows_only_this_chats_spend(tmp_path):
     _ledger(project).charge(3.0, "another chat's eval", "run_2")
     _ledger(project).reserve(1.0, "this chat's running job", "run_1")
     line = turn_state(project, sid)
-    assert "this chat's spend $3.00 (GPU $3.00, API $0.00)" in line and "$1.00 is running work" in line
+    assert "this chat's spend $3.00 (GPU $3.00, API $0.00)" in line and "$1.00 more is running work at its estimate" in line
     assert "left" not in line and "cap" not in line  # a spend, never a limit
 
 

@@ -12,13 +12,22 @@ from types import SimpleNamespace
 import pytest
 from test_job_truth import _run, _wait, env  # noqa: F401 - the fixture
 
-from opentrain.kernel import billing, costs, failures
+from opentrain.kernel import billing, cost, costs, failures
 from opentrain.kernel.metering import Meter, hardware_of
 from opentrain.kernel.spend import Ledger, spend_text, summary
 from opentrain.kernel.tools import command
 from opentrain.recipes.backends.modal_backend import CPU_RATE, RATES
 
 H13 = 1764594000.0  # 2025-12-01 13:00 UTC
+
+
+def _book(watch, quote, per_h, minutes, secs):
+    """A finished job's booking as job_command makes it: what its watch metered, else its run time at its rate."""
+    j = {"estimate_usd": quote, "usd_per_hour": per_h, "expected_minutes": minutes, "began": 1000.0}
+    rec = {"quote": quote, cost.METERED: cost.metered(command._reading(watch)),
+           cost.ACCRUED: cost.accrued(j, 1000.0 + secs, "to its end")}
+    usd, kind = cost.booked(rec)
+    return usd, kind, cost.how(rec, kind)
 
 
 def _info(*gpus):
@@ -107,21 +116,21 @@ def test_an_app_with_no_container_seen_is_not_metered_at_zero():
     m.sample(now=600.0)
     r = m.reading()
     assert not r.complete and r.usd == 0.0 and "no container of it was seen" in r.unmetered["ap-1"]
-    usd, source, how = command.booking(_Watch(m), 9.0, None, 60, 600, True)
-    assert source == "pending" and usd == 1.5 and "no container of it was seen" in how  # its quote's rate holds it
+    usd, kind, how = _book(_Watch(m), 9.0, None, 60, 600)
+    assert kind == "accrued" and usd == 1.5 and "no container of it was seen" in how  # its quote's rate holds it
 
 
 def test_a_job_is_metered_only_when_every_app_it_started_was_metered():
     full = Meter(["ap-1"], rows=lambda: [{"id": "t", "app_id": "ap-1", "app": "x", "started": 0.0}],
                  info=lambda a: _info({"gpu_type": "H100", "count": 1}))
     full.sample(now=600.0)
-    usd, source, _ = command.booking(_Watch(full), 9.0, None, 60, 3600, True)
-    assert source == "metered" and usd == round(600 * RATES["H100"], 4)
+    usd, kind, _ = _book(_Watch(full), 9.0, None, 60, 3600)
+    assert kind == "metered" and usd == round(600 * RATES["H100"], 4)
     part = Meter(["ap-1", "ap-2"], rows=lambda: [], info=lambda a: _info({"gpu_type": "H100"}) if a == "ap-1" else None)
     part.sample(now=600.0)
-    usd, source, how = command.booking(_Watch(part, ["ap-1", "ap-2"]), 9.0, None, 60, 600, True)
-    assert source == "pending" and usd == 1.5 and "ap-2 (Modal has not said" in how  # held at its quote's rate until the bill
-    assert command.booking(None, None, None, None, 60, False)[1] == "estimate"  # unpaid, nothing to wait for
+    usd, kind, how = _book(_Watch(part, ["ap-1", "ap-2"]), 9.0, None, 60, 600)
+    assert kind == "accrued" and usd == 1.5 and "ap-2 (Modal has not said" in how  # its quote's rate until the bill
+    assert _book(None, 0.4, None, None, 60)[:2] == (0.4, "quote")  # no rate to measure it by: its quote, said as one
 
 
 # ------------------------------------------------------------------ the ledger and the spend line
@@ -129,12 +138,22 @@ def test_a_job_is_metered_only_when_every_app_it_started_was_metered():
 def test_work_nothing_measured_is_shown_apart_from_spend_measured_here(tmp_path):
     led = Ledger(tmp_path)
     a, b = led.reserve(2.0, "metered", "r"), led.reserve(5.0, "quoted", "r")
-    led.settle(a, 1.25, estimate=True)
-    led.settle(b, 5.0, pending=True)
+    led.settle(a, 1.25, cost.METERED)
+    led.settle(b, 5.0, cost.ACCRUED)
     s = summary(tmp_path, "r")
-    assert s["total_usd"] == 6.25 and s["estimated_usd"] == 1.25 and s["pending_usd"] == 5.0
-    led.billed(b)  # its bill is in (as a correction): neither pending nor an estimate
-    assert summary(tmp_path, "r")["pending_usd"] == 0
+    assert s["total_usd"] == 6.25 and s["measured_usd"] == 1.25 and s["accrued_usd"] == 5.0
+    led.billed(b)  # its bill is in (as a correction)
+    s = summary(tmp_path, "r")
+    assert s["accrued_usd"] == 0 and s["billed_usd"] == 5.0
+
+
+def test_ledger_entries_written_with_the_old_flags_read_as_measured_and_accrued(tmp_path):
+    led = Ledger(tmp_path)
+    a, b = led.reserve(2.0, "metered", "r"), led.reserve(5.0, "quoted", "r")
+    led._append({"op": "settle", "id": a, "usd": 1.25, "estimate": True})
+    led._append({"op": "settle", "id": b, "usd": 5.0, "pending": True})
+    s = summary(tmp_path, "r")
+    assert s["measured_usd"] == 1.25 and s["accrued_usd"] == 5.0
 
 
 def test_the_spend_line_names_what_waits_for_its_bill(tmp_path):
@@ -144,8 +163,11 @@ def test_the_spend_line_names_what_waits_for_its_bill(tmp_path):
     sid = project.create_session()["id"]
     project.store.update("session", sid, {"metadata": {"run_id": "r"}})
     led = Ledger(project.state)
-    led.settle(led.reserve(3.0, "x", "r"), 3.0, pending=True)
-    assert "$3.00 is finished work nothing measured, held at its estimate" in spend_text(project, sid)
+    led.settle(led.reserve(3.0, "x", "r"), 3.0, cost.ACCRUED)
+    led.settle(led.reserve(1.0, "y", "r"), 1.0, cost.BILLED)
+    led.reserve(2.0, "z", "r")
+    assert spend_text(project, sid) == ("this chat's spend $6.00 (GPU $6.00, API $0.00): billed $1.00, measured $0.00, "
+                                        "accrued (not yet billed) $3.00; $2.00 more is running work at its estimate")
 
 
 # ------------------------------------------------------------------ the bill
@@ -160,9 +182,9 @@ def _project(tmp_path):
 def _pending(project, start, end, **more):
     led = Ledger(project.state)
     rid = led.reserve(5.79, "grpo", "r")
-    led.settle(rid, 2.0, pending=True)
+    led.settle(rid, 2.0, cost.ACCRUED)
     return project.store.create("job", {"kind": "command", "state": "succeeded", "cost_usd": 2.0,
-                                        "cost_source": "pending", "reservation": rid,
+                                        "cost_source": "accrued", "reservation": rid,
                                         "time": {"started": start, "ended": end}, **more})
 
 
@@ -182,7 +204,7 @@ def test_a_job_whose_app_no_watch_claimed_gets_the_bill_of_the_app_created_while
     assert got["modal_apps"] == ["ap-new"] and got["modal_apps_matched"] and got["cost_usd"] == 3.3
     assert got["cost_source"] == "modal"
     s = summary(project.state, "r")
-    assert s["total_usd"] == 3.3 and s["pending_usd"] == 0
+    assert s["total_usd"] == 3.3 == s["billed_usd"] and s["accrued_usd"] == 0
 
 
 def test_an_app_created_while_another_command_ran_is_billed_to_neither(tmp_path, monkeypatch):
@@ -196,11 +218,11 @@ def test_an_app_created_while_another_command_ran_is_billed_to_neither(tmp_path,
     listing = [{"app_id": "ap-new", "description": "x", "state": "stopped", "created_at": "2025-12-01 13:02:00+00:00"}]
     assert billing.reconcile(project, now=H13 + 7200, report=lambda **k: [], apps=listing) == 0
     assert not project.store.get("job", j["id"]).get("modal_apps")
-    # two days on with no bill found: kept at its held figure, said as an estimate rather than pending forever
+    # two days on with no bill found: kept at what it accrued, and the job says no bill was found
     billing.reconcile(project, now=H13 + 3 * 86400, report=lambda **k: [], apps=listing)
     got = project.store.get("job", j["id"])
-    assert got["cost_source"] == "estimate" and got["bill_not_found"]
-    assert summary(project.state, "r")["pending_usd"] == 0
+    assert got["cost_source"] == "accrued" and got["bill_not_found"]
+    assert summary(project.state, "r")["accrued_usd"] == 2.0
 
 
 def test_a_job_that_used_a_model_server_pays_its_idle_tail_too(tmp_path, monkeypatch):
@@ -274,9 +296,9 @@ def test_a_job_a_restart_cut_is_booked_for_the_time_it_ran_not_its_whole_estimat
     project, j, rid = _cut(tmp_path)
     Jobs(project).close()
     got = project.store.get("job", j["id"])
-    assert got["state"] == "failed" and got["cost_source"] == "pending"
+    assert got["state"] == "failed" and got["cost_source"] == "accrued"
     assert got["cost_usd"] == pytest.approx(5.79 / 3, abs=0.02)  # 20 of its 60 quoted minutes, not $5.79
-    assert summary(project.state, "r")["pending_usd"] == pytest.approx(5.79 / 3, abs=0.02)
+    assert summary(project.state, "r")["accrued_usd"] == pytest.approx(5.79 / 3, abs=0.02)
 
 
 def test_a_metered_job_a_restart_cut_keeps_what_its_containers_measured(tmp_path):
@@ -287,7 +309,7 @@ def test_a_metered_job_a_restart_cut_keeps_what_its_containers_measured(tmp_path
     got = project.store.get("job", j["id"])
     assert got["cost_usd"] == 1.9 and got["cost_source"] == "metered"
     s = summary(project.state, "r")
-    assert s["total_usd"] == 1.9 and s["estimated_usd"] == 1.9 and s["pending_usd"] == 0
+    assert s["total_usd"] == 1.9 and s["measured_usd"] == 1.9 and s["accrued_usd"] == 0
 
 
 # ------------------------------------------------------------------ quotes
@@ -380,4 +402,4 @@ def test_a_command_job_is_booked_at_its_apps_metered_containers_not_the_agents_r
     assert any("booked $" in ln and "2 containers" in ln for ln in env.jobs.logs(jid))
     run_id = Ledger(env.project.state).entry(j["reservation"])["run_id"]
     s = summary(env.project.state, run_id)
-    assert s["estimated_usd"] == pytest.approx(j["cost_usd"]) and s["pending_usd"] == 0
+    assert s["measured_usd"] == pytest.approx(j["cost_usd"]) and s["accrued_usd"] == 0

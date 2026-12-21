@@ -34,6 +34,18 @@ from opentrain.kernel.tool import ToolError
 GPU, API = "gpu", "api"
 """What a ledger entry paid for: GPU time, or API calls made by jobs."""
 
+BILLED, METERED, ACCRUED, QUOTE = "billed", "metered", "accrued", "quote"
+"""How a booked figure is known (``kernel.cost``): the provider's bill, OpenTrain's meter of its containers, run time
+at a rate, or a quote with nothing to measure it by."""
+_SAID = {BILLED: "billed", METERED: "measured", None: "measured", ACCRUED: "accrued", QUOTE: "quote"}
+
+
+def _how(e: dict) -> str | None:
+    """How a settlement's figure is known; an entry written before ``how`` was kept says it with two flags."""
+    if e.get("how"):
+        return e["how"]
+    return ACCRUED if e.get("pending") else METERED if e.get("estimate") else None
+
 
 class Ledger:
     def __init__(self, state: Path):
@@ -63,21 +75,19 @@ class Ledger:
         return round(sum(s["amount"] for s in self._states(run_id, kind).values() if s["open"]), 6)
 
     def totals(self, run_id: str | None = None) -> dict[str, dict[str, float]]:
-        """Per kind (GPU, API): ``committed`` (settled plus open), ``reserved`` (open), ``estimated`` (finished
-        work settled at a figure measured here, from the provider's containers or its run time at a price, until
-        the provider's bill replaces it) and ``pending`` (finished work nothing measured: held at its estimate
-        until the bill is read), in one read."""
-        zero = {"committed": 0.0, "reserved": 0.0, "estimated": 0.0, "pending": 0.0}
+        """Per kind (GPU, API): ``committed`` (settled plus open), ``reserved`` (open, at its estimate), and finished
+        work by how its figure is known (``cost``): ``billed`` (the provider's bill), ``measured`` (OpenTrain's meter
+        of its containers, or the cost the work reported itself), ``accrued`` (its run time at its rate, not yet
+        billed) and ``quote`` (a quote with no rate to measure it by), in one read."""
+        zero = {"committed": 0.0, "reserved": 0.0, "billed": 0.0, "measured": 0.0, "accrued": 0.0, "quote": 0.0}
         out = {k: dict(zero) for k in (GPU, API)}
         for st in self._states(run_id).values():
             t = out.setdefault(st["kind"], dict(zero))
             t["committed"] += st["amount"]
             if st["open"]:
                 t["reserved"] += st["amount"]
-            elif st.get("pending"):
-                t["pending"] += st["amount"]
-            elif st.get("estimate"):
-                t["estimated"] += st["amount"]
+            else:
+                t[_SAID.get(st.get("how"), "measured")] += st["amount"]
         return {k: {n: round(v, 6) for n, v in t.items()} for k, t in out.items()}
 
     def entry(self, rid: str) -> dict | None:
@@ -95,10 +105,9 @@ class Ledger:
                 state[e["id"]] = {"amount": e["usd"], "open": True, "job": e.get("job"), "kind": e.get("kind", GPU)}
             elif e["id"] in state:
                 if e["op"] == "settle":  # settled again later: a correction from the provider's bill
-                    state[e["id"]] = {**state[e["id"]], "amount": e["usd"], "open": False,
-                                      "estimate": bool(e.get("estimate")), "pending": bool(e.get("pending"))}
-                elif e["op"] == "billed":  # the provider's bill for it is in (as a correction): no longer an estimate
-                    state[e["id"]] = {**state[e["id"]], "estimate": False, "pending": False}
+                    state[e["id"]] = {**state[e["id"]], "amount": e["usd"], "open": False, "how": _how(e)}
+                elif e["op"] == "billed":  # the provider's bill for it is in (as a correction)
+                    state[e["id"]] = {**state[e["id"]], "how": BILLED}
                 elif e["op"] == "release" and state[e["id"]]["open"]:  # spent money is never given back
                     state[e["id"]] = {**state[e["id"]], "amount": 0.0, "open": False}
         return state
@@ -139,16 +148,16 @@ class Ledger:
                           **({"job": job} if job else {}), "at": datetime.now(UTC).isoformat()})
         return rid, left
 
-    def settle(self, rid: str, usd: float, estimate: bool = False, pending: bool = False) -> None:
-        """``estimate``: the figure was measured here (the provider's containers, or run time at a price), not read
-        from the provider's bill. ``pending``: nothing measured it; ``usd`` is the estimate held until the bill
-        is read. The spend says which until ``billed`` marks the bill in."""
+    def settle(self, rid: str, usd: float, how: str | None = None) -> None:
+        """``how``: how the figure is known (``cost.BILLED``, ``METERED``, ``ACCRUED``, ``QUOTE``); None for the cost
+        the work reported itself (an API call's charge, a run's own figure). The spend says which until ``billed``
+        marks the provider's bill in."""
         with self._locked():  # eval threads settle while another writes: never append mid-read
-            self._settle(rid, usd, estimate, pending)
+            self._settle(rid, usd, how)
 
-    def _settle(self, rid: str, usd: float, estimate: bool = False, pending: bool = False) -> None:
-        self._append({"op": "settle", "id": rid, "usd": usd, **({"estimate": True} if estimate else {}),
-                      **({"pending": True} if pending else {}), "at": datetime.now(UTC).isoformat()})
+    def _settle(self, rid: str, usd: float, how: str | None = None) -> None:
+        self._append({"op": "settle", "id": rid, "usd": usd, **({"how": how} if how else {}),
+                      "at": datetime.now(UTC).isoformat()})
 
     def billed(self, rid: str) -> None:
         """The provider's bill for reservation ``rid`` is now in the ledger (``correct``): it is no longer
@@ -182,7 +191,8 @@ class Ledger:
                           **({"key": key} if key else {}), "at": datetime.now(UTC).isoformat()})
             self._settle(rid, round(float(usd), 6))
 
-    def correct(self, key: str, usd: float, what: str, run_id: str | None = None, kind: str = GPU) -> None:
+    def correct(self, key: str, usd: float, what: str, run_id: str | None = None, kind: str = GPU,
+                how: str | None = None) -> None:
         """Set the one correction under ``key`` to ``usd`` in all: it stands for the total, not an addition,
         so asking again with the same amount changes nothing and a new amount replaces the old one."""
         with self._locked():
@@ -196,7 +206,7 @@ class Ledger:
                               "key": key, "at": datetime.now(UTC).isoformat()})
             last = next((e for e in reversed(self._entries()) if e["op"] == "settle" and e["id"] == held["id"]), None)
             if last is None or last["usd"] != round(float(usd), 6):
-                self._settle(held["id"], round(float(usd), 6))
+                self._settle(held["id"], round(float(usd), 6), how)
 
     def settle_job(self, job_id: str) -> float:
         """A job ended without settling what it recorded (the server restarted under it): its open entries are
@@ -306,43 +316,44 @@ def room(state: Path, run_id: str | None) -> float | None:
     return max(0.0, round(cap - summary(state, run_id)["total_usd"], 4))
 
 
+HOW = ("billed", "measured", "accrued", "quote")
+"""Finished work by how its figure is known (``Ledger.totals``)."""
+
+
 def summary(state: Path, run_id: str | None) -> dict[str, float]:
-    """What a chat (``run_id``) or, with None, the whole project has spent: GPU and API dollars (settled plus
-    running work at its estimate), ``running`` (the estimates of work not yet settled), ``estimated`` (finished
-    work measured here until the provider's bill is read), ``pending`` (finished work nothing measured, held at
-    its estimate until the bill is read) and ``total``."""
+    """What a chat (``run_id``) or, with None, the whole project has spent: GPU and API dollars and ``total``
+    (settled plus running work at its estimate), ``running`` (the estimates of work not yet settled), and finished
+    work as ``billed``, ``measured``, ``accrued`` and ``quote`` (``Ledger.totals``)."""
     t = Ledger(state).totals(run_id)
     gpu, api = t[GPU]["committed"], t[API]["committed"]
     return {"gpu_usd": round(gpu, 4), "api_usd": round(api, 4), "total_usd": round(gpu + api, 4),
             "running_usd": round(t[GPU]["reserved"] + t[API]["reserved"], 4),
-            "estimated_usd": round(t[GPU]["estimated"] + t[API]["estimated"], 4),
-            "pending_usd": round(t[GPU]["pending"] + t[API]["pending"], 4)}
+            **{f"{h}_usd": round(t[GPU][h] + t[API][h], 4) for h in HOW}}
 
 
 def chat_summary(project: Any, session_id: str | None) -> dict[str, float]:
     """``summary`` for one chat; zeros before its first paid step."""
     run_id = chat_run_id(project, session_id)
     if run_id is None:
-        return {"gpu_usd": 0.0, "api_usd": 0.0, "total_usd": 0.0, "running_usd": 0.0, "estimated_usd": 0.0,
-                "pending_usd": 0.0}
+        return {k: 0.0 for k in ("gpu_usd", "api_usd", "total_usd", "running_usd", *(f"{h}_usd" for h in HOW))}
     return summary(project.state, run_id)
 
 
 def spend_text(project: Any, session_id: str | None = None) -> str:
-    """One line for a state line or a tool result: what this chat's work has spent so far."""
-    s = chat_summary(project, session_id)
-    out = f"this chat's spend ${s['total_usd']:.2f} (GPU ${s['gpu_usd']:.2f}, API ${s['api_usd']:.2f})"
-    said = []
-    if s["running_usd"]:
-        said.append(f"${s['running_usd']:.2f} is running work at its estimate")
-    if s.get("estimated_usd"):
-        said.append(f"${s['estimated_usd']:.2f} is finished work at OpenTrain's estimate (measured here: the "
-                    "provider's containers, or its run time, at list price) until the provider's bill is read")
-    if s.get("pending_usd"):
-        said.append(f"${s['pending_usd']:.2f} is finished work nothing measured, held at its estimate until the "
-                    "provider's bill is read")
-    if said:
-        out += ", of which " + " and ".join(said)
+    """One line for a state line or a tool result: what this chat's work has spent so far, by how each figure is
+    known."""
+    return work_line(chat_summary(project, session_id), "this chat's spend")
+
+
+def work_line(s: dict[str, float], head: str) -> str:
+    """``summary`` in words: finished work billed, measured and accrued (not yet billed), and work still running at
+    its estimate."""
+    out = (f"{head} ${s['total_usd']:.2f} (GPU ${s['gpu_usd']:.2f}, API ${s['api_usd']:.2f}): billed "
+           f"${s['billed_usd']:.2f}, measured ${s['measured_usd']:.2f}, accrued (not yet billed) ${s['accrued_usd']:.2f}")
+    if s.get("quote_usd"):
+        out += f", held at a quote with no rate to measure it by ${s['quote_usd']:.2f}"
+    if s.get("running_usd"):
+        out += f"; ${s['running_usd']:.2f} more is running work at its estimate"
     return out
 
 
