@@ -43,7 +43,7 @@ POLL = 15.0
 WATCH = 60.0
 """Seconds between looks at a running local job for quiet failures (no output, a NaN loss)."""
 _LOSS = re.compile(r"\bloss\b['\"]?\s*[=:]\s*['\"]?(nan|[-+]?inf|[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?)", re.IGNORECASE)
-MEASURED = ("forecast_", "early_check", "loss_near_zero", "loss_flat")
+MEASURED = ("forecast_", "early_check")
 """Warning kinds that report what a run measured (its pace, its loss so far): information, never a nudge to stop."""
 PROVIDER = "provider_"
 """Warning kinds for what the provider did to a job (Modal ran its function again in a new container): facts."""

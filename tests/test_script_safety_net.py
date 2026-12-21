@@ -1,13 +1,14 @@
 """The agent's own training scripts get the built-in trainer's safety net: progress read from their output, loss
-notes, an early check, a crash-loop note and an end-of-job report; the state line says the time and money left
+trends, an early check, a crash-loop note and an end-of-job report; the state line says the time and money left
 under a limit; and OpenTrain says when it takes less than was asked."""
 
 from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
-from opentrain.kernel.failures import loss_notes, smoke_note, smoke_result, teaches_little, warnings
+from opentrain.kernel.failures import smoke_note, smoke_result, warnings
 from opentrain.kernel.jobs import JobContext
 from opentrain.kernel.project import Project
 from opentrain.kernel.script_run import (
@@ -133,59 +134,19 @@ def test_own_progress_regex_is_left_alone(tmp_path):
     assert jobs.get(ctx.job_id).get("progress") is None
 
 
-# ------------------------------------------------------------------ loss that teaches little
+# ------------------------------------------------------------------ a loss curve is a fact, never a verdict
 
 
-def test_near_zero_loss_is_noted():
-    found = teaches_little([0.02, 0.015, 0.01])
-    assert [w["kind"] for w in found] == ["loss_near_zero"] and "teach little" in found[0]["text"]
-
-
-def test_flat_loss_is_noted_against_its_own_noise():
-    flat = [1.20, 1.22, 1.19, 1.21, 1.20, 1.22, 1.19, 1.21, 1.20, 1.21, 1.20, 1.19] * 2
-    found = teaches_little(flat)
-    assert [w["kind"] for w in found] == ["loss_flat"] and "If it is a next-token loss" in found[0]["text"]
-
-
-def test_flat_is_not_judged_during_the_warm_up():
-    flat = [1.20, 1.22, 1.19, 1.21, 1.20, 1.22, 1.19, 1.21, 1.20, 1.21, 1.20, 1.19]
-    assert teaches_little(flat) == []  # 12 readings, unknown plan: too early to call
-    early = [i / 100 for i in range(12)]  # the first 12% of a planned run: all warm-up
-    assert teaches_little(flat, progress=early) == []
-    later = [0.3 + i / 100 for i in range(12)]
-    assert [w["kind"] for w in teaches_little(flat, progress=later)] == ["loss_flat"]
-
-
-def test_an_rl_script_logging_zero_loss_is_not_told_it_teaches_little(tmp_path):
-    ctx, jobs = _ctx(tmp_path)
-    run = ScriptRun(ctx)
-    for i in range(1, 8):
-        run.line(f"{{'loss': 0.0, 'reward': 0.{i}, 'kl': 0.01, 'step': {i}, 'max_steps': 50}}")
-    run.first = [time.time() - 60, 1, None]
-    run.dirty = True
-    run.flush()
-    j = jobs.get(ctx.job_id)
-    assert j["rl_like"] and not loss_notes(j)
-    assert "teach little" not in jobs.said[0]["text"]
-    assert not loss_notes({"curve": [[0, 0.01], [0, 0.0]], "design_method": "grpo"})
-    assert loss_notes({"curve": [[0, 0.01], [0, 0.01]]})
-
-
-def test_a_learning_curve_or_an_rl_loss_says_nothing():
-    learning = [2.0 - 0.1 * i for i in range(12)]
-    assert teaches_little(learning) == []
-    assert teaches_little([2.0, 1.99]) == []  # too few readings to judge flat
-    assert teaches_little([0.01, 0.0, 0.01], method="grpo") == []
-    assert teaches_little([0.01, -0.02, 0.01]) == []  # a negative value: not a next-token loss
-
-
-def test_running_job_and_smoke_run_both_report_it():
-    job = {"curve": [[0, x] for x in (0.03, 0.02, 0.02)], "time": {"started": time.time()}, "moved_at": time.time()}
-    assert "loss_near_zero" in {w["kind"] for w in warnings(job, {"loss": 0.02})}
-    res = smoke_result({**job, "smoke": True}, {"state": "succeeded"})
-    assert res["passed"] and "teach little" in res["loss_note"]
-    assert "Note: training loss starts" in smoke_note(res)
-    assert "loss_near_zero" not in {w["kind"] for w in warnings({**job, "reward_curve": [[0, 1]]}, {"loss": 0.02})}
+def test_the_round_7_runs_told_their_data_teaches_little_get_no_such_verdict():
+    """trl, round 7: cu3v3SMG and zNZhh03N were warned "flat past the warm-up ... the data may teach little"; the
+    versions they started gained about 57 points. Their curves now get the trend in numbers and no verdict."""
+    for path in sorted((Path(__file__).parent / "fixtures" / "r7_curves").glob("*.json")):
+        job = {**json.loads(path.read_text()), "time": {"started": time.time()}, "moved_at": time.time()}
+        said = warnings(job, {"loss": job["curve"][-1][1]})
+        assert not {w["kind"] for w in said} & {"loss_flat", "loss_near_zero"}, path.stem
+        assert "teach little" not in " ".join(w["text"] for w in said)
+        res = smoke_result({**job, "smoke": True}, {"state": "succeeded"})
+        assert "loss_note" not in res and "teach" not in smoke_note(res)
 
 
 # ------------------------------------------------------------------ the early check

@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from opentrain.kernel.failures import SMOKE_STEPS, loss_notes, observe
+from opentrain.kernel.failures import SMOKE_STEPS, observe
 
 log = logging.getLogger("opentrain.script_run")
 
@@ -39,9 +39,6 @@ _BUILD = re.compile(r"^\s*(?:=>|#\d+\b|-->|\[\d+/\d+\]\s*(?:RUN|FROM|COPY))|^\s*
 _TRAINING_WORDS = re.compile(r"\b(?:loss|lr|learning[_ ]rate|grad[_ ]?norm)\b", re.IGNORECASE)
 _BAR = re.compile(r"^\s*(?:(train\w*|epoch[\s\d/]*|step\w*)\s*:?\s*)?\d+%\|[^|]*\|\s*(\d+)/(\d+)\s*\[", re.IGNORECASE)
 """A progress bar with no label, or one labelled as training: a data loader's "Map: 45%|...|" is not a step."""
-_RL_SIGNS = re.compile(r"(?<![\w])(?:rewards?|kl|advantages?|policy_loss|clip_ratio)(?:/\w+)?['\"]?\s*[:=]",
-                       re.IGNORECASE)
-"""Keys a reinforcement-learning run logs: its loss is not a next-token loss, so "near zero" or "flat" says nothing."""
 RANK = {"declared": 4, "dict": 3, "text": 3, "bar_loss": 3, "bar_label": 2, "bar": 1}
 """How much a source of step readings is trusted: progress the job declares (``OPENTRAIN_METRIC step=… total=…
 phase=…``) over a step said with its loss or total, over a training-labelled bar, over a bare bar (which may count
@@ -163,8 +160,6 @@ def parse(line: str) -> dict[str, Any] | None:
             out["memory_gb"] = _gb(v, m.group(3) or m.group(1))
     if out.get("total") is not None and out["total"] <= 0:
         out.pop("total")
-    if _RL_SIGNS.search(text):
-        out["rl"] = True
     return out or None
 
 
@@ -199,7 +194,6 @@ class ScriptRun:
         self.bar_total: int | None = None
         self.bar_step = 0
         self.series_losses = 0  # losses read while the current step series ran
-        self.rl = bool(rec.get("rl_like"))
         self.phase: str | None = rec.get("step_phase")  # the phase declared progress names (prep, train, ...)
 
     def _record(self) -> dict[str, Any]:
@@ -294,7 +288,6 @@ class ScriptRun:
 
     def _take(self, r: dict[str, Any], now: float) -> None:
         self.seen = self.dirty = True
-        self.rl = self.rl or bool(r.get("rl"))
         step, src, total = r.get("step"), r.get("source"), r.get("total")
         if isinstance(step, int):
             step = self._accept(step, src, total)
@@ -388,8 +381,6 @@ class ScriptRun:
                 patch["steps_seen"]["declared"] = True
                 if self.phase:
                     patch["steps_seen"]["phase"] = patch["step_phase"] = self.phase
-            if self.rl:
-                patch["rl_like"] = True
             step, total, declared, phase = self.step, self.total, self.source == DECLARED, self.phase
         if not patch:
             return
@@ -443,7 +434,6 @@ def early_note(job: dict[str, Any], now: float | None = None) -> str | None:
                      + money)
     else:
         parts.append("the planned total of steps is not in its output, so no finish time")
-    parts += [w["text"] for w in loss_notes(job)]
     from opentrain.kernel.job_facts import fallback_note
 
     if said := fallback_note(job):  # what its speed is measured on: transformers' own words, read from the log
