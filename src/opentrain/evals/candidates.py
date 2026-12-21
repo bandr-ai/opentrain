@@ -22,6 +22,15 @@ from typing import Any
 CONFIGS = ("adapter_config.json", "config.json")
 
 
+
+def shown_name(label: Any) -> str | None:
+    """What an eval named its model, for a page or a file others read: a path on this machine is not shown
+    (the candidate's ``where`` already says which folder it is)."""
+    text = str(label or "")
+    if not text or text.startswith(("/", "~", "\\")) or (len(text) > 2 and text[1] == ":" and text[2] in "/\\"):
+        return None
+    return text
+
 def _file(state: Path) -> Path:
     return Path(state) / "models" / "candidates.jsonl"
 
@@ -122,7 +131,7 @@ def from_eval(state: Path, rec: dict[str, Any], project_dir: Path | None) -> lis
         return []
     s = rec.get("summary") or {}
     row = {k: known[key][k] for k in ("key", "where", "kind", "base")}
-    rows = [{**row, "by": "eval", "eval": rec.get("id"), "recorded_as": label, "dataset": rec.get("dataset"),
+    rows = [{**row, "by": "eval", "eval": rec.get("id"), "recorded_as": shown_name(label), "dataset": rec.get("dataset"),
              "split": rec.get("slice") or rec.get("split"), "mean_score": s.get("mean_score"),
              "graded": s.get("graded"), "ended": time.time()}]
     _write(state, rows)

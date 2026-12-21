@@ -103,3 +103,26 @@ def test_an_eval_ties_its_score_only_when_it_names_the_folder_as_its_model(tmp_p
     readme = (proj / "opentrain-delivery" / "README.md").read_text()
     assert "Eval eval_1 (recorded as models/nano-dev-r1) on d practice: mean score 0.7 over 30 rows" in readme
     assert "eval_0" not in readme
+
+
+def test_an_eval_that_named_the_folder_by_its_absolute_path_shows_no_path_in_the_deliverable(tmp_path):
+    proj, state = _project(tmp_path)
+    began = time.time() - 5
+    _export(proj / "models" / "nano-dev-r1")
+    candidates.from_job(state, _job(proj, began), proj)
+    absolute = str((proj / "models" / "nano-dev-r1").resolve())
+    named = {"id": "eval_1", "target": absolute, "dataset": "d", "split": "practice", "slice": "practice",
+             "summary": {"mean_score": 0.7, "graded": 30}}
+    (r,) = candidates.from_eval(state, named, proj)
+    assert r["recorded_as"] is None
+    readme = (proj / "opentrain-delivery" / "README.md").read_text()
+    assert "Eval eval_1 on d practice: mean score 0.7 over 30 rows" in readme
+    assert str(tmp_path) not in readme and str(tmp_path.resolve()) not in readme
+
+
+def test_a_name_shown_to_others_is_never_a_path_on_this_machine():
+    assert candidates.shown_name("/Users/x/ckpt") is None
+    assert candidates.shown_name("~/ckpt") is None
+    assert candidates.shown_name("C:\\run\\ckpt") is None
+    assert candidates.shown_name("models/nano") == "models/nano"
+    assert candidates.shown_name("modal/qwen") == "modal/qwen"

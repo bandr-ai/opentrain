@@ -25,6 +25,12 @@ from typing import Any
 FOLDER = "opentrain-delivery"
 
 
+
+def _shown_name(label):
+    from opentrain.evals.candidates import shown_name
+
+    return shown_name(label)
+
 def where(state: Path) -> Path | None:
     """The deliverable's folder for the project ``state`` belongs to; None when the project's folder is not known."""
     from opentrain.kernel.home import info
@@ -52,7 +58,7 @@ def _scores(state: Path, names: dict[str, str]) -> dict[str, list[dict[str, Any]
         if key in out.setdefault(v, {}):
             continue
         out[v][key] = {"eval": r["id"], "dataset": r.get("dataset"), "split": r.get("slice") or r.get("split"),
-                       "test": r.get("test"), "recorded_as": r.get("target"),
+                       "test": r.get("test"), "recorded_as": _shown_name(r.get("target")),
                        "value": metric.value(r), "metric": s.get("metric") or "mean score",
                        "higher_is_better": metric.higher_better(r),
                        "graded": s.get("graded"), "time": r.get("time"),
@@ -210,7 +216,7 @@ def render(f: dict[str, Any]) -> str:
                 way = {True: ", higher is better", False: ", lower is better"}.get(s["higher_is_better"], "")
                 lines.append(f"  - {s['dataset']} {s['split']}: {s['metric']} {_num(s['value'])}{way}"
                              + (f" over {s['graded']} rows" if s.get("graded") else "")
-                             + (f" (recorded as {s['recorded_as']})" if s["recorded_as"] != v["version"] else "")
+                             + (f" (recorded as {s['recorded_as']})" if s["recorded_as"] and s["recorded_as"] != v["version"] else "")
                              + (f" (not comparable: {s['not_comparable']})" if s.get("not_comparable") else "")
                              + f", eval {s['eval']}")
         else:
@@ -225,7 +231,8 @@ def render(f: dict[str, Any]) -> str:
             lines += [f"### `{c['where']}`", "", f"- {c['kind']}, base {c.get('base') or 'not named in its config'}"]
             for u in c["used_by"]:
                 if u.get("by") == "eval":
-                    lines.append(f"- Eval {u['eval']} (recorded as {u.get('recorded_as')}) on {u.get('dataset')} "
+                    lines.append(f"- Eval {u['eval']}" + (f" (recorded as {u['recorded_as']})" if u.get("recorded_as") else "")
+                                 + f" on {u.get('dataset')} "
                                  f"{u.get('split')}: mean score {_num(u.get('mean_score'))} over {u.get('graded')} rows")
                 else:
                     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(u["ended"])) if u.get("ended") else "?"
