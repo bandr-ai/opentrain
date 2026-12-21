@@ -82,9 +82,15 @@ def _no_modal_containers(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _offline_model_hub(monkeypatch):
-    """Tests never ask the Hugging Face Hub about a model: it is unreachable unless a test fakes it."""
+def _offline_model_hub(_opentrain_home, monkeypatch):
+    """Tests never ask the Hugging Face Hub about a model: it is unreachable unless a test fakes it. The
+    placeholder models many tests serve (``Qwen/Q``, ``org/m``) have a size, as a real model on the Hub does."""
     from opentrain.recipes import models
+
+    for fake in ("Qwen/Q", "org/m"):
+        p = models._cache(fake)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"id": fake, "params_b": 1.5, "weights_gb": 3.1, "template_sha": None}))
 
     def offline(url, timeout=15):
         raise OSError("offline in tests")

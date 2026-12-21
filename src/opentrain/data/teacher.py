@@ -324,9 +324,9 @@ def estimate(teacher: Teacher, attempts: int, concurrent: int = 8, *, seconds: f
                          f"input tokens and {t['output'] / 1000:.0f}k output tokens per attempt: sized for "
                          f"{seconds / 60:.0f} min tasks, from about 700k tokens per 15 min attempt; nothing measured "
                          f"for this teacher yet){note}; billed to the person's Anthropic account"}
-    from opentrain.recipes.backends.modal_backend import fit_gpus, rate, serve_gpu
+    from opentrain.recipes.backends.modal_backend import rate, serve_gpu
 
-    gpus = fit_gpus(teacher.model, serve_gpu(teacher.model, gpu), chosen=bool(gpu))
+    gpus = serve_gpu(teacher.model, gpu)
     seconds = COLD_START_SECONDS + math.ceil(attempts / max(1, concurrent)) * ATTEMPT_SECONDS
     usd = rate(gpus) * seconds
     return {"usd": round(usd, 2), "attempts": attempts, "gpu": gpus[0],

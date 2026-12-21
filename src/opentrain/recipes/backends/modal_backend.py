@@ -388,24 +388,25 @@ def serve_fit(model: str, max_len: int | None = None) -> dict[str, Any]:
 
 def serve_gpu(model: str, choice: str | list[str] | None = None) -> list[str]:
     """The GPUs that serve ``model``, in order of preference: ``choice`` when given (the Trainfile's
-    ``serve gpu``: a list, or text like ``L40S or H100``, ``H100:2``), else the ones that hold it (``serve_fit``)."""
+    ``serve gpu``: a list, or text like ``L40S or H100``, ``H100:2``), else the ones that hold it (``serve_fit``).
+    Every serving path (a server, a batched eval or sample, their prices) takes its GPUs from here, so each is
+    checked against the model's size as the Hub gives it (``fit_gpus``)."""
     if choice:
         if isinstance(choice, str):
             from opentrain.kernel.trainfile import gpu_list
 
-            return gpu_list(choice)
-        return list(choice)
-    return serve_fit(model)["gpus"]
+            choice = gpu_list(choice)
+        return fit_gpus(model, list(choice), chosen=True)
+    return fit_gpus(model, serve_fit(model)["gpus"], chosen=False)
 
 
 def fit_gpus(base: str, gpus: list[str], chosen: bool) -> list[str]:
-    """The GPUs in ``gpus`` that hold ``base`` (its size as the Hub gives it: ``hardware.serve_memory``), before a
-    server starts on them. A chosen GPU that cannot hold it is left out and said; when none can, ``ModalError``
-    says what would (a server that cannot load its weights fails after its cold start, every time). When the
-    model's size is unknown: chosen GPUs are kept as they are (nothing to check them against), and with no choice
-    ``ModalError`` asks for one, since GPUs picked for a guessed size are a guess."""
+    """The GPUs in ``gpus`` that hold ``base`` (its size as the Hub gives it: ``hardware.serve_memory``). A chosen
+    GPU that cannot hold it is left out and said; when none can, ``ModalError`` says what would (a server that
+    cannot load its weights fails after its cold start, every time). When the model's size is unknown, chosen GPUs
+    are kept as they are (nothing to check them against), and with no choice ``ModalError`` asks for one: GPUs
+    picked for a guessed size are a guess."""
     from opentrain.kernel import settings
-    from opentrain.kernel.progress import say
     from opentrain.recipes import hardware
     from opentrain.recipes.models import serve_context
 
@@ -413,12 +414,13 @@ def fit_gpus(base: str, gpus: list[str], chosen: bool) -> list[str]:
     need = hardware.serve_memory(base, ctx)
     if need["assumed"]:
         if chosen:
-            say(f"serving {base} on {' or '.join(gpus)}: its size is unknown "
-                f"({need.get('unknown_because') or 'not on the Hub'}), so whether they hold it is not checked")
             return gpus
         raise ModalError(f"{base}'s size is unknown ({need.get('unknown_because') or 'not on the Hub'}), so "
                          "which GPUs hold it is not known. Find its size (its model card, the Hub page's files), "
-                         "then give the GPU to serve it on (gpu, e.g. H200 or H200:2), or check the id")
+                         "then give the GPU to serve it on (gpu, or the Trainfile's `serve gpu`, e.g. H200 or "
+                         "H200:2), or check the id")
+    if not chosen:
+        return gpus  # serve_fit's own list: every one holds it
     hold = [g for g in gpus if hardware.serve_fits(g, gpu_count([g]), need)]
     said = f"~{need['need_gb']:.0f} GB ({need['weights_gb']:.0f} GB of weights, {need['kv_gb']:.1f} GB of KV cache)"
     if not hold:
@@ -428,6 +430,8 @@ def fit_gpus(base: str, gpus: list[str], chosen: bool) -> list[str]:
             what = str(exc)
         raise ModalError(f"{' or '.join(gpus)} cannot hold {base}: it needs {said}. {what}")
     if len(hold) < len(gpus):
+        from opentrain.kernel.progress import say
+
         say(f"serving {base}: left out {', '.join(g for g in gpus if g not in hold)}, which cannot hold its "
             f"{said}; it runs on {' or '.join(hold)}")
     return hold
@@ -1621,12 +1625,10 @@ def _plan_serving(base: str, adapter: str | None, rank: int, gpu: str | list[str
             raise ModalError(f"adapter {adapter} has rank {rank}; the server loads adapters up to rank "
                              f"{RUNTIME_MAX_RANK}. Train at rank {RUNTIME_MAX_RANK} or lower.")
         want[adapter] = rank  # recorded only: the server loads it by name, no redeploy
-    asked = serve_gpu(base, gpu) if gpu else None
-    if cur.get("url") and cur.get("gpu") and asked in (None, cur["gpu"]):
+    if cur.get("url") and cur.get("gpu") and (not gpu or gpu == cur["gpu"]):
         gpus = cur["gpu"]  # the server stands on what was asked: it is not checked again, nor moved
-    else:  # a server about to start on these GPUs (asked now, else where it last ran): they must hold it
-        mine = asked or cur.get("gpu")
-        gpus = fit_gpus(base, mine or serve_gpu(base), chosen=bool(mine))
+    else:  # a server about to start (asked now, else where it last ran): serve_gpu checks they hold it
+        gpus = serve_gpu(base, gpu or cur.get("gpu"))
     moving = bool(cur.get("url") and cur.get("gpu") and gpus != cur["gpu"])
     # A server built from other settings (another vLLM, flags or idle window; or one deployed before adapters
     # loaded at runtime) is replaced, its old containers stopped.
@@ -1990,9 +1992,10 @@ def eval_options(base: str, rows: int, max_tokens: int, gpus: list[str] | None =
     ``max_tokens``), in ``hardware.options``' order."""
     from opentrain.recipes import hardware
 
-    p = max(params_b(base) or 8, 0.5)
+    held = serve_gpu(base, gpus)  # checked against its size: a choice that cannot hold it is left out or refused
+    p = max(hardware.model_memory(base)["params_b"], 0.5)
     seconds = rows * max_tokens * EVAL_ANSWER_SHARE / (EVAL_TOKENS_PER_S / max(1.0, p / 2))  # slower past 2B
-    opts = hardware.options([g for g in (gpus or serve_fit(base)["gpus"])], seconds, rate=rate, setup_s=EVAL_LOAD_S,
+    opts = hardware.options(held, seconds, rate=rate, setup_s=EVAL_LOAD_S,
                             basis="the batched-answer rule of thumb (EVAL_TOKENS_PER_S, EVAL_ANSWER_SHARE)")
     return opts if not gpus else sorted(opts, key=lambda o: gpus.index(o["gpu"]))  # a choice keeps its order
 
@@ -2002,7 +2005,7 @@ def eval_gpus(base: str, rows: int | None = None, max_tokens: int | None = None,
     """GPUs for a batched eval, in the order Modal tries them: ``gpus`` when chosen (the chat's ``serve gpu``),
     else the ones that serve ``base`` in ``eval_options``' order when its size is known."""
     if gpus:
-        return list(gpus)
+        return serve_gpu(base, gpus)
     if rows and max_tokens:
         return [o["gpu"] for o in eval_options(base, rows, max_tokens)]
     return serve_gpu(base)

@@ -84,3 +84,16 @@ def test_a_modal_teacher_is_priced_on_the_gpu_it_is_given_and_sized_from_the_hub
     assert teach_mod.estimate(who, 10, gpu="B200:2")["gpu"] == "B200:2"
     with pytest.raises(mb.ModalError, match="cannot hold"):
         teach_mod.estimate(who, 10, gpu="H100")
+
+
+def test_every_serving_path_takes_checked_gpus_from_serve_gpu(monkeypatch):
+    # a server, a batched eval or sample, and their prices all come through serve_gpu: none guesses a size
+    with pytest.raises(mb.ModalError, match="size is unknown"):
+        mb.serve_gpu("acme/unsized")  # the default a caller computes and passes on
+    with pytest.raises(mb.ModalError, match="size is unknown"):
+        mb.eval_gpus("acme/unsized", 100, 512)
+    _hub_answers(monkeypatch, "acme/flash-next-fp8", {"F8_E4M3": 180_000_000_000})
+    with pytest.raises(mb.ModalError, match="cannot hold"):
+        mb.eval_gpus("acme/flash-next-fp8", gpus=["H100", "H200"])  # the sampling route checks a choice too
+    monkeypatch.setattr("opentrain.kernel.progress.say", lambda line: None)
+    assert mb.eval_gpus("acme/flash-next-fp8", gpus=["H200", "H200:2"]) == ["H200:2"]
