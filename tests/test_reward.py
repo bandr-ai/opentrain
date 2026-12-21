@@ -177,3 +177,23 @@ def test_a_module_the_reward_imports_is_part_of_the_grader(tmp_path):
     before = graders.fingerprint(spec, tmp_path)
     (tmp_path / "runner.py").write_text("def run(a):\n    return 1.0\n")
     assert graders.fingerprint(spec, tmp_path) != before
+
+
+def test_a_reward_sealed_before_its_hash_covered_imports_is_still_the_same_grader(tmp_path):
+    """A seal written before the grader hash covered imported modules (its spec with its path, and the reward
+    file's code) names the same grader while that file is unchanged, and an edit to it still changes it."""
+    import hashlib
+
+    from opentrain.evals import datasets as dsets
+
+    (tmp_path / "reward.py").write_text(REWARD)
+    spec = {"type": "python", "path": "reward.py"}
+    old = hashlib.sha256(json.dumps({"spec": spec, "source": REWARD}, sort_keys=True).encode()).hexdigest()[:16]
+    state = tmp_path / "state"
+    seal = dsets._seal_file(state, "d")
+    seal.parent.mkdir(parents=True, exist_ok=True)
+    seal.write_text(json.dumps({"since": 0, "grader": old}))
+    dsets._seal(state, tmp_path, "d", spec)
+    (tmp_path / "reward.py").write_text(REWARD + "\n# edited\n")
+    with pytest.raises(graders.GraderError, match="changed after its first held-out eval"):
+        dsets._seal(state, tmp_path, "d", spec)

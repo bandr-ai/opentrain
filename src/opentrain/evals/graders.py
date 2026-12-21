@@ -588,14 +588,28 @@ def fingerprint(spec: dict[str, Any], directory: Path | None = None) -> str:
     is the same grader, and editing a module behind an unchanged reward file changes it. For a command grader,
     every file the command names, the project's own Python modules those scripts import (followed), and the files
     the spec lists under ``files``: editing a script behind an unchanged command changes the grader."""
+    return _fingerprint(spec, directory, closure=True)
+
+
+def fingerprints(spec: dict[str, Any], directory: Path | None = None) -> tuple[str, ...]:
+    """Every hash a stored record of this grader may hold: ``fingerprint`` now, and for a python grader the one
+    recorded before it covered imported modules (its spec with its path, and its file's code). A seal or frozen test
+    recorded then names the same grader while that file is unchanged."""
+    now = fingerprint(spec, directory)
+    return (now, _fingerprint(spec, directory, closure=False)) if spec.get("type") == "python" else (now,)
+
+
+def _fingerprint(spec: dict[str, Any], directory: Path | None, closure: bool) -> str:
     import hashlib
 
     body: dict[str, Any] = {"spec": {k: v for k, v in spec.items() if k not in ("source", "modules")}}
     if spec.get("type") == "python":
-        body["spec"].pop("path", None)
+        if closure:
+            body["spec"].pop("path", None)
         try:
             body["source"] = reward_source(spec, directory)
-            body["modules"] = spec.get("modules") or reward_modules(spec, directory)
+            if closure:
+                body["modules"] = spec.get("modules") or reward_modules(spec, directory)
         except GraderError:
             body["source"] = None
     if spec.get("type") == "command" and directory is not None:

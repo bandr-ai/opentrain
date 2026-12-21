@@ -117,15 +117,22 @@ def public(t: dict[str, Any]) -> dict[str, Any]:
 
 def content_hash(state: Path, directory: Path | None, dataset: str) -> str:
     """The test's content: its held-out rows, its grader (code included), its system prompt and how rows are asked."""
+    return content_hashes(state, directory, dataset)[0]
+
+
+def content_hashes(state: Path, directory: Path | None, dataset: str) -> list[str]:
+    """``content_hash`` under each hash a stored record of its grader may hold (``graders.fingerprints``): a test
+    frozen before a grader's hash covered its imported modules is unchanged while its rows and code are."""
     from opentrain.evals.datasets import settings
-    from opentrain.evals.graders import fingerprint
+    from opentrain.evals.graders import fingerprints
 
     ds = Datasets(state)
     meta = ds.meta(dataset)
     spec = meta.get("grader") or {"type": "judge"}
-    body = {"rows": ds.heldout_hash(dataset), "grader": fingerprint(spec, directory), "system": meta.get("system"),
-            "inference": settings(meta.get("inference"))}
-    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    rows = ds.heldout_hash(dataset)
+    return [hashlib.sha256(json.dumps({"rows": rows, "grader": fp, "system": meta.get("system"),
+                                       "inference": settings(meta.get("inference"))}, sort_keys=True).encode()
+                           ).hexdigest() for fp in fingerprints(spec, directory)]
 
 
 def split_ids(dataset: str, ids: list[str], final_share: float) -> tuple[list[str], list[str]]:
@@ -310,7 +317,7 @@ def check_unchanged(state: Path, directory: Path | None, dataset: str) -> dict[s
                               "it was frozen with no longer matches the hash, or is gone), so scores on it would "
                               f"measure something else. A changed test is frozen anew with replaces={t['id']}")
         return t
-    if content_hash(state, directory, dataset) != t["hash"]:
+    if t["hash"] not in content_hashes(state, directory, dataset):
         raise FrozenFailure(f"{dataset} changed since it was frozen as {t['id']} (its rows, grader, system prompt or "
                             "settings no longer match the hash), so scores on it would measure something else. A "
                             f"changed test is a new dataset frozen with replaces={t['id']}",

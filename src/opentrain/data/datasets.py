@@ -1322,7 +1322,7 @@ class Datasets:
             grader as it is now (its spec and its code), against the reference the row has now. An eval saved
             with no grader fingerprint (older versions) is stale."""
             from opentrain.evals.datasets import answers, get
-            from opentrain.evals.graders import fingerprint
+            from opentrain.evals.graders import fingerprints
 
             out: dict[tuple[str, str], list[dict[str, Any]]] = {}
             for eid in eval_ids:
@@ -1331,7 +1331,7 @@ class Datasets:
                     raise DatasetError(f"{eid} is a held-out eval; rejection sampling uses training-row evals "
                                        "(dataset_eval split=train)")
                 was = rec.get("grader_fingerprint")
-                same = was is not None and was == fingerprint(
+                same = was is not None and was in fingerprints(
                     self.meta(rec["dataset"]).get("grader") or {"type": "judge"}, directory)
                 now = {r["id"]: reference_hash(r) for r in self.rows(rec["dataset"])}
                 seen = {r["id"]: r for r in rec["rows"]}

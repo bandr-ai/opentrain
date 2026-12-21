@@ -64,7 +64,16 @@ from opentrain.data.datasets import (
     reference_of,
     with_system,
 )
-from opentrain.evals.graders import DEFAULT_JUDGE, Grade, GraderError, JudgeUnavailable, fingerprint, grade, is_script
+from opentrain.evals.graders import (
+    DEFAULT_JUDGE,
+    Grade,
+    GraderError,
+    JudgeUnavailable,
+    fingerprint,
+    fingerprints,
+    grade,
+    is_script,
+)
 from opentrain.kernel.complete import (
     THINK_OPEN,
     Completion,
@@ -255,7 +264,7 @@ def _seal(state: Path, directory: Path, dataset: str, spec: dict[str, Any],
             time.sleep(0.01)
     else:
         rec = json.loads(p.read_text())
-    if is_script(spec) and rec.get("grader") != now:
+    if is_script(spec) and rec.get("grader") not in fingerprints(spec, directory):
         raise GraderChanged(f"the grader of {dataset} changed after its first held-out eval; a grader is fixed "
                             "once held-out rows have been scored. Ask the person to set or approve this grader in the "
                             "OpenTrain app.", kind="grader_changed", facts={"dataset": dataset})
