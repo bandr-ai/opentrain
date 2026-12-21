@@ -8,7 +8,7 @@ On OpenTrain Bench Lite it beat Claude Code on all five tasks, with the same age
 ![python](https://img.shields.io/badge/python-3.11%E2%80%933.14-blue)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/bandr-ai/opentrain/blob/main/LICENSE)
 
-[Quickstart](#quickstart) · [How it works](#how-it-works) · [Results](#results) · [Write-up](https://bandr.ai/write-up/opentrain/) · [Run it locally](#run-it-on-your-own-machine) · [Docs](https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md)
+[Quickstart](#quickstart) · [How it works](#how-it-works) · [Results](#results) · [Write-up](https://bandr.ai/write-up/opentrain/) · [Run it locally](#train-and-run-on-your-own-machine) · [Docs](https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md)
 
 ![OpenTrain turning a goal into a researched, priced plan](https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/demo.gif)
 
@@ -22,6 +22,11 @@ choosing between a better prompt, SFT, distillation and RL, tuning the run, and 
 is better. OpenTrain's agent does all of it. You say what the model should get better at; it trains on
 **your own GPU account or your own machine**, scores every version, and ships the one that wins. The
 weights are yours.
+
+**No GPU account needed.** OpenTrain post-trains and runs models right on your laptop: Unsloth on
+Apple silicon, or any NVIDIA, AMD or Intel GPU. Every method runs locally (SFT, rejection sampling,
+distillation, RL), and any version you train serves on your machine as an OpenAI-compatible endpoint.
+Reach for a cloud GPU only when the model outgrows your machine.
 
 The headline use: **your own coding model**, trained on your repos and your coding agent's sessions,
 with your repos' tests as the reward. The same loop works for any task with data or a way to check an
@@ -40,6 +45,7 @@ goal:
 
 ```text
 build my own coding model from my coding history
+train a small model on this Mac that answers our support tickets
 make Qwen3.5-4B better at answering our support tickets
 here is my data: tickets.csv, find the cheapest model that handles it
 ```
@@ -58,6 +64,22 @@ opentrain run "make Qwen3.5-4B better at USMLE-style questions"   # one instruct
 ```
 
 </details>
+
+## Train and run on your own machine
+
+Post-training doesn't need a cluster. On a Mac, SFT, rejection sampling and RL run on Unsloth's MLX
+trainers: a Qwen3.5-0.8B SFT takes **23 s** (TRL takes 225 s on the same Mac), and Qwen3.5-4B takes
+98 s. On an NVIDIA, AMD or Intel GPU, every method runs locally the same way it runs on Modal. The run and the
+weights stay on your machine.
+
+Every version runs on your laptop, wherever it was trained:
+
+```bash
+opentrain model run v3       # an OpenAI-compatible server on this machine (MLX on a Mac)
+opentrain model export v3 --as gguf    # for Ollama or LM Studio; also merged weights or MLX
+```
+
+Point any OpenAI-compatible app or agent at that endpoint and your own model answers.
 
 ## How it works
 
@@ -114,19 +136,6 @@ The full write-up, with every run: [Introducing OpenTrain](https://bandr.ai/writ
 Every method (SFT, rejection sampling, on-policy distillation, RL) runs on Modal, RunPod and your own
 machine. Add the extra for yours: `opentrain-cli[modal]`, `[tinker]`, `[local]`. `opentrain frameworks`
 lists every loop and where it runs.
-
-## Run it on your own machine
-
-Any version runs on your laptop, wherever it was trained:
-
-```bash
-opentrain model run v3       # an OpenAI-compatible server on this machine (MLX on a Mac)
-opentrain model export v3 --as gguf    # for Ollama or LM Studio; also merged weights or MLX
-```
-
-And it trains there too. On a Mac, SFT, rejection sampling and RL run on Unsloth's MLX trainers: a
-Qwen3.5-0.8B SFT that takes TRL 225 s on the Mac's GPU takes Unsloth 23 s. On an NVIDIA GPU, every method
-runs locally the same way it runs on Modal.
 
 ## Use it from Claude Code
 
