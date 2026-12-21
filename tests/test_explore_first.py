@@ -88,7 +88,8 @@ def test_follow_ups_report_their_findings_and_never_file_over_the_recipe(tmp_pat
 
     monkeypatch.setattr(general, "_subagent", any_agent)
     out = asyncio.run(RD.follow_up(ctx, later))
-    assert "unchanged" in out.output and "pre-parsed copy" in out.output and "recipe set" in out.output
+    assert "unchanged" in out.output and "pre-parsed copy" in out.output
+    assert "say what and why" not in out.output  # what to do with the findings is the agent's call
     assert not called and not (RD._meta(ctx, ctx.session_id).get("recipe_design"))
 
 
