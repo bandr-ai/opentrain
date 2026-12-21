@@ -153,3 +153,21 @@ def test_the_worker_holds_its_model_folder_to_the_opentrain_package(monkeypatch,
     monkeypatch.setattr(shutil, "which", lambda name: None)
     with pytest.raises(RuntimeError, match="needs uv"):
         um.launcher()
+
+
+def test_the_job_names_the_loop_that_trains_it(tmp_path, monkeypatch):
+    from opentrain.recipes.backends import local
+
+    data = tmp_path / "d.jsonl"
+    data.write_text("{}\n")
+    monkeypatch.setattr(local, "check", lambda *a: None)
+    monkeypatch.setattr(local.LocalBackend, "available", lambda self: (True, "ok"))
+    monkeypatch.setattr(JobStore, "spawn", lambda self, *a, **kw: 1)
+    monkeypatch.setattr(um, "launcher", lambda: (["uv"], {}))
+    b = local.LocalBackend(tmp_path)
+    for kind, method, want in (("nvidia", "sft", "unsloth"), ("nvidia", "rl", "own"), ("apple", "rl", "unsloth"),
+                               ("apple", "opd", "own"), ("apple", "sft", "unsloth")):
+        monkeypatch.setattr(local, "gpu_kind", lambda dev=None, kind=kind: kind)
+        monkeypatch.setattr(local, "unsloth_here", lambda spec=None, dev=None: (True, "Unsloth here"))
+        jid = b.launch(TrainSpec(base_model="m", data=data, method=method))
+        assert b.store.load(jid)["framework"] == want, (kind, method)

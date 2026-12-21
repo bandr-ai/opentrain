@@ -38,6 +38,8 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -130,9 +132,18 @@ def _publish(staged: Path, final: Path, key: str, info: dict[str, Any]) -> Path:
     return final
 
 
-def _staging(final: Path) -> Path:
-    """A staging path of this build's own: two builds of one version at once never write into each other."""
-    return final.with_name(f"{final.name}.partial-{os.getpid()}-{time.time_ns()}")
+@contextmanager
+def _staging(final: Path) -> Iterator[Path]:
+    """A staging path of this build's own (two builds of one version at once never write into each other), removed
+    when the build ends: a finished build has moved it into place, a failed one leaves nothing behind."""
+    tmp = final.with_name(f"{final.name}.partial-{os.getpid()}-{time.time_ns()}")
+    try:
+        yield tmp
+    finally:
+        if tmp.is_dir():
+            shutil.rmtree(tmp, ignore_errors=True)
+        elif tmp.exists():
+            tmp.unlink(missing_ok=True)
 
 
 def _source_key(v) -> str:
@@ -159,21 +170,20 @@ def adapter(state: Path, version: str) -> Path:
     key = _source_key(v)
     if _fresh(out, key):
         return out
-    tmp = _staging(out)
-    try:
-        res = export_weights(Path(state), v.version, tmp)
-    except ValueError as exc:
-        raise LocalError(str(exc)) from None
-    except ImportError as exc:
-        raise LocalError(f"downloading {v.version}'s adapter needs {exc.name or 'its SDK'}: "
-                         "pip install 'opentrain-cli[modal]'") from None
-    got = Path(res["folder"])
-    if not any(got.glob("adapter_model*.safetensors")) and not any(got.glob("adapter_model*.bin")):
-        raise LocalError(f"{v.version}'s adapter at {v.checkpoint} has a config but no weights "
-                         "(adapter_model.safetensors): the download is incomplete or the job saved none")
-    _publish(got, out, key, {"from": v.checkpoint})
-    shutil.rmtree(tmp, ignore_errors=True)
-    return out
+    with _staging(out) as tmp:
+        try:
+            res = export_weights(Path(state), v.version, tmp)
+        except ValueError as exc:
+            raise LocalError(str(exc)) from None
+        except ImportError as exc:
+            raise LocalError(f"downloading {v.version}'s adapter needs {exc.name or 'its SDK'}: "
+                             "pip install 'opentrain-cli[modal]'") from None
+        got = Path(res["folder"])
+        if not any(got.glob("adapter_model*.safetensors")) and not any(got.glob("adapter_model*.bin")):
+            raise LocalError(f"{v.version}'s adapter at {v.checkpoint} has a config but no weights "
+                             "(adapter_model.safetensors): the download is incomplete or the job saved none")
+        _publish(got, out, key, {"from": v.checkpoint})
+        return out
 
 
 def merged(state: Path, version: str) -> Path:
@@ -183,14 +193,14 @@ def merged(state: Path, version: str) -> Path:
     if _fresh(out, key):
         return out
     ad = adapter(state, v.version)
-    tmp = _staging(out)
-    script = Path(__file__).with_name("merge_lora.py")
-    log = folder(state, v.version) / "export.log"
-    said = _run([*_uv(MERGE_DEPS), "python", str(script), str(ad), v.base_model, str(tmp)],
-                f"merging {v.version}'s adapter into {v.base_model}", log)
-    last = json.loads((said.strip().splitlines() or ["{}"])[-1])
-    last.pop("out", None)  # the staging folder it was written to
-    return _publish(tmp, out, key, {"base_model": v.base_model, **last})
+    with _staging(out) as tmp:
+        script = Path(__file__).with_name("merge_lora.py")
+        log = folder(state, v.version) / "export.log"
+        said = _run([*_uv(MERGE_DEPS), "python", str(script), str(ad), v.base_model, str(tmp)],
+                    f"merging {v.version}'s adapter into {v.base_model}", log)
+        last = json.loads((said.strip().splitlines() or ["{}"])[-1])
+        last.pop("out", None)  # the staging folder it was written to
+        return _publish(tmp, out, key, {"base_model": v.base_model, **last})
 
 
 def _mlx_bits(quant: str | int | None) -> int | None:
@@ -215,12 +225,12 @@ def mlx(state: Path, version: str, quant: str | int | None = None) -> Path:
     if _fresh(out, key):
         return out
     src = merged(state, v.version)
-    tmp = _staging(out)
-    cmd = [*_uv([MLX_LM]), "mlx_lm.convert", "--hf-path", str(src), "--mlx-path", str(tmp)]
-    if bits:
-        cmd += ["-q", "--q-bits", str(bits)]
-    _run(cmd, f"converting {v.version} to MLX", folder(state, v.version) / "export.log")
-    return _publish(tmp, out, key, {"quant": bits})
+    with _staging(out) as tmp:
+        cmd = [*_uv([MLX_LM]), "mlx_lm.convert", "--hf-path", str(src), "--mlx-path", str(tmp)]
+        if bits:
+            cmd += ["-q", "--q-bits", str(bits)]
+        _run(cmd, f"converting {v.version} to MLX", folder(state, v.version) / "export.log")
+        return _publish(tmp, out, key, {"quant": bits})
 
 
 def llama_cpp_source() -> Path:
@@ -262,10 +272,10 @@ def gguf(state: Path, version: str, quant: str | None = None) -> Path:
         return out
     src = merged(state, v.version)
     conv = llama_cpp_source()
-    tmp = _staging(out)
-    _run([*_uv(GGUF_DEPS), "python", str(conv / "convert_hf_to_gguf.py"), str(src), "--outfile", str(tmp),
-          "--outtype", outtype], f"converting {v.version} to GGUF ({outtype})", folder(state, v.version) / "export.log")
-    return _publish(tmp, out, key, {"outtype": outtype, "llama_cpp": LLAMA_CPP})
+    with _staging(out) as tmp:
+        _run([*_uv(GGUF_DEPS), "python", str(conv / "convert_hf_to_gguf.py"), str(src), "--outfile", str(tmp),
+              "--outtype", outtype], f"converting {v.version} to GGUF ({outtype})", folder(state, v.version) / "export.log")
+        return _publish(tmp, out, key, {"outtype": outtype, "llama_cpp": LLAMA_CPP})
 
 
 def export(state: Path, version: str, fmt: str, *, quant: str | None = None, out: Path | None = None) -> dict[str, Any]:
@@ -425,7 +435,9 @@ def run(state: Path, version: str, runtime: str | None = None, *, port: int = PO
                     f"{v.version} was trained); a request that leaves it out gets Ollama's default")
         model = model if ":" in model else f"{model}:latest"
     else:
-        if _port_busy(port):
+        own = (v.serving or {}).get("local") or {}
+        if _port_busy(port) and not str(own.get("base_url", "")).startswith(f"http://127.0.0.1:{port}/"):
+            # this version's own server is stopped just before the new one starts, so its port is not "in use"
             raise LocalError(f"port {port} is in use on this machine: give another with --port")
         if runtime == "mlx":
             path = mlx(state, v.version, quant)

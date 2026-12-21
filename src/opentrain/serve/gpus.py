@@ -374,15 +374,23 @@ def runpod_terminate(pod_id: str, *, retries: int = 2) -> tuple[bool, str]:
 
 
 def kill_group(pid: int, *, grace: float = 10.0) -> tuple[bool, str]:
-    """SIGTERM a detached worker's process group (it was started in its own session, so the group id is
-    its pid), wait, then SIGKILL. The worker's own cleanup (closing a remote session) runs on SIGTERM."""
+    """SIGTERM the process group ``pid`` is in (a detached worker leads its own; a server ``uv run`` started is in
+    uv's), wait, then SIGKILL. The worker's own cleanup (closing a remote session) runs on SIGTERM. A process in
+    this one's own group is signalled alone."""
     from opentrain.recipes.backends import pid_alive  # reaps a child of ours first, so an exited one is not "alive"
 
     if not pid_alive(pid):
         return True, f"process {pid} is not running"
+    try:
+        group = os.getpgid(pid)
+    except ProcessLookupError:
+        return True, f"process {pid} stopped"
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
-            os.killpg(pid, sig)
+            if group == os.getpgrp():
+                os.kill(pid, sig)
+            else:
+                os.killpg(group, sig)
         except ProcessLookupError:
             return True, f"process {pid} stopped"
         except PermissionError:

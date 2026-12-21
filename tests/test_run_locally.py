@@ -4,6 +4,7 @@ and the local servers (``serve/local.py``), the CLI, and ``opentrain gpus`` seei
 from __future__ import annotations
 
 import json
+import os
 import runpy
 import sys
 import types
@@ -252,13 +253,13 @@ def test_start_local_server_runs_a_locally_trained_version_through_serve_local(p
     reg = Registry(project)
     v = reg.add(run_id=None, base_model="Qwen/Qwen3.5-4B", backend="local", checkpoint="/tmp/ad")
     def fake_run(state, version, port):
-        rec = {"base_url": f"http://127.0.0.1:{port}/v1", "model": "m", "pid": 7}
+        rec = {"base_url": f"http://127.0.0.1:{port}/v1", "model": "m", "pid": os.getpid()}  # a live process
         reg.update(version, serving={"local": rec})
         return rec
 
     monkeypatch.setattr(local, "run", fake_run)
     ep, pid = serving.start_local_server(v, project, port=8411)
-    assert (ep.base_url, ep.model, pid) == ("http://127.0.0.1:8411/v1", "m", 7)
+    assert (ep.base_url, ep.model, pid) == ("http://127.0.0.1:8411/v1", "m", os.getpid())
     ep2 = serving.endpoint_for(reg.get(v.version))  # every other caller reads the same record
     assert (ep2.base_url, ep2.model) == ("http://127.0.0.1:8411/v1", "m")
     with pytest.raises(serving.ServingError, match="model run v1"):
@@ -467,3 +468,77 @@ def test_gpus_listing_survives_a_process_with_no_command():
     from opentrain.serve import gpus
 
     assert gpus._local_items([(5, "")]) == []
+
+
+def test_stopping_a_listed_server_stops_the_uv_group_it_runs_in():
+    """`gpus --stop` lists the server uv started, which is in uv's group, not leading its own: the whole group goes."""
+    import os
+    import subprocess
+    import time
+
+    from opentrain.recipes.backends import pid_alive
+    from opentrain.serve import gpus
+
+    launcher = subprocess.Popen(["sh", "-c", "sleep 60 & wait"], start_new_session=True)
+    for _ in range(50):
+        kids = subprocess.run(["pgrep", "-P", str(launcher.pid)], capture_output=True, text=True).stdout.split()
+        if kids:
+            break
+        time.sleep(0.1)
+    server = int(kids[0])
+    assert os.getpgid(server) == launcher.pid != server
+    ok, _ = gpus.kill_group(server, grace=5)
+    launcher.wait(timeout=10)
+    assert ok and not pid_alive(server) and launcher.returncode is not None
+
+
+def test_running_a_version_again_replaces_its_own_server_on_the_same_port(project, steps, monkeypatch):
+    reg = Registry(project)
+    v = reg.get("v1")
+    reg.update("v1", serving={**(v.serving or {}), "local": {"base_url": "http://127.0.0.1:8400/v1", "pid": 77,
+                                                            "runtime": "mlx", "path": "/x/mlx", "model": "m"}})
+    order = []
+    monkeypatch.setattr(local, "_port_busy", lambda port: not any(o == "stopped" for o in order))
+    monkeypatch.setattr(local, "stop", lambda state, version: order.append("stopped") or True)
+
+    class Proc:
+        pid = 88
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(local.subprocess, "Popen", lambda cmd, **kw: order.append("started") or Proc())
+    monkeypatch.setattr(local, "_wait", lambda *a, **k: None)
+    rec = local.run(project, "v1", "mlx")
+    assert order == ["stopped", "started"] and rec["pid"] == 88
+    reg.update("v1", serving={**(reg.get("v1").serving or {}), "local": {"base_url": "http://127.0.0.1:9000/v1"}})
+    order.clear()
+    with pytest.raises(local.LocalError, match="port 8400 is in use"):  # another server on the port: refused
+        local.run(project, "v1", "mlx")
+
+
+def test_a_failed_build_leaves_no_staging_folder(project, steps, monkeypatch):
+    def broken(cmd, what, log):
+        if "merge_lora.py" in " ".join(cmd):
+            Path(cmd[-1]).mkdir(parents=True)
+            (Path(cmd[-1]) / "model.safetensors").write_bytes(b"x" * 1000)
+            raise local.LocalError("merge failed")
+        return ""
+
+    monkeypatch.setattr(local, "_run", broken)
+    with pytest.raises(local.LocalError, match="merge failed"):
+        local.merged(project, "v1")
+    assert not list(local.folder(project, "v1").glob("*.partial-*"))
+
+
+def test_a_record_whose_server_is_gone_is_not_an_endpoint(project, monkeypatch):
+    from opentrain.recipes import backends
+    from opentrain.serve import serving
+
+    reg = Registry(project)
+    v = reg.add(run_id=None, base_model="Qwen/Qwen3.5-0.8B", backend="local", checkpoint=str(project / "ad"),
+                serving={"local": {"base_url": "http://127.0.0.1:8400/v1", "model": "m", "pid": 123}})
+    monkeypatch.setattr(backends, "pid_alive", lambda pid: True)
+    assert serving._endpoint_for(reg.get(v.version)).base_url == "http://127.0.0.1:8400/v1"
+    monkeypatch.setattr(backends, "pid_alive", lambda pid: False)
+    assert serving._endpoint_for(reg.get(v.version)).model != "m"  # the record is not used

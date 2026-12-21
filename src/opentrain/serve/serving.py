@@ -171,8 +171,8 @@ def _endpoint_for(version: Version, gpu: list[str] | None = None) -> Endpoint:
                            "billed while up); set serving.base_url once you create one")
     if version.backend == "fireworks":
         return Endpoint(base_url=FIREWORKS_BASE, model=ck, api_key_env="FIREWORKS_API_KEY")
-    if version.backend == "local" and s.get("local"):  # the server `model run` started for it: the one record
-        rec = s["local"]
+    rec = s.get("local") or {}
+    if version.backend == "local" and rec and _running(rec):  # the server `model run` started for it
         return Endpoint(base_url=rec["base_url"], model=rec["model"], api_key_env=None)
     if version.backend == "local":
         port = int(s.get("port", LOCAL_SERVER_PORT))
@@ -268,6 +268,13 @@ def local_server_command(version: Version, port: int = LOCAL_SERVER_PORT) -> lis
 
     return serve_command(version.base_model, adapters={name: (version.checkpoint, int(s.get("lora_rank", 64)))},
                          host="127.0.0.1", port=port)
+
+
+def _running(rec: dict[str, Any]) -> bool:
+    """A ``serving.local`` record's server is still up: its process is alive (Ollama keeps no pid: its own)."""
+    from opentrain.recipes.backends import pid_alive
+
+    return not rec.get("pid") or pid_alive(int(rec["pid"]))
 
 
 def start_local_server(version: Version, state: Path, port: int = LOCAL_SERVER_PORT) -> tuple[Endpoint, int | None]:

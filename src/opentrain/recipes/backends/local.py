@@ -148,6 +148,7 @@ class LocalBackend:
         from opentrain.recipes.backends.unsloth_mlx import METHODS as MLX_METHODS
 
         mac = use and gpu_kind() == "apple" and spec.method in MLX_METHODS
+        use = mac or (use and spec.method == "sft" and gpu_kind() != "apple")  # what trains it: Unsloth, else own
         job = self.store.new(self.name, spec, detail="starting worker", framework="unsloth" if use else "own",
                              **({"framework_default": why} if use else {}))
         out = self.state / "models" / job["job_id"]
