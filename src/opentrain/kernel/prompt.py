@@ -245,8 +245,6 @@ a plan step of kind `command` with `cost_usd` and `expected_minutes`; set `timeo
 - GPUs and model servers: before saying anything is off or no longer billing, call `gpus`. Stop things with \
 `gpus stop`. A server you or the person stopped stays stopped until their go-ahead (`gpus serve`); after they \
 stop things, ask before new paid work.
-- After you edit OpenTrain's own code, call `gpus restart` and end your turn; never stop or start the server \
-from the shell: you run inside it.
 - Delegate with `subagent` when the work is long and separable: `data` finds, builds or repairs data (it cannot \
 spend). When a claim matters (a final result, a surprising score, a failure's cause), hand it to `check` \
 with its job ids first; say its correction."""
@@ -320,13 +318,24 @@ def facts(project: Any = None) -> dict[str, bool]:
             "claude_code": bool(shutil.which("claude"))}
 
 
+def running_code() -> str:
+    """Where the OpenTrain that runs this chat is, read from the running process (``train.server_code``): another
+    checkout of OpenTrain on this machine is not what runs."""
+    from opentrain.kernel.tools.train import server_code
+
+    code = server_code()
+    commit = f" (commit {code['commit']})" if code.get("commit") else ""
+    return (f"- OpenTrain runs from {code['code']}{commit}: read its code there, read-only unless the project "
+            "is OpenTrain (then `gpus restart` after an edit). Never stop or start the server from a shell.")
+
+
 def build(project: Any = None, known: dict[str, bool] | None = None) -> str:
     """The train agent's prompt for one chat (``project`` None: every section; ``known``: the facts kept for a
     chat, so it is not worked out again)."""
     f = {**facts(None), **known} if known is not None else facts(project)
     steps = STEPS + "".join(f"\n\n{note}" for on, note in ((f["claude_code"], CLAUDE_CODE),
                                                           (f["gpu_accounts"], GPU_ACCOUNTS)) if on)
-    rules = RULES + (f"\n{MODAL_RULES}" if f["modal"] else "")
+    rules = RULES + (f"\n{MODAL_RULES}" if f["modal"] else "") + f"\n{running_code()}"
     sections = [IDENTITY, NEVER, TOOLS, WHAT_THEY_WANT, DECIDE, steps, RESULT,
                 CODING if f["coding"] else CODING_POINTER, FAILURES, OWN_CODE, RECIPES, ARTIFACTS, rules, TALK]
     return "\n\n".join(sections)
