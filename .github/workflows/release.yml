@@ -35,7 +35,7 @@ jobs:
       - run: uv sync --extra dev --extra langs
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: uv run ruff check .
-      - run: uv run pytest -q
+      - run: uv run pytest -q -n auto
 
       - run: uv build
       - run: uvx twine check --strict dist/*
