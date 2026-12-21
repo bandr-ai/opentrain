@@ -79,8 +79,8 @@ def unsloth_here(spec: TrainSpec | None = None, dev: str | None = None) -> tuple
         what = {"apple": "Apple silicon (MPS)", "cpu": "a CPU"}[kind]
         return False, f"this machine trains on {what}; Unsloth's package trains on {UNSLOTH_RUNS_ON}"
     if missing_modules("unsloth"):
-        return False, (f"this {kind} GPU is one Unsloth trains on, but it is not installed here; on Modal Unsloth is "
-                       "the default loop (installing it here is for a person who wants to train on this machine)")
+        return False, (f"this {kind} GPU is one Unsloth trains on, but it is not installed here (`pip install unsloth`); "
+                       "on Modal Unsloth is the default loop")
     return True, f"Unsloth on this {kind} GPU (default)"
 
 
@@ -97,7 +97,7 @@ class LocalBackend:
             return False, f"missing {', '.join(missing)}: pip install 'opentrain-cli[local]'"
         dev = device()
         if dev == "cpu":
-            return True, "ready on CPU only: expect many hours for a 7B+ model; a GPU or tinker is faster"
+            return True, "ready on CPU only: torch finds no GPU on this machine"
         return True, f"ready on {dev}"
 
     def estimate(self, spec: TrainSpec) -> float:
