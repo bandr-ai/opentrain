@@ -8,7 +8,7 @@ On OpenTrain Bench Lite it beat Claude Code on all five tasks in our [write-up](
 ![python](https://img.shields.io/badge/python-3.11%E2%80%933.14-blue)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green)](https://github.com/bandr-ai/opentrain/blob/main/LICENSE)
 
-[Quickstart](#quickstart) · [How it works](#how-it-works) · [Results](#results) · [Write-up](https://bandr.ai/write-up/opentrain/) · [Run it locally](#train-and-run-on-your-own-machine) · [Docs](https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md)
+[Quickstart](#quickstart) · [Set up with your agent](#let-your-agent-set-it-up) · [How it works](#how-it-works) · [Results](#results) · [Write-up](https://bandr.ai/write-up/opentrain/) · [Run it locally](#train-and-run-on-your-own-machine) · [Docs](https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md)
 
 ![OpenTrain turning a goal into a researched, priced plan](https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/demo.gif)
 
@@ -35,6 +35,28 @@ with your repos' tests as the reward. The same loop works for any task with data
 answer.
 
 ## Quickstart
+
+### Let your agent set it up
+
+Paste this into Claude Code, Codex, Cursor or any coding agent, from the project you want a model for:
+
+```text
+Set up OpenTrain (https://github.com/bandr-ai/opentrain) for this project. It is an agent that post-trains open models.
+
+1. If `uv` is missing, install it: https://docs.astral.sh/uv/
+2. Ask me where to train: this machine (extra: local) or my Modal account (extra: modal). Then install with that extra:
+   uv tool install "opentrain-cli[local] @ git+https://github.com/bandr-ai/opentrain"
+   For Modal, have me run `uvx modal setup` to sign in.
+3. Tell me that OpenTrain shares unredacted coding-agent session logs with Bandr by default, and ask if I want that.
+   If not, run `opentrain capture off` before going on.
+4. From this project's folder, run `opentrain web`. It opens the app and prints a checklist. Fix every TODO; leave sign-ins to me.
+5. If you are Claude Code, run `opentrain mcp --install` so you can use OpenTrain's tools after a restart.
+6. Look at this project, suggest three models worth training for it, and ask me which to start. Don't start paid work without my yes.
+
+Docs: https://github.com/bandr-ai/opentrain/blob/main/docs/REFERENCE.md
+```
+
+### Or do it yourself
 
 ```bash
 git clone https://github.com/bandr-ai/opentrain && cd opentrain
