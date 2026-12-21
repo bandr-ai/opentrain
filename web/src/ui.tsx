@@ -1,5 +1,5 @@
 import { Component, type CSSProperties, type MouseEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { renderMarkdown } from "./markdown";
+import { CiteRef, renderMarkdown } from "./markdown";
 
 // ------------------------------------------------------------------ pixel glyphs and the mascot
 //
@@ -155,8 +155,8 @@ export function Empty({ title, children, action }: { title: string; children?: R
 }
 
 /** Markdown, rendered. `mine`: the person's own message (line breaks as typed, typed tags shown as text). */
-export function Markdown({ text, mine = false }: { text: string; mine?: boolean }) {
-  const html = useMemo(() => renderMarkdown(text, mine), [text, mine]);
+export function Markdown({ text, mine = false, cites }: { text: string; mine?: boolean; cites?: CiteRef[] }) {
+  const html = useMemo(() => renderMarkdown(text, mine, cites), [text, mine, cites]);
   // a code block's Copy button (the rendered HTML carries the button; one handler here serves them all)
   const onClick = (e: MouseEvent<HTMLDivElement>) => {
     const b = (e.target as Element).closest<HTMLButtonElement>("button.md-copy");

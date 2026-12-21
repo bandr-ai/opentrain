@@ -65,7 +65,34 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
-export function renderMarkdown(text: string, mine = false): string {
-  const html = (mine ? person : agent).parse(text || "", { async: false }) as string;
-  return DOMPurify.sanitize(html, { ADD_ATTR: ["target"] });
+/** A passage the person cited, as it shows in their message: a chip where they put it. */
+export type CiteRef = { text: string; comment: string };
+
+const GLYPH = '<svg class="cite-glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+  + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h5v5c0 3-1.6 5-4.5 5.5"/><path d="M14 7h5v5c0 3-1.6 5-4.5 5.5"/></svg>';
+
+function chip(c: CiteRef): string {
+  const title = c.comment ? `${c.text}\n\n${c.comment}` : c.text;
+  return `<span class="cite-chip" title="${esc(title)}">${GLYPH}<span class="cite-chip-t">${esc(c.text.replace(/\s+/g, " "))}</span>`
+    + (c.comment ? `<span class="cite-chip-c">${esc(c.comment)}</span>` : "") + "</span>";
+}
+
+/** `mine`: the person's own message. `cites`: the passages it cited, each shown as a chip at its [quote N]
+ *  (and at the start, any the words never place). */
+export function renderMarkdown(text: string, mine = false, cites: CiteRef[] = []): string {
+  const placed = new Set<number>();
+  const src = cites.length ? (text || "").replace(/\[quote (\d+)\]/g, (m, n: string) => {
+    const i = Number(n) - 1;
+    if (!cites[i]) return m;
+    placed.add(i);
+    return `\u2063CITE${i}\u2063`;
+  }) : text || "";
+  let html = DOMPurify.sanitize((mine ? person : agent).parse(src, { async: false }) as string, { ADD_ATTR: ["target"] });
+  if (cites.length) {
+    // the chips go in after sanitising: they are built here from escaped text, nothing of the message's own HTML
+    html = html.replace(/\u2063CITE(\d+)\u2063/g, (_, n: string) => chip(cites[Number(n)]));
+    const loose = cites.filter((_, i) => !placed.has(i));
+    if (loose.length) html = `<p class="cite-loose">${loose.map(chip).join(" ")}</p>` + html;
+  }
+  return html;
 }

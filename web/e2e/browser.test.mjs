@@ -169,7 +169,7 @@ test("the plan keeps success, constraints and editable assumptions readable", as
   }
   await p.setViewportSize({ width: 1440, height: 950 });
   await card.getByRole("button", { name: /German tickets/ }).click();
-  await until(async () => (await p.locator("#composer").inputValue()).includes("German tickets"));
+  await until(async () => (await p.locator("#composer").innerText()).includes("German tickets"));
   await p.close();
 });
 

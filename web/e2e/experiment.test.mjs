@@ -26,7 +26,7 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
   try {
     await page.goto(new URL("/", url).href);
     await page.getByRole("button", { name: /Import coding traces/ }).click();
-    assert.match(await page.locator("#composer").inputValue(), /repositories.*coding traces.*review/);
+    assert.match(await page.locator("#composer").innerText(), /repositories.*coding traces.*review/);
     const board = page.waitForRequest((r) => new URL(r.url()).searchParams.get("session_id") === url.split("/").at(-1) && r.url().includes("/api/board?"));
     await page.goto(url);
     await board;

@@ -1,7 +1,9 @@
-import { ClipboardEvent, KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, withDir } from "../api";
 import { store, stored, useApp } from "../App";
 import { toastError } from "../ui";
+import { Cite, setCiteTarget, withCites } from "./Cite";
+import { EditorHandle, MdEditor } from "./Editor";
 import { concreteModel, ModelPicker, useFavourites } from "./ModelPicker";
 
 // The box you type into, slash commands, and a way for any page to fill it (starters, buttons).
@@ -39,24 +41,6 @@ let fillTarget: Fill | null = null;
  *  offering to add it below the draft or keep the draft as it is. Sending one never clears their draft. */
 export function fillComposer(text: string, submit = false) {
   fillTarget?.(text, submit);
-}
-
-// ------------------------------------------------------------------ quoting the agent (select its words, Reply)
-
-let quoteTarget: ((text: string) => void) | null = null;
-/** Quote words from the conversation in the reply being written: they sit above the box, and go out ahead of
- *  the person's words as a Markdown quote. False when there is no box on screen. */
-export function quoteInComposer(text: string): boolean {
-  if (!quoteTarget) return false;
-  quoteTarget(text);
-  return true;
-}
-
-/** The message as sent: each quote as a Markdown blockquote, then the person's own words. */
-export function withQuotes(quotes: string[], text: string): string {
-  if (!quotes.length) return text;
-  const q = quotes.map((t) => t.split("\n").map((ln) => (ln.trim() ? `> ${ln}` : ">")).join("\n"));
-  return [...q, text].filter(Boolean).join("\n\n");
 }
 
 // ------------------------------------------------------------------ attached files (pasted, dropped, picked)
@@ -310,13 +294,17 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
     const named = concreteModel(model || defaultModel, models, favs);
     if (named && named !== model) setModel(named);
   }, [model, defaultModel, models, favs, setModel]);
-  const [text, setText] = useState("");
+  // the box's text as Markdown ([quote N] where a citation sits) and how many citations it holds
+  const [text, setTextState] = useState("");
+  const [ncites, setNcites] = useState(0);
+  const ed = useRef<EditorHandle>(null);
+  /** Put text in the box (it reads back as the box shows it: Markdown, normalised). */
+  const setText = (t: string) => setTextState(ed.current ? ed.current.set(t) : t);
   const [sending, setSending] = useState(false);
   const [pick, setPick] = useState(0);
   // a starter offered over the person's own draft, waiting on "Insert starter" or "Keep draft"
   const [offer, setOffer] = useState<string | null>(null);
   const [attached, setAttached] = useState<Attached[]>([]);
-  const [quotes, setQuotes] = useState<string[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const uploading = attached.some((i) => !i.path && !i.error);
   const ready: SentFile[] = attached.filter((i) => i.path).map((i) => ({ path: i.path!, name: i.name }));
@@ -343,55 +331,26 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
   const addRef = useRef(addFiles);
   addRef.current = addFiles;
   useEffect(() => {
-    attachTarget = (files) => { addRef.current(files); ta.current?.focus(); };
+    attachTarget = (files) => { addRef.current(files); ed.current?.focusEnd(); };
     return () => { attachTarget = null; };
-  }, []);
-  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = [...e.clipboardData.files];
-    if (!files.length) return; // text pastes as text
-    e.preventDefault();
-    addFiles(files);
-  };
-  const ta = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    quoteTarget = (t) => {
-      const q = t.replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim();
-      if (q) setQuotes((cur) => (cur.includes(q) ? cur : [...cur, q]));
-      // straight away, not a frame later, so the first key typed after Reply lands in the box
-      const el = ta.current;
-      el?.focus();
-      el?.setSelectionRange(el.value.length, el.value.length);
-    };
-    return () => { quoteTarget = null; };
   }, []);
   const draft = useRef(text);
   draft.current = text;
   const filled = useRef<string | null>(null); // the starter last put in, while the draft still equals it
 
-  useLayoutEffect(() => {
-    const el = ta.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = Math.min(220, el.scrollHeight) + "px";
-  }, [text]);
+  const focusEnd = () => requestAnimationFrame(() => ed.current?.focusEnd());
 
-  const focusEnd = () => requestAnimationFrame(() => {
-    const el = ta.current;
-    if (!el) return;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  });
-
-  /** `own`: the text is the draft in the box (cleared once sent); a button's text leaves the draft alone. */
+  /** `own`: the draft in the box goes (cleared once sent), with its citations; a button's text leaves it alone. */
   const submitText = async (raw: string, own = true) => {
-    const t = raw.trim();
+    const box = own && ed.current ? ed.current.value() : { md: raw, cites: [] as Cite[] };
+    const t = box.md.trim();
     const files = own ? ready : [];
-    if ((!t && !files.length) || sending || (own && uploading)) return;
+    if ((!t && !files.length && !box.cites.length) || sending || (own && uploading)) return;
     setSending(true);
     try {
-      await onSend(own ? withQuotes(quotes, t) : t, files);
+      await onSend(withCites(t, box.cites), files);
       if (own) {
-        setText(""); filled.current = null; setOffer(null); setQuotes([]);
+        setText(""); filled.current = null; setOffer(null);
         attached.forEach((i) => { if (i.preview) URL.revokeObjectURL(i.preview); });
         setAttached([]);
       }
@@ -417,33 +376,42 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
     };
     return () => { fillTarget = null; };
   }, []);
+  // a citation from the conversation lands at the cursor; "Send" in its comment box sends the message with it
+  useEffect(() => {
+    setCiteTarget((c, now) => {
+      ed.current?.cite(c);
+      if (now) latest.current("", true);
+    });
+    return () => setCiteTarget(null);
+  }, []);
 
   const slash = text.startsWith("/") && !text.includes(" ") ? commands.filter((c) => c.name.startsWith(text.slice(1))) : [];
 
   const insertOffer = () => {
     if (offer === null) return;
-    setText((cur) => `${cur.replace(/\s+$/, "")}\n\n${offer}`);
+    setTextState(ed.current ? ed.current.append(offer) : `${text.replace(/\s+$/, "")}\n\n${offer}`);
     filled.current = null;
     setOffer(null);
     focusEnd();
   };
-  const keepDraft = () => { setOffer(null); ta.current?.focus(); };
+  const keepDraft = () => { setOffer(null); ed.current?.focusEnd(); };
 
-  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (offer !== null && e.key === "Escape") { e.preventDefault(); keepDraft(); return; }
+  /** A key in the box, before the box itself: true when it was taken here (the box then does nothing with it). */
+  const onKey = (e: KeyboardEvent): boolean => {
+    if (offer !== null && e.key === "Escape") { keepDraft(); return true; }
     if (slash.length) {
-      if (e.key === "ArrowDown") { setPick((p) => (p + 1) % slash.length); e.preventDefault(); return; }
-      if (e.key === "ArrowUp") { setPick((p) => (p - 1 + slash.length) % slash.length); e.preventDefault(); return; }
+      if (e.key === "ArrowDown") { setPick((p) => (p + 1) % slash.length); return true; }
+      if (e.key === "ArrowUp") { setPick((p) => (p - 1 + slash.length) % slash.length); return true; }
       if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
         setText(`/${slash[Math.min(pick, slash.length - 1)].name} `);
-        e.preventDefault();
-        return;
+        return true;
       }
     }
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       submitText(text);
+      return true;
     }
+    return false;
   };
 
   return (
@@ -451,7 +419,7 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
       {slash.length > 0 && (
         <div className="slash">
           {slash.map((c, i) => (
-            <div key={c.name} onMouseDown={(e) => { e.preventDefault(); setText(`/${c.name} `); ta.current?.focus(); }}
+            <div key={c.name} onMouseDown={(e) => { e.preventDefault(); setText(`/${c.name} `); ed.current?.focusEnd(); }}
               className={i === pick ? "on" : ""}>
               <span className="mono">/{c.name}</span> <span className="muted small">{c.description}</span>
             </div>
@@ -490,19 +458,8 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
             ))}
           </div>
         )}
-        {quotes.length > 0 && (
-          <div className="composer-quotes" aria-label="Quoted in your reply">
-            {quotes.map((q, i) => (
-              <div key={q} className="composer-quote" title={q}>
-                <span className="composer-quote-t">{q}</span>
-                <button type="button" aria-label="Remove the quote"
-                  onClick={() => { setQuotes((cur) => cur.filter((_, j) => j !== i)); ta.current?.focus(); }}>×</button>
-              </div>
-            ))}
-          </div>
-        )}
-        <textarea id="composer" ref={ta} value={text} rows={1} placeholder={quotes.length ? "Reply to the quote…" : placeholder}
-          onChange={(e) => { setText(e.target.value); setPick(0); }} onKeyDown={onKey} onPaste={onPaste} />
+        <MdEditor ref={ed} id="composer" placeholder={placeholder} onKey={onKey} onFiles={(f) => addRef.current(f)}
+          onChange={(md, n) => { setTextState(md); setNcites(n); setPick(0); }} />
         <div className="composer-bar">
           <button type="button" className="composer-attach" aria-label="Attach files" title="Attach files: images, logs, traces, data (or paste or drop them)"
             onClick={() => picker.current?.click()}>
@@ -518,7 +475,7 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
           <div className="send-actions">
           <ModelPicker variant="quiet" named value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on" />
           {onStop && <button type="button" className="btn sm ghost" onClick={onStop} title="Stop the current turn">Stop</button>}
-          <button type="button" className="btn primary sm" onClick={() => submitText(text)} disabled={(!text.trim() && !ready.length) || sending || uploading}
+          <button type="button" className="btn primary sm" onClick={() => submitText(text)} disabled={(!text.trim() && !ready.length && !ncites) || sending || uploading}
             title={redirect ? "Stop the current turn and send this instead" : waiting ? "Send your answer" : "Send"}>
             {sending ? <span className="spinner" /> : null} {redirect ? "Send & redirect" : "Send"}
           </button>

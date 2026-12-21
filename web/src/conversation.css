@@ -255,16 +255,52 @@
 .md blockquote > :last-child { margin-bottom:0; }
 .msg-user .md blockquote { margin:0 0 8px; padding:2px 0 2px 10px; border-left:3px solid var(--line-strong); color:var(--muted); }
 
-/* ---------------------------------------------------------------- quoting the agent */
-.quote-pop { position:fixed; z-index:60; display:inline-flex; align-items:center; gap:6px; padding:5px 10px;
+/* ---------------------------------------------------------------- the chat box: Markdown as you type */
+.composer .ed-wrap { position:relative; min-width:0; }
+.composer .ed { outline:none; padding:11px 14px 4px 10px; min-height:48px; max-height:260px; overflow-y:auto;
+  font-size:var(--fs); line-height:1.55; color:var(--text); overflow-wrap:anywhere; white-space:pre-wrap; }
+.agent .composer .ed { padding:13px 14px 6px; }
+.composer .ed-ph { position:absolute; top:11px; left:10px; right:14px; color:var(--faint); pointer-events:none; user-select:none;
+  font-size:var(--fs); line-height:1.55; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.agent .composer .ed-ph { top:13px; left:14px; }
+.rv-home .composer .ed-ph { color:var(--muted); }
+.ed-p { margin:0; }
+.ed-quote { margin:2px 0; padding:0 0 0 10px; border-left:3px solid var(--line-strong); color:var(--muted); }
+.ed-h { margin:4px 0; font-size:var(--fs); font-weight:650; }
+.ed-ul, .ed-ol { margin:2px 0; padding-left:1.4em; }
+.ed-li-n { list-style:none; }
+.ed-code { display:block; margin:4px 0; padding:8px 12px; background:var(--sunken); border:1px solid var(--line); border-radius:7px;
+  font-family:var(--mono); font-size:13px; line-height:1.5; white-space:pre; overflow-x:auto; tab-size:2; }
+.ed-b { font-weight:700; }
+.ed-i { font-style:italic; }
+.ed-s { text-decoration:line-through; }
+.ed-u { text-decoration:underline; }
+.ed-ic { font-family:var(--mono); font-size:.88em; background:var(--sunken); border:1px solid var(--line); border-radius:4px; padding:0 4px; color:var(--warn); }
+.ed-a { color:var(--link); text-decoration:underline; }
+
+/* ---------------------------------------------------------------- citing the agent */
+.cite-glyph { flex:none; }
+.cite-chip { display:inline-flex; align-items:center; gap:5px; max-width:min(100%, 34ch); vertical-align:bottom; margin:0 1px;
+  padding:1px 4px 1px 7px; border-radius:6px; font-size:.92em; line-height:1.5; white-space:nowrap;
+  color:var(--info); background:color-mix(in srgb, var(--info) 11%, transparent); border:1px solid color-mix(in srgb, var(--info) 26%, transparent); }
+.cite-chip-t { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.cite-chip-c { min-width:0; max-width:14ch; overflow:hidden; text-overflow:ellipsis; color:var(--text); }
+.cite-chip-c::before { content:"· "; color:var(--muted); }
+.cite-chip button { flex:none; display:grid; place-items:center; width:18px; height:18px; padding:0; border:0; border-radius:4px;
+  background:none; color:inherit; font-size:14px; line-height:1; cursor:pointer; opacity:.75; }
+.cite-chip button:hover { opacity:1; background:color-mix(in srgb, var(--info) 18%, transparent); }
+.msg-user .cite-chip { padding-right:7px; max-width:min(100%, 40ch); }
+.cite-loose { display:flex; flex-wrap:wrap; gap:4px; }
+::highlight(ot-cite) { background-color:color-mix(in srgb, var(--info) 30%, transparent); }
+.cite-pop { position:fixed; z-index:60; display:inline-flex; align-items:center; gap:6px; padding:6px 12px;
   font:500 13px var(--sans); color:var(--text); background:var(--raised); border:1px solid var(--line-strong);
-  border-radius:8px; box-shadow:var(--shadow); cursor:pointer; }
-.quote-pop:hover { border-color:var(--teal, var(--accent)); color:var(--teal, var(--accent)); }
-.composer-quotes { grid-column:1 / -1; display:grid; gap:6px; padding:10px 12px 0; }
-.composer-quote { position:relative; display:flex; align-items:flex-start; gap:8px; padding:6px 30px 6px 10px;
-  border-left:3px solid var(--teal, var(--accent)); background:var(--sunken); border-radius:4px 6px 6px 4px;
-  font-size:var(--fs-s); color:var(--muted); }
-.composer-quote-t { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; white-space:pre-wrap; overflow-wrap:anywhere; }
-.composer-quote button { position:absolute; top:4px; right:4px; width:20px; height:20px; display:grid; place-items:center; padding:0;
-  border:0; border-radius:4px; background:none; color:var(--muted); font-size:15px; line-height:1; cursor:pointer; }
-.composer-quote button:hover { color:var(--text); background:var(--hover); }
+  border-radius:9px; box-shadow:var(--shadow); cursor:pointer; }
+.cite-pop:hover { border-color:var(--info); color:var(--info); }
+.cite-float { position:fixed; z-index:61; }
+.cite-box { display:grid; gap:8px; padding:12px; background:var(--raised); border:1px solid var(--line-strong);
+  border-radius:12px; box-shadow:var(--shadow); }
+.cite-box textarea { width:100%; resize:none; border:0; outline:none; background:none; color:var(--text); font:inherit;
+  font-size:var(--fs); line-height:1.5; padding:2px; }
+.cite-box textarea::placeholder { color:var(--faint); }
+.cite-box-a { display:flex; justify-content:flex-end; align-items:center; gap:6px; }
+.cite-box-a kbd { font:inherit; opacity:.75; margin-left:2px; }
