@@ -123,7 +123,10 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   const agent = busy[sid] ?? sessions.find((s) => s.id === sid)?.status;
   const working = !!agent && agent !== "idle" && agent !== "waiting";
   const waiting = asks.q.length + asks.p.length + asks.perms.length + pages.length > 0;
-  const firstApproval = planPending(plan) && !plan.steps.some((s) => s.job_id);
+  // A plan waiting for the person's click, first time or after a revision: Live shows it with its Approve
+  // button whenever it waits, since nothing past the approved steps runs until it is approved.
+  const pendingPlan = planPending(plan);
+  const firstApproval = pendingPlan && !plan.steps.some((s) => s.job_id);
   const groups = plan ? groupSteps(plan.steps) : [];
   const stations = groups.map(({ step }) => ({
     id: step.id, label: step.label, state: step.state === "cancelled" ? "failed" as const : stationOf(step),
@@ -149,7 +152,7 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   // Keep the current work above the last published finding.
   let status: ReactNode = null;
   if (designing) status = <RecipeDesignLive sid={designing.id} />;
-  else if (cut || (working && !running.length && !waiting && !firstApproval)) status = <DoingNow sid={sid} steps={steps} working={working} cut={cut} />;
+  else if (cut || (working && !running.length && !waiting && !pendingPlan)) status = <DoingNow sid={sid} steps={steps} working={working} cut={cut} />;
   else if (running.length) {
     const j = running[0];
     status = <p className="live-status"><span className="live-dot on" aria-hidden="true" />
@@ -163,15 +166,16 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
       <span className="live-status-side">{lastEnd > 0 && `${ago(lastEnd)} · `}
         {onPlan ? <button className="link-ish live-plan-link" onClick={onPlan}>Plan ↗</button> : null}</span></p>;
   }
-  const showPlan = !firstApproval && !finished && stations.length > 0;
+  const showPlan = !pendingPlan && !finished && stations.length > 0;
   const recent = steps.filter((s) => s.state === "completed" || s.state === "error").slice(-3);
   const evidence = running.length > 0 || done.length > 0 || showPlan;
-  const empty = !recent.length && !status && !waiting && !firstApproval && !doc.shown && !evidence;
+  const empty = !recent.length && !status && !waiting && !pendingPlan && !doc.shown && !evidence;
 
   return (
     <div className="now live-view live-panel" ref={root}>
       {doc.pending && <div className="live-new-wrap"><button className="live-new" onClick={showNew}>New findings ↑</button></div>}
-      {firstApproval ? <PlanView sid={sid} /> : waiting && <Waiting page={asks.q.length + asks.p.length + asks.perms.length ? undefined : pages[0]} />}
+      {pendingPlan && <PlanView sid={sid} />}
+      {!firstApproval && waiting && <Waiting page={asks.q.length + asks.p.length + asks.perms.length ? undefined : pages[0]} />}
       {status}
       {showPlan && <PlanMap stations={stations} active={at} onPlan={onPlan} />}
       {running.length > 0 && <section className="live-evidence" aria-label="Current work">
@@ -184,7 +188,7 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
         <h3 className="live-k">{finished ? "Results" : "Latest results"}</h3>
         {done.map((j) => <ResultRow key={j.id} job={j} />)}
       </section>}
-      {(!working || waiting || firstApproval || running.length > 0) && recent.length > 0 && <Activity steps={recent} />}
+      {(!working || waiting || pendingPlan || running.length > 0) && recent.length > 0 && <Activity steps={recent} />}
       {empty && <p className="live-empty">No activity yet.</p>}
       <EarlierPages pages={earlier} />
     </div>
