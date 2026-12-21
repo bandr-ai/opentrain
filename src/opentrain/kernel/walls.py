@@ -34,9 +34,7 @@ from typing import Any
 STREAK = 3
 """Failures of the same kind in a row before the agent is told to change approach."""
 
-STREAK_NOTE = ("That is {n} failures of the same kind in a row ({kind}). Another try of the same approach will most "
-               "likely fail the same way: change approach (another route to the same goal, another tool, another "
-               "environment), or drop the step with one plain sentence saying why.")
+STREAK_NOTE = ("That is {n} failures of the same kind in a row ({kind}).")
 
 LOGINS = ("claude-code", "codex")
 """The coding-agent logins listed: each is checked from its files, without starting its CLI."""

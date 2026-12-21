@@ -310,7 +310,7 @@ def metrics(project: Any, sid: str | None = None) -> dict[str, Any]:
             if sids is not None and getattr(a, "session_id", "") not in sids:
                 continue
             m = models.setdefault(a.model, {"model": a.model, "tries": 0, "passed": 0, "tasks": set(),
-                                            "solved": set(), "graded": 0, "ungraded": 0, "tokens_out": 0, "tool_calls": 0, "seconds": 0.0,
+                                            "solved": set(), "graded": 0, "ungraded": 0, "tokens_out": 0, "told_tokens": 0, "tool_calls": 0, "seconds": 0.0,
                                             "cost_usd": 0.0, "ends": Counter()})
             m["tries"] += 1
             m["passed"] += int(a.passed is True and a.graded)
@@ -319,7 +319,9 @@ def metrics(project: Any, sid: str | None = None) -> dict[str, Any]:
             m["tasks"].add(task_id)
             if a.passed:
                 m["solved"].add(task_id)
-            m["tokens_out"] += a.tokens_out or 0
+            if a.tokens_out is not None:  # unknown (a container attempt that did not report it) is not 0
+                m["tokens_out"] += a.tokens_out
+                m["told_tokens"] += 1
             m["tool_calls"] += a.tool_calls or 0
             m["seconds"] += a.seconds or 0.0
             m["cost_usd"] += a.cost_usd or 0.0
@@ -330,7 +332,7 @@ def metrics(project: Any, sid: str | None = None) -> dict[str, Any]:
         attempts.append({"model": m["model"], "tries": m["tries"], "passed": m["passed"],
                          "graded": m["graded"], "ungraded": m["ungraded"],
                          "pass_rate": round(m["passed"] / m["graded"], 4) if m["graded"] else None, "tasks": len(m["tasks"]), "solved": len(m["solved"]),
-                         "mean_tokens_out": round(m["tokens_out"] / n), "mean_tool_calls": round(m["tool_calls"] / n, 1),
+                         "mean_tokens_out": round(m["tokens_out"] / m["told_tokens"]) if m["told_tokens"] else None, "mean_tool_calls": round(m["tool_calls"] / n, 1),
                          "mean_seconds": round(m["seconds"] / n, 1), "cost_usd": round(m["cost_usd"], 4),
                          "ends": dict(m["ends"])})
     attempts.sort(key=lambda r: -(r["pass_rate"] or 0))

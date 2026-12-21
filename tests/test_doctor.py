@@ -39,7 +39,7 @@ def test_no_attempt_edited_a_file_is_the_setup_and_comes_first():
     atts = [att(f"t{i}", calls=[("read", {"path": "a.py"})]) for i in range(3)]
     fs = D.diagnose(D.Signals(attempts=atts, sample={"attempts": 3, "no_edits": 3}))
     assert fs[0].rule == "setup_broken" and fs[0].kind == "setup"
-    assert fs[0].evidence["no_edits"] == 3 and "3-task smoke test" in fs[0].next_step
+    assert fs[0].evidence["no_edits"] == 3 and "sampling run on a few task_ids" in fs[0].next_step
 
 
 def test_every_attempt_ended_model_error_is_the_setup():
@@ -72,7 +72,7 @@ def test_unknown_tools_and_broken_arguments_are_a_format_mismatch():
            for i in range(3)]
     f = D.rule_format(D.Signals(attempts=bad))
     assert f.kind == "format" and f.evidence["unknown_tool"] == 3 and f.evidence["malformed_args"] == 3
-    assert "pi" in f.next_step
+    assert "pi" in f.next_step and "serve_tool_parser" in f.next_step
 
 
 def test_tool_calls_written_as_text_are_a_format_mismatch():
@@ -96,23 +96,122 @@ def test_out_of_tokens_dominating_is_the_budget():
     atts = [att(f"t{i}", end="out_of_tokens", calls=[EDIT]) for i in range(3)] + [att("t9", calls=[EDIT])]
     for a in atts:
         a.settings["max_tokens"] = 4096
-    f = D.rule_budget(D.Signals(attempts=atts))
+    f = D.rule_out_of_tokens(D.Signals(attempts=atts))
     assert f.kind == "budget" and f.evidence["out_of_tokens"] == 3 and f.evidence["max_tokens"] == [4096]
-    assert "max tokens" in f.next_step
+    assert f.next_step.startswith("Levers:") and "OPENTRAIN_TURN_TOKENS" in f.next_step
 
 
 def test_budget_reads_the_sampling_counts_without_attempts():
-    f = D.rule_budget(D.Signals(sample={"attempts": 8, "ended": {"out_of_tokens": 5, "finished": 3}}))
+    f = D.rule_out_of_tokens(D.Signals(sample={"attempts": 8, "ended": {"out_of_tokens": 5, "finished": 3}}))
     assert f and f.evidence["share"] == 0.62
 
 
-def test_many_timeouts_at_once_are_infrastructure():
-    f = D.rule_budget(D.Signals(attempts=[att(f"t{i}", end="timed_out", calls=[EDIT]) for i in range(4)]))
-    assert f.kind == "infrastructure"
+def test_many_timeouts_say_how_the_time_went_and_the_levers():
+    atts = [att(f"t{i}", end="timed_out", calls=[EDIT], error="timed out after 900s", model_seconds=8,
+                tokens_out=300) for i in range(4)]
+    f = D.rule_timeouts(D.Signals(attempts=atts))
+    assert f.rule == "timeouts" and f.evidence["timed_out"] == 4 and f.evidence["limit_minutes"] == 15.0
+    assert f.evidence["model_time_share_median"] == 0.8 and f.evidence["tokens_out_median"] == 300
+    # only settings that exist; the per-attempt time is a setting, never an edit of the tasks' own task.toml
+    assert "eval_agent_seconds" in f.next_step and "OPENTRAIN_EVAL_AGENT_SECONDS" in f.next_step
+    assert "eval_workers" in f.next_step and "timeout_sec" not in f.next_step
+    from opentrain.kernel import settings
+    assert {"eval_agent_seconds", "eval_workers", "serve_max_model_len", "serve_extra_args"} <= set(settings.KNOWN)
+
+
+def test_container_attempts_leave_model_time_and_tokens_unknown():
+    from types import SimpleNamespace
+
+    from opentrain.evals.sample import trial_attempt
+
+    tr = SimpleNamespace(task_id="t1", error="timed out", graded=True, passed=False, seconds=900.0, tokens_in=None,
+                         tokens_out=None, cost_usd=None, trial_dir=None, example=lambda _: None,
+                         end_reason=lambda: "timed_out")
+    a = trial_attempt(tr, "m", "docker")
+    assert a.model_seconds is None and a.tokens_out is None and a.end_reason == "timed_out"
+    tr.tokens_out = 0
+    assert trial_attempt(tr, "m", "docker").tokens_out == 0  # a reported 0 stays a measured 0
+
+
+def test_unmeasured_model_time_is_left_out_not_read_as_zero():
+    unknown = [att(f"t{i}", end="timed_out", calls=[EDIT], model_seconds=None, tokens_out=None) for i in range(3)]
+    old_pi = [att(f"o{i}", end="timed_out", calls=[EDIT], tokens_out=50) for i in range(2)]  # saved 0.0, pi
+    for atts in (unknown, old_pi):
+        ev = D.rule_timeouts(D.Signals(attempts=atts)).evidence
+        assert "model_time_share_median" not in ev and ev["model_time"] == "not measured for these attempts"
+    ev = D.time_facts(D.Signals(attempts=unknown))
+    assert "tokens_out_median" not in ev and ev["tokens_out_unknown"] == 3
+    measured = [att(f"m{i}", end="timed_out", calls=[EDIT], scaffold=None, model_seconds=0.0) for i in range(2)]
+    assert D.time_facts(D.Signals(attempts=measured))["model_time_share_median"] == 0.0  # direct runtime: a real 0
+
+
+def test_unknown_tokens_are_not_counted_as_got_nothing_back():
+    unknown = [att(f"t{i}", end="timed_out", error="timed out after 900s", tokens_out=None) for i in range(3)]
+    assert D.rule_setup(D.Signals(attempts=unknown)).evidence["timed_out_no_tokens"] == 0
+    mixed = unknown[:2] + [att("z", end="timed_out", error="timed out after 900s", tokens_out=0)]
+    assert D.rule_setup(D.Signals(attempts=mixed)).evidence["timed_out_no_tokens"] == 1  # the measured zero only
+    ev = D.rule_timeouts(D.Signals(attempts=mixed)).evidence
+    assert ev["tokens_out_median"] == 0 and ev["tokens_out_unknown"] == 2
+
+
+def test_every_budget_hit_is_its_own_finding_with_its_count():
+    atts = ([att(f"o{i}", end="out_of_tokens", calls=[EDIT]) for i in range(4)]
+            + [att(f"t{i}", end="timed_out", calls=[EDIT]) for i in range(3)]
+            + [att(f"f{i}", calls=[EDIT]) for i in range(3)])
+    by = {f.rule: f for f in D.diagnose(D.Signals(attempts=atts)) if f.kind == "budget"}
+    assert set(by) == {"out_of_tokens", "timeouts"}
+    assert by["out_of_tokens"].evidence["out_of_tokens"] == 4 and by["timeouts"].evidence["timed_out"] == 3
+    assert by["out_of_tokens"].weight > by["timeouts"].weight
+
+
+def test_timeouts_that_got_no_tokens_back_are_the_setup():
+    atts = [att(f"t{i}", end="timed_out", error="timed out after 900s") for i in range(3)]
+    f = D.rule_setup(D.Signals(attempts=atts))
+    assert f and f.evidence["timed_out"] == 3 and f.evidence["timed_out_no_tokens"] == 3
+
+
+def test_any_timeout_is_a_finding_ranked_by_the_share_it_explains():
+    few = [att(f"t{i}", end="timed_out", calls=[EDIT]) for i in range(3)] + [att(f"f{i}", calls=[EDIT]) for i in range(7)]
+    most = [att(f"t{i}", end="timed_out", calls=[EDIT]) for i in range(8)] + [att(f"f{i}", calls=[EDIT]) for i in range(2)]
+    f3, f8 = D.rule_timeouts(D.Signals(attempts=few)), D.rule_timeouts(D.Signals(attempts=most))
+    assert f3.rule == f8.rule == "timeouts"  # 3 of 10 is stated too: no share threshold decides what is a fact
+    assert f3.evidence["share"] == 0.3 and f8.evidence["share"] == 0.8 and f3.weight < f8.weight
 
 
 def test_budget_is_quiet_when_attempts_finish():
-    assert D.rule_budget(D.Signals(attempts=[att(calls=[EDIT])] * 4)) is None
+    s = D.Signals(attempts=[att(calls=[EDIT])] * 4)
+    assert all(r(s) is None for r in (D.rule_out_of_tokens, D.rule_max_steps, D.rule_timeouts))
+
+
+def test_max_steps_states_the_limit_from_the_attempts():
+    atts = [att(f"t{i}", end="max_steps", calls=[EDIT], error="stopped after 60 steps without finishing")
+            for i in range(2)]
+    f = D.rule_max_steps(D.Signals(attempts=atts))
+    assert f.evidence["max_steps"] == 2 and f.evidence["step_limit"] == [60] and f.next_step.startswith("Levers:")
+
+
+def test_every_finding_offers_levers_and_the_report_says_the_order_is_a_ranking():
+    p = "--- a/a.py\n+++ b/a.py\n-x = 1\n+x = 2\n"
+    bad = [att(f"b{i}", calls=[("str_replace_editor", {"path": "a"}), ("bash", "{not json"), EDIT],
+               results=["Tool str_replace_editor not found", "error: arguments are not valid JSON", "ok"])
+           for i in range(3)]
+    loop = att("loop", calls=[("bash", {"command": "pytest -x"})] * 4 + [EDIT])
+    signals = [
+        D.Signals(attempts=bad),
+        D.Signals(attempts=[att(f"m{i}", end="max_steps", calls=[EDIT]) for i in range(2)]),
+        D.Signals(version="v1", base=scores(30, 40), scores=scores(10, 40)),
+        D.Signals(attempts=[att(patch=p, passed=True, calls=[EDIT]), att(patch=p, passed=False, calls=[EDIT])]),
+        D.Signals(train={"state": "failed", "error": "worker preempted"}),
+        D.Signals(attempts=[loop]),
+    ]
+    seen = set()
+    for s in signals:
+        for f in D.diagnose(s):
+            assert f.next_step.startswith("Levers:"), (f.rule, f.next_step)
+            seen.add(f.rule)
+    assert {"format_mismatch", "max_steps", "regressed", "flaky_tests", "job_failed", "trajectory_patterns"} <= seen
+    out = D.report(D.diagnose(signals[2]), {})
+    assert "not a recommendation" in out["order"] and out["next_change"] == out["findings"][0]["next_step"]
 
 
 # ---------------------------------------------------------------------- 4. data, 5. overfit, 6. noise
@@ -275,14 +374,5 @@ def test_run_doctor_reads_a_chats_jobs_and_attempts(tmp_path, monkeypatch):
     assert out["looked_at"]["attempts"] == 3 and out["looked_at"]["version"] == "v1"
     found = [f["rule"] for f in out["findings"]]
     assert found[0] == "setup_broken" and "out_of_tokens" in found and "within_noise" in found
-    assert out["next_change"].startswith("Fix the serving")
+    assert out["next_change"].startswith("Levers:")
     assert "run_doctor" in {t.name for t in train.tools()}
-
-
-def test_a_version_that_is_not_better_points_to_the_doctor_first(monkeypatch):
-    from opentrain.kernel.tools import train
-    from opentrain.web import api
-
-    monkeypatch.setattr(api, "version_scores", lambda state, v: {"t1": {"passed": True}})
-    msg = train._next_after_score(None, "v1", {"per_task": [{"task_id": "t1", "passed": False}]})
-    assert msg.index("run_doctor") < msg.index("recipe_design")

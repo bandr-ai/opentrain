@@ -135,8 +135,7 @@ def measure_dataset(ctx: ToolContext, name: str, max_tokens: int | None = None, 
     one = _bounded(_grader(ctx, spec), GRADE_SECONDS)
     picked = labelled[:max(1, min(int(sample), MAX_SAMPLE))]
     if one is None:
-        out["controls"] = (f"not run: the {spec.get('type')} grader calls a model, so each grade costs; grade a few "
-                           "answers by hand with data grade if it matters")
+        out["controls"] = (f"not run: the {spec.get('type')} grader calls a model, so each grade costs")
     elif not picked:
         out["controls"] = "no row has a reference answer to check against"
     else:

@@ -18,10 +18,11 @@ a few themes the person recognises.
    from the correction). "Uses the old auth API instead of `auth/v2`" beats "API misuse".
 2. Open a few moments with `traces show trace=… request=…` when the line is ambiguous: read what
    the agent did right before the correction.
-3. Next batch (`offset`). Merge, split or drop themes as evidence arrives. Stop when a full batch
-   changes nothing, or after about 200 moments.
-4. Keep themes that recur (3+ moments you read as real, or 2 with an explicit correction). Leave out one-offs and
-   moments about the environment (network down, missing credentials): no training fixes those.
+3. Next batch (`offset`). Merge, split or drop themes as evidence arrives. A full batch that changes
+   nothing is a sign the themes have settled; how far to read is your call.
+4. Count each theme: moments you read as real, how many carry an explicit correction, and in how many
+   sessions. A one-off is weak evidence; moments about the environment (network down, missing credentials)
+   are not something training fixes.
    A keyword "pushback" is often just how the person talks (casual swearing, "nah" to a question):
    judge it against their usual tone and count only real disagreement.
 5. Sort each theme. **Trainable**: how the model does the work (scope beyond the request, the
@@ -33,9 +34,9 @@ a few themes the person recognises.
    evidence (`trace:request` ids; the sessions count is the distinct traces in it), `trainable` (true/false) and the fix: for a trainable one, what
    data teaches it (the corrected continuation as the target, repair tasks from the failing
    checks, held-out tasks from the same repo); for a rule, the rule.
-7. Do not ask the person about the themes. `data card` shows them as evidence. A trainable theme
-   seen in 5+ sessions goes in (`traces themes_choose`), said in a line. The default goal stays their
-   routine work, cheaper.
+7. `data card` shows the themes as evidence, with their counts and shares of sessions. Which trainable
+   themes go in (`traces themes_choose`) is your call from those counts, said in a line; the person can
+   change it. The default goal stays their routine work, cheaper.
 
 ## Honesty
 

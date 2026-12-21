@@ -15,22 +15,24 @@ skill result printed. `read` the one the moment needs; each cites its sources:
 | `references/recipes.md` | choosing or changing settings: LoRA rank, learning rate, epochs, batch, max tokens; what our own runs measured |
 | `references/students.md` | picking the student: sizes, where each trains, context, price |
 | `references/eval.md` | before claiming anything: sealed split rules, intervals at a given N, regressions, a general-skill check |
-| `references/debug.md` | a run ended short: broken vs weak, mapped to `eval doctor` findings and their fixes |
+| `references/debug.md` | a run ended short: broken vs weak, mapped to `eval doctor` findings and the options for each |
 
 ## Mindset
 
 - **Own the loop.** Data, recipe, launch, watching, scoring, the next change: all yours. Never assume a
   run worked because it ended, or a setting is right because it is the default.
 - **Eval first.** Before any training spend, know the sealed set that measures the goal and how many
-  tasks it holds. Under ~15 sealed tasks no gain can be told from luck; mine more first.
+  tasks it holds. N sets the smallest gain it can show (`references/eval.md` has the table); weigh that
+  against the gain you expect before spending.
 - **Baseline before training.** Score the untrained student on the sealed set. A gain is only ever measured against this number, on the same tasks.
-- **Smoke runs.** Three tasks, one attempt each, cents: shows the model serves, the box builds, the
-  tests grade, the attempts edit files. Most failed runs failed at one of these.
+- **Smoke runs.** A few tasks, one attempt each: shows the model serves, the box builds, the tests grade,
+  the attempts edit files, and how long an attempt takes against its limit at this load (`jobs status`:
+  `attempts`, `server`). Most failed runs failed at one of these.
 - **Know what each run tests.** Before it starts, write what should move and how you will know (`recipe set`).
   A run that changes one thing says what that thing did; one that changes several cannot tell which change
   helped: say so.
 - **Watch every run.** After launch: did it start, are the first steps sane (loss falling, not NaN, the
-  example count and settings you meant)? After it ends: `eval doctor`, then read attempts
+  example count and settings you meant)? After it ends: `eval doctor` and the attempts themselves
   (`tasks attempt`). Numbers say whether to look; trajectories say why (skill train/trajectory-audit).
 - **Skeptical both ways.** A jump of a few tasks is usually noise; so is a drop. A surprising win gets
   the same scrutiny as a loss: contamination, a verifier that passes too much, a changed eval setting.
@@ -38,8 +40,9 @@ skill result printed. `read` the one the moment needs; each cites its sources:
 
 ## The training ladder (coding agents)
 
-Each rung needs more verified tasks, more compute, and a
-student that already does something right. Numbers are the papers' own, on SWE-bench Verified.
+Rungs are options, not a sequence: any one can come first or be skipped, and each is scored on its own.
+Further down the table tends to need more verified tasks, more compute, and a student that already does
+something right. Numbers are the papers' own, on SWE-bench Verified.
 
 | Rung | Learns from | Needs | Evidence |
 | --- | --- | --- | --- |
@@ -83,8 +86,8 @@ What this means here:
   shares and data diagnostics before `run train`; the data card names each source, share and provider terms. Public
   data fills volume; the person's own data carries their repos and style. The R2E-Gym curve: a 14B student plateaued near 800 trajectories, 32B kept improving to 3,200.
 - **Rung 2** learns from the student itself:
-  `run sample` with `teacher` = the SFT version, n 4 on training tasks; `run build` keeps the shortest
-  pass per task; `run train`. Call it "a reinforcement round (keep what passes)", not GRPO. SWE-Gym's
+  `run sample` with `teacher` the current version (the base works too: plain rejection sampling), on training
+  tasks; `run build` keeps the shortest pass per task; `run train`. Call it "a reinforcement round (keep what passes)", not GRPO. SWE-Gym's
   negative result is why it is a separate, scored run and never assumed to help.
 - **Rung 4 is blocks you drive, not a loop that runs for you.** `run sample` makes a batch of the
   model's own attempts (its result names the tasks that came out both passing and failing); `run rl
@@ -137,14 +140,14 @@ to move it.
 
 ## When a run ends short
 
-`eval doctor` first; it names the most likely cause with evidence and one next change. Broken (setup,
-format, budget (tokens, turns or steps), infrastructure, flaky verifier) means fix and re-run the same step; spend nothing new.
-Weak (noise, overfit, data) means change what the evidence points at. `references/debug.md` maps every finding to what
-it looks like and the fix. Only a weak run that is not noise goes back to `recipe design` with `tried`, which reads what others did.
+`eval doctor` reads what was recorded and names likely causes with their evidence. Broken (setup, format,
+budget (tokens, turns or steps), infrastructure, flaky verifier): nothing about the model was measured, so new
+spend on top of it measures nothing either; fix and re-run the same step. Weak (overfit, data): change what the
+evidence points at. Noise: the gap is inside the interval at this N. `references/debug.md` maps each finding to
+what it looks like and the options. `recipe design` with `tried` reads what others did after a weak run.
 
 ## Never
 
 - Train on, read or paraphrase sealed tasks; claim a gain the sealed set did not show.
 - Compare runs scored with different settings (max tokens, steps, thinking, scaffold, task set).
 - Call keep-what-passes "RL" or "GRPO", or promise a paper's gain on the person's repos.
-- Climb a rung before the one below has been scored.

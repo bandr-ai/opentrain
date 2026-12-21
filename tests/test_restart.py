@@ -144,3 +144,15 @@ def test_status_says_which_code_runs_and_when_it_is_stale(monkeypatch):
     monkeypatch.setattr(train, "_LOADED", 0.0)  # every file is newer than the code that runs
     out = train.server_code()
     assert out["restart_needed"] and out["edited_since_start"]
+
+
+def test_status_names_the_running_code_only_on_opentrain_itself(monkeypatch, tmp_path):
+    """Install path, branch and dirty files are OpenTrain's internals: a training chat is not told them."""
+    from opentrain.kernel.tools import paths, train
+
+    monkeypatch.setattr(train, "_chat_goal", lambda ctx: None)
+    monkeypatch.setattr(train, "project_status", lambda project, sid=None: {})
+    ctx = SimpleNamespace(project=SimpleNamespace(directory=tmp_path), session_id="s")
+    assert "server" not in train.status(ctx)
+    monkeypatch.setattr(paths, "is_opentrain", lambda project: True)
+    assert train.status(ctx)["server"]["code"].endswith("opentrain")

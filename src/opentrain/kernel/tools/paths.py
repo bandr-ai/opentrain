@@ -42,8 +42,7 @@ def sealed(project: Any, p: Path) -> bool:
 
 
 OWN_SOURCE = ("OpenTrain's own code is read-only from here: an edit would change the installed tool for every "
-              "project. Read it as you need; to change what a run does, write your own script and run it with `run "
-              "command`, or a recipe setting. If OpenTrain itself is wrong, `status report` what you saw.")
+              "project.")
 
 
 def own_source() -> list[str]:

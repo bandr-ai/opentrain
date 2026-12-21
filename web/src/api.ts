@@ -301,7 +301,7 @@ export type PlanStep = {
   cost_source?: "estimate" | "modal" | null;
   result?: string | null;
   error?: string | null;
-  /** The decision rule written before the step ran: what each kind of result leads to next. */
+  /** What the agent expected, before the step ran, to do after each kind of result: a note, not a rule. */
   then?: { if: string; next: string }[];
   started?: number | null;
   ended?: number | null;

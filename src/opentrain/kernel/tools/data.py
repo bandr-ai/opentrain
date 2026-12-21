@@ -49,6 +49,14 @@ def _tf(ctx: ToolContext):
     return trainfile.for_chat(ctx.project, getattr(ctx, "session_id", None))
 
 
+def _base_model(ctx: ToolContext) -> str | None:
+    """The chat's base model, or None when no Trainfile names one."""
+    try:
+        return _tf(ctx).base_model or None
+    except Exception:  # noqa: BLE001 - no Trainfile: no model is the base
+        return None
+
+
 def _engine_model(ctx: ToolContext) -> str:
     s = ctx.project.session(ctx.session_id)
     from opentrain.kernel.engines import default_model
@@ -330,8 +338,6 @@ async def dataset_import(ctx: ToolContext, name: str, path: str | None = None, h
         hint = suggest_grader(_ds(ctx).rows(name))
         if hint:
             out["suggested_grader"] = hint
-    out["next"] = ("dataset_show to check the rows, dataset_edit with a grader to say how answers are checked "
-                   "(see suggested_grader), then dataset_eval for a baseline")
     return out
 
 
@@ -547,9 +553,6 @@ def _scorer_check(ctx: ToolContext, name: str, spec: dict[str, Any]) -> dict[str
 def dataset_label(ctx: ToolContext, name: str, teacher: str | None = None, only_missing: bool = True,
                   limit: int = 500, parallel: int = 4) -> ToolResult:
     """Fill reference answers on training rows with a teacher model (distillation), several rows at a time."""
-    from opentrain.kernel.tools.train import after_recipe
-
-    after_recipe(ctx, "labelling training rows with a teacher")
     from opentrain.data.datasets import prompt_of, reference_of, with_system
     from opentrain.data.generate import run_parallel
     from opentrain.kernel.complete import complete
@@ -626,10 +629,6 @@ def dataset_generate(ctx: ToolContext, into: str, instruction: str, mode: str = 
                         "it from what you found works for this kind of task")
     if not 0 <= float(heldout) <= 1:
         raise ToolError("heldout is a fraction from 0 to 1")
-    if float(heldout) < 1:  # training rows follow the recipe; evaluation rows (heldout=1) are written first
-        from opentrain.kernel.tools.train import after_recipe
-
-        after_recipe(ctx, "generating training rows with a teacher")
     ds = _ds(ctx)
     src_rows: list[dict[str, Any]] = []
     src_meta: dict[str, Any] = {}
@@ -747,7 +746,7 @@ def dataset_generate(ctx: ToolContext, into: str, instruction: str, mode: str = 
         ctx.session_id, "label", f"generate {into} with {model}", work,
         summarize=lambda r: f"{r['rows_added']} rows into {r['into']} from {r['calls']} {r['teacher']} calls "
                             f"({r['failed']} failed, {r['unparsed']} gave no rows, {r['duplicates']} duplicates), "
-                            f"${r['cost_usd']:.2f}. Read some with data show before training on them.")
+                            f"${r['cost_usd']:.2f}.")
     _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} ({len(requests)} {model} calls into {into}). You will get a system "
                       "reminder when it ends.", title=f"generate {into}", metadata={"job_id": job["id"]})
@@ -908,11 +907,10 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                   cancelled=lambda: job.cancel_event.is_set(), session_id=ctx.session_id, serve_gpus=sg)
         out = {"eval": rec["id"], "model": model, "dataset": name, "split": split, **rec["summary"]}
         _facts(state, rec, trained, out)
-        from opentrain.evals.datasets import against_previous
+        from opentrain.evals.datasets import paired_with_others
 
-        compared = against_previous(state, rec)  # conditions and noise against the last other model here
-        if compared:
-            out["compared"] = compared
+        if found := paired_with_others(state, rec, _base_model(ctx)):  # every other model scored on these rows
+            out["compared"] = found
         check = _scorer_check(ctx, name, meta.get("grader") or {"type": "judge"})
         if check:
             out["scorer_check"] = check
@@ -921,7 +919,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
         return out
 
     def summary(r: Any) -> str:
-        from opentrain.evals.datasets import groups_line
+        from opentrain.evals.datasets import groups_line, paired_said
         from opentrain.evals.overlap import provenance_said, said
 
         before = r.get("scored_before") or {}
@@ -933,7 +931,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                 + (f" Before this eval these held-out rows were scored in {before['evals']} held-out evals, under "
                    + "; ".join(before["graders"]) + "." if before.get("evals") else "")
                 + said(r.get("overlap")) + provenance_said(r.get("provenance"))
-                + (f" {r['compared']}" if r.get("compared") else "")
+                + (f" {paired_said(r['compared'])}" if r.get("compared") else "")
                 + (" Grader on variants of the reference: " + ", ".join(f"{k} {v}" for k, v in r["scorer_check"].items())
                    + " (whether case or spacing should count is the task's rule)." if r.get("scorer_check") else ""))
 
@@ -946,7 +944,7 @@ def dataset_eval(ctx: ToolContext, name: str, model: str, limit: int | None = No
                                                     "settings": now, "eval_hash": admitted.get("heldout_sha")})
     _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (evaluating {model} on {name}, {split}). You will get a system "
-                      "reminder with the score when it ends. Do not poll." + (f" {seen_controls}." if seen_controls
+                      "reminder with the score when it ends." + (f" {seen_controls}." if seen_controls
                                                                              else ""), title=f"eval {model}",
                       metadata={"job_id": job["id"]})
 
@@ -1133,7 +1131,7 @@ def _final(ctx: ToolContext, name: str, pick: str, test: dict[str, Any], base: l
     _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (the final slice of {name}: {', '.join(bases)} and your "
                       f"pick{'s' if len(chosen) > 1 else ''} {', '.join(chosen)}). You will get a system reminder "
-                      "with the scores when it ends. Do not poll.", title=f"final {pick}",
+                      "with the scores when it ends.", title=f"final {pick}",
                       metadata={"job_id": job["id"]})
 
 
@@ -1230,13 +1228,22 @@ def _predicted(ctx: ToolContext, name: str, label: str, split: str, predictions:
         rec = frozen.score_predictions(state, directory, name, answers, which=split, label=label,
                                        untrained=untrained, source=source, judge_model=judge, meter=meter,
                                        session_id=ctx.session_id)
+        from opentrain.evals.candidates import from_eval
+
+        from_eval(state, rec, directory)  # a model folder a job wrote, named as this eval's model: its score
+        from opentrain.evals.datasets import paired_with_others
+
         return {"eval": rec["id"], "model": label, "dataset": name, "split": split, **rec["summary"],
-                "failed_ids": [r["id"] for r in rec["rows"] if r["passed"] is False][:40]}
+                "failed_ids": [r["id"] for r in rec["rows"] if r["passed"] is False][:40],
+                **({"compared": found} if (found := paired_with_others(state, rec, _base_model(ctx))) else {})}
 
     def summary(r: Any) -> str:
+        from opentrain.evals.datasets import paired_said
+
         return (f"{r['model']} on {r['dataset']} ({r['split']}, predictions): mean score {r['mean_score']:.3f}, "
                 f"{r['passed']}/{r['graded']} passed, {r['missing']} rows had no prediction (counted wrong), "
-                f"{r['extra_ids']} ids not in the set. Eval id {r['eval']}; `eval results eval_id=` shows each row.")
+                f"{r['extra_ids']} ids not in the set. Eval id {r['eval']}; `eval results eval_id=` shows each row."
+                + (f" {paired_said(r['compared'])}" if r.get("compared") else ""))
 
     job = ctx.project.services["jobs"].start_local(ctx.session_id, "eval", f"score {label} on {name}", work,
                                                    summarize=summary)
@@ -1350,7 +1357,8 @@ def evals_list(ctx: ToolContext, dataset: str | None = None, eval_id: str | None
         from opentrain.evals.datasets import answers
 
         rec = _err(get)(ctx.project.state, eval_id)
-        out = {k: rec[k] for k in ("id", "dataset", "target", "split", "summary", "overlap") if k in rec}
+        out = {k: rec[k] for k in ("id", "dataset", "target", "split", "summary", "overlap", "compared")
+               if k in rec}
         if rec["split"] == "heldout":  # aggregate only: which held-out rows pass is part of the seal
             out["rows"] = "held-out rows are sealed: only the summary is shown"
         else:  # training rows are yours to read: show each answer next to its score
@@ -1815,11 +1823,8 @@ async def dataset_search(ctx: ToolContext, query: str | None = None, queries: li
         elif not isinstance(res, list):
             out[name] = res
     out["candidates"] = await asyncio.to_thread(rank_candidates, qs[:4], found, limit)
-    out["next"] = ("`data peek` the promising ones (hf=, where query/where look inside the rows; or kaggle=), then "
-                   "`data import` a small slice (limit 200) to look at")
     if "github" in wanted:
-        out["next"] += ("; for a GitHub repo, webfetch its README to find the data files, download one into the "
-                        "project and `data import` path=")
+        out["note"] = "A GitHub repo is not imported by id: its data files import from a local copy (`data import` path=)."
     return out
 
 
@@ -2321,9 +2326,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
 
     def summary(res: Any) -> str:
         return (f"Prompt version {res['version']} ({res['candidates']} candidates, validation on training rows "
-                f"{res['seed_val_score']} -> {res['val_score']}, ${res['cost_usd']:.2f}). Next: dataset_eval {name} "
-                f"with model {res['version']} on the held-out rows, then dataset_promote {res['version']}; "
-                "any training run is then gated against it.")
+                f"{res['seed_val_score']} -> {res['val_score']}, ${res['cost_usd']:.2f}).")
 
     try:
         job = ctx.project.services["jobs"].start_local(ctx.session_id, "train", f"prompt on {name}", work,
@@ -2334,14 +2337,14 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
     ctx.project.store.update("job", job["id"], {"dataset": name, "method": "prompt", "recipe": {**r, "extra": x}})
     _plan_link(ctx, step, job)
     return ToolResult(f"Started job {job['id']} (GEPA prompt optimization on {name}'s training rows, ~"
-                      f"${est['usd']:.2f}). You will get a system reminder when it ends. Do not poll.",
+                      f"${est['usd']:.2f}). You will get a system reminder when it ends.",
                       title=f"prompt on {name}", metadata={"job_id": job["id"]})
 
 
 def prompt_version(ctx: ToolContext, model: str, system: str | None = None, path: str | None = None,
                    dataset: str | None = None) -> Any:
     """A version that is ``model`` with a hand-written system prompt (or a file such as the repo's CLAUDE.md):
-    the cheap baseline every training run must beat. No GEPA, nothing spent."""
+    a baseline. No GEPA, nothing spent."""
     from opentrain.evals.registry import Registry, RegistryError
 
     if bool(system) == bool(path):
@@ -2516,8 +2519,8 @@ def judged_elsewhere(state: Path, v: Any, on: str,
 def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = "",
                      rule: Any = None, on: str | None = None) -> dict[str, Any] | None:
     """The dataset gate for version ``v``, the one rule the agent and the web app both promote by: it must beat
-    the baseline (``baseline``, else what is live, else the best prompt-only version), what is live whatever
-    baseline was named, and, when it was trained, the best prompt-only version too. Records the verdict and
+    the baseline (``baseline``, else what is live, else the best prompt-only version), and what is live whatever
+    baseline was named. A trained version's comparison with the best prompt-only version is reported, not gated. Records the verdict and
     promotes a pass. None when there is nothing to compare with.
 
     ``on``: judge on another dataset's held-out rows (a separate evaluation set the person brought) instead of
@@ -2557,12 +2560,9 @@ def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = 
         if not b2["promote"]:
             d["promote"] = False
             d["reasons"] = [*d["reasons"], f"does not beat the live {live}: " + "; ".join(b2["reasons"])]
-    if bar and bar != base:  # training must beat the best prompt-only version too, not just the bare base
+    if bar and bar != base:  # a fact for the agent: a trained model can be worth it at the prompt's score
         b2 = decide(state, judged, v.version, bar, rule=rule, scan=scan, exclude=out)
         d["prompt_bar"] = {"version": bar, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
-        if not b2["promote"]:
-            d["promote"] = False
-            d["reasons"] = [*d["reasons"], f"does not beat the prompt-only {bar}: " + "; ".join(b2["reasons"])]
     reg.record_gate(v.version, "promoted" if d["promote"] else "rejected: " + "; ".join(d["reasons"]), d)
     if d["promote"]:
         reg.promote(v.version, f"beat {base} on {judged}: {d['candidate_score']} vs {d['baseline_score']}{where}")
@@ -2797,7 +2797,7 @@ def tools() -> list[Tool]:
              "description": {"type": "string"}, "system": {"type": "string"}}, ["name"]),
           dataset_import, permission=lambda a: [("import", a["path"])] if a.get("path") else [], changes_state=True),
         T("dataset_add", "Add rows you wrote or generated: objects with 'messages' (chat) or prompt and completion. "
-          "Use this to build a dataset from the user's description, from documents, or from examples they paste.",
+          "Rows can come from the user's description, from documents, or from examples they paste.",
           S({"name": {"type": "string"}, "rows": {"type": "array", "items": obj},
              "description": {"type": "string"}, "system": {"type": "string"},
              "heldout": {"type": "number", "description": "share sealed for evaluation (default: the Trainfile's); "
@@ -2855,10 +2855,9 @@ def tools() -> list[Tool]:
           dataset_generate, permission=lambda a: [], changes_state=True),  # paid teachers are a plan step, checked inside
         T("dataset_eval", "Job: run a model (provider/model, or a trained version like v3) on a dataset's held-out "
           "rows and grade every answer, at most 3 held-out evals per model and dataset. Held-out results are "
-          "aggregate only (no row ids, no content). Use it for the baseline before training and "
-          "for every new version; the gate uses each model's first full held-out eval. split=train is a quick look you may read: limit "
+          "aggregate only (no row ids, no content). The gate uses each model's first full held-out eval. split=train is a quick look you may read: limit "
           "samples across the set, ids picks rows (e.g. a batch you just added), and evals eval_id= shows "
-          "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing, and a surprising win gets the same checks as a loss. "
+          "each answer. Score versions on the same tasks with the same settings, or the comparison means nothing; ungraded attempts (infrastructure) are not the model failing. "
           "An open model on Modal (modal/<id>, a version trained there or registered with ship register) answers "
           "every row in one batch on a Modal GPU (vLLM loaded once); batched=false sends rows to its server one "
           "request each instead. A server that stops answering fails the job at k/n rows instead of hanging. "
@@ -2912,14 +2911,13 @@ def tools() -> list[Tool]:
           S({"dataset": {"type": "string"}, "eval_id": {"type": "string"}}), evals_list, verbatim=True),
         T("data_check", "Job: a separate model call samples rows of a training set (a dataset, or a JSONL file "
           "of yours) and judges whether each answer or label is correct for its input. The result is recorded "
-          "and shown in the report; it decides nothing: train either way.",
+          "and shown in the report; it decides nothing.",
           S({"name": {"type": "string"}, "path": {"type": "string"},
              "n": {"type": "integer", "description": "rows sampled (default 20, at most 200)"},
              "model": {"type": "string", "description": "the checker (default: the chat's judge model)"}}),
           data_check, permission=lambda a: []),
         T("dataset_grade", "Grade an answer you give with the dataset's grader, against a training row "
-          "(row_id) or a prompt and reference. Check a grader or a reward on controls before spending: the "
-          "reference should pass; an empty, off-task or stuffed answer should not.",
+          "(row_id) or a prompt and reference.",
           S({"name": {"type": "string"}, "answer": {"type": "string"}, "row_id": {"type": "string"},
              "prompt": {"type": "string"}, "reference": {"type": "string"}}, ["name", "answer"]), dataset_grade),
         T("model_try", "Ask one model one prompt and see its answer (a version like v3, or provider/model).",
@@ -2933,22 +2931,21 @@ def tools() -> list[Tool]:
           "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). The training "
           "set is built through this run's data recipe (recipe set data={recipe}; default: the clean preset) and the "
           "result says what each step dropped and the recipe's hash. Checks held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess. "
-          "`run ladder` runs several methods. "
-          "Refused before the chat has a designed recipe (`recipe design`).",
+          "`run ladder` runs several methods.",
           S({"name": {"type": "string"}, "method": {"type": "string", "enum": ["prompt", "sft", "rejection", "opd", "rl"]},
              "epochs": {"type": "integer"}, "lora_rank": {"type": "integer"}, "learning_rate": {"type": "number"},
              "settings": obj, "smoke": {"type": "boolean", "description": "about 5 steps on the same GPU, batch "
-                                        "and sequence length first; needed after two failed runs"}},
+                                        "and sequence length"}},
             ["name"]), dataset_train, permission=lambda a: []),
         T("prompt_version", "A version that is a model with a hand-written system prompt (system), or a file such as "
-          "the repo's CLAUDE.md (path): a baseline training must beat. model: a target (modal/<base>), "
+          "the repo's CLAUDE.md (path), as a baseline. model: a target (modal/<base>), "
           "'base' (the coding base model) or a version. Scored, gated and served like any version; spends nothing.",
           S({"model": {"type": "string"}, "system": {"type": "string"}, "path": {"type": "string"},
              "dataset": {"type": "string"}}, ["model"]), prompt_version,
           permission=lambda a: [("read", a["path"])] if a.get("path") else [], changes_state=True),
         T("dataset_promote", "The gate for a version trained on a dataset, which decides whether it ships. It must beat the baseline (what is live, or "
-          "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them; a "
-          "trained version must also beat the best prompt version. Records the run in the recipe ledger. on: judge "
+          "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them; the "
+          "result also gives how it compares with the best prompt version. Records the run in the recipe ledger. on: judge "
           "on another dataset's held-out rows (your own evaluation set) when they share nothing with what the "
           "version was trained on; by default the training dataset's own, or the one other you evaluated it on. "
           "The version you ship is trained on everything you held out only to choose the recipe (your own dev slice "

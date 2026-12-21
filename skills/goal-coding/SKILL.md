@@ -71,19 +71,21 @@ overview never authorizes training.
 - `tasks from_history` and `tasks mine` (`include_repairable` true), as jobs, one after the other. The
   tests decide every task (reference passes, doing nothing fails; skip reasons: skill data/mine). Do not
   pass `rewrite` unless they agreed to send commit diffs to Claude.
-- One line: the personal eval's verdict (sealed items per track, the interval a score carries). A
-  track is trustworthy at 50 sealed items; under 15 a difference on it can be luck. Short of it, read the
-  `rejections` first: environment and reference failures are usually the machine (a missing tool, the
-  wrong runner), fixed per repo with `tasks repo_env` and then mined again; only then raise `limit` (mining
-  again reaches older commits) or `max_lines`.
+- One line: the personal eval's state (sealed items per track, the interval a score carries). How wide
+  the interval is, and so what gain a track can show, depends on its N (post-train references/eval.md has
+  the table); whether that is enough for the gain you expect is your call. To get more, the `rejections` say
+  why tasks were dropped: environment and reference failures are often the machine (a missing tool, the
+  wrong runner), fixed per repo with `tasks repo_env` and then mined again; raising `limit` (mining
+  again reaches older commits) or `max_lines` is the other lever.
 - `tasks generate` on each repo with tests (Python; TypeScript/JavaScript, Go, Rust and Java in Docker), `limit` 100 to start: bugs its own
-  tests catch, in their code. This is the volume the ladder needs (hundreds of verified training
+  tests catch, in their code. This is training volume (keep-what-passes and RL want hundreds of verified
   tasks); SWE-smith and R2E-Gym found such synthetic tasks train about as well as real ones.
   What each level is and which languages need Docker: references/task-levels.md.
-- `tasks prove` is optional: mining already certified every task on this machine. Use it before
-  scoring in Docker or a cloud environment, so tasks that only pass on the laptop are dropped.
-- While jobs run, read `traces moments` (skill data/diagnose). A trainable theme seen in 5+ sessions goes in
-  (`traces themes_choose`, one line). A rule (commit trailers, a setting) gets a one-line fix, not training.
+- `tasks prove` is optional: mining already certified every task on this machine. Before scoring in
+  Docker or a cloud environment it drops tasks that only pass on the laptop.
+- While jobs run, read `traces moments` (skill data/diagnose). For each theme, say how many sessions show it
+  and its share; which trainable ones go in is your call (`traces themes_choose`, one line). A rule (commit
+  trailers, a setting) is usually a one-line fix rather than training.
 
 ## 3. Student and recipes
 
@@ -106,9 +108,9 @@ Do not require a task smoke test, mining, generated bugs, RFT or RL before that 
 only when requested and there is an uncontaminated sealed set. A mining job does not block a
 separately approved SFT job; the server tracks and snapshots both independently.
 
-For the full base → SFT → RFT → evaluation loop, use the plan below:
-
-`plan set`, one step per paid or long job with its estimate (`recipe estimate`), for example:
+For a fuller loop, `plan set` one step per paid or long job with its estimate (`recipe estimate`). One
+possible plan, not the only order (rejection sampling straight from the base, RL rounds, or a prompt only are
+others; pick from the evidence and say why):
 1. `train` "SFT" (the person's own sessions; needs no tasks and no score),
 2. `sample_base` "Smoke test: base on 3 tasks" (cents: the model serves, boxes build, tests grade),
 3. `eval` "Score the base, bare and with a good prompt" (`run prompt` `model` "base", `path` the repo's
@@ -129,19 +131,26 @@ After they approve, run every step without asking again. A fixed re-run joins th
   The data keeps coding requests only: a question or status check inside a coding session stays as
   context, never as a turn to learn. Check the first log lines (`jobs status`): the example count and
   settings you meant. One line when it ends: steps, loss, cost.
-- **Smoke test**: `run sample`, n 1, 3 training tasks from different repos. If no attempt
-  edited a file, or all ended out_of_tokens or model_error, it is setup: `eval doctor`, fix, smoke again.
-  0 of 3 with real edits is fine for an untrained base.
+- **Smoke test**: `run sample`, n 1, a few training tasks from different repos. Read how each attempt
+  ended (passed, failed, timed_out, out_of_tokens, model_error), its minutes against the attempt limit, and
+  tokens/s with the model server's load (`jobs status`: `attempts`, `server`). Failing tests with real edits
+  is what an untrained base often does. No edits, model errors or out_of_tokens usually point at setup
+  (tool parser, caps). What the server numbers measure: requests running and waiting (how many it works on
+  and how many queue), KV cache in use (room for more context at once), output tokens/s (how fast it answers
+  in total), prefix cache hit rate (how much of each prompt it did not recompute). Read with the attempts'
+  minutes and tokens, they are what you judge timeouts and readiness to scale from (`eval doctor` reads
+  them too).
 - **Base score**: `eval version` `version` "base", while SFT may still run. Pass rate with its interval,
   minutes and dollars per task, next to the history reference. If the base is already good enough, say
   so. A score that sets broken sealed environments aside says how many and why: report it, and score
   every later version on the same tasks.
   The session tracks score the same way: `eval dataset` each personal-* dataset with the same
   model (no container, cents).
-- **Keep-what-passes**: `run sample` with `teacher` the SFT version (v1), n 4, on training tasks;
-  `run build` keeps the shortest pass per task; `run train`. Call it "a reinforcement round (keep what
-  passes)", never GRPO. Tasks passed sometimes are the best data; never-passed ones teach nothing:
-  `tasks attempt` one before blaming the model.
+- **Keep-what-passes**: `run sample` with `teacher` the latest version (or the base), on training
+  tasks; `run build` keeps the shortest pass per task; `run train`. n 4 and one scored round are starting
+  points (post-train references/recipes.md has the trade-offs). Call it "a reinforcement round (keep what
+  passes)", never GRPO. Tasks passed sometimes are the best data; never-passed ones teach nothing: read one
+  (`tasks attempt`) to see whether the task or the model is at fault.
 
 ## 6. Prove and report
 
@@ -152,9 +161,10 @@ work: Z%), cost $C, minutes per task, and whether the gap is outside noise at th
 references/eval.md). Regressed tasks next to fixed ones. `ship propose` if they want it live; the
 gate decides.
 
-Short of the goal: `eval doctor` first (broken, noise or weak: references/debug.md). Broken: fix and
-re-run. Noise: more sealed tasks. Weak: one change (more generated tasks, n 8 in the round, the
-themes-only data, a bigger student), or `recipe design` with `tried` when those are used up.
+Short of the goal: `eval doctor` reads it as broken, noise or weak (references/debug.md). Broken: fix and
+re-run. Noise: more sealed tasks, or a tie stated plainly. Weak: options include more generated tasks, more
+attempts per task in the round, the themes-only data, a bigger student, or `recipe design` with `tried`;
+pick from what the evidence points at and say why.
 
 ## When the person asks something
 
@@ -163,12 +173,11 @@ Then carry on with the plan. A question is not a stop: running jobs keep running
 
 ## When a job fails or is refused
 
-Stop that line of work; jobs that do not depend on it (SFT while a score is refused) keep running. Tell
-the person in plain words what failed, what it means for their goal, and the one decision you need from
-them, then wait for it. A refusal does not change on retry, and a different job is not a fix: do not
-re-mine, re-prove, rebuild data or retry to have something running. Fix and re-run only what the error
-names, and only when the fix is yours to make (a setting, a step order), not theirs (Docker closed, a
-key, a limit they set). Docker not running is theirs: say "start Docker", nothing else.
+Jobs that do not depend on it keep running (SFT while a score is refused). When the cause is yours to fix
+(a setting, a step order, a task environment), fix it and re-run what the error names. Wait only for what
+only the person can give: a key, Docker when you cannot start it, a limit, a decision; then say in plain
+words what failed, what it means for their goal and what you need. A refusal does not change on retry, and a different job is
+not a fix: re-mining, re-proving or rebuilding data just to have something running wastes their time.
 
 ## Never
 

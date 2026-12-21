@@ -101,12 +101,10 @@ def tools() -> list[Tool]:
         T("data_card", "Make (or refresh) the data card: the artifact that shows what the model will learn from. "
           "For imported traces: sources, repos, requests that ended well and are trained, what was left out and why, "
           "tool mix, moments, one example; for a dataset (`dataset`): rows, references, grader, lengths, one "
-          "example. It asks nothing: make it after traces_import or a dataset import, say the one fact that "
-          "matters in a line, and carry on.", S({"dataset": {"type": "string"}}), data_card),
+          "example. It asks nothing.", S({"dataset": {"type": "string"}}), data_card),
         T("eval_comparison", "Make the eval comparison: the artifact that shows whether a version got better than "
           "`before` (default the untrained base) on the held-out tasks. Task by task, regressions first; it asks "
-          "ship / improve the data / roll back. Make it after eval_request for both; link the data card and the "
-          "recipe plan it came from. Its one question is whether to ship; choosing Ship it approves promoting "
+          "ship / improve the data / roll back; `links` link other pages (the data card, the recipe plan). Its one question is whether to ship; choosing Ship it approves promoting "
           "this version, so do not ask again.",
           S({"after": {"type": "string"}, "before": {"type": "string"}, "links": strs}, ["after"]), eval_comparison,
           changes_state=True),
@@ -117,13 +115,11 @@ def tools() -> list[Tool]:
           "A page with a tab shows inside that tab, and making the same kind again in this chat updates it in place: "
           "keep one page per kind and tab current instead of making new ones. Every page lives in one of the four "
           "tabs; left out, the tab follows the kind (data_* in Data, eval_*/score_* in Metrics, run_*/release in "
-          "Runs, the rest in Live). Use it at each milestone: recipe_plan (base model, method stages, "
+          "Runs, the rest in Live). Kinds: recipe_plan (base model, method stages, "
           "settings, trainer, cost and time, which tests gate it; before spending: the one page that asks to "
           "spend, with approves), "
           "run_page (curves as steps and loss, cost so far), release (scores, limits, download and serving), "
-          "cost_ledger, or a new kind when the work needs one. Load the artifact/design skill first: it says how a "
-          "page reads well (summary, one callout, a few numbers, then evidence as charts, tables or side-by-sides). "
-          "Show evidence, not claims. Never put held-out task content or answers in an artifact.",
+          "cost_ledger, or a new kind. The artifact/design skill describes the page layout. Never put held-out task content or answers in an artifact.",
           S({"kind": {"type": "string", "description": "snake_case: recipe_plan, run_page, release, cost_ledger, ..."},
              "tab": {"type": "string", "enum": ["live", "data", "metrics", "runs"],
                      "description": "the chat tab this page belongs in"},

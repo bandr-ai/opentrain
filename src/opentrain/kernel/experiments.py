@@ -18,9 +18,12 @@ def reward_value(value: Any) -> float | None:
     return float(value)
 
 
-def snapshot(tasks: list[str], n: int, *, sealed: bool = False) -> dict[str, Any]:
+def snapshot(tasks: list[str], n: int, *, sealed: bool = False, agent_seconds: float | None = None,
+             concurrent: int | None = None) -> dict[str, Any]:
     now = time.time()
-    return {"version": 1, "sealed": sealed, "revision": 0, "expected": len(tasks) * n,
+    limits = {k: v for k, v in (("agent_seconds", agent_seconds), ("concurrent", concurrent))
+              if type(v) in (int, float) and math.isfinite(v) and v > 0}
+    return {"version": 1, "sealed": sealed, "revision": 0, "expected": len(tasks) * n, **limits,
             "started": now, "last_activity": now, "heartbeat": now,
             "attempts": [{"id": f"queued:{i}:{k}", "task": f"Task {i + 1}" if sealed else task,
                           "attempt": k + 1, "stage": "queued", "since": now, "outcome": "pending"}
@@ -94,6 +97,8 @@ def apply(experiment: dict[str, Any], event: dict[str, Any], task_names: list[st
         return False
     if stage == row["stage"]:
         return False
+    if row["stage"] == "queued":
+        row["began"] = at  # when it left the queue: how long an attempt takes is counted from here
     row.update(stage=stage, since=at, phase=PHASE.get(event["event"]))
     if stage in TERMINAL:
         row.pop("doing", None)
@@ -113,10 +118,18 @@ def _settle(experiment: dict[str, Any], row: dict[str, Any], event: dict[str, An
     reward = reward_value(event.get("reward"))
     trial = Trial(event["task"], reward, error="reported" if event.get("error_type") else None,
                   error_type=event.get("error_type"))
-    before = (row.get("outcome"), row.get("reason"))
+    before = (row.get("outcome"), row.get("reason"), row.get("tokens_in"), row.get("tokens_out"))
     row["outcome"] = "passed" if trial.passed and trial.graded else "failed" if trial.graded else "ungraded"
     row["reason"] = trial.end_reason() if trial.error else "verifier" if reward is not None else "missing_verdict"
-    if before == (row["outcome"], row["reason"]):
+    for key in ("tokens_in", "tokens_out"):  # sizes only, as the hook or the finalized files give them
+        if type(event.get(key)) is int and event[key] >= 0:
+            row[key] = event[key]
+    secs = event.get("seconds")
+    if type(secs) in (int, float) and math.isfinite(secs) and secs >= 0:
+        row["seconds"] = round(float(secs), 1)
+    elif "seconds" not in row and type(row.get("began")) in (int, float) and not event.get("reconcile"):
+        row["seconds"] = round(max(0.0, event["at"] - row["began"]), 1)
+    if before == (row["outcome"], row["reason"], row.get("tokens_in"), row.get("tokens_out")):
         return False
     experiment["last_activity"] = max(experiment["last_activity"], event["at"])
     experiment["revision"] += 1
@@ -150,6 +163,84 @@ def outcome(job: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    v = sorted(values)
+    mid = len(v) // 2
+    return v[mid] if len(v) % 2 else (v[mid - 1] + v[mid]) / 2
+
+
+def summary(experiment: dict[str, Any] | None, now: float | None = None) -> dict[str, Any] | None:
+    """A running or finished batch of attempts as facts: how many finished and how (pass, fail, and each way an
+    attempt ended), how long finished ones took against the attempt limit, their token sizes, how long the running
+    ones have gone, and the model server's latest load. No verdict: what the numbers mean is the agent's call."""
+    if not experiment or not experiment.get("attempts"):
+        return None
+    now = now or time.time()
+    rows = experiment["attempts"]
+    done = [r for r in rows if r.get("stage") == "finished"]
+    c = counts(experiment)
+    out: dict[str, Any] = {"expected": experiment.get("expected", len(rows)), "finished": c["completed"],
+                           "running": c["active"], "queued": c["queued"],
+                           **{k: c[k] for k in ("passed", "failed", "ungraded", "cancelled") if c[k]}}
+    ended: dict[str, int] = {}
+    for r in done:
+        why = r.get("reason") or r.get("outcome") or "unknown"
+        ended[why] = ended.get(why, 0) + 1
+    if ended:
+        out["ended"] = dict(sorted(ended.items(), key=lambda kv: -kv[1]))
+    if experiment.get("agent_seconds"):
+        out["attempt_limit_s"] = experiment["agent_seconds"]
+    if experiment.get("concurrent"):
+        out["at_once"] = experiment["concurrent"]
+    secs = [float(r["seconds"]) for r in done if type(r.get("seconds")) in (int, float)]
+    if secs:
+        out["finished_minutes"] = {"median": round(_median(secs) / 60, 1), "max": round(max(secs) / 60, 1)}
+    for key in ("tokens_in", "tokens_out"):
+        vals = [float(r[key]) for r in done if type(r.get(key)) is int]
+        if vals:
+            out[f"{key}_median"] = int(_median(vals))
+    going = [now - float(r["began"]) for r in rows
+             if r.get("stage") in ("preparing", "solving", "verifying") and type(r.get("began")) in (int, float)]
+    if going:
+        out["running_longest_minutes"] = round(max(going) / 60, 1)
+    if experiment.get("server"):
+        out["server"] = dict(experiment["server"])
+    return out
+
+
+def summary_line(s: dict[str, Any]) -> str:
+    """``summary`` in one or two sentences, for a wake-up."""
+    parts = [f"{s['finished']} of {s['expected']} attempts finished: {s.get('passed', 0)} passed, "
+             f"{s.get('failed', 0)} failed" + (f", {s['ungraded']} ungraded" if s.get("ungraded") else "")]
+    if s.get("ended"):
+        limit = f" (the attempt limit is {int(s['attempt_limit_s'])} s)" if s.get("attempt_limit_s") else ""
+        parts.append("how they ended: " + ", ".join(f"{n} {k}" for k, n in s["ended"].items()) + limit)
+    if fm := s.get("finished_minutes"):
+        size = ""
+        if s.get("tokens_in_median") is not None and s.get("tokens_out_median") is not None:
+            size = f"; median {s['tokens_in_median']:,} tokens in, {s['tokens_out_median']:,} out per attempt"
+        parts.append(f"finished attempts took a median {fm['median']} min (longest {fm['max']}){size}")
+    left = f"{s['running']} running" + (f" (at most {s['at_once']} at once" if s.get("at_once") else "")
+    if s.get("at_once"):
+        left += ")"
+    if s.get("running_longest_minutes") is not None:
+        left += f", the longest for {s['running_longest_minutes']} min so far"
+    parts.append(left + f", {s['queued']} queued")
+    if sv := s.get("server"):
+        load = [f"{sv['running']} requests running" if "running" in sv else "",
+                f"{sv['waiting']} waiting" if "waiting" in sv else "",
+                f"KV cache {round(sv['kv_cache_used'] * 100)}% used" if "kv_cache_used" in sv else "",
+                f"{sv['output_tokens_per_s']:g} output tokens/s" if "output_tokens_per_s" in sv else "",
+                f"{sv['prompt_tokens_per_s']:g} prompt tokens/s" if "prompt_tokens_per_s" in sv else "",
+                f"prefix cache served {round(sv['prefix_cache_hit_rate'] * 100)}% of prompt tokens"
+                if "prefix_cache_hit_rate" in sv else ""]
+        if any(load):
+            parts.append("model server, its own numbers: " + ", ".join(x for x in load if x))
+    return "; ".join(parts) + "."
+
+
 def nothing_graded(job: dict[str, Any]) -> str | None:
     """Why a finished sampling or eval job measured nothing (no attempt got a verdict), or None. Such a job
     fails: "0/0 graded" is not a result about the model."""
@@ -180,9 +271,13 @@ class Observer:
         kind = event.get("event")
         if kind == "begin":
             self.names = event["tasks"]
-            self.data = snapshot(self.names, event["n"], sealed=bool(event.get("sealed")))
+            self.data = snapshot(self.names, event["n"], sealed=bool(event.get("sealed")),
+                                 agent_seconds=event.get("agent_seconds"), concurrent=event.get("concurrent"))
         elif self.data is None:
             return
+        elif kind == "server":  # the model server's own load numbers (serve.load.facts): kept as given
+            self.data["server"] = {k: v for k, v in event.items() if k != "event" and type(v) in (int, float)}
+            self.data["revision"] += 1
         elif kind == "heartbeat":
             self.data["heartbeat"] = time.time()
         elif kind == "settled":

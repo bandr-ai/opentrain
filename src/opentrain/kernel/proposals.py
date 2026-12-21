@@ -183,11 +183,6 @@ async def propose_tool(ctx: ToolContext, title: str, why: str = "", cost_usd: fl
 
     if kind is not None and kind not in KINDS:
         raise ToolError(f"kind is the plan kind of the job this step runs: one of {', '.join(KINDS)}")
-    from opentrain.kernel.tools.train import needs_recipe_first
-
-    trains = [kind or ""] + (["train"] if stage == "train" else [])
-    if why_not := needs_recipe_first(ctx, trains):  # training goes through the recipe and its plan, never one-off
-        raise ToolError(why_not.replace("Not planned", "Not proposed"))
     reply, message = await ps.propose(ctx, {"title": title, "why": why, "cost_usd": cost_usd, "minutes": minutes,
                                             "needs": needs or [], "stage": stage, "dataset": dataset, "kind": kind})
     if reply == "approve":

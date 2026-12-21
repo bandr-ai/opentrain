@@ -24,7 +24,7 @@ def test_every_chat_carries_the_guarantees(tmp_path, monkeypatch):
     for text in (prompt.DEFAULT, prompt.build(_project(tmp_path))):
         for rule in ("TRAINING ON SEALED DATA", "SPENDING BEFORE THE GO-AHEAD", "SHIPPING PAST THE GATE",
                      "REPORTING A NUMBER THAT WAS NOT MEASURED", "never read `.opentrain/heldout/`",
-                     "the gate decides", "Do not poll", "The guards are in code"):
+                     "the gate decides", "The guards are in code"):
             assert rule in text, rule
         assert text.count("spend nothing") + text.count("Spend nothing") >= 2  # restated where it is broken
         assert text.count("held-out") >= 4
@@ -103,10 +103,13 @@ def test_the_facts_are_worked_out_once_per_chat(tmp_path, monkeypatch):
 
 def test_rules_for_the_agents_own_code_and_the_turn_state():
     text = prompt.DEFAULT
-    for rule in ("renamed or removed", "disk is gone when the job ends", "building flash-attention in a job",
-                 "Every value in what you run is real", "`[Now: ...]`", "a forecast, not a limit",
+    for rule in ("disk is gone when the job ends", "Every value in what you run is real", "`[Now: ...]`", "a forecast, not a limit",
                  "check it against the real inputs", "`status report`"):
         assert rule in text, rule
+    for gone in ("renamed or removed", "pin every dependency", "flash-attention", "accumulation steps",
+                 "An error you have not seen", "then run the step again", "Offer another trainer",
+                 "Reuse an existing recipe", "or read the source"):
+        assert gone not in " ".join(text.split()), gone  # a prescription learned from past runs, not a fact
 
 
 def test_the_recipe_gets_the_persons_words_and_the_agents_plan_as_an_idea():
@@ -115,9 +118,7 @@ def test_the_recipe_gets_the_persons_words_and_the_agents_plan_as_an_idea():
     text = " ".join(prompt.DEFAULT.split())
     assert "`recipe design` with the goal and what they said" not in text
     assert "preliminary recipe estimate" not in text  # a price waits for the recipe like training does
-    for rule in ("`recipe design` with the goal and what you checked. It returns at once",
-                 "While it works, run measures of the unchanged base (eval, sample_base, command about: base)",
-                 "training data and training come after it files and follow it",
+    for rule in ("`recipe design` takes the goal and what you checked. It returns at once",
                  "A choice they left open goes in `assumes` with its tradeoff", "price and time from `research price`",
 "undoing it would waste data generation or training",
                  "the options mean substantially different work", "nothing you can check settles it"):

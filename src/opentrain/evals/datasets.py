@@ -1155,24 +1155,101 @@ def _per_row(*recs: dict[str, Any]) -> float | None:
     return total or None
 
 
-def against_previous(state: Path, rec: dict[str, Any]) -> str | None:
-    """How a finished eval compares with the newest eval of another model on the same dataset and split
-    (``compare_paired``), and, when that one was not the untrained model, with the untrained model's newest eval
-    too, so a run of tries is read against where it started. Any task, any model: it reads only the records.
-    These are exploratory reads after each eval; the held-out gate (``decide``) is what promotes."""
-    from opentrain.kernel.complete import is_version
+def is_base(target: Any, base: str | None) -> bool:
+    """Whether an eval's model is the base model ``base`` (as named, or called through a trainer: ``modal/<id>``)."""
+    return bool(base) and isinstance(target, str) and (target == base or target.endswith("/" + str(base)))
 
-    pool = [r for r in _records(state, rec["dataset"]) if r["id"] != rec["id"] and not _cancelled(r)
-            and r.get("split") == rec.get("split") and r.get("target") != rec.get("target")]
-    if not pool:
-        return None
-    prev = pool[0]
-    out = compare_paired(rec, prev)
-    start = next((r for r in pool if not is_version(r.get("target") or "")), None)
-    if start is not None and start["id"] != prev["id"] and is_version(rec.get("target") or ""):
-        out += " " + compare_paired(rec, start, f"the untrained {start['target']} ({start['id']})")
-    tried = len({r["target"] for r in pool if is_version(r.get("target") or "")})
-    if tried >= 3:
-        out += (f" {tried} other versions were read against these rows: the best of many by this read alone "
-                "overstates it, and the held-out gate decides.")
-    return out
+
+def paired_with_others(state: Path, rec: dict[str, Any], base: str | None = None) -> dict[str, list[dict[str, Any]]]:
+    """A finished eval against every other model scored on the same dataset and split (each one's newest eval):
+    ``paired``, where the grader and the rows are the same, on the rows both graded (a row one side could not grade,
+    a crashed grader or an endpoint error, is left out and counted: ``ungraded_here``, ``ungraded_there``), with the
+    paired difference (this eval minus the other), its 95% interval, the rows each way (``stats.paired_test`` at a two-sided 95%) and the other's
+    mean on those rows (``their_mean``), marked ``base`` when the other is the base model ``base``; else
+    ``not_paired`` with what differs. Facts only: no verdict, no pick. Held-out evals give counts, never rows.
+    Kept whole on the eval's own record (``compared``)."""
+    from opentrain.evals.harness.decisions.stats import paired_test
+
+    mine, seen = _graded(rec), set()
+    out: dict[str, list[dict[str, Any]]] = {"paired": [], "not_paired": []}
+    for other in _records(state, rec["dataset"]):
+        if (other["id"] == rec["id"] or _cancelled(other) or other.get("split") != rec.get("split")
+                or other.get("target") == rec.get("target") or other.get("target") in seen):
+            continue
+        seen.add(other.get("target"))
+        theirs = _graded(other)
+        differ = [what for what, same in (
+            ("grader", _same_grader(other.get("grader"), rec.get("grader") or {"type": "judge"})),
+            ("rows", other.get("heldout_sha") == rec.get("heldout_sha")
+             and {r["id"] for r in other.get("rows") or []} == {r["id"] for r in rec.get("rows") or []}),
+            ("rows graded", bool(set(theirs) & set(mine)))) if not same]
+        about = {"against": other.get("target"), "eval": other["id"]}
+        if differ or not mine:
+            out["not_paired"].append({**about, "differs_in": [d if d != "rows graded" else "rows graded (none in common)"
+                                                              for d in differ] or ["rows graded (none)"]})
+            continue
+        ids = sorted(set(mine) & set(theirs))
+        a, b = [mine[i]["score"] for i in ids], [theirs[i]["score"] for i in ids]
+        t, back = paired_test(a, b, chance=0.025), paired_test(b, a, chance=0.025)
+        row = {**about, "rows": t["rows"], "difference": t["gain"], "interval_95": list(t["interval"]),
+               "their_mean": round(sum(b) / len(b), 4), "rows_better": t["fixed"], "rows_worse": t["regressed"],
+               "p_two_sided": round(min(1.0, 2 * min(t["p"], back["p"])), 4),
+               "ungraded_here": len(set(theirs) - set(mine)), "ungraded_there": len(set(mine) - set(theirs)),
+               "test": "exact sign test on the rows that changed" if t["kind"] == "pass/fail"
+                       else "sign-flip permutation test of the mean difference"}
+        if settings(other.get("inference")) != settings(rec.get("inference")):
+            row["settings"] = f"{_describe(settings(rec.get('inference')))} vs {_describe(settings(other.get('inference')))}"
+        if is_base(other.get("target"), base):
+            row["base"] = True
+        out["paired"].append(row)
+    found = {k: v for k, v in out.items() if v}
+    p = _dir(state) / f"{rec['id']}.json"
+    if found and p.is_file():  # the whole list stays on the eval's own record; the finish message shows two
+        try:
+            saved = json.loads(p.read_text())
+            saved["compared"] = found
+            p.write_text(json.dumps(saved, indent=1))
+        except (OSError, ValueError):
+            pass
+    return found
+
+
+def _left_out(p: dict[str, Any]) -> str:
+    """The rows a paired comparison left out because one side did not grade them, if any."""
+    here, there = int(p.get("ungraded_here") or 0), int(p.get("ungraded_there") or 0)
+    parts = [f"{n} row{'s' if n != 1 else ''} ungraded {where}" for n, where in
+             ((here, "here"), (there, f"for {p['against']}")) if n]
+    return f" ({', '.join(parts)}: left out)" if parts else ""
+
+
+def paired_said(found: dict[str, list[dict[str, Any]]]) -> str:
+    """``paired_with_others`` for the eval's finish message: against the base model, if it was paired, and against
+    the other model with the highest mean, picked only among the models paired on every row this eval graded (so
+    each mean in the pick is over the same rows: a mean over a pair's own smaller share of rows never outranks
+    one over all of them); how many more comparisons the eval's record holds."""
+    paired = found.get("paired") or []
+    base = next((p for p in paired if p.get("base")), None)
+    rest = [p for p in paired if p is not base and not p.get("ungraded_there")]
+    top = max(rest, key=lambda p: p["their_mean"] if p.get("their_mean") is not None else float("-inf"), default=None)
+    shown = [p for p in (base, top) if p is not None]
+
+    def one(p: dict[str, Any], what: str) -> str:
+        mean = f", mean {p['their_mean']:.3f}" if p.get("their_mean") is not None else ""
+        return (f"against {what} {p['against']} ({p['eval']}{mean}) {p['difference']:+.3f} "
+                f"[{p['interval_95'][0]:+.3f}, {p['interval_95'][1]:+.3f}] on {p['rows']} rows, {p['rows_better']} "
+                f"better, {p['rows_worse']} worse, two-sided p {p['p_two_sided']:.2f}"
+                + _left_out(p)
+                + (f", answered with {p['settings']}" if p.get("settings") else ""))
+
+    parts = []
+    if shown:
+        parts.append("Paired on these same rows and grader (this minus other, 95% interval): "
+                     + "; ".join(one(p, "the base model" if p is base else "the highest-mean other model")
+                                 for p in shown) + ".")
+    more, unpaired = len(paired) - len(shown), len(found.get("not_paired") or [])
+    counts = [x for x in (f"{more} more paired comparison{'s' if more != 1 else ''}" if more else "",
+                          f"{unpaired} model{'s' if unpaired != 1 else ''} not paired (what differs is listed)"
+                          if unpaired else "") if x]
+    if counts:
+        parts.append(", ".join(counts) + " in the eval's record (`eval results eval_id=` shows `compared`).")
+    return " ".join(parts)

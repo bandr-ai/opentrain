@@ -486,12 +486,11 @@ class _Climb:
         undecided = [r["rung"] for r in res["rungs"] if str(r.get("decision") or "").startswith("undecided")]
         if not w and undecided:
             lines.append(f"No rung beat {self.pm} beyond noise on the dev slice of {len(self.dev)} rows, and "
-                         f"{', '.join(undecided)} came back undecided: the slice is too small to tell, not a sign of no "
-                         "gain. Nothing was scored on the held-out rows. Add training rows or pass a larger dev_rows "
-                         "before reading this as a failure.")
+                         f"{', '.join(undecided)} came back undecided: this slice cannot tell them apart. Nothing was "
+                         "scored on the held-out rows.")
         elif not w:
             lines.append(f"No rung beat {self.pm} beyond noise on the dev slice, so nothing was scored on the held-out "
-                         "rows. Run `eval doctor`, or `recipe design` with `tried` before another rung.")
+                         "rows.")
         elif h.get("error"):
             lines.append(f"Winner {w['version']} ({w['rung']}); its {'practice' if h.get('practice') else 'held-out'} "
                          f"eval failed: {h['error']}")
@@ -503,7 +502,7 @@ class _Climb:
         else:
             lines.append(f"Winner {w['version']} ({w['rung']}, dev {w['dev_score']:.3f}); held-out {h['candidate_score']} "
                          f"against {self.pm} at {h['baseline_score']}: the gate would "
-                         + ("pass. Next: `ship promote` " + w["version"] + f" with baseline {self.pm}."
+                         + ("pass; `ship promote` " + w["version"] + f" with baseline {self.pm} ships it."
                             if h["gate_would_pass"] else "refuse it: " + "; ".join(h["reasons"])))
         return "\n".join(lines)
 

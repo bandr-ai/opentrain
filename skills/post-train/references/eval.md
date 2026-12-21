@@ -16,7 +16,8 @@ say matches what it finds.
   are left out by `run build`; the decontaminate filter drops near-copies. A surprising win checks
   this first.
 - Score base and trained the same way: same tasks, same `where` (pi in each task's container), same
-  token and step caps, thinking off on both. A difference in setting is a difference in score.
+  token, step and time caps, the same thinking setting on both (off by default). A difference in setting
+  is a difference in score.
 - Environments drift: `tasks lint` (local) or `tasks prove` (containers) before trusting an eval that
   follows a long gap or a dependency change.
 
@@ -36,7 +37,7 @@ A base passing about 30% of the sealed set:
 
 | Sealed tasks | Passed | Interval | Reads as |
 | --- | --- | --- | --- |
-| 15 | 4 (27%) | 11% to 52% | a rough read only; the data/mine floor |
+| 15 | 4 (27%) | 11% to 52% | a rough read only |
 | 20 | 6 (30%) | 15% to 52% | still rough |
 | 40 | 12 (30%) | 18% to 45% | big changes visible |
 | 100 | 30 (30%) | 22% to 40% | a ten-point change starts to show |

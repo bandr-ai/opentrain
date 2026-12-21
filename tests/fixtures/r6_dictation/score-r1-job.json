@@ -1,0 +1,17 @@
+{
+ "id": "job_000Xiwut2r1ETAHWFyf0ILxe7e",
+ "kind": "command",
+ "title": "Score fine-tuned Nano r1 on all eval sets (Mac)",
+ "command": "source .venv/bin/activate && export HF_HOME=$PWD/.hf && for set in ts_test va ls syn_eval; do python scripts/bench.py cohere models/nano-dev-r1 data/$set.json 100000 results/r1_$set.json 2>&1 | grep '^{'; done",
+ "state": "succeeded",
+ "workdir": "<the agent's project folder>",
+ "time": {
+  "created": 1797734633.168354,
+  "ended": 1797734710.099909,
+  "started": 1797734633.168354
+ },
+ "result": {
+  "exit": 0,
+  "seconds": 75.9
+ }
+}

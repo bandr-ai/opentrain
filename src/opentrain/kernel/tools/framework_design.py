@@ -115,8 +115,7 @@ async def framework_design(ctx, base_model: str | None = None, method: str = "sf
         ("" if on_modal else "Switch the chat's trainer to modal (`recipe trainer trainer=modal`): researched "
                              "frameworks run there. ")
         + f"Train with it: `extra={{framework: {filed['name']}}}`. Nothing has run it yet; `smoke=true` "
-          "runs a few steps of it. Tell the person in a line what it "
-          "runs and on which GPUs.")}
+          "runs a few steps of it.")}
     return ToolResult(json.dumps(out, indent=1, default=str), title=f"framework: {filed['name']}",
                       metadata=res.metadata)
 
@@ -187,7 +186,7 @@ def tools() -> list[Tool]:
     return [
         T("framework_design", "Find a way to train a model no loop here runs, or a recipe setting none applies. A "
           "subagent reads the model's card, its official repo and the frameworks that support it, and files a "
-          "framework that runs on Modal once a smoke run of it passes. Use it when `recipe fit` says so. "
+          "framework that runs on Modal once a smoke run of it passes. "
           "`base_model` defaults to the chat's model; `settings` to the recipe's settings that do not apply here; "
           "`why`: what failed or what is missing, in a line.",
           S({"base_model": {"type": "string"}, "method": {"type": "string"}, "settings": obj,
@@ -207,8 +206,8 @@ def tools() -> list[Tool]:
              "adapter_glob": {"type": "string"}, "sources": arr, "notes": {"type": "string"}},
             ["name", "models", "pip", "command", "sources"]), framework_file),
         T("deps_check", "Free: whether these pinned packages install together on a Linux GPU image (uv's resolver, "
-          "for Python `python`, default 3.12): every version it picks, or what caps what. Check a stack before a "
-          "paid build: a framework to file, extra packages for a run, an image of your own.",
+          "for Python `python`, default 3.12): every version it picks, or what caps what. Works for a framework to "
+          "file, extra packages for a run, an image of your own.",
           S({"packages": strs, "python": {"type": "string"}}, ["packages"]), deps_check,
           title=lambda a: "deps: " + ", ".join((a.get("packages") or [])[:3])[:60]),
         T("frameworks_list", "The researched frameworks: models, method, GPUs, whether a smoke run proved each, and "

@@ -1,7 +1,7 @@
 """Designing the training recipe: goal in, one recipe out (with the open choices worth piloting).
 
-``recipe_design`` starts the design as a background job and returns at once, so the run never waits on research
-(it still always happens: nothing trains until it has started). The job hands a brief to the recipe agent, which
+``recipe_design`` starts the design as a background job and returns at once, so the run never waits on research.
+It is optional: training, prices and data builds run with or without a filed recipe. The job hands a brief to the recipe agent, which
 works in its own session: it finds datasets (``dataset_search``, ``dataset_peek``) and what papers and practice measured (``research_search``,
 ``paper_read``, ``page_read``), then compares that with the recipes that already exist (``recipe_library``)
 and files one recipe with ``recipe_file``. The recipe lands as a page on the chat's Live tab, is saved to the recipe library, and
@@ -217,7 +217,7 @@ def brief(ctx, goal: str, tried: str = "", observations: str = "",
     if screen:
         facts["base_screen"] = screen
         lines += ["Base screen (OpenTrain's record: untrained models scored on the frozen test's practice slice; "
-                  "aim the data at these mistakes):", *screen]
+                  "their mistakes):", *screen]
     known = what_is_known(goal, kind, base)
     facts["known"] = known
     lines += ["", "Known already (decide from this what to search; nothing here is a reason to skip a part "
@@ -248,7 +248,7 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
               + (f"; {len(saved)} saved recipe{'s' if len(saved) != 1 else ''} for similar goals" if saved else "")
               + " (`recipe library` shows them)") if (runs or nearby or saved) else "nothing measured for this kind of work yet"
     data = ("what is listed above as the person's data and files here, and what the observations say was looked "
-            "at; open the files yourself before deciding how to use them")
+            "at")
     context = (f"task kind {kind}" + (f", base model {base}" + (f" ({size:g}B)" if size else "") if base else "")
                + ". Add the field's own terms for the method and the data.")
     return {"data": data, "method": method, "context": context}
@@ -767,9 +767,7 @@ def background(ctx, chat: str, title: str, make: Any, mark: str = "recipe_design
 async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                         observations: str = "", asked_for: Any = None) -> ToolResult:
     """The `recipe design` tool: starts the whole design (``design``: the meaning lookups, the research or explore
-    subagents, the recipe agent) as a background job and returns at once, so the turn is free to measure the
-    unchanged base model meanwhile. Research still leads: training data and training wait for the filed recipe
-    (``train.has_recipe``). When
+    subagents, the recipe agent) as a background job and returns at once, so the turn goes on meanwhile. When
     it ends, its result (the filed recipe, or the note that none was) reaches the chat as a reminder that wakes it.
     While one runs for the chat, another call returns that one. The person's Stop stops it (``Runner.stop``)."""
     from opentrain.ot import speak
@@ -777,7 +775,7 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     chat = _chat(ctx)
     if running := _running_design(ctx, chat):
         return ToolResult(speak(f"A recipe design is already running for this chat as job {running['id']}: its "
-                                "recipe reaches you as a reminder when it is filed. Meanwhile keep working; "
+                                "recipe reaches you as a reminder when it is filed; "
                                 f"job_stop {running['id']} stops it."), title="recipe: already running",
                           metadata={"job_id": running["id"]})
     if not getattr(ctx.agent, "primary", True) or (ctx.project.session(ctx.session_id) or {}).get("parent_id"):
@@ -788,10 +786,8 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
     job = background(ctx, chat, "recipe: " + (said or "design")[:60],
                      lambda bg: design(bg, goal, tried, observations, asked_for))
     return ToolResult(speak(f"Research started as job {job['id']}: the lead, researchers and recipe agent work in "
-                            "the background, and the recipe reaches you as a reminder when it is filed. Meanwhile "
-                            "measure the unchanged base model (baselines, eval sets, sample_base, command about: "
-                            "base); training data and training come after the recipe files and follow it. Do not "
-                            f"poll or wait on it. job_stop {job['id']} stops it."), title="recipe: researching",
+                            "the background, and the recipe reaches you as a reminder when it is filed. Every other "
+                            f"tool stays open meanwhile. job_stop {job['id']} stops it."), title="recipe: researching",
                       metadata={"job_id": job["id"]})
 
 
@@ -839,8 +835,7 @@ async def design(ctx, goal: str | None = None, tried: str = "",
     res = await _subagent(ctx, RECIPE_AGENT, text, description="recipe: design")
     filed = _meta(ctx, chat).get("recipe_design") or {}
     if not filed or filed.get("at", 0) < started:
-        return ToolResult(res.output + "\n\nNo recipe was filed: these are notes, not a recipe. Say so, and do not "
-                          "build a plan step on them." + "".join(f"\n{n}" for n in asked_notes),
+        return ToolResult(res.output + "\n\nNo recipe was filed: these are notes, not a recipe; tell the person so." + "".join(f"\n{n}" for n in asked_notes),
                           title="recipe: none filed", metadata=res.metadata)
     fit = filed.get("fit") or {}
     from opentrain.kernel import worklist
@@ -855,8 +850,7 @@ async def design(ctx, goal: str | None = None, tried: str = "",
     work = worklist.shown(ctx.project, chat)
     out = {"recipe": filed["recipe"], "page": filed["page"], **({"asked_for": asked_notes} if asked_notes else {}),
            **({"follow_up_research": f"Job {more['id']} researches the gaps the lead's first review found. Its "
-               "findings reach you as a reminder; this recipe stays as filed. Plan and train from it meanwhile; "
-               "do not wait on it."} if more else {}),
+               "findings reach you as a reminder; this recipe stays as filed."} if more else {}),
            **({"follow_up_research": f"The lead's follow-ups did not start: {why_not}"} if why_not else {}),
            **({"work": {"items": [f"{i['id']} {i['title']}: {i['status']}" for i in work["items"]],
                         "note": "Research proposed these; `plan item` records what each one showed."}}
@@ -887,9 +881,7 @@ async def follow_up(ctx, later: Any) -> ToolResult:
     list and maybe its model. Whether the findings change the work is the main agent's call."""
     found = await later(ctx)
     return ToolResult("Follow-up research finished. The filed recipe is unchanged. What every round found:\n"
-                      + "\n".join(found) + "\n\nIf this changes what you would run, say what and why in a line, "
-                      "then change it yourself (`recipe set`, or `recipe design` with `tried`); if not, say so in "
-                      "a line.", title="recipe: follow-up research")
+                      + "\n".join(found), title="recipe: follow-up research")
 
 
 def _runs_with(method: Any) -> str:
@@ -1603,15 +1595,14 @@ def tools() -> list[Tool]:
     obj, arr = {"type": "object"}, {"type": "array", "items": {"type": "object"}}
     strs = {"type": "array", "items": {"type": "string"}}
     return [
-        T("recipe_design", "Design a training recipe with its sources, to plan the ladder with. A subagent with "
+        T("recipe_design", "Design a training recipe with its sources. A subagent with "
           "its own context finds datasets on Hugging Face and Kaggle and what papers and practice measured, "
           "compares that with the recipes that already exist (measured runs, past runs here, saved recipes), "
           "and files one recipe (datasets, data steps, method and settings, eval), every choice "
           "with its source. The recipe becomes this chat's data and training recipe (its settings the starting points "
           "for its method's rung) and a page on the Live tab. "
           "It returns at once: the research runs in the background as a job, and the recipe reaches you as a "
-          "reminder when it is filed (one design runs per chat at a time). Research leads: measure the unchanged base "
-          "model while it works; training data and training come after it files and follow it. "
+          "reminder when it is filed (one design runs per chat at a time); every other tool stays open meanwhile. "
           "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "
           "Their messages are kept whole. `asked_for` (optional): the sentence(s) that say what they want, copied "
           "word for word; these go on the request record and are searched as written first (then their other "

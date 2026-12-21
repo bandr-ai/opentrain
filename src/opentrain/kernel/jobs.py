@@ -136,6 +136,8 @@ class JobContext:
         from opentrain.kernel.experiments import Observer
 
         self._observed: dict[str, tuple[str, str]] = {}
+        self._peak = 0
+        self._done: dict[Any, int] = {}  # finished attempts per batch (a teacher pass runs several), by its start
         self.observe = Observer(self.record_experiment)
 
     def record_experiment(self, value: dict[str, Any]) -> None:
@@ -145,7 +147,48 @@ class JobContext:
             if self._observed.get(row["id"]) != state and row["stage"] != "queued":
                 self.log(f"{row['task']} · attempt {row['attempt']}: {row['stage']} · {row['outcome']}")
             self._observed[row["id"]] = state
-        self.note(experiment=value)
+        from opentrain.kernel.experiments import counts
+
+        self._done[value.get("started")] = counts(value)["completed"]
+        self.note(experiment=value, attempts_done=sum(self._done.values()))
+        try:
+            self._attempt_news(value)
+        except Exception:  # noqa: BLE001 - news about the job is never why the job fails
+            log.warning("attempt news for %s failed", self.job_id, exc_info=True)
+
+    def _attempt_news(self, value: dict[str, Any]) -> None:
+        """Wake the chat while the attempts run, as the job recorded with ``wake_on_attempts`` (sampling and scoring
+        record ``first`` unless the agent said otherwise; a job that recorded nothing, such as a teacher pass, never
+        wakes the chat before its end): ``first`` once the first wave has finished (as many attempts as ran at once
+        at the most), a number ``N`` each time another N have finished, counted across all of the job's batches,
+        ``none`` never. The job's end reports as always, so a wake-up that would land on its last attempt is left
+        to it."""
+        from opentrain.kernel.experiments import counts, summary, summary_line
+
+        c = counts(value)
+        self._peak = max(self._peak, c["active"])  # the most attempts seen running at once
+        if not c["completed"] or c["completed"] >= int(value.get("expected") or 0) or value.get("ended"):
+            return
+        rec = self.jobs.store.get("job", self.job_id) or {}
+        wake = rec.get("wake_on_attempts")
+        if wake in (None, "none"):
+            return
+        finished = sum(self._done.values())  # across batches, as jobs watch counts from
+        woke = list(rec.get("attempt_wakes") or [])
+        start = int(rec.get("wake_from") or 0)  # finished attempts when the setting was made (jobs watch)
+        due = False
+        if wake == "first":  # one wave: as many as run at once (the job's setting, else the most seen)
+            wave = max(1, int(value.get("concurrent") or 0) or self._peak)
+            due = not [w for w in woke if w > start] and finished - start >= wave
+        elif type(wake) is int and wake > 0:
+            due = finished - max([start, *woke]) >= wake
+        if not due:
+            return
+        self.note(attempt_wakes=(woke + [finished])[-50:])
+        how = ("a wave of attempts finished (wake_on_attempts first)" if wake == "first"
+               else f"another {wake} attempts finished (wake_on_attempts {wake})")
+        self.jobs.report(self.job_id, f"Still running; {how}. " + summary_line(summary(value) or {})
+                         + " jobs status shows these numbers as they change; jobs watch sets what wakes you next.")
 
     def touch(self) -> None:
         """The work showed a sign of life (output that is not a whole line yet, such as a progress bar redrawn
@@ -441,9 +484,7 @@ class Jobs:
                             "summary of what was done, what failed and why, what it blocks, and the one decision "
                             "you need from them. Start nothing else.")
         raise ToolError(f"Not started: \"{title}\" failed {self.REPEAT_FAILURES} times in a row with the same error "
-                        f"({error}), and its input has not changed, so a third run fails the same way. Nobody "
-                        "will answer here: find the cause in the job's log, change what is wrong (the script, the "
-                        "arguments, the data) and run it again, or, if it cannot work, say so and stop.")
+                        f"({error}), and its input has not changed, so a third run fails the same way.")
 
     def list(self, session_id: str | None = None, active: bool = False) -> list[dict[str, Any]]:
         out = self.store.find("job", session_id=session_id, newest_first=True)
@@ -745,10 +786,9 @@ class Jobs:
 
                 Registry(self.project.state).update(v, dataset=j["dataset"],
                                                     **({"recipe_hash": j["recipe_hash"]} if j.get("recipe_hash") else {}))
-                note = (f"Checkpoint registered as {v} (not live), trained on dataset {j['dataset']}. Next: "
-                        f"`eval dataset` on {j['dataset']} with model {v}, then `ship promote` {v}.")
+                note = (f"Checkpoint registered as {v} (not live), trained on dataset {j['dataset']}.")
             else:
-                note = f"Checkpoint registered as {v} (not live). Next: `eval version` {v}, then `ship propose` {v}."
+                note = f"Checkpoint registered as {v} (not live)."
             self._notify(job_id, note if v else None)
             return True
         return False
@@ -780,16 +820,22 @@ class Jobs:
                 return
             if all(w["kind"] == "remote_up" for w in new):  # the command is done; only what it left up bills
                 self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}): "
-                              + "; ".join(w["text"] for w in new) + ". Stop it once it is no longer needed; tell "
-                              "the person if it should keep running.")
+                              + "; ".join(w["text"] for w in new) + ". What it left up bills until it is stopped "
+                              "(job_stop); tell the person if you keep it up, and why.")
                 return
-            advice = ("Do not stop it for this: tell the person and let them decide." if money else
+            cost, started = j.get("cost_usd"), (j.get("time") or {}).get("started")
+            rate = (f" It has billed about ${cost / ((time.time() - started) / 60):.3f}/min so far."
+                    if isinstance(cost, (int, float)) and cost > 0 and isinstance(started, (int, float))
+                    and time.time() - started > 60 else "")
+            advice = (rate + " Letting it run or stopping it (job_stop; keep=true keeps what a trainer has trained) "
+                      "is your call from what it shows; tell the person what it has cost, what you did, and why."
+                      if money else
                       "This is what the run measured, not an instruction: whether it is worth its time, and what to "
                       "change if not, is your call; tell the person what it means for their time and spend."
                       if measured else
-                      "Read its log (jobs logs) before deciding: an image build or a weights download early on is "
-                      "not a hang. If the log shows it is stuck or broken, tell the person what you see and ask "
-                      "whether to stop it; stop it yourself only in autonomous mode, and say why.")
+                      "An image build or a weights download early on looks quiet too (`jobs logs` shows which). "
+                      "Letting it run or stopping it is your call from what the log shows; tell the person what you "
+                      "saw, what you did, and why.")
             lead = "is running: " if measured else "is still running but: "
             self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}) {lead}"
                           + "; ".join(w["text"] for w in new) + ". " + advice

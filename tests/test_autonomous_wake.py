@@ -53,7 +53,7 @@ def test_the_wake_up_leads_with_spend_and_room_then_the_delivery_step_and_what_i
     first = said[0]
     ship = _ship(p, s["id"])["id"]
     assert first.index(f"Delivery step open: {ship}") < first.index("Untried or open:") and "w2 Try data: b" in first
-    assert "what would most improve the result next" in first.lower() and "`plan end`" in first
+    assert "`plan end`" in first and "what would most improve" not in first.lower()
     assert "record why" not in first.lower() and "lean toward" not in first.lower()
 
 

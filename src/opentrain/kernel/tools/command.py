@@ -538,7 +538,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     step = _plan_step(ctx, "command", command=command, cwd=cwd) if paid else None
     ledger, rid = _record(ctx, cost_usd, title)
 
-    def work(job: JobContext) -> Any:
+    def run(job: JobContext) -> Any:
         from opentrain.recipes.defaults import canonical
 
         job.note(output_dir=output_dir, design_base_model=design_base, design_method=design_method,
@@ -601,8 +601,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             if done_at is None:  # once the command finished, it is not running late: what it left up is said apart
                 _late(job, expected_minutes, time.time() - t0, paid)
             if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
-                job.stop(f"stopped at its timeout ({timeout_minutes:g} min) {where(job.jobs.get(job.job_id))}. "
-                         "Raise timeout_minutes and run it again, or resume it from its last save.")
+                job.stop(f"stopped at its timeout ({timeout_minutes:g} min) {where(job.jobs.get(job.job_id))}.")
         try:
             if command:
                 from opentrain.kernel import procs
@@ -745,6 +744,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 "outputs": str(local_out), **({"predictions": pred["path"]} if pred else {}),
                 **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
 
+    # model folders it wrote, however it ends: candidates the deliverable lists until one is a version
+    work = _keeps_written(run, ctx.project, local_out, None if managed else output_dir, cwd, in_workdir=kspec is None)
+
     def summary(r: Any) -> str:
         tail = _jobs(ctx).logs(job["id"], TAIL)
         j = _jobs(ctx).get(job["id"])
@@ -847,6 +849,52 @@ def _end_facts(job: JobContext, state: Path, local_out: Path, output_dir: str | 
         job.note(kernels=got or {k: kspec.get(k) for k in ("mode", "base_model", "from", "why") if kspec.get(k)})
     except Exception:  # noqa: BLE001
         logging.getLogger("opentrain").exception("kernels of job %s", job.job_id)
+
+
+def _ended_as(job: JobContext, exc: BaseException | None) -> str:
+    """How the job is ending, for what it wrote: succeeded, timed_out (it stopped at its timeout), cancelled, or
+    failed (a crash, an exit code, or another limit of its own)."""
+    from opentrain.kernel.progress import Cancelled
+
+    if exc is None:
+        return "succeeded"
+    if isinstance(exc, (JobCancelled, Cancelled)):
+        if not job.stopped:
+            return "cancelled"
+        return "timed_out" if "timeout" in str(job.stopped) else "failed"
+    return "failed"
+
+
+def _keeps_written(work: Callable[[JobContext], Any], project: Any, local_out: Path, output_dir: str | None,
+                   cwd: Path, in_workdir: bool) -> Callable[[JobContext], Any]:
+    """``work`` with the model folders it wrote recorded as candidates (``candidates.from_job``) whatever its
+    end: a job that saved weights and then crashed, timed out or was cancelled still wrote them. Its ``wrote``
+    record is taken first when the end it reached did not take it. A failed record never changes how the job
+    ends."""
+
+    def run(job: JobContext) -> Any:
+        exc: BaseException | None = None
+        try:
+            return work(job)
+        except BaseException as e:
+            exc = e
+            raise
+        finally:
+            try:
+                j = job.jobs.get(job.job_id) or {}
+                if j.get("wrote") is None:
+                    from opentrain.kernel.job_facts import wrote
+
+                    job.note(wrote=wrote(local_out, output_dir, cwd, float(j.get("began") or time.time()),
+                                         in_workdir=in_workdir, state=project.state))
+                    j = job.jobs.get(job.job_id) or j
+                from opentrain.evals.candidates import from_job
+
+                from_job(project.state, j, project.directory, job_state=_ended_as(job, exc))
+            except Exception:  # noqa: BLE001 - a record beside the result, never a reason to lose it
+                logging.getLogger("opentrain").exception("model folders written by %s", job.job_id)
+
+    return run
 
 
 def _inputs(ctx: ToolContext, inputs: list[str] | None, cwd: Path) -> list[dict[str, Any]]:
@@ -1110,8 +1158,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                           bool(estimate or per_hour or j.get("cost_command")))
                 if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
                     # also when it passed while the server was down: the first look stops it
-                    job.stop(f"stopped at its timeout {where(j)}. Raise timeout_minutes and run "
-                             "it again, or resume it from its last save.")
+                    job.stop(f"stopped at its timeout {where(j)}.")
                 if job.cancel_event.is_set():
                     try:
                         cancel_remote(j.get("cancel_command"), workdir, job.log)
@@ -1147,8 +1194,10 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         return _with_report(f"{head} (followed again after a server restart). Last log lines:\n"
                             + "\n".join(jobs.logs(j["id"], TAIL)), jobs.get(j["id"]), workdir, project)
 
-    jobs.start_local(j.get("session_id"), "command", j.get("title") or "command", work, summarize=summary,
-                     job_id=j["id"])
+    out_dir = Path(j["outputs"]) if j.get("outputs") else workdir / ".no-outputs"
+    jobs.start_local(j.get("session_id"), "command", j.get("title") or "command",
+                     _keeps_written(work, project, out_dir, j.get("output_dir"), workdir, in_workdir=True),
+                     summarize=summary, job_id=j["id"])
     return True
 
 
@@ -1255,8 +1304,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
         def each() -> None:
             if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
                 # also when it passed while the server was down: the first look stops it
-                job.stop(f"stopped at its timeout {where(j)}. Raise timeout_minutes and run it again, or resume it "
-                         "from its last save.")
+                job.stop(f"stopped at its timeout {where(j)}.")
             _late(job, j.get("expected_minutes"), time.time() - t0)
             prog.tick()
 
@@ -1326,6 +1374,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
                             f"files came back to {r.get('outputs')}. Last log lines:\n"
                             + "\n".join(jobs.logs(j["id"], TAIL)), jobs.get(j["id"]), workdir, project)
 
-    jobs.start_local(j.get("session_id"), "command", j.get("title") or "command", work, summarize=summary,
-                     job_id=j["id"])
+    jobs.start_local(j.get("session_id"), "command", j.get("title") or "command",
+                     _keeps_written(work, project, local_out, None, workdir, in_workdir=False),
+                     summarize=summary, job_id=j["id"])
     return True

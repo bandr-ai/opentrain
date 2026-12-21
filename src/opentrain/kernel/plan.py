@@ -117,18 +117,19 @@ def _record(project: Any, sid: str) -> dict[str, Any] | None:
 
 
 def _rules(i: int, then: Any) -> list[dict[str, str]]:
-    """A step's decision rules, written before it runs: what each kind of result leads to next."""
+    """A step's ``then``, written before it runs: what the agent expects to do after each kind of result. A note
+    the page shows, never a rule anything enforces."""
     if not then:
         return []
-    if isinstance(then, str):  # one rule in a sentence ("beats base: promote; within noise: doctor"), the form
+    if isinstance(then, str):  # one sentence, the form
         # models write most often: kept as it was written instead of refused and sent again
         return [{"if": "when it ends", "next": then.strip()}]
     if not isinstance(then, list) or len(then) > 4:
-        raise PlanError(f"step {i + 1}: then is a list of up to 4 {{if, next}} rules")
+        raise PlanError(f"step {i + 1}: then is a list of up to 4 {{if, next}} entries")
     out = []
     for r in then:
         if not isinstance(r, dict) or not str(r.get("if") or "").strip() or not str(r.get("next") or "").strip():
-            raise PlanError(f"step {i + 1}: each rule in then is {{if: the result, next: what follows}}")
+            raise PlanError(f"step {i + 1}: each entry in then is {{if: a result, next: what you expect to do}}")
         out.append({"if": str(r["if"]).strip(), "next": str(r["next"]).strip()})
     return out
 
@@ -919,8 +920,8 @@ def unverified(job: dict[str, Any] | None) -> bool:
     return isinstance(r, dict) and isinstance(r.get("remote"), dict) and r["remote"].get("verified") is False
 
 
-UNVERIFIED = ("ended without its outcome being seen, so it is not a step done: read its own output (its job's "
-              "result says where) and say what it shows; run the step again if it did not do its work")
+UNVERIFIED = ("ended without its outcome being seen, so it is not a step done; its job's result says where its "
+              "own output is")
 
 
 def show(project: Any, sid: str) -> dict[str, Any] | None:

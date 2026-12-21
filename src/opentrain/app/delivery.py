@@ -4,8 +4,9 @@
                                                 from, every score OpenTrain recorded for it, and the spend
     <project>/opentrain-delivery/delivery.json  the same facts as data
 
-``refresh`` is called whenever a version is added, named, scored, gated or put live (``registry.changed``), so a
-usable deliverable exists from the first version on, however the run ends. It states facts only: which version the
+``refresh`` is called whenever a version is added, named, scored, gated or put live, or a finished job or eval used
+weights that are not a version (``registry.changed``, ``evals.candidates``), so a usable deliverable exists from
+the first model on, however the run ends. It states facts only: which version the
 gate put live (if any), and per dataset and test which version holds the best recorded score in that metric's
 direction. Which model to hand over is the agent's and the person's call; the agent's own README sits beside it.
 
@@ -23,6 +24,12 @@ from typing import Any
 
 FOLDER = "opentrain-delivery"
 
+
+
+def _shown_name(label):
+    from opentrain.evals.candidates import shown_name
+
+    return shown_name(label)
 
 def where(state: Path) -> Path | None:
     """The deliverable's folder for the project ``state`` belongs to; None when the project's folder is not known."""
@@ -51,7 +58,7 @@ def _scores(state: Path, names: dict[str, str]) -> dict[str, list[dict[str, Any]
         if key in out.setdefault(v, {}):
             continue
         out[v][key] = {"eval": r["id"], "dataset": r.get("dataset"), "split": r.get("slice") or r.get("split"),
-                       "test": r.get("test"), "recorded_as": r.get("target"),
+                       "test": r.get("test"), "recorded_as": _shown_name(r.get("target")),
                        "value": metric.value(r), "metric": s.get("metric") or "mean score",
                        "higher_is_better": metric.higher_better(r),
                        "graded": s.get("graded"), "time": r.get("time"),
@@ -167,8 +174,10 @@ def facts(state: Path) -> dict[str, Any]:
         spent = summary(Path(state), None)
     except Exception:  # noqa: BLE001 - the deliverable goes without the spend line
         spent = None
+    from opentrain.evals.candidates import listed
+
     return {"by": "opentrain", "updated_at": time.time(), "live": cur.version if cur else None,
-            "best_recorded": _leaders(scores), "versions": versions, "spend": spent}
+            "best_recorded": _leaders(scores), "versions": versions, "candidates": [{k: v for k, v in c.items() if k != "key"} for c in listed(state)], "spend": spent}
 
 
 def _num(x: Any) -> str:
@@ -178,7 +187,7 @@ def _num(x: Any) -> str:
 def render(f: dict[str, Any]) -> str:
     lines = ["# Models from this project", "",
              "Written by OpenTrain from its record each time a model version is added, scored, gated or put live. "
-             "Every score below is an eval OpenTrain recorded (eval ids given).", ""]
+             "Every score under a version is an eval OpenTrain recorded (eval ids given).", ""]
     if f["live"]:
         v = next(x for x in f["versions"] if x["version"] == f["live"])
         lines += [f"**Live (promoted by the gate): {v['version']}**, {v['base_model']}, at `{v['location']}`.", ""]
@@ -207,12 +216,30 @@ def render(f: dict[str, Any]) -> str:
                 way = {True: ", higher is better", False: ", lower is better"}.get(s["higher_is_better"], "")
                 lines.append(f"  - {s['dataset']} {s['split']}: {s['metric']} {_num(s['value'])}{way}"
                              + (f" over {s['graded']} rows" if s.get("graded") else "")
-                             + (f" (recorded as {s['recorded_as']})" if s["recorded_as"] != v["version"] else "")
+                             + (f" (recorded as {s['recorded_as']})" if s["recorded_as"] and s["recorded_as"] != v["version"] else "")
                              + (f" (not comparable: {s['not_comparable']})" if s.get("not_comparable") else "")
                              + f", eval {s['eval']}")
         else:
             lines.append("- Recorded scores: none yet")
         lines += ["- Try it:", "", "```sh", *v["try"], "```", ""]
+    if f.get("candidates"):
+        lines += ["## Model folders jobs wrote, not versions", "",
+                  "Folders of weights that an OpenTrain job wrote, however it ended (from the job's record of the files it "
+                  "created or changed). They are not registry versions: not gated and not served. A score is listed "
+                  "only from an eval that named the folder as its model.", ""]
+        for c in f["candidates"]:
+            lines += [f"### `{c['where']}`", "", f"- {c['kind']}, base {c.get('base') or 'not named in its config'}"]
+            for u in c["used_by"]:
+                if u.get("by") == "eval":
+                    lines.append(f"- Eval {u['eval']}" + (f" (recorded as {u['recorded_as']})" if u.get("recorded_as") else "")
+                                 + f" on {u.get('dataset')} "
+                                 f"{u.get('split')}: mean score {_num(u.get('mean_score'))} over {u.get('graded')} rows")
+                else:
+                    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(u["ended"])) if u.get("ended") else "?"
+                    lines.append(f"- Written by job {u.get('job')} ({u.get('title')}), ended {when}"
+                                 + (f"; the job did not finish cleanly ({u['job_state'].replace('_', ' ')}): the folder may be incomplete"
+                                    if u.get("job_state") not in (None, "succeeded") else ""))
+            lines.append("")
     sp = f.get("spend")
     if sp:
         lines += ["## Spend", "", f"${sp['total_usd']:.2f} recorded for this project (GPU ${sp['gpu_usd']:.2f}, API "
@@ -228,7 +255,10 @@ def refresh(state: Path) -> Path | None:
 
     state = Path(state)
     out = where(state)
-    if out is None or not (state / "models" / "registry.json").exists() or not Registry(state).versions():
+    from opentrain.evals.candidates import listed
+
+    if out is None or not (((state / "models" / "registry.json").exists() and Registry(state).versions())
+                           or listed(state)):
         return None
     if not out.parent.is_dir():
         return None
@@ -261,4 +291,6 @@ def line(state: Path) -> str:
     live = f.get("live")
     return (f"OpenTrain's deliverable (written from the record): {out / 'README.md'}, "
             + (f"live version {live}" if live else "no version promoted by the gate")
-            + f", {len(f.get('versions') or [])} version(s) listed with location, try commands and recorded scores.")
+            + f", {len(f.get('versions') or [])} version(s) listed with location, try commands and recorded scores"
+            + (f", and {len(f['candidates'])} model folder(s) finished jobs wrote that are not versions"
+               if f.get("candidates") else "") + ".")

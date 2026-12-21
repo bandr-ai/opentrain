@@ -105,11 +105,13 @@ def test_try_and_versions_and_gate(live, monkeypatch):
     assert d["promote"] and c.get("/api/version")["current"] == v.version
 
 
-def test_the_web_promote_also_requires_beating_the_best_prompt_only_version(live):
+def test_the_web_promote_reports_the_best_prompt_only_version_without_gating_on_it(live):
+    """A trained model can be worth shipping at a prompt's score (no long prompt, cheaper calls): the gate
+    compares with the baseline and what is live, and states the prompt-only comparison as a fact."""
     from opentrain.evals import datasets as evals
 
     c = live.client(live.proj)
-    content = "".join(json.dumps({"prompt": f"p{i}", "completion": "done"}) + "\n" for i in range(40))
+    content = "".join(json.dumps({"prompt": f"p{i}", "completion": "done"}) + "\n" for i in range(160))
     c.post("/api/dataset/pb/upload", {"filename": "pb.jsonl", "content": content})
     c.patch("/api/dataset/pb", {"grader": {"type": "exact"}})
     state = state_dir(live.proj)
@@ -126,9 +128,9 @@ def test_the_web_promote_also_requires_beating_the_best_prompt_only_version(live
                                                                           "target": target}))
     evals.run(state, live.proj, "pb", "scripted/pb-base")
     d = c.post(f"/api/version/{trained.version}/promote", {"baseline": "scripted/pb-base"})
-    assert not d["promote"] and d["prompt_bar"] == {"version": prompt.version, "score": 1.0, "beaten": False}
-    assert any(f"does not beat the prompt-only {prompt.version}" in r for r in d["reasons"])
-    assert c.get("/api/version")["current"] != trained.version
+    assert d["promote"] and d["prompt_bar"] == {"version": prompt.version, "score": 1.0, "beaten": False}
+    assert not any("prompt-only" in r for r in d["reasons"])
+    assert c.get("/api/version")["current"] == trained.version
 
 
 @pytest.mark.web_bundle
@@ -189,7 +191,7 @@ def test_an_outside_agent_gets_the_tools_and_the_rules(live):
     content = "".join(json.dumps({"question": f"q{i}", "answer": "yes"}) + "\n" for i in range(30))
     c.post("/api/dataset/oa/upload", {"filename": "oa.jsonl", "content": content})
     r = c.post("/api/outside/call", {"name": "recipe", "input": {"action": "defaults", "name": "oa"}})
-    assert r["is_error"] and "no recipe yet" in r["output"]  # the recipe picks what to post-train
+    assert r["is_error"] and "no base model is chosen" in r["output"]  # nothing to post-train yet
     c.post("/api/outside/call", {"name": "trainer_set", "input": {"base_model": "Qwen/Qwen3-8B"}})  # each chat picks its model
     r = c.post("/api/outside/call", {"name": "recipe", "input": {"action": "defaults", "name": "oa"}})
     assert not r["is_error"] and "\"plan\"" in r["output"]
@@ -235,7 +237,7 @@ def test_an_outside_agent_imports_a_hugging_face_dataset(live, monkeypatch):
     assert not r["is_error"], r["output"]
     out = json.loads(r["output"])
     assert out["added_train"] + out["added_heldout"] == 40
-    assert out["suggested_grader"]["type"] == "number" and "data edit" in out["next"]
+    assert out["suggested_grader"]["type"] == "number" and "next" not in out
     assert "webfetch" not in {t["name"] for t in c.get("/api/outside/tools")}
 
 

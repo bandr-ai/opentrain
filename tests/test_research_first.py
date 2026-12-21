@@ -1,5 +1,5 @@
-"""Research leads and never holds the turn: `recipe design` runs in the background while the base model is
-measured, and nothing that trains or builds training data runs before its recipe files. The recipe agent sees the person's own files, and cites them before they are imported."""
+"""Research never holds the turn: `recipe design` runs in the background, and whether a recipe is filed is a
+fact the results state, never a refusal. The recipe agent sees the person's own files, and cites them before they are imported."""
 
 import asyncio
 
@@ -17,73 +17,32 @@ def _pick(ctx, model="Qwen/Qwen3.5-4B"):
     trainer_set(ctx, base_model=model)
 
 
-def test_a_model_without_a_recipe_still_waits_for_the_recipe(tmp_path):
-    from opentrain.kernel.tools import recipe_design as RD
+def test_a_model_set_before_any_recipe_trains_and_only_no_model_refuses(tmp_path):
+    """Whether a recipe is filed is a fact, never a refusal: the one thing that refuses is having no model."""
     from opentrain.kernel.tools.train import has_recipe, need_model
 
     ctx = _filing(tmp_path)
-    _pick(ctx)  # the agent set a model before any research
-    with pytest.raises(ToolError, match="no recipe yet: `recipe design` first"):
+    with pytest.raises(ToolError, match="no base model is chosen"):
         need_model(ctx)
-    RD.recipe_file(ctx, **{**RECIPE, "model_why": {"why": "the paper fine-tuned it",
-                                                   "url": "https://arxiv.org/abs/2501.00001"}})
-    assert has_recipe(ctx.project, ctx.session_id)
+    _pick(ctx)  # the agent set a model before any research
+    assert not has_recipe(ctx.project, ctx.session_id)
     assert need_model(ctx).base_model == "Qwen/Qwen3.5-4B"
 
 
-def test_only_steps_that_measure_the_unchanged_base_run_before_the_recipe(tmp_path):
-    """A script can train too: a `command` step waits like `train` does, unless it is planned about the base
-    model, a measurement (its baseline, a sampling check), which runs while the research does."""
-    from opentrain.kernel.plan import KINDS
-    from opentrain.kernel.tools.train import needs_recipe_first, plan_set
-
-    ctx = _chat(tmp_path, agent="train")
-    for kind in set(KINDS) - {"eval", "sample_base"}:
-        assert "after the recipe" in needs_recipe_first(ctx, [kind]), kind
-        assert "about: base" in needs_recipe_first(ctx, [{"kind": kind}]), kind  # says what can run now
-    assert needs_recipe_first(ctx, ["eval", "sample_base"]) is None
-    assert needs_recipe_first(ctx, [{"kind": "command", "about": "base", "label": "baseline script"}]) is None
-    with pytest.raises(ToolError, match=r"Not planned: command \(their train.py\) comes after the recipe"):
-        plan_set(ctx, "r", [{"kind": "eval", "label": "base"}, {"kind": "command", "label": "their train.py"}])
-    for kind in ("train", "ladder", "prompt", "sample_version", "teach"):
-        with pytest.raises(ToolError, match="after the recipe"):
-            plan_set(ctx, "r", [{"kind": kind, "about": "base", "label": "x"}])  # about base never makes it one
-    out = plan_set(ctx, "r", [{"kind": "command", "about": "base", "label": "Baseline: my eval script",
-                               "estimate_usd": 0.15}, {"kind": "sample_base", "label": "Sampling yield"}])
-    assert [s["kind"] for s in out["steps"]] == ["command", "sample_base"]
-
-
-def test_a_measurement_runs_before_the_recipe_and_a_training_job_still_waits(tmp_path):
+def test_a_plan_with_training_before_the_recipe_is_set_and_says_no_recipe_is_filed(tmp_path):
+    """A plan that trains before a recipe files is the agent's call: it is set, its training step runs through the
+    plan gate, and the result states that no recipe is filed (and no design is running)."""
     from opentrain.kernel import plan
     from opentrain.kernel.tools.train import _plan_step, plan_set
 
     ctx = _chat(tmp_path, agent="train")
-    plan_set(ctx, "r", [{"kind": "command", "about": "base", "label": "Baseline", "estimate_usd": 0.15}])
+    out = plan_set(ctx, "r", [{"kind": "eval", "label": "base"}, {"kind": "command", "label": "their train.py",
+                                                                    "estimate_usd": 0.5},
+                              {"kind": "train", "label": "SFT", "estimate_usd": 1.0}])
+    assert [s["kind"] for s in out["steps"]] == ["eval", "command", "train"]
+    assert out["recipe"] == "no recipe is filed for this chat yet; no `recipe design` is running"
     plan.approve(ctx.project, ctx.session_id)
-    assert _plan_step(ctx, "command") == "s1"  # the baseline runs now, while research does
-    with pytest.raises(ToolError, match="after the recipe"):  # a step taken some other way never trains early
-        rec = plan._record(ctx.project, ctx.session_id)
-        ctx.project.store.update("plan", rec["id"], {"steps": [*rec["steps"], {
-            "id": "s2", "kind": "train", "label": "SFT", "estimate_usd": 1.0, "skipped": False, "then": []}]})
-        _plan_step(ctx, "train")
-
-
-def test_the_plan_gate_says_what_can_run_before_the_recipe(tmp_path):
-    from opentrain.kernel.tools.train import _plan_step
-
-    ctx = _chat(tmp_path, agent="train")
-    with pytest.raises(ToolError, match="Not run \\(plan gate\\).*command step with about: base"):
-        _plan_step(ctx, "command")
-
-
-def test_propose_never_starts_training_before_the_recipe(tmp_path):
-    from opentrain.kernel.proposals import propose_tool
-
-    ctx = _chat(tmp_path, agent="train")
-    ctx.project.services["proposals"] = object()  # never reached: the refusal comes first
-    for kw in ({"kind": "train"}, {"stage": "train"}):
-        with pytest.raises(ToolError, match="Not proposed"):
-            asyncio.run(propose_tool(ctx, "Train it", cost_usd=1.0, **kw))
+    assert _plan_step(ctx, "train") == "s3"
 
 
 def test_the_recipe_agent_sees_the_persons_files_and_cites_a_folder_not_imported(tmp_path):
@@ -243,31 +202,19 @@ def test_a_project_path_in_the_mix_is_told_to_be_named(monkeypatch):
     assert out and "not its name" in out[0] and "'chats'" in out[0]
 
 
-def test_a_price_waits_for_the_recipe(tmp_path):
-    from opentrain.kernel.tools.train import train_estimate
-
-    ctx = _filing(tmp_path)
-    _pick(ctx)  # a model alone prices nothing: the recipe picks the data and the method the price is for
-    with pytest.raises(ToolError, match="no recipe yet"):
-        train_estimate(ctx)
-
-
-def test_training_data_a_teacher_or_a_build_makes_waits_for_the_recipe(tmp_path):
-    """Research comes before paid training data: building the set, labelling or generating training rows with a
-    teacher wait for the recipe at any size; evaluation rows (heldout=1) do not."""
+def test_training_data_a_teacher_or_a_build_makes_does_not_wait_for_the_recipe(tmp_path):
+    """Building the set, labelling or generating training rows with a teacher are open before a recipe files:
+    whatever else they refuse for, it is never that no recipe is filed."""
     from opentrain.kernel.tools import data
     from opentrain.kernel.tools.train import data_build
 
     ctx = _chat(tmp_path, agent="train")
-    with pytest.raises(ToolError, match="labelling training rows with a teacher comes after the recipe"):
-        data.dataset_label(ctx, "d", limit=1)
-    with pytest.raises(ToolError, match="building the training set comes after the recipe"):
-        data_build(ctx)
-    with pytest.raises(ToolError, match="generating training rows with a teacher comes after the recipe"):
-        data.dataset_generate(ctx, "d", "write questions about the product", limit=1)
-    with pytest.raises(Exception) as got:
-        data.dataset_generate(ctx, "d", "write questions about the product", heldout=1.0)
-    assert "after the recipe" not in str(got.value)  # evaluation rows come first: past the gate
+    for call in (lambda: data.dataset_label(ctx, "d", limit=1), lambda: data_build(ctx),
+                 lambda: data.dataset_generate(ctx, "d", "write questions about the product", limit=1)):
+        try:
+            call()
+        except Exception as exc:  # noqa: BLE001 - another reason (no dataset "d") is fine
+            assert "after the recipe" not in str(exc) and "no recipe" not in str(exc), str(exc)
 
 
 def test_naming_a_design_in_recipe_set_does_not_open_the_gate(tmp_path):
@@ -367,23 +314,17 @@ def test_promote_says_the_shipped_version_trains_on_the_runs_own_dev_rows():
 # ------------------------------------------------------------------ research runs beside the work, never before it
 
 
-def test_research_leads_while_it_runs_only_base_measurements_open(tmp_path):
-    """`recipe design` no longer holds the turn, but research still leads: while it runs, only measurements of the
-    unchanged base model are open; training data and training wait for the filed recipe."""
-    from opentrain.kernel.tools.train import after_recipe, has_recipe, need_model, needs_recipe_first
+def test_a_running_design_is_stated_and_holds_nothing_back(tmp_path):
+    from opentrain.kernel.tools.train import has_recipe, need_model, recipe_state
 
     ctx = _filing(tmp_path)
     p, sid = ctx.project, ctx.session_id
-    p.store.create("job", {"session_id": sid, "kind": "subagent", "title": "recipe: x", "state": "running",
+    job = p.store.create("job", {"session_id": sid, "kind": "subagent", "title": "recipe: x", "state": "running",
                                  "recipe_design": True})
     assert not has_recipe(p, sid)
-    assert needs_recipe_first(ctx, ["eval"]) is None  # the base is measured while research works
-    assert "after the recipe" in needs_recipe_first(ctx, ["train"])
-    assert "returns at once" in needs_recipe_first(ctx, ["train"])
-    with pytest.raises(ToolError, match="after the recipe"):
-        after_recipe(ctx, "building the training set")
-    with pytest.raises(ToolError, match="no recipe yet"):
-        need_model(ctx)
+    assert recipe_state(ctx) == f"no recipe is filed for this chat yet; `recipe design` is running as job {job['id']}"
+    _pick(ctx)
+    assert need_model(ctx).base_model == "Qwen/Qwen3.5-4B"
 
 
 def _design_chat(live, name, parent, child, child_delay=0.0):
@@ -415,7 +356,7 @@ def test_recipe_design_returns_at_once_and_its_result_wakes_the_chat(live):
         [["one", "two", "three"]], child_delay=1.0)
     job = _until(lambda: next((j for j in jobs.list(s["id"]) if j.get("recipe_design")), None))
     call = _until(lambda: next((t for t in _calls(c, s["id"]) if t["state"] == "completed"), None))
-    assert f"Research started as job {job['id']}" in call["output"] and "Do not poll" in call["output"]
+    assert f"Research started as job {job['id']}" in call["output"]
     assert jobs.get(job["id"])["state"] == "running" and sp.started  # it returned while the recipe agent works
     assert _until(lambda: jobs.get(job["id"])["state"] == "succeeded")
     told = _until(lambda: [pt["text"] for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"

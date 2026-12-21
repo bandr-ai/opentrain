@@ -660,7 +660,7 @@ def test_the_prompt_bar_is_picked_on_training_rows_when_it_can_be(tmp_path, monk
 
 
 def test_the_prompt_bar_keeps_a_strict_trainfile_strict(tmp_path, monkeypatch):
-    """Training must beat the best prompt version by the person's own bar: 'no row may regress' holds there too."""
+    """The prompt-only comparison is judged by the person's own bar too: 'no row may regress' shows there."""
     from opentrain.evals.registry import Registry
     from opentrain.evals.rule import parse
     from opentrain.kernel.tools.data import gate_and_promote

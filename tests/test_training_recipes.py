@@ -507,7 +507,7 @@ def test_a_bookkeeping_error_after_a_paid_launch_does_not_fail_the_tool_or_invit
     assert not r["is_error"], r["output"]
     (jid,) = started
     assert jid in r["output"] and "the recipe credit was not recorded" in r["output"]
-    assert "do not launch it again" in r["output"]
+    assert "second, billed copy" in r["output"]
 
 
 def test_after_launch_logs_the_error_on_the_job_and_returns_a_note(tmp_path):
@@ -523,7 +523,7 @@ def test_after_launch_logs_the_error_on_the_job_and_returns_a_note(tmp_path):
     ctx = SimpleNamespace(project=p, session_id="s")
     assert after_launch(ctx, job["id"], "the plan link", lambda: None) == ""
     note = after_launch(ctx, job["id"], "the plan link", lambda: 1 / 0)
-    assert "ZeroDivisionError" in note and "do not launch it again" in note
+    assert "ZeroDivisionError" in note and "second, billed copy" in note
     assert any("the plan link was not recorded" in line for line in p.services["jobs"].logs(job["id"]))
 
 

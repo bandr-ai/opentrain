@@ -132,7 +132,7 @@ def _body(project: Any, agent: Any, session_id: str | None) -> str:
     parts = [speak(text.strip())]
     index = Skills(project.directory).index()
     if index:
-        parts.append("# Skills (load one with the skill tool before running that recipe)\n" + speak(index))
+        parts.append("# Skills (the skill tool loads one)\n" + speak(index))
     for path, text in configured_instructions(project.directory):
         parts.append(f"# Instructions from {path}\n{text.strip()}")
     # last: what differs between chats of one project (the date, the policy as the chat started) and what the
