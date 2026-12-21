@@ -855,8 +855,7 @@ async def design(ctx, goal: str | None = None, tried: str = "",
     work = worklist.shown(ctx.project, chat)
     out = {"recipe": filed["recipe"], "page": filed["page"], **({"asked_for": asked_notes} if asked_notes else {}),
            **({"follow_up_research": f"Job {more['id']} researches the gaps the lead's first review found. Its "
-               "findings reach you as a reminder; this recipe stays as filed. Plan and train from it meanwhile; "
-               "do not wait on it."} if more else {}),
+               "findings reach you as a reminder; this recipe stays as filed."} if more else {}),
            **({"follow_up_research": f"The lead's follow-ups did not start: {why_not}"} if why_not else {}),
            **({"work": {"items": [f"{i['id']} {i['title']}: {i['status']}" for i in work["items"]],
                         "note": "Research proposed these; `plan item` records what each one showed."}}
