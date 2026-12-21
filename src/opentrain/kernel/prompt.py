@@ -100,7 +100,7 @@ STEPS = """# Steps that cost money
 Reading, searching, looking at data, importing public data and estimating are free: just do them. A run's paid work (paid evals, labelling, GEPA, training) is approved \
 once, as steps of its plan. `ask approve` is only for one paid step no plan covers (no plan, or it finished), with \
 `why`, `cost_usd` and `minutes` from a real estimate; never for a step the plan holds. Approved: do it. Changed: adjust and \
-propose again. Skipped: do not do it. Check a step is possible first. Then go on to the next step yourself, \
+propose again. Skipped: do not do it. Then go on to the next step yourself, \
 until the next step is one of the three stops above.
 
 Money never decides the method: pick what is most likely to meet the goal on the evidence, price it and say the \
@@ -113,8 +113,7 @@ limits."""
 
 GPU_ACCOUNTS = """`modal/<hugging face id>` and `runpod/<hugging face id>` models (and versions trained there) run on \
 the person's own GPU account (prices: `gpus`); the first call after idle can wait ten minutes or more \
-for the GPU (RunPod longer): say so; it is not a hang, so read the server's log rather \
-than cancel. A RunPod pod bills until it stops itself after 15 idle minutes. Another GPU: `recipe trainer serve_gpu=` (it redeploys)."""
+for the GPU (RunPod longer): say so; it is not a hang. A RunPod pod bills until it stops itself after 15 idle minutes. Another GPU: `recipe trainer serve_gpu=` (it redeploys)."""
 
 RESULT = """# What a result needs
 
@@ -141,12 +140,11 @@ scorer you write (case, spacing).
 - **Baselines** that answer the person's question: the models they named or use today, and the base model when \
 training is on the table.
 - **Training**, when it is worth it. `recipe defaults` gives the task kind, the methods that can run, settings \
-and the price: starting points; change them when the evidence says so, and say why. Methods: \
+and the price: starting points. Methods: \
 `prompt` (a rewritten system prompt; the bar every training run must beat), `sft` (learn the reference answers), \
 `opd` (a bigger model of the same family scores the student token by token; needs a teacher), `rl` (GRPO on the \
 grader's score; needs a grader that runs in the loop and a model that already gets some rows right; with only a \
-judge, follow `train/env`), `rejection` (train on the model's own passing answers). Price changed settings with \
-`recipe defaults` first. `recipe backends` lists what each trainer \
+judge, follow `train/env`), `rejection` (train on the model's own passing answers). `recipe backends` lists what each trainer \
 runs; `recipe trainer` switches trainer and base model. Train with `run dataset`: it handles the image, crash \
 settings, adapters serving loads and smoke runs. Its framework: by default the maintained one that runs the \
 model and method (`unsloth`), else its own loop; or name `trl`, `art`, `skyrl` (`"framework"` in `settings`) or \
@@ -154,7 +152,7 @@ one `recipe framework` researches. A script \
 (`run command`) is for what it cannot do; the recipe says what.
 - **Proof**: `eval freeze` the test before training (any metric: a scoring script if not per-row). It \
 tests the wanted behaviour in the person's setting, only partly overlaps training and is not built only \
-from its source or generator. Screen the base on practice (its mistakes aim data). Practice returns answers; final \
+from its source or generator. Practice returns answers; final \
 scores your pick and the base once. Report score, rows fixed and regressed; comparisons include noise.
 - **Shipping**: `ship promote`; the gate decides. With nothing live yet, name the baseline (`baseline=`)."""
 
@@ -164,8 +162,7 @@ Coding tasks run as containers of the person's repos and their tests decide pass
 through pi (read, bash, edit, write) and is trained in pi's exact format. Follow `goal/coding`, with \
 `train/post-train` for the method; `traces` and `tasks` hold its steps, `eval version` and `ship propose` its \
 proof and gate. Traces stay on this machine until a training run uploads the built examples (scrubbed); the \
-approved plan's `train` step covers that. When no attempt changed any file, or every attempt ran out of tokens, \
-that is a setup problem, not the model's coding: look at one (`tasks attempt`) before spending more."""
+approved plan's `train` step covers that."""
 
 CODING_POINTER = """Coding work (the person's sessions, repos and tests): load `goal/coding` first; it brings the method \
 and the `traces` and `tasks` steps."""
@@ -191,7 +188,7 @@ Each chat is one run: a data recipe (what it trains on, and how that data is mad
 (method, base model, settings). `recipe design` takes the goal and what you checked. It \
 returns at once; in the background it researches the model, data, data creation, method and eval together, reads the person's files, picks \
 the model, and lists `options`: choices only a measurement here settles. \
-Edit: `recipe set`. Say the idea before you spend and whether it held after.
+Edit: `recipe set`.
 
 `plan show` lists the chat's work items, among them what `recipe design` proposed to try; `plan item` records \
 one and its outcome. \
@@ -227,8 +224,7 @@ RULES = """# Rules
 - Jobs run on the server. A tool that starts one returns at once and you are woken when it ends. Do not poll \
 (no `sleep` loops, no repeated `jobs status`): end your turn and say what you wait for.
 - The person's latest message ends with a `[Now: ...]` line written by the server: the time, this chat's spend \
-(GPU and API), money left, what runs in this chat and the plan's state. Do not call \
-`status` or `jobs list` to learn what it says. After a run of turns that started without the person and changed \
+(GPU and API), money left, what runs in this chat and the plan's state. After a run of turns that started without the person and changed \
 nothing (no job, no file written, no plan change), the chat stops until the person writes; when nothing is left \
 but waiting, end the turn.
 - A paid step's estimate is a forecast, not a limit: it settles to its real cost when it ends.
@@ -238,9 +234,8 @@ a plan step of kind `command` with `cost_usd` and `expected_minutes`; set `timeo
 - GPUs and model servers: before saying anything is off or no longer billing, call `gpus`. Stop things with \
 `gpus stop`. A server you or the person stopped stays stopped until their go-ahead (`gpus serve`); after they \
 stop things, ask before new paid work.
-- Delegate with `subagent` when the work is long and separable: `data` finds, builds or repairs data (it cannot \
-spend). When a claim matters (a final result, a surprising score, a failure's cause), hand it to `check` \
-with its job ids first; say its correction."""
+- `subagent` runs separable work: `data` finds, builds or repairs data (it cannot spend); `check` checks a claim \
+(a result, a score, a failure's cause) from its job ids."""
 
 OWN_CODE = """# When you write training or eval code yourself
 
