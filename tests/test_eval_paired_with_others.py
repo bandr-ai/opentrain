@@ -90,9 +90,9 @@ def test_a_different_grader_or_different_rows_is_named_not_paired(tmp_path):
     assert {p["against"]: p["differs_in"] for p in got["not_paired"]} == {"a": ["grader"], "b": ["rows"]}
     (e,) = got["paired"]  # one row its grader could not grade: paired on the other two, and that row counted
     assert e["against"] == "e" and e["rows"] == 2 and e["ungraded_there"] == 1 and e["ungraded_here"] == 0
-    said = ds.paired_said(got)
-    assert "on 2 rows" in said and "(1 row ungraded for e: left out)" in said
-    assert "2 models not paired (what differs is listed) in the eval's record" in said
+    said = ds.paired_said(got)  # e misses a row this eval graded: on the record, not picked as the leader
+    assert "1 more paired comparison, 2 models not paired (what differs is listed) in the eval's record" in said
+    assert "(1 row ungraded for e: left out)" in ds.paired_said({"paired": [{**e, "base": True}]})
 
 
 def test_a_grader_crash_on_one_row_still_pairs_on_the_rows_both_graded(tmp_path):
@@ -126,3 +126,11 @@ def test_the_scorer_check_reports_how_the_grader_treats_case_and_spacing_and_nev
     strict = variants({"type": "regex", "ignore_case": False}, cases)  # a case-sensitive match of the reference
     assert exact["case changed"] == "2/2 pass" and strict["case changed"] == "0/2 pass"
     assert variants({"type": "judge"}, cases) is None  # a judge costs a call per check: not tried
+
+
+def test_the_highest_mean_pick_compares_means_over_the_same_rows(tmp_path):
+    _save(tmp_path, "e1", "full", [1] * 85 + [0] * 15, 1)
+    _save(tmp_path, "e2", "half", [1] * 45 + [0] * 5 + [0] * 50, 2, errors=set(range(50, 100)))  # 90% of 50 graded
+    rec = _save(tmp_path, "e3", "me", [1] * 60 + [0] * 40, 3)
+    said = ds.paired_said(ds.paired_with_others(tmp_path, rec))
+    assert "against the highest-mean other model full (" in said and "half (" not in said

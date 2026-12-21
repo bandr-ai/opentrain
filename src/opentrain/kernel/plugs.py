@@ -175,10 +175,12 @@ class Attempt:
     """None until verified."""
     seconds: float
     """End-to-end wall clock, retries and tool time included."""
-    model_seconds: float = 0.0
+    model_seconds: float | None = 0.0
+    """Time spent waiting on the model; None when the runtime does not measure it (pi in a container)."""
     tool_calls: int = 0
     tokens_in: int = 0
-    tokens_out: int = 0
+    tokens_out: int | None = 0
+    """None when the runtime did not report it: unknown, not zero."""
     cost_usd: float = 0.0
     patch: str = ""
     """The diff the attempt left in the workspace."""

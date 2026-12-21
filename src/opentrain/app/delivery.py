@@ -223,8 +223,8 @@ def render(f: dict[str, Any]) -> str:
             lines.append("- Recorded scores: none yet")
         lines += ["- Try it:", "", "```sh", *v["try"], "```", ""]
     if f.get("candidates"):
-        lines += ["## Model folders finished jobs wrote, not versions", "",
-                  "Folders of weights that a finished OpenTrain job wrote (from the job's record of the files it "
+        lines += ["## Model folders jobs wrote, not versions", "",
+                  "Folders of weights that an OpenTrain job wrote, however it ended (from the job's record of the files it "
                   "created or changed). They are not registry versions: not gated and not served. A score is listed "
                   "only from an eval that named the folder as its model.", ""]
         for c in f["candidates"]:
@@ -236,7 +236,9 @@ def render(f: dict[str, Any]) -> str:
                                  f"{u.get('split')}: mean score {_num(u.get('mean_score'))} over {u.get('graded')} rows")
                 else:
                     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(u["ended"])) if u.get("ended") else "?"
-                    lines.append(f"- Written by job {u.get('job')} ({u.get('title')}), ended {when}")
+                    lines.append(f"- Written by job {u.get('job')} ({u.get('title')}), ended {when}"
+                                 + (f"; the job did not finish cleanly ({u['job_state'].replace('_', ' ')}): the folder may be incomplete"
+                                    if u.get("job_state") not in (None, "succeeded") else ""))
             lines.append("")
     sp = f.get("spend")
     if sp:

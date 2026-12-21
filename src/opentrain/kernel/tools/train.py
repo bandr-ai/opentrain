@@ -2113,8 +2113,9 @@ def job_watch(ctx: ToolContext, job_id: str, wake_on_attempts: str | int) -> Any
 
     exp = j.get("experiment")
     # counted from now: "first" wakes once the next wave finishes, a number N once N more have
-    ctx.project.store.update("job", job_id, {"wake_on_attempts": wake,
-                                             "wake_from": counts(exp)["completed"] if exp else 0})
+    done = j.get("attempts_done")
+    ctx.project.store.update("job", job_id, {"wake_on_attempts": wake, "wake_from": int(
+        done if done is not None else (counts(exp)["completed"] if exp else 0))})
 
     return {"job_id": job_id, "wake_on_attempts": wake, "attempts": summary(j.get("experiment"))}
 
@@ -2138,7 +2139,7 @@ def _job_view(ctx: ToolContext, job_id: str) -> dict[str, Any]:
 
     if attempts := summary(j.get("experiment")):  # a sampling or scoring job's attempts as they stand, as facts
         out["attempts"] = attempts
-        out["wake_on_attempts"] = j.get("wake_on_attempts", "first")
+        out["wake_on_attempts"] = j.get("wake_on_attempts", "none")
     if j.get("metric_events"):  # the metric and result lines a script printed, newest last
         out["metric_events"] = j["metric_events"][-20:]
         out["metric_events_n"] = j.get("metric_events_n") or len(j["metric_events"])
@@ -2315,7 +2316,7 @@ def _against_base(state: Any, version: str, r: dict) -> str:
 
 
 def run_doctor(ctx: ToolContext, version: str | None = None) -> Any:
-    """The run doctor on this chat's latest sampling, scoring and training: causes, evidence, one next change."""
+    """The run doctor on this chat's latest sampling, scoring and training: causes in its ranking (not a recommendation), their evidence and levers."""
     from opentrain.recipes import doctor
 
     signals, seen = doctor.gather(ctx.project, ctx.session_id, version)
@@ -2551,7 +2552,7 @@ def tools() -> list[Tool]:
         T("tasks_lint", "Job: re-run every stored verifier's controls on this machine (slow: minutes per ten "
           "tasks). Ids and reasons of broken ones when it ends.", S(), tasks_lint),
         T("run_doctor", "Diagnose this chat's latest sampling, eval and training from what was recorded: the likely "
-          "causes in order, each with its evidence, and the one change to try next. It reads how attempts ended, "
+          "causes, ranked (not a recommendation), each with its evidence and levers. Each lever says its trade-off. It reads how attempts ended, "
           "tool-call errors, loops in the trajectories, sealed scores against the base with a confidence interval, "
           "flaky verifiers, the job's state and spend; each cause has a kind (setup, format, budget, data, overfit, "
           "noise, verifier, infrastructure). Free: no model call.",

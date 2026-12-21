@@ -137,6 +137,7 @@ class JobContext:
 
         self._observed: dict[str, tuple[str, str]] = {}
         self._peak = 0
+        self._done: dict[Any, int] = {}  # finished attempts per batch (a teacher pass runs several), by its start
         self.observe = Observer(self.record_experiment)
 
     def record_experiment(self, value: dict[str, Any]) -> None:
@@ -146,26 +147,33 @@ class JobContext:
             if self._observed.get(row["id"]) != state and row["stage"] != "queued":
                 self.log(f"{row['task']} · attempt {row['attempt']}: {row['stage']} · {row['outcome']}")
             self._observed[row["id"]] = state
-        self.note(experiment=value)
+        from opentrain.kernel.experiments import counts
+
+        self._done[value.get("started")] = counts(value)["completed"]
+        self.note(experiment=value, attempts_done=sum(self._done.values()))
         try:
             self._attempt_news(value)
         except Exception:  # noqa: BLE001 - news about the job is never why the job fails
             log.warning("attempt news for %s failed", self.job_id, exc_info=True)
 
     def _attempt_news(self, value: dict[str, Any]) -> None:
-        """Wake the chat while the attempts run, as the agent chose with ``wake_on_attempts``: ``first`` (the
-        default) once the first wave has finished (as many attempts as ran at once at the most), a number ``N``
-        each time another N have finished, ``none`` never. The job's end reports as always, so a wake-up that would
-        land on the last attempt is left to it."""
+        """Wake the chat while the attempts run, as the job recorded with ``wake_on_attempts`` (sampling and scoring
+        record ``first`` unless the agent said otherwise; a job that recorded nothing, such as a teacher pass, never
+        wakes the chat before its end): ``first`` once the first wave has finished (as many attempts as ran at once
+        at the most), a number ``N`` each time another N have finished, counted across all of the job's batches,
+        ``none`` never. The job's end reports as always, so a wake-up that would land on its last attempt is left
+        to it."""
         from opentrain.kernel.experiments import counts, summary, summary_line
 
         c = counts(value)
         self._peak = max(self._peak, c["active"])  # the most attempts seen running at once
-        finished, expected = c["completed"], int(value.get("expected") or 0)
-        if not finished or finished >= expected or value.get("ended"):
+        if not c["completed"] or c["completed"] >= int(value.get("expected") or 0) or value.get("ended"):
             return
         rec = self.jobs.store.get("job", self.job_id) or {}
-        wake = rec.get("wake_on_attempts", "first")
+        wake = rec.get("wake_on_attempts")
+        if wake in (None, "none"):
+            return
+        finished = sum(self._done.values())  # across batches, as jobs watch counts from
         woke = list(rec.get("attempt_wakes") or [])
         start = int(rec.get("wake_from") or 0)  # finished attempts when the setting was made (jobs watch)
         due = False

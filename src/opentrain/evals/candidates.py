@@ -1,9 +1,9 @@
-"""Model folders finished jobs wrote, kept as candidates until one is a version.
+"""Model folders jobs wrote, kept as candidates until one is a version.
 
 A script can train and export a model without it ever becoming a registry version. What OpenTrain knows about
 such weights is what a job's ``wrote`` record says (``job_facts.wrote``: the files created or changed while the
-job ran, in the folders it looked in). When a job finishes, every folder in that record holding a model (a
-``config.json`` or ``adapter_config.json`` beside weight files, the weight files among what the job wrote) is
+job ran, in the folders it looked in). When a job ends, however it ends, every folder in that record holding a
+model (a ``config.json`` or ``adapter_config.json`` beside weight files, the weight files among what the job wrote) is
 recorded here as written by that job, so the deliverable (``app.delivery``) can list it however the run ends. A
 score is tied to one only when an eval names that folder as its model. Facts only: nothing here picks, gates,
 serves or ships one; a folder registered as a version (its path a version's checkpoint or one of its names) leaves
@@ -105,11 +105,14 @@ def _write(state: Path, rows: list[dict[str, Any]]) -> None:
     changed(state)  # the deliverable lists it now, whatever happens to the run next
 
 
-def from_job(state: Path, job: dict[str, Any], project_dir: Path | None) -> list[dict[str, Any]]:
-    """Record each model folder a finished job wrote (``written``), as written by that job (id, title, when it
-    ended). Returns what was recorded."""
+def from_job(state: Path, job: dict[str, Any], project_dir: Path | None,
+             job_state: str | None = None) -> list[dict[str, Any]]:
+    """Record each model folder an ended job wrote (``written``), as written by that job (id, title, when it
+    ended, and ``job_state``: how it ended, succeeded / failed / cancelled / timed_out, since a job that crashed
+    after a save still wrote that folder). Returns what was recorded."""
     ended = (job.get("time") or {}).get("ended") or time.time()
-    rows = [{**w, "by": "job", "job": job.get("id"), "title": job.get("title"), "ended": ended}
+    rows = [{**w, "by": "job", "job": job.get("id"), "title": job.get("title"), "ended": ended,
+             **({"job_state": job_state} if job_state else {})}
             for w in written(job, project_dir)]
     _write(state, rows)
     return rows

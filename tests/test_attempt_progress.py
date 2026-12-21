@@ -207,7 +207,7 @@ class _Run:
 
 
 def test_the_first_wave_wakes_the_agent_once_with_the_facts(live):
-    run = _Run(live, n_tasks=6, concurrent=2)
+    run = _Run(live, n_tasks=6, concurrent=2, wake="first")  # what sampling and scoring record by default
     try:
         run.finish(0)
         assert run.news == []  # one of a wave of two: not yet
@@ -239,6 +239,16 @@ def test_every_n_wakes_each_time_another_n_finish_and_none_never(live):
         quiet.end()
 
 
+def test_a_job_that_recorded_no_wake_setting_never_wakes_before_its_end(live):
+    run = _Run(live, n_tasks=6, concurrent=2)  # a teacher pass: it records no wake_on_attempts
+    try:
+        for i in range(4):
+            run.finish(i)
+        assert run.news == []
+    finally:
+        run.end()
+
+
 def test_the_last_attempt_is_left_to_the_end_report(live):
     run = _Run(live, n_tasks=2, concurrent=2)
     run.end()
@@ -248,7 +258,7 @@ def test_the_last_attempt_is_left_to_the_end_report(live):
 def test_job_status_and_jobs_watch(live):
     from opentrain.kernel.tools import train
 
-    run = _Run(live, n_tasks=8, concurrent=2)
+    run = _Run(live, n_tasks=8, concurrent=2, wake="first")
     ctx = SimpleNamespace(project=run.project, session_id=run.sid)
     try:
         run.finish(0)
@@ -403,3 +413,52 @@ def test_a_bad_runpod_idle_setting_never_breaks_anything(monkeypatch):
         assert rb.idle_seconds() == 900 and gpus._runpod_idle_minutes() == 15.0
     monkeypatch.setenv("OPENTRAIN_RUNPOD_IDLE", "1200.0")
     assert rb.idle_seconds() == 1200 and gpus._runpod_idle_minutes() == 20.0
+
+
+def test_the_server_is_not_read_once_every_agent_has_finished():
+    calls = []
+    w = load.Watch("https://x/v1", None, lambda f: None, every=0.01,
+                   get=lambda url, key: calls.append(1) or page())
+    with w:
+        w.saw({"event": "agent-start", "id": "a"})
+        w.saw({"event": "agent-start", "id": "b"})
+        deadline = time.monotonic() + 3
+        while not calls and time.monotonic() < deadline:
+            time.sleep(0.02)
+        w.saw({"event": "agent-end", "id": "a"})
+        assert w.working.is_set()  # b still works
+        w.saw({"event": "verification-start", "id": "b"})  # only the tests run now: the server can scale down
+        assert not w.working.is_set()
+        time.sleep(0.1)
+        before = len(calls)
+        time.sleep(0.3)
+        assert len(calls) == before
+    assert calls
+
+
+def test_every_n_counts_across_a_jobs_batches(live):
+    from opentrain.kernel.progress import event
+
+    client = live.client(live.proj)
+    sid = client.post("/api/session", {"title": "batches"})["id"]
+    jobs = live.hub.project(live.proj).services["jobs"]
+    news: list[str] = []
+    jobs.report = lambda jid, text: news.append(text)
+
+    def work(job):
+        job.note(wake_on_attempts=3)
+        for b in range(2):  # two batches of 2 attempts, each its own begin (as a teacher pass runs them)
+            tasks = [f"b{b}t{i}" for i in range(4)]
+            event({"event": "begin", "tasks": tasks, "n": 1, "agent_seconds": 900.0, "concurrent": 2})
+            for i, t in enumerate(tasks):
+                event(ev("start", t, f"b{b}id{i}"))
+            for i, t in enumerate(tasks[:2]):
+                event(ev("end", t, f"b{b}id{i}", reward=1.0))
+            time.sleep(0.05)
+        return {"attempts": 4, "passed": 4, "ungraded": 0}
+
+    job = jobs.start_local(sid, "sample", "batches", work)
+    deadline = time.monotonic() + 5
+    while jobs.get(job["id"])["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert len(news) == 1 and "another 3 attempts finished" in news[0]  # 2 in the first batch + 1 in the second

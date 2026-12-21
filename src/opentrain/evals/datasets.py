@@ -1224,10 +1224,12 @@ def _left_out(p: dict[str, Any]) -> str:
 
 def paired_said(found: dict[str, list[dict[str, Any]]]) -> str:
     """``paired_with_others`` for the eval's finish message: against the base model, if it was paired, and against
-    the other model with the highest mean on these rows; how many more comparisons the eval's record holds."""
+    the other model with the highest mean, picked only among the models paired on every row this eval graded (so
+    each mean in the pick is over the same rows: a mean over a pair's own smaller share of rows never outranks
+    one over all of them); how many more comparisons the eval's record holds."""
     paired = found.get("paired") or []
     base = next((p for p in paired if p.get("base")), None)
-    rest = [p for p in paired if p is not base]
+    rest = [p for p in paired if p is not base and not p.get("ungraded_there")]
     top = max(rest, key=lambda p: p["their_mean"] if p.get("their_mean") is not None else float("-inf"), default=None)
     shown = [p for p in (base, top) if p is not None]
 

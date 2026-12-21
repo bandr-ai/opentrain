@@ -4,8 +4,9 @@ vLLM serves Prometheus metrics at ``/metrics`` beside its OpenAI routes (``--api
 readings a little apart give rates: output and prompt tokens per second, and the share of prompt tokens the prefix
 cache served. These are facts for the agent (``job_status``, the first-wave wake-up); nothing here decides anything.
 
-Only a job whose attempts are working reads it: ``Watch`` starts reading at the first attempt's agent start and
-stops when Harbor ends, so a reading never starts a server that has scaled to zero. A server that answers with no
+Only a job whose attempts are working reads it: ``Watch`` reads only while at least one attempt's agent is
+working (between its agent-start and its agent-end or end), so a reading never wakes a server that has scaled to
+zero while the attempts are still building or only the tests run. A server that answers with no
 such page (a hosted API, a local proxy) is not asked again; one that does not answer (a network blip, a restart)
 is asked again later, less often, for as long as the attempts run. One that refuses the key (401, 403) is
 not asked again either: asking again does not change a refusal.
@@ -131,16 +132,24 @@ class Watch:
         self.publish, self.every = publish, every
         self.get = get or (lambda url, key: fetch(url, key))
         self.stop = threading.Event()
-        self.working = threading.Event()  # an attempt's agent has started: the server is in use
+        self.working = threading.Event()  # at least one attempt's agent is working: the server is in use
+        self.agents: set[Any] = set()  # the attempts whose agent is working
         self.before: dict[Any, dict[str, Any]] = {}  # the last reading of each server process
         self.failures = 0  # answers that were not a metrics page
         self.misses = 0  # readings with no answer at all
         self.thread: threading.Thread | None = None
 
     def saw(self, record: dict[str, Any]) -> None:
-        """A lifecycle record from Harbor: the first agent start opens the readings."""
-        if record.get("event") == "agent-start":
+        """A lifecycle record from Harbor: readings run while any attempt's agent is working."""
+        kind, who = record.get("event"), record.get("id") or record.get("task")
+        if kind == "agent-start":
+            self.agents.add(who)
+        elif kind in ("agent-end", "verification-start", "end", "cancel"):
+            self.agents.discard(who)
+        if self.agents:
             self.working.set()
+        else:
+            self.working.clear()
 
     def once(self) -> bool:
         """One reading; False once the server is not to be asked again."""
@@ -180,11 +189,13 @@ class Watch:
         return min(BACKOFF_MAX, self.every * (2 ** min(self.misses, 8)))
 
     def _loop(self) -> None:
-        while not self.working.is_set():
-            if self.stop.wait(1.0):
+        while not self.stop.is_set():
+            if not self.working.is_set():  # no agent working: the server is not touched
+                self.stop.wait(1.0)
+                continue
+            if self.stop.wait(self.wait()):
                 return
-        while not self.stop.wait(self.wait()):
-            if not self.once():
+            if self.working.is_set() and not self.once():
                 return
 
     def __enter__(self) -> Watch:

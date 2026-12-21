@@ -85,8 +85,8 @@ moves. Loss near zero within one epoch on a few hundred rows is memorisation (fe
 
 Tasks passed 0 of n teach nothing; n of n still teach a shorter path. When few tasks yield a pass,
 first see how the attempts ended (`jobs status` `attempts`): failed tests, timeouts and out_of_tokens call
-for different things. The options, each with a cost: more attempts per task (more chances on hard tasks, but
-n times the load, so timeouts get worse, not better); more time per attempt (`eval_agent_seconds`, the same
+for different things. The options, each with a cost: more attempts per task (more chances on hard tasks; n times the
+attempts and the time, at the same number running at once); more time per attempt (`eval_agent_seconds`, the same
 for before and after); easier or generated tasks; SFT first so the student passes more.
 
 ## On-policy distillation (rung 3)

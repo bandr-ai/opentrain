@@ -135,9 +135,11 @@ After they approve, run every step without asking again. A fixed re-run joins th
   ended (passed, failed, timed_out, out_of_tokens, model_error), its minutes against the attempt limit, and
   tokens/s with the model server's load (`jobs status`: `attempts`, `server`). Failing tests with real edits
   is what an untrained base often does. No edits, model errors or out_of_tokens usually point at setup
-  (tool parser, caps). Timeouts with a lightly loaded server mean the model is too slow for the limit on
-  this GPU, and more attempts will time out the same way; timeouts with a full queue mean too many at once.
-  Whether the setup is ready to scale is your judgment from these (`eval doctor` reads them too).
+  (tool parser, caps). What the server numbers measure: requests running and waiting (how many it works on
+  and how many queue), KV cache in use (room for more context at once), output tokens/s (how fast it answers
+  in total), prefix cache hit rate (how much of each prompt it did not recompute). Read with the attempts'
+  minutes and tokens, they are what you judge timeouts and readiness to scale from (`eval doctor` reads
+  them too).
 - **Base score**: `eval version` `version` "base", while SFT may still run. Pass rate with its interval,
   minutes and dollars per task, next to the history reference. If the base is already good enough, say
   so. A score that sets broken sealed environments aside says how many and why: report it, and score
