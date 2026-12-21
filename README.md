@@ -2,8 +2,7 @@
 
 **The agent that post-trains open models. Tell it what to get better at; it finds the data, picks the method, trains the model and ships it.**
 
-Post-training a base model to call tools, it beat Claude Code in all three paired rounds, with the same agent and
-base model, on a third less GPU.
+On OpenTrain Bench Lite it beat Claude Code on all five tasks in our [write-up](https://bandr.ai/write-up/opentrain/), with the same agent and the same base model.
 
 [![test](https://github.com/bandr-ai/opentrain/actions/workflows/test.yml/badge.svg)](https://github.com/bandr-ai/opentrain/actions/workflows/test.yml)
 ![python](https://img.shields.io/badge/python-3.11%E2%80%933.14-blue)
@@ -114,8 +113,8 @@ the gate rejects is never promoted, whatever the agent decides.
 
 ## Results
 
-**Claude Code alone vs the same agent through OpenTrain**, on tasks from our
-[write-up](https://bandr.ai/write-up/opentrain/):
+**Same agent, same base model, same GPU budget: Claude Code alone vs Claude Code inside OpenTrain.**
+OpenTrain wins all five OTB Lite (OpenTrain Bench Lite) tasks in the write-up.
 
 | Task | OpenTrain | Claude Code | Gain |
 | --- | --- | --- | --- |
@@ -123,6 +122,7 @@ the gate rejects is never promoted, whatever the agent decides.
 | Technical dictation | **84.2%** | 69.0% | +15.2 pts |
 | Messy data | **72.5%** | 58.75% | +13.75 pts |
 | BFCL (function calling) | **82.49%** | 73.01% | +9.48 pts |
+| GSM8K, base model (best runs) | **80.7%** | 78.7% | +2.0 pts |
 
 - **BFCL, three paired rounds** on Qwen3-4B-Base (16.0% untrained): OpenTrain won every round, 78.09% vs
   72.87% on average, on **a third less GPU** ($12.48 vs $18.67 in total).
