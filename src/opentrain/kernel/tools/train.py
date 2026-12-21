@@ -57,8 +57,9 @@ def need_model(ctx: ToolContext) -> Any:
 
 MEASURE_FIRST = ("Before it files, a plan holds only steps that measure the unchanged base model: an eval, "
                  "sample_base, or a command step with about: base (a script that scores or samples the untrained "
-                 "model, such as its baseline or which prompt format gives usable samples). Plan and run those now "
-                 "so they run while the research does, and plan the rest after the recipe files")
+                 "model, such as its baseline or which prompt format gives usable samples). Start `recipe design` "
+                 "(it returns at once and researches in the background), run those measurements while it works, "
+                 "and plan the rest from the recipe once it files")
 
 
 def needs_recipe_first(ctx: ToolContext, steps: list[Any]) -> str | None:

@@ -1,7 +1,8 @@
-"""Designing the training recipe: goal in, one recipe out (with the open choices worth piloting), before the first training run.
+"""Designing the training recipe: goal in, one recipe out (with the open choices worth piloting).
 
-``recipe_design`` hands a brief to the recipe agent, which works in its own session: it finds datasets
-(``dataset_search``, ``dataset_peek``) and what papers and practice measured (``research_search``,
+``recipe_design`` starts the design as a background job and returns at once, so the run never waits on research
+(it still always happens: nothing trains until it has started). The job hands a brief to the recipe agent, which
+works in its own session: it finds datasets (``dataset_search``, ``dataset_peek``) and what papers and practice measured (``research_search``,
 ``paper_read``, ``page_read``), then compares that with the recipes that already exist (``recipe_library``)
 and files one recipe with ``recipe_file``. The recipe lands as a page on the chat's Live tab, is saved to the recipe library, and
 becomes this chat's data and training recipe, so the run trains from it.
@@ -675,8 +676,96 @@ async def meaning(asked: list[str], find=None) -> tuple[list[str], dict[str, lis
     return lines, {term: [r["url"] for r in rows] for term, rows in found.items()}
 
 
+def _running_design(ctx, chat: str) -> dict[str, Any] | None:
+    """The chat's recipe design that is still running, if one is."""
+    jobs = ctx.project.services["jobs"]
+    return next((j for j in jobs.list(chat, active=True) if j.get("recipe_design")), None)
+
+
 async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                         observations: str = "", asked_for: Any = None) -> ToolResult:
+    """The `recipe design` tool: starts the whole design (``design``: the meaning lookups, the research or explore
+    subagents, the recipe agent) as a background job and returns at once, so the turn is free to measure the
+    unchanged base model meanwhile. Research still leads: training data and training wait for the filed recipe
+    (``train.has_recipe``). When
+    it ends, its result (the filed recipe, or the note that none was) reaches the chat as a reminder that wakes it.
+    While one runs for the chat, another call returns that one. The person's Stop stops it (``Runner.stop``)."""
+    import asyncio
+    import concurrent.futures
+    import copy
+    import threading
+
+    from opentrain.kernel.jobs import JobCancelled
+    from opentrain.ot import speak
+
+    chat = _chat(ctx)
+    if running := _running_design(ctx, chat):
+        return ToolResult(speak(f"A recipe design is already running for this chat as job {running['id']}: its "
+                                "recipe reaches you as a reminder when it is filed. Meanwhile keep working; "
+                                f"job_stop {running['id']} stops it."), title="recipe: already running",
+                          metadata={"job_id": running["id"]})
+    if not getattr(ctx.agent, "primary", True) or (ctx.project.session(ctx.session_id) or {}).get("parent_id"):
+        raise ToolError("subagents cannot start subagents")
+    said = _goal(ctx, goal)  # a brief that repeats a sealed task is refused now, not in a reminder later
+    if R.leaks([said, tried or "", observations or ""], _sealed_texts(ctx)):
+        raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
+    runner = ctx.project.services["runner"]
+    loop = getattr(runner, "loop", None) or asyncio.get_running_loop()
+    project = ctx.project
+
+    def work(job: Any) -> str:
+        followed: list[str] = []
+        bg = copy.copy(ctx)  # the turn that called it ends now: the design reports to its job, not to that call
+        bg.part_id = ""
+        bg.cancelled = job.cancel_event.is_set  # a stopped design stops its subagents and starts no more
+        bg.progress = lambda **m: (followed.append(m["session_id"]) if m.get("session_id") else None,
+                                   job.log(f"started {m.get('agent') or 'subagent'} (session {m.get('session_id')})"))
+        ended = threading.Event()
+
+        async def run() -> ToolResult:
+            try:
+                return await design(bg, goal, tried, observations, asked_for)
+            finally:
+                ended.set()
+
+        fut = asyncio.run_coroutine_threadsafe(run(), loop)
+        seen: set[str] = set()
+        while True:
+            try:
+                return fut.result(timeout=0.5).output
+            except concurrent.futures.TimeoutError:
+                pass
+            except concurrent.futures.CancelledError:  # stopped from inside (its job's cancel, a server stop)
+                raise JobCancelled() from None
+            if job.cancel_event.is_set():
+                fut.cancel()
+                ended.wait(60)
+                raise JobCancelled()
+            for sid in list(followed):  # what its subagents do, so the job shows it is moving
+                for part in project.store.find("part", session_id=sid):
+                    if part["id"] not in seen and part.get("type") == "tool":
+                        seen.add(part["id"])
+                        t = part.get("tool") or {}
+                        did = f"{t.get('name')}: {t.get('title') or ''}".rstrip(": ")
+                        job.log(did)
+                        job.progress(detail=did[:120])
+
+    job = project.services["jobs"].start_local(chat, "subagent", "recipe: " + (said or "design")[:60], work,
+                                               summarize=lambda r: f"Its result:\n{r}")
+    project.store.update("job", job["id"], {"recipe_design": True})
+    return ToolResult(speak(f"Research started as job {job['id']}: the lead, researchers and recipe agent work in "
+                            "the background, and the recipe reaches you as a reminder when it is filed. Meanwhile "
+                            "measure the unchanged base model (baselines, eval sets, sample_base, command about: "
+                            "base); training data and training come after the recipe files and follow it. Do not "
+                            f"poll or wait on it. job_stop {job['id']} stops it."), title="recipe: researching",
+                      metadata={"job_id": job["id"]})
+
+
+async def design(ctx, goal: str | None = None, tried: str = "",
+                 observations: str = "", asked_for: Any = None) -> ToolResult:
+    """The design itself, start to end, as ``recipe_design``'s job runs it: the terms in the person's words, the
+    research (or the explorer), then the recipe agent's brief and its filing. Returns what the chat is told: the
+    filed recipe with its page and next steps, or that none was filed."""
     from opentrain.kernel.tools.general import _subagent
 
     goal = _goal(ctx, goal)
@@ -1462,6 +1551,9 @@ def tools() -> list[Tool]:
           "and files one recipe (datasets, data steps, method and settings, eval), every choice "
           "with its source. The recipe becomes this chat's data and training recipe (its settings the starting points "
           "for its method's rung) and a page on the Live tab. "
+          "It returns at once: the research runs in the background as a job, and the recipe reaches you as a "
+          "reminder when it is filed (one design runs per chat at a time). Research leads: measure the unchanged base "
+          "model while it works; training data and training come after it files and follow it. "
           "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "
           "Their messages are kept whole. `asked_for` (optional): the sentence(s) that say what they want, copied "
           "word for word; these go on the request record and are searched as written first (then their other "

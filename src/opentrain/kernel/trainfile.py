@@ -403,7 +403,8 @@ NO_BASE_MODEL = ("no base model is chosen: in a chat, `recipe design` picks it; 
 
 
 NOT_CHOSEN = ("no recipe yet: `recipe design` first. It researches the model, the data, the method and the eval "
-              "together and picks the model; prices, plans and training come after it. A model or a whole recipe "
+              "together in the background (it returns at once; measure the unchanged base model meanwhile) and "
+              "picks the model; prices, plans, training data and training come after it files, and follow it. A model or a whole recipe "
               "the person named themselves goes in the design's goal and observations, quoted")
 
 
