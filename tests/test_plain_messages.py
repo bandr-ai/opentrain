@@ -33,9 +33,7 @@ DOUBLES_OK = {"that", "had"}  # "so that that one", "had had": English, not a sl
 DATED_CONSTANTS = re.compile(r"AS_OF|PROTOCOL|VERSION")
 SQL = re.compile(r"\s*(CREATE|SELECT|INSERT|UPDATE|DELETE)\b")
 
-# OWN_SOURCE (kernel/tools/paths.py) is rewritten on another branch (fix/agent-surface); drop it from here once
-# that branch is merged.
-KNOWN = {("kernel/tools/paths.py", "OWN_SOURCE")}
+KNOWN: set[tuple[str, str]] = set()
 
 
 def _upper_constants(tree: ast.AST) -> list[tuple[str, str]]:

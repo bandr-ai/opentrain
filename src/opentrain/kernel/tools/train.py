@@ -406,7 +406,12 @@ _LOADED = __import__("time").time()  # when the server loaded OpenTrain's code
 
 
 def status(ctx: ToolContext) -> Any:
-    return {"chat_goal": _chat_goal(ctx), **project_status(ctx.project, ctx.session_id), "server": server_code()}
+    from opentrain.kernel.tools.paths import is_opentrain
+
+    out = {"chat_goal": _chat_goal(ctx), **project_status(ctx.project, ctx.session_id)}
+    if is_opentrain(ctx.project):  # the project is OpenTrain's own checkout: which copy of it runs is the project's
+        out["server"] = server_code()
+    return out
 
 
 def project_status(project: Any, session_id: str | None = None) -> dict[str, Any]:
