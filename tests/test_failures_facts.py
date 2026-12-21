@@ -131,9 +131,10 @@ def test_a_python_grader_imports_a_file_next_to_it_here_and_on_a_gpu(tmp_path):
 def test_a_failing_grader_says_its_real_exception_and_where(tmp_path):
     (tmp_path / "reward.py").write_text("import json\n\ndef reward(prompt, answer, reference):\n"
                                         "    return json.loads(answer)['score']\n")
-    g = graders.grade({"type": "python", "path": "reward.py"}, "q", "not json", "1", directory=tmp_path)
-    assert not g.passed and "JSONDecodeError" in g.reason and "reward.py" in g.reason and "line 4" in g.reason
-    assert "package" not in g.reason
+    with pytest.raises(graders.GraderError) as e:  # a crash is no verdict on the answer
+        graders.grade({"type": "python", "path": "reward.py"}, "q", "not json", "1", directory=tmp_path)
+    said = str(e.value)
+    assert "JSONDecodeError" in said and "reward.py" in said and "line 4" in said and "package" not in said
 
 
 # ------------------------------------------------------------------ data generate
