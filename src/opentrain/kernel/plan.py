@@ -573,8 +573,9 @@ def _named_step(project: Any, rec: dict[str, Any], kind: str, smoke: bool, about
                 prefer: str) -> str:
     """The job a call launched for plan step ``prefer`` (named by its id) is bound to that step: an open step of
     this kind is taken; one whose job ended (it failed, was cancelled, or ran) is run again, as a rerun of it
-    (``of``). A step that does not exist, is of another kind, was removed, or is taken by a job still running is
-    refused, naming the open steps of the kind: the job is never moved to another step."""
+    (``of``). A job of another kind, smoke flag or subject than the step (a smoke run for a full-run step, an eval
+    for a train step) is added as a child step under it (``of``). Refused only: a step that does not exist, one
+    the person removed, or one taken by a job still running; the job is never moved to another step."""
     steps = rec["steps"]
     of_kind = [s for s in steps if s["kind"] == kind and not s.get("skipped")]
     free = [s for s in of_kind if _open(s, root) and _is_smoke(s) == smoke
@@ -584,17 +585,24 @@ def _named_step(project: Any, rec: dict[str, Any], kind: str, smoke: bool, about
     if step is None:
         raise PlanError(f"Not run (plan step): {prefer!r} is no plan step (nor a work item). Open {kind} steps: "
                         f"{open_ids}")
-    if step["kind"] != kind:
-        raise PlanError(f"Not run (plan step): {prefer} is a step of kind {step['kind']}, and this job is of kind "
-                        f"{kind}. Open {kind} steps: {open_ids}")
     if step.get("skipped"):
         raise PlanError(f"Not run (plan step): the person removed {prefer} ({step['label']}) from the plan. Open "
                         f"{kind} steps: {open_ids}")
-    if _is_smoke(step) != smoke or (about is not None and _is_base(step, steps) != (about == "base")):
-        what = ("a smoke run" if _is_smoke(step) else "a full run") if _is_smoke(step) != smoke else \
-            ("about the base model" if _is_base(step, steps) else "about a trained version")
-        raise PlanError(f"Not run (plan step): {prefer} ({step['label']}) is {what}, and this job is not. Open "
-                        f"{kind} steps: {open_ids}")
+    if step["kind"] != kind or _is_smoke(step) != smoke or (about is not None
+                                                            and _is_base(step, steps) != (about == "base")):
+        # a step is a unit of work, not one job: a smoke run, an eval or a base look done for it is added under
+        # it (``of``), with its own kind and flags, so its cost counts under the step the call named
+        differs = [w for w, d in (("kind " + kind, step["kind"] != kind),
+                                  ("a smoke run" if smoke else "a full run", _is_smoke(step) != smoke),
+                                  (f"about {'the base model' if about == 'base' else 'a trained version'}",
+                                   about is not None and _is_base(step, steps) != (about == "base"))) if d]
+        child = {"id": f"a{len(steps) + 1}", "kind": kind, "label": step["label"], "of": _root(steps, step["id"]),
+                 "note": f"added under {step['id']} ({', '.join(differs)}; {step['id']} is {step['kind']}"
+                         f"{', smoke' if _is_smoke(step) else ''})",
+                 "estimate_usd": 0.0, "minutes": None, "skipped": False, "added": True, "then": [], "smoke": smoke,
+                 **({"about": about} if about else {})}
+        project.store.update("plan", rec["id"], {"steps": [*steps, child]})
+        return child["id"]
     if _open(step, root):
         return step["id"]
     job = project.store.get("job", step["job_id"]) if step.get("job_id") else None
@@ -644,6 +652,9 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
                         "since. To clear it: set a new plan for this request (plan_set: every paid or long step, "
                         "with its estimate, or priced_after <step> where it is not known yet)"
                         + (f"; it is approved automatically ({by})" if by else "; the person approves it on the Plan tab"))
+    named_step = next((s for s in rec["steps"] if named and s["id"] == prefer), None)
+    if named_step is not None:  # the call named this step: bound to it (or a child under it), or refused
+        return _named_step(project, rec, kind, smoke, about, root, prefer)
     of_kind = [s for s in rec["steps"] if s["kind"] == kind]
     if not of_kind and proposal is not None:
         # the plan has no step of this kind, but the person approved this very job through `propose`: that is

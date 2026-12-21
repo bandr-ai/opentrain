@@ -192,8 +192,27 @@ def test_a_job_launched_for_a_named_step_is_bound_to_it_or_refused(tmp_path):
     assert step["of"] == "s2" and step["label"] == "SFT 2B"
     with pytest.raises(plan.PlanError, match=r"'s9' is no plan step.*Open train steps: s1 \(SFT 0.8B\)"):
         plan.require(p, "ses_a", "train", prefer="s9", named=True)
-    with pytest.raises(plan.PlanError, match="s3 is a step of kind eval, and this job is of kind train"):
-        plan.require(p, "ses_a", "train", prefer="s3", named=True)
+    # a job of another kind or smoke flag than the step it names is added under that step, never refused
+    child = plan.require(p, "ses_a", "train", prefer="s3", named=True)
+    step = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == child)
+    assert step["of"] == "s3" and step["kind"] == "train" and "added under s3" in step["note"]
+
+
+def test_a_smoke_run_or_an_eval_named_under_a_step_is_a_child_step_of_it(tmp_path):
+    """Issue 14: `item=s4 smoke=true` on a full-run s4 and an eval named under train step s1 were refused."""
+    p = _plan(tmp_path)
+    smoke = plan.require(p, "ses_a", "train", smoke=True, prefer="s1", named=True)
+    steps = {s["id"]: s for s in plan.show(p, "ses_a")["steps"]}
+    assert smoke not in ("s1", "s2", "s3") and steps[smoke]["of"] == "s1" and steps[smoke]["smoke"] is True
+    ev = plan.require(p, "ses_a", "eval", prefer="s1", named=True)
+    steps = {s["id"]: s for s in plan.show(p, "ses_a")["steps"]}
+    assert steps[ev]["of"] == "s1" and steps[ev]["kind"] == "eval"
+    assert plan.require(p, "ses_a", "train", prefer="s1", named=True) == "s1"  # s1 itself is still open
+    p.store.update("plan", plan.show(p, "ses_a")["id"],
+                   {"steps": [{**s, "skipped": True} if s["id"] == "s2" else s
+                              for s in plan.show(p, "ses_a")["steps"]]})
+    with pytest.raises(plan.PlanError, match="the person removed s2"):
+        plan.require(p, "ses_a", "eval", prefer="s2", named=True)
 
 
 def test_register_binds_the_names_it_was_scored_under_and_the_gate_finds_its_test(tmp_path):
