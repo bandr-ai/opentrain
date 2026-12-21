@@ -1,9 +1,9 @@
 # Recipes: what they are and what they measured
 
-A recipe is the settings for one training run (`src/opentrain/recipes/defaults.py`). A run cannot start
-without a value for each setting, so each method has one plain default, the same for every model size and
-dataset size: common LoRA values, not measured on your data. The recipe lists every setting it filled from
-these defaults as `defaulted`, so nobody takes them for a choice.
+A recipe is the settings for one training run (`src/opentrain/recipes/defaults.py`). Every setting has a
+value before a run starts: the agent's choice from its research, the settings of a past run in the
+project that measured a gain, or the default below. The recipe lists every setting it filled from a
+default as `defaulted`.
 
 | Method | Defaults |
 | --- | --- |
@@ -43,11 +43,6 @@ v1 over the untrained base: 14 rows fixed, none regressed. The two evals of v1 d
 (23/24, then 24/24): with 24 held-out rows each row is about 4 points, so this proves the direction,
 not the decimal.
 
-Caveats, honestly: the dataset is small and synthetic, and easy for frontier models, so this shows
-the loop works and a 0.5B model can learn a narrow task cheaply, not that it beats a frontier model
-on real traffic. The serving cost is the GPU time each answer used at 8 concurrent requests; at real
-traffic, batched, it is much lower, and cold starts (about two minutes after idle) are not counted.
-
 ### USMLE-style medical questions, from no data (2026-11-27)
 
 An end-to-end run through the agent (`opentrain run --yes`, a $3 Trainfile budget, trainer Modal,
@@ -71,21 +66,3 @@ The run also caught its own grader: a first regex accepted any option letter and
 model 100%; the agent noticed the score was implausible, wrote a `reward.py` that compares letters,
 and re-ran the baseline before training. (A regex with a capture group now compares what it
 captures with the reference.)
-
-### GSM8K with RL on Qwen3.5-0.8B, the whiteboard's first experiment (2026-11-27)
-
-The agent, asked to improve Qwen3.5-0.8B on GSM8K with RL under a $2 budget, imported 330 rows
-(241 to train, 89 sealed), checked the number grader on controls before spending, and measured
-the base model: **55.1% (49/89)** for $0.11. RL did not finish inside the budget, and the run is
-recorded here for what it taught the harness, not as a result:
-
-- the first RL launch failed at model load (Qwen3.5 is a vision-language checkpoint; the RL loop
-  now loads it the way SFT does);
-- the second was killed by a DNS drop on the laptop after $0.49 (Modal jobs now run detached and
-  are followed through a log on Modal);
-- the third ran on an A100 instead of the planned L40S and cost 1.7x its estimate, so the budget
-  guard stopped it at step 22 of 30 with the adapter lost (estimates now price the dearest GPU
-  Modal may pick; since then OpenTrain never stops a run over money: a job past its estimate warns and keeps going, and a stop the person asks for ends at the next step and keeps the adapter).
-
-Training reward over the 22 steps moved between 30% and 60% without a clear trend. A three-step
-RL smoke on the same model afterwards, with the fixes, ran end to end: reward 19% → 25%, $0.23.

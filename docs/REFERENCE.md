@@ -393,34 +393,23 @@ that beats what you use today on cost per solved task with nothing regressing. T
 3. **The recipe that works for coding agents.** Measured runs of SFT on Claude's verified runs, then
    rejection sampling and RL on your tasks, published in docs/RECIPES.md.
 
-## What is real today
+## Run end to end
 
-| Part | State |
+| Part | Run |
 | --- | --- |
-| Server, event log, sessions, SSE, pairing | Tested |
-| Engine loop with Claude Code (your login) as the provider | Run live |
-| Anthropic and OpenAI-compatible providers | Written against the docs; tested with a scripted provider |
-| Tools, permissions, spend, jobs, sandbox, provenance gate | Tested |
-| Datasets (file, Hugging Face, agent-written), graders, evals, the dataset gate | Tested; evals run live with Claude Code |
+| The agent, from a use case with no data | `opentrain run --yes` with a $3 cap: found MedQA on Hugging Face, built the grader (and caught its own broken one), baselined Qwen3.5-4B on Modal, trained twice and kept the base, which neither version beat; $0.32 (docs/RECIPES.md) |
+| Modal training and serving | Qwen2.5-0.5B on 54 rows, 28 steps on an L40S in 30 s for $0.02; 42% → 100% (docs/RECIPES.md) |
+| Rejection sampling, on-policy distillation, RL on Modal | GSM8K with Qwen2.5-0.5B on an L40S, about $0.10 each; RL with a `python` reward too |
+| Claude Code over MCP (`opentrain mcp`) | Claude Code evaluated, trained, waited and promoted through the tools; turned a policy document into eval and training rows, judged, and baselined Haiku and Sonnet |
+| Tinker training | SFT against a real key |
+| Local SFT (Unsloth or TRL + PEFT) | Apple silicon: Qwen3.5-0.8B SFT in 23 s with Unsloth MLX, Qwen3.5-4B in 98 s, then served with `model run` |
+| Local rejection sampling and RL | Qwen3.5-0.8B through Unsloth MLX on an M5 Pro (the RL version served with `model run`) and through `gpu_train` on an NVIDIA L4 |
+| Running a trained version on a Mac (`model run`, `model export`) | Qwen3.5-0.8B, Qwen3-1.7B-Base and an Unsloth Qwen3.5-4B adapter merged, served with MLX, tool calls parsed; GGUF written and read back |
+| Tasks from repo history and agent sessions | Mined on real repos and Claude Code logs; tasks certified by the repo's own tests |
+| Trace readers (Claude Code, Codex, opencode, Gemini CLI, Cursor, Cline, Aider, pi, Copilot, Grok) | Claude Code, Codex and Grok read on real logs |
+| Public coding trajectories (SWE-smith, SWE-Gym, R2E-Gym) | Converted from Hugging Face: 73 examples from 90 rows |
+| Dataset search (Hugging Face, Kaggle) | Search and import from both |
 | Web app | Driven end to end in a browser: upload, grading, a live eval, chat with approvals |
-| `run` | Tested (live server) |
-| Mining tasks from every agent's sessions (same readers as traces) | Runs on real Claude Code logs; Codex and opencode tested on synthetic logs; yield on real sessions is low (see docs/FINDINGS.md) |
-| Tasks from repo history | Run on this repo: 3 of 4 candidate commits certified; Claude's rewrite of a commit into a request read well |
-| Trace readers (Claude Code, Codex, opencode, Gemini CLI, Cursor, Cline, Aider, pi, Copilot, Grok) | Claude Code, Codex and Grok read on real logs; the others tested on synthetic logs written from their documented formats |
-| Public coding trajectories (SWE-smith, SWE-Gym, R2E-Gym) | Converted live from Hugging Face samples: 73 examples from 90 rows |
-| A trained coding model, served with tool calls, scored on held-out tasks | Written; **no live run yet** |
-| Modal training and serving | **Run live**: Qwen2.5-0.5B on 54 rows, 28 steps on an L40S in 30 s for $0.02; held-out 42% → 100% (docs/RECIPES.md) |
-| Claude Code over MCP (`opentrain mcp`) | **Run live**: Claude Code evaluated, trained, waited and promoted through the tools |
-| Rejection sampling, on-policy distillation, RL on Modal | **Run live** on GSM8K with Qwen2.5-0.5B: each a few steps on an L40S for about $0.10 (smoke tests, not results); RL with a `python` reward too |
-| The agent end to end, from a use case with no data | **Run live** (`opentrain run --yes`, $3 cap): found MedQA on Hugging Face, built the grader (and caught its own broken one), baselined Qwen3.5-4B on Modal, trained twice, refused to ship either; $0.32 (docs/RECIPES.md) |
-| Claude Code bringing its own data over MCP | **Run live**: turned a policy document into sealed eval rows and training rows (data/tasks), judged, baselined Haiku and Sonnet; $0 on the Claude login |
-| RunPod training and serving | Tested end to end against a fake RunPod API with the real agent and trainer; **no live pod run yet** |
-| Fireworks training (SFT, rejection, RL) | Tested against a fake SDK; **no live run yet** |
-| Dataset search (Hugging Face, Kaggle), Kaggle import | Search run live; Kaggle import tested against a recorded zip |
-| Tinker training | SFT **run** against a real key; rejection, OPD and RL written against SDK 0.40 and tested on a fake client, **no real run yet** |
-| Local SFT (Unsloth or TRL + PEFT) | **Run live** on Apple silicon (MPS): Qwen3.5-0.8B SFT in 30 s, then served with `model run` |
-| Local rejection, OPD, RL (`gpu_train` on this machine's GPU; Unsloth MLX on Apple silicon for SFT, rejection, RL) | **Run live**: rejection and RL on Qwen3.5-0.8B through Unsloth MLX on an M5 Pro (RL version served with `model run`) and through `gpu_train` on an NVIDIA L4; Unsloth MLX SFT on Qwen3.5-4B in 98 s |
-| Running a Modal-trained version on a Mac (`model run`, `model export`) | **Run live** on an M5 Pro: Qwen3.5-0.8B, Qwen3-1.7B-Base and an Unsloth Qwen3.5-4B adapter merged (matches PEFT's merge to one bf16 step), served with MLX, tool calls parsed; GGUF written and read back |
 
 ## Development
 
@@ -429,5 +418,4 @@ uv sync --extra dev
 .venv/bin/pytest -q
 ```
 
-What is wanted next: [docs/FEATURE-REQUESTS.md](./FEATURE-REQUESTS.md). Results on real sessions: [docs/FINDINGS.md](./FINDINGS.md).
 

@@ -1,14 +1,5 @@
 # Where OpenTrain keeps its data
 
-## The problem
-
-Until now OpenTrain kept everything in `.opentrain/` inside the folder the server was started from.
-Every folder had its own chats, jobs, sealed tasks and models. A git worktree is its own folder, so
-each new worktree started empty, and one person's history ended up split across several checkouts.
-Where you started OpenTrain decided what you could see.
-
-## What changes
-
 Data lives in one place per person, the OpenTrain home, and a project is a repository, not a folder.
 
 ```
@@ -85,11 +76,6 @@ For each old `.opentrain/` that holds data:
 It refuses while an OpenTrain server is running (`opentrain stop` first), since that server may be
 writing to the folders being moved. Nothing moves data but this command: a server never moves a
 folder by itself, because an older server may still be writing to it.
-
-## What this borrows
-
-From T3 Code (pingdotgg/t3code): one home with an override (`T3CODE_HOME`), and a single owner of
-the home enforced by a lock rather than by convention.
 
 ## Switching projects in the app
 

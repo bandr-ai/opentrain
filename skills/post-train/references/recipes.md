@@ -142,7 +142,7 @@ Guards that hold whatever you choose: attempts come from training tasks only; an
 model that made them (never a frontier teacher's attempts: those are SFT data); it goes on from that model's
 own weights and optimizer, so a version trained elsewhere is refused; a batch with no signal trains nothing.
 
-## What our own runs measured (docs/RECIPES.md, docs/FINDINGS.md)
+## What our own runs measured (docs/RECIPES.md)
 
 | Run | Setting | Result |
 | --- | --- | --- |

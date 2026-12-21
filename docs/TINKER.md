@@ -37,12 +37,3 @@ starts from the version that sampled them (its `save_state` save, with the optim
 base, trains the model's own turns with `importance_sampling` against the sampler's logprobs, a task's attempts
 in one small step, and saves its state so the next update goes on from it. A version with no training save on
 Tinker is refused: a fresh LoRA would not be the weights that made the attempts.
-
-## Not yet verified (needs a paid smoke run)
-
-- That Tinker's OpenAI-compatible endpoint returns pi's tool calls in a form pi parses, for the base and for a
-  trained sampler path.
-- Whether the endpoint accepts a base model name, or only a `tinker://` sampler path (`base_endpoint` sends
-  the name).
-- Whether thinking is off on Tinker's endpoint for pi's requests (it decides the length of each turn).
-- Seconds and dollars per RL step with pi in Docker.

@@ -32,7 +32,7 @@ committed files differ from the source, so always commit the output of `pnpm run
 
 ## Framework integrations
 
-Tinker, River, TRL, ART and SkyRL are written against one version each, listed in
+Tinker, River, TRL, Unsloth, ART and SkyRL are written against one version each, listed in
 `src/opentrain/recipes/frameworks/tracked.py`. To add one or move one to a new version:
 
 1. **Read the docs first.** Read that version's docs and changelog, and the parts of its source OpenTrain
@@ -56,7 +56,6 @@ Small PRs, one concern each, with a description that matches the code and names 
 
 | Variable | What it does |
 |---|---|
-| `OPENTRAIN_SIGN_IN=1` | Require a sign-in link even on this machine (a shared computer) |
 | `OPENTRAIN_SANDBOX=0` | Turn off the sandbox around the agent's shell, the verifier and Codex (not recommended) |
 | `OPENTRAIN_EVAL_WORKERS` | Sealed tasks scored (and training tasks sampled) at once; default 6 |
 | `OPENTRAIN_EVAL_CONCURRENCY` | Dataset-eval rows sent to a model at once when it is asked one request per row; default by provider |
