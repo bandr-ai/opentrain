@@ -171,6 +171,9 @@ def _endpoint_for(version: Version, gpu: list[str] | None = None) -> Endpoint:
                            "billed while up); set serving.base_url once you create one")
     if version.backend == "fireworks":
         return Endpoint(base_url=FIREWORKS_BASE, model=ck, api_key_env="FIREWORKS_API_KEY")
+    if version.backend == "local" and s.get("local"):  # the server `model run` started for it: the one record
+        rec = s["local"]
+        return Endpoint(base_url=rec["base_url"], model=rec["model"], api_key_env=None)
     if version.backend == "local":
         port = int(s.get("port", LOCAL_SERVER_PORT))
         model = s.get("model") or f"opentrain-{version.version}"
@@ -269,7 +272,7 @@ def local_server_command(version: Version, port: int = LOCAL_SERVER_PORT) -> lis
 
 def start_local_server(version: Version, state: Path, port: int = LOCAL_SERVER_PORT) -> tuple[Endpoint, int | None]:
     """Serve a version trained on this machine here (``serve.local.run``: vLLM where it is installed, else MLX,
-    Ollama or llama.cpp), recorded so its endpoint (``port``, ``model``) answers."""
+    Ollama or llama.cpp), recorded in ``serving["local"]``, which its endpoint then answers from."""
     from opentrain.serve import local
 
     if version.backend != "local":
@@ -279,10 +282,6 @@ def start_local_server(version: Version, state: Path, port: int = LOCAL_SERVER_P
         rec = local.run(Path(state), version.version, port=port)
     except local.LocalError as exc:
         raise ServingError(str(exc)) from None
-    v = Registry(Path(state)).get(version.version)
-    port = int(rec["base_url"].rsplit(":", 1)[-1].split("/")[0])
-    Registry(Path(state)).update(version.version, serving={**(v.serving or {}), "port": port, "model": rec["model"],
-                                                           "pid": rec.get("pid")})
     return Endpoint(base_url=rec["base_url"], model=rec["model"]), rec.get("pid")
 
 

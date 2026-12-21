@@ -48,7 +48,7 @@ def base_folder(base: str) -> Path:
 def pattern_value(module: str, patterns: dict, default):
     """PEFT's per-module rank or alpha: the first pattern that matches the end of the module's name."""
     for pat, val in (patterns or {}).items():
-        if re.match(rf"(.*\.)?{pat}$", module):
+        if re.match(rf"(.*\.)?({pat})$", module):  # grouped as PEFT does, so ``q_proj|v_proj`` anchors both
             return val
     return default
 
@@ -66,7 +66,8 @@ def main(adapter_dir: str, base: str, out_dir: str) -> None:
         fail("a DoRA adapter: its merge rescales each column, not a plain LoRA sum; serve it unmerged with vLLM")
     if cfg.get("target_parameters"):
         fail("an adapter on raw parameters (target_parameters, MoE experts): not merged here yet")
-    r0, a0 = int(cfg.get("r") or 8), float(cfg.get("lora_alpha") or 8)
+    r0 = int(cfg["r"] if cfg.get("r") is not None else 8)
+    a0 = float(cfg["lora_alpha"] if cfg.get("lora_alpha") is not None else 8)  # 0 is a zero update, not unset
     rslora, fifo = bool(cfg.get("use_rslora")), bool(cfg.get("fan_in_fan_out"))
 
     files = sorted(adapter.glob("adapter_model*.safetensors"))
@@ -77,7 +78,8 @@ def main(adapter_dir: str, base: str, out_dir: str) -> None:
     for f in files:
         with safe_open(str(f), "pt") as fh:
             for k in fh.keys():
-                name = k.removeprefix(PREFIX)
+                # PEFT saves a targeted embedding's own weights as ``<module>.base_layer.weight``
+                name = k.removeprefix(PREFIX).replace(".base_layer.", ".")
                 m = re.match(r"(.+)\.(lora_A|lora_B|lora_embedding_A|lora_embedding_B)(?:\.default)?(?:\.weight)?$",
                              name)
                 if m:
@@ -100,6 +102,9 @@ def main(adapter_dir: str, base: str, out_dir: str) -> None:
             with safe_open(str(s), "pt") as fh:
                 weight_map.update({k: s.name for k in fh.keys()})
     keys = list(weight_map)
+    base_cfg = json.loads((src / "config.json").read_text()) if (src / "config.json").is_file() else {}
+    tied = bool(base_cfg.get("tie_word_embeddings", (base_cfg.get("text_config") or {}).get("tie_word_embeddings")))
+    head_absent = tied and "lm_head.weight" not in weight_map
 
     def base_key(path: str) -> str:
         """The base tensor a module's weight is: the same name, else the one base key ending with it (an adapter
@@ -108,8 +113,13 @@ def main(adapter_dir: str, base: str, out_dir: str) -> None:
         want = f"{path}.weight" if not path.endswith((".weight", ".bias")) else path
         if want in weight_map:
             return want
+        if head_absent and want == "lm_head.weight":  # tied: the head is the embedding until this adapter changes it
+            return want
         parts = want.split(".")
-        for i in range(1, len(parts) - 1):
+        # only leading wrapper names may differ: a layer index and everything after it must match
+        nums = [i for i, part in enumerate(parts) if part.isdigit()]
+        last = (nums[0] - 1) if nums else len(parts) - 2
+        for i in range(1, max(1, last) + 1):
             tail = ".".join(parts[i:])
             # under the same top module only: ``model.layers.0`` is not ``mtp.layers.0``
             hits = [k for k in keys if k.split(".")[0] == parts[0] and k.endswith("." + tail)]
@@ -126,12 +136,38 @@ def main(adapter_dir: str, base: str, out_dir: str) -> None:
             fail(f"adapter module {module} has only half of its LoRA pair")
         plan.setdefault(base_key(module), []).append((module, slot))
     replace = {base_key(k): v for k, v in full.items()}
+    emb_hits = [k for k in keys if k.endswith("embed_tokens.weight") and not k.startswith("mtp.")]
+    emb_key = emb_hits[0] if len(emb_hits) == 1 else None
+    # tied weights that the adapter changes on one side only: give the head its own copy, untie in the config
+    untie = tied and emb_key is not None and bool({emb_key, "lm_head.weight"} & (set(plan) | set(replace)))
 
     out.mkdir(parents=True, exist_ok=True)
     for f in src.iterdir():  # config, tokenizer, processor files, chat template, generation config
         if f.is_file() and not f.name.endswith(".safetensors") and f.name != "model.safetensors.index.json":
             shutil.copyfile(f, out / f.name)
     merged = replaced = 0
+
+    def apply(k: str, t):
+        nonlocal merged, replaced
+        if k in replace:
+            if tuple(replace[k].shape) != tuple(t.shape):
+                fail(f"{k}: the adapter's saved tensor is {tuple(replace[k].shape)}, the base's {tuple(t.shape)} (a "
+                     "resized vocabulary?): not merged here yet")
+            t, replaced = replace[k].to(t.dtype), replaced + 1
+        for module, slot in plan.get(k, []):
+            r = int(pattern_value(module, cfg.get("rank_pattern"), r0))
+            alpha = float(pattern_value(module, cfg.get("alpha_pattern"), a0))
+            scale = alpha / (r ** 0.5) if rslora else alpha / r
+            a, b = slot["A"].float(), slot["B"].float()
+            delta = (b @ a) * scale  # [out, in] for a linear layer; [dim, vocab] for an embedding
+            if slot["emb"] or fifo:
+                delta = delta.T
+            if delta.shape != t.shape:
+                fail(f"{module}: LoRA update {tuple(delta.shape)} does not fit {k} {tuple(t.shape)}")
+            t = (t.float() + delta).to(t.dtype)
+            merged += 1
+        return t
+
     shard_names = sorted(set(weight_map.values()))
     for shard in shard_names:
         tensors = {}
@@ -139,27 +175,32 @@ def main(adapter_dir: str, base: str, out_dir: str) -> None:
             meta = fh.metadata() or {}
             for k in fh.keys():
                 t = fh.get_tensor(k)
-                if k in replace:
-                    t, replaced = replace[k].to(t.dtype), replaced + 1
-                for module, slot in plan.get(k, []):
-                    r = int(pattern_value(module, cfg.get("rank_pattern"), r0))
-                    alpha = float(pattern_value(module, cfg.get("alpha_pattern"), a0))
-                    scale = alpha / (r ** 0.5) if rslora else alpha / r
-                    a, b = slot["A"].float(), slot["B"].float()
-                    delta = (b @ a) * scale  # [out, in] for a linear layer; [dim, vocab] for an embedding
-                    if slot["emb"] or fifo:
-                        delta = delta.T
-                    if delta.shape != t.shape:
-                        fail(f"{module}: LoRA update {tuple(delta.shape)} does not fit {k} {tuple(t.shape)}")
-                    t = (t.float() + delta).to(t.dtype)
-                    merged += 1
-                tensors[k] = t.contiguous()
+                if untie and head_absent and k == emb_key:  # the head as it was, before the embedding changes
+                    tensors["lm_head.weight"] = apply("lm_head.weight", t.clone()).contiguous()
+                tensors[k] = apply(k, t).contiguous()
         save_file(tensors, str(out / shard), metadata={**meta, "format": "pt"})
     if index.is_file():
-        shutil.copyfile(index, out / index.name)
-    for name in TOKENIZER_FILES:  # what training rendered with
-        if (adapter / name).is_file():
-            shutil.copyfile(adapter / name, out / name)
+        idx = json.loads(index.read_text())
+        if untie and head_absent:
+            idx["weight_map"]["lm_head.weight"] = weight_map[emb_key]
+        (out / index.name).write_text(json.dumps(idx, indent=2) + "\n")
+    if untie:
+        conf = json.loads((out / "config.json").read_text())
+        for c in (conf, conf.get("text_config")):
+            if isinstance(c, dict) and "tie_word_embeddings" in c:
+                c["tie_word_embeddings"] = False
+        conf["tie_word_embeddings"] = False
+        (out / "config.json").write_text(json.dumps(conf, indent=2) + "\n")
+    # what training rendered with; a template it carries anywhere replaces every template file of the base's
+    trained = [n for n in TOKENIZER_FILES if (adapter / n).is_file()]
+    has_template = any(n.startswith("chat_template") for n in trained) or (
+        "tokenizer_config.json" in trained and "chat_template" in json.loads((adapter / "tokenizer_config.json").read_text()))
+    if has_template:
+        for n in ("chat_template.jinja", "chat_template.json"):
+            if n not in trained:
+                (out / n).unlink(missing_ok=True)
+    for name in trained:
+        shutil.copyfile(adapter / name, out / name)
     want = sum(len(v) for v in plan.values())
     if merged != want or replaced != len(replace):
         fail(f"merged {merged} of {want} LoRA updates and {replaced} of {len(replace)} replaced tensors")

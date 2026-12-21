@@ -99,12 +99,58 @@ def _version(state: Path, version: str):
     return v
 
 
-def _done(path: Path) -> bool:
-    return (path / ".done").is_file() if path.is_dir() else path.with_name(path.name + ".done").is_file()
+def _key(*parts: Any) -> str:
+    """A fingerprint of what an artifact is built from: a step is reused only while its inputs are the same."""
+    import hashlib
+
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:20]
 
 
-def _mark(path: Path, info: dict[str, Any]) -> None:
-    (path / ".done" if path.is_dir() else path.with_name(path.name + ".done")).write_text(json.dumps(info) + "\n")
+def _marker(path: Path) -> Path:
+    return path / ".done" if path.is_dir() else path.with_name(path.name + ".done")
+
+
+def _fresh(path: Path, key: str) -> bool:
+    """Built, and built from the same inputs (a retrained checkpoint, another base or tool version rebuilds)."""
+    if not path.exists():
+        return False
+    try:
+        return json.loads(_marker(path).read_text()).get("key") == key
+    except (OSError, ValueError):
+        return False
+
+
+def _publish(staged: Path, final: Path, key: str, info: dict[str, Any]) -> Path:
+    """Move a finished build into place, then mark it: an interrupted build is never taken for a finished one."""
+    if final.exists():
+        shutil.rmtree(final) if final.is_dir() else final.unlink()
+    _marker(final).unlink(missing_ok=True)
+    staged.rename(final)
+    _marker(final).write_text(json.dumps({"key": key, **info}) + "\n")
+    return final
+
+
+def _staging(final: Path) -> Path:
+    tmp = final.with_name(final.name + ".partial")
+    if tmp.exists():
+        shutil.rmtree(tmp) if tmp.is_dir() else tmp.unlink()
+    return tmp
+
+
+def _source_key(v) -> str:
+    """The checkpoint as it is now: its pointer, and for a folder on this machine its files' sizes and times (an
+    adapter overwritten in place is a new adapter)."""
+    ck = v.checkpoint or ""
+    files = []
+    if Path(ck).is_dir():
+        files = sorted((str(f.relative_to(ck)), f.stat().st_size, f.stat().st_mtime_ns) for f in Path(ck).rglob("*")
+                       if f.is_file() and "checkpoints" not in f.relative_to(ck).parts)
+    return _key(ck, v.base_model, files)
+
+
+def _merge_key(v) -> str:
+    """The checkpoint, and the merge code and its packages: a fixed merge rebuilds what the old one made."""
+    return _key(_source_key(v), Path(__file__).with_name("merge_lora.py").read_text(), MERGE_DEPS)
 
 
 def adapter(state: Path, version: str) -> Path:
@@ -112,54 +158,69 @@ def adapter(state: Path, version: str) -> Path:
 
     v = _version(state, version)
     out = folder(state, v.version) / "adapter"
-    if _done(out):
+    key = _source_key(v)
+    if _fresh(out, key):
         return out
+    tmp = _staging(out)
     try:
-        res = export_weights(Path(state), v.version, out.parent / "adapter-download")
+        res = export_weights(Path(state), v.version, tmp)
     except ValueError as exc:
         raise LocalError(str(exc)) from None
     except ImportError as exc:
         raise LocalError(f"downloading {v.version}'s adapter needs {exc.name or 'its SDK'}: "
                          "pip install 'opentrain-cli[modal]'") from None
-    if out.exists():
-        shutil.rmtree(out)
-    Path(res["folder"]).rename(out)
-    shutil.rmtree(out.parent / "adapter-download", ignore_errors=True)
-    _mark(out, {"from": v.checkpoint})
+    got = Path(res["folder"])
+    if not any(got.glob("adapter_model*.safetensors")) and not any(got.glob("adapter_model*.bin")):
+        raise LocalError(f"{v.version}'s adapter at {v.checkpoint} has a config but no weights "
+                         "(adapter_model.safetensors): the download is incomplete or the job saved none")
+    _publish(got, out, key, {"from": v.checkpoint})
+    shutil.rmtree(tmp, ignore_errors=True)
     return out
 
 
 def merged(state: Path, version: str) -> Path:
     v = _version(state, version)
     out = folder(state, v.version) / "merged"
-    if _done(out):
+    key = _merge_key(v)
+    if _fresh(out, key):
         return out
     ad = adapter(state, v.version)
-    if out.exists():
-        shutil.rmtree(out)
+    tmp = _staging(out)
     script = Path(__file__).with_name("merge_lora.py")
     log = folder(state, v.version) / "export.log"
-    said = _run([*_uv(MERGE_DEPS), "python", str(script), str(ad), v.base_model, str(out)],
+    said = _run([*_uv(MERGE_DEPS), "python", str(script), str(ad), v.base_model, str(tmp)],
                 f"merging {v.version}'s adapter into {v.base_model}", log)
     last = json.loads((said.strip().splitlines() or ["{}"])[-1])
-    _mark(out, {"base_model": v.base_model, **last})
-    return out
+    last.pop("out", None)  # the staging folder it was written to
+    return _publish(tmp, out, key, {"base_model": v.base_model, **last})
 
 
-def mlx(state: Path, version: str, quant: int | None = None) -> Path:
+def _mlx_bits(quant: str | int | None) -> int | None:
+    if quant in (None, ""):
+        return None
+    if str(quant) not in ("2", "3", "4", "5", "6", "8"):
+        raise LocalError(f"MLX quantizes to 2, 3, 4, 5, 6 or 8 bits, not {quant!r}")
+    return int(quant)
+
+
+GGUF_TYPES = ("q8_0", "bf16", "f16", "f32", "auto")
+"""What llama.cpp's converter writes itself; K-quants (q4_K_M...) are made from a bf16 file by Ollama or llama-quantize."""
+
+
+def mlx(state: Path, version: str, quant: str | int | None = None) -> Path:
     v = _version(state, version)
-    out = folder(state, v.version) / (f"mlx-q{quant}" if quant else "mlx")
-    if _done(out):
+    bits = _mlx_bits(quant)
+    out = folder(state, v.version) / (f"mlx-q{bits}" if bits else "mlx")
+    key = _key(_merge_key(v), MLX_LM, bits)
+    if _fresh(out, key):
         return out
     src = merged(state, v.version)
-    if out.exists():
-        shutil.rmtree(out)
-    cmd = [*_uv([MLX_LM]), "mlx_lm.convert", "--hf-path", str(src), "--mlx-path", str(out)]
-    if quant:
-        cmd += ["-q", "--q-bits", str(int(quant))]
+    tmp = _staging(out)
+    cmd = [*_uv([MLX_LM]), "mlx_lm.convert", "--hf-path", str(src), "--mlx-path", str(tmp)]
+    if bits:
+        cmd += ["-q", "--q-bits", str(bits)]
     _run(cmd, f"converting {v.version} to MLX", folder(state, v.version) / "export.log")
-    _mark(out, {"quant": quant})
-    return out
+    return _publish(tmp, out, key, {"quant": bits})
 
 
 def llama_cpp_source() -> Path:
@@ -192,19 +253,24 @@ def llama_cpp_source() -> Path:
 def gguf(state: Path, version: str, quant: str | None = None) -> Path:
     v = _version(state, version)
     outtype = (quant or "q8_0").lower()
+    if outtype not in GGUF_TYPES:
+        raise LocalError(f"the GGUF converter writes {', '.join(GGUF_TYPES)}, not {quant!r}; for a K-quant such as "
+                         "q4_K_M run it with Ollama (`model run --runtime ollama --quant q4_K_M`)")
     out = folder(state, v.version) / f"{v.version}-{outtype}.gguf"
-    if _done(out) and out.is_file():
+    key = _key(_merge_key(v), LLAMA_CPP, GGUF_DEPS, outtype)
+    if _fresh(out, key):
         return out
     src = merged(state, v.version)
     conv = llama_cpp_source()
-    _run([*_uv(GGUF_DEPS), "python", str(conv / "convert_hf_to_gguf.py"), str(src), "--outfile", str(out),
+    tmp = _staging(out)
+    _run([*_uv(GGUF_DEPS), "python", str(conv / "convert_hf_to_gguf.py"), str(src), "--outfile", str(tmp),
           "--outtype", outtype], f"converting {v.version} to GGUF ({outtype})", folder(state, v.version) / "export.log")
-    _mark(out, {"outtype": outtype, "llama_cpp": LLAMA_CPP})
-    return out
+    return _publish(tmp, out, key, {"outtype": outtype, "llama_cpp": LLAMA_CPP})
 
 
 def export(state: Path, version: str, fmt: str, *, quant: str | None = None, out: Path | None = None) -> dict[str, Any]:
-    """Build ``fmt`` for a version (and what it is built from), and copy it to ``out`` when given."""
+    """Build ``fmt`` for a version (and what it is built from), and copy it to ``out`` when given. Nothing already
+    at the destination is replaced."""
     if fmt not in FORMATS:
         raise LocalError(f"no format {fmt!r}: one of {', '.join(FORMATS)}")
     v = _version(state, version)
@@ -213,16 +279,21 @@ def export(state: Path, version: str, fmt: str, *, quant: str | None = None, out
     elif fmt == "merged":
         path = merged(state, v.version)
     elif fmt == "mlx":
-        path = mlx(state, v.version, int(quant) if quant else None)
+        path = mlx(state, v.version, quant)
     else:
         path = gguf(state, v.version, quant)
     if out:
-        dest = Path(out) / path.name
-        if dest.exists():
-            shutil.rmtree(dest) if dest.is_dir() else dest.unlink()
-        Path(out).mkdir(parents=True, exist_ok=True)
-        shutil.copytree(path, dest, ignore=shutil.ignore_patterns(".done")) if path.is_dir() else shutil.copyfile(path, dest)
-        path = dest
+        dest = Path(out).expanduser().resolve() / f"{v.version}-{path.name}" if not path.name.startswith(v.version) \
+            else Path(out).expanduser().resolve() / path.name
+        if dest.resolve() != path.resolve():
+            if dest.exists():
+                raise LocalError(f"{dest} already exists: remove it or give another --out (nothing was replaced)")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if path.is_dir():
+                shutil.copytree(path, dest, ignore=shutil.ignore_patterns(".done"))
+            else:
+                shutil.copyfile(path, dest)
+            path = dest
     size = sum(p.stat().st_size for p in path.rglob("*") if p.is_file()) if path.is_dir() else path.stat().st_size
     return {"version": v.version, "format": fmt, "path": str(path), "base_model": v.base_model, "bytes": size}
 
@@ -247,56 +318,116 @@ def _thinking(v) -> dict[str, Any]:
     return chat_template_kwargs(v.base_model, version_thinking(v))
 
 
-def _wait(base_url: str, proc: subprocess.Popen | None, log: Path, timeout: float = 600) -> None:
+def _answers(base_url: str) -> list[str] | None:
+    """The model ids a server at ``base_url`` lists, or None when nothing answers there."""
+    try:
+        with urllib.request.urlopen(f"{base_url}/models", timeout=5) as r:  # noqa: S310 - localhost
+            return [str(m.get("id")) for m in (json.loads(r.read() or b"{}").get("data") or [])]
+    except (OSError, ValueError):
+        return None
+
+
+def _port_busy(port: int) -> bool:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(1)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _wait(base_url: str, model: str, proc: subprocess.Popen | None, log: Path, timeout: float = 600) -> None:
+    """Until the server started here lists ``model``; it exiting first, or another model answering, is an error."""
     t0 = time.time()
     while time.time() - t0 < timeout:
         if proc is not None and proc.poll() is not None:
             tail = "\n".join(log.read_text(errors="replace").strip().splitlines()[-8:]) if log.is_file() else ""
             raise LocalError(f"the local server exited ({proc.returncode}) before it answered; log {log}:\n{tail}")
-        try:
-            with urllib.request.urlopen(f"{base_url}/models", timeout=5):  # noqa: S310 - localhost
+        ids = _answers(base_url)
+        if ids is not None:
+            if model in ids:
                 return
-        except OSError:
-            time.sleep(1)
-    raise LocalError(f"the local server did not answer at {base_url} within {int(timeout)} s; log {log}")
+            if ids and proc is None:
+                raise LocalError(f"{base_url} lists {ids}, not {model!r}")
+        time.sleep(1)
+    raise LocalError(f"the local server did not answer for {model!r} at {base_url} within {int(timeout)} s; log {log}")
+
+
+def _ours(pid: int, path: str) -> bool:
+    """The process is still the server OpenTrain started (its command names the weights): a pid reused by another
+    program is never signalled."""
+    try:
+        cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return bool(cmd.strip()) and (not path or path in cmd)
+
+
+def _kill_group(pid: int, grace: float = 10.0) -> bool:
+    """SIGTERM to the server's process group (the uv launcher and the server under it), then SIGKILL."""
+    import signal
+
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return False
+    t0 = time.time()
+    while time.time() - t0 < grace:
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.2)
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    return True
 
 
 def run(state: Path, version: str, runtime: str | None = None, *, port: int = PORT, quant: str | None = None,
         name: str | None = None) -> dict[str, Any]:
     """Start a local OpenAI-compatible server for a version and record it in ``serving["local"]``. Returns
-    ``{"base_url", "model", "runtime", "pid"?}``."""
+    ``{"base_url", "model", "runtime", "pid"?, "note"?}``. A server this version already has here is stopped first."""
     from opentrain.evals.registry import Registry
 
     v = _version(state, version)
     runtime = runtime or default_runtime()
     if runtime not in RUNTIMES:
         raise LocalError(f"no runtime {runtime!r}: one of {', '.join(RUNTIMES)}")
+    if (v.serving or {}).get("local"):
+        stop(state, v.version)
+        v = _version(state, version)
     logs = Path(state) / "serving"
     logs.mkdir(parents=True, exist_ok=True)
     log = logs / f"local-{v.version}.log"
     kw = _thinking(v)
     proc = None
+    note = None
+    model = name or f"opentrain-{v.version}"
     if runtime == "ollama":
         if not shutil.which("ollama"):
             raise LocalError("Ollama is not installed (https://ollama.com/download)")
-        model = name or f"opentrain-{v.version}"
-        # the converter writes f16/bf16/q8_0; smaller K-quants (q4_K_M...) are Ollama's own, from a bf16 file
-        kquant = bool(quant) and quant.lower() not in ("q8_0", "bf16", "f16", "f32", "auto")
+        kquant = bool(quant) and quant.lower() not in GGUF_TYPES
         path = gguf(state, v.version, "bf16" if kquant else quant)
         modelfile = folder(state, v.version) / "Modelfile"
         modelfile.write_text(f"FROM {path}\n")
         cmd = ["ollama", "create", model, "-f", str(modelfile)] + (["--quantize", quant] if kquant else [])
         _run(cmd, f"loading {v.version} into Ollama", log)
-        base_url = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
-        base_url = (base_url if base_url.startswith("http") else f"http://{base_url}") + "/v1"
+        host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+        base_url = (host if host.startswith("http") else f"http://{host}") + "/v1"
+        if kw:
+            note = (f"Ollama decides thinking per request (\"think\": {str(kw.get('enable_thinking')).lower()} is how "
+                    f"{v.version} was trained); a request that leaves it out gets Ollama's default")
+        model = f"{model}:latest"
     else:
-        model = name or f"opentrain-{v.version}"
+        if _port_busy(port):
+            raise LocalError(f"port {port} is in use on this machine: give another with --port")
         if runtime == "mlx":
-            path = mlx(state, v.version, int(quant) if quant else None)
+            path = mlx(state, v.version, quant)
             cmd = [*_uv([MLX_LM]), "mlx_lm.server", "--model", str(path), "--host", "127.0.0.1", "--port", str(port)]
             if kw:
                 cmd += ["--chat-template-args", json.dumps(kw)]
-            model = str(path)  # mlx_lm.server answers to the folder it loaded
+            model = str(Path(path).resolve())  # mlx_lm.server lists and answers to the folder it loaded
         elif runtime == "llama.cpp":
             exe = shutil.which("llama-server")
             if not exe:
@@ -314,6 +445,8 @@ def run(state: Path, version: str, runtime: str | None = None, *, port: int = PO
             rank = int((v.serving or {}).get("lora_rank") or json.loads((path / "adapter_config.json").read_text())
                        .get("r") or 64)
             cmd = serve_command(v.base_model, adapters={model: (str(path), rank)}, host="127.0.0.1", port=port)
+            if "--default-chat-template-kwargs" in cmd and kw:  # the version's setting, not the shared default
+                cmd[cmd.index("--default-chat-template-kwargs") + 1] = json.dumps(kw)
         with log.open("a") as fh:
             fh.write(f"\n$ {' '.join(cmd)}\n")
             fh.flush()
@@ -321,32 +454,34 @@ def run(state: Path, version: str, runtime: str | None = None, *, port: int = PO
                                     start_new_session=True)
         base_url = f"http://127.0.0.1:{port}/v1"
     try:
-        _wait(base_url, proc, log)
-    except LocalError:
+        _wait(base_url, model, proc, log)
+        rec = {"base_url": base_url, "model": model, "runtime": runtime, "path": str(path),
+               **({"pid": proc.pid} if proc is not None else {}), **({"chat_template_kwargs": kw} if kw else {}),
+               **({"note": note} if note else {})}
+        Registry(Path(state)).update(v.version, serving={**(v.serving or {}), "local": rec})
+    except BaseException:  # failed, interrupted, or not recorded: nothing it started stays up untracked
         if proc is not None and proc.poll() is None:
-            proc.terminate()
+            _kill_group(proc.pid)
         raise
-    rec = {"base_url": base_url, "model": model, "runtime": runtime, "path": str(path),
-           **({"pid": proc.pid} if proc is not None else {}), **({"chat_template_kwargs": kw} if kw else {})}
-    Registry(Path(state)).update(v.version, serving={**(v.serving or {}), "local": rec})
     return rec
 
 
 def stop(state: Path, version: str) -> bool:
-    """Stop a version's local server, if OpenTrain started one (an Ollama model stays loaded in Ollama)."""
-    import signal
-
+    """Stop a version's local server, if OpenTrain started one (an Ollama model is unloaded; Ollama keeps it)."""
     from opentrain.evals.registry import Registry
 
     v = _version(state, version)
     rec = (v.serving or {}).get("local") or {}
-    pid = rec.get("pid")
     stopped = False
-    if pid:
-        try:
-            os.killpg(int(pid), signal.SIGTERM)
-            stopped = True
-        except (ProcessLookupError, PermissionError):
-            pass
+    if rec.get("runtime") == "ollama" and shutil.which("ollama"):
+        subprocess.run(["ollama", "stop", rec.get("model", "")], capture_output=True, timeout=60)
+        stopped = True
+    elif rec.get("pid"):
+        pid = int(rec["pid"])
+        if _ours(pid, rec.get("path") or ""):
+            try:
+                stopped = _kill_group(pid)
+            except PermissionError as exc:
+                raise LocalError(f"could not stop pid {pid}: {exc}; its record is kept") from None
     Registry(Path(state)).update(v.version, serving={k: val for k, val in (v.serving or {}).items() if k != "local"})
     return stopped
