@@ -1,6 +1,6 @@
 """Model providers for the engine, and the catalogue of models it can pick from.
 
-A model is named ``provider/model`` (``anthropic/claude-opus-5-5``, ``openrouter/qwen/qwen3-coder``,
+A model is named ``provider/model`` (``anthropic/claude-opus-5-6``, ``openrouter/qwen/qwen3-coder``,
 ``claude-code/opus``). Three kinds of provider:
 
 - ``anthropic``: the Messages API through the official SDK (``pip install opentrain-cli[anthropic]``).
@@ -37,14 +37,21 @@ OPENAI_COMPATIBLE: dict[str, tuple[str, str | None, str]] = {
 CATALOGUE: list[Model] = [
     # Cache reads and 5-minute cache writes are priced per model (Anthropic pricing, 2026-12): reads are not
     # a tenth of input on every model.
+    Model("anthropic", "claude-opus-5-6", "Claude Opus 5.6", 1_000_000, 128_000, 4.0, 20.0, True, 0.20, 5.0),
     Model("anthropic", "claude-opus-5-5", "Claude Opus 5.5", 1_000_000, 128_000, 4.0, 20.0, True, 0.20, 5.0),
+    Model("anthropic", "claude-sonnet-5-6", "Claude Sonnet 5.6", 1_000_000, 128_000, 2.0, 10.0, True, 0.10, 2.50),
     Model("anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000, 128_000, 2.0, 10.0, True, 0.10, 2.50),
     Model("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5", 1_000_000, 128_000, 0.10, 0.50, True, 0.01, 0.125),
     Model("anthropic", "claude-fable-5-2", "Claude Fable 5.2", 1_000_000, 128_000, 8.0, 40.0, True, 0.20, 10.0),
     Model("claude-code", "default", "Claude Code (your login, its default model)", 1_000_000, 128_000),
-    Model("claude-code", "opus", "Claude Code · Opus (your login)", 1_000_000, 128_000),
-    Model("claude-code", "sonnet", "Claude Code · Sonnet (your login)", 1_000_000, 128_000),
-    Model("claude-code", "haiku", "Claude Code · Haiku (your login)", 1_000_000, 128_000),
+    # an alias runs whatever the installed Claude Code calls its latest; a full id stays on that version
+    Model("claude-code", "opus", "Claude Code · Claude Opus, latest (your login)", 1_000_000, 128_000),
+    Model("claude-code", "claude-opus-5-6", "Claude Code · Claude Opus 5.6 (your login)", 1_000_000, 128_000),
+    Model("claude-code", "claude-opus-5-5", "Claude Code · Claude Opus 5.5 (your login)", 1_000_000, 128_000),
+    Model("claude-code", "sonnet", "Claude Code · Claude Sonnet, latest (your login)", 1_000_000, 128_000),
+    Model("claude-code", "claude-sonnet-5-6", "Claude Code · Claude Sonnet 5.6 (your login)", 1_000_000, 128_000),
+    Model("claude-code", "claude-sonnet-5-5", "Claude Code · Claude Sonnet 5.5 (your login)", 1_000_000, 128_000),
+    Model("claude-code", "haiku", "Claude Code · Claude Haiku, latest (your login)", 1_000_000, 128_000),
     Model("codex", "default", "Codex (your ChatGPT login, its default model)", 272_000, 128_000),
     Model("cursor", "default", "Cursor (your login, its default model)", 200_000, 64_000),
     Model("openai", "gpt-6.1", "GPT 6.1", 400_000, 128_000, 2.0, 10.0, True),
@@ -147,7 +154,7 @@ def default_model() -> str:
     if chosen:
         return chosen
     if _credential("anthropic")[0]:
-        return "anthropic/claude-opus-5-5"
+        return "anthropic/claude-opus-5-6"
     from opentrain.kernel.engines.agents import AGENTS
 
     for spec in sorted(AGENTS.values(), key=lambda x: x.default_rank):
