@@ -25,7 +25,7 @@ KINDS = {
 
 METHODS = {
     "prompt": "no training: GEPA rewrites the base model's system prompt from its graded answers on training "
-              "rows; cents, and the bar every training run must beat",
+              "rows; cents",
     "sft": "learn the reference answers (cross-entropy on the answer tokens)",
     "rejection": "sample several answers per prompt, keep the ones the grader passes, train on those",
     "opd": "on-policy distillation: a bigger model of the same family scores the student's own answers, token "

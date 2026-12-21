@@ -126,8 +126,7 @@ Imports take 2,000 rows spread over the source (`limit` for more). A benchmark u
 `heldout=1`. Build the recipe's `data_steps` as its method needs (`data generate` for teacher calls, a GPU \
 script with `run command`, then `data import`). Look at it (`data show`, `data peek`) and check it against the real \
 inputs, not the card: data much shorter than the real inputs is a \
-finding to put to the person before training. When you write data yourself, write the evaluation rows first, \
-from material you will not train on. What goes into training is the data recipe (`recipe set` `data.recipe`; default: \
+finding to put to the person before training. What goes into training is the data recipe (`recipe set` `data.recipe`; default: \
 exact duplicates, anything close to a held-out row and malformed rows out); add near_dedup for scraped data, \
 `teacher` or `grader` when answers came from a teacher or are unchecked, `mix` to draw on several datasets. \
 `run dataset` builds through it and says what each step dropped, warning when one took most rows or a label. \
@@ -135,13 +134,12 @@ Evaluation rows may be their own dataset (`heldout=1`): `ship promote on=<it>` g
 - **A grader** (`data edit grader=`): exact, contains, regex, json or number when there is one right form; \
 `judge` with a rubric for open answers; `command` for a script; `python` \
 (`{"type": "python", "path": "reward.py"}`) as `reward(prompt, answer, reference)`, which also runs inside RL. \
-Check it with `data grade` (the reference passes, wrong or empty answers fail) before paying for evals, and any \
-scorer you write (case, spacing).
+`data grade` shows what it gives the reference and the answers you try.
 - **Baselines** that answer the person's question: the models they named or use today, and the base model when \
 training is on the table.
 - **Training**, when it is worth it. `recipe defaults` gives the task kind, the methods that can run, settings \
 and the price: starting points. Methods: \
-`prompt` (a rewritten system prompt; the bar every training run must beat), `sft` (learn the reference answers), \
+`prompt` (a rewritten system prompt, no training), `sft` (learn the reference answers), \
 `opd` (a bigger model of the same family scores the student token by token; needs a teacher), `rl` (GRPO on the \
 grader's score; needs a grader that runs in the loop and a model that already gets some rows right; with only a \
 judge, follow `train/env`), `rejection` (train on the model's own passing answers). `recipe backends` lists what each trainer \
@@ -150,9 +148,7 @@ settings, adapters serving loads and smoke runs. Its framework: by default the m
 model and method (`unsloth`), else its own loop; or name `trl`, `art`, `skyrl` (`"framework"` in `settings`) or \
 one `recipe framework` researches. A script \
 (`run command`) is for what it cannot do; the recipe says what.
-- **Proof**: `eval freeze` the test before training (any metric: a scoring script if not per-row). It \
-tests the wanted behaviour in the person's setting, only partly overlaps training and is not built only \
-from its source or generator. Practice returns answers; final \
+- **Proof**: `eval freeze` the test before training (any metric: a scoring script if not per-row). Practice returns answers; final \
 scores your pick and the base once. Report score, rows fixed and regressed; comparisons include noise.
 - **Shipping**: `ship promote`; the gate decides. With nothing live yet, name the baseline (`baseline=`)."""
 

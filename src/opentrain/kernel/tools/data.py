@@ -2344,7 +2344,7 @@ async def prompt_optimize(ctx: ToolContext, name: str, settings: dict[str, Any],
 def prompt_version(ctx: ToolContext, model: str, system: str | None = None, path: str | None = None,
                    dataset: str | None = None) -> Any:
     """A version that is ``model`` with a hand-written system prompt (or a file such as the repo's CLAUDE.md):
-    the cheap baseline every training run must beat. No GEPA, nothing spent."""
+    a baseline. No GEPA, nothing spent."""
     from opentrain.evals.registry import Registry, RegistryError
 
     if bool(system) == bool(path):
@@ -2519,8 +2519,8 @@ def judged_elsewhere(state: Path, v: Any, on: str,
 def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = "",
                      rule: Any = None, on: str | None = None) -> dict[str, Any] | None:
     """The dataset gate for version ``v``, the one rule the agent and the web app both promote by: it must beat
-    the baseline (``baseline``, else what is live, else the best prompt-only version), what is live whatever
-    baseline was named, and, when it was trained, the best prompt-only version too. Records the verdict and
+    the baseline (``baseline``, else what is live, else the best prompt-only version), and what is live whatever
+    baseline was named. A trained version's comparison with the best prompt-only version is reported, not gated. Records the verdict and
     promotes a pass. None when there is nothing to compare with.
 
     ``on``: judge on another dataset's held-out rows (a separate evaluation set the person brought) instead of
@@ -2560,12 +2560,9 @@ def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = 
         if not b2["promote"]:
             d["promote"] = False
             d["reasons"] = [*d["reasons"], f"does not beat the live {live}: " + "; ".join(b2["reasons"])]
-    if bar and bar != base:  # training must beat the best prompt-only version too, not just the bare base
+    if bar and bar != base:  # a fact for the agent: a trained model can be worth it at the prompt's score
         b2 = decide(state, judged, v.version, bar, rule=rule, scan=scan, exclude=out)
         d["prompt_bar"] = {"version": bar, "score": b2.get("baseline_score"), "beaten": b2["promote"]}
-        if not b2["promote"]:
-            d["promote"] = False
-            d["reasons"] = [*d["reasons"], f"does not beat the prompt-only {bar}: " + "; ".join(b2["reasons"])]
     reg.record_gate(v.version, "promoted" if d["promote"] else "rejected: " + "; ".join(d["reasons"]), d)
     if d["promote"]:
         reg.promote(v.version, f"beat {base} on {judged}: {d['candidate_score']} vs {d['baseline_score']}{where}")
@@ -2941,14 +2938,14 @@ def tools() -> list[Tool]:
                                         "and sequence length"}},
             ["name"]), dataset_train, permission=lambda a: []),
         T("prompt_version", "A version that is a model with a hand-written system prompt (system), or a file such as "
-          "the repo's CLAUDE.md (path): a baseline training must beat. model: a target (modal/<base>), "
+          "the repo's CLAUDE.md (path), as a baseline. model: a target (modal/<base>), "
           "'base' (the coding base model) or a version. Scored, gated and served like any version; spends nothing.",
           S({"model": {"type": "string"}, "system": {"type": "string"}, "path": {"type": "string"},
              "dataset": {"type": "string"}}, ["model"]), prompt_version,
           permission=lambda a: [("read", a["path"])] if a.get("path") else [], changes_state=True),
         T("dataset_promote", "The gate for a version trained on a dataset, which decides whether it ships. It must beat the baseline (what is live, or "
-          "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them; a "
-          "trained version must also beat the best prompt version. Records the run in the recipe ledger. on: judge "
+          "the model you name) on the same held-out rows, with no regressions unless the Trainfile allows them; the "
+          "result also gives how it compares with the best prompt version. Records the run in the recipe ledger. on: judge "
           "on another dataset's held-out rows (your own evaluation set) when they share nothing with what the "
           "version was trained on; by default the training dataset's own, or the one other you evaluated it on. "
           "The version you ship is trained on everything you held out only to choose the recipe (your own dev slice "
