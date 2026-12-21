@@ -69,7 +69,9 @@ class Version:
     created_at: str
     training_job_id: str | None = None
     dataset: str | None = None
-    """The dataset it was trained on, when it was trained on one (else it came from mined tasks)."""
+    """The dataset this version is linked to: the one it was trained for, registered as scored on, or a prompt
+    version written on. Not evidence of what it learned from: that is its training job's frozen set
+    (``kernel.tools.data.trained_on``) or the training files declared at registration (``origin.data``)."""
     system_prompt: str | None = None
     """Instructions that go in front of every request to this version (evals, serving, coding attempts).
     A ``prompt`` version (``backend == "prompt"``) is nothing else: ``checkpoint`` names the model it

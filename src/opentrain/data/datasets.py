@@ -102,11 +102,17 @@ def apply_template(raw: dict[str, Any], input_template: str | None, output_templ
     return out
 
 
+MESSAGE_READ = ("role", "from", "content", "value", "tool_calls", "tool_call_id", "name")
+"""The message keys ``normalize`` reads into a turn's own fields; every other key of a message is kept as it is
+(``reasoning_content``, ``thinking``, ``images``...), for the chat templates and loops that read it."""
+
+
 def normalize(raw: dict[str, Any], *, input_key: str | None = None, output_key: str | None = None,
               system: str | None = None, keep: Iterable[str] = ()) -> dict[str, Any]:
     """One source row as ``{id, messages, meta}``. Raises DatasetError when no prompt can be found. ``meta`` holds the
     row's other scalar fields; ``keep`` names fields that stay in it even when a prompt or answer column has that name
-    (a dataset's ``group_by`` fields, such as a class label beside the answer)."""
+    (a dataset's ``group_by`` fields, such as a class label beside the answer). A conversation's messages keep
+    every key they came with (``MESSAGE_READ``'s are read into the turn)."""
     if not isinstance(raw, dict):
         raise DatasetError("a row must be an object")
     msgs: list[dict[str, str]] = []
@@ -120,6 +126,8 @@ def normalize(raw: dict[str, Any], *, input_key: str | None = None, output_key: 
             if role not in ("system", "user", "assistant", "tool"):
                 continue
             msg: dict[str, Any] = {"role": role, "content": _text(m.get("content", m.get("value")))}
+            # every other key the turn came with (a reasoning block, images, audio...), kept as it is
+            msg.update({k: v for k, v in m.items() if k not in MESSAGE_READ and v is not None})
             # a function-calling row's calls and their results are what it teaches: dropping them leaves an
             # empty assistant turn
             if role == "assistant" and (calls := _json_list(m.get("tool_calls"))):

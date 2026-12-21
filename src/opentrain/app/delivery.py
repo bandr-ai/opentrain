@@ -111,6 +111,39 @@ def _leaders(scores: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
     return out
 
 
+def trained_on(state: Path, v: Any) -> str | None:
+    """What version ``v`` was trained on, from its training evidence only: the manifest of the training set its
+    own job froze (the dataset it was built from, its rows and their sources), the training files declared when
+    outside weights were registered, or that a prompt version had no training. Never ``Version.dataset``, which
+    is the dataset a version is linked to (judged on, or made for), not what it learned from. None when no
+    evidence says."""
+    o = v.origin or {}
+    if v.is_prompt:
+        return "no training: a prompt version" + (f", written on dataset {v.dataset}" if v.dataset else "")
+    if o and o.get("kind") != "rl_update":
+        data = o.get("data") or {}
+        if data:
+            return f"{data.get('rows')} rows declared from {', '.join(data.get('files') or [])}"
+        return "weights made outside OpenTrain; their training data was not declared"
+    from opentrain.kernel.integrity import _snapshot
+
+    snap = _snapshot(Path(state), v.run_id, v.training_job_id, v.checkpoint or "")
+    data = Path(snap["data"]) if snap and snap.get("data") else None
+    if data is None:
+        return "trained by OpenTrain; the record of its training set was not found" if v.run_id else None
+    try:
+        m = json.loads(data.with_name("manifest.json").read_text())
+    except (OSError, ValueError):
+        m = {}
+    rows = m.get("examples")
+    srcs = m.get("sources") if isinstance(m.get("sources"), dict) else {}
+    built = (f"{rows} rows" if rows is not None else "a training set") + (
+        f" built from dataset {m['dataset']}" if m.get("dataset") else "")
+    if len(srcs) > 1 or (srcs and m.get("dataset") not in srcs):
+        built += " (" + ", ".join(f"{k}: {n}" for k, n in srcs.items()) + ")"
+    return f"{built}; frozen with its job at {data}"
+
+
 def facts(state: Path) -> dict[str, Any]:
     """Everything the deliverable states, from the registry, the eval records and the spend ledger."""
     from opentrain.evals.registry import Registry
@@ -125,14 +158,10 @@ def facts(state: Path) -> dict[str, Any]:
     versions = []
     for v in reg.versions():
         o = v.origin or {}
-        data = o.get("data") or {}
         versions.append({
             "version": v.version, "decision": v.decision, "live": bool(cur and cur.version == v.version),
             "base_model": v.base_model, "backend": v.backend, "location": v.checkpoint,
-            "trained_on": (v.dataset and f"dataset {v.dataset}") or (data and f"{data.get('rows')} rows declared from "
-                                                                     f"{', '.join(data.get('files') or [])}")
-                          or ("weights made outside OpenTrain; their training data was not declared" if o else None),
-            "origin": o.get("source"), "names": v.names or [], "created_at": v.created_at,
+            "trained_on": trained_on(state, v), "origin": o.get("source"), "names": v.names or [], "created_at": v.created_at,
             "scores": scores.get(v.version, []), "try": _try(v, project)})
     try:
         spent = summary(Path(state), None)
