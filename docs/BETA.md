@@ -6,7 +6,7 @@ send feedback.
 
 ## What you need
 
-- macOS, Linux or Windows, Python 3.11 to 3.14 and [uv](https://docs.astral.sh/uv/).
+- macOS or Linux, Python 3.11 to 3.14 and [uv](https://docs.astral.sh/uv/).
 - **A model for the agent**: [Claude Code](https://claude.com/claude-code), signed in (run `claude` once),
   so the agent runs on your own Claude login with no API key; or an API key (`ANTHROPIC_API_KEY`, or another
   provider in Settings > The agent's model). Claude is also the teacher whose runs the small model learns

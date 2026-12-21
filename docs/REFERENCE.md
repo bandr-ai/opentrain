@@ -408,7 +408,7 @@ that beats what you use today on cost per solved task with nothing regressing. T
 | Tasks from repo history and agent sessions | Mined on real repos and Claude Code logs; tasks certified by the repo's own tests |
 | Trace readers (Claude Code, Codex, opencode, Gemini CLI, Cursor, Cline, Aider, pi, Copilot, Grok) | Claude Code, Codex and Grok read on real logs |
 | Public coding trajectories (SWE-smith, SWE-Gym, R2E-Gym) | Converted from Hugging Face: 73 examples from 90 rows |
-| Dataset search (Hugging Face, Kaggle) | Search and import from both |
+| Dataset search (Hugging Face, Kaggle) | Searched both; imported from Hugging Face |
 | Web app | Driven end to end in a browser: upload, grading, a live eval, chat with approvals |
 
 ## Development

@@ -1,8 +1,8 @@
 # Recipes: what they are and what they measured
 
 A recipe is the settings for one training run (`src/opentrain/recipes/defaults.py`). Every setting has a
-value before a run starts: the agent's choice from its research, the settings of a past run in the
-project that measured a gain, or the default below. The recipe lists every setting it filled from a
+value before a run starts: the agent's choice from its research, the settings of a past run on this
+machine that measured a gain, or the default below. The recipe lists every setting it filled from a
 default as `defaulted`.
 
 | Method | Defaults |
