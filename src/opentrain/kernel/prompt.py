@@ -221,7 +221,7 @@ you do next.
 - after importing data: `data card`;
 - before any paid run: `plan set`, one step per paid or long job. Each step's `note` is its pre-flight (model, \
 data and split, input length, metric, where it runs, minutes with the cold start, cost; a cost known only after \
-an earlier step: `priced_after` it, no `estimate_usd`) and its `then` the decision rule. Approved steps run \
+an earlier step: `priced_after` it, no `estimate_usd`) and its `then`, if any, what you expect to do after it. Approved steps run \
 without asking again; before that, spend nothing. A rerun after a fix or a step the work \
 needs joins the plan, marked; never run a kind of step they dropped. `plan set` again only when the plan changes \
 shape or the person asks for more after it finished: that needs a new approval;

@@ -28,7 +28,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
     # ---------------------------------------------------------------- talking to the person, the plan, pages
     "ask": ("Ask the person, only when they alone can answer",
             {"question": "question", "approve": "propose", "key": "key_request"}),
-    "plan": ("This chat's plan: one step per paid or long job, each with its estimate and decision rule; approved "
+    "plan": ("This chat's plan: one step per paid or long job, each with its estimate; approved "
              "once by the person, then every approved step runs without asking again",
              {"set": "plan_set", "show": "plan_show", "approve": "plan_approve", "limit": "plan_limit",
               "item": "plan_item", "end": "plan_end"}),
