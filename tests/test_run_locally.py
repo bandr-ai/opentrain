@@ -194,6 +194,7 @@ def test_mlx_server_gets_the_thinking_setting_and_is_recorded(project, steps, mo
     assert Registry(project).get("v1").serving["lora_rank"] == 16  # the rest of serving is kept
 
     killed = []
+    monkeypatch.setattr(local.os, "killpg", lambda pid, sig: None)  # alive
     monkeypatch.setattr(local, "_ours", lambda pid, path: pid == 4242 and path.endswith("mlx"))
     monkeypatch.setattr(local, "_kill_group", lambda pid: killed.append(pid) or True)
     assert local.stop(project, "v1") and killed == [4242]
@@ -401,3 +402,68 @@ def test_the_trained_template_replaces_the_bases_template_file(tmp_path):
                            {"x.weight": t.ones(2, 2)}, before=extra)
     assert not (out / "chat_template.jinja").exists()
     assert json.loads((out / "tokenizer_config.json").read_text())["chat_template"] == "TRAINED"
+
+
+def test_stop_keeps_the_record_of_a_server_it_cannot_confirm(project, monkeypatch):
+    Registry(project).update("v1", serving={"local": {"pid": 77, "path": "/w/mlx", "runtime": "mlx",
+                                                       "base_url": "http://127.0.0.1:8400/v1", "model": "/w/mlx"}})
+    monkeypatch.setattr(local.os, "killpg", lambda pid, sig: None)
+    monkeypatch.setattr(local, "_ours", lambda pid, path: False)
+    with pytest.raises(local.LocalError, match="record is kept"):
+        local.stop(project, "v1")
+    assert Registry(project).get("v1").serving["local"]["pid"] == 77
+
+
+def test_a_run_that_fails_early_leaves_the_running_server_up(project, steps, monkeypatch):
+    Registry(project).update("v1", serving={"local": {"pid": 77, "path": "/w/mlx", "runtime": "mlx",
+                                                       "base_url": "u", "model": "m"}})
+    stopped = []
+    monkeypatch.setattr(local, "stop", lambda state, version: stopped.append(version))
+    with pytest.raises(local.LocalError):
+        local.run(project, "v1", "mlx", quant="9")
+    with pytest.raises(local.LocalError, match="does not apply"):
+        local.run(project, "v1", "vllm", quant="4")
+    monkeypatch.setattr(local.shutil, "which", lambda name: "/usr/bin/" + name)
+    with pytest.raises(local.LocalError, match="Ollama quantizes to"):
+        local.run(project, "v1", "ollama", quant="q4_K_X")
+    assert stopped == [] and len(steps) == 0
+
+
+def test_an_ollama_name_with_a_tag_is_awaited_as_given(project, steps, monkeypatch):
+    monkeypatch.setattr(local.shutil, "which", lambda name: "/usr/bin/" + name)
+    seen = {}
+    monkeypatch.setattr(local, "_wait", lambda url, model, *a, **k: seen.update(model=model))
+    local.run(project, "v1", "ollama", name="coder:q8")
+    assert seen["model"] == "coder:q8"
+
+
+def test_merge_never_takes_another_tower_for_the_one_the_adapter_names(tmp_path, capsys):
+    torch = pytest.importorskip("torch")
+    with pytest.raises(SystemExit):
+        _merge(tmp_path, {"r": 1, "lora_alpha": 1},
+               {"base_model.model.model.language_model.layers.0.q_proj.lora_A.weight": torch.ones(1, 2),
+                "base_model.model.model.language_model.layers.0.q_proj.lora_B.weight": torch.ones(2, 1)},
+               {"model.vision_model.layers.0.q_proj.weight": torch.ones(2, 2)})
+    assert "no tensor" in json.loads(capsys.readouterr().out.strip().splitlines()[-1])["error"]
+
+
+def test_a_trained_jinja_template_drops_the_one_inside_the_bases_tokenizer_config(tmp_path):
+    pytest.importorskip("torch")
+    import torch as t
+
+    def extra(base, ad):
+        (base / "tokenizer_config.json").write_text('{"chat_template": "BASE", "eos_token": "<e>"}')
+        (ad / "tokenizer_config.json").unlink()
+        (ad / "chat_template.jinja").write_text("TRAINED")
+
+    _, _, out = _merge(tmp_path, {"r": 1, "lora_alpha": 1}, {"base_model.model.x.lora_A.weight": t.ones(1, 2),
+                                                             "base_model.model.x.lora_B.weight": t.ones(2, 1)},
+                       {"x.weight": t.ones(2, 2)}, before=extra)
+    assert (out / "chat_template.jinja").read_text() == "TRAINED"
+    assert json.loads((out / "tokenizer_config.json").read_text()) == {"eos_token": "<e>"}
+
+
+def test_gpus_listing_survives_a_process_with_no_command():
+    from opentrain.serve import gpus
+
+    assert gpus._local_items([(5, "")]) == []

@@ -107,26 +107,29 @@ def main(adapter_dir: str, base: str, out_dir: str) -> None:
     head_absent = tied and "lm_head.weight" not in weight_map
 
     def base_key(path: str) -> str:
-        """The base tensor a module's weight is: the same name, else the one base key ending with it (an adapter
-        trained on the text model of a vision-language checkpoint names ``model.layers``, the checkpoint
-        ``model.language_model.layers``)."""
+        """The base tensor a module's weight is: the same name, else the one base key that holds the adapter's
+        names in order with more between (an adapter trained on the text model of a vision-language checkpoint
+        names ``model.layers``, the checkpoint ``model.language_model.layers``)."""
         want = f"{path}.weight" if not path.endswith((".weight", ".bias")) else path
         if want in weight_map:
             return want
         if head_absent and want == "lm_head.weight":  # tied: the head is the embedding until this adapter changes it
             return want
         parts = want.split(".")
-        # only leading wrapper names may differ: a layer index and everything after it must match
-        nums = [i for i, part in enumerate(parts) if part.isdigit()]
-        last = (nums[0] - 1) if nums else len(parts) - 2
-        for i in range(1, max(1, last) + 1):
-            tail = ".".join(parts[i:])
-            # under the same top module only: ``model.layers.0`` is not ``mtp.layers.0``
-            hits = [k for k in keys if k.split(".")[0] == parts[0] and k.endswith("." + tail)]
-            if len(hits) == 1:
-                return hits[0]
-            if len(hits) > 1:
-                fail(f"adapter module {path} matches {len(hits)} base tensors ({hits[:3]}): cannot tell which")
+        # the base may wrap the adapter's names in more modules (``model.layers`` in ``model.language_model.layers``)
+        # but never drop or swap one: ``language_model.layers.12`` is not ``vision_model.layers.12``
+        def wraps(key: str) -> bool:
+            kp = key.split(".")
+            if kp[0] != parts[0] or kp[-1] != parts[-1]:
+                return False
+            rest = iter(kp)
+            return all(part in rest for part in parts)  # the adapter's names, in order, with others between
+
+        hits = [k for k in keys if wraps(k)]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            fail(f"adapter module {path} matches {len(hits)} base tensors ({hits[:3]}): cannot tell which")
         fail(f"adapter module {path} has no tensor in the base model {base}")
         return ""
 
@@ -136,7 +139,10 @@ def main(adapter_dir: str, base: str, out_dir: str) -> None:
             fail(f"adapter module {module} has only half of its LoRA pair")
         plan.setdefault(base_key(module), []).append((module, slot))
     replace = {base_key(k): v for k, v in full.items()}
-    emb_hits = [k for k in keys if k.endswith("embed_tokens.weight") and not k.startswith("mtp.")]
+    # the input embedding: the tensor an embedding LoRA targets, else the one named like one (embed_tokens, wte)
+    emb_targets = {k for k, slots in plan.items() if any(slot["emb"] for _, slot in slots)}
+    emb_hits = sorted(emb_targets) or [k for k in keys if re.search(r"(embed_tokens|\bwte|word_embeddings)\.weight$", k)
+                                       and not k.startswith("mtp.")]
     emb_key = emb_hits[0] if len(emb_hits) == 1 else None
     # tied weights that the adapter changes on one side only: give the head its own copy, untie in the config
     untie = tied and emb_key is not None and bool({emb_key, "lm_head.weight"} & (set(plan) | set(replace)))
@@ -199,6 +205,10 @@ def main(adapter_dir: str, base: str, out_dir: str) -> None:
         for n in ("chat_template.jinja", "chat_template.json"):
             if n not in trained:
                 (out / n).unlink(missing_ok=True)
+        if "tokenizer_config.json" not in trained and (out / "tokenizer_config.json").is_file():
+            tc = json.loads((out / "tokenizer_config.json").read_text())
+            if tc.pop("chat_template", None) is not None:
+                (out / "tokenizer_config.json").write_text(json.dumps(tc, indent=2) + "\n")
     for name in trained:
         shutil.copyfile(adapter / name, out / name)
     want = sum(len(v) for v in plan.values())

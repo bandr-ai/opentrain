@@ -731,7 +731,7 @@ def _local_items(procs: list[tuple[int, str]]) -> list[Running]:
                                      job_id=job, tracked=True, detail=note))
                 break
         else:
-            launcher = cmd.split()[0].rsplit("/", 1)[-1] == "uv"  # `uv run` and the server it runs: one server
+            launcher = bool(cmd.split()) and cmd.split()[0].rsplit("/", 1)[-1] == "uv"  # `uv run` and its server: one
             if not launcher and (("vllm" in cmd and "serve" in cmd and ("opentrain-" in cmd or "/models/local/" in cmd))
                                  or (("mlx_lm.server" in cmd or "llama-server" in cmd) and "/models/local/" in cmd)):
                 items.append(Running("local", "serving", f"pid:{pid}", cmd.split()[0].rsplit("/", 1)[-1], "running",

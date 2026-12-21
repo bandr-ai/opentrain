@@ -131,10 +131,8 @@ def _publish(staged: Path, final: Path, key: str, info: dict[str, Any]) -> Path:
 
 
 def _staging(final: Path) -> Path:
-    tmp = final.with_name(final.name + ".partial")
-    if tmp.exists():
-        shutil.rmtree(tmp) if tmp.is_dir() else tmp.unlink()
-    return tmp
+    """A staging path of this build's own: two builds of one version at once never write into each other."""
+    return final.with_name(f"{final.name}.partial-{os.getpid()}-{time.time_ns()}")
 
 
 def _source_key(v) -> str:
@@ -204,6 +202,8 @@ def _mlx_bits(quant: str | int | None) -> int | None:
 
 
 GGUF_TYPES = ("q8_0", "bf16", "f16", "f32", "auto")
+OLLAMA_QUANTS = ("q4_K_M", "q4_K_S", "q5_K_M", "q5_K_S", "q6_K", "q3_K_M", "q3_K_S", "q4_0", "q4_1", "q5_0", "q5_1")
+"""Ollama's ``create --quantize`` levels (docs.ollama.com/import), made from a bf16 GGUF."""
 """What llama.cpp's converter writes itself; K-quants (q4_K_M...) are made from a bf16 file by Ollama or llama-quantize."""
 
 
@@ -274,6 +274,8 @@ def export(state: Path, version: str, fmt: str, *, quant: str | None = None, out
     if fmt not in FORMATS:
         raise LocalError(f"no format {fmt!r}: one of {', '.join(FORMATS)}")
     v = _version(state, version)
+    if quant and fmt in ("adapter", "merged"):
+        raise LocalError(f"--quant does not apply to {fmt}: it is the base's precision (quantize as mlx or gguf)")
     if fmt == "adapter":
         path = adapter(state, v.version)
     elif fmt == "merged":
@@ -394,9 +396,11 @@ def run(state: Path, version: str, runtime: str | None = None, *, port: int = PO
     runtime = runtime or default_runtime()
     if runtime not in RUNTIMES:
         raise LocalError(f"no runtime {runtime!r}: one of {', '.join(RUNTIMES)}")
-    if (v.serving or {}).get("local"):
-        stop(state, v.version)
-        v = _version(state, version)
+    if quant and runtime == "vllm":
+        raise LocalError("vLLM serves the adapter unmerged at the base's precision: --quant does not apply")
+    if quant and runtime == "ollama" and quant.lower() not in GGUF_TYPES and quant not in OLLAMA_QUANTS:
+        raise LocalError(f"Ollama quantizes to {', '.join(OLLAMA_QUANTS)} (or takes {', '.join(GGUF_TYPES)} as "
+                         f"converted), not {quant!r}")
     logs = Path(state) / "serving"
     logs.mkdir(parents=True, exist_ok=True)
     log = logs / f"local-{v.version}.log"
@@ -412,13 +416,14 @@ def run(state: Path, version: str, runtime: str | None = None, *, port: int = PO
         modelfile = folder(state, v.version) / "Modelfile"
         modelfile.write_text(f"FROM {path}\n")
         cmd = ["ollama", "create", model, "-f", str(modelfile)] + (["--quantize", quant] if kquant else [])
+        _replace_running(state, v.version)
         _run(cmd, f"loading {v.version} into Ollama", log)
         host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
         base_url = (host if host.startswith("http") else f"http://{host}") + "/v1"
         if kw:
             note = (f"Ollama decides thinking per request (\"think\": {str(kw.get('enable_thinking')).lower()} is how "
                     f"{v.version} was trained); a request that leaves it out gets Ollama's default")
-        model = f"{model}:latest"
+        model = model if ":" in model else f"{model}:latest"
     else:
         if _port_busy(port):
             raise LocalError(f"port {port} is in use on this machine: give another with --port")
@@ -447,6 +452,9 @@ def run(state: Path, version: str, runtime: str | None = None, *, port: int = PO
             cmd = serve_command(v.base_model, adapters={model: (str(path), rank)}, host="127.0.0.1", port=port)
             if "--default-chat-template-kwargs" in cmd and kw:  # the version's setting, not the shared default
                 cmd[cmd.index("--default-chat-template-kwargs") + 1] = json.dumps(kw)
+        _replace_running(state, v.version)
+        if _port_busy(port):
+            raise LocalError(f"port {port} is in use on this machine: give another with --port")
         with log.open("a") as fh:
             fh.write(f"\n$ {' '.join(cmd)}\n")
             fh.flush()
@@ -460,10 +468,18 @@ def run(state: Path, version: str, runtime: str | None = None, *, port: int = PO
                **({"note": note} if note else {})}
         Registry(Path(state)).update(v.version, serving={**(v.serving or {}), "local": rec})
     except BaseException:  # failed, interrupted, or not recorded: nothing it started stays up untracked
-        if proc is not None and proc.poll() is None:
+        if proc is not None:  # the whole group: a launcher that exited can leave its server running
             _kill_group(proc.pid)
         raise
     return rec
+
+
+def _replace_running(state: Path, version: str) -> None:
+    """Stop the server a version already has here, once the new one is ready to start (a run that fails before
+    this point leaves the old server up)."""
+    v = _version(state, version)
+    if (v.serving or {}).get("local"):
+        stop(state, version)
 
 
 def stop(state: Path, version: str) -> bool:
@@ -473,12 +489,24 @@ def stop(state: Path, version: str) -> bool:
     v = _version(state, version)
     rec = (v.serving or {}).get("local") or {}
     stopped = False
-    if rec.get("runtime") == "ollama" and shutil.which("ollama"):
-        subprocess.run(["ollama", "stop", rec.get("model", "")], capture_output=True, timeout=60)
-        stopped = True
+    if rec.get("runtime") == "ollama":
+        if shutil.which("ollama"):
+            p = subprocess.run(["ollama", "stop", rec.get("model", "")], capture_output=True, text=True, timeout=60)
+            stopped = p.returncode == 0
     elif rec.get("pid"):
         pid = int(rec["pid"])
-        if _ours(pid, rec.get("path") or ""):
+        try:
+            os.killpg(pid, 0)
+            alive = True
+        except ProcessLookupError:
+            alive = False
+        except PermissionError:
+            alive = True
+        if alive:
+            if not _ours(pid, rec.get("path") or ""):
+                raise LocalError(f"pid {pid} is running but could not be confirmed as {v.version}'s server (its "
+                                 "command does not name the weights): not signalled, and its record is kept; "
+                                 "`opentrain gpus` lists what is running")
             try:
                 stopped = _kill_group(pid)
             except PermissionError as exc:
