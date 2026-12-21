@@ -48,11 +48,14 @@ def test_sections_that_do_not_apply_are_left_out(tmp_path, monkeypatch):
     assert (len(prompt.DEFAULT) - len(str(Path(opentrain.__file__).resolve().parent))) / 4 < 4800
 
 
-def test_the_prompt_says_where_the_running_opentrain_is():
-    """Round 7: the agent grepped the person's other checkout of OpenTrain for a gate message and read
-    and ran that copy, not the worktree the server ran from; nothing had said where the running code was."""
+def test_only_a_chat_on_opentrain_itself_is_told_where_its_code_runs():
+    """Round 7: an agent read another checkout of OpenTrain, so the prompt named where the running code is. A
+    benchmark agent then spent its first 23 minutes reading that code: a path to it, and "read the source", read
+    as a place to look. Only a chat whose project is OpenTrain gets the path; no chat is pointed at the source."""
     code = str(Path(opentrain.__file__).resolve().parent)
-    assert code in prompt.DEFAULT and code in prompt.build(known={})
+    assert code in prompt.build(known={"own_code": True})
+    assert code not in prompt.build(known={}) and code not in prompt.build(known={"own_code": False})
+    assert "read the source" not in prompt.DEFAULT
 
 
 def test_the_prompt_is_the_same_turn_after_turn(tmp_path):
