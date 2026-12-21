@@ -72,15 +72,16 @@ def fingerprint(command: str, cwd: Path) -> str:
     return h.hexdigest()[:16]
 
 
-def call_fingerprint(cwd: Path, extra: str | None = None) -> str | None:
+def call_fingerprint(project: Any, extra: str | None = None) -> str | None:
     """What the tool call now running gives a job as its input: the tool, every argument it was called with, and
-    the content of every file an argument names (``fingerprint``), plus ``extra`` (what a call site adds, such as
-    a command's files under its own workdir). None outside a tool call, with no ``extra``."""
+    the content of every file an argument names (``fingerprint``, under the project's folder), plus ``extra`` (what
+    a call site adds, such as a command's files under its own workdir). ``extra`` outside a tool call."""
     from opentrain.kernel.plan import CALL
 
     call = CALL.get()
     if call is None or not call.tool:
         return extra
+    cwd = Path(project.directory)
     h = hashlib.sha256(json.dumps({"tool": call.tool, "args": call.args}, sort_keys=True, default=str).encode())
 
     def files(v: Any) -> None:
@@ -481,7 +482,7 @@ class Jobs:
         ``fingerprint``: what a call site adds to the job's input; the input itself is always the tool call's
         arguments and the files they name (``call_fingerprint``), so a changed command or script is a new input."""
         if not job_id:
-            fingerprint = call_fingerprint(Path(self.project.directory), fingerprint)
+            fingerprint = call_fingerprint(self.project, fingerprint)
         if not job_id and session_id:
             self._refuse_repeat(session_id, kind, title, fingerprint)
         if job_id:
