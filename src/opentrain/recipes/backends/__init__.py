@@ -107,6 +107,20 @@ def is_agent_trace(row: dict[str, Any]) -> bool:
                 or sum(1 for m in msgs if m.get("role") == "assistant") > 1)
 
 
+def whole_session(row: dict[str, Any]) -> bool:
+    """A row only a loop that honours masks and windows long conversations trains as written: a whole session, or
+    one with turns marked ``train: false`` (context, never a target)."""
+    return (row.get("meta") or {}).get("kind") == "session" or any(
+        m.get("train", True) is False for m in row.get("messages") or [])
+
+
+def trains_whole_sessions(trainer: str, framework: str) -> bool:
+    """Whether the loop honours ``train: false`` and splits a session longer than ``max_tokens`` into windows:
+    Tinker's, and OpenTrain's own on a GPU (``gpu_train.trace_tokens``). Any other would train the masked turns and
+    cut the session short."""
+    return trainer in ("tinker", "fake") or (trainer in ("modal", "runpod") and framework == "own")
+
+
 def check(trainer: str, spec: TrainSpec) -> None:
     """Refuse, before anything is priced or billed, a job the training loop on ``trainer`` would not run as
     asked: a method it does not have, or a recipe option it would not apply (``opentrain.recipes.frameworks``);
@@ -132,10 +146,7 @@ def check(trainer: str, spec: TrainSpec) -> None:
         if int(s.get("max_new_tokens") or 0) >= limit:
             raise ValueError(f"max_new_tokens {s['max_new_tokens']} leaves no room for a prompt in the sampler's "
                              f"{limit}-token context (max_tokens); raise max_tokens or lower max_new_tokens")
-    # OpenTrain's own loop on a GPU (modal, runpod: gpu_train.trace_tokens) honors train: false and windows
-    # long sessions; local TRL does not yet
-    own_gpu = trainer in ("modal", "runpod") and cap.framework == "own"
-    if trainer not in ("tinker", "fake") and not own_gpu and spec.method == "sft" and Path(spec.data).is_file():
+    if not trains_whole_sessions(trainer, cap.framework) and spec.method == "sft" and Path(spec.data).is_file():
         for line in jsonl.lines(Path(spec.data).read_text()):
             if not line.strip():
                 continue
@@ -147,11 +158,7 @@ def check(trainer: str, spec: TrainSpec) -> None:
                                 for c in everywhere() if c.traces})
                 raise ValueError(f"{cap.framework} on {trainer} cannot train coding agents: its SFT drops tool calls "
                                  f"and keeps one answer per example. Agent traces train on: {', '.join(there)}")
-            # OpenTrain's own loop on a GPU (modal, runpod) windows long sessions and honours masks
-            # (``gpu_train.trace_tokens``), as Tinker does; other loops would train masked turns or truncate
-            whole = trainer in ("modal", "runpod") and cap.framework == "own"
-            if not whole and ((row.get("meta") or {}).get("kind") == "session" or any(
-                    not m.get("train", True) for m in row.get("messages", []))):
+            if whole_session(row):
                 raise ValueError(f"{cap.framework} on {trainer} cannot train whole sessions: it would train the turns "
                                  "marked train: false and cut sessions longer than max_tokens. Train them on modal "
                                  "or runpod (OpenTrain's own loop) or tinker")

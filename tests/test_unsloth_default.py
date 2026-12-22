@@ -259,6 +259,26 @@ def test_a_job_naming_no_framework_trains_with_unsloth_where_it_runs_the_job(tmp
     assert frameworks.default_for(_spec(tmp_path), "runpod")[0] == "own"
 
 
+@pytest.mark.parametrize("row", [
+    {"messages": [{"role": "user", "content": "fix it"}, {"role": "assistant", "content": "wrong", "train": False},
+                  {"role": "user", "content": "no"}, {"role": "assistant", "content": "right"}]},
+    {"messages": ROWS[0]["messages"], "meta": {"kind": "session"}}], ids=["a masked turn", "a whole session"])
+def test_sessions_default_to_a_loop_that_trains_them_as_written(tmp_path, row):
+    """The default was Unsloth whatever the rows held, and the launch then refused it: coding sessions, which mark
+    failed turns train: false, never trained on Modal unless the job named another loop."""
+    from opentrain.recipes.backends import check
+    from opentrain.recipes.service import _with_framework
+
+    data = tmp_path / "sessions.jsonl"
+    data.write_text("\n".join(json.dumps(r) for r in [*BIG[:50], row]))
+    spec = TrainSpec(base_model="Qwen/Qwen3.5-4B", data=data, method="sft", max_tokens=2048)
+    q = mb.quote(spec)
+    assert q["framework"]["name"] == "own" and "train: false" in q["framework"]["why"]
+    check("modal", _with_framework(spec, "modal", q["framework"]))  # what is launched is what was quoted
+    with pytest.raises(ValueError, match="cannot train whole sessions"):  # named by the job: told, not rerouted
+        check("modal", TrainSpec(**{**spec.__dict__, "framework": "unsloth"}))
+
+
 def test_the_default_follows_this_projects_jobs(tmp_path):
     spec = _spec(tmp_path)
     failed = {"job_id": "modal-1", "spec": {"base_model": "Qwen/Qwen3.5-4B"},
