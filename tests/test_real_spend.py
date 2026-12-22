@@ -82,9 +82,14 @@ def test_a_finished_command_whose_app_stays_up_is_not_reported_as_running_late(e
     """`modal deploy && eval` finished, the deployed app stayed up: "it has run 40 min, past 4x its expected
     10 min, and it keeps running" was said again and again for a command that had ended."""
     looks: list[int] = []
+    late: list[list[str]] = []  # what was said about its run time by each look, all after the command finished
+
+    def said_late():
+        return [k for j in env.jobs.list(env.ctx.session_id) for k in j.get("warned") or [] if k.startswith("over_time")]
 
     def fake(cmd, lines, started=()):
         looks.append(1)
+        late.append(said_late())
         return ("ap-abc123", "stopped") if len(looks) > 4 else ("ap-abc123", "deployed")
 
     monkeypatch.setattr(command, "remote_state", fake)
@@ -94,7 +99,9 @@ def test_a_finished_command_whose_app_stays_up_is_not_reported_as_running_late(e
     j = _wait(env, jid)
     assert j["state"] == "succeeded"
     warned = j.get("warned") or []
-    assert not any(k.startswith("over_time") for k in warned) and warned.count("remote_up") == 1
+    # a slow machine may take past the 0.06 s expected to run the command itself, and that is said; nothing more is
+    # said once it finished, though the app stays up many times longer
+    assert said_late() == late[0] and warned.count("remote_up") == 1
     up = [t for t in env.told if t.startswith(f"Job {jid} (command: deploy): its command finished")]
     assert len(up) == 1 and "ap-abc123" in up[0] and "opentrain gpus --stop" in up[0] and f"jobs stop {jid}" in up[0]
     assert "still running" not in up[0]
