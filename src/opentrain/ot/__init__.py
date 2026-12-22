@@ -83,6 +83,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
     "eval": ("Measure: freeze a test, score on sealed rows or tasks, past results, the before/after page, one "
              "prompt, the person's own eval, and why the latest run went the way it did",
              {"dataset": "dataset_eval", "freeze": "test_freeze", "tests": "tests_show", "version": "eval_request",
+              "pick": "versions_pick", "general": "general_check",
               "results": "evals",
               "compare": "eval_comparison", "try": "model_try", "personal": "personal_eval",
               "doctor": "run_doctor"}),
@@ -100,7 +101,7 @@ DEFAULTS = {"status": "show", "traces": "list", "jobs": "list", "gpus": "list"}
 COSTLY: frozenset[str] = frozenset({
     # start work on a trainer, a GPU or a teacher
     "dataset_ladder", "dataset_train", "data_build", "job_start", "sample_run", "rl_update", "prompt_version",
-    "job_command", "dataset_eval", "data_check", "test_freeze", "eval_request", "model_try", "personal_eval", "dataset_label", "dataset_generate",
+    "job_command", "dataset_eval", "versions_pick", "general_check", "data_check", "test_freeze", "eval_request", "model_try", "personal_eval", "dataset_label", "dataset_generate",
     "dataset_grade",
     "traces_score", "tasks_mine", "tasks_from_history", "tasks_generate", "tasks_prove", "tasks_teach",
     "recipe_design", "framework_design", "subagent",

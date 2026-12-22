@@ -29,6 +29,7 @@ def _tools():
     from opentrain.kernel.tools import (
         artifacts,
         coding,
+        compare,
         data,
         framework_design,
         general,
@@ -40,7 +41,7 @@ def _tools():
         train,
     )
 
-    return [t for m in (general, ops, data, ladder, train, coding, artifacts, research, recipe_design,
+    return [t for m in (general, ops, data, ladder, compare, train, coding, artifacts, research, recipe_design,
                         framework_design, review) for t in m.tools()]
 
 

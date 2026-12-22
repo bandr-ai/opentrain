@@ -6,6 +6,21 @@ says so here.
 
 ## [Unreleased]
 
+### Training runs on the built-in trainer by default
+- A plan step that trains with a script is planned as a `run dataset` step when the built-in trainer has its method,
+  and the agent is told. `script_why` on the step (what the trainer cannot do) keeps the script. Before, a note about
+  the built-in trainer was only given for a researched recipe, so agents that wrote their own recipe never saw it.
+- `settings.init_from` (a version, such as `v3`) goes on from an earlier version with Unsloth as well as OpenTrain's
+  own loop: SFT then RL without a script. A loop that cannot do it refuses, and an adapter that does not fit stops the
+  run: neither trains from the base model unsaid. Another method or dataset starts the optimizer fresh.
+- What an earlier or averaged version learned from counts when the gate checks held-out rows.
+- `eval pick` scores several versions on a frozen test's practice slice in one job, and can average their LoRA
+  adapters into a new version (exact, or cut to the rank the server loads, with what that lost).
+- `eval general` asks the base model and a version the same 300 public questions (MMLU, IFEval) and reports what
+  training cost, per skill. `ship promote` says when it was not checked; it never decides.
+- vLLM's DeepGEMM kernels are off in every image: they stop vLLM at start when the package is missing. A Modal client's
+  closing "Timed out waiting for final app logs" is no longer read as why a job failed.
+
 ### Claude Opus 5.6 and Sonnet 5.6
 - Opus and Sonnet can each be picked as 5.6, 5.5 or "latest", on a Claude Code login or an Anthropic API key (a key
   has the versions only). "Latest" is whatever the installed Claude Code runs, and the picker no longer guesses its

@@ -742,7 +742,10 @@ def gather(project: Any, session_id: str, version: str | None = None) -> tuple[S
     s.attempts = sample_attempts(state, s.sample)
     seen["attempts"] = len(s.attempts)
     want = re.escape(version) if version else r"\S+"
+    from opentrain.evals.general import is_general
+
     ev = next((j for j in jobs if j.get("kind") == "eval" and isinstance(j.get("result"), dict)
+               and not is_general(j.get("dataset"))  # what training cost in general, not how the task went
                and (re.match(rf"score {want} on", j.get("title") or "")
                     or (j.get("dataset") and j.get("split", "heldout") == "heldout"
                         and version in (None, j.get("target"))))), None)

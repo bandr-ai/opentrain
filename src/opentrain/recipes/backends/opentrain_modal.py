@@ -282,8 +282,10 @@ def slug(base: str) -> str:
 # - FlashInfer's sampler JIT-compiles on first use and crashed vLLM at start in every bench run (2026-12-08).
 # - transformers fetches "hub kernels" from Hugging Face at model load: rate-limited (429) or refused as untrusted,
 #   and never needed for LoRA training or vLLM serving.
-SAFE_ENV = {"HF_XET_HIGH_PERFORMANCE": "1", "VLLM_USE_FLASHINFER_SAMPLER": "0", "USE_HUB_KERNELS": "0",
-            "HF_HUB_DISABLE_KERNELS": "1", "OT_VLLM": VLLM}
+# - DeepGEMM: vLLM uses it for FP8 weights by default and stops at start when the package is missing ("DeepGEMM
+#   backend is not available or outdated"; three of six runs, 2026-12-22). Off, vLLM takes its other FP8 kernels.
+SAFE_ENV = {"HF_XET_HIGH_PERFORMANCE": "1", "VLLM_USE_FLASHINFER_SAMPLER": "0", "VLLM_USE_DEEP_GEMM": "0",
+            "USE_HUB_KERNELS": "0", "HF_HUB_DISABLE_KERNELS": "1", "OT_VLLM": VLLM}
 
 
 def _fast_kernels(spec: dict, say) -> dict[str, str]:
@@ -618,6 +620,21 @@ if MODE == "train":
         .env(SAFE_ENV)
         .add_local_file(os.path.join(HERE, "fastpath.py"), "/root/fastpath.py")
     )
+
+    average_image = train_image.add_local_file(os.path.join(HERE, "adapter_average.py"), "/root/adapter_average.py")
+
+    @app.function(image=average_image, cpu=4, memory=16384, timeout=3600, volumes=mounts)
+    def average_adapters(jobs: list[str], name: str, max_rank: int) -> dict:
+        """The average of finished adapters, kept beside them on the volume (``adapter_average``). No GPU."""
+        import sys
+
+        sys.path.insert(0, "/root")
+        import adapter_average
+
+        vol.reload()
+        made = adapter_average.average([f"{ADAPTERS}/{j}" for j in jobs], f"{ADAPTERS}/{name}", max_rank=max_rank)
+        vol.commit()
+        return made
 
     @app.function(image=build_image, cpu=BUILD_CPU, memory=BUILD_MEMORY, timeout=4 * 3600, volumes=mounts, secrets=_secrets())
     def kernels_ready(model: str, refresh: bool = False) -> dict:

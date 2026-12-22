@@ -272,6 +272,18 @@ def durable(trainer: Any, spec: dict[str, Any], out: str) -> tuple[tuple[int, st
     return found, capped
 
 
+def start_dir(spec: dict[str, Any], out: str) -> str | None:
+    """The adapter of the earlier job this run goes on from (``extra.init_from``: its job id, its adapter beside this
+    run's on the volume), or None. A run that cannot find it stops: it must not train from the base model instead."""
+    job = (spec.get("extra") or {}).get("init_from")
+    if not job:
+        return None
+    path = os.path.join(os.path.dirname(os.path.normpath(out)), str(job))
+    if not os.path.isfile(os.path.join(path, "adapter_config.json")):
+        raise ValueError(f"no adapter of {job} on the volume ({path}) to go on from")
+    return path
+
+
 SPEC: dict[str, Any] = {}
 """The job's spec, once ``main`` has read it (``finish`` checks the adapter against its base model)."""
 

@@ -43,11 +43,17 @@ from collections.abc import Callable
 from typing import Any
 
 try:  # the package (opentrain.recipes.backends), or loose files next to each other on a GPU
-    from opentrain.recipes.backends import algorithm, checkpoints
+    from opentrain.recipes.backends import adapter_names, algorithm, checkpoints
     from opentrain.recipes.data.windows import split_windows
 except ImportError:
     import algorithm
     import checkpoints
+
+    try:
+        import adapter_names
+    except ImportError:  # RunPod ships this file without it, and starts no run from an adapter
+        adapter_names = None
+
     from windows import split_windows
 
 # The method constants and the sampling recipes live in ``algorithm``; these names stay importable here.
@@ -668,10 +674,14 @@ class Policy:
             model.gradient_checkpointing_enable()
             model.enable_input_require_grads()
         r = int(spec["lora_rank"])
+        alpha: float = 2 * r
         targets = lora_targets(self.s)
-        self.model = get_peft_model(model, LoraConfig(r=r, lora_alpha=2 * r, lora_dropout=0.0,
+        if (init := (spec.get("extra") or {}).get("init_dir")) and adapter_names:  # the shape of the adapter it goes on from
+            was = adapter_names.shape(init)
+            r, alpha, targets = was["r"], was["lora_alpha"], was["target_modules"] or targets
+        self.model = get_peft_model(model, LoraConfig(r=r, lora_alpha=alpha, lora_dropout=0.0,
                                                       target_modules=targets, task_type="CAUSAL_LM"))
-        log(f"LoRA rank {r} on {'every linear layer' if targets == 'all-linear' else ', '.join(targets)}, "
+        log(f"LoRA rank {r} on {'every linear layer' if targets == 'all-linear' else targets if isinstance(targets, str) else ', '.join(targets)}, "
             f"training on {self.device}")
         params = [p for p in self.model.parameters() if p.requires_grad]
         self.opt = torch.optim.AdamW(params, lr=float(spec["learning_rate"]), betas=(algorithm.ADAM["beta1"], algorithm.ADAM["beta2"]),
@@ -947,13 +957,16 @@ class Policy:
 
         src = weights_from or path
         weights = os.path.join(src, "adapter_model.safetensors")
-        if os.path.exists(weights):
-            from safetensors.torch import load_file
-
-            state = load_file(weights)
+        if os.path.exists(weights) and adapter_names:  # every tensor checked: never on from the base model unsaid
+            adapter_names.into_model(self.model, src)
         else:
-            state = torch.load(os.path.join(src, "adapter_model.bin"), map_location=self.device)
-        set_peft_model_state_dict(self.model, state)
+            if os.path.exists(weights):
+                from safetensors.torch import load_file
+
+                state = load_file(weights)
+            else:
+                state = torch.load(os.path.join(src, "adapter_model.bin"), map_location=self.device)
+            set_peft_model_state_dict(self.model, state)
         opt = os.path.join(path, "optimizer.pt")
         self.opt_restored = False
         if os.path.exists(opt):
@@ -1075,13 +1088,14 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
         start = pol.restore(found[1])
         pol.saves["cadence"].mark(start)
         log(f"resumed from the save at step {start}")
-    elif (spec.get("extra") or {}).get("init_dir"):  # agent RL: this round starts where the last round ended
+    elif (spec.get("extra") or {}).get("init_dir"):  # goes on from an earlier run's adapter (agent RL: the last round's)
         init = spec["extra"]["init_dir"]
         state = checkpoints.latest(os.path.join(init, "checkpoints"))
         # the weights are always the finished adapter at ``init``: a save is only taken for its optimizer when it
         # is that run's final one. Another run's cadence saves (an SFT parent's checkpoint-100 of 120) are older
         # weights, and their optimizer belongs to those
-        final = bool(state) and checkpoints.read_meta(state[1]).get("final") is True
+        # only the next round of agent RL is the same optimization going on; another method or data starts Adam afresh
+        final = agent_rl and bool(state) and checkpoints.read_meta(state[1]).get("final") is True
         if final and os.path.exists(os.path.join(state[1], "optimizer.pt")):
             # the last round's adapter with its optimizer (Adam's moments and step count) and its step: without
             # them every round would be a first Adam step, about lr times the sign of the gradient

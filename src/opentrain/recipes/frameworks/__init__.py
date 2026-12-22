@@ -76,7 +76,7 @@ def default_for(spec: TrainSpec, trainer: str, rows: list[dict[str, Any]] | None
                 jobs: list[dict[str, Any]] | None = None) -> tuple[str, str]:
     """``(framework, why)`` for a job that names no framework: ``DEFAULT[trainer]`` when its capabilities cover the
     method and every recipe option the job sets (``check``), else the trainer's own loop, with the reason. Also the
-    own loop for what only it runs: weighted transcripts (agent RL), whole sessions and masked turns, a start from an earlier adapter, ``own_loop``,
+    own loop for what only it runs: weighted transcripts (agent RL), whole sessions and masked turns, ``own_loop``,
     and for a resume, the loop that made the saves. ``jobs``: this project's job records; a model the default
     failed to start on here before (``FALLBACK_KEY``) stays on the own loop."""
     native = NATIVE.get(trainer, "own")
@@ -84,8 +84,8 @@ def default_for(spec: TrainSpec, trainer: str, rows: list[dict[str, Any]] | None
     if not pick or pick == native:
         return native, ""
     extra = spec.extra or {}
-    if extra.get("own_loop") or extra.get("init_from"):
-        return native, "own loop: the job starts from an earlier adapter or asks for OpenTrain's loop"
+    if extra.get("own_loop"):
+        return native, "own loop: the job asks for OpenTrain's loop"
     if rows and any("advantage" in r for r in rows):
         return native, "own loop: weighted transcripts (agent RL) train only there"
     from opentrain.recipes.backends import trains_whole_sessions, whole_session
@@ -257,6 +257,13 @@ def check(spec: TrainSpec, trainer: str) -> Capabilities:
                          f"{spec.extra['resume_from']}: leave resume_from out to train from the start, or resume "
                          "where saves are kept: " + ", ".join(f"{c.framework}@{c.trainer}" for c in everywhere()
                                                               if c.trainer == "modal" and _resumes(c.framework)))
+    if start := (spec.extra or {}).get("init_from"):
+        if trainer != "modal":
+            raise ValueError(f"trainer {trainer} cannot start from an earlier version ({start}): that runs on modal")
+        begins = external(name)
+        if begins is not None and not begins.starts:
+            raise ValueError(f"{who} trains from the base model only, so it cannot go on from {start}: leave framework "
+                             "out (unsloth, or OpenTrain's own loop)")
     applied = ATTEMPT_OPTIONS if env == "attempts" else cap.options.get(spec.method, ())
     bad = [k for k in RECIPE_OPTIONS if _set((spec.extra or {}).get(k)) and k not in applied]
     if bad:

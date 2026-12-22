@@ -18,6 +18,7 @@ def add_all(reg: Any) -> Any:
     from opentrain.kernel.tools import (
         artifacts,
         coding,
+        compare,
         data,
         framework_design,
         general,
@@ -33,6 +34,7 @@ def add_all(reg: Any) -> Any:
     reg.add(*ops.tools())
     reg.add(*data.tools())
     reg.add(*ladder.tools())
+    reg.add(*compare.tools())
     reg.add(*train.tools())
     reg.add(*coding.tools())
     reg.add(*artifacts.tools())

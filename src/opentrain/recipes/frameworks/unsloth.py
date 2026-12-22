@@ -55,6 +55,7 @@ FRAMEWORK = External(
          "VLLM_ENABLE_V1_MULTIPROCESSING": "0"},
     traces=True,
     resumes=True,
+    starts=True,
     note="the default on Modal when a job names no framework; configured as Unsloth's docs say (LoRA on every linear layer unless the recipe names "
          "others, as on every loop; Unsloth checkpointing, loss on the answers only); 16-bit LoRA unless "
          "extra.load_in_4bit; RL samples on Unsloth's vLLM engine (one copy of the weights) or, where that fails to "

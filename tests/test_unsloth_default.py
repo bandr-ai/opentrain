@@ -249,10 +249,10 @@ def test_a_job_naming_no_framework_trains_with_unsloth_where_it_runs_the_job(tmp
     # what only the own loop runs stays there, with the reason
     for spec, why in ((_spec(tmp_path, "rejection"), "does not run this job"),
                       (_spec(tmp_path, "rl", grader={"type": "exact"}, environment="attempts"), "does not run"),
-                      (_spec(tmp_path, prefer="short"), "does not run"),
-                      (_spec(tmp_path, init_from="modal-x"), "earlier adapter")):
+                      (_spec(tmp_path, prefer="short"), "does not run")):
         name, reason = frameworks.default_for(spec, "modal")
         assert name == "own" and why in reason
+    assert frameworks.default_for(_spec(tmp_path, init_from="modal-x"), "modal")[0] == "unsloth"
     assert frameworks.default_for(_spec(tmp_path), "modal", rows=[{"advantage": 1.0, "messages": []}])[0] == "own"
     # other trainers keep their own loop
     assert frameworks.default_for(_spec(tmp_path), "tinker")[0] == "tinker"

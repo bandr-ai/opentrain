@@ -36,8 +36,10 @@ OWN = "[opentrain] "
 servers it used): what OpenTrain said about the job, never evidence of why the job failed (``classify`` skips
 them)."""
 
-SAFE_ENV = {"VLLM_USE_FLASHINFER_SAMPLER": "0", "USE_HUB_KERNELS": "0", "HF_HUB_DISABLE_KERNELS": "1"}
-"""Known crashes turned off: FlashInfer's sampler (its JIT compile crashed vLLM at start on Modal GPUs) and
+SAFE_ENV = {"VLLM_USE_FLASHINFER_SAMPLER": "0", "VLLM_USE_DEEP_GEMM": "0", "USE_HUB_KERNELS": "0",
+            "HF_HUB_DISABLE_KERNELS": "1"}
+"""Known crashes turned off: FlashInfer's sampler (its JIT compile crashed vLLM at start on Modal GPUs), DeepGEMM
+(vLLM stops at start on FP8 weights when the package is missing; off, it uses its other FP8 kernels) and
 Hugging Face "hub kernels" (rate-limited or refused as untrusted at model load). OpenTrain's own images set these
 (``SAFE_ENV`` in recipes/backends/opentrain_modal.py, the RunPod pod env); ``job_command`` sets them for the
 command, but a Modal image the agent's script builds runs in its own container and needs ``.env(...)``."""
@@ -63,6 +65,7 @@ SIGNS: list[tuple[str, str]] = [
     # known crashes with a known cause: listed before the generic kinds below
     ("flashinfer", r"flashinfer.*(?:error|fail|jit|compile|abort)|(?:error|fail).*flashinfer|"
                    r"sampling_from_probs|top_k_top_p_sampling_from_probs"),
+    ("deep_gemm", r"DeepGEMM backend is not available|(?:error|fail).{0,80}deep_?gemm|deep_?gemm.{0,80}(?:error|fail)"),
     # only an error about fetching a hub kernel: a kernel repo or the hub's kernel fetch named next to a refusal, a
     # rate limit or an HTTP 429 (never a setting such as ``use_kernels``, a load notice, or a path or line number)
     ("hub_kernels", r"(?:hub kernels?|kernels-community/|get_kernel\()"
@@ -101,8 +104,11 @@ SIGNS: list[tuple[str, str]] = [
                        r"Bad Gateway|Service Unavailable|container (?:exited|failed)|server restarted|"
                        + _LOST_WORKER),
 ]
+_CLIENT_NOISE = re.compile(r"Timed out waiting for final app logs", re.IGNORECASE)
+"""What a provider's client says as it closes, however the job ended (Modal's, on 16 of 17 failed jobs read as
+"timeout" on 2026-12-22): never why it failed."""
 _SIGNS = [(kind, re.compile(rx, re.IGNORECASE)) for kind, rx in SIGNS]
-DECISIVE = {"ungraded", "flashinfer", "hub_kernels", "server_crash", "oom", "killed", "refused"}
+DECISIVE = {"ungraded", "flashinfer", "deep_gemm", "hub_kernels", "server_crash", "oom", "killed", "refused"}
 """Kinds that are the cause wherever they show in the error or a traceback: a retry warning or a step counter
 after them is not."""
 
@@ -126,6 +132,10 @@ ABOUT: dict[str, str] = {
                   "GPUs). VLLM_USE_FLASHINFER_SAMPLER=0 turns that sampler off. job_command sets it for the command "
                   "itself; a Modal (or other remote) image a script builds runs in its own container, where "
                   f"`{SAFE_ENV_CODE}` on the image sets it. OpenTrain's own images set it.",
+    "deep_gemm": "vLLM wanted the DeepGEMM package for FP8 weights and it is missing or too old in this image. "
+                 "VLLM_USE_DEEP_GEMM=0 has vLLM use its other FP8 kernels. job_command sets it for the command itself; "
+                 f"a Modal (or other remote) image a script builds needs `{SAFE_ENV_CODE}`. OpenTrain's own images set "
+                 "it.",
     "hub_kernels": "transformers fetches Hugging Face \"hub kernels\" at model load, and the hub rate-limited or "
                    "refused one as untrusted. The model loads without them: USE_HUB_KERNELS=0 and "
                    "HF_HUB_DISABLE_KERNELS=1 turn the fetch off. job_command sets both for the command itself; a "
@@ -247,8 +257,8 @@ def classify(lines: list[str], error: str | None = None, job_kind: str | None = 
     lines OpenTrain wrote itself (``OWN``) are never evidence, nor is any traceback frame (``_frames``). ``job_kind``: the job's kind, for the facts a
     kind's note gives (``about_for``). This reads what other code printed: a failure OpenTrain raised itself is a
     ``JobFailure`` and is stored as raised, never read back from text."""
-    err = _theirs((error or "").splitlines())
-    log = _theirs(list(lines or []))
+    err = [x for x in _theirs((error or "").splitlines()) if not _CLIENT_NOISE.search(x)]
+    log = [x for x in _theirs(list(lines or [])) if not _CLIENT_NOISE.search(x)]
     tb = last_traceback(log)
     extra = {"traceback": "\n".join(x.strip() for x in tb[-8:])[-1200:]} if tb else {}
     found = _match(err)

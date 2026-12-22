@@ -127,6 +127,8 @@ def trained_on(state: Path, v: Any) -> str | None:
     o = v.origin or {}
     if v.is_prompt:
         return "no training: a prompt version" + (f", written on dataset {v.dataset}" if v.dataset else "")
+    if o.get("kind") == "average":
+        return f"no training of its own: the average of {', '.join(o.get('of') or [])}"
     if o and o.get("kind") != "rl_update":
         data = o.get("data") or {}
         if data:

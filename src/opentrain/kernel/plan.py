@@ -356,10 +356,13 @@ def _differs(items: Any, why: Any, old: Any) -> dict[str, Any] | None:
 
 def _designed(i: int, s: dict[str, Any]) -> dict[str, Any]:
     """What a step says it runs of the recipe: a train step's ``method``, a ladder step's ``rungs``, and which
-    parts of the filed design a command step runs (``implements``: method, data, eval or a few words)."""
+    parts of the filed design a command step runs (``implements``: method, data, eval or a few words) and why it
+    trains with its own script (``script_why``)."""
     out: dict[str, Any] = {}
     if s.get("method") is not None:
         out["method"] = str(s["method"]).strip()[:40]
+    if str(s.get("script_why") or "").strip():
+        out["script_why"] = " ".join(str(s["script_why"]).split())[:300]
     for k in ("rungs", "implements"):
         v = s.get(k)
         if v is None:
@@ -378,7 +381,7 @@ def _assumes(assumes: Any) -> list[str]:
 
 
 STEP_FIELDS = ("id", "kind", "label", "title", "note", "estimate_usd", "minutes", "then", "needs", "parallel_group",
-               "about", "priced_after", "approves", "smoke", "method", "rungs", "implements")
+               "about", "priced_after", "approves", "smoke", "method", "rungs", "implements", "script_why")
 """What a step given to ``set_plan`` may hold (``title`` is read as ``label``). Anything else is named back in the
 result's ``ignored``, never dropped silently."""
 ABOUT = ("base", "version")

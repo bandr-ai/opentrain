@@ -9,6 +9,7 @@ once; the job reports back into the session when it ends.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -158,8 +159,10 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
              brief: dict[str, Any] | None = None, assumes: list[str] | None = None, differs_why: str = "") -> Any:
     from opentrain.kernel import autonomy
     from opentrain.kernel.plan import PlanError, set_plan
+    from opentrain.kernel.tools.command import built_in_steps
     from opentrain.kernel.tools.data import plan_differs
 
+    steps, built_in = built_in_steps(ctx, steps)
     try:
         differs = plan_differs(ctx, steps)
     except Exception as e:  # noqa: BLE001 - a record beside the plan: never a reason it cannot be set
@@ -185,7 +188,9 @@ def plan_set(ctx: ToolContext, recipe: str, steps: list[dict[str, Any]], goal: s
 
         out = {**(show(ctx.project, ctx.session_id) or out), **{k: out[k] for k in ("note", "ignored") if k in out},
                "data_review": said}
-    if any(isinstance(s, dict) and s.get("kind") == "command" and not s.get("skipped")
+    if built_in and isinstance(out, dict):
+        out = {**out, "built_in_trainer": built_in}
+    elif any(isinstance(s, dict) and s.get("kind") == "command" and not s.get("skipped")
            and float(s.get("estimate_usd") or 0) > 0 for s in steps or []):
         from opentrain.kernel.tools.command import builtin_note
 
@@ -1398,7 +1403,12 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
     lrs = update_lrs(n, lr, warmup, fresh=not carried)
     data = state / "tmp" / "rl_update" / f"{sample}.jsonl"
     data.parent.mkdir(parents=True, exist_ok=True)
-    data.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    body = "".join(json.dumps(r) + "\n" for r in rows)
+    data.write_text(body)
+    sha = hashlib.sha256(body.encode()).hexdigest()
+    learned = state / "data" / "runs" / f"rl-{sample}-{sha[:12]}" / "train.jsonl"  # kept: the gate checks against it
+    learned.parent.mkdir(parents=True, exist_ok=True)
+    learned.write_text(body)
     if trainer == "modal":
         extra = {"own_loop": True, "lrs": lrs, **({"init_from": parent.checkpoint.removeprefix("modal://")}
                                                  if parent else {}), **({"gpu": gpu} if gpu else {})}
@@ -1462,7 +1472,9 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
         checkpoint = st.checkpoint or (f"modal://{jid}" if trainer == "modal" else "")
         v = Registry(state).add(run_id=srv.run.run_id, base_model=base, backend=trainer, checkpoint=checkpoint,
                                 serving={"lora_rank": rank},
-                                origin={"kind": "rl_update", "job_id": jid, **settings})
+                                origin={"kind": "rl_update", "job_id": jid, **settings, "learned": str(learned),
+                                        "learned_sha256": sha,
+                                        **({"from_checkpoint": parent.checkpoint} if parent else {})})
         return {"version": v.version, "job_id": jid, "loss": st.loss, "cost_usd": st.cost_usd, **settings}
 
     def summary(out: Any) -> str:
@@ -2666,7 +2678,10 @@ def tools() -> list[Tool]:
           "label (a few words: what this step does in this recipe; title also works), note?, estimate_usd, minutes, "
           "then?, needs?, about?, priced_after?, approves?, "
           "method? (train steps: what it trains with, default the chat's recipe), rungs? (ladder steps), "
-          "implements? (command steps: which parts of the filed design it runs: method, data, eval)}. "
+          "implements? (command steps: which parts of the filed design it runs: method, data, eval), "
+          "script_why? (a command step that trains: what `run dataset` cannot do for it)}. Training is a train step, "
+          "run with `run dataset`: a command step that trains with a method it has is planned as one, unless "
+          "script_why says why it needs its own script. "
           "`about` (eval and command steps): base (the untrained model) or version (a trained or prompt version); left "
           "out, an eval before any training step is the base and one after it a version. Before the recipe files, "
           "only steps that measure the unchanged base plan: eval, sample_base, or command with about: base. `priced_after`: the step whose "
@@ -2876,7 +2891,7 @@ def tools() -> list[Tool]:
           "progress_regex on its log lines (two groups done/total, or one group with `total`), or progress_files, a "
           "glob of files it writes, with `total`. log_path: a file it writes its log to, shown live. cost_command: when "
           "the bill can be read (a gateway's usage, the provider's CLI), the real cost replaces the estimate. The "
-          "command runs with known crashes turned off (FlashInfer's sampler, hub kernels); a Modal image your script "
+          "command runs with known crashes turned off (FlashInfer's sampler, DeepGEMM, hub kernels); a Modal image your script "
           "builds does not inherit that, so give it `.env(...)` with the same settings. Any model kind on a GPU: "
           "give gpu (and image, pip, apt as it needs) and the command is your entry point run on Modal; OpenTrain "
           "writes the Modal app, prices it, and you write only the script. That app runs detached: if this server "

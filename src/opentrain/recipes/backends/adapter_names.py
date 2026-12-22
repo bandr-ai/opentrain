@@ -161,6 +161,63 @@ def _rewrite(path: Path, rename: Callable[[str], str]) -> int:
     return changed
 
 
+def config(adapter_dir: Path | str) -> dict[str, Any]:
+    """An adapter's ``adapter_config.json``; {} when it has none."""
+    try:
+        return json.loads((Path(adapter_dir) / "adapter_config.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def shape(adapter_dir: Path | str) -> dict[str, Any]:
+    """The LoRA a run takes on to go on from a saved adapter: ``r``, ``lora_alpha`` and ``target_modules``, so its
+    weights add what they added there (rank-stabilized scaling as the plain alpha that scales the same). Raises on
+    what these three do not say, which would start the run from other weights than that version's."""
+    c = config(adapter_dir)
+    r = int(c.get("r") or 0)
+    odd = [k for k in ("use_dora", "rank_pattern", "alpha_pattern", "modules_to_save") if c.get(k)]
+    if not r or odd:
+        raise ValueError(f"cannot go on from the adapter at {adapter_dir}: "
+                         + (f"it uses {', '.join(odd)}, which a run here cannot take on" if odd else "it names no rank"))
+    alpha = float(c.get("lora_alpha") or r) * (r ** 0.5 if c.get("use_rslora") else 1.0)
+    return {"r": r, "lora_alpha": int(alpha) if alpha == int(alpha) else alpha, "target_modules": c.get("target_modules")}
+
+
+def has_vision_layers(adapter_dir: Path | str) -> bool:
+    """Whether a saved adapter also trains a vision-language model's image side (a module path that names it)."""
+    names = [k for f in _files(Path(adapter_dir)) for k in safetensors_names(local_read(f))]
+    return any(re.search(r"(?:^|[._])(?:vision|visual|image)", k) for k in names)
+
+
+def into_model(model: Any, adapter_dir: Path | str) -> int:
+    """Put a saved adapter's weights into ``model``, which already carries a fresh LoRA of the same shape, so training
+    goes on from them. PEFT drops a tensor it has no place for without an error, and the run would then start from
+    the base model unsaid: every tensor is checked first, its module prefix swapped back when ``align`` renamed it
+    for the served checkpoint. Returns how many tensors were loaded; raises when the two do not cover the same layers."""
+    from peft import get_peft_model_state_dict, set_peft_model_state_dict
+    from safetensors.torch import load_file
+
+    files = _files(Path(adapter_dir))
+    if not files:
+        raise ValueError(f"no adapter_model.safetensors in {adapter_dir} to start from")
+    state = {k: v for f in files for k, v in load_file(str(f)).items()}
+    mine = {k: tuple(v.shape) for k, v in get_peft_model_state_dict(model).items() if "lora_" in k}
+    mods = sorted({m for k in state if (m := lora_module(k))})
+    if fix := prefix_fix(mods, {m for k in mine if (m := lora_module(k))}):
+        old, new = fix
+        lead = lambda k: PEFT_PREFIX if k.startswith(PEFT_PREFIX) else ""  # noqa: E731
+        state = {(lead(k) + new + k[len(lead(k)) + len(old):]
+                  if (lora_module(k) or "").startswith(old) else k): v for k, v in state.items()}
+    theirs = {k: tuple(v.shape) for k, v in state.items() if "lora_" in k}
+    if theirs != mine:
+        off = sorted(k for k in {*theirs, *mine} if theirs.get(k) != mine.get(k))
+        raise ValueError(f"the adapter at {adapter_dir} does not fit this run's LoRA: {len(off)} of "
+                         f"{len({*theirs, *mine})} tensors differ in name or shape ({', '.join(off[:3])}). Train it on "
+                         "the same layers and rank")
+    set_peft_model_state_dict(model, state)
+    return len(theirs)
+
+
 def rename(adapter_dir: Path, old: str, new: str) -> int:
     """Swap the module prefix ``old`` for ``new`` in every LoRA tensor's name, and in ``adapter_config.json``'s
     target paths that name it. Returns how many tensors were renamed."""

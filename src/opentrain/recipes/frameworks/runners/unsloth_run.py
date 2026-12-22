@@ -77,21 +77,33 @@ def _from_pretrained(kw: dict[str, Any]):
     return FastLanguageModel.from_pretrained(**kw)
 
 
-def load(spec: dict[str, Any], s: dict[str, Any]):
+def load(spec: dict[str, Any], s: dict[str, Any], start: str | None = None):
     """The model and tokenizer from Unsloth's loader, LoRA attached as Unsloth's guides set it: 16-bit LoRA unless
     extra.load_in_4bit (QLoRA, with the model guide's warning when it advises against it), rank-sized alpha,
     dropout 0, no bias, Unsloth's own gradient checkpointing. RL also starts Unsloth's vLLM engine on the same
     weights (``fast_inference``); when loading with it fails, the run says why and loads again without it (TRL
-    then samples on its own colocated vLLM). extra.fast_inference false skips the engine."""
+    then samples on its own colocated vLLM). extra.fast_inference false skips the engine. ``start``: an earlier run's
+    adapter to go on from; the LoRA takes its rank, alpha and layers, then its weights."""
     from unsloth import FastLanguageModel
 
     extra = spec.get("extra") or {}
     four = bool(extra.get("load_in_4bit"))
-    r = int(spec["lora_rank"])
+    was: dict[str, Any] = {}
+    if start:
+        import adapter_names
+
+        was = adapter_names.shape(start)
+    r = int(was.get("r") or spec["lora_rank"])
     kw: dict[str, Any] = {"model_name": spec["base_model"], "max_seq_length": int(spec["max_tokens"]),
                           "dtype": None, "load_in_4bit": four, "load_in_16bit": not four, "full_finetuning": False}
     fast = spec["method"] == "rl" and extra.get("fast_inference", True) is not False
     fell_back = None
+    if fast and start and adapter_names.has_vision_layers(start):
+        # the engine's LoRA covers the language layers only, so it cannot sample from an adapter with vision layers
+        # (SFT trains every linear layer): TRL's own vLLM does, on the whole adapter
+        fast = False
+        common.log(f"the adapter of {extra['init_from']} also covers vision layers, which Unsloth's vLLM engine does "
+                   "not run: sampling on TRL's colocated vLLM instead")
     if fast:
         try:
             model, tokenizer = _from_pretrained({**kw, "fast_inference": True, "max_lora_rank": r,
@@ -111,7 +123,7 @@ def load(spec: dict[str, Any], s: dict[str, Any]):
     if four and (why := _qlora_warning(spec["base_model"], _model_type(model))):
         common.log(f"warning: 4-bit QLoRA as asked; {why}")
         common.emit("notice", text=why)
-    lora: dict[str, Any] = {"target_modules": targets(spec, model)}
+    lora: dict[str, Any] = {"target_modules": was.get("target_modules") or targets(spec, model)}
     if fast and _has_vision(model):
         # vLLM applies LoRA to the language layers only, so when Unsloth's engine samples, a vision-language base's
         # adapter skips its vision tower. Named by family: Unsloth reads "all-linear" as every family, vision too;
@@ -123,13 +135,18 @@ def load(spec: dict[str, Any], s: dict[str, Any]):
     import runtime
 
     tune = runtime.tuning(extra, r)  # the guide: alpha = r or 2r (OpenTrain's loops use 2r), dropout 0
-    alpha = tune["lora_alpha"]
+    alpha = was.get("lora_alpha") or tune["lora_alpha"]
     model = FastLanguageModel.get_peft_model(
         model, r=r, lora_alpha=alpha, lora_dropout=tune["lora_dropout"], bias="none",
         use_gradient_checkpointing=extra.get("gradient_checkpointing", "unsloth"),
         random_state=int(extra.get("seed", 0)), **lora)
+    if start:
+        n = adapter_names.into_model(model, start)
+        common.log(f"goes on from the adapter of {extra['init_from']} ({n} tensors, rank {r}); the optimizer starts fresh")
     how = {"load_in_4bit": four, "fast_inference": fast, "lora_alpha": alpha,
            "lora_targets": lora["target_modules"] if lora["target_modules"] is not None else "language layers"}
+    if start:
+        how["init_from"] = extra["init_from"]
     if fell_back:
         how["fast_inference_failed"] = fell_back
     return model, tokenizer, how
@@ -265,7 +282,7 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out: str) -> None:
 
     version = getattr(unsloth, "__version__", "?")
     common.log(f"Unsloth {version}" + (f"; kernels {got}" if got else ""))
-    model, tokenizer, how = load(spec, s)
+    model, tokenizer, how = load(spec, s, common.start_dir(spec, out))
     extra = spec.get("extra") or {}
     # SFT's micro-batch, resolved the way every SFT path does it (RL and OPD size theirs from the recipe)
     batch = runtime.resolve_batch(int(spec["batch_size"]), extra.get("device_batch", "auto")) if method == "sft" \
