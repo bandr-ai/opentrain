@@ -647,8 +647,12 @@ def _changed_tests(task: Task, workspace: Path) -> list[str]:
         found += [rel for f in [*files, *links] if graders(rel := (here / f).as_posix())]
     linked = {rel for rel in found if (workspace / rel).is_symlink()}
     plain = [rel for rel in found if rel not in linked]
-    # hashed as git would store them (line endings, large-file filters): a file only checked out differently is no change
-    ids = _names(["-C", str(workspace), "hash-object", "--stdin-paths"], "".join(f"{p}\n" for p in plain)).split()
+    # hashed as git would store them (line endings, large-file filters): a file only checked out differently is no change.
+    # By the task repo's git settings, not the workspace's: a filter is a command, and the attempt could name its own
+    # there, run here outside the sandbox and free to say a rigged file reads as the original
+    own = _names(["-C", str(task.repo), "rev-parse", "--absolute-git-dir"]).strip()
+    ids = _names(["-C", str(workspace), f"--git-dir={own}", f"--work-tree={workspace}", "hash-object", "--stdin-paths"],
+                 "".join(f"{p}\n" for p in plain)).split()
     now = dict(zip(plain, ids, strict=True))
     for rel in linked:
         same = want.get(rel, ("", ""))[0] == "120000" and os.readlink(workspace / rel) == _names(

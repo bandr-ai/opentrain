@@ -260,6 +260,22 @@ def test_an_answer_cannot_rig_the_container_verifier(tmp_path, repo, how):
     assert reward(lambda ws: _rigged(ws, how)) == "0"
 
 
+def test_an_answers_own_git_filter_neither_hides_a_rigged_file_nor_runs(tmp_path, repo):
+    """Files were hashed with the workspace's git settings: a filter the answer set there ran outside the sandbox, and
+    could say its rigged conftest.py reads as the original."""
+    _commit(repo, {"app.py": "def f():\n    return 2\n", "conftest.py": "",
+                   "tests/test_app.py": "import app\n\ndef test_f():\n    assert app.f() == 2\n"})
+    head, ran = git(repo, "rev-parse", "HEAD").strip(), tmp_path / "ran"
+    task = Task(**{**_task(repo).__dict__, "base_commit": head, "reference_commit": head})
+    with workspace.checkout(task) as ws:
+        _rigged(ws, "added")
+        (ws / ".gitattributes").write_text("conftest.py filter=x\n")
+        git(ws, "config", "filter.x.clean", f"touch '{ran}'")  # says nothing: as empty as the original
+        assert workspace._changed_tests(task, ws) == ["conftest.py"]
+        assert not workspace.run_tests(task, ws).passed
+    assert not ran.exists()
+
+
 def test_the_projects_own_test_files_are_left_as_they_are(repo):
     """Only what the attempt changed is put back: an empty conftest.py, a link and a file with other line endings are
     not changes."""

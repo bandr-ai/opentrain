@@ -48,6 +48,7 @@ says so here.
 - Test files and test settings (`conftest.py`, `pytest.ini`, ...) are put back from the files themselves. Before, one
   the answer had committed or ignored in git stayed, and could call every test passed. Mined tasks carry their
   settings into the container and do the same there.
+- Those files are compared by the task repo's git settings: a git filter an answer sets neither runs nor hides a change.
 - A printed `PASSED` line no longer counts over pytest's own `FAILED`.
 - The check for sealed text in training data reads rows as text, so a copied patch is found across its line ends.
 - A judged task's checks run in the sandbox, without the person's keys.
