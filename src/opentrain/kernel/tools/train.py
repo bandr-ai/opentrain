@@ -1479,7 +1479,7 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
 
 def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: list[str] | None = None,
                 limit: int = 30, eval_n: int | None = None, where: str = "auto", estimate: bool = False,
-                levels: str = "") -> Any:
+                levels: str = "", gpu: str | None = None) -> Any:
     """A teacher model attempts training tasks in each task's container, as the eval runs it
     (opentrain.data.teacher): its passes become training traces in pi's format, and eval candidates are checked
     for solvability without keeping any trace."""
@@ -1534,7 +1534,14 @@ def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: l
                             "have), or use teacher=claude-local (their own Claude Code on this machine)")
     concurrent = teach_mod.CLAUDE_CODE_CONCURRENT if who.on_plan else 8
     secs = teach_mod.agent_seconds(state, train_ids + cand)
-    est = teach_mod.estimate(who, attempts, concurrent, seconds=secs, state=state)
+    if gpu and who.kind != "modal":
+        raise ToolError(f"gpu is for a teacher served on Modal (modal:<Hugging Face id>); {who.model} is not")
+    from opentrain.recipes.backends.modal_backend import ModalError
+
+    try:
+        est = teach_mod.estimate(who, attempts, concurrent, seconds=secs, state=state, gpu=gpu)
+    except ModalError as exc:  # no GPU named holds it, or its size is unknown and no GPU was named
+        raise ToolError(str(exc)) from None
     plan_out = {"teacher": who.model, "k": k, "training_tasks": len(train_ids), "eval_candidates": len(cand),
                 "attempts": attempts, "estimate_usd": est["usd"], "estimate": est["basis"], "where": where,
                 **({"left_out": scope} if scope else {})}
@@ -1573,7 +1580,7 @@ def tasks_teach(ctx: ToolContext, teacher: str = "auto", k: int = 1, task_ids: l
                 if who.kind == "modal":
                     from opentrain.recipes.backends import modal_backend
 
-                    gpus = modal_backend.serve_gpu(who.model)
+                    gpus = modal_backend.serve_gpu(who.model, gpu)
                     gpu_rate = modal_backend.rate(gpus)
                     stop = job.meter(gpu_rate)
                     endpoint = modal_backend.endpoint(who.model, gpu=gpus)
@@ -2616,7 +2623,12 @@ def tools() -> list[Tool]:
                                                          "; training tasks on those "
                                                          "candidates' files are not taught"},
              "where": {"type": "string", "description": "auto (default: Docker), docker, modal, daytona, e2b, ..."},
-             "estimate": {"type": "boolean", "description": "only say what it would run and cost"}}),
+             "estimate": {"type": "boolean", "description": "only say what it would run and cost"},
+             "gpu": {"type": "string", "description": "for a modal: teacher, the Modal GPU(s) to serve it on: one "
+                                                     "name, a fallback list (\"H200 or H100\") or several for one "
+                                                     "server (\"H200:2\"). Unset: the GPUs that hold it, from its "
+                                                     "size on the Hub, highest published peak first. A GPU that "
+                                                     "cannot hold it is refused before anything starts"}}),
           tasks_teach, permission=lambda a: []),
         T("tasks_prove", "Job: prove training tasks again (the reference passes, doing nothing fails). `where`: auto "
           "(default: Docker when installed, else a fresh local box), local, docker, modal, daytona, e2b, runloop or ssh. "

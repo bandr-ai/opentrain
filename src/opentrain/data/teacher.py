@@ -284,9 +284,10 @@ def record_usage(state: Path, teacher: Teacher, attempts: int, usd: float, token
 
 
 def estimate(teacher: Teacher, attempts: int, concurrent: int = 8, *, seconds: float = REFERENCE_SECONDS,
-             state: Path | None = None) -> dict[str, Any]:
+             state: Path | None = None, gpu: str | None = None) -> dict[str, Any]:
     """What ``attempts`` teacher attempts cost, before they run, and how the figure was made. ``seconds``: the
-    tasks' mean agent cap (``agent_seconds``); ``state``: where earlier runs' measured cost is kept."""
+    tasks' mean agent cap (``agent_seconds``); ``state``: where earlier runs' measured cost is kept; ``gpu``: the
+    GPU(s) a Modal teacher is served on (unset: the ones that hold it, ``serve_gpu``)."""
     if attempts <= 0:
         return {"usd": 0.0, "attempts": 0, "basis": "nothing to attempt"}
     if teacher.on_plan:
@@ -325,7 +326,7 @@ def estimate(teacher: Teacher, attempts: int, concurrent: int = 8, *, seconds: f
                          f"for this teacher yet){note}; billed to the person's Anthropic account"}
     from opentrain.recipes.backends.modal_backend import rate, serve_gpu
 
-    gpus = serve_gpu(teacher.model)
+    gpus = serve_gpu(teacher.model, gpu)
     seconds = COLD_START_SECONDS + math.ceil(attempts / max(1, concurrent)) * ATTEMPT_SECONDS
     usd = rate(gpus) * seconds
     return {"usd": round(usd, 2), "attempts": attempts, "gpu": gpus[0],

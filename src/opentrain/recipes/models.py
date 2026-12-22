@@ -13,6 +13,8 @@ its config.json and model info, cached under the OpenTrain home), so the tables 
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import datetime
 import hashlib
 import json
@@ -539,6 +541,33 @@ _SERVED_BYTES = {"F64": 2, "F32": 2, "BF16": 2, "F16": 2, "F8_E4M3": 1, "F8_E5M2
 quantized ones keep their packed integers."""
 
 
+_WEIGHT_FILE = re.compile(r"^(pytorch_model.*\.bin|.*\.safetensors)$")
+"""A checkpoint's weight files at the top of its repo, the ones vLLM and transformers load (not tf_model.h5,
+flax_model.msgpack or rust_model.ot, the same weights in other frameworks)."""
+_FILE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2, "float8_e4m3fn": 1, "int8": 1}
+"""Bytes a parameter takes in a checkpoint saved in this ``torch_dtype`` (config.json), to count its parameters
+from its files' size."""
+
+
+def _weight_files(q: str, config: dict[str, Any]) -> tuple[float, float | None]:
+    """``(bytes served, parameters)`` from the sizes of a repo's weight files as the Hub lists them, for a
+    checkpoint the Hub gives no safetensors counts for. Weights saved in float32 are served in 16 bits (as
+    ``_SERVED_BYTES``); the parameters follow the config's ``torch_dtype`` (2 bytes each when it says none).
+    ``(0, None)`` when the files cannot be listed or none is a weight file."""
+    try:
+        files = _fetch(f"{HF}/api/models/{q}?blobs=true").get("siblings") or []
+    except (urllib.error.HTTPError, OSError, ValueError, AttributeError):
+        return 0, None
+    size = sum(int(f.get("size") or 0) for f in files
+               if "/" not in f.get("rfilename", "") and _WEIGHT_FILE.match(f.get("rfilename", "")))
+    if not size:
+        return 0, None
+    text = config.get("text_config") or config
+    per = _FILE_BYTES.get(str(text.get("torch_dtype") or config.get("torch_dtype") or "").lower(), 2)
+    params = size / per
+    return params * min(per, 2), params
+
+
 def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
     """What the Hub says about a model: architecture, size (billions of parameters, from its safetensors), text or
     vision, context length, whether it has a chat template and whether that template thinks. Cached under the
@@ -581,6 +610,8 @@ def resolve(model_id: str, *, refresh: bool = False) -> dict[str, Any]:
     archs = config.get("architectures") or (info.get("config") or {}).get("architectures") or []
     by_dtype = (info.get("safetensors") or {}).get("parameters") or {}
     weights = sum(int(n) * _SERVED_BYTES.get(str(d).upper(), 2) for d, n in by_dtype.items())
+    if not total:  # no safetensors counts (a .bin checkpoint): its weight files' own sizes on the Hub
+        weights, total = _weight_files(q, config)
     heads = text.get("num_attention_heads")
     head_dim = text.get("head_dim") or (text["hidden_size"] // heads if heads and text.get("hidden_size") else None)
     out = {"id": info.get("id") or model_id, "architecture": archs[0] if archs else None,
@@ -934,6 +965,51 @@ def sampling_for(model_id: str | None, decoding: Any) -> dict[str, Any]:
         return {"params": {"temperature": 0}, "basis": "greedy"}
     params, basis = generation_sampling(model_id)
     return {"params": {**params, "seed": EVAL_SEED}, "basis": basis}
+
+
+_NO_HUB = contextvars.ContextVar("opentrain_no_hub", default=False)
+
+
+@contextlib.contextmanager
+def no_hub():
+    """Within it, ``hub_facts`` answers from the catalog and the cache only: for code that must not leave the
+    machine (a search listing many models, sizing a hypothetical model)."""
+    token = _NO_HUB.set(True)
+    try:
+        yield
+    finally:
+        _NO_HUB.reset(token)
+
+
+_HUB_MISS: dict[str, tuple[float, str]] = {}
+"""Models the Hub could not answer for in this process, with when and why: asked again after ``HUB_RETRY_S``."""
+HUB_RETRY_S = 600
+
+
+def hub_facts(model_id: str) -> tuple[dict[str, Any], str | None]:
+    """What the Hub says about a model (``resolve``: read once, then cached) and, when it says nothing, why not
+    (``({}, reason)``: the Hub has no such model, or cannot be reached). Catalog models too: the Hub's safetensors
+    and config are the model's own figures, the catalog's a rounded record. A model the Hub could not answer for is
+    not asked again for ``HUB_RETRY_S``."""
+    import time
+
+    base = model_id.split(":")[0].strip().strip("/")
+    seen = cached(base)
+    if seen and (seen.get("weights_gb") or seen.get("params_b")):
+        return seen, None
+    if _NO_HUB.get():
+        return seen or {}, "not looked up"
+    miss = _HUB_MISS.get(base)
+    if miss and time.time() - miss[0] < HUB_RETRY_S:
+        return seen or {}, miss[1]
+    try:  # a record with no size (read before weight files were counted) is read again
+        return resolve(base, refresh=seen is not None), None
+    except ModelNotFound as exc:
+        why = str(exc)
+    except (OSError, ValueError) as exc:
+        why = f"could not ask Hugging Face ({exc})"
+    _HUB_MISS[base] = (time.time(), why)
+    return seen or {}, why
 
 
 def cached(model_id: str) -> dict[str, Any] | None:
