@@ -56,18 +56,17 @@ def candidate_diff(workspace: Path, base_commit: str | None = None) -> str:
 
 def verdict(task, workspace: Path, timeout: float = 900):
     """``workspace.Verdict`` for a judged task."""
-    from opentrain.data.workspace import Verdict, reference_patch
+    from opentrain.data.workspace import Verdict, box_env, reference_patch, run_box
     from opentrain.kernel.complete import complete
 
     start = time.monotonic()
     for cmd in (task.meta or {}).get("checks") or []:
-        try:
-            p = subprocess.run(cmd, shell=True, cwd=workspace, capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
+        # the check runs what the attempt wrote (a build script, a test): walled off as the tests are
+        code, out, timed_out, _ = run_box(cmd, workspace, box_env({"CI": "1"}), timeout, capped=False)
+        if timed_out:
             return Verdict(False, None, round(time.monotonic() - start, 2), f"check timed out: {cmd}", True)
-        if p.returncode != 0:
-            return Verdict(False, p.returncode, round(time.monotonic() - start, 2),
-                           f"check failed: {cmd}\n{(p.stdout + p.stderr)[-2000:]}")
+        if code != 0:
+            return Verdict(False, code, round(time.monotonic() - start, 2), f"check failed: {cmd}\n{out[-2000:]}")
     cand = candidate_diff(workspace, task.base_commit)
     if not cand.strip():
         return Verdict(False, 1, round(time.monotonic() - start, 2), "no change was made")
