@@ -446,6 +446,8 @@ import json, re, sys
 want = json.load(open(sys.argv[1]))
 out = open(sys.argv[2], errors="replace").read()
 ok = {m.group(1).strip() for m in re.finditer(r"^PASSED (.+)$", out, re.M)}
+bad = [m.group(1).strip() for m in re.finditer(r"^FAILED (.+)$", out, re.M)]
+ok = {t for t in ok if not any(b == t or b.startswith(t + " - ") for b in bad)}  # pytest never says both of a test
 f2p, p2p = want.get("fail_to_pass") or [], want.get("pass_to_pass") or []
 miss = [t for t in f2p + p2p if t not in ok]
 print(f"graded on {len(f2p)} fail-to-pass and {len(p2p)} pass-to-pass tests: "
@@ -470,6 +472,34 @@ fi
 """
 
 
+_SETTINGS_SH = r"""# Files that decide how tests run (conftest.py, pytest.ini, ...) are the grader's: as they stood at the reference,
+# and none the answer added. Read from the files: the answer may have committed or ignored its own in git.
+if [ -f "$HERE/settings.names" ]; then
+  find . \( -name .git -o -name .venv -o -name venv -o -name node_modules -o -name .tox -o -path '*/vendor/bundle' \) -prune \
+    -o \( -type f -o -type l \) -print | sed 's|^\./||' | grep -E -f "$HERE/settings.names" \
+    | while IFS= read -r f; do [ -f "$HERE/settings/$f" ] || rm -f -- "$f"; done
+  [ ! -d "$HERE/settings" ] || cp -R "$HERE/settings/." .
+fi
+"""
+
+
+def _write_settings(folder: Path, task: Task) -> None:
+    """What ``_SETTINGS_SH`` works from: ``tests/settings.names``, the pattern of the names, and ``tests/settings/``,
+    every such file at the reference (the set ``workspace.overlay_tests`` puts back)."""
+    from opentrain.data.workspace import TEST_CONFIG, _dependency, tree
+
+    own = folder / "tests" / "settings"
+    shutil.rmtree(own, ignore_errors=True)
+    for rel in tree(task.repo, task.reference_commit):
+        if not TEST_CONFIG.search(rel) or _dependency(rel):
+            continue
+        blob = subprocess.run(["git", "-C", task.repo, "show", f"{task.reference_commit}:{rel}"],
+                              capture_output=True, check=True)
+        (own / rel).parent.mkdir(parents=True, exist_ok=True)
+        (own / rel).write_bytes(blob.stdout)
+    (folder / "tests" / "settings.names").write_text(TEST_CONFIG.pattern + "\n")
+
+
 def _test_sh(task: Task, deleted: list[str]) -> str:
     from opentrain.data.workspace import PYTEST_REPORT
 
@@ -485,7 +515,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "${{APP_DIR:-/app}}"
 if [ -d "$HERE/files" ]; then cp -R "$HERE/files/." .; fi
-{removes}{inline}mkdir -p /logs/verifier
+{removes}{_SETTINGS_SH}{inline}mkdir -p /logs/verifier
 # A hard stop inside the box: Harbor's verifier cap can leave a hung test running (Dec 9: 74 min on 900 s).
 limit() {{ if command -v timeout >/dev/null 2>&1; then timeout -k 10 {_test_limit(task)} "$@"; else "$@"; fi; }}
 if [ -f "$HERE/expected.json" ] && command -v python3 >/dev/null 2>&1; then
@@ -509,6 +539,8 @@ def refresh_test_sh(folder: Path) -> None:
     deleted = [f for f in task.test_files if not (folder / "tests" / "files" / f).exists()]
     if task.start_patch:  # generated tasks bring no reference tests of their own: nothing is removed
         deleted = []
+    if Path(task.repo).is_dir():
+        _write_settings(folder, task)
     sh.write_text(_test_sh(task, deleted))
     sh.chmod(0o755)
 
@@ -575,6 +607,7 @@ def write_task(task: Task, out_dir: Path, solution: str) -> Path:
             dest = folder / "tests" / "inline" / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(blob.stdout[cut:])
+    _write_settings(folder, task)
     (folder / "tests" / "test.sh").write_text(_test_sh(task, []))
     (folder / "solution" / "solution.patch").write_text(solution)
     (folder / "solution" / "solve.sh").write_text(_SOLVE_SH)
@@ -746,6 +779,7 @@ def mine(verdict: YieldVerdict, out_dir: Path, test_command: str | None = None, 
         dest = folder / "tests" / "files" / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(blob.stdout)
+    _write_settings(folder, task)
     (folder / "tests" / "test.sh").write_text(_test_sh(task, deleted))
     (folder / "solution" / "solution.patch").write_text(patch)
     (folder / "solution" / "solve.sh").write_text(_SOLVE_SH)

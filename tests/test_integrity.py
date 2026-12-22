@@ -41,6 +41,20 @@ def test_contamination_is_found(tmp_path):
     assert hits and hits[0]["task_id"] == "h1" and hits[0]["what"] == "instruction"
 
 
+def test_a_solution_copied_into_a_training_row_is_found_across_its_lines(tmp_path):
+    """JSON writes a line end as \\n, which joined the words around it: a sealed patch copied whole was not seen."""
+    state = state_dir(tmp_path)
+    held_task(state)
+    patch = "\n".join(f"+def step_{w}(self):\n+    return self.{w}.total" for w in (
+        "invoice ledger refund credit tax margin payout escrow".split()))
+    (state / "heldout" / "h1" / "solution" / "solution.patch").write_text(patch)
+    train = tmp_path / "train.jsonl"
+    call = {"function": {"name": "write", "arguments": json.dumps({"path": "a.patch", "content": patch})}}
+    for answer in ({"content": patch}, {"content": None, "tool_calls": [call]}):
+        train.write_text(json.dumps({"messages": [{"role": "user", "content": "go"}, {"role": "assistant", **answer}]}))
+        assert [h["what"] for h in integrity.contaminated(state, train)] == ["solution"]
+
+
 def test_a_generated_tasks_shared_opening_is_not_taken_for_a_leak(tmp_path):
     from opentrain.data.synth import INSTRUCTION_HEAD
 

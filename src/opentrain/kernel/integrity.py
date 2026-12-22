@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -265,6 +266,26 @@ def shed(touched: dict[int, dict[Any, list[int]]], sizes: dict[int, int] | list[
     return drop
 
 
+def _texts(value: Any) -> Iterator[str]:
+    """The words in a training row: the row as written, and every string inside it as it reads. JSON writes a line end
+    as ``\\n``, which joins the words on either side of it, so a many-line text is not found in the row as written. A
+    string that is JSON itself (a tool call's arguments) is read the same way."""
+    if isinstance(value, str):
+        yield value
+        if value.lstrip()[:1] in ("{", "["):
+            try:
+                inner = json.loads(value)
+            except ValueError:
+                return
+            yield from _texts(inner)
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _texts(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _texts(v)
+
+
 def contaminated(state: Path, training_file: Path) -> list[dict[str, Any]]:
     """Held-out tasks whose instruction or reference solution appears in the training file, read a line (a row) at
     a time, keeping only the held-out tasks' n-grams. An instruction is matched by its own part: without the
@@ -295,7 +316,8 @@ def contaminated(state: Path, training_file: Path) -> list[dict[str, Any]]:
     every, found = set().union(*(g for _, _, g in texts)), set()
     with training_file.open(errors="replace") as lines:
         for line in lines:
-            found |= ngrams(line) & every
+            for text in _texts(line):
+                found |= ngrams(text) & every
     out = []
     for tid, label, grams in texts:
         share = len(grams & found) / len(grams)
