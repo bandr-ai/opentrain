@@ -9,6 +9,7 @@ once; the job reports back into the session when it ends.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -1402,7 +1403,12 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
     lrs = update_lrs(n, lr, warmup, fresh=not carried)
     data = state / "tmp" / "rl_update" / f"{sample}.jsonl"
     data.parent.mkdir(parents=True, exist_ok=True)
-    data.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    body = "".join(json.dumps(r) + "\n" for r in rows)
+    data.write_text(body)
+    sha = hashlib.sha256(body.encode()).hexdigest()
+    learned = state / "data" / "runs" / f"rl-{sample}-{sha[:12]}" / "train.jsonl"  # kept: the gate checks against it
+    learned.parent.mkdir(parents=True, exist_ok=True)
+    learned.write_text(body)
     if trainer == "modal":
         extra = {"own_loop": True, "lrs": lrs, **({"init_from": parent.checkpoint.removeprefix("modal://")}
                                                  if parent else {}), **({"gpu": gpu} if gpu else {})}
@@ -1466,7 +1472,9 @@ def rl_update(ctx: ToolContext, sample: str, learning_rate: float | None = None,
         checkpoint = st.checkpoint or (f"modal://{jid}" if trainer == "modal" else "")
         v = Registry(state).add(run_id=srv.run.run_id, base_model=base, backend=trainer, checkpoint=checkpoint,
                                 serving={"lora_rank": rank},
-                                origin={"kind": "rl_update", "job_id": jid, **settings})
+                                origin={"kind": "rl_update", "job_id": jid, **settings, "learned": str(learned),
+                                        "learned_sha256": sha,
+                                        **({"from_checkpoint": parent.checkpoint} if parent else {})})
         return {"version": v.version, "job_id": jid, "loss": st.loss, "cost_usd": st.cost_usd, **settings}
 
     def summary(out: Any) -> str:

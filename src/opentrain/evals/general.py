@@ -60,9 +60,13 @@ def _postscript(a: str, k: dict[str, Any]) -> bool:
 
 
 def _letter(a: str, k: dict[str, Any]) -> bool:
-    said = re.findall(r"answer\s*(?:is)?\s*[:=]?\s*[\s*(\[$\\]*([A-D])(?![A-Za-z])", a, re.I)
-    if not said:
-        said = re.findall(r"^[\s*(]*([A-D])[\s*).:]*$", a, re.M)
+    """The last letter given as the answer: ``Answer: B`` however it is marked up (bold, brackets, code, a box), else
+    "the answer is B" (a capital: "is a good one" names none), else a letter alone on a line."""
+    mark = r"[\s*_`'\"<(\[{$]*(?:\\(?:boxed|text|mathbf)\s*\{\s*)*"
+    end = r"(?![A-Za-z'])"
+    said = (re.findall(rf"(?i:answer)[\s*_]*(?i:is)?[\s*_]*[:=]{mark}([A-Da-d]){end}", a)
+            or re.findall(rf"(?i:answer)\s+(?i:is)\s+(?i:option\s+)?{mark}([A-D]){end}", a)
+            or re.findall(rf"^{mark}([A-D])[\s*_`'\">)\]}}$.:]*$", a, re.M))
     return bool(said) and said[-1].upper() == k["letter"]
 
 

@@ -169,6 +169,26 @@ def config(adapter_dir: Path | str) -> dict[str, Any]:
         return {}
 
 
+def shape(adapter_dir: Path | str) -> dict[str, Any]:
+    """The LoRA a run takes on to go on from a saved adapter: ``r``, ``lora_alpha`` and ``target_modules``, so its
+    weights add what they added there (rank-stabilized scaling as the plain alpha that scales the same). Raises on
+    what these three do not say, which would start the run from other weights than that version's."""
+    c = config(adapter_dir)
+    r = int(c.get("r") or 0)
+    odd = [k for k in ("use_dora", "rank_pattern", "alpha_pattern", "modules_to_save") if c.get(k)]
+    if not r or odd:
+        raise ValueError(f"cannot go on from the adapter at {adapter_dir}: "
+                         + (f"it uses {', '.join(odd)}, which a run here cannot take on" if odd else "it names no rank"))
+    alpha = float(c.get("lora_alpha") or r) * (r ** 0.5 if c.get("use_rslora") else 1.0)
+    return {"r": r, "lora_alpha": int(alpha) if alpha == int(alpha) else alpha, "target_modules": c.get("target_modules")}
+
+
+def has_vision_layers(adapter_dir: Path | str) -> bool:
+    """Whether a saved adapter also trains a vision-language model's image side (a module path that names it)."""
+    names = [k for f in _files(Path(adapter_dir)) for k in safetensors_names(local_read(f))]
+    return any(re.search(r"(?:^|[._])(?:vision|visual|image)", k) for k in names)
+
+
 def into_model(model: Any, adapter_dir: Path | str) -> int:
     """Put a saved adapter's weights into ``model``, which already carries a fresh LoRA of the same shape, so training
     goes on from them. PEFT drops a tensor it has no place for without an error, and the run would then start from

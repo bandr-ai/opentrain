@@ -45,6 +45,8 @@ def test_a_script_step_that_trains_is_planned_on_the_built_in_trainer(tmp_path):
     assert out[1]["method"] == "sft" and out[1]["estimate_usd"] == 2 and "implements" not in out[1]
     assert out[2]["method"] == "rl"
     assert "run dataset" in said and "script_why" in said and "unsloth" in said
+    for other in ({"implements": ["data"]}, {"implements": ["eval"], "about": "version"}):  # it says it does not train
+        assert built_in_steps(ctx, [{"kind": "command", "label": "x", "method": "rl", **other}])[1] is None
     assert steps[1]["kind"] == "command"  # what the agent passed is not changed under it
 
 
@@ -117,7 +119,7 @@ def test_a_runner_never_trains_from_the_base_when_the_adapter_is_missing(tmp_pat
     assert common.start_dir({"extra": {"init_from": "job1"}}, out).endswith("job1")
 
 
-def _launched(state, job, prompts, **extra):
+def _launched(state, job, prompts, run=None, **extra):
     """A real training set, frozen for a job the way a launch freezes it, and the launch event that records it."""
     from opentrain.kernel.record import RunRecord
     from opentrain.recipes.service import _freeze_training_data
@@ -126,7 +128,7 @@ def _launched(state, job, prompts, **extra):
     out.write_text("".join(json.dumps({"messages": [{"role": "user", "content": p}, {"role": "assistant", "content": "x"}]})
                            + "\n" for p in prompts))
     man.write_text(json.dumps({"examples": len(prompts)}))
-    run = RunRecord(state).open("test", {})
+    run = run or RunRecord(state).open("test", {})
     _, snap = _freeze_training_data(state, out, man, run.run_id)
     run.add("job", job_id=job, backend="modal", state="launched", data_snapshot=snap, spec={"extra": str(extra)})
     return run
@@ -149,6 +151,19 @@ def test_a_version_carries_the_data_of_the_versions_it_was_made_from(tmp_path):
         assert len(D.trained_on(tmp_path, v)["files"]) == files
     for v in (v2, avg):  # judged on its own dataset, whose rows an earlier version learned from
         assert D.trained_on(tmp_path, v)["inherited"] and len(D.judged_elsewhere(tmp_path, v, "t")[2]) == 3
+    # resumed from a job that itself went on from v1, with other data: all three count
+    run = _launched(tmp_path, "j4", held[6:8], init_from="j1")
+    other = ["one more unrelated question about train times to Porto"]
+    v5 = add("j5", _launched(tmp_path, "j5", other, run=run, init_from="j1", resume_from="j4"))
+    assert len(D.trained_on(tmp_path, v5)["files"]) == 3 and len(D.judged_elsewhere(tmp_path, v5, "t")[2]) == 5
+    learned = tmp_path / "attempts.jsonl"  # an RL update's attempts, and the version it went on from
+    learned.write_text(json.dumps({"messages": [{"role": "user", "content": held[5]}]}) + "\n")
+    from opentrain.kernel.integrity import _sha
+
+    up = reg.add(run_id=None, base_model="m", backend="modal", checkpoint="modal://up", dataset="t",
+                 origin={"kind": "rl_update", "learned": str(learned), "learned_sha256": _sha(learned),
+                         "from_checkpoint": "modal://j1"})
+    assert len(D.judged_elsewhere(tmp_path, up, "t")[2]) == 4
     D.trained_on(tmp_path, v1)["files"][0].unlink()  # one parent's data gone: not known, never "clean"
     assert D.trained_on(tmp_path, avg) is None and D._descends(tmp_path, avg) and D._descends(tmp_path, v2)
     assert not D._descends(tmp_path, v3)
@@ -172,6 +187,11 @@ def test_deepgemm_is_off_everywhere_and_a_closing_client_is_no_timeout():
 @pytest.mark.parametrize("rule,good,bad", [
     ({"rule": "choice", "letter": "B"}, "It is B because...\nAnswer: B", "Answer: C"),
     ({"rule": "choice", "letter": "B"}, "**Answer:** **B**", "B is wrong.\nAnswer: A"),
+    ({"rule": "choice", "letter": "B"}, "Answer: <B>", "Answer: <A>"),
+    ({"rule": "choice", "letter": "B"}, "Answer: `B`", "no letter"),
+    ({"rule": "choice", "letter": "B"}, "Answer: \\boxed{B}", "Answer: \\boxed{C}"),
+    ({"rule": "choice", "letter": "B"}, "Answer: B\nThis answer is a good one.", "The answer is a bad one."),
+    ({"rule": "choice", "letter": "B"}, "The answer is (B).", "**D**"),
     ({"rule": "punctuation:no_comma"}, "one two", "one, two"),
     ({"rule": "length_constraints:number_words", "relation": "at least", "num_words": 3}, "a b c", "a b"),
     ({"rule": "length_constraints:number_words", "relation": "less than", "num_words": 3}, "a b", "a b c"),
@@ -325,6 +345,36 @@ def _write_adapter(path, seed, r=4, alpha=8, prefix="model."):
     save_file(state, str(path / "adapter_model.safetensors"))
     (path / "adapter_config.json").write_text(json.dumps({"r": r, "lora_alpha": alpha, "peft_type": "LORA"}))
     return str(path)
+
+
+def test_the_shape_a_run_goes_on_with_scales_as_the_adapter_did(tmp_path):
+    from opentrain.recipes.backends.adapter_names import shape
+
+    def cfg(**k):
+        (tmp_path / "adapter_config.json").write_text(json.dumps({"r": 16, "lora_alpha": 16, **k}))
+        return shape(tmp_path)
+
+    assert cfg()["lora_alpha"] == 16 and cfg(use_rslora=True)["lora_alpha"] / 16 == 16 / 16 ** 0.5
+    for odd in ({"alpha_pattern": {"q_proj": 64}}, {"modules_to_save": ["lm_head"]}, {"use_dora": True}):
+        with pytest.raises(ValueError, match="cannot go on from"):
+            cfg(**odd)
+
+
+def test_the_general_check_is_not_the_before_and_after_page(tmp_path, monkeypatch):
+    from opentrain.app.artifacts import dataset_pair
+    from opentrain.evals import datasets as evals
+    from opentrain.kernel.complete import Completion
+
+    ds = dsm.Datasets(tmp_path)
+    for name in ("task", G.NAME):
+        ds.add(name, [{"prompt": f"{name} {i}", "completion": "ok"} for i in range(6)], heldout=1.0)
+        ds.update_meta(name, grader={"type": "exact"})
+    v = Registry(tmp_path).add(run_id=None, base_model="m", backend="fake", checkpoint="fake://1", dataset="task")
+    monkeypatch.setattr(evals, "complete", lambda t, m, **kw: Completion("ok", 0.1))
+    for name in ("task", G.NAME):  # the general check is the newest pair both have
+        for model in ("m", v.version):
+            evals.run(tmp_path, tmp_path, name, model)
+    assert dataset_pair(tmp_path, "base", v.version)[0]["dataset"] == "task"
 
 
 def _delta(path):

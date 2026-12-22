@@ -92,12 +92,18 @@ def load(spec: dict[str, Any], s: dict[str, Any], start: str | None = None):
     if start:
         import adapter_names
 
-        was = adapter_names.config(start)
+        was = adapter_names.shape(start)
     r = int(was.get("r") or spec["lora_rank"])
     kw: dict[str, Any] = {"model_name": spec["base_model"], "max_seq_length": int(spec["max_tokens"]),
                           "dtype": None, "load_in_4bit": four, "load_in_16bit": not four, "full_finetuning": False}
     fast = spec["method"] == "rl" and extra.get("fast_inference", True) is not False
     fell_back = None
+    if fast and start and adapter_names.has_vision_layers(start):
+        # the engine's LoRA covers the language layers only, so it cannot sample from an adapter with vision layers
+        # (SFT trains every linear layer): TRL's own vLLM does, on the whole adapter
+        fast = False
+        common.log(f"the adapter of {extra['init_from']} also covers vision layers, which Unsloth's vLLM engine does "
+                   "not run: sampling on TRL's colocated vLLM instead")
     if fast:
         try:
             model, tokenizer = _from_pretrained({**kw, "fast_inference": True, "max_lora_rank": r,

@@ -8,10 +8,11 @@ records). They report; the agent picks and the gate stays ``ship promote``.
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import fields
 from typing import Any
 
-from opentrain.kernel.jobs import UNDER, JobContext
+from opentrain.kernel.jobs import UNDER, JobCancelled, JobContext
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
 from opentrain.kernel.tools.ladder import _Climb, _Rung
 
@@ -21,6 +22,12 @@ MOST = 8
 
 class _Evals(_Climb):
     """Evals started from one job, under its approval (the ladder's way: ``wait``, ``spent``)."""
+
+    other_usd = 0.0
+    """What the job itself spent besides its evals (a container that averages adapters)."""
+
+    def spent(self) -> float:
+        return round(super().spent() + self.other_usd, 4)
 
     def start(self, job: JobContext) -> None:
         self.job = job
@@ -63,7 +70,7 @@ def _can_average(vs: list[Any]) -> None:
         raise ToolError("these versions were trained under different system prompts, so their average has none")
 
 
-def _average(ctx: ToolContext, vs: list[Any], dataset: str, job: JobContext) -> tuple[Any, float]:
+def _average(ctx: ToolContext, vs: list[Any], dataset: str, job: JobContext, runs: _Evals) -> tuple[Any, float]:
     """``(version, lost)``: the average of ``vs`` registered as a version, its lineage every one of theirs; and the
     share of it that fitting the server's largest rank cut away."""
     from opentrain.evals.registry import Registry
@@ -75,7 +82,12 @@ def _average(ctx: ToolContext, vs: list[Any], dataset: str, job: JobContext) -> 
     if have is not None:
         return have, float(have.origin.get("lost") or 0.0)
     name = f"avg-{job.job_id}"
-    made = modal_backend.average_adapters([c.removeprefix("modal://") for c in checkpoints], name)
+    t0 = time.time()
+    try:
+        made = modal_backend.average_adapters([c.removeprefix("modal://") for c in checkpoints], name)
+    finally:
+        runs.other_usd += (time.time() - t0) * modal_backend.AVERAGE_RATE
+        job.cost(runs.spent(), "evals")
     serving = {k: x for k, x in (vs[0].serving or {}).items() if k in ("thinking", "trained_system")}
     v = reg.add(run_id=None, base_model=vs[0].base_model, backend="modal", checkpoint=f"modal://{name}",
                 serving={**serving, "lora_rank": made["rank"]}, dataset=dataset, session_id=ctx.session_id,
@@ -145,11 +157,13 @@ def versions_pick(ctx: ToolContext, name: str, versions: list[str], average: lis
         if to_average:
             job.progress(len(chosen) / (len(chosen) + 1), "averaging " + ", ".join(v.version for v in to_average))
             try:
-                made, lost = _average(ctx, to_average, name, job)
+                made, lost = _average(ctx, to_average, name, job, runs)
                 note = {"average": made.version, "of": [v.version for v in to_average], "lost": lost}
                 one(made.version)
+            except JobCancelled:  # the person, or their spend limit: it ends stopped, not done
+                raise
             except Exception as exc:  # noqa: BLE001 - the scores already paid for are the result either way
-                note = {"average_failed": str(exc)[:300]}
+                note = {**note, "average_failed": (str(exc) or type(exc).__name__)[:300]}
         ranked = sorted(scores, key=lambda v: -(sum(scores[v].values()) / max(len(scores[v]), 1)))
         for row in table:
             if ranked and row["version"] in scores and row["version"] != ranked[0]:
@@ -184,7 +198,7 @@ def _pick_said(r: dict[str, Any]) -> str:
                         f"{b['rows']} rows: " + ("beyond noise" if b["ci"][0] > 0 else "within noise") if b else "")
                      + said(x.get("overlap")))
     if r.get("average_failed"):
-        lines.append(f"the average was not made: {r['average_failed']}")
+        lines.append(f"the average was not made and scored: {r['average_failed']}")
     if r.get("lost"):
         lines.append(f"{r['average']} is cut to the largest rank the server loads, which dropped {100 * r['lost']:.1f}% "
                      "of the average")

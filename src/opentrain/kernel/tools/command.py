@@ -1001,8 +1001,9 @@ def _built_in_steps(ctx: ToolContext, steps: Any) -> tuple[Any, str | None]:
         parts = s.get("implements") if isinstance(s, dict) else None
         if (isinstance(s, dict) and s.get("kind") == "command" and s.get("about") != "base"
                 and not str(s.get("script_why") or "").strip() and str(s.get("id") or f"s{i + 1}") not in ran):
-            named = s.get("method") or (t.get("method") if "method" in ([parts] if isinstance(parts, str) else parts or [])
-                                        else None)
+            parts = [parts] if isinstance(parts, str) else parts or []
+            # a step that says it runs other parts (the data, the eval) does not train, whatever method it names
+            named = (s.get("method") or t.get("method")) if "method" in parts else None if parts else s.get("method")
             method = canonical(named)
             if method and method != "prompt" and (found := _built_in(ctx, method, t.get("settings"))):
                 used = found

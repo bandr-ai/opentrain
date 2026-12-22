@@ -2501,6 +2501,13 @@ def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
         job = v.training_job_id or (v.checkpoint.removeprefix("modal://") if (v.checkpoint or "").startswith(
             "modal://") else None)
         jobs_seen: set[str] = set()
+        began: list[str] = []
+        if (v.origin or {}).get("learned"):  # an RL update: the attempts it learned from, and the version before it
+            data = Path(v.origin["learned"])
+            if not data.is_file() or _sha(data) != v.origin.get("learned_sha256"):
+                return None
+            before = v.origin.get("from_checkpoint")
+            return _with_parents(state, [*files, data], texts, [reg.with_checkpoint(before)] if before else [])
         snap = _snapshot(state, v.run_id, v.training_job_id, v.checkpoint or "")
         while True:
             data = Path(snap["data"]) if snap and snap.get("data") else None
@@ -2510,14 +2517,16 @@ def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
             launch = next((x for x in launches if job and x.get("job_id") == job), None)
             if launch is None and len([x for x in launches if x.get("data_snapshot")]) == 1:
                 launch = launches[-1]
-            if launch and (began := _began(launch)):
-                return _with_parents(state, files, texts, [reg.with_checkpoint(f"modal://{began}")])
+            if launch and (first := _began(launch)) and first not in began:
+                began.append(first)
             prev = _resumed(launch) if launch else None
             if not prev or prev in jobs_seen:
                 break
             jobs_seen.add(prev)
             job = prev
             snap = _snapshot(state, v.run_id, prev)
+        if began:
+            return _with_parents(state, files, texts, [reg.with_checkpoint(f"modal://{j}") for j in began])
         v = None
     return {"files": files, "text": "\n".join(texts), "outside": None}
 

@@ -576,6 +576,7 @@ def dataset_pair(state: Path, before: str, after: str) -> tuple[dict[str, Any], 
     under). ``before`` "base": the untrained base model ``after`` was trained from, as that dataset recorded it.
     None when there is no such pair."""
     from opentrain.evals.datasets import Scan, _records, latest
+    from opentrain.evals.general import is_general
     from opentrain.evals.registry import Registry
     from opentrain.kernel.complete import is_version
 
@@ -587,7 +588,8 @@ def dataset_pair(state: Path, before: str, after: str) -> tuple[dict[str, Any], 
     from opentrain.evals.registry import version_of
 
     order = list(dict.fromkeys(r["dataset"] for r in _records(state)
-                               if r.get("split") == "heldout" and (version_of(r, names) or r["target"]) == who))
+                               if r.get("split") == "heldout" and not is_general(r["dataset"])  # not the task
+                               and (version_of(r, names) or r["target"]) == who))
     base_model = None
     if before == "base" and is_version(who):
         try:

@@ -68,6 +68,7 @@ CPU_RATE = 0.0000131 * CPU_CORES + 0.00000222 * MEMORY_GIB  # $/s for those core
 
 BUILD_CORES, BUILD_GIB = 16, 32  # ``kernels_ready``'s CPU container (opentrain_modal.BUILD_CPU, BUILD_MEMORY)
 BUILD_RATE = 0.0000131 * BUILD_CORES + 0.00000222 * BUILD_GIB
+AVERAGE_RATE = 0.0000131 * 4 + 0.00000222 * 16  # ``average_adapters``' CPU container
 
 
 class ModalError(RuntimeError):

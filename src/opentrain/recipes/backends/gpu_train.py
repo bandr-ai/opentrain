@@ -677,12 +677,11 @@ class Policy:
         alpha: float = 2 * r
         targets = lora_targets(self.s)
         if (init := (spec.get("extra") or {}).get("init_dir")) and adapter_names:  # the shape of the adapter it goes on from
-            was = adapter_names.config(init)
-            r, alpha = int(was.get("r") or r), was.get("lora_alpha") or alpha
-            targets = was.get("target_modules") or targets
+            was = adapter_names.shape(init)
+            r, alpha, targets = was["r"], was["lora_alpha"], was["target_modules"] or targets
         self.model = get_peft_model(model, LoraConfig(r=r, lora_alpha=alpha, lora_dropout=0.0,
                                                       target_modules=targets, task_type="CAUSAL_LM"))
-        log(f"LoRA rank {r} on {'every linear layer' if targets == 'all-linear' else ', '.join(targets)}, "
+        log(f"LoRA rank {r} on {'every linear layer' if targets == 'all-linear' else targets if isinstance(targets, str) else ', '.join(targets)}, "
             f"training on {self.device}")
         params = [p for p in self.model.parameters() if p.requires_grad]
         self.opt = torch.optim.AdamW(params, lr=float(spec["learning_rate"]), betas=(algorithm.ADAM["beta1"], algorithm.ADAM["beta2"]),
