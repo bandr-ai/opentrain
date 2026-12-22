@@ -661,8 +661,23 @@ def _at_limit(store: JobStore, jid: str, st: dict[str, Any], cost: float, room: 
     return round(cost + st["others"], 4), st["limit"]
 
 
+STOP_LEAD_S = 120.0
+"""How long before the limit a run is asked to end at its next step: it looks for the ask every few seconds, then has
+a step to finish and an adapter to save, and at the limit itself the GPU stops whatever it is doing."""
+
+
+def _nears_limit(st: dict[str, Any], cost: float) -> tuple[float, float] | None:
+    """``(the chat's total, the limit)`` once this run should be asked to stop so its adapter is saved by the time the
+    limit is reached: ``STOP_LEAD_S`` before it, or the last tenth of what the run may spend when that is less. Reads
+    what ``_at_limit`` last read."""
+    if st.get("limit") is None:
+        return None
+    lead = min(st["per_s"] * STOP_LEAD_S, 0.1 * max(0.0, st["limit"] - st["others"]))
+    return (round(cost + st["others"], 4), st["limit"]) if cost + st["others"] >= st["limit"] - lead - 1e-9 else None
+
+
 def _limit_note(total: float, cap: float, cost: float) -> str:
-    return (f"this chat reached the ${cap:.2f} spend limit the person set (${total:.2f} across its work, this run "
+    return (f"this chat is at the ${cap:.2f} spend limit the person set (${total:.2f} across its work, this run "
             f"${cost:.2f})")
 
 
@@ -682,9 +697,11 @@ def _guard(store: JobStore, jid: str, st: dict[str, Any], cap: float | None, don
             continue
         cost = (time.time() - st["started"]) * st["per_s"] + st["pre_usd"]
         reached = _at_limit(store, jid, st, cost, cap)
-        if reached and not st.get("at_limit"):
+        if not st.get("at_limit"):
+            if not (near := _nears_limit(st, cost)):
+                continue
             st["at_limit"] = True
-            st["stop_note"] = _limit_note(*reached, cost)
+            st["stop_note"] = _limit_note(*near, cost)
             store.log(jid, st["stop_note"] + "; stopping at the next step and keeping the adapter")
             request_stop(jid)
         elif reached:
@@ -904,11 +921,13 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0, launch:
             store.log(jid, "runs with " + ", ".join(f"{k} {v}" for k, v in (ev.get("settings") or {}).items()
                                                      if k != "trials" and v is not None))
         cap = spec.extra.get("spend_limit_usd")
-        reached = _at_limit(store, jid, st, cost, None if cap is None else float(cap)) if st["started"] else None
-        if reached and not st.get("at_limit"):
+        if st["started"]:
+            _at_limit(store, jid, st, cost, None if cap is None else float(cap))
+        near = _nears_limit(st, cost) if st["started"] else None
+        if near and not st.get("at_limit"):
             # the limit the person set is a guarantee: stop at the next step and keep the adapter
             st["at_limit"] = True
-            st["stop_note"] = _limit_note(*reached, cost)
+            st["stop_note"] = _limit_note(*near, cost)
             store.log(jid, st["stop_note"] + "; stopping at the next step and keeping the adapter")
             if not request_stop(jid):
                 release(st, store, jid)

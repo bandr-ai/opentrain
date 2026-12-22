@@ -254,13 +254,20 @@ class JobContext:
     def cost(self, usd: float, source: str = "estimate", final: bool = False) -> None:
         """What the job has spent so far, shown with the job, and where the figure comes from. Past its estimate
         (or, for a rerun, past what its planned step was approved for) the agent and the person are told
-        (``failures.overruns``); the job goes on. ``final``: the job is ending, so no "still running" alert."""
+        (``failures.overruns``); the job goes on, unless its chat's work is now at the limit the person set: then it
+        stops. ``final``: the job is ending, so no "still running" alert and nothing to stop."""
         self.jobs.store.update("job", self.job_id, {"cost_usd": round(float(usd), 4), "cost_source": source})
         if final:
             return
         from opentrain.kernel.failures import overruns
+        from opentrain.kernel.spend import at_limit
 
         j = self.jobs.get(self.job_id)
+        rid = j.get("reservation") or j.get("holds")
+        if rid and not self.cancel_event.is_set() and (seen := at_limit(self.jobs.project.state, rid, usd)):
+            self.stop(f"stopped at the ${seen[1]:.2f} spend limit the person set (${seen[0]:.2f} across this chat's "
+                      f"work, this job ${float(usd):.2f})")
+            return
         if found := overruns(j, usd):
             self.jobs.say_warnings(self.job_id, j, found)
 

@@ -439,3 +439,37 @@ def test_a_proposal_approves_one_job_and_a_relaunch_asks_again(tmp_path):
     assert not props.granted(sid, "spend", {"usd": 5.0})  # a second job under it asks
     with pytest.raises(plan.PlanError):  # and a relaunch is not covered by that one approval
         plan.require(project, sid, "train")
+
+
+def test_a_job_followed_after_a_restart_is_metered_from_its_own_start(tmp_path):
+    """The meter began again at zero with the new server, so what the job had cost before did not count toward the
+    person's limit."""
+    import time
+    from types import SimpleNamespace
+
+    from opentrain.kernel.tools.command import _meter_again
+
+    job = SimpleNamespace(meter=lambda so_far: so_far)
+    started = {"began": time.time() - 7200, "usd_per_hour": 3.0}
+    assert _meter_again(job, started, tmp_path)()[0] == pytest.approx(6.0, abs=0.01)
+    assert _meter_again(job, {**started, "cost_command": "echo 7.5"}, tmp_path)() == (7.5, "billed")
+    assert _meter_again(job, {"began": time.time() - 7200}, tmp_path)() is None  # no rate: it counts at its estimate
+
+
+@pytest.mark.parametrize("name", ["ledger.jsonl", "limits.json", "live.json"])
+def test_the_file_tools_never_write_what_the_limit_is_read_from(tmp_path, name):
+    """The shell could not write the person's limit; the write tool could, and so raise it."""
+    from types import SimpleNamespace
+
+    from opentrain.kernel import sandbox
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.paths import guard
+
+    state = tmp_path / ".opentrain" / "projects" / "a"
+    project = SimpleNamespace(state=state, directory=tmp_path / "work")
+    for owner in (state, state.parent / "b"):
+        guard(project, owner / "runs" / name)  # reading it is fine
+        with pytest.raises(ToolError, match="only the server"):
+            guard(project, owner / "runs" / name, write=True)
+    guard(project, tmp_path / "work" / "runs" / name, write=True)  # the person's own file of that name
+    assert name.replace(".", "\\.") in sandbox.seatbelt_profile()

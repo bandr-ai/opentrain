@@ -14,7 +14,8 @@ These are OpenTrain. A refactor that weakens one is wrong, however much code it 
 3. **Every verifier is proven** (the reference passes, doing nothing fails) before it counts, and re-checked.
 4. **The gate decides, not the agent:** better on the goal, no held-out regression, provenance intact.
 5. **Spend is the server's to count:** every paid step is counted at its estimate when it starts and settled
-   to the real bill. It is shown per chat and never caps the work; only the person stops it.
+   to the real bill. It is shown per chat and never caps the work by itself; a limit the person sets does,
+   for every job, running ones included.
 6. **Nothing leaves the machine without an approval** that says what goes.
 7. **The Trainfile is the person's policy.** The engine reads it and never changes it.
 8. **One server per person; every front end is a client** (web app, `opentrain run`, `opentrain mcp`,

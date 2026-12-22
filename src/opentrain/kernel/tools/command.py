@@ -587,7 +587,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             v = read_cost(cost_command, cwd)
             if v is not None:
                 billed[:] = [v]
-                job.cost(v, cost_source or "billed")
+                job.cost(v, cost_source or "billed", final=final)
         t0, code, pos = time.time(), None, 0
         remote: tuple[str, str] | None = None
         done_at: float | None = None
@@ -1102,6 +1102,26 @@ def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> st
     return job["id"]
 
 
+def _meter_again(job: JobContext, j: dict[str, Any], workdir: Path, reading: Any = lambda: None) -> Any:
+    """Keep a followed job's cost current from its own start, not from the restart: what it cost before counts toward
+    the person's limit too. Its biller's figure when it named one, else its containers (``reading``), else its run
+    time at its rate. Returns what stops it."""
+    asked = [0.0]
+
+    def so_far() -> tuple[float, str] | None:
+        if j.get("cost_command"):
+            if time.time() - asked[0] < 60:
+                return None
+            asked[0] = time.time()
+            v = read_cost(j["cost_command"], workdir)
+            return None if v is None else (v, "billed")
+        usd, kind = cost.booked({cost.METERED: cost.metered(reading()),
+                                 cost.ACCRUED: cost.accrued(j, time.time(), "so far")})
+        return None if kind == cost.QUOTE else (usd, kind)
+
+    return job.meter(so_far)
+
+
 def resume(jobs: Any, j: dict[str, Any]) -> bool:
     """The server restarted while this command job's processes ran on: follow them again under the same job,
     with its log, its meter and its spend entry, instead of marking it failed. One that ended while the server was
@@ -1167,12 +1187,12 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
             prog.line(text)
 
         pos = log_file.stat().st_size if log_file and log_file.exists() else 0  # lines before are in the log
-        stop_meter = job.meter(per_hour / 3600) if per_hour else (lambda: None)
         remote: tuple[str, str] | None = None
         looked = 0.0  # it may have stopped on the provider while the server was down: the first look says
         from opentrain.kernel.metering import Meter
 
         meter = Meter(j.get("modal_apps") or [])  # its apps' containers still up, from the start Modal gives each
+        stop_meter = _meter_again(job, j, workdir, lambda: meter.reading() if meter.apps else None)
         sampled = 0.0
         try:
             while up() or holding:
@@ -1390,7 +1410,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
         live = first.state != "stopped"
         job.log(f"the server restarted; Modal says: {first.said or first.state}"
                 + ("; following it there again" if live else ""), own=True)
-        stop_meter = job.meter(per_hour / 3600) if per_hour and live else (lambda: None)
+        stop_meter = _meter_again(job, j, workdir) if live else (lambda: None)
         seen = first
         try:
             if live:
