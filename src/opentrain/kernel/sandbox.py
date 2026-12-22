@@ -62,6 +62,11 @@ def _auth_file() -> str:
     return str(credentials.path().resolve())
 
 
+def secrets() -> tuple[str, str]:
+    """The files no agent tool opens: saved keys, and the key that signs the person's sign-in."""
+    return _auth_file(), _cookie_key_file()
+
+
 def _cookie_key_file() -> str:
     from opentrain.server.service import cookie_key_path
 

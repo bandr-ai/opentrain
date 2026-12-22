@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -435,3 +436,31 @@ def test_a_subagent_never_runs_a_held_out_eval(tmp_path):
                           project=SimpleNamespace(session=lambda sid: {"id": sid, "parent_id": "ses_main"}))
     with pytest.raises(ToolError, match="held-out and final evals are the chat's own agent's"):
         dataset_eval(ctx, "qa", "scripted/m", split="heldout")
+
+
+def test_a_chat_whose_rules_approve_spending_is_the_persons_to_start(live):
+    """Autonomous mode was the person's alone, but the same chat could be had by its rules: allow everything."""
+    person, agent = live.client(live.proj), live.client(live.proj, person=False)
+    for rule in ({"action": "*", "resource": "*", "effect": "allow"}, {"action": "sp*", "effect": "allow"}):
+        with pytest.raises(ClientError):
+            agent.post("/api/session", {"permissions": [rule]})
+        assert person.post("/api/session", {"permissions": [rule]})["permissions"] == [rule]
+    fine = [{"action": "shell", "resource": "*", "effect": "allow"}, {"action": "*", "resource": "*", "effect": "ask"}]
+    assert agent.post("/api/session", {"permissions": fine})["permissions"] == fine  # what never waits for the person
+
+
+def test_the_file_tools_do_not_open_what_the_shell_cannot(tmp_path):
+    """The shell could not read the key that signs the person's sign-in; the read tool could."""
+    from types import SimpleNamespace
+
+    from opentrain.kernel import sandbox
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools.paths import guard, hidden
+
+    project = SimpleNamespace(state=tmp_path / "state", directory=tmp_path)
+    for path in sandbox.secrets():
+        for write in (False, True):
+            with pytest.raises(ToolError, match="own secrets"):
+                guard(project, Path(path), write=write)
+        assert hidden(project, Path(path))
+    guard(project, tmp_path / "notes.md", write=True)

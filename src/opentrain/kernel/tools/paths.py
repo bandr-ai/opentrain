@@ -27,6 +27,14 @@ def rel(project: Any, p: Path) -> str:
         return str(p)
 
 
+def secret(p: Path) -> bool:
+    """Whether ``p`` is where OpenTrain keeps saved keys, or the key it signs the person's sign-in with (whoever reads
+    that can approve as the person): the files the shell's sandbox hides (``sandbox.secrets``)."""
+    from opentrain.kernel.sandbox import secrets
+
+    return str(p.resolve()) in secrets()
+
+
 def sealed(project: Any, p: Path) -> bool:
     """Whether ``p`` is a held-out task or the run record: under the project's state folder, or under the
     repository's old ``.opentrain/`` (data not moved to the home yet is just as sealed)."""
@@ -92,12 +100,15 @@ def reads_own_source(project: Any, path: str) -> bool:
 def hidden(project: Any, p: Path) -> bool:
     """A search result no tool shows: a sealed file, or OpenTrain's own code (a project's .venv often holds it,
     and a search of the project should find the project; read OpenTrain's code by its path)."""
-    return sealed(project, p) or reads_own_source(project, str(Path(p).resolve()))
+    return secret(p) or sealed(project, p) or reads_own_source(project, str(Path(p).resolve()))
 
 
 def guard(project: Any, p: Path, write: bool = False) -> None:
     """Sealed files are reachable only through the server's tools; OpenTrain's own code is read, never written,
     from a project that is not OpenTrain."""
+    if secret(p):
+        raise ToolError(f"{rel(project, p)} holds OpenTrain's own secrets (saved keys, the person's sign-in): no tool "
+                        "opens it")
     if sealed(project, p):
         raise ToolError(f"{rel(project, p)} is sealed: held-out tasks and the run record are only reachable "
                         "through the server's tools")

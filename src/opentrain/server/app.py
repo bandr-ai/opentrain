@@ -398,6 +398,16 @@ def approvals_in(metadata: Any) -> bool:
     return isinstance(metadata, dict) and any(metadata.get(k) for k in APPROVAL_KEYS)
 
 
+def allows_gated(rules: list[dict[str, Any]]) -> bool:
+    """Whether a chat's rules let through an action that otherwise waits for the person (``plan.GATED``): they are
+    read after the floor that makes the base and agent rules ask, so an allow here is the person's yes."""
+    from fnmatch import fnmatchcase
+
+    from opentrain.kernel.plan import GATED
+
+    return any(r["effect"] == "allow" and fnmatchcase(a, str(r.get("action", "*"))) for r in rules for a in GATED)
+
+
 def no_key_on_disk() -> str:
     from opentrain.server.service import cookie_key_path
 
@@ -604,7 +614,8 @@ async def create_session(request: web.Request):
     if perms is not None and not (isinstance(perms, list) and all(
             isinstance(r, dict) and r.get("effect") in ("allow", "ask", "deny") for r in perms)):
         raise ApiError(400, "permissions must be a list of {action, resource, effect} rules")
-    if approvals_in(b.get("metadata")):  # a chat that approves for the person: only they start one
+    # a chat that approves for the person, by its mode or by its rules: only they start one
+    if approvals_in(b.get("metadata")) or allows_gated(perms or []):
         approver_only(request)
     s = p.create_session(title=b.get("title"), agent=agent, model=b.get("model"), parent_id=b.get("parent_id"),
                          metadata=b.get("metadata"), folder=_directory(request))
