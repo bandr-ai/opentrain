@@ -2433,9 +2433,34 @@ def _resumed(launch: dict[str, Any]) -> str | None:
     return m.group(1) if m else None
 
 
+def _began(launch: dict[str, Any]) -> str | None:
+    """The job whose finished adapter a launch went on from (``extra.init_from``): what that learned is in it too."""
+    extra = (launch.get("spec") or {}).get("extra")
+    if isinstance(extra, dict):
+        return str(extra["init_from"]) if extra.get("init_from") else None
+    m = re.search(r"['\"]init_from['\"]\s*:\s*['\"]([^'\"]+)['\"]", str(extra or ""))
+    return m.group(1) if m else None
+
+
+def _with_parents(state: Path, files: list[Path], texts: list[str], parents: list[Any]) -> dict[str, Any] | None:
+    """``trained_on`` of a version made from others (it went on from one, or averages several): its own ``files`` and
+    ``texts`` with all of theirs. None when what one of them learned from cannot be found."""
+    out: dict[str, Any] = {"files": list(files), "text": "\n".join(texts), "outside": None}
+    for p in parents:
+        found = trained_on(state, p) if p is not None else None
+        if found is None:
+            return None
+        out["files"] += [f for f in found["files"] if f not in out["files"]]
+        out["text"] = "\n".join(x for x in (out["text"], found["text"]) if x)
+        out["outside"] = out["outside"] or found.get("outside")
+        if found.get("declared"):
+            out["declared"] = found["declared"]
+    return out
+
+
 def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
     """What version ``v`` learned from, to check evaluation rows against: ``files``, the frozen training sets of
-    its own job and of every job it resumed from, and of the trained version a prompt version wraps; ``text``,
+    its own job and of every job it resumed or went on from, of every version it averages, and of the trained version a prompt version wraps; ``text``,
     the system prompts of the prompt versions on the way (few-shot examples are learned from too); ``outside``,
     the version whose weights came from outside OpenTrain, whose data is not known here; ``declared``, such a
     version whose training files were declared when it was registered (``origin.data``, in ``files``). None when a
@@ -2454,6 +2479,8 @@ def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
             except RegistryError:  # it wraps a base model or an endpoint: nothing trained
                 break
             continue
+        if v.origin and v.origin.get("kind") == "average":
+            return _with_parents(state, files, texts, [reg.with_checkpoint(c) for c in v.origin.get("checkpoints") or [None]])
         if v.origin and v.origin.get("kind") != "rl_update":
             declared = v.origin.get("data") or {}
             if not declared:
@@ -2475,6 +2502,8 @@ def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
             launch = next((x for x in launches if job and x.get("job_id") == job), None)
             if launch is None and len([x for x in launches if x.get("data_snapshot")]) == 1:
                 launch = launches[-1]
+            if launch and (began := _began(launch)):
+                return _with_parents(state, files, texts, [reg.with_checkpoint(f"modal://{began}")])
             prev = _resumed(launch) if launch else None
             if not prev or prev in jobs_seen:
                 break

@@ -282,8 +282,10 @@ def slug(base: str) -> str:
 # - FlashInfer's sampler JIT-compiles on first use and crashed vLLM at start in every bench run (2026-12-08).
 # - transformers fetches "hub kernels" from Hugging Face at model load: rate-limited (429) or refused as untrusted,
 #   and never needed for LoRA training or vLLM serving.
-SAFE_ENV = {"HF_XET_HIGH_PERFORMANCE": "1", "VLLM_USE_FLASHINFER_SAMPLER": "0", "USE_HUB_KERNELS": "0",
-            "HF_HUB_DISABLE_KERNELS": "1", "OT_VLLM": VLLM}
+# - DeepGEMM: vLLM uses it for FP8 weights by default and stops at start when the package is missing ("DeepGEMM
+#   backend is not available or outdated"; three of six runs, 2026-12-22). Off, vLLM takes its other FP8 kernels.
+SAFE_ENV = {"HF_XET_HIGH_PERFORMANCE": "1", "VLLM_USE_FLASHINFER_SAMPLER": "0", "VLLM_USE_DEEP_GEMM": "0",
+            "USE_HUB_KERNELS": "0", "HF_HUB_DISABLE_KERNELS": "1", "OT_VLLM": VLLM}
 
 
 def _fast_kernels(spec: dict, say) -> dict[str, str]:

@@ -240,7 +240,8 @@ def create_pod(name: str, gpus: list[str], *, log=print, clouds=("COMMUNITY", "S
            "OT_IDLE": str(idle_seconds()),
            "OT_MAX_HOURS": os.environ.get("OPENTRAIN_RUNPOD_MAX_HOURS", "12"), "HF_HUB_ENABLE_HF_TRANSFER": "0",
            # known crashes, off on every GPU (the same as SAFE_ENV in opentrain_modal.py)
-           "VLLM_USE_FLASHINFER_SAMPLER": "0", "USE_HUB_KERNELS": "0", "HF_HUB_DISABLE_KERNELS": "1"}
+           "VLLM_USE_FLASHINFER_SAMPLER": "0", "VLLM_USE_DEEP_GEMM": "0", "USE_HUB_KERNELS": "0",
+           "HF_HUB_DISABLE_KERNELS": "1"}
     if os.environ.get("HF_TOKEN"):
         env["HF_TOKEN"] = os.environ["HF_TOKEN"]
     refusals = []

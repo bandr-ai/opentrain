@@ -519,6 +519,11 @@ class RunService:
                             "version served without a thinking block, so a model trained thinking would be "
                             "measured and used another way. Leave thinking out; on a dataset it is the dataset's "
                             "inference.thinking")
+        if start := (kw.get("extra") or {}).get("init_from"):
+            job, rank = self._start_from(str(start))
+            kw["extra"] = {**kw["extra"], "init_from": job}
+            if rank:  # its LoRA goes on, so its rank does
+                kw["lora_rank"] = rank
         manifest_data = data  # the built set beside its manifest, before the job's frozen copy
         data, snapshot = _freeze_training_data(self.state, data, manifest, self.run.run_id)
         name = f"opentrain-{self.run.run_id}"
@@ -592,6 +597,25 @@ class RunService:
                 **({"time_limit": long_note} if long_note else {}),
                 **({"resumes": resumed} if resumed else {}),
                 **({"fresh": fresh_note} if fresh_note else {})}
+
+    def _start_from(self, start: str) -> tuple[str, int | None]:
+        """``(job id, LoRA rank)`` of the trained version (or its job) a run goes on from: an adapter on the Modal
+        volume, on the same base model."""
+        from opentrain.evals.registry import RegistryError
+
+        reg, base = Registry(self.state), self._base_model()
+        try:
+            v = reg.get(start)
+        except RegistryError:
+            v = reg.with_checkpoint(start if "://" in start else f"modal://{start}")
+        if v is None:
+            raise ToolError(f"init_from: no version {start!r} here; name a trained version (`ship versions`)")
+        if not (v.checkpoint or "").startswith("modal://"):
+            raise ToolError(f"init_from: {v.version} is not a LoRA adapter trained on Modal ({v.checkpoint}), so a run "
+                            "cannot go on from it")
+        if v.base_model != base:
+            raise ToolError(f"init_from: {v.version} was trained on {v.base_model}, and this chat trains {base}")
+        return v.checkpoint.removeprefix("modal://"), int((v.serving or {}).get("lora_rank") or 0) or None
 
     def _resume_from(self, spec: TrainSpec, snapshot: Any) -> str | None:
         return self._resume_candidate(spec, snapshot)[0]

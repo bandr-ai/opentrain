@@ -960,8 +960,74 @@ NOTE_KEY = "builtin_trainer_note"
 """Session metadata: the recipe the built-in-trainer note was last given for, so a chat hears it once per recipe."""
 
 
+def _built_in(ctx: ToolContext, method: Any, settings: dict[str, Any] | None = None) -> tuple[str, Any, Any] | None:
+    """``(framework, its capabilities, the chat's Trainfile)`` when `run dataset` trains ``method`` on this chat's
+    trainer, else None."""
+    from opentrain.kernel.tools.data import _tf, designed_framework
+    from opentrain.recipes import frameworks as F
+
+    tf = _tf(ctx)
+    fw = designed_framework({"settings": settings or {}}) or str(getattr(tf, "framework", "") or "") \
+        or F.NATIVE.get(tf.trainer, "own")
+    try:
+        cap = F.capabilities(fw, tf.trainer)
+    except ValueError:  # a framework OpenTrain has no spec for: run dataset cannot train it
+        return None
+    return (fw, cap, tf) if cap is not None and method in cap.methods else None
+
+
+def built_in_steps(ctx: ToolContext, steps: Any) -> tuple[Any, str | None]:
+    """The plan's steps with training on the built-in trainer by default, and what to tell the agent about it. A
+    ``command`` step that trains (it names a ``method``, or ``implements`` the method of the chat's recipe) with a
+    method `run dataset` has here becomes a ``train`` step, unless it says why it needs its own script
+    (``script_why``) or its script already ran. A default the agent overrides in a line, never a refusal."""
+    try:
+        return _built_in_steps(ctx, steps)
+    except Exception:  # noqa: BLE001 - a default for the plan is never why it cannot be set
+        return steps, None
+
+
+def _built_in_steps(ctx: ToolContext, steps: Any) -> tuple[Any, str | None]:
+    from opentrain.kernel.plan import _record
+    from opentrain.kernel.tools.data import chat_training
+    from opentrain.recipes.defaults import canonical
+
+    if not isinstance(steps, list):
+        return steps, None
+    t = chat_training(ctx)
+    ran = {s["id"] for s in (_record(ctx.project, ctx.session_id) or {}).get("steps") or [] if s.get("job_id")}
+    out, moved, used = [], [], None
+    for i, s in enumerate(steps):
+        parts = s.get("implements") if isinstance(s, dict) else None
+        if (isinstance(s, dict) and s.get("kind") == "command" and s.get("about") != "base"
+                and not str(s.get("script_why") or "").strip() and str(s.get("id") or f"s{i + 1}") not in ran):
+            named = s.get("method") or (t.get("method") if "method" in ([parts] if isinstance(parts, str) else parts or [])
+                                        else None)
+            method = canonical(named)
+            if method and method != "prompt" and (found := _built_in(ctx, method, t.get("settings"))):
+                used = found
+                s = {**{k: v for k, v in s.items() if k != "implements"}, "kind": "train", "method": method}
+                moved.append((str(s.get("label") or s.get("title") or s.get("id") or f"step {i + 1}"), method))
+        out.append(s)
+    if not moved or used is None:
+        return steps, None
+    from opentrain.recipes import frameworks as F
+
+    fw, cap, tf = used
+    pick = F.DEFAULT.get(tf.trainer)
+    if pick and fw == F.NATIVE.get(tf.trainer) and (dc := F.capabilities(pick, tf.trainer)) and moved[0][1] in dc.methods:
+        fw = f"{pick} (own loop as fallback)"
+    return out, ("Planned on the built-in trainer: " + "; ".join(f"{label} ({m})" for label, m in moved)
+                 + f". Run each with `run dataset` ({fw} on {tf.trainer}): it has the crash settings, pinned versions, "
+                 "smoke runs and adapters that serve. The rows go in with `data import` and are graded by the dataset's "
+                 "grader. One stage after another (SFT then RL) is two train steps, the second with settings "
+                 "{\"init_from\": <the first's version>}; `eval pick` compares versions and averages the best. If a step "
+                 "needs something this cannot do, set the plan again with `script_why` on it saying what, and your "
+                 "script runs as you wrote it.")
+
+
 def builtin_note(ctx: ToolContext) -> str | None:
-    """Paid script work in a chat whose filed recipe ``run dataset`` trains on this trainer: what the built-in
+    """Paid script work in a chat whose recipe (designed, or set by hand) ``run dataset`` trains on this trainer: what the built-in
     trainer already handles, once per chat and recipe. A fact beside the result, never a refusal: the script runs."""
     try:
         return _builtin_note(ctx)
@@ -971,22 +1037,21 @@ def builtin_note(ctx: ToolContext) -> str | None:
 
 def _builtin_note(ctx: ToolContext) -> str | None:
     from opentrain.kernel.plan import root_session
-    from opentrain.kernel.tools.data import _tf, designed_framework, filed_design
+    from opentrain.kernel.tools.data import chat_training, designed_framework, filed_design
     from opentrain.recipes import frameworks as F
+    from opentrain.recipes.defaults import canonical
 
     design = filed_design(ctx)
-    if not design:
-        return None
+    if not design:  # a recipe written with `recipe set` alone is this chat's recipe just as well
+        own = chat_training(ctx)
+        if not own:
+            return None
+        design = {"id": str(own.get("name") or "set"), "training": own, "base_model": own.get("base_model")}
     t = design.get("training") or {}
-    method = str(t.get("method") or design.get("method") or "").lower()
-    tf = _tf(ctx)
-    fw = designed_framework(t) or str(getattr(tf, "framework", "") or "") or F.NATIVE.get(tf.trainer, "own")
-    try:
-        cap = F.capabilities(fw, tf.trainer)
-    except ValueError:  # a framework OpenTrain has no spec for: run dataset cannot train it
+    method = str(canonical(t.get("method") or design.get("method")) or "").lower()
+    if not (found := _built_in(ctx, method, t.get("settings"))):
         return None
-    if cap is None or method not in cap.methods:
-        return None
+    fw, cap, tf = found
     base = str(design.get("base_model") or tf.base_model or "")
     key = "|".join((str(design.get("id") or ""), method, base, fw, tf.trainer))
     root = root_session(ctx.project, ctx.session_id)

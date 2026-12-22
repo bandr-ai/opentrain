@@ -66,6 +66,9 @@ class External:
     resumes: bool = False
     """Its runner saves on OpenTrain's cadence and before the time limit, and goes on from ``extra.resume_from``
     (``common.durable``). A framework without it refuses ``resume_from`` instead of starting over silently."""
+    starts: bool = False
+    """Its runner goes on from an earlier run's adapter (``extra.init_from``, ``common.start_dir``). A framework
+    without it refuses ``init_from`` instead of training from the base model unsaid."""
     note: str = ""
 
     def capabilities(self, trainer: str) -> Capabilities | None:
