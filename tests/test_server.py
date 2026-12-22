@@ -184,3 +184,28 @@ def test_detached_start_falls_back_to_a_child_when_the_service_manager_declines(
     service.start_detached(lock_wait=5)
     assert started and started[0][0][-3:] == ["--service", "--lock-wait", "5"]
     assert started[0][1]["start_new_session"] is True
+
+
+def test_deleting_a_chat_stops_the_jobs_it_left_running(live):
+    """Deleting a chat removed its running jobs' records and nothing else: they ran (and billed) on, and nothing
+    could show or stop them."""
+    import time
+
+    c = live.client(live.proj)
+    s = c.post("/api/session", {})
+    jobs = next(iter(live.hub.projects.values())).services["jobs"]
+    ended = []
+
+    def work(job):
+        while not job.cancel_event.wait(0.05):
+            pass
+        ended.append(job.cancelled_by)
+        job.check()
+
+    job = jobs.start_local(s["id"], "command", "long run", work)
+    out = c.delete(f"/api/session/{s['id']}")
+    assert [j["id"] for j in out["stopped"]] == [job["id"]]
+    end = time.time() + 10
+    while not ended and time.time() < end:
+        time.sleep(0.05)
+    assert ended == ["the person, who deleted its chat"]

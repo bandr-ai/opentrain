@@ -19,6 +19,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from harness import told
 
 from opentrain.kernel import managed_job as mj
 from opentrain.kernel.jobs import Jobs
@@ -140,6 +141,73 @@ def test_a_local_command_keeps_running_through_a_shutdown_and_the_next_server_re
         assert "after the restart" in "\n".join(again.logs(jid))
     finally:
         again.close()
+
+
+def _through_a_restart(env, command: str, down: float = 0.0):
+    """Run ``command`` as a job, lose the server while it runs, and give the job to a new one ``down`` s later."""
+    import threading
+
+    from opentrain.kernel.tools.command import job_command
+
+    jid = job_command(env.ctx, title="through a restart", command=command).metadata["job_id"]
+    end = time.time() + 10
+    while not env.jobs.get(jid).get("pid") and time.time() < end:
+        time.sleep(0.02)
+    env.jobs.close()
+    pid = env.jobs.get(jid)["pid"]
+    threading.Thread(target=os.waitpid, args=(pid, 0), daemon=True).start()  # reaped by the system, not the server
+    time.sleep(down)
+    again = Jobs(env.project)
+    env.project.services["jobs"] = again
+    try:
+        return _wait(again, jid), again.logs(jid)
+    finally:
+        again.close()
+
+
+@pytest.mark.parametrize("down", [0.0, 3.0], ids=["followed to its end", "ended while the server was down"])
+def test_after_a_restart_a_job_ends_as_its_process_did(env, down):
+    """A crashed run was recorded as succeeded when a new server followed it, and a finished one as failed when it
+    ended before the new server came up: only a process's parent is told its exit code, so the job keeps it."""
+    done, log = _through_a_restart(env, "sleep 1.5; echo trained", down)
+    assert done["state"] == "succeeded" and done["result"]["exit"] == 0 and "trained" in "\n".join(log), done
+    assert done["result"]["seconds"] < 8
+
+
+@pytest.mark.parametrize("down", [0.0, 3.0], ids=["followed to its end", "ended while the server was down"])
+def test_after_a_restart_a_crash_is_a_failure(env, down):
+    done, _ = _through_a_restart(env, "sleep 1.5; echo 'torch.OutOfMemoryError: CUDA out of memory'; exit 3", down)
+    assert done["state"] == "failed" and "exit code 3" in done["error"], done
+    assert told(env, "exit code 3")
+
+
+def test_a_job_killed_with_no_exit_code_is_not_a_success(env):
+    done, _ = _through_a_restart(env, "sleep 1; kill -9 0")
+    assert done["state"] == "failed" and "killed" in done["error"], done
+
+
+def test_a_pid_given_to_another_program_is_never_followed_or_stopped(env):
+    """The job's process is gone and its pid now belongs to a program of the person's: it is left alone."""
+    from opentrain.kernel import procs
+
+    other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        j = env.project.store.create("job", {
+            "session_id": env.sid, "kind": "command", "title": "old job", "state": "running", "pid": other.pid,
+            "command": "python train.py", "workdir": str(env.dir), "began": time.time() - 900,
+            "deadline": time.time() - 60, "time": {"created": time.time() - 900, "started": time.time() - 900}})
+        path = procs.record(env.project.state, other.pid, owner=j["id"], what="old job", resumable=True)
+        path.write_text(json.dumps({**json.loads(path.read_text()), "lstart": "Mon Jan  1 00:00:00 2024"}))
+        again = Jobs(env.project)
+        try:
+            assert _wait(again, j["id"])["state"] == "failed"
+            time.sleep(0.5)
+            assert other.poll() is None
+        finally:
+            again.close()
+    finally:
+        other.kill()
+        other.wait()
 
 
 # ------------------------------------------------------------------ RC6: the probe returns plain data

@@ -608,28 +608,39 @@ class Jobs:
                 self.contexts.pop(job["id"], None)
                 self.moved.pop(job["id"], None)
                 done.set()
-            ctx.observe({"event": "settled", "cancelled": state == "cancelled"})
-            if ctx.observe.data is None and (exp := self.get(job["id"]).get("experiment")):
-                from opentrain.kernel.experiments import finish
+            # nothing between the work's end and its record may leave the job running forever or its chat unwoken:
+            # a failed look at the evidence is logged, and the end is recorded and told either way
+            failure = None
+            try:
+                ctx.observe({"event": "settled", "cancelled": state == "cancelled"})
+                if ctx.observe.data is None and (exp := self.get(job["id"]).get("experiment")):
+                    from opentrain.kernel.experiments import finish
 
-                finish(exp, state == "cancelled")
-                ctx.record_experiment(exp)
-            if state == "succeeded":  # a run that graded nothing measured nothing: it is not a result
-                from opentrain.kernel.experiments import nothing_graded
+                    finish(exp, state == "cancelled")
+                    ctx.record_experiment(exp)
+                if state == "succeeded":  # a run that graded nothing measured nothing: it is not a result
+                    from opentrain.kernel.experiments import nothing_graded
 
-                if why := nothing_graded({**self.get(job["id"]), "result": _jsonable(result)}):
-                    state, err = "failed", why
-            for line in servers:  # never end a job silent about a GPU that is still up
-                self.append_log(job["id"], line, own=True)
+                    if why := nothing_graded({**self.get(job["id"]), "result": _jsonable(result)}):
+                        state, err = "failed", why
+                for line in servers:  # never end a job silent about a GPU that is still up
+                    self.append_log(job["id"], line, own=True)
+                failure = None if state != "failed" else (raised.record(kind) if raised is not None
+                                                           else classify(self.logs(job["id"]), err, job_kind=kind))
+            except Exception:  # noqa: BLE001
+                log.exception("what job %s showed at its end could not be read in full", job["id"])
             cost = result.get("cost_usd") if isinstance(result, dict) else None
-            failure = None if state != "failed" else (raised.record(kind) if raised is not None
-                                                       else classify(self.logs(job["id"]), err, job_kind=kind))
             self.store.update("job", job["id"], {"state": state, "result": _jsonable(result), "error": err,
                                                  "progress": 1.0 if state == "succeeded" else None,
                                                  **({"cost_usd": cost} if isinstance(cost, (int, float)) else {}),
                                                  **({"failure": failure} if failure else {}),
                                                  "time": {"ended": _now()}})
-            summary = summarize(result) if (summarize and state == "succeeded") else None
+            summary = None
+            if summarize and state == "succeeded":
+                try:
+                    summary = summarize(result)
+                except Exception:  # noqa: BLE001 - the chat is told it ended, without the summary
+                    log.exception("the summary of job %s failed", job["id"])
             if not ctx.quiet:
                 self._notify(job["id"], summary)
 
@@ -784,8 +795,11 @@ class Jobs:
             if v and j.get("dataset"):
                 from opentrain.evals.registry import Registry
 
-                Registry(self.project.state).update(v, dataset=j["dataset"],
-                                                    **({"recipe_hash": j["recipe_hash"]} if j.get("recipe_hash") else {}))
+                try:
+                    Registry(self.project.state).update(
+                        v, dataset=j["dataset"], **({"recipe_hash": j["recipe_hash"]} if j.get("recipe_hash") else {}))
+                except Exception:  # noqa: BLE001 - the job's end is recorded and is told once: here
+                    log.exception("could not note what %s was trained on", v)
                 note = (f"Checkpoint registered as {v} (not live), trained on dataset {j['dataset']}.")
             else:
                 note = f"Checkpoint registered as {v} (not live)."

@@ -115,6 +115,17 @@ def same_process(rec: dict[str, Any]) -> bool:
     return now is not None and rec.get("lstart") is not None and now == rec["lstart"]
 
 
+def reused(state: Path, owner: str, pid: int) -> bool:
+    """Whether ``pid`` now belongs to a program other than the one recorded for ``owner``. False when there is no
+    record to compare with, and when the recorded leader is gone but its group lives on (a group's id is not given
+    out again while the group has a member)."""
+    rec = next((r for _, r in records(state) if r.get("owner") == owner and r["pid"] == pid), None)
+    if rec is None or not rec.get("lstart"):
+        return False
+    now = started_at(pid)
+    return now is not None and now != rec["lstart"]
+
+
 def stop_group(pgid: int) -> bool:
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:

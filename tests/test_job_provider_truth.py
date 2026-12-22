@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from harness import told
 
 from opentrain.kernel import managed_job as mj
 from opentrain.kernel import plan, remote
@@ -66,7 +67,7 @@ def test_modal_running_an_input_again_is_a_fact_on_the_job_told_once(env):
         "Worker disappeared, in-progress inputs will be re-scheduled"]  # the same line twice is one event
     said = [t for t in env.told if "): the provider reported" in t]
     assert len(said) == 1 and "re-scheduled" in said[0] and "runs again from its start" in said[0]
-    end = next(t for t in env.told if f"Job {jid}" in t and "succeeded" in t)
+    end = told(env, f"Job {jid}", "succeeded")
     assert "The provider reported: Worker disappeared" in end
     assert j["steps_seen"]["last"][1] == 3  # the new start's steps, not the lost container's 90/90
 
@@ -85,10 +86,7 @@ def test_a_step_line_nobody_declared_is_text_not_progress(env):
     jid = job_command(env.ctx, title="filter", command="echo 'step 40/40 loss=0.1'; sleep 2.5").metadata["job_id"]
     j = _wait(env, jid)
     assert j["state"] == "succeeded" and not j["steps_seen"].get("declared")
-    end = time.time() + 10
-    while not any(f"Job {jid}" in t for t in env.told) and time.time() < end:
-        time.sleep(0.05)
-    said = next(t for t in env.told if f"Job {jid}" in t)
+    said = told(env, f"Job {jid}")
     assert "step lines in its text reached 40 of 40" in said and "not read as training steps done" in said
 
 
@@ -304,7 +302,7 @@ def test_a_restart_follows_a_detached_job_still_running_on_modal_and_reads_how_i
     assert got["state"] == "succeeded", got
     assert got["left_on_volume"]["exit"] == {"code": 0} and got["provider_state"]["app"] == "ap-live01"
     assert any("following it there again" in ln for ln in env.jobs.logs(j["id"]))
-    said = next(t for t in env.told if f"Job {j['id']}" in t)
+    said = told(env, f"Job {j['id']}")
     assert "exited 0 on Modal" in said and "saves up to step 250" in said
 
 
