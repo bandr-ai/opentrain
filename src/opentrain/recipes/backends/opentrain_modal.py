@@ -621,6 +621,21 @@ if MODE == "train":
         .add_local_file(os.path.join(HERE, "fastpath.py"), "/root/fastpath.py")
     )
 
+    average_image = train_image.add_local_file(os.path.join(HERE, "adapter_average.py"), "/root/adapter_average.py")
+
+    @app.function(image=average_image, cpu=4, memory=16384, timeout=3600, volumes=mounts)
+    def average_adapters(jobs: list[str], name: str, max_rank: int) -> dict:
+        """The average of finished adapters, kept beside them on the volume (``adapter_average``). No GPU."""
+        import sys
+
+        sys.path.insert(0, "/root")
+        import adapter_average
+
+        vol.reload()
+        made = adapter_average.average([f"{ADAPTERS}/{j}" for j in jobs], f"{ADAPTERS}/{name}", max_rank=max_rank)
+        vol.commit()
+        return made
+
     @app.function(image=build_image, cpu=BUILD_CPU, memory=BUILD_MEMORY, timeout=4 * 3600, volumes=mounts, secrets=_secrets())
     def kernels_ready(model: str, refresh: bool = False) -> dict:
         import sys

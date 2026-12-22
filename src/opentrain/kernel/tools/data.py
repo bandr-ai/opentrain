@@ -2445,7 +2445,7 @@ def _began(launch: dict[str, Any]) -> str | None:
 def _with_parents(state: Path, files: list[Path], texts: list[str], parents: list[Any]) -> dict[str, Any] | None:
     """``trained_on`` of a version made from others (it went on from one, or averages several): its own ``files`` and
     ``texts`` with all of theirs. None when what one of them learned from cannot be found."""
-    out: dict[str, Any] = {"files": list(files), "text": "\n".join(texts), "outside": None}
+    out: dict[str, Any] = {"files": list(files), "text": "\n".join(texts), "outside": None, "inherited": True}
     for p in parents:
         found = trained_on(state, p) if p is not None else None
         if found is None:
@@ -2456,6 +2456,14 @@ def _with_parents(state: Path, files: list[Path], texts: list[str], parents: lis
         if found.get("declared"):
             out["declared"] = found["declared"]
     return out
+
+
+def _descends(state: Path, v: Any) -> bool:
+    """Whether ``v`` was made from other versions: it averages some, or its job went on from one."""
+    if (v.origin or {}).get("kind") == "average":
+        return True
+    job = v.training_job_id or (v.checkpoint or "").removeprefix("modal://")
+    return any(_began(x) for x in _launches(state, v.run_id) if job and x.get("job_id") == job)
 
 
 def trained_on(state: Path, v: Any) -> dict[str, Any] | None:
@@ -2565,8 +2573,8 @@ def gate_and_promote(state: Path, v: Any, baseline: str | None, *, where: str = 
     # its own dataset was checked when its training set was built here; outside weights were built elsewhere
     seen = trained_on(state, v) if judged == v.dataset else None
     out: set[str] = set()
-    if judged != v.dataset or (seen and (seen["outside"] or seen.get("declared"))) \
-            or (seen is None and (v.origin or {}).get("data")):
+    if judged != v.dataset or (seen and (seen["outside"] or seen.get("declared") or seen.get("inherited"))) \
+            or (seen is None and ((v.origin or {}).get("data") or _descends(state, v))):
         why, caveat, out = judged_elsewhere(state, v, judged, seen)
         if why:
             d = {"promote": False, "reasons": [why], "judged_on": judged}
@@ -2614,7 +2622,10 @@ def judging_set(state: Path, v: Any, on: str | None) -> tuple[str | None, str]:
         return on, ""
     if v.dataset and ds.exists(v.dataset) and ds.heldout_ids(v.dataset):
         return v.dataset, ""
-    scored = [n for n, _ in with_heldout(state, v.dataset) if latest(state, n, v.version)]
+    from opentrain.evals.general import is_general
+
+    # the general check says what training cost, not whether the version does its task
+    scored = [n for n, _ in with_heldout(state, v.dataset) if not is_general(n) and latest(state, n, v.version)]
     mine = f"{v.dataset} has no held-out rows" if v.dataset else f"{v.version} names no training dataset"
     if len(scored) == 1:
         return scored[0], (f"Judged on {scored[0]}: {mine}, and {scored[0]} is the one dataset {v.version} was "
@@ -2647,6 +2658,12 @@ def dataset_promote(ctx: ToolContext, version: str, baseline: str | None = None,
     if d is None:
         raise ToolError("nothing is live to compare with: name a baseline model you evaluated on the same dataset "
                         "(for example the base model's endpoint or the engine model)")
+    if not v.is_prompt:  # a fact beside the verdict, never part of it
+        from opentrain.evals.general import of_version, said
+
+        checked = of_version(ctx.project.state, v.version, [f"modal/{v.base_model}", prompt_model(_tf(ctx)) or ""])
+        d = {**d, "general_ability": said(checked) if checked else f"not checked: `eval general version={v.version}` "
+             "shows whether training on this task cost it general ability; tell the person either way"}
     for k in ("fixed", "regressed", "ungraded_for_candidate"):  # held-out rows are counted, never named
         if isinstance(d.get(k), list):
             d = {**d, k: len(d[k])}
@@ -2957,7 +2974,8 @@ def tools() -> list[Tool]:
           "prompt trains nothing: GEPA rewrites the system prompt on training rows (settings: model, "
           "reflection_model, budget in metric calls (0: no GEPA, measure settings.system as written), minibatch, system = "
           "the seed) and registers a prompt version. "
-          "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...). The training "
+          "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...); init_from (a "
+          "version, v3) goes on from that version's adapter, on the same base model, instead of the base (Modal). The training "
           "set is built through this run's data recipe (recipe set data={recipe}; default: the clean preset) and the "
           "result says what each step dropped and the recipe's hash. Checks held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess. "
           "`run ladder` runs several methods.",

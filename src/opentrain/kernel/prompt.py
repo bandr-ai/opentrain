@@ -146,8 +146,11 @@ judge, follow `train/env`), `rejection` (train on the model's own passing answer
 runs; `recipe trainer` switches trainer and base model. Train with `run dataset`: it handles the image, crash \
 settings, adapters serving loads and smoke runs. Its framework: by default the maintained one that runs the \
 model and method (`unsloth`), else its own loop; or name `trl`, `art`, `skyrl` (`"framework"` in `settings`) or \
-one `recipe framework` researches. A script \
-(`run command`) is for what it cannot do; the recipe says what.
+one `recipe framework` researches. `"init_from": "v3"` in `settings` goes on from an earlier version, so SFT then \
+RL is two runs, each scored. A script (`run command`) is for what it cannot do: its plan step says what in \
+`script_why`, or it is planned on `run dataset`.
+- **Several versions**: `eval pick` compares them on practice rows and can average their adapters into a new one. \
+`eval general` shows whether training cost general ability; run it on what you mean to ship.
 - **Proof**: `eval freeze` the test before training (any metric: a scoring script if not per-row). Practice returns answers; final \
 scores your pick and the base once. Report score, rows fixed and regressed; comparisons include noise.
 - **Shipping**: `ship promote`; the gate decides. With nothing live yet, name the baseline (`baseline=`)."""

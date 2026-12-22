@@ -55,7 +55,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_JUDGE = "claude-code/haiku"
-KINDS = ("exact", "contains", "regex", "json", "number", "judge", "command", "python")
+KINDS = ("exact", "contains", "regex", "json", "number", "judge", "command", "python", "rules")
 JUDGE_PROMPT = """You are grading one answer. Be strict and consistent.
 
 Rubric:
@@ -118,7 +118,7 @@ def check(spec: dict[str, Any], directory: Path | None = None) -> dict[str, Any]
 
 
 def needs_reference(spec: dict[str, Any]) -> bool:
-    return spec.get("type") in ("exact", "contains", "json", "number") or (
+    return spec.get("type") in ("exact", "contains", "json", "number", "rules") or (
         spec.get("type") == "regex" and not spec.get("pattern"))
 
 
@@ -171,6 +171,14 @@ def grade(spec: dict[str, Any], prompt: str, answer: str, reference: str | None,
     thr = float(spec.get("threshold", 0.7 if kind in ("judge", "command", "python") else 1.0))
     if needs_reference(spec) and reference is None:
         raise GraderError(f"the {kind} grader needs a reference answer; this row has none")
+    if kind == "rules":  # the reference is the rules the prompt states (``evals.general``)
+        from opentrain.evals.general import broken
+
+        try:
+            bad = broken(answer, reference or "")
+        except (ValueError, KeyError, TypeError) as exc:
+            raise GraderError(f"the rules grader needs a JSON list of rules it knows as the reference: {exc!r}") from None
+        return Grade(float(not bad), not bad, "breaks " + ", ".join(bad) if bad else "")
     if kind == "exact":
         s = float(_norm(answer) == _norm(reference or ""))
         return Grade(s, s >= thr, "" if s else "differs from the reference")
@@ -506,7 +514,7 @@ def control_findings(spec: dict[str, Any], cases: list[tuple[str, ...]], *,
     group (its ``group_by`` values, as text). A judge is not tried: every call would be a paid model call. Only
     ``OWN_REFERENCE`` is wrong for every task; any other answer can be right for some task (abstaining, any valid
     query, an answer that fits several classes), so those are what the control saw, for the agent to judge."""
-    if spec.get("type") == "judge":
+    if spec.get("type") in ("judge", "rules"):  # a row's rules are what an answer must do, not an answer
         return {}
     found: dict[str, list[str]] = {}
     refs = [c[2] for c in cases]
@@ -559,7 +567,7 @@ def variants(spec: dict[str, Any], cases: list[tuple[str, str, str | None]], *,
     changed, on a few rows (``cases`` as for ``controls``): counts that pass, plus ``controls``' findings. Local
     and free; None for a judge (every call would be paid). It reports, it does not rule: whether case or spacing
     should matter is the task's rule, which the agent knows and this does not."""
-    if spec.get("type") == "judge":
+    if spec.get("type") in ("judge", "rules"):
         return None
     tally: dict[str, list[int]] = {"reference": [0, 0], "case changed": [0, 0], "spacing changed": [0, 0]}
     for case in cases:
@@ -675,4 +683,4 @@ def describe(spec: dict[str, Any]) -> str:
             return f"extracts /{spec['pattern']}/ and compares it with the reference"
         return f"matches /{spec['pattern']}/"
     return {"exact": "exact match", "contains": "contains the reference", "regex": "matches the reference",
-            "json": "same JSON as the reference", "number": "same number as the reference"}.get(k, str(k))
+            "json": "same JSON as the reference", "rules": "follows every rule the prompt states", "number": "same number as the reference"}.get(k, str(k))

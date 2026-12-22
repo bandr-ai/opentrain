@@ -2071,6 +2071,19 @@ def batch_generate(spec: dict[str, Any], conversations: list[list[dict[str, str]
             forget(app_id)
 
 
+def average_adapters(jobs: list[str], name: str) -> dict[str, Any]:
+    """Average finished jobs' adapters into ``adapters/<name>`` on the volume, on a CPU container (cents at most):
+    ``{rank, lost, layers}`` (``adapter_average.average``)."""
+    if missing_modules("modal"):
+        raise ModalError("missing modal: pip install 'opentrain-cli[modal]'")
+    ok, why = configured()
+    if not ok:
+        raise ModalError(f"Modal is not set up: {why}")
+    mod = load_app(OT_MODAL_MODE="train")
+    with mod.app.run():
+        return mod.average_adapters.remote(jobs, name, RUNTIME_MAX_RANK)
+
+
 def volume_file(path: str) -> bytes | None:
     """A file on the ``opentrain`` volume (``adapters/x/adapter_config.json``), or None when it is not there."""
     import modal

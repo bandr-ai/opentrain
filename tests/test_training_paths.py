@@ -118,8 +118,9 @@ def test_modal_functions_ask_for_the_cpu_and_memory_the_cost_model_prices():
     cpu, mem = re.search(r"CPU, MEMORY = ([\d.]+), (\d+)", APP).groups()
     assert float(cpu) == modal_backend.CPU_CORES and int(mem) == modal_backend.MEMORY_GIB * 1024
     assert modal_backend.CPU_RATE == pytest.approx(0.0000131 * float(cpu) + 0.00000222 * int(mem) / 1024)
-    assert APP.count("@app.function(") == 6 and APP.count("cpu=CPU,") == APP.count("memory=MEMORY,") == 5
-    # the one CPU-only function, which compiles kernel packages, is priced at what it asks for
+    assert APP.count("@app.function(") == 7 and APP.count("cpu=CPU,") == APP.count("memory=MEMORY,") == 5
+    # of the two CPU-only functions, the one that compiles kernel packages is priced at what it asks for; the other
+    # averages adapters in a minute or two (cents)
     bcpu, bmem = re.search(r"BUILD_CPU, BUILD_MEMORY = ([\d.]+), (\d+)", APP).groups()
     assert "cpu=BUILD_CPU, memory=BUILD_MEMORY" in APP
     assert float(bcpu) == modal_backend.BUILD_CORES and int(bmem) == modal_backend.BUILD_GIB * 1024

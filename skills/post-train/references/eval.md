@@ -110,14 +110,20 @@ per task id), and tokens per attempt, for base and trained. A version that passe
 faster or cheaper is a result; say "same quality within noise, 30% fewer tokens per task" when that
 is what the numbers show.
 
-## General-skill check (an idea, not a tool yet)
+## Several versions
+
+`eval pick name=<dataset> versions=[v2, v3, v5]` scores them on the frozen test's practice slice in one job and
+compares each with the best on the same rows. `average=[v2, v3]` also makes a new version whose weights are the mean of
+theirs and scores it: no training, and often steadier than one run. Close scores are noise until the interval says
+otherwise; the final slice is for the one you choose.
+
+## General-skill check
 
 Narrow training can cost general behaviour: Thinking Machines saw IF-eval fall from 85% to 45% after
 training Qwen3-8B on internal documents, and on-policy distillation from the original model bring it
-back to 83% [1]. For a coding student, one check is a fixed slice of a public benchmark the
-training never touched, scored before and after with the same settings (for datasets: import it with
-`heldout=1` and `eval dataset` it). A drop there with a gain on the sealed set is a trade, and the
-person should see both numbers.
+back to 83% [1]. `eval general version=<v>` asks the base and the version the same 300 public questions (MMLU
+knowledge, IFEval instruction following) and reports the change per skill with its interval. Run it on what you mean
+to ship. A drop there with a gain on the task is a trade, and the person should see both numbers.
 
 ## Sources
 

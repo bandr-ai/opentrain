@@ -958,13 +958,16 @@ class Policy:
 
         src = weights_from or path
         weights = os.path.join(src, "adapter_model.safetensors")
-        if os.path.exists(weights):
-            from safetensors.torch import load_file
-
-            state = load_file(weights)
+        if os.path.exists(weights) and adapter_names:  # every tensor checked: never on from the base model unsaid
+            adapter_names.into_model(self.model, src)
         else:
-            state = torch.load(os.path.join(src, "adapter_model.bin"), map_location=self.device)
-        set_peft_model_state_dict(self.model, state)
+            if os.path.exists(weights):
+                from safetensors.torch import load_file
+
+                state = load_file(weights)
+            else:
+                state = torch.load(os.path.join(src, "adapter_model.bin"), map_location=self.device)
+            set_peft_model_state_dict(self.model, state)
         opt = os.path.join(path, "optimizer.pt")
         self.opt_restored = False
         if os.path.exists(opt):
@@ -1103,11 +1106,7 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
                 else f"started from the adapter at {init} (step {carried}); its optimizer state did not load, so "
                      "the optimizer starts fresh")
         else:
-            if adapter_names and os.path.exists(os.path.join(init, "adapter_model.safetensors")):
-                adapter_names.into_model(pol.model, init)
-                pol.sync()
-            else:
-                pol.restore(init)
+            pol.restore(init)
             pol.done = pol.rounds_done = 0
             log(f"started from the adapter at {init}; it has no final save with an optimizer state, so the "
                 "optimizer starts fresh")

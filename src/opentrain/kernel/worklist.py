@@ -50,7 +50,7 @@ SHIP_DETAIL = ("The result that best meets the person's requirements on the evid
                "sealed final test stays sealed.")
 
 BINDS = ("dataset_ladder", "dataset_train", "job_start", "sample_run", "rl_update", "prompt_version", "job_command",
-         "dataset_eval", "eval_request", "tasks_teach", "dataset_label", "dataset_generate")
+         "dataset_eval", "versions_pick", "general_check", "eval_request", "tasks_teach", "dataset_label", "dataset_generate")
 """The operations that start a paid or long job: each takes ``item``."""
 
 ENDED = ("succeeded", "failed", "cancelled")
