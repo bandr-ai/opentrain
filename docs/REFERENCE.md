@@ -48,7 +48,11 @@ Beta users: start with [docs/BETA.md](./BETA.md) (what you need, what to try, wh
    each trained version: pass rate, time and cost per task. The gate ships a version only when it
    wins by more than chance, its regressions weighed against its fixes ("The gate's bar" below).
 
-**"Here is my data."** Drop a file or name one. The agent reads it in batches until it can say how
+**"What is this data?"** Share a file and ask. The agent works out what it means (`data/explain`): what
+one row stands for, one real row in plain words, how the files connect, what a model could learn from it,
+then what to watch for. Meanings it could not confirm from the rows are marked as guesses.
+
+**"Here is my data, train on it."** Drop a file or name one. The agent reads it in batches until it can say how
 good it is (`data/triage`: what share of rows are right, the top problems with examples) and
 decides: train on it, filter it, relabel it with a strong teacher, or keep only the prompts. Raw
 material (documents, tables, tickets) is turned into tasks that fit what the model must do

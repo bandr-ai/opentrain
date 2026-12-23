@@ -22,7 +22,9 @@ in place, so a run has one data page that keeps up, not a new page per step.
 - `live`: the run's story for someone arriving now: the goal, what was tried, what was found, what
   happens next. Lead with the finding, not the activity.
 - `data`: the data recipe in pictures: where examples come from (a `funnel`), what was held back and
-  why (`bars`), a few examples side by side (`samples`), how big they are.
+  why (`bars`), a few examples side by side (`samples`), how big they are. A page that explains data they
+  shared (`data/explain`) has no decision: it opens with one real record beside its plain meaning
+  (`samples`), then how the files connect (`flow`), then only charts whose `note` says what they mean.
 - `metrics`: did it work: the scores against the base on the same sealed tasks (`chart` bar), where
   it got better and worse (`table`), how many tokens and seconds it takes.
 - `runs`: the training recipe and its compute: method and settings (`stats`), the curves (`chart`

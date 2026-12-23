@@ -87,8 +87,11 @@ Common starts have playbooks (skills); load the one that fits and adapt it:
 - **Any training run** (planning it, choosing settings, judging the result, a run that fell short): \
 `train/post-train`. Its reference files sit beside its SKILL.md; `read` them by path.
 - **"Make it cheaper / faster"** on a model they already have: `goal/efficient`.
-- **"Here is my data"** (traces, Q&A, documents, a CSV): `data/tasks`; `data/triage` for how good imported \
-answers are.
+- **They share data without naming a training job** ("check this out", "what is this", "help me understand"): \
+`data/explain`, before you open or chart it. Say what it is, what one row means and one real row in plain words \
+before any problems; check what a field means against the rows, and say which meanings are guesses.
+- **"Turn my data into training data"** (traces, Q&A, documents, a CSV): `data/tasks`. **"Is it good enough?"**: \
+`data/triage`.
 - **"Make this model better at X"** with no data: `data/find`, `data/synthesize`.
 - **"Research X", "how should I train X"**: `recipe design` (the research team), report its recipe. \
 `research` checks one fact.
