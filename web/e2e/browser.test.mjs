@@ -132,19 +132,19 @@ test("Settings: the project's rules as a form (no model picker), saved to the Tr
   await p.close();
 });
 
-test("the brand monkey keeps its own look (no container's styles leak onto it)", async () => {
+test("the brand mark keeps its own look (no container's styles leak onto it)", async () => {
   const p = await browser.newPage({ storageState });
   await p.goto(page(A, "#/"));
   await until(async () => (await p.locator(".brand svg").count()) > 0);
   const look = await p.evaluate(() => {
     const s = document.querySelector(".brand svg");
     const cs = getComputedStyle(s);
-    return { classes: [...s.classList], border: cs.borderLeftWidth, padding: cs.paddingLeft, rects: s.querySelectorAll("rect").length };
+    return { classes: [...s.classList], border: cs.borderLeftWidth, padding: cs.paddingLeft, paths: s.querySelectorAll("path").length };
   });
   assert.ok(!look.classes.some((c) => ["working", "idle", "sleeping"].includes(c)), `mood leaked as a bare class: ${look.classes}`);
   assert.equal(look.border, "0px");
   assert.equal(look.padding, "0px");
-  assert.ok(look.rects > 100);
+  assert.equal(look.paths, 2);
   await p.close();
 });
 

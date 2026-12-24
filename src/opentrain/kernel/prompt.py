@@ -94,6 +94,8 @@ meanings are guesses.
 - **"Turn my data into training data"** (traces, Q&A, documents, a CSV): `data/tasks`. **"Is it good enough?"**: \
 `data/triage`.
 - **"Make this model better at X"** with no data: `data/find`, `data/synthesize`.
+- **"How are people doing X", "what exists for X", ideas for X**: `research map` in the same turn, beside your \
+first answer; its table comes back by itself.
 - **"Research X", "how should I train X"**: `recipe design` (the research team), report its recipe. \
 `research` checks one fact.
 - **Thin, messy or wrongly shaped data**: search (`data search`, free) and generate (`data generate`): \
