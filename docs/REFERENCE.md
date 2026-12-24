@@ -377,7 +377,9 @@ DuckDuckGo together. When Docker is running, OpenTrain starts SearXNG on 127.0.0
 (container `opentrain-searxng`, ~380 MB once); without Docker the web comes from DuckDuckGo alone.
 `OPENTRAIN_SEARXNG=off` never starts it; `OPENTRAIN_SEARXNG=http://host:port` uses your own instance. Reddit
 threads are read through the Arctic Shift archive and X posts through FxTwitter, since both sites refuse logged-out
-readers; pages that refuse a plain request, and PDFs, through Jina Reader. Optional free keys raise rate limits:
+readers. `research page` reads PDFs, and pages that refuse a plain request, through Jina Reader, which sees the link; a
+link that may hold a key (a token, a signed download, a share link) is never sent there, and `webfetch` never uses it.
+Optional free keys raise rate limits:
 `OPENALEX_API_KEY`, `S2_API_KEY`.
 
 ## Where this is going

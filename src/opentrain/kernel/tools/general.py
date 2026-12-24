@@ -723,8 +723,9 @@ def tools() -> list[Tool]:
                      "wait": {"type": "boolean", "description": "block until its report (default false)"}},
                     ["agent", "prompt"]),
              _subagent_tool, title=lambda a: a.get("description") or a["agent"]),
-        Tool("webfetch", "Read one web page as text, the same way as `research page`: docs, a README or a file in a "
-             "repository, a model card, a post on X or Reddit, or a page this machine serves. A long page says "
+        Tool("webfetch", "Read one web page as text, straight from its site: docs, a README or a file in a "
+             "repository, a model card, a post on X or Reddit, or a page this machine serves. A PDF, or a public page "
+             "that refuses or needs scripts: `research page`. A long page says "
              "`next_offset`: read on with `offset`, or jump to a part with `find`.",
              schema({"url": {"type": "string"}, "find": {"type": "string"}, "offset": {"type": "integer"}}, ["url"]),
              functools.partial(page_read, local=True),

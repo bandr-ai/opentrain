@@ -609,6 +609,54 @@ def test_an_address_on_this_machine_is_read_by_webfetch_only_and_no_outside_read
     assert not R._on_this_network("https://8.8.8.8/") and not R._on_this_network("https://openai.com/index")
 
 
+PRIVATE = ["https://user:hunter2@files.example.com/a.pdf", "https://example.com/r?token=abc", "https://example.com/r?apiKey=abc1",
+           "https://b.s3.amazonaws.com/a.pdf?X-Amz-Expires=60&X-Amz-Signature=0f", "https://x.blob.core.windows.net/a?sv=1&sig=ab%2Bc",
+           "https://example.com/reset/9f8a7c6b5d4e3f2a1b0c", "https://hooks.slack.com/services/T0/B0/a1B2c3D4e5F6g7H8i9J0k1L2",
+           "https://docs.google.com/document/d/1aBcD3fGhIjKlMnOpQrStUvWxYz0123456789/edit", "https://example.com/r?u=a%2526password%253Dhunter2",
+           "https://example.com/s/123e4567-e89b-12d3-a456-426614174000", "https://example.com/dl;key=abc/file.pdf"]
+OPEN = ["https://openreview.net/pdf?id=aBcD3fGhIj", "https://arxiv.org/pdf/2501.00001", "https://example.com/blog?page=2&lang=en",
+        "https://proceedings.neurips.cc/paper_files/paper/2023/file/ac662d74829e4407ce1d126477f4a03a-Paper-Conference.pdf",
+        "https://example.com/2026/12/how-we-trained-a-4b-model-on-one-gpu-in-3-hours", "https://example.com/keyboards/tokenizers.pdf"]
+
+
+def _refuses(sent, body=None):
+    def get(url, timeout=20):
+        sent.append(url)
+        if url.startswith("https://r.jina.ai/"):
+            return b"Title: a page\n\nIts text."
+        if body is None:
+            raise RuntimeError("HTTP 403")
+        return body
+    return get
+
+
+@pytest.mark.parametrize("body", [None, b"%PDF-1.7", b"<html><body>Sign in</body></html>", b'{"a": 1}'])
+def test_a_link_that_may_hold_a_key_goes_only_to_its_own_site(monkeypatch, body):
+    """Three links holding a secret were passed whole to Jina Reader when their site refused."""
+    monkeypatch.setattr(R, "_on_this_network", lambda url: False)
+    for url in PRIVATE:
+        sent = []
+        try:
+            _, via = R.read_page(url, get=_refuses(sent, body))
+            assert via != "jina-reader"
+        except RuntimeError as exc:
+            assert "not sent to an outside reader" in str(exc)
+        assert sent == [url]
+
+
+def test_public_links_still_go_through_the_outside_reader_but_never_from_webfetch(monkeypatch):
+    monkeypatch.setattr(R, "_on_this_network", lambda url: False)
+    for url in OPEN:
+        assert R.read_page(url, get=_refuses([])) == ("Title: a page\n\nIts text.", "jina-reader")
+        for body in (None, b"%PDF-1.7", b"<html><body>Sign in</body></html>", b'{"a": 1}'):
+            sent = []
+            try:
+                R.read_page(url, get=_refuses(sent, body), local=True)
+            except RuntimeError as exc:
+                assert "`research page`" in str(exc)
+            assert not [u for u in sent if "jina" in u]
+
+
 def test_a_private_address_is_known_by_where_it_leads_not_by_how_it_is_written(monkeypatch):
     """A name that resolves to a private address had its whole link, token and all, sent to Jina Reader."""
     names = {"wiki.corp.example.com": "10.1.2.3", "blog.example.com": "93.184.215.14", "vpn.example.com": "198.18.0.9"}

@@ -1121,6 +1121,40 @@ def _jina(url: str, get: Callable = _get) -> str:
     return get(f"https://r.jina.ai/{url}", timeout=40).decode("utf-8", errors="replace")
 
 
+_SECRET_NAME = re.compile(r"(?:^|[^a-z])(?:key|code|sig|sign|pw|pwd|pass|auth|jwt|sid|otp|share|invite)(?:$|[^a-z])"
+                          r"|token|secret|signature|passw|credential|apikey|accesskey|session|policy", re.I)
+_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
+_OPEN_PAPERS = ("arxiv.org", "openreview.net", "proceedings.neurips.cc", "papers.nips.cc")
+"""Hosts whose every link is public, though a paper's address there holds a long hash."""
+
+
+def _may_be_private(url: str) -> bool:
+    """Whether a link may itself be the key to its page: a password in it, a parameter named for a secret, or a long
+    random-looking part (a signed download, a share link). When in doubt it is: such a link goes to nobody but its
+    own site."""
+    from opentrain.data.traces.scrub import scrub
+
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if "@" in parts.netloc:
+        return True
+    path, query = parts.path, parts.query
+    for _ in range(3):  # a link inside a link is encoded again
+        path, query = urllib.parse.unquote(path), urllib.parse.unquote(query)
+    if scrub(f"{path}?{query}") != f"{path}?{query}":
+        return True
+    if any(_SECRET_NAME.search(re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name)) for name in re.findall(r"([^?&;=/]+)=", f"{path}&{query}")):
+        return True
+    if any(host == h or host.endswith("." + h) for h in _OPEN_PAPERS):
+        return False
+    return bool(_UUID.search(f"{path}?{query}")) or any(
+        re.search(r"\d", run) and re.search(r"[A-Za-z]", run) for run in re.findall(r"[A-Za-z0-9_+~]{16,}", f"{path}?{query}"))
+
+
+class _NotSent(RuntimeError):
+    """The link was not handed to an outside reader."""
+
+
 _GITHUB = re.compile(r"^https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?"
                      r"(?:/(blob|tree|releases/tag)/([^/?#]+)(?:/([^?#]*))?)?/?(?:[?#].*)?$")
 
@@ -1198,8 +1232,16 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json, local:
     Hugging Face model and dataset pages as their raw card, everything else directly (the page's main content,
     parsed before any clipping), then through Jina Reader when the site refuses, the page is a PDF, or too little of
     its text came through (``THIN``); a thin page Jina Reader cannot read either comes back as read, with a note
-    saying so (and naming the bot check, when it is one: read as ``bot-check``, so it never counts as opened). ``unusable`` says whether the text is worth reading. An
-    address on this machine or network is read only with ``local``, and never handed to an outside reader."""
+    saying so (and naming the bot check, when it is one: read as ``bot-check``, so it never counts as opened). ``unusable`` says whether the text is worth reading.
+    ``local`` (``webfetch``): an address on this machine or network is read too, and no page goes through Jina Reader.
+    A link that may be private (``_may_be_private``) never does."""
+    def outside() -> str:
+        if local:
+            raise _NotSent("webfetch uses no outside reader; `research page` does")
+        if _may_be_private(url):
+            raise _NotSent("the link may hold a key, so it was not sent to an outside reader")
+        return _jina(url, get)
+
     if _on_this_network(url):
         if not local:
             raise RuntimeError("it is on this machine or its network, not a public page")
@@ -1234,7 +1276,7 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json, local:
             text = body
         if unusable(text):  # a page that loads its content by script: a reader that runs it may get the text
             try:
-                better = _jina(url, get)
+                better = outside()
                 if not unusable(better):
                     return better, "jina-reader"
             except Exception:  # noqa: BLE001 - keep what came back
@@ -1242,7 +1284,11 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json, local:
         return text, "direct"
     except Exception as first:  # noqa: BLE001
         try:
-            return _jina(url, get), "jina-reader"
+            return outside(), "jina-reader"
+        except _NotSent as exc:
+            if thin:
+                return f"[Read directly: {first}; {exc}.]\n\n{thin}", via
+            raise RuntimeError(f"{_clip(str(first), 80)}; {exc}") from None
         except Exception as exc:  # noqa: BLE001
             if thin:
                 return f"[Read directly: {first} and Jina Reader failed ({_clip(str(exc), 80)}).]\n\n{thin}", via

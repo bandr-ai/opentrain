@@ -250,7 +250,8 @@ def _window(text: str, start: int) -> int:
 def page_read(ctx, url: str, find: str = "", offset: int = 0, local: bool = False) -> Any:
     """A page as plain text: a model card, dataset card, README, file, blog post, Reddit thread or X post. ``find``
     starts at the first place the page says it (a "Training" section past the first screen), ``offset`` at a
-    character: a long page is read in parts, not cut off. ``local``: an address on this machine too (``webfetch``)."""
+    character: a long page is read in parts, not cut off. ``local``: an address on this machine too, and no outside
+    reader (``webfetch``)."""
     if not url.startswith(("http://", "https://")):
         raise ToolError("url is a link (https://...) to a page: a card, a README, a post, a thread")
     parts = urllib.parse.urlsplit(url)
