@@ -77,6 +77,7 @@ class Tool:
     actions: dict[str, Tool] | None = None  # a verb (``opentrain.ot``): its actions, each an internal tool
     verbatim: bool = False  # its result is mostly someone else's words (files, rows, traces, a page): never `speak`-ed
     changes_state: bool = False  # a completed call is progress (files, the plan, data, versions; not reads or jobs)
+    max_output: int | None = None  # characters of its result shown before the middle is saved to a file (MAX_OUTPUT)
     binds: bool = False  # takes ``item``: the work item or plan step its job is for (``kernel.worklist``)
 
     def spec(self) -> dict[str, Any]:
@@ -280,7 +281,7 @@ async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any],
     finally:
         call.ended = True
         plan.CALL.reset(token)
-    return _normalize(result, ctx)
+    return _normalize(result, ctx, tool.max_output)
 
 
 class Registry:

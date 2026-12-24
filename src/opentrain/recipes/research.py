@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import ipaddress
 import itertools
 import json
 import os
@@ -43,7 +44,7 @@ from opentrain import jsonl
 
 UA = "opentrain-research/1.0 (+https://github.com/bandr-ai/opentrain)"
 PAPERS = ("arxiv", "hf", "openalex", "openreview", "s2")
-PRACTICE = ("github", "hn", "web", "x", "reddit", "blogs", "bluesky")
+PRACTICE = ("github", "models", "hn", "web", "x", "reddit", "blogs", "bluesky")
 SOURCES = PAPERS + PRACTICE
 DEFAULT = tuple(x for x in SOURCES if x != "arxiv")
 """What a search asks when no sources are named. arXiv's own search matches words, not meaning, and blocks a machine
@@ -463,6 +464,40 @@ def _github(q: str, n: int, get: Callable = _json) -> list[dict]:
     return [{"title": r["full_name"], "url": r["html_url"], "snippet": _clip(r.get("description"), 200),
              "stars": r.get("stargazers_count"), "updated": (r.get("pushed_at") or "")[:10]}
             for r in (d.get("items") or [])[:n]]
+
+
+def _models(q: str, n: int, get: Callable = _json, cards: Callable | None = None) -> list[dict]:
+    """Models on the Hugging Face Hub: those whose card says the query (``models.search_cards``), then those whose id
+    holds its core phrase, most downloaded first. What someone trained for the job is often only there, with no
+    paper or post. One list failing leaves the other."""
+    from opentrain.recipes import models
+
+    def by_card() -> list[dict]:
+        return [{"title": m["id"], "url": m["url"], "updated": m.get("updated"), "likes": m.get("likes"),
+                 "snippet": _clip("; ".join(x for x in (
+                     f"on {', '.join(m['base_model'])}" if m.get("base_model") else "",
+                     ", ".join(m.get("tags") or [])[:80], m.get("card") or "") if x), 220)}
+                for m in (cards or models.search_cards)(q, limit=n)]
+
+    def by_id() -> list[dict]:
+        rows = get(f"{models.HF}/api/models?search={_q(_phrase(q))}&sort=downloads&direction=-1&limit={n}")
+        return [{"title": m["id"], "url": f"{models.HF}/{m['id']}", "likes": m.get("likes"),
+                 "updated": (m.get("lastModified") or m.get("createdAt") or "")[:10] or None,
+                 "snippet": _clip(", ".join(t for t in m.get("tags") or [] if ":" not in t), 120)}
+                for m in rows or [] if m.get("id")]
+
+    lists, errors = [], []
+    for f in (by_card, by_id):
+        try:
+            lists.append(f())
+        except (OSError, ValueError) as exc:
+            errors.append(_clip(str(exc), 80))
+    if not lists:
+        raise RuntimeError("; ".join(errors))
+    rows: dict[str, dict] = {}
+    for r in _interleave(lists):
+        rows.setdefault(r["url"], r)
+    return Rows(list(rows.values())[:n], errors)
 
 
 def _hn(q: str, n: int, get: Callable = _json) -> list[dict]:
@@ -990,7 +1025,7 @@ def _blogs(q: str, n: int, get: Callable = _get) -> list[dict]:
 
 FETCH: dict[str, Callable[[str, int], list[dict]]] = {
     "arxiv": _arxiv, "hf": _hf, "openalex": _openalex, "openreview": _openreview, "s2": _s2,
-    "github": _github, "hn": _hn, "web": _web, "x": _x, "reddit": _reddit, "blogs": _blogs,
+    "github": _github, "models": _models, "hn": _hn, "web": _web, "x": _x, "reddit": _reddit, "blogs": _blogs,
     "bluesky": _bluesky}
 
 
@@ -1119,12 +1154,33 @@ THIN = 300
 check, a shell its script fills): Jina Reader reads it instead."""
 
 
-def read_page(url: str, get: Callable = _get, get_json: Callable = _json) -> tuple[str, str]:
+def _on_this_network(url: str) -> bool:
+    """Whether ``url`` names this machine or its private network, not a public site."""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return "." not in host or host.endswith((".localhost", ".local", ".internal", ".lan"))
+
+
+def _get_local(url: str) -> str:
+    """A page on this machine or network, over http or https, as text."""
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=20) as r:  # noqa: S310
+        text = r.read(MAX_BYTES).decode("utf-8", errors="replace")
+        return page_text(text) if "html" in (r.headers.get("Content-Type") or "") else text
+
+
+def read_page(url: str, get: Callable = _get, get_json: Callable = _json, local: bool = False) -> tuple[str, str]:
     """A page as plain text, and how it was read. Reddit threads through Arctic Shift, X posts through FxTwitter,
     Hugging Face model and dataset pages as their raw card, everything else directly (the page's main content,
     parsed before any clipping), then through Jina Reader when the site refuses, the page is a PDF, or too little of
     its text came through (``THIN``); a thin page Jina Reader cannot read either comes back as read, with a note
-    saying so (and naming the bot check, when it is one). ``unusable`` says whether the text is worth reading."""
+    saying so (and naming the bot check, when it is one). ``unusable`` says whether the text is worth reading. An
+    address on this machine or network is read only with ``local``, and never handed to an outside reader."""
+    if _on_this_network(url):
+        if not local:
+            raise RuntimeError("it is on this machine or its network, not a public page")
+        return _get_local(url), "local"
     if m := _REDDIT.match(url):
         return _reddit_thread(m.group(1), get_json), "arctic-shift"
     if m := _TWEET.match(url):
@@ -1281,39 +1337,52 @@ def _interleave(lists: list[list[dict]]) -> list[dict]:
     return [x for group in itertools.zip_longest(*lists) for x in group if x is not None]
 
 
-def _practice(buckets: dict[tuple[str, int], list[dict]], srcs: list[str], cap: int) -> tuple[list[dict], dict]:
+def _lead_line(row: dict) -> str:
+    """A lead in one line: what it is, its stars, likes or points, when it changed, and its link. A title its link
+    already says (a repo's or model's name) gives way to what the source says about it."""
+    title, url = row.get("title") or "", row.get("url") or ""
+    what = row.get("snippet") if title and title in url and row.get("snippet") else title
+    facts = [f"{row[k]} {k}" for k in ("stars", "likes", "points") if row.get(k)]
+    return " ".join(x for x in (_clip(" ".join(str(what).split()), 140),
+                                f"({', '.join([*facts, *([row['updated']] if row.get('updated') else [])])})"
+                                if facts or row.get("updated") else "", url) if x)
+
+
+def _practice(buckets: dict[tuple[str, int], list[dict]], srcs: list[str], cap: int
+              ) -> tuple[list[dict], dict[str, list[str]], int]:
     """Practice leads that stay diverse: each source's rows interleaved across the queries, then the sources
-    interleaved, one row per thread or link (``more_in_thread`` counts the rest), kept up to ``cap``. Returns the
-    rows and what was dropped, so nothing disappears unsaid."""
+    interleaved, one row per thread or link (``more_in_thread`` counts the rest). Returns the first ``cap`` rows,
+    every other lead as one line under its source (``_lead_line``), and how many rows repeated a lead: which leads
+    matter is the reader's call, so none is left out."""
     per_source = [_interleave([b for (s, _), b in sorted(buckets.items(), key=lambda kv: kv[0][1]) if s == src])
                   for src in srcs]
-    kept, by_thread, dropped = [], {}, {"same_thread": 0, "over_limit": {}}
+    kept, more, by_thread, repeats = [], {}, {}, 0
     for row in _interleave([x for x in per_source if x]):
         t = _thread(row)
         if t in by_thread:
             by_thread[t]["more_in_thread"] = by_thread[t].get("more_in_thread", 0) + 1
-            dropped["same_thread"] += 1
+            repeats += 1
             continue
         if len(kept) >= cap:
-            dropped["over_limit"][row["source"]] = dropped["over_limit"].get(row["source"], 0) + 1
+            more.setdefault(row["source"], []).append(_lead_line(row))
             by_thread[t] = {}
             continue
         row = {k: v for k, v in row.items() if k != "thread"}
         by_thread[t] = row
         kept.append(row)
-    return kept, {k: v for k, v in dropped.items() if v}
+    return kept, more, repeats
 
 
-def _status(s: str, outcomes: list[list[dict] | Exception], kept: list[dict]) -> dict[str, Any]:
+def _status(s: str, outcomes: list[list[dict] | Exception], kept: list[dict], more: int = 0) -> dict[str, Any]:
     """One source over every query: ``ok`` (rows came back, even if some queries failed), ``empty`` (it answered,
     with nothing), ``challenge`` (a bot check stood in the way) or ``failed`` (with the reason); how many rows it
-    returned and how many made the result; how many kept rows had their text clipped."""
+    returned and how many made the result (``more`` of them as one line); how many kept rows had their text clipped."""
     rows = [o for o in outcomes if not isinstance(o, Exception)]
     fails = [o for o in outcomes if isinstance(o, Exception)]
     n = sum(len(o) for o in rows)
     status = "ok" if n else "empty" if not fails else "challenge" if any(isinstance(f, Challenge) for f in fails) \
         else "failed"
-    out: dict[str, Any] = {"status": status, "returned": n, "kept": len(kept)}
+    out: dict[str, Any] = {"status": status, "returned": n, "kept": len(kept) + more}
     if fails:
         msg = str(fails[0])
         out["reason"] = ("rate-limited (set S2_API_KEY to lift it)" if s == "s2" and "429" in msg
@@ -1333,9 +1402,9 @@ MAX_QUERIES = 4
 def search(queries: list[str], sources: list[str] | None = None, limit: int = 10, since: int | None = None,
            fetch: dict[str, Callable] | None = None, chase: Callable | None = None) -> dict[str, Any]:
     """Every query on every source at once; papers merged and ranked, then the papers most of them cite
-    (``foundations``); practice kept as diverse leads (``_practice``). ``providers``: each source's status and
-    counts; ``unavailable`` (each source that failed a query, and why), ``practice_dropped`` and ``queries_dropped``
-    (past ``MAX_QUERIES``) say what is missing."""
+    (``foundations``); practice as diverse leads, the first ``limit`` in full and the rest in one line each
+    (``_practice``, ``more_leads``). ``providers``: each source's status and counts; ``unavailable`` (each source that
+    failed a query, and why) and ``queries_dropped`` (past ``MAX_QUERIES``) say what is missing."""
     if chase is None and fetch is None:
         chase = foundations
     fetch = fetch or FETCH
@@ -1374,11 +1443,11 @@ def search(queries: list[str], sources: list[str] | None = None, limit: int = 10
             base = [f for f in chase(merged) if f.get("arxiv") not in listed or not f.get("arxiv")]
         except Exception as exc:  # noqa: BLE001 - the search stands without its foundations
             errors["foundations"] = _clip(str(exc), 120)
-    practice, dropped = _practice(buckets, srcs, max(6, limit))
+    practice, more, repeats = _practice(buckets, srcs, max(6, limit))
     providers = {s: _status(s, outcomes[s], [p for p in papers if s in p["sources"]] if s in PAPERS
-                            else [x for x in practice if x["source"] == s]) for s in srcs}
+                            else [x for x in practice if x["source"] == s], len(more.get(s) or [])) for s in srcs}
     return {"papers": papers, "foundations": base or None, "practice": practice,
-            "practice_dropped": dropped or None, "providers": providers, "unavailable": errors or None,
+            "more_leads": more or None, "practice_repeats": repeats or None, "providers": providers, "unavailable": errors or None,
             **({"queries_dropped": {"count": len(over), "queries": over}} if over else {})}
 
 

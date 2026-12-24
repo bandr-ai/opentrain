@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import functools
 import logging
 import os
 import re
@@ -18,6 +19,7 @@ from opentrain.kernel.plan import KINDS as PLAN_KINDS
 from opentrain.kernel.proposals import GRANTABLE, propose_tool
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
 from opentrain.kernel.tools.paths import guard, hidden, rel, resolve, sealed
+from opentrain.kernel.tools.research import page_read
 
 MAX_READ_LINES = 2000
 MAX_LINE = 2000
@@ -621,27 +623,6 @@ async def _subagent_tool(ctx: ToolContext, agent: str, prompt: str, description:
                       metadata={"session_id": sid, "agent": agent, "job_id": job["id"]})
 
 
-async def _webfetch(ctx: ToolContext, url: str) -> ToolResult:
-    import html as htmlmod
-
-    import aiohttp
-
-    if not url.startswith(("http://", "https://")):
-        raise ToolError("url must start with http:// or https://")
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
-        async with s.get(url, headers={"User-Agent": "opentrain"}) as r:
-            if r.status >= 400:
-                raise ToolError(f"HTTP {r.status}")
-            text = await r.text(errors="replace")
-            ctype = r.headers.get("Content-Type", "")
-    if "html" in ctype:
-        text = re.sub(r"(?is)<(script|style|noscript).*?</\1>", " ", text)
-        text = re.sub(r"(?s)<[^>]+>", " ", text)
-        text = htmlmod.unescape(re.sub(r"[ \t]+", " ", text))
-        text = re.sub(r"\n\s*\n+", "\n\n", text)
-    return ToolResult(text.strip()[:60_000], title=url)
-
-
 def _path_perm(action: str):
     def perm(args: dict[str, Any]) -> list[tuple[str, str]]:
         return [(action, args.get("path") or args.get("pattern") or "*")]
@@ -742,7 +723,10 @@ def tools() -> list[Tool]:
                      "wait": {"type": "boolean", "description": "block until its report (default false)"}},
                     ["agent", "prompt"]),
              _subagent_tool, title=lambda a: a.get("description") or a["agent"]),
-        Tool("webfetch", "Fetch a web page as text (docs, model cards, papers).",
-             schema({"url": {"type": "string"}}, ["url"]), _webfetch,
+        Tool("webfetch", "Read one web page as text, the same way as `research page`: docs, a README or a file in a "
+             "repository, a model card, a post on X or Reddit, or a page this machine serves. A long page says "
+             "`next_offset`: read on with `offset`, or jump to a part with `find`.",
+             schema({"url": {"type": "string"}, "find": {"type": "string"}, "offset": {"type": "integer"}}, ["url"]),
+             functools.partial(page_read, local=True),
              permission=lambda a: [("webfetch", a["url"])], title=lambda a: a["url"], verbatim=True),
     ]

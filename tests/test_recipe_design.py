@@ -1171,3 +1171,14 @@ def test_a_slow_first_search_batch_keeps_the_batches_that_came_back(tmp_path, mo
     assert out[-1] == "The first search got no answer within 0.3 s for: speech tagger model."
 
 
+def test_the_first_search_hands_the_lead_every_lead_it_found(tmp_path):
+    import asyncio
+
+    from opentrain.kernel.tools import recipe_design as RD
+
+    found = {"practice": [{"title": "First", "url": "https://a.example/1"}],
+             "more_leads": {"github": ["A local clone (42283 stars) https://github.com/o/clone"]}}
+    out = asyncio.run(RD.first_search(_chat(tmp_path), ["tag each invoice"], {}, lambda qs: found))
+    assert out[-1] == "- github: A local clone (42283 stars) https://github.com/o/clone"
+
+

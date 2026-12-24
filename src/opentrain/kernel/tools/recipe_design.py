@@ -309,10 +309,14 @@ async def first_search(ctx, asked: list[str], terms: dict[str, list[str]], searc
 
     from opentrain.kernel.tools.research import leaves
 
+    more: dict[str, dict[str, None]] = {}  # the leads past the first few, a line each, by source
+
     def one(qs: list[str]) -> list[dict[str, str]]:
         if leaves(ctx, qs):
             return []
         out = (search or (lambda q: R.search(q, None, 6, fetch=R.FETCH, chase=lambda *a, **k: [])))(qs)
+        for source, lines in (out.get("more_leads") or {}).items():
+            more.setdefault(source, {}).update(dict.fromkeys(lines))
         return _lead_rows(out)
 
     batches = first_queries(asked, terms)
@@ -341,6 +345,9 @@ async def first_search(ctx, asked: list[str], terms: dict[str, list[str]], searc
            "probably real:"]
     out += [f"- {r['title'][:120]} ({r['url']})" + (f": {' '.join(r['text'].split())[:220]}" if r["text"] else "")
             for r in rows[:FIRST_RESULTS]]
+    if more:
+        out.append("What else it found, a line each:")
+        out += [f"- {source}: {line}" for source, lines in list(more.items()) for line in list(lines)]
     return out + slow
 
 

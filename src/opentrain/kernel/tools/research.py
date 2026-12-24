@@ -11,11 +11,15 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from opentrain.kernel.tool import Tool, ToolError, schema
+from opentrain.kernel.tool import MAX_OUTPUT, Tool, ToolError, schema
 from opentrain.recipes import research as R
 
 RECIPE_AGENT = "recipe"
-PAGE_CHARS = 6000
+PAGE_CHARS = 24_000
+"""A page is read this much at a time: an article, card or README comes whole. Its result stays under
+``tool.MAX_OUTPUT``, past which the middle would be cut out (``_window``)."""
+SEARCH_CHARS = 60_000
+"""A search's result: every lead of four queries on every source, in a line each."""
 
 
 def _sealed_texts(ctx) -> list[str]:
@@ -230,10 +234,19 @@ def paper_read(ctx, paper: str, sections: list[str] | None = None, offset: int =
     return _budgeted(ctx, "paper_read", args, read)
 
 
-def page_read(ctx, url: str, find: str = "", offset: int = 0) -> Any:
-    """A page a search found, as plain text: a model card, dataset card, README, blog post, Reddit thread or X post.
-    ``find`` starts at the first place the page says it (a "Training" section past the first screen), ``offset``
-    at a character: a long page is read in parts, not cut off."""
+def _window(text: str, start: int) -> int:
+    """Where the part of ``text`` from ``start`` ends: ``PAGE_CHARS`` on, or sooner when it grows as JSON (quotes,
+    line breaks, other scripts) past what a result shows whole."""
+    end, room = min(len(text), start + PAGE_CHARS), MAX_OUTPUT - 3000
+    while (size := len(json.dumps(text[start:end]))) > room:
+        end = start + (end - start) * room // (size + 1)
+    return end
+
+
+def page_read(ctx, url: str, find: str = "", offset: int = 0, local: bool = False) -> Any:
+    """A page as plain text: a model card, dataset card, README, file, blog post, Reddit thread or X post. ``find``
+    starts at the first place the page says it (a "Training" section past the first screen), ``offset`` at a
+    character: a long page is read in parts, not cut off. ``local``: an address on this machine too (``webfetch``)."""
     if not url.startswith(("http://", "https://")):
         raise ToolError("url is a link (https://...) to a page: a card, a README, a post, a thread")
     parts = urllib.parse.urlsplit(url)
@@ -242,7 +255,7 @@ def page_read(ctx, url: str, find: str = "", offset: int = 0) -> Any:
 
     def read() -> Any:
         try:
-            text, via = R.read_page(url)
+            text, via = R.read_page(url, **({"local": True} if local else {}))
         except Exception as exc:  # noqa: BLE001 - a page that does not answer is said plainly, not a crash
             raise ToolError(f"{url} did not answer: {str(exc)[:160]}") from None
         # the text always comes back: whether it is worth reading is the agent's call; a page that looks like
@@ -257,7 +270,7 @@ def page_read(ctx, url: str, find: str = "", offset: int = 0) -> Any:
                 missing = f"{find!r} is not on this page"
             else:
                 start = max(0, at - 200)
-        end = start + PAGE_CHARS
+        end = _window(text, start)
         more = {"next_offset": end} if len(text) > end else {}
         return {"url": url, "via": via, "text": text[start:end], "offset": start, "length": len(text),
                 "clipped": len(text) > end, **more, **({"not_found": missing} if missing else {}),
@@ -367,16 +380,18 @@ def tools() -> list[Tool]:
     return [
         T("research_search", "Search papers and practice at once, free and keyless. Papers: Hugging Face Papers, "
           "OpenAlex, OpenReview, Semantic Scholar (papers, merged across sources and ranked by agreement, code, citations, "
-          "upvotes, venue, recency; arXiv's own word search only when named in `sources`), plus GitHub, Hacker News, "
-          "the web, X, Reddit, blogs (Substack) and Bluesky (practice: leads, not evidence). `foundations`: the papers most of the results "
+          "upvotes, venue, recency; arXiv's own word search only when named in `sources`), plus GitHub, models on the "
+          "Hugging Face Hub (`models`), Hacker News, the web, X, Reddit, blogs (Substack) and Bluesky (practice: leads, "
+          "not evidence). `practice` gives the first `limit` leads with their text, one source after another and not "
+          "by importance; `more_leads` lists every other one, by source, in a line with its link. `foundations`: the papers most of the results "
           "cite, which is where the original method paper turns up when the results are its follow-ups. Give up to "
           "four short queries, each for a question that could change the recipe, never the person's code, repo "
           "names or data (more are dropped: `queries_dropped` says which). Rows are compact: title, year, venue, "
           "citations, code, a two-sentence TL;DR. `unavailable` lists sources that did "
           "not answer; `providers` gives each source's status (ok, empty, failed, challenge: a bot check) with rows "
-          "returned and kept; `practice_dropped` says which leads were left out.",
+          "returned and kept.",
           S({"queries": strs, "sources": strs, "limit": {"type": "integer"},
-             "since_year": {"type": "integer"}}, ["queries"]), research_search, verbatim=True,
+             "since_year": {"type": "integer"}}, ["queries"]), research_search, verbatim=True, max_output=SEARCH_CHARS,
           title=lambda a: "; ".join(a.get("queries") or []) if isinstance(a.get("queries"), list) else str(a.get("queries") or "")),
         T("paper_read", "Read one paper. Without `sections`, its title, abstract, code links and outline "
           "(section names and sizes); then call again with `sections` (words from the outline: \"method\", "
@@ -386,7 +401,7 @@ def tools() -> list[Tool]:
           S({"paper": {"type": "string"}, "sections": strs, "offset": {"type": "integer"}}, ["paper"]), paper_read,
           verbatim=True,
           title=lambda a: str(a.get("paper") or "")),
-        T("page_read", "Read one web page as text, 6,000 characters at a time. A model card, a dataset card, a "
+        T("page_read", "Read one web page as text, up to 24,000 characters at a time. A model card, a dataset card, a "
           "repository's README or one of its files (a raw.githubusercontent.com link: training code and configs), "
           "a blog post, a Reddit thread (the post and its top comments by score) or an X post. A long page says "
           "`next_offset`: read on with `offset`, or jump to a part with `find` (e.g. \"Training\"). Sites that "
