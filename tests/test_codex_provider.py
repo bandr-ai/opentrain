@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from opentrain.kernel.engines import codex
 
 
@@ -57,6 +59,9 @@ def say(**ev): print(json.dumps(ev), flush=True)
 resumed, mode = sys.argv[2] == "resume", open({str(mode)!r}).read()
 with open({str(log)!r}, "a") as f:
     f.write(json.dumps({{"resumed": resumed, "mode": mode, "prompt": sys.argv[-1]}}) + "\\n")
+if mode == "gone":
+    print("Error: thread/resume failed: no rollout found for thread id th_1", file=sys.stderr)
+    sys.exit(1)
 say(type="thread.started", thread_id="th_1")
 say(type="item.completed", item={{"type": "error", "message": "a warning of the CLI"}})
 say(type="turn.started")
@@ -225,29 +230,46 @@ def test_a_thread_with_no_record_of_what_it_was_told_is_told_the_state(live, tmp
 
 
 def _compacted(prompts, budget=80_000):
-    """What Codex keeps of a thread's user messages: the newest that fit 20,000 tokens at 4 bytes each."""
+    """What Codex keeps of a thread's user messages: the newest that fit 20,000 tokens at 4 bytes each, the one that
+    does not fit cut in its middle."""
     kept, room = [], budget
     for p in reversed(prompts):
-        if len(p.encode()) > room:
+        b = p.encode()
+        kept.append(p if len(b) <= room else b[:room // 2].decode(errors="ignore"))
+        room -= len(b)
+        if room <= 0:
             break
-        kept.append(p)
-        room -= len(p.encode())
     return kept
 
 
-def test_the_instructions_outlive_a_compaction_at_any_point(live, tmp_path, monkeypatch):
+@pytest.mark.parametrize("sizes", [[12_000] * 12, [60_000], [30_000, 8_000, 50_000], [200_000, 100], [3_000] * 40],
+                         ids=str)
+def test_the_instructions_outlive_a_compaction_at_any_point(live, tmp_path, monkeypatch, sizes):
     prompts, _ = _fake_codex(tmp_path, monkeypatch)
     chat = _Chat(live)
-    chat.post("autonomous", {"on": True, "minutes": 300}, wait=False)
     chat.post("prompt", {"text": "hi"})
-    chat.post("interrupt", {})
-    for i in range(12):
-        chat.post("prompt", {"text": f"{i} " + "é" * 6_000})
+    for i, n in enumerate(sizes):
+        chat.post("prompt", {"text": f"{i} " + "é" * (n // 2)})
     sent = [p["prompt"] for p in prompts()]
+    whole = sent[0].split("\n\n---\n\n")[0]
+    assert "You are OpenTrain" in whole and len(sent) == len(sizes) + 1
     for n in range(1, len(sent) + 1):
-        kept = "".join(_compacted(sent[:n]))
-        assert "You are OpenTrain" in kept and "The person gave this run 5 hours" in kept, n
-    assert sum("You are OpenTrain" in p for p in sent) < len(sent) / 2  # not with every turn
+        assert any(whole in k for k in _compacted(sent[:n])), n
+    if max(sizes) < 20_000:
+        assert sum(whole in p for p in sent) <= len(sent) / 2  # not with every turn
+
+
+def test_a_thread_codex_does_not_have_is_replaced(live, tmp_path, monkeypatch):
+    """Chats an early Stop broke before this was fixed: every turn failed with "no rollout found"."""
+    prompts, mode = _fake_codex(tmp_path, monkeypatch)
+    chat = _Chat(live)
+    chat.post("prompt", {"text": "hi"})
+    mode("gone")
+    chat.post("prompt", {"text": "train a router"})
+    mode("ok")
+    chat.post("prompt", {"text": "go on"})
+    new = prompts()[-1]
+    assert not new["resumed"] and "You are OpenTrain" in new["prompt"] and "train a router" in new["prompt"]
 
 
 def test_a_thread_with_no_count_gets_the_instructions_and_that_autonomy_is_off(live, tmp_path, monkeypatch):
@@ -257,7 +279,7 @@ def test_a_thread_with_no_count_gets_the_instructions_and_that_autonomy_is_off(l
 
     prompts, _ = _fake_codex(tmp_path, monkeypatch)
     chat = _Chat(live)
-    monkeypatch.setattr(standing, "AGAIN_AFTER", 0)  # as good as no count: the instructions are due
+    monkeypatch.setattr(standing, "KEPT", 0)  # as good as no count: the instructions are due
     chat.post("prompt", {"text": "hi"})
     chat.post("prompt", {"text": "status?"})
     again = prompts()[1]

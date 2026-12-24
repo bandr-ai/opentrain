@@ -56,7 +56,11 @@ a = sys.argv
 flag = "--resume" if "--resume" in a else "--session-id"
 open({str(log)!r}, "a").write(json.dumps({{"flag": flag, "id": a[a.index(flag) + 1], "prompt": a[a.index("-p") + 1]}}) + "\\n")
 say(type="system", subtype="init", session_id=a[a.index(flag) + 1])
-if open({str(mode)!r}).read() == "hang": time.sleep(60)
+mode = open({str(mode)!r}).read()
+if mode == "hang": time.sleep(60)
+if mode == "gone":
+    say(type="result", subtype="error_during_execution", is_error=True, total_cost_usd=0, errors=["No conversation found with session ID: x"])
+    sys.exit(1)
 say(type="stream_event", event={{"type": "message_start"}})
 say(type="result", subtype="success", usage={{}}, total_cost_usd=0.1)
 """)
@@ -77,3 +81,11 @@ say(type="result", subtype="success", usage={{}}, total_cost_usd=0.1)
     first, again, after = [json.loads(x) for x in log.read_text().splitlines()]
     assert again["flag"] == "--session-id" and again["id"] != first["id"] and "train a router" in again["prompt"]
     assert after["flag"] == "--resume" and after["id"] == again["id"] and "train a router" not in after["prompt"]
+    mode.write_text("gone")  # a chat such a Stop broke before: the session it names was never saved
+    c.post(f"/api/session/{sid}/prompt", {"text": "use the small model"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    mode.write_text("ok")
+    c.post(f"/api/session/{sid}/prompt", {"text": "well?"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    healed = json.loads(log.read_text().splitlines()[-1])
+    assert healed["flag"] == "--session-id" and "use the small model" in healed["prompt"]

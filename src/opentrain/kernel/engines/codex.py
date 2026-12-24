@@ -148,6 +148,9 @@ class CodexProvider(ClaudeCodeProvider):
                 proc.kill()
             runner._flush(turn)
             turn.process = None
+            if "no rollout found" in (error or ""):  # Codex has no such thread (an early Stop, a deleted log): a
+                thread = None  # new one starts next, with the instructions and the messages this turn carried
+                store.update("session", sid, {"metadata": {"codex_thread": None}})
             given = {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)), **told} if read else {}
             store.update("session", sid, {"metadata": {"billing": billing, **given}})
         cost = turn_cost(self.model, usage, billing)

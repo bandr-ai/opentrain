@@ -118,7 +118,7 @@ class ClaudeCodeProvider:
         reported = False  # a turn stopped before Claude Code's result event reports no total
         # Claude Code can be stopped before it saved the turn (right after ``init``): the session then does not
         # exist ("No conversation found") and its messages were never read, so neither is kept
-        read = False
+        read = gone = False
         by_model: dict[str, dict[str, int]] = {}
         context, window = 0, None  # what the latest model call read, and the model's window
         try:
@@ -149,6 +149,7 @@ class ClaudeCodeProvider:
                         context = sum(int(u.get(k) or 0) for k in
                                       ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
                 elif t == "result":
+                    gone = "No conversation found" in str(ev.get("errors") or ev.get("result") or "")
                     u = ev.get("usage") or {}
                     usage = llm.Usage(input=u.get("input_tokens", 0) or 0, output=u.get("output_tokens", 0) or 0,
                                       cache_read=u.get("cache_read_input_tokens", 0) or 0,
@@ -178,8 +179,10 @@ class ClaudeCodeProvider:
             # (12-09 to 12-14: each turn after an interruption recorded the running total; $125 kept for $48 spent)
             total = cost if reported or not same else before
             cost = (total - before) if same and total >= before else total
+            if gone:  # Claude Code has no such session: a new one starts next, with the messages this turn carried
+                store.update("session", sid, {"metadata": {"claude_session": None, "claude_cost_total": None}})
             given = {"claude_session": claude_session, "claude_seen": sorted(seen | set(ids)),
-                     "claude_cost_total": total} if read or reported else {}
+                     "claude_cost_total": total} if (read or reported) and not gone else {}
             store.update("session", sid, {"metadata": {"billing": billing, **given}})
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
