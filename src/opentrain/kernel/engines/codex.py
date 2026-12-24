@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
 from opentrain.kernel.context import system_prompt
-from opentrain.kernel.engines.claude_code import INIT_NOTE, ClaudeCodeProvider, runner_now
+from opentrain.kernel.engines.claude_code import INIT_NOTE, SERVER_NAME, ClaudeCodeProvider, runner_now
 from opentrain.kernel.turn_state import turn_state
 
 if TYPE_CHECKING:
@@ -76,7 +76,9 @@ class CodexProvider(ClaudeCodeProvider):
         head = [exe, "exec"] + (["resume", thread] if thread else [])
         argv = [*head, "--json", "--skip-git-repo-check", "--ignore-user-config",
                 "--dangerously-bypass-approvals-and-sandbox",  # OpenTrain's sandbox is around the whole process
-                "-c", "approval_policy=\"never\"", *_codex_mcp_overrides(mcp)]
+                "-c", "approval_policy=\"never\"", *_codex_mcp_overrides(mcp),
+                # its own limit on a tool call is short: past it a `jobs wait` or a long shell's result is dropped
+                "-c", f"mcp_servers.{SERVER_NAME}.tool_timeout_sec={24 * 3600}"]
         if not thread:
             argv += ["-C", str(runner.project.directory)]
         if self.model not in ("default", ""):

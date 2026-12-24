@@ -630,15 +630,23 @@ def stop_apps(key: str) -> tuple[bool, list[str]]:
     return ok, said or [f"no live app named {app_name(key)} on Modal"]
 
 
-def _vol_list(path: str) -> list[tuple[str, int, bool]]:
-    """Every entry under ``path`` on the job volume: (path, bytes, is a folder). Modal's SDK; a free call."""
+def _vol_entries(path: str) -> list[tuple[Any, bool]]:
+    """Every entry under ``path`` on the job volume and whether it is a folder. Modal's SDK; a free call."""
     import modal
+    from modal.volume import FileEntryType
 
-    out = []
-    for e in modal.Volume.from_name(VOLUME).listdir(path, recursive=True):
-        kind = str(getattr(e, "type", "")).lower()
-        out.append((str(e.path), int(getattr(e, "size", 0) or 0), "dir" in kind))
-    return out
+    return [(e, e.type == FileEntryType.DIRECTORY)
+            for e in modal.Volume.from_name(VOLUME).listdir(path, recursive=True)]
+
+
+def _vol_list(path: str) -> list[tuple[str, int, bool]]:
+    """Every entry under ``path`` on the job volume: (path, bytes, is a folder)."""
+    return [(str(e.path), int(e.size or 0), folder) for e, folder in _vol_entries(path)]
+
+
+def _vol_files(path: str) -> list[tuple[str, int, float]]:
+    """Every file under ``path`` on the job volume with when it was last written: (path, bytes, time)."""
+    return [(str(e.path), int(e.size or 0), float(e.mtime or 0)) for e, folder in _vol_entries(path) if not folder]
 
 
 def _vol_read(path: str) -> bytes:
@@ -648,6 +656,21 @@ def _vol_read(path: str) -> bytes:
 
 
 _CKPT = re.compile(r"(?:^|/)(?:checkpoint|step|ckpt|global_step)[-_]?(\d+)(?:/|$)", re.IGNORECASE)
+
+
+def saved_now(key: str) -> dict[str, Any]:
+    """The files in the job's output folder on the volume as it stands, without OpenTrain's own
+    (``job_facts.OURS``): what a running container has committed. Raises when it cannot be listed (before the
+    container made the folder, or with no network)."""
+    from opentrain.kernel.job_facts import OURS
+
+    root = f"jobs/{key}"
+    files = [(mtime, path.removeprefix(root).lstrip("/"), size) for path, size, mtime in _vol_files(root)]
+    files = [f for f in files if f[1] not in OURS]
+    mtime, newest, _ = max(files, default=(0.0, "", 0))
+    return {"folder": f"{REMOTE_ROOT}/{key} on the {VOLUME} volume", "files": len(files),
+            "bytes": sum(size for *_, size in files),
+            **({"newest": newest, "newest_at": mtime} if mtime else {})}
 
 
 def left_on_volume(key: str) -> dict[str, Any]:

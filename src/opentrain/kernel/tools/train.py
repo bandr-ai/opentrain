@@ -2161,6 +2161,8 @@ def _job_view(ctx: ToolContext, job_id: str) -> dict[str, Any]:
 
     if line := seen_line(j):  # who last saw it in this state, and when: a record from before a restart says so
         out["seen"] = line
+    if j.get("outputs_seen") and j["state"] not in ("succeeded", "failed", "cancelled"):
+        out["outputs_seen"] = {k: v for k, v in j["outputs_seen"].items() if v is not None}  # what it has saved so far; once it ended, ``wrote`` says
     out.update({k: j[k] for k in ("outputs", "predictions", "lineage", "wrote", "kernels", "kernel_fallbacks",
                                   "wake_on_metrics") if j.get(k)})  # what it wrote, from what, on which kernels
     from opentrain.kernel.experiments import summary
@@ -2208,13 +2210,30 @@ def job_charts(ctx: ToolContext, job_id: str, live: list[str], metrics: list[str
 
 
 async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
-    """Block until a job ends or ``timeout`` seconds pass (at most 15 minutes), then report it.
-    For agents outside OpenTrain, which get no reminder when a job ends."""
+    """Block until a job ends, the chat has something to hear (news of any of its jobs, which comes with this result,
+    ``Runner._news``; a message of the person), or ``timeout`` seconds pass (at most 15 minutes), then report the job. An agent outside OpenTrain gets no news, only
+    the end or the timeout."""
+    import json
+
     end = time.time() + max(5, min(int(timeout), 900))
+    news = getattr(ctx.project.services.get("runner"), "has_news", lambda sid: False)
+    first = True
     while True:
         j = await asyncio.to_thread(_job_view, ctx, job_id)
-        if j["state"] in ("succeeded", "failed", "cancelled") or time.time() >= end or ctx.abort.is_set():
-            return {**j, "waited": "finished" if j["state"] != "running" else "the wait ended with the job still running"}
+        over = j["state"] in ("succeeded", "failed", "cancelled")
+        told = news(ctx.session_id)
+        for _ in range(10):  # it ended while this waited: its report is written a moment later and belongs here
+            if first or not over or told or j.get("kind") is None:
+                break
+            await asyncio.sleep(0.2)
+            told = news(ctx.session_id)
+        first = False
+        if over or told or time.time() >= end or ctx.abort.is_set():
+            waited = ("finished" if j["state"] != "running" else
+                      "there is news for you; the job is still running" if told else
+                      "the wait ended with the job still running")
+            return ToolResult(json.dumps({**j, "waited": waited}, indent=1, default=str),
+                              metadata={} if over else {"waited": True})
         await asyncio.sleep(3)
 
 
@@ -2875,8 +2894,8 @@ def tools() -> list[Tool]:
              "x": {"type": "string", "enum": ["progress", "step", "epoch", "round", "candidate", "time"],
                    "description": "x axis for these charts, one of job_status charts.x_axes; left out: the recommended one"}},
             ["job_id", "live"]), job_charts),
-        T("job_wait", "Block until a job ends or `timeout` seconds pass (default 600, at most 900), then return what "
-          "job_status returns for it.", S({"job_id": {"type": "string"}, "timeout": {"type": "integer"}},
+        T("job_wait", "Wait for a job: until it ends, there is news of any of this chat's jobs or a message from the "
+          "person, or `timeout` seconds pass. Then returns what job_status returns for it (default 600, at most 900).", S({"job_id": {"type": "string"}, "timeout": {"type": "integer"}},
                                               ["job_id"]), job_wait),
         T("job_logs", "The last lines of a job's log.", S({"job_id": {"type": "string"}, "tail": {"type": "integer"}},
                                                          ["job_id"]), job_logs, verbatim=True),

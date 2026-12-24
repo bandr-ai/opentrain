@@ -1,7 +1,8 @@
 """The engine: the agent loop that runs a session.
 
 A prompt is an inbox item. ``steer`` items (the default) are delivered at the next step boundary,
-so the user can redirect a turn while it runs; ``queue`` items wait until the turn ends. One drain
+so the user can redirect a turn while it runs; ``queue`` items wait until the turn ends, except job
+news (``in_call``), which comes with the result of the next call that ends. One drain
 task per busy session; prompts arriving while it runs only add to the inbox.
 
 A turn is steps until the model stops calling tools:
@@ -87,6 +88,7 @@ class Turn:
     too_long: bool = False  # compaction could not bring the history under the limit this turn
     process: Any = None  # an agent provider's subprocess
     calls: set = field(default_factory=set)  # tool calls from an agent provider, still running
+    job_news: bool = False  # news of a job reached the agent during it, with a call's result
     withdrawn: set = field(default_factory=set)  # those cancelled because the turn ended
     interjected: Any = None  # an asyncio.Event set when the person writes while a tool call runs
     walls: set = field(default_factory=set)  # kinds of wall (``walls.wall``) whose routes this turn was given
@@ -204,7 +206,7 @@ class Repeats:
     @staticmethod
     def _again(ago: float, output: str, title: str | None, metadata: dict[str, Any]) -> ToolResult:
         return ToolResult(f"Same call as one made {round(ago)} s ago; returning its result, nothing ran twice.\n\n"
-                          f"{output}", title=title, metadata=metadata)
+                          f"{output}", title=title, metadata={k: v for k, v in metadata.items() if k != "news"})
 
 
 OUTSIDE_WAIT = re.compile(r"(?i)you will get a system reminder[^.]*\.")
@@ -294,6 +296,8 @@ class Runner:
             if p.get("type") == "tool" and p.get("tool", {}).get("state") in ("pending", "running"):
                 self.store.update("part", p["id"], {"tool": {"state": "error", "error": "the server restarted"}})
         cut = []
+        for sid in {i.get("session_id") for i in self.store.find("inbox") if i.get("unread")}:
+            self._untold(sid)  # ``_resume`` wakes the chat for it
         for s in self.store.find("session"):
             meta = s.get("metadata") or {}
             if s.get("status") not in (None, "idle") or meta.get("cut_by_restart"):
@@ -333,11 +337,12 @@ class Runner:
     def prompt(self, sid: str, text: str, *, delivery: str = "steer", agent: str | None = None,
                model: str | None = None, synthetic: bool = False, files: list[str] | None = None,
                hidden: bool = False, said: str | None = None, approved: list[str] | None = None,
-               job_news: bool = False) -> dict[str, Any]:
+               job_news: bool = False, in_call: bool = False) -> dict[str, Any]:
         """``said``: what of ``text`` the person typed, when not all of it (a decision's pick and note, a command line; ""
         for a button's own words), kept on the message: only what they typed is ever quoted as theirs. ``approved``:
         the plan steps the person approved with this message, kept on it the same way. ``job_news``: a job ended
-        (or a ladder's rung did): its turn always runs, past the no-progress limit."""
+        (or a ladder's rung did): its turn always runs, past the no-progress limit. ``in_call``: news a busy agent
+        should have now: it comes with the result of its next call to end (``_news``), else as its own turn."""
         self.project.session(sid)
         if delivery not in ("steer", "queue"):
             raise ValueError("delivery must be steer or queue")
@@ -349,7 +354,8 @@ class Runner:
                                            **({"said": said} if said is not None else {}),
                                            **({"approved": approved} if approved else {}),
                                            **({"hidden": True} if hidden and synthetic else {}),
-                                           **({"job_news": True} if job_news else {})})
+                                           **({"job_news": True} if job_news else {}),
+                                           **({"in_call": True} if in_call else {})})
         if not synthetic and delivery == "steer" and self._waiting_on_person(sid):
             # The turn is blocked on a proposal, question or permission, so a steering message would
             # sit in the inbox until someone clicks. The message is the answer: show it now and hand
@@ -947,6 +953,58 @@ class Runner:
                                        "text": handed_over(it, _now()), "time": {"created": _now()}})
             self.store.update("inbox", it["id"], {"status": "delivered", "message_id": msg["id"]})
 
+    def has_news(self, sid: str) -> bool:
+        """Whether something waits that the agent should hear now: job news, which its next call's result carries
+        (``_news``), or a message of the person, which comes right after the call."""
+        return any(i.get("in_call") or (i["delivery"] == "steer" and not i.get("synthetic")) for i in self._pending(sid))
+
+    def _news(self, turn: Turn, part_id: str, result: ToolResult) -> ToolResult:
+        """``result`` with the job news that came since the agent's last call (``in_call``). An agent that is busy (a
+        long turn, a shell that sleeps) would otherwise hear of it when its turn ends, maybe an hour later. Nothing
+        running is cut short for it. The news shows in the chat as always, marked as handed over, so no turn starts
+        for it again; until the agent is known to have had it (``_read``) it can still be told anew (``_untold``)."""
+        sid = turn.session_id
+        if self.turns.get(sid) is not turn:
+            return result
+        items = [i for i in self._pending(sid) if i.get("in_call")]
+        if not items:
+            return result
+        news = "\n\n".join(handed_over(i, _now()) for i in items)
+        output = f"{result.output}\n\n<system-reminder>\nNews of this chat's jobs:\n{news}\n</system-reminder>"
+        self._deliver(items, answered=True)
+        for i in items:
+            self.store.update("inbox", i["id"], {"unread": True})
+        turn.job_news = turn.job_news or any(i.get("job_news") for i in items)
+        tool = (self.store.get("part", part_id) or {}).get("tool") or {}
+        self.store.update("part", part_id, {"tool": {"error" if tool.get("state") == "error" else "output": output}})
+        return ToolResult(output, title=result.title, metadata={**result.metadata, "news": [i["id"] for i in items]})
+
+    def _read(self, sid: str) -> None:
+        """The agent has had every result so far (its model answered them, or it made its next call)."""
+        for i in self.store.find("inbox", session_id=sid):
+            if i.get("unread"):
+                self.store.update("inbox", i["id"], {"unread": None})
+
+    def _untold(self, sid: str, ids: list[str] | None = None) -> bool:
+        """News that went out with a call's result the agent never had (its turn ended first, the server or its
+        connection went) waits to be told again, now as its own turn. ``ids``: only those. True when there was any."""
+        items = [i for i in self.store.find("inbox", session_id=sid)
+                 if i.get("unread") and (ids is None or i["id"] in ids)]
+        for i in items:
+            for p in self.store.find("part", session_id=sid):
+                if i.get("message_id") and p.get("message_id") == i["message_id"]:
+                    self.store.delete("part", p["id"])
+            if i.get("message_id") and self.store.get("message", i["message_id"]):
+                self.store.delete("message", i["message_id"])
+            self.store.update("inbox", i["id"], {"status": "pending", "message_id": None, "unread": None,
+                                                 "in_call": None})
+        return bool(items)
+
+    def news_lost(self, sid: str, result: ToolResult) -> None:
+        """The caller was gone before ``result`` reached it (its connection dropped)."""
+        if self._untold(sid, result.metadata.get("news") or []):
+            self.wake(sid)
+
     def _server_stopping(self) -> bool:
         stop = getattr(self.project.services.get("hub"), "stop_event", None)
         return bool(stop and stop.is_set())
@@ -1044,8 +1102,10 @@ class Runner:
         try:
             await self._run_turn(sid)
         finally:
+            self._untold(sid)  # the turn ended before the model answered a result that carried news
+            turn = self.turns.get(sid)
             if not person:
-                moved = job_news or self._progress_mark(sid) != before
+                moved = job_news or (turn is not None and turn.job_news) or self._progress_mark(sid) != before
                 idle = 0 if moved else idle_limit.idle_turns(self.project, sid) + 1
                 self.store.update("session", sid, {"metadata": {"idle_turns": idle}})
 
@@ -1087,14 +1147,21 @@ class Runner:
         if getattr(provider, "kind", "step") == "agent":
             try:
                 await provider.run_turn(self, turn, agent, ref)
+                self._read_by_engine(turn)
                 # an engine that runs its own loop (Claude Code, Codex) can stop mid-plan the same way: the
                 # reminder goes in as a new message and the engine's session resumes to read it
                 while self._nudge(turn):
                     await provider.run_turn(self, turn, agent, ref)
+                    self._read_by_engine(turn)
             finally:
                 self._end_calls(turn)
             return
         await self._step_loop(turn, provider, agent, ref)
+
+    def _read_by_engine(self, turn: Turn) -> None:
+        """An engine that ended its turn without an error had every call's result."""
+        if (self.store.get("message", turn.message_id or "") or {}).get("finish") != "error":
+            self._read(turn.session_id)
 
     @staticmethod
     def _end_calls(turn: Turn) -> None:
@@ -1137,6 +1204,8 @@ class Runner:
                               tool_choice="none" if last else "auto", max_tokens=min(model.output, 32_000),
                               session=sid)
             calls, finish = await self._one_step(turn, provider, req, agent, ref, model)
+            if finish != "error":
+                self._read(sid)
             if calls:
                 await self._run_calls(turn, agent, calls)
             if not calls and finish == "stop" and not last and self._nudge(turn):
@@ -1292,6 +1361,11 @@ class Runner:
     async def _execute(self, turn: Turn, agent: Any, name: str, args: dict[str, Any], call_id: str,
                        part: dict[str, Any], error: str | None = None,
                        begin: Callable[[], None] | None = None) -> ToolResult:
+        """Run one call, record it on its part, and hand over the job news that came meanwhile with its result."""
+        return self._news(turn, part["id"], await self._call(turn, agent, name, args, call_id, part, error, begin))
+
+    async def _call(self, turn: Turn, agent: Any, name: str, args: dict[str, Any], call_id: str,
+                    part: dict[str, Any], error: str | None, begin: Callable[[], None] | None) -> ToolResult:
         ctx = ToolContext(self.project, turn.session_id, turn.message_id or "", call_id, agent, part_id=part["id"],
                           loop=asyncio.get_running_loop())
         if turn.guard.root is None:
@@ -1323,6 +1397,9 @@ class Runner:
             exited_ok = not (md.get("error") or md.get("exit") or md.get("timed_out"))
             if md.get("error") or (md.get("wall") and not exited_ok):  # a wall: a command that failed on a key
                 note = self._failed(turn, name, args, result.output)
+            elif md.get("waited"):
+                turn.guard.waited()
+                note = None
             else:
                 note = turn.guard.record(name, args, result.output, failed=False)
                 if md.get("wall"):  # a refused key in the output of a command that exited 0: the routes, as a hint
@@ -1401,6 +1478,8 @@ class Runner:
         agent = self.project.services["agents"].get(self.project.session(sid).get("agent"))
         name, args, called, error = self._resolve(name, args)
         part = self._tool_part(turn, name, args, call_id, called)
+        if not turn.calls:  # a call made after the others ended: their results were read
+            self._read(sid)
         said = self._hand_over(sid)
         if said:  # the person wrote since the last call: they come first, and this call has not run
             msg = (f"Not run yet: the person wrote to you: {said}. Answer them now; then make this {name} call again "
@@ -1644,6 +1723,8 @@ def neutral(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif m["role"] == "user":
             out.append({"role": "user", "content": [{"type": "text", "text": "\n".join(texts) or "(empty)"}, *state]})
         elif m["role"] == "synthetic":
+            if m.get("answered_in_turn"):  # it came with a call's result (``Runner._news``), which holds its words
+                continue
             out.append({"role": "user", "content": [{"type": "text", "text":
                         "<system-reminder>\n" + "\n".join(texts) + "\n</system-reminder>"}, *state]})
         elif m["role"] == "assistant" and m.get("agent") != "system":

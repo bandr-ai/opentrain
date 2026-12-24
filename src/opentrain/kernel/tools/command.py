@@ -275,14 +275,23 @@ def _launch(command: str | None) -> tuple[str, list[str]] | None:
     return None
 
 
+def attached_modal(command: str | None) -> bool:
+    """Whether ``command`` starts a Modal app that lives only as long as its local client (``modal run`` without
+    ``--detach``)."""
+    found = _launch(command)
+    return bool(found) and found[0] == "modal run" and not {"--detach", "-d"} & set(found[1])
+
+
+ATTACHED = (" This `modal run` is attached: if this machine's connection to Modal drops, Modal stops the app and what "
+            "it has not saved is lost. With `--detach` (and a cancel_command) the app goes on without this machine; "
+            "results written as each batch finishes survive either way.")
+"""Said at the launch, when it can still be changed for nothing."""
+
+
 def leaves_remote(command: str | None) -> bool:
     """Whether ``command`` starts provider work that outlives its own process: stopping the local process does
     not stop it, so only a ``cancel_command`` can. An attached ``modal run`` stops its app when it exits."""
-    found = _launch(command)
-    if not found:
-        return False
-    launch, argv = found
-    return not (launch == "modal run" and not {"--detach", "-d"} & set(argv))
+    return _launch(command) is not None and not attached_modal(command)
 
 
 def cancel_remote(cancel_command: str | None, cwd: Path, log: Callable[[str], None]) -> None:
@@ -395,6 +404,9 @@ def _seen_alive(j: dict[str, Any], log_mtime: float) -> tuple[float, str]:
 WROTE_EVERY = 30.0
 """Seconds between looks at the files a running job writes."""
 
+VOLUME_EVERY = 300.0
+"""Seconds between looks at the files a job on Modal has saved to its volume folder (a free listing)."""
+
 
 def _size(path: Path) -> int:
     try:
@@ -403,33 +415,16 @@ def _size(path: Path) -> int:
         return 0
 
 
-def _wrote(out: Path, log_file: Path | None, seen: dict[str, float], limit: int = 2000) -> bool:
-    """Whether the job's output folder or its log file changed since the last look (at most every
-    ``WROTE_EVERY`` seconds, and at most ``limit`` files read). ``seen`` keeps the last look and the newest time."""
-    now = time.time()
-    if now - seen.get("looked", 0.0) < WROTE_EVERY:
-        return False
-    seen["looked"] = now
-    newest, n = 0.0, 0
-    for path in [p for p in (log_file,) if p is not None] + [out]:
-        try:
-            if path.is_file():
-                newest = max(newest, path.stat().st_mtime)
-                continue
-            for root, _dirs, files in os.walk(path):
-                for f in files:
-                    n += 1
-                    if n > limit:
-                        break
-                    try:
-                        newest = max(newest, os.stat(os.path.join(root, f)).st_mtime)
-                    except OSError:
-                        pass
-        except OSError:
-            continue
-    moved = "newest" in seen and newest > seen["newest"]
-    seen["newest"] = max(newest, seen.get("newest", 0.0))
-    return moved
+def _outputs(job: JobContext, key: str | None, local_out: Path | None, log_file: Path | None = None) -> Any:
+    """What looks at a running job's saves (``job_facts.Outputs``): the volume folder of an OpenTrain Modal job
+    (``key``), else its local output folder; None for a process OpenTrain did not start, which was never given one."""
+    from opentrain.kernel import managed_job as mj
+    from opentrain.kernel.job_facts import Outputs, folder_now
+
+    if key:
+        return Outputs(job, lambda: mj.saved_now(key), VOLUME_EVERY, first=VOLUME_EVERY,
+                       apart=True)
+    return Outputs(job, (lambda: folder_now(local_out)) if local_out is not None else None, WROTE_EVERY, log_file)
 
 
 def _remote_up(job: JobContext, apps: str, seconds: float, cancel_command: str | None) -> None:
@@ -602,7 +597,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         # with cost_command the biller's own figure is shown instead
         stop_meter = job.meter(_so_far) if (usd_per_hour or watch is not None) and not cost_command \
             else (lambda: None)
-        wrote: dict[str, float] = {}
+        outputs = _outputs(job, key if managed else None, local_out if command else None, log_file)
 
         def _cancel(pid: int, group: bool) -> None:
             try:
@@ -617,8 +612,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             _bill()
             if watch is not None:
                 watch.check()
-            if _wrote(local_out, log_file, wrote):
-                job.touch()  # a save or a file it writes is the job moving, with or without output
+            outputs.check()
             if done_at is None:  # once the command finished, it is not running late: what it left up is said apart
                 _late(job, expected_minutes, time.time() - t0, paid)
             if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
@@ -808,6 +802,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                            + "; the result is in job_status `kernels` (kernels: \"off\" skips this).")
     elif kspec:
         started.output += f" {mj.kernels_line(kspec)}"
+    if attached_modal(command):
+        started.output += ATTACHED
     if missing := unsafe_image(command, cwd):
         started.output += " " + missing
     if paid and (builtin := builtin_note(ctx)):
@@ -1257,12 +1253,14 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         looked = 0.0  # it may have stopped on the provider while the server was down: the first look says
         from opentrain.kernel.metering import Meter
 
+        outputs = _outputs(job, None, Path(j["outputs"]) if j.get("outputs") and j.get("command") else None, log_file)
         meter = Meter(j.get("modal_apps") or [])  # its apps' containers still up, from the start Modal gives each
         stop_meter = _meter_again(job, j, workdir, lambda: meter.reading() if meter.apps else None)
         sampled = 0.0
         try:
             while up() or holding:
                 job.follow_point()
+                outputs.check()
                 out_pos = read_new(out_file, out_pos, _line) if out_file else out_pos
                 if out_file and time.time() - out_saved >= 5:
                     out_saved = time.time()
@@ -1340,11 +1338,12 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
 
 
 def app_logs(app_id: str) -> subprocess.Popen:
-    """``modal app logs <app> --timestamps``: the app's own output (a free call), each line prefixed with the time
-    Modal logged it, as a process to read lines from. Modal sends the app's earlier lines too (``LogCursor``)."""
+    """``modal app logs <app> -f --timestamps``: the app's own output (a free call), each line prefixed with the time
+    Modal logged it, as a process to read lines from until the app stops. Without ``-f`` it prints what is there and
+    exits; without ``-u`` its lines wait in a buffer. Modal sends the app's earlier lines too (``LogCursor``)."""
     import sys
 
-    return subprocess.Popen([sys.executable, "-m", "modal", "app", "logs", app_id, "--timestamps"],
+    return subprocess.Popen([sys.executable, "-u", "-m", "modal", "app", "logs", app_id, "-f", "--timestamps"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                             start_new_session=True)
 
@@ -1434,12 +1433,14 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
 
     def work(job: JobContext) -> Any:
         prog = _Progress(job, workdir, None, None, None).follow(usd_per_hour=per_hour)
+        outputs = _outputs(job, key, None)
 
         def line(text: str) -> None:
             job.log(text)
             prog.line(text)
 
         def each() -> None:
+            outputs.check()
             if deadline and time.time() >= float(deadline) and not job.cancel_event.is_set():
                 # also when it passed while the server was down: the first look stops it
                 job.stop(f"stopped at its timeout {where(j)}.")

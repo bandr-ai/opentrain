@@ -9,7 +9,8 @@ asks the provider by that ref:
   (``launch_file``). Its output goes to a file, never a pipe into the server, so a server that dies cannot kill it;
 - ``state(ref)``: ``running``, ``stopped`` (with what it left: its exit record) or ``unknown`` (the provider
   could not be asked), with when it was asked;
-- ``logs(ref)``: the provider's own log stream, as a process to read lines from (None when there is none);
+- ``logs(ref)``: the provider's own log stream, as a process to read lines from for as long as the work runs (None
+  when there is none). It may end early (a dropped connection): ``LogStream`` opens it again;
 - ``stop(ref)``: the provider's stop.
 
 ``follow`` is the one follower, used right after the launch and again by a server that starts while the work
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import re
 import subprocess
 import threading
@@ -32,8 +34,13 @@ from typing import Any, Protocol
 
 from opentrain.kernel.jobs import JobCancelled, JobContext
 
+log = logging.getLogger("opentrain.remote")
+
 POLL = 60.0
 """Seconds between looks at the provider's state (free calls)."""
+
+DRAIN = 10.0
+"""Seconds the log stream gets to hand over its last lines once the work stopped: how it ended is in them."""
 
 
 @dataclass
@@ -178,34 +185,109 @@ _STAMP = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:[+-]\d\d:\d\d)?) (.*)$"
 
 
 class LogCursor:
-    """How far a provider's log of one app was read: the time Modal logged the last line read (``at``) and how many
+    """How far a provider's log of one app was read: the latest time Modal gave a line read (``at``) and how many
     lines at that time were read (``n``). Following the app again (after a server restart) Modal sends its earlier
-    lines too; a line logged before the cursor, or one of the first ``n`` at its time, was read already and is
-    skipped, so its metrics and steps are not counted twice. Lines are told apart by Modal's time and order, never by
-    their text (a training log repeats lines). A line with no time passes."""
+    lines too; a line logged before where the cursor started, or one of the first ``n`` at that time, was read already
+    and is skipped (only against the start: within one stream a line may come a second behind another, stderr after
+    stdout, and is new), so its metrics and steps are not counted twice. Lines are told apart by Modal's time and order, never by
+    their text (a training log repeats lines). A line with no time goes with the line before it; before any line
+    with a time (``stamped`` false), it is the log client's own words (its banner, an error of its own)."""
 
     def __init__(self, at: float, n: int = 0):
-        self.at, self.n, self._k = float(at), int(n), 0
+        self.at, self.n = self._from, self._seen = float(at), int(n)
+        self._k = 0
+        self.stamped, self._skipping = False, False
 
     def take(self, raw: str) -> str | None:
         """The line without Modal's time, or None when it was read before."""
         m = _STAMP.match(raw)
         if not m:
-            return raw
+            return None if self._skipping else raw
         try:
             ts = dt.datetime.fromisoformat(m.group(1)).timestamp()
         except ValueError:
             return raw
-        if ts < self.at:
+        self.stamped = self._skipping = True
+        if ts < self._from:
             return None
-        if ts == self.at:
+        if ts == self._from:
             self._k += 1
-            if self._k <= self.n:
+            if self._k <= self._seen:
                 return None
-            self.n = self._k
-        else:
-            self.at, self.n, self._k = ts, 1, 1
+        if ts > self.at:
+            self.at, self.n = ts, 1
+        elif ts == self.at:
+            self.n += 1
+        self._skipping = False
         return m.group(2)
+
+
+class LogStream:
+    """The provider's log of one job's work, read into ``on_line`` for as long as the work runs. ``keep`` opens it,
+    and opens it again when it ended while the work goes on (a dropped connection, a client that printed what there
+    was and exited); how far it was read is kept on the job (``log_cursor``), so nothing is read twice, by this
+    server or the next. ``end`` gives it ``drain`` seconds to hand over the last lines, then stops it."""
+
+    def __init__(self, job: JobContext, remote: Remote, ref: dict[str, Any], on_line: Callable[[str], None],
+                 read_to: float = 0.0):
+        self.job, self.remote, self.ref, self.on_line = job, remote, ref, on_line
+        cur = (job.jobs.store.get("job", job.job_id) or {}).get("log_cursor") or {}
+        app = ref.get("app_id")
+        self.read = (cur["at"], cur.get("n", 0)) if app and cur.get("app") == app else (read_to, 0)
+        self._saved = self.read
+        self._said: set[str] = set()  # the log client's own words, each noted once however often it is opened
+        self.proc: subprocess.Popen | None = None
+        self.thread: threading.Thread | None = None
+
+    def keep(self) -> None:
+        if self.thread is not None and self.thread.is_alive():
+            return
+        self.proc = self.remote.logs(self.ref)
+        if self.proc is not None:
+            self.thread = threading.Thread(target=self._pump, args=(self.proc,), daemon=True)
+            self.thread.start()
+
+    def _pump(self, proc: subprocess.Popen) -> None:
+        assert proc.stdout is not None
+        cursor = LogCursor(*self.read)
+        for raw in proc.stdout:
+            text = cursor.take(raw.decode(errors="replace").rstrip("\n") if isinstance(raw, bytes)
+                               else str(raw).rstrip("\n"))
+            if text is None:
+                continue
+            if cursor.stamped:
+                self.read = (cursor.at, cursor.n)
+                try:
+                    self.on_line(text)
+                except Exception:  # noqa: BLE001 - one line that cannot be read never hides the ones after it
+                    log.exception("a log line of job %s could not be taken in", self.job.job_id)
+            elif text.strip() and text not in self._said:  # not the job's output, so not a sign that it moves
+                self._said.add(text)
+                self.job.log(f"{self.remote.provider}'s log client: {text}", own=True)
+        proc.wait()
+
+    def save(self) -> None:
+        """Keep how far the log was read on the job (called about once a second, not once a line)."""
+        if (read := self.read) != self._saved:
+            self._saved = read
+            self.job.note(log_cursor={"app": self.ref.get("app_id"), "at": read[0], "n": read[1]})
+
+    def end(self, drain: float = 0.0) -> None:
+        if drain:
+            try:
+                self.keep()  # it may have dropped since the last look: what came after is still to be read
+            except OSError:
+                pass
+        if self.thread is not None and drain:
+            self.thread.join(drain)
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+            except OSError:
+                pass
+        if self.thread is not None:
+            self.thread.join(2)  # nothing is written to the job's log after its end
+        self.save()
 
 
 # ---------------------------------------------------------------------------------------------------- the follower
@@ -219,25 +301,18 @@ def follow(job: JobContext, remote: Remote, ref: dict[str, Any], *, on_line: Cal
     late notes, a timeout's ``job.stop``). A cancel (or a timeout) runs ``on_cancel`` (default: the provider's own
     stop) and ends the job cancelled. The server shutting down parks here (``JobContext.park``): the work runs on.
     Returns the look that saw it stopped."""
-    logs: subprocess.Popen | None = None
+    stream = LogStream(job, remote, ref, on_line, read_to)
     looked = 0.0
     seen = Seen("unknown")
-
-    def pump(proc: subprocess.Popen) -> None:
-        assert proc.stdout is not None
-        app = ref.get("app_id")
-        cur = (job.jobs.store.get("job", job.job_id) or {}).get("log_cursor") or {}
-        cursor = LogCursor(cur["at"], cur.get("n", 0)) if app and cur.get("app") == app else LogCursor(read_to)
-        for raw in proc.stdout:
-            text = cursor.take(raw.decode(errors="replace").rstrip("\n") if isinstance(raw, bytes)
-                               else str(raw).rstrip("\n"))
-            if text is None:
-                continue
-            on_line(text)
-            job.note(log_cursor={"app": app, "at": cursor.at, "n": cursor.n})
+    drain = 0.0
 
     try:
         while True:
+            if job.detach_event.is_set():  # the server is going away: its log client goes with it, the work stays
+                try:
+                    stream.end()
+                except Exception:  # noqa: BLE001 - a closing store: the next server reads a second of lines again
+                    pass
             job.follow_point()
             if job.cancel_event.is_set():
                 if on_cancel is not None:
@@ -249,6 +324,7 @@ def follow(job: JobContext, remote: Remote, ref: dict[str, Any], *, on_line: Cal
                             own=True)
                 raise JobCancelled()
             tick()
+            stream.save()
             if time.time() - looked >= poll:
                 looked = time.time()
                 seen = remote.state(ref)
@@ -256,16 +332,11 @@ def follow(job: JobContext, remote: Remote, ref: dict[str, Any], *, on_line: Cal
                                                              **({"app": ref["app_id"]} if ref.get("app_id") else {})})
                 if seen.state == "stopped":
                     job.log(f"{remote.provider} says the work stopped: {seen.said}", own=True)
+                    drain = DRAIN
                     break
-                if logs is None and seen.state == "running":
-                    logs = remote.logs(ref)
-                    if logs is not None:
-                        threading.Thread(target=pump, args=(logs,), daemon=True).start()
+                if seen.state == "running":
+                    stream.keep()
             time.sleep(sleep)
     finally:
-        if logs is not None and logs.poll() is None:
-            try:
-                logs.terminate()
-            except OSError:
-                pass
+        stream.end(drain)
     return seen

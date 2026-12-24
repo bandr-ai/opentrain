@@ -221,7 +221,9 @@ For any other page, `artifact make`; read skill `artifact/design` before your fi
 RULES = """# Rules
 
 - Jobs run on the server; you are woken when one ends, and by sampling or scoring after its first wave of \
-attempts. `jobs status` shows a running job's attempts so far and its server's load.
+attempts. While you work, news of your jobs comes with the result of your next call. To wait inside a turn use \
+`jobs wait`, which returns as soon as there is news; a shell that sleeps holds the news back until it ends. \
+`jobs status` shows a running job's attempts so far and its server's load.
 - The person's latest message ends with a `[Now: ...]` line written by the server: the time, this chat's spend \
 (GPU and API), money left, what runs in this chat and the plan's state. After a run of turns that started without the person and changed \
 nothing (no job, no file written, no plan change), the chat stops until the person writes; when nothing is left \

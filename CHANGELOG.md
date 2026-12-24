@@ -6,6 +6,20 @@ says so here.
 
 ## [Unreleased]
 
+### The agent sees what its jobs print, save and report while it can still act on it
+- A Modal job's log is followed for as long as the job runs. Before, it was read once, seconds after the start, so
+  metrics, progress and errors of a long job never showed until it ended. A stream that drops is opened again, no line
+  is read twice, and the last lines (how it ended) are read before the log is closed.
+- News of a job (it ended, runs late, costs more, went quiet) comes with the result of the agent's next call instead of
+  waiting for its turn to end. Nothing running is cut short. `jobs wait` works inside a turn and returns as soon as
+  there is news or you write; a sleeping shell held both back.
+- `jobs status` and every such alert say what the job has saved so far: files in its output folder, their size and when
+  they last changed (read from the volume for a job on Modal). A paid job with nothing there after 20 minutes is said
+  once, to you and the agent; it is never stopped for it. An attached `modal run` says at launch that its app ends, and
+  what it has not saved is lost, when this machine's connection drops.
+- One plan step can hold several jobs at once: naming a step whose job still runs adds another beside it instead of
+  being refused, and their cost counts together against the step. The same call sent twice still starts one job.
+
 ### Training runs on the built-in trainer by default
 - A plan step that trains with a script is planned as a `run dataset` step when the built-in trainer has its method,
   and the agent is told. `script_why` on the step (what the trainer cannot do) keeps the script. Before, a note about

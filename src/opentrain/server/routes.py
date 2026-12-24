@@ -165,6 +165,8 @@ async def tool_call(request: web.Request):
                                          b.get("call_id") or "", _repeat_id(b))
     except Exception as exc:  # noqa: BLE001 - a slash command's failure is shown to the person, not raised
         return ok({"output": str(exc), "is_error": True})
+    if request.transport is None or request.transport.is_closing():  # nobody is there to read it
+        r.news_lost(request.match_info["sid"], res)
     from opentrain.kernel import images
 
     img = images.payload(res.metadata)

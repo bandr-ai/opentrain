@@ -1,0 +1,463 @@
+"""What a running job prints, saves and reports reaches the agent while it can still act on it.
+
+Round 10 of the open benchmark: of 11 Modal jobs that ran over 20 minutes, 6 never had a log line read and 5
+stopped 8 to 22 s after their start (``modal app logs`` without ``-f`` prints what is there and exits); alerts waited
+up to 54 minutes for a turn to end; and $12.56 of generated rows was lost with a client whose results were only in
+its memory, after an alert that could not say so."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import subprocess
+import time
+from types import SimpleNamespace
+
+import pytest
+from harness import told
+
+from opentrain.kernel import failures, job_facts, plan, remote
+from opentrain.kernel import managed_job as mj
+from opentrain.kernel.jobs import Jobs
+from opentrain.kernel.project import Project
+from opentrain.kernel.tools import command
+from opentrain.kernel.tools.command import job_command
+
+
+@pytest.fixture
+def env(tmp_path):
+    project = Project(tmp_path, state=tmp_path / "state")
+    sid = project.create_session()["id"]
+    said: list[str] = []
+    project.services["runner"] = SimpleNamespace(prompt=lambda s, text, **k: said.append(text))
+    jobs = Jobs(project)
+    project.services["jobs"] = jobs
+    plan.set_plan(project, sid, "x", [{"kind": "command", "label": "s", "estimate_usd": 5.0}])
+    plan.approve(project, sid)
+    ctx = SimpleNamespace(project=project, session_id=sid, agent=SimpleNamespace(name="train"))
+    yield SimpleNamespace(project=project, jobs=jobs, ctx=ctx, told=said, dir=tmp_path, sid=sid)
+    jobs.close()
+
+
+def _until(ok, timeout=20.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if got := ok():
+            return got
+        time.sleep(0.05)
+    raise AssertionError("did not happen in time")
+
+
+# ------------------------------------------------------------------ logs
+
+
+class _App:
+    """A provider whose log client prints what the app logged so far and exits, as a dropped stream does."""
+
+    provider, launch_file = "modal", "launch.json"
+
+    def __init__(self, path, stops_after: float, hold: str = ""):
+        self.path, self.t0, self.stops_after, self.hold, self.opened = path, time.time(), stops_after, hold, 0
+
+    def state(self, ref):
+        return remote.Seen("stopped" if time.time() - self.t0 > self.stops_after else "running", said="as asked")
+
+    def logs(self, ref):
+        self.opened += 1
+        return subprocess.Popen(["bash", "-c", f"echo 'Following logs for ap-1'; cat {self.path}{self.hold}"],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+
+def _stamp(text: str, at: float) -> str:
+    return f"{dt.datetime.fromtimestamp(at).astimezone().isoformat(sep=' ', timespec='seconds')} {text}\n"
+
+
+def _follow(env, app, **kw):
+    got: list[str] = []
+
+    def work(job):
+        def line(text):
+            job.log(text)
+            got.append(text)
+
+        remote.follow(job, app, {"provider": "modal", "app_id": "ap-1"}, on_line=line, tick=lambda: None, poll=0.2,
+                      sleep=0.05, **kw)
+
+    jid = env.jobs.start_local(env.sid, "command", "t", work)["id"]
+    return jid, got
+
+
+def test_a_log_stream_that_ends_while_the_work_runs_is_opened_again_and_no_line_is_read_twice(env):
+    path, t = env.dir / "app.log", time.time()
+    path.write_text(_stamp("starting", t))
+    app = _App(path, stops_after=1.5)
+    jid, got = _follow(env, app)
+    _until(lambda: got)
+    with open(path, "a") as f:
+        f.write(_stamp("OPENTRAIN_METRIC step=10 total=20", t + 1) + _stamp("same text", t + 2)
+                + _stamp("same text", t + 2))
+    _until(lambda: env.jobs.get(jid)["state"] == "succeeded")
+    assert got == ["starting", "OPENTRAIN_METRIC step=10 total=20", "same text", "same text"]
+    assert app.opened > 1
+    log = env.jobs.logs(jid)
+    assert sum("Following logs" in ln for ln in log) == 1  # the client's own words: once, and not the job's output
+    assert not any(ln.startswith("Following") for ln in log)
+    assert env.jobs.get(jid)["log_cursor"]["n"] == 2
+
+
+def test_the_last_lines_of_work_that_stopped_are_read_before_its_log_client_is_ended(env):
+    path = env.dir / "app.log"
+    path.write_text("")
+    late = f"; sleep 1; printf '%s' '{_stamp('ValueError: the reason it died', time.time())}'"
+    jid, got = _follow(env, _App(path, stops_after=0.5, hold=late))
+    _until(lambda: env.jobs.get(jid)["state"] == "succeeded")
+    assert got == ["ValueError: the reason it died"]
+
+
+def test_modals_log_is_followed_not_printed_once(monkeypatch):
+    ran = []
+    monkeypatch.setattr(command.subprocess, "Popen", lambda argv, **k: ran.append(argv))
+    command.app_logs("ap-1")
+    assert "-f" in ran[0] and "--timestamps" in ran[0] and "-u" in ran[0][:2]
+
+
+def test_a_line_a_second_behind_another_is_new_and_one_that_cannot_be_taken_in_hides_nothing(env):
+    path, t = env.dir / "app.log", time.time()
+    path.write_text(_stamp("step 1", t + 1) + _stamp("Traceback (most recent call last):", t) + "  File x\n"
+                    + _stamp("bad", t + 2) + _stamp("after", t + 3))
+    got = []
+
+    def work(job):
+        def line(text):
+            got.append(text)
+            if text == "bad":
+                raise OverflowError("cannot convert float infinity to integer")
+
+        remote.follow(job, _App(path, stops_after=1), {"provider": "modal", "app_id": "ap-1"}, on_line=line,
+                      tick=lambda: None, poll=0.2, sleep=0.05)
+
+    jid = env.jobs.start_local(env.sid, "command", "t", work)["id"]
+    _until(lambda: env.jobs.get(jid)["state"] == "succeeded")
+    assert got == ["step 1", "Traceback (most recent call last):", "  File x", "bad", "after"]
+
+
+def test_a_log_client_that_crashed_is_not_a_job_that_crashed():
+    lines = ["step 1/1", *(f"{failures.OWN}modal's log client: {x}" for x in (
+        "Traceback (most recent call last):", '  File "x.py", line 1, in <module>', "ConnectionError: no route"))]
+    assert failures.crash_in_log(lines) is None and failures.last_traceback(lines) == []
+    assert failures.crash_in_log([*lines, "Traceback (most recent call last):", "ValueError: bad"]) == "ValueError: bad"
+
+
+def test_the_log_client_ends_with_the_server_and_the_work_goes_on(env):
+    path = env.dir / "app.log"
+    path.write_text(_stamp("starting", time.time()))
+    app = _App(path, stops_after=60, hold="; exec sleep 60")
+    opened, logs = [], app.logs
+    app.logs = lambda ref: opened.append(logs(ref)) or opened[-1]
+    jid, got = _follow(env, app)
+    _until(lambda: got)
+    env.jobs.close()
+    _until(lambda: opened[0].poll() is not None, 5)
+    assert env.jobs.get(jid)["state"] == "running"
+
+
+# ------------------------------------------------------------------ saves
+
+
+def test_a_paid_job_with_an_empty_output_folder_is_told_once_with_where_files_did_change(env, monkeypatch):
+    monkeypatch.setattr(command, "WROTE_EVERY", 0.1)
+    monkeypatch.setattr(failures, "UNSAVED_MINUTES", 0.05)
+    env.jobs.watch_every = 0.2
+    (env.dir / "gen").mkdir()
+    r = job_command(env.ctx, title="gen", cost_usd=1, usd_per_hour=1, expected_minutes=5,
+                    command="sleep 0.2; echo '{}' > gen/rows.jsonl; sleep 7")
+    said = told(env, "output folder ($OT_OUT) is empty")
+    assert "held 0 files" in said and "gen/rows.jsonl" in said and "edits and other jobs" in said
+    jid = r.metadata["job_id"]
+    _until(lambda: env.jobs.get(jid)["state"] == "succeeded")
+    assert sum("is empty" in t and "still running" in t for t in env.told) == 1
+
+
+def test_a_job_that_saved_is_not_told_it_did_not_and_an_unread_folder_is_not_an_empty_one():
+    j = {"estimate_usd": 1.0, "time": {"started": 0.0}}
+    now = failures.UNSAVED_MINUTES * 60 + 1
+    kinds = [[w["kind"] for w in failures.unsaved({**j, "outputs_seen": seen}, now)]
+             for seen in ({"files": 0}, {"files": 2}, {"error": "NotFoundError"}, {})]
+    assert kinds == [["nothing_saved"], [], [], []]
+    assert not failures.unsaved({"time": {"started": 0.0}, "outputs_seen": {"files": 0}}, now)  # nothing bills it
+
+
+def test_a_modal_jobs_saves_are_read_from_its_volume_and_a_failed_look_is_neither_kept_nor_read_as_empty(
+        env, monkeypatch):
+    """On the real store, which merges: an early failed look stayed on the record beside every good one after it."""
+    files = None
+
+    def listing(path):
+        if files is None:
+            raise OSError("no such folder")
+        return list(files)
+
+    monkeypatch.setattr(mj, "_vol_files", listing)
+    monkeypatch.setattr(command, "VOLUME_EVERY", 0.0)
+    jid = env.project.store.create("job", {"estimate_usd": 1.0, "entry": "python t.py", "workdir": "/", "state":
+                                           "running", "time": {"started": 1.0}})["id"]
+    touched = []
+    looks = command._outputs(SimpleNamespace(
+        touch=lambda: touched.append(1), note=lambda **f: env.project.store.update("job", jid, f)), "k1", None)
+
+    def look():
+        looks.check()
+        looks.thread.join()
+        j = env.project.store.get("job", jid)
+        return j["outputs_seen"], job_facts.saved_line(j), bool(failures.unsaved(j, time.time()))
+
+    seen, line, empty = look()
+    assert seen.get("files") is None and "not known" in line and not empty
+    files = [("jobs/k1/opentrain_starts.json", 9, 50.0)]  # OpenTrain's own files are not the job's
+    seen, line, empty = look()
+    assert seen["files"] == 0 and not seen.get("error") and empty and not touched
+    saved = time.time() - 600
+    files.append(("jobs/k1/step-10/adapter.safetensors", 1 << 20, saved))
+    seen, line, empty = look()
+    assert not empty and touched and "1 file, 1.0 MB, last changed" in line and "(10 min ago)" in line
+    files[-1] = (files[-1][0], 1 << 20, saved + 300)  # saved again at the same size
+    look()
+    assert len(touched) == 2
+    files = None
+    seen, line, empty = look()
+    assert seen.get("files") is None and "not known" in line and not empty
+
+
+def test_a_folder_on_the_volume_is_not_a_saved_file(monkeypatch):
+    modal = pytest.importorskip("modal")
+    from modal.volume import FileEntry, FileEntryType
+
+    entries = [FileEntry("jobs/k1/checkpoints", FileEntryType.DIRECTORY, 5, 0),
+               FileEntry("jobs/k1/a.jsonl", FileEntryType.FILE, 7, 3)]
+    monkeypatch.setattr(modal.Volume, "from_name", staticmethod(
+        lambda name: SimpleNamespace(listdir=lambda path, recursive: entries)))
+    assert mj._vol_list("jobs/k1") == [("jobs/k1/checkpoints", 0, True), ("jobs/k1/a.jsonl", 3, False)]
+    assert mj.saved_now("k1")["files"] == 1
+    entries.pop()
+    assert mj.saved_now("k1")["files"] == 0
+
+
+def test_an_attached_modal_run_says_at_launch_what_a_dropped_connection_loses():
+    assert command.attached_modal("modal run gen.py") and not command.leaves_remote("modal run gen.py")
+    assert not command.attached_modal("modal run --detach gen.py") and command.leaves_remote("modal run -d gen.py")
+    assert not command.attached_modal("python gen.py") and not command.leaves_remote("python gen.py")
+
+
+# ------------------------------------------------------------------ news reaches a busy agent
+
+
+class _Busy:
+    """An agent provider in one long turn: a call during which a job has news, then another call."""
+
+    kind = "agent"
+    results: list = []
+    turns = 0
+
+    async def run_turn(self, runner, turn, agent, ref):
+        type(self).turns += 1
+        msg = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "agent": agent.name,
+                                              "model": ref, "time": {"created": time.time()},
+                                              "tokens": {"input": 0, "output": 0}, "cost": 0.0})
+        turn.message_id = msg["id"]
+        sid = turn.session_id
+        asyncio.get_running_loop().call_later(0.3, lambda: runner.prompt(
+            sid, "Job job_1 is still running but: it is empty", delivery="queue", synthetic=True, in_call=True))
+        for i, cmd in enumerate(("sleep 1; echo slept", "echo next")):
+            self.results.append(await runner.external_tool_call(sid, "shell", {"command": cmd}, f"c{i}"))
+        runner.store.update("message", msg["id"], {"finish": "stop", "time": {"completed": time.time()}})
+
+
+@pytest.fixture
+def busy(live, monkeypatch):
+    from opentrain.kernel import engines
+
+    _Busy.results, _Busy.turns = [], 0
+    real = engines.get
+    monkeypatch.setattr(engines, "get", lambda ref: _Busy() if ref == "fake/busy" else real(ref))
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "fake/busy", "agent": "train"})
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    return SimpleNamespace(c=c, sid=s["id"], runner=live.hub.project(live.proj).services["runner"])
+
+
+def test_job_news_comes_with_the_call_that_was_running_and_cuts_nothing_short(busy):
+    first, second = _Busy.results
+    assert "slept" in first.output and "News of this chat's jobs" in first.output and "it is empty" in first.output
+    assert "News" not in second.output
+    assert _Busy.turns == 1  # no turn started later to say it again
+    msgs = busy.c.get(f"/api/session/{busy.sid}/message")
+    line = [m for m in msgs if m["role"] == "synthetic"]
+    assert len(line) == 1 and line[0]["answered_in_turn"]  # the person still sees it in the chat
+    from opentrain.kernel.loop import neutral
+
+    assert json.dumps(neutral(msgs)).count("it is empty") == 1  # once in the history, in the call's result
+
+
+def test_news_whose_caller_was_gone_is_told_again(busy):
+    busy.runner.wake = lambda sid: None
+    item = _Busy.results[0].metadata["news"][0]
+    busy.runner.news_lost(busy.sid, _Busy.results[0])
+    assert not busy.runner._pending(busy.sid)  # the agent answered that result: it had the news
+    busy.runner.store.update("inbox", item, {"unread": True})
+    busy.runner.news_lost(busy.sid, _Busy.results[0])
+    waiting = busy.runner._pending(busy.sid)
+    assert [i["text"] for i in waiting] == ["Job job_1 is still running but: it is empty"]
+    assert not [m for m in busy.c.get(f"/api/session/{busy.sid}/message") if m["role"] == "synthetic"]
+
+
+def test_news_that_came_with_the_last_call_before_the_model_failed_is_told_in_a_turn_of_its_own(live):
+    from opentrain.kernel.engines.scripted import ScriptedProvider
+    from opentrain.kernel.llm import Finish
+
+    prov = ScriptedProvider.register("dies", [[{"tool": "shell", "input": {"command": "sleep 1"}}]])
+    stream = prov.stream
+
+    async def fails_once(req):
+        if len(prov.requests) == 1:
+            prov.requests.append(req)
+            yield Finish("error", "the model refused this request")
+            return
+        async for ev in stream(req):
+            yield ev
+
+    prov.stream = fails_once
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "scripted/dies", "agent": "train"})
+    runner = live.hub.project(live.proj).services["runner"]
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
+    _until(lambda: any(p["type"] == "tool" for m in c.get(f"/api/session/{s['id']}/message") for p in m["parts"]))
+    runner.prompt(s["id"], "Job job_1 succeeded", delivery="queue", synthetic=True, job_news=True, in_call=True)
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    assert len(prov.requests) == 3  # the call, the failure, and a new turn that starts with the news
+    said = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"]
+    assert len(said) == 1 and not said[0].get("answered_in_turn")
+    assert not runner._pending(s["id"])
+
+
+class _Holds:
+    """An agent provider whose turn stays open while its calls come in over HTTP, as the MCP bridge makes them."""
+
+    kind = "agent"
+
+    async def run_turn(self, runner, turn, agent, ref):
+        msg = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "agent": agent.name,
+                                              "model": ref, "time": {"created": time.time()},
+                                              "tokens": {"input": 0, "output": 0}, "cost": 0.0})
+        turn.message_id = msg["id"]
+        await asyncio.sleep(3)
+        runner.store.update("message", msg["id"], {"finish": "stop", "time": {"completed": time.time()}})
+
+
+def test_a_caller_that_hung_up_before_its_result_did_not_have_the_news(live, monkeypatch):
+    from opentrain.kernel import engines
+
+    real = engines.get
+    monkeypatch.setattr(engines, "get", lambda ref: _Holds() if ref == "fake/holds" else real(ref))
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "fake/holds", "agent": "train"})["id"]
+    runner = live.hub.project(live.proj).services["runner"]
+    c.post(f"/api/session/{sid}/prompt", {"text": "go"})
+    _until(lambda: (t := runner.turns.get(sid)) and t.message_id)
+    monkeypatch.setattr(runner, "wake", lambda s: None)
+    runner.prompt(sid, "Job job_1 succeeded", delivery="queue", synthetic=True, in_call=True)
+    with pytest.raises(OSError):
+        c.request("POST", f"/api/session/{sid}/tool-call", {"name": "shell", "input": {"command": "sleep 1"},
+                                                             "call_id": "c1"}, timeout=0.3)
+    _until(lambda: any(p.get("tool", {}).get("state") == "completed" for p in runner.store.find("part", session_id=sid)))
+    _until(lambda: [i for i in runner.store.find("inbox", session_id=sid)
+                    if i["text"] == "Job job_1 succeeded" and i["status"] in ("pending", "delivered")
+                    and not i.get("unread") and not i.get("in_call")], 2)
+
+
+def test_waiting_on_a_job_ends_when_the_chat_has_news(env):
+    from opentrain.kernel.tools.train import job_wait
+
+    news = [False]
+    env.project.services["runner"].has_news = lambda sid: news[0]
+    jid = env.jobs.start_local(env.sid, "command", "t", lambda job: job.cancel_event.wait(20))["id"]
+    ctx = SimpleNamespace(project=env.project, session_id=env.sid, abort=asyncio.Event())
+
+    async def go():
+        asyncio.get_running_loop().call_later(0.5, lambda: news.__setitem__(0, True))
+        return await job_wait(ctx, jid, timeout=60)
+
+    t0 = time.time()
+    res = asyncio.run(go())
+    assert time.time() - t0 < 10 and "there is news for you" in json.loads(res.output)["waited"]
+    env.jobs.cancel(jid)
+
+
+def test_waiting_again_and_again_on_a_quiet_job_is_not_going_in_circles():
+    from opentrain.kernel.loop_guard import LoopGuard
+
+    g = LoopGuard()
+    for _ in range(6):
+        assert g.record("job_status", {"job_id": "j"}, "same", False) is None
+        g.waited()
+    assert not g.stop
+
+
+# ------------------------------------------------------------------ a plan step with several jobs
+
+
+def test_a_steps_jobs_that_run_side_by_side_count_what_each_costs_by_now(env):
+    p, sid = env.project, env.sid
+    jobs = []
+    for _ in range(3):
+        step = plan.require(p, sid, "command", prefer="s1", named=True)
+        j = p.store.create("job", {"session_id": sid, "kind": "command", "title": "arm", "state": "running",
+                                   "cost_usd": 0.0})
+        plan.link(p, sid, step, j["id"])
+        jobs.append(j["id"])
+    steps = plan.show(p, sid)["steps"]
+    assert [s.get("of") for s in steps] == [None, "s1", "s1"] and {s["job_id"] for s in steps} == set(jobs)
+    p.store.update("job", jobs[0], {"cost_usd": 7.0})  # after the others had started
+    last = p.store.get("job", jobs[2])
+    assert last["plan_prior_usd"] == 0.0  # what they had cost when it joined
+    now = plan.spend_now(p, last)
+    assert (now["plan_runs"], now["plan_prior_usd"], now["plan_estimate_usd"]) == (3, 7.0, 5.0)
+    p.store.update("job", jobs[2], {"cost_usd": 4.0})
+    env.jobs._warn(jobs[0], p.store.get("job", jobs[0]), {"cost_usd": 7.0}, time.time())  # the first job counts them too
+    env.jobs._warn(jobs[2], p.store.get("job", jobs[2]), {"cost_usd": 4.0}, time.time())
+    assert sum("this planned step has now cost $11.00 over 3 runs" in t for t in env.told) == 1  # said once a step
+
+
+def test_the_same_call_sent_twice_is_not_a_second_arm(env):
+    p, sid = env.project, env.sid
+
+    (env.dir / "t.py").write_text("lr = 1")
+
+    def launch(args, smoke=False):
+        token = plan.CALL.set(plan.Call("job_command", args))
+        try:
+            return plan.require(p, sid, "command", smoke=smoke, prefer="s1", named=True)
+        finally:
+            plan.CALL.reset(token)
+
+    def linked(args, step):
+        token = plan.CALL.set(plan.Call("job_command", args))
+        try:
+            plan.link(p, sid, step, p.store.create("job", {"session_id": sid, "kind": "command", "title": "arm",
+                                                           "state": "running"})["id"])
+        finally:
+            plan.CALL.reset(token)
+
+    a, b = {"command": "python t.py --seed 1"}, {"command": "python t.py --seed 2"}
+    assert launch(a) == "s1"
+    with pytest.raises(plan.PlanError, match="this same call is already starting"):
+        launch(a)
+    linked(a, "s1")
+    with pytest.raises(plan.PlanError, match="this same call already runs as job"):
+        launch(a)
+    with pytest.raises(plan.PlanError, match="this same call already runs as job"):
+        launch(a, smoke=True)
+    assert launch(b) not in ("s1", "")
+    (env.dir / "t.py").write_text("lr = 2")  # the same command, another script: another arm
+    assert launch(a) not in ("s1", "")
