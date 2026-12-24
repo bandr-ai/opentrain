@@ -1068,6 +1068,9 @@ class Runner:
                     self.hold(sid)  # a run that cannot start waits for the person; one under way tries again
             self._close_turn(sid, "error", f"{type(exc).__name__}: {exc}")
         finally:
+            if not self._server_stopping() and (self.project.session(sid).get("metadata") or {}).get("auto_reporting"):
+                # the report's turn was stopped or failed: the chat goes on as any other, with its tools
+                self.store.update("session", sid, {"metadata": {"auto_reporting": None}})
             self.turns.pop(sid, None)
             self._status(sid, "idle")
             self._title(sid)

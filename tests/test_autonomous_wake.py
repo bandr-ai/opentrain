@@ -587,6 +587,36 @@ def test_what_a_crashed_turn_left_in_the_inbox_is_taken_up(live, monkeypatch):
     assert len(ran) > 1 and not p.services["runner"]._pending(s["id"])
 
 
+@pytest.mark.parametrize("how", ["stopped", "crashed"])
+def test_a_final_report_that_never_came_leaves_a_normal_chat(live, monkeypatch, how):
+    """The mark that turns tools off for the report stayed on: `opentrain run` waited for it for good."""
+    c, s = _session(live, f"w60{how}", [], **_timed())
+    p, ran = live.hub.project(live.proj), []
+
+    async def run_turn(runner, turn, agent, ref):
+        import asyncio
+
+        ran.append(1)
+        if how == "crashed":
+            raise ValueError("no")
+        await asyncio.sleep(30)
+
+    _agent_engine(monkeypatch, run_turn)
+    p.store.update("session", s["id"], {"metadata": {"auto_until": 1.0}})
+    p.store.create("message", {"session_id": s["id"], "role": "user", "time": {"created": 1}})
+    r = p.services["runner"]
+    import asyncio
+
+    asyncio.run_coroutine_threadsafe(r.sweep_deadlines(), r.loop).result(20)
+    for _ in range(200):
+        if ran:
+            break
+        time.sleep(0.05)
+    c.post(f"/api/session/{s['id']}/interrupt", {"stop_subagents": True})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    assert ran and "auto_reporting" not in p.session(s["id"])["metadata"]
+
+
 def test_writing_resumes_a_run_the_person_had_ended(live, monkeypatch):
     monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
     turns = [[{"tool": "plan_end", "input": {"reason": "they said to hold", "person_asked": True}}], ["Holding."]]
