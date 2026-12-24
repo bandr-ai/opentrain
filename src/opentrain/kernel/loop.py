@@ -312,6 +312,11 @@ class Runner:
         from opentrain.app import artifacts
         from opentrain.kernel import autonomy
 
+        for s in self.store.find("session"):
+            try:
+                self._resume_end(s, s["id"] in cut)
+            except Exception:  # noqa: BLE001 - one chat's record never keeps the others from being taken up
+                log.exception("end of the timed run in %s", s["id"])
         pages: list[dict[str, Any]] | None = None
         for sid in cut:
             try:
@@ -325,14 +330,6 @@ class Runner:
                 self.store.create("inbox", {"session_id": sid, "text": self.restarted(sid), "delivery": "queue",
                                             "status": "pending", "synthetic": True, "files": [],
                                             "time": {"created": _now()}})
-        for s in self.store.find("session"):  # a timed run the restart caught at its end
-            meta = s.get("metadata") or {}
-            if meta.get("autonomous") and meta.get("auto_cut"):  # half stopped: the watch does the whole stop again
-                self.store.update("session", s["id"], {"metadata": {"auto_cut": None, "auto_reporting": None}})
-            elif meta.get("auto_reporting") and not self._pending(s["id"]):  # its report was asked for, never written
-                self.store.create("inbox", {"session_id": s["id"], "text": autonomy.REPORT_AGAIN, "delivery": "queue",
-                                            "status": "pending", "synthetic": True, "hidden": True, "files": [],
-                                            "time": {"created": _now()}})
         woken = {i["session_id"] for i in self.store.find("inbox") if i.get("status") == "pending" and i.get("session_id")}
         for sid in woken:
             try:
@@ -340,6 +337,32 @@ class Runner:
             except KeyError:
                 continue
             self.wake(sid)
+
+    def _resume_end(self, s: dict[str, Any], cut: bool) -> None:
+        """A timed run the restart caught at its end: half stopped, it is stopped again by the watch; its final report
+        never written, it is asked for again. First of the restart's messages, so that none takes the report's place."""
+        from opentrain.kernel import autonomy
+
+        sid, meta = s["id"], s.get("metadata") or {}
+        if meta.get("autonomous") and meta.get("auto_cut"):
+            self.store.update("session", sid, {"metadata": {"auto_cut": None, "auto_reporting": None}})
+            return
+        if not meta.get("auto_reporting"):
+            return
+        pending = self._pending(sid)
+        asked = [i for i in self.store.find("inbox", session_id=sid)
+                 if str(i.get("text") or "").startswith(autonomy.REPORT.split("{")[0])
+                 and i["time"]["created"] >= float(meta.get("auto_until") or 0)]
+        if any(not i.get("synthetic") for i in pending) or (asked and not cut and not pending):
+            # the person wrote (their message runs with its tools), or the mark is left over from a report's turn
+            # that ended before this restart
+            self.store.update("session", sid, {"metadata": {"auto_reporting": None}})
+            return
+        self.store.update("session", sid, {"metadata": {"idle_turns": 0}})
+        if not any(i in pending for i in asked):
+            self.store.create("inbox", {"session_id": sid, "text": autonomy.REPORT_AGAIN, "delivery": "queue",
+                                        "status": "pending", "synthetic": True, "hidden": True, "files": [],
+                                        "time": {"created": _now()}})
 
     def prompt(self, sid: str, text: str, *, delivery: str = "steer", agent: str | None = None,
                model: str | None = None, synthetic: bool = False, files: list[str] | None = None,

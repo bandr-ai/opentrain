@@ -637,6 +637,48 @@ def test_a_restart_during_the_final_report_asks_for_it_again(live, monkeypatch):
     assert not p.services["runner"]._pending(s["id"]) and len(tools_off) == 1
 
 
+def _report_cut(live, name, idle_turns=0):
+    c, s = _session(live, name, [], **_timed())
+    p = live.hub.project(live.proj)
+    p.store.update("session", s["id"], {"metadata": {"autonomous": False, "auto_cut": True, "auto_reporting": True,
+                                                     "auto_until": time.time() - 60, "idle_turns": idle_turns}})
+    p.store.create("inbox", {"session_id": s["id"], "text": autonomy.REPORT.split("{")[0], "delivery": "queue",
+                             "status": "delivered", "synthetic": True, "time": {"created": time.time() - 30}})
+    r = p.services["runner"]
+    r.wake = lambda sid: None  # what the restart queued is read, not run
+    return p, s["id"], r
+
+
+def _queued(r, sid):
+    return [i["text"] for i in r._pending(sid)]
+
+
+def test_no_other_message_takes_the_place_of_the_report_after_a_restart(live, monkeypatch):
+    p, sid, r = _report_cut(live, "w63", idle_turns=8)
+    monkeypatch.setattr(r, "_plan_unfinished", lambda *a, **k: True)  # approved by the person, steps left
+    r._resume([sid])
+    assert _queued(r, sid) == [autonomy.REPORT_AGAIN]
+    assert not p.session(sid)["metadata"]["idle_turns"]  # restarts are not turns without progress
+
+    p, sid, r = _report_cut(live, "w64")
+    r.prompt(sid, "Job x succeeded.", delivery="queue", synthetic=True, job_news=True)
+    r._resume([sid])
+    assert _queued(r, sid) == ["Job x succeeded.", autonomy.REPORT_AGAIN]
+
+
+def test_what_the_person_wrote_before_the_restart_runs_with_its_tools(live):
+    p, sid, r = _report_cut(live, "w65")
+    r.prompt(sid, "now ship it", delivery="queue")
+    r._resume([sid])
+    assert _queued(r, sid) == ["now ship it"] and "auto_reporting" not in p.session(sid)["metadata"]
+
+
+def test_an_old_chat_with_the_report_mark_left_on_is_not_woken(live):
+    p, sid, r = _report_cut(live, "w66")
+    r._resume([])
+    assert not _queued(r, sid) and "auto_reporting" not in p.session(sid)["metadata"]
+
+
 def test_a_restart_while_a_timed_run_was_being_stopped_stops_it_again(live, monkeypatch):
     """Marked as stopped, but its mode still on: the watch skipped it and it ran on past its time."""
     c, s = _session(live, "w62", [], **_timed())
