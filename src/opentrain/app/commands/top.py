@@ -131,10 +131,13 @@ def cmd_run(a: argparse.Namespace) -> int:
                         busy_seen = False
                         follow["idle_since"] = time.time()
                         if not a.json:
+                            if errors:  # an engine that is down (a wrong key, a usage limit): theirs to fix
+                                print(f"\n  {errors[-1]}", file=sys.stderr)
                             print(("\n  … waiting for the job; the agent continues when it ends " if working else
                                    "\n  … the run has time left; the agent is woken again after a pause ")
                                   + ("(ctrl+c ends the autonomous run and its jobs)" if a.autonomous or on
                                      else "(ctrl+c to leave it running)"), file=sys.stderr)
+                        errors.clear()
         except Exception as exc:  # noqa: BLE001 - the stream dropped: fall back to waiting
             errors.append(f"event stream: {exc}")
             connected.set()

@@ -617,6 +617,92 @@ def test_a_final_report_that_never_came_leaves_a_normal_chat(live, monkeypatch, 
     assert ran and "auto_reporting" not in p.session(s["id"])["metadata"]
 
 
+def _engine(monkeypatch, live, name, **body):
+    """A chat whose engine answers in words, or fails while ``down[0]``; the replies so far."""
+    c, s = _session(live, name, [], **body)
+    p, down, said = _started(live), [False], []
+
+    async def run_turn(runner, turn, agent, ref):
+        said.append("error" if down[0] else f"reply {len(said)}")
+        turn.message_id = runner.store.create("message", {
+            "session_id": s["id"], "role": "assistant", "time": {"created": time.time()},
+            "finish": "error" if down[0] else "stop", "error": "usage limit" if down[0] else None})["id"]
+        runner.store.create("part", {"session_id": s["id"], "message_id": turn.message_id, "type": "text", "text": said[-1]})
+
+    _agent_engine(monkeypatch, run_turn)
+    return c, p, s["id"], down, said
+
+
+def _cut(c, p, sid):
+    p.store.update("session", sid, {"metadata": {"auto_until": 1.0}})
+    _sweep(c, p, sid)
+
+
+def _cards(p, sid):
+    return [m for m in p.store.find("message", session_id=sid) if m.get("auto_report")]
+
+
+def test_a_final_report_the_engine_failed_is_asked_for_again(live, monkeypatch):
+    """The usage limit's own error was shown as the run's report, and nothing asked again."""
+    c, p, sid, down, said = _engine(monkeypatch, live, "w70", **_timed())
+    _run(c, sid, "go")
+    down[0] = True
+    _cut(c, p, sid)
+    n = len(said)
+    _sweep(c, p, sid)
+    assert len(said) == n and not _cards(p, sid)  # not at once
+    p.services["runner"]._resume([])  # a restart in between keeps it
+    down[0] = False
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,) * 4)
+    for _ in range(3):
+        _sweep(c, p, sid)
+    assert len(said) == n + 1 and [m["finish"] for m in _cards(p, sid)] == ["stop"]
+    assert not {"auto_reporting", "auto_report_tries"} & set(p.session(sid)["metadata"])
+
+
+def test_a_final_report_is_not_asked_for_without_end_nor_before_the_persons_message(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,) * 2)
+    c, p, sid, down, said = _engine(monkeypatch, live, "w71", **_timed())
+    _run(c, sid, "go")
+    down[0], n = True, len(said)
+    _cut(c, p, sid)
+    for _ in range(6):
+        _sweep(c, p, sid)
+    assert len(said) == n + 3 and "auto_reporting" not in p.session(sid)["metadata"]
+
+    c, p, sid, down, said = _engine(monkeypatch, live, "w72", **_timed())
+    _run(c, sid, "go")
+    down[0] = True
+    _cut(c, p, sid)
+    down[0] = False
+    assert p.session(sid)["metadata"]["auto_reporting"]
+    _run(c, sid, "now ship it")  # with its tools, and its reply is no report
+    assert "auto_reporting" not in p.session(sid)["metadata"] and not _cards(p, sid)
+
+
+def test_the_final_report_is_the_last_word_though_the_persons_plan_has_steps_left(live, monkeypatch):
+    from opentrain.kernel.plan import approve, set_plan
+
+    c, p, sid, _, said = _engine(monkeypatch, live, "w73")
+    set_plan(p, sid, "sft", [STEP])
+    approve(p, sid, by="person")
+    c.post(f"/api/session/{sid}/autonomous", {"on": True, "minutes": 60})
+    _run(c, sid, "go")
+    n = len(said)
+    _cut(c, p, sid)
+    assert len(said) == n + 1 and len(_cards(p, sid)) == 1
+
+
+def test_a_warning_after_the_persons_stop_starts_no_turn(live, monkeypatch):
+    c, p, sid, _, said = _engine(monkeypatch, live, "w74", **_timed())
+    _run(c, sid, "go")
+    c.post(f"/api/session/{sid}/interrupt", {"stop_subagents": True})
+    n = len(said)
+    p.services["runner"].prompt(sid, "The GPU is idle.", delivery="queue", synthetic=True)
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    assert len(said) == n and _synthetic(c, sid)[-1] == "The GPU is idle."  # read with the next turn
+
+
 def test_a_restart_during_the_final_report_asks_for_it_again(live, monkeypatch):
     """The request was already handed over and the mode already off, so nothing woke the chat after the restart."""
     c, s = _session(live, "w61", [], **_timed())

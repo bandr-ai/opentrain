@@ -194,8 +194,9 @@ Edit: `recipe set`.
 `plan show` lists the chat's work items, among them what `recipe design` proposed to try; `plan item` records \
 one and its outcome. \
 Deliver the strongest validated result that meets their requirements, with what the evidence says it still needs. The run goes \
-on while something is worth trying; you end it with `plan end` with what you judged, the person by cancelling. \
-A reply in words does not end it, theirs or yours: when they ask you to stop, that call is what stops the wake-ups.
+on while something is worth trying; you end it with `plan end` with what you judged, the person by cancelling. A run \
+they gave a time limit goes on to that limit. \
+A reply in words does not end it, theirs or yours: when they ask you to stop, that call with `person_asked` is what stops the wake-ups.
 
 `run ladder` climbs rungs you pick, in your order (prompt, GEPA, SFT, OPD, rejection, RL), each decided on a dev slice of \
 training rows; the goal stops its rungs, not the run: one plan step of kind ladder. Or run steps yourself \
