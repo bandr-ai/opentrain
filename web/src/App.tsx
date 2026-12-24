@@ -460,14 +460,17 @@ function usePlans(_sessions: Session[]) {
 
   useEffect(() => {
     let alive = true;
-    let pending = false;
+    let pending = false, again = false; // a change while one is being read: read once more
     const load = () => {
-      if (pending) return;
+      if (pending) { again = true; return; }
       pending = true;
       api.get<Record<string, Plan | null>>("/api/plan").then(
         (all) => { if (alive) setPlans((cur) => (same(cur, all || {}) ? cur : all || {})); },
         () => { /* kept as is; tried again on the next event or reconnect */ },
-      ).finally(() => { pending = false; });
+      ).finally(() => {
+        pending = false;
+        if (again && alive) { again = false; load(); }
+      });
     };
     load();
     const off = events.on((e) => { if (e.type.startsWith("plan.") || e.type === "session.deleted") load(); });

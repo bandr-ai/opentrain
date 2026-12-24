@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -623,7 +624,11 @@ async def plans(request: web.Request):
 
     def read() -> dict[str, Any]:
         active = active_jobs(p)
-        return {rec["session_id"]: show(p, rec["session_id"], active) for rec in p.store.find("plan")}
+        out = {}
+        for rec in p.store.find("plan"):
+            with contextlib.suppress(KeyError):  # its chat was deleted meanwhile
+                out[rec["session_id"]] = show(p, rec["session_id"], active)
+        return out
 
     return ok(await asyncio.to_thread(read))
 

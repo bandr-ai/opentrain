@@ -507,6 +507,17 @@ def test_scoring_the_base_never_completes_the_step_that_scores_the_trained_versi
         plan.CALL.reset(token)
     p.store.create("job", {"id": "base", "state": "succeeded", "kind": "eval", "session_id": "ses_a", "title": "base"})
     plan.link(p, "ses_a", row, "base")
-    assert not plan.unfiled(p, "ses_a") and plan.filed(p, "ses_a", "base", False) == ""
+    assert not plan.unfiled(p, "ses_a") and "This job scores the base model and no step" in plan.filed(p, "ses_a", "base", False)
     plan.refile(p, "ses_a", "base", "s2")
+    assert "scored the base model, the step scores a trained version" in plan.beside(p, "ses_a", "base")
     assert _states(p)["s2"] == "ready"
+
+
+def test_a_step_with_only_a_smoke_run_waits_for_approval_when_autonomous_mode_ends(tmp_path):
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "own-model", [{"kind": "command", "label": "Run it all", "estimate_usd": 5.0}])
+    plan.approve(p, "ses_a", by="autonomous")
+    _start(p, "smoke", "succeeded", smoke=True)
+    assert plan.reopen_if_autonomous(p, "ses_a")
+    with pytest.raises(plan.PlanError, match="waiting for the person"):
+        plan.require(p, "ses_a", "command")

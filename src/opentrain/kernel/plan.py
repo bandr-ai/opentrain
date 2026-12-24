@@ -604,7 +604,8 @@ def reopen_if_autonomous(project: Any, sid: str) -> bool:
     rec = _record(project, sid)
     if rec is None or not rec.get("approved") or rec.get("approved_by") != "autonomous":
         return False
-    if not any(not g["step"].get("skipped") and not g["runs"] for g in groups(project, rec)[0]):
+    if not any(not g["step"].get("skipped") and not any(_same_work(g["step"], r) for r, _ in g["runs"])
+               for g in groups(project, rec)[0]):  # a smoke run or a check of a step is not the step's own run
         return False
     project.store.update("plan", rec["id"], {"approved": False, "approved_by": None,
                                             "change": "autonomous mode was turned off: waiting for your approval"})
@@ -1092,6 +1093,24 @@ def refile(project: Any, sid: str, job_id: str, step_id: str) -> dict[str, Any]:
         return step
 
 
+ABOUT_WORDS = {"base": "the base model", "version": "a trained version"}
+
+
+def beside(project: Any, sid: str, job_id: str) -> str:
+    """Why a job put on a step is a check beside it and not the step's own run, or "" when it is the step's own."""
+    steps = (_record(project, sid) or {}).get("steps") or []
+    row = next((s for s in steps if s.get("job_id") == job_id), None)
+    step = row and next((s for s in steps if s["id"] == _root(steps, row["id"])), None)
+    if not row or not step or _same_work(step, row):
+        return ""
+    if row["kind"] != step["kind"]:
+        return f"the job is {row['kind']}, the step is {step['kind']}"
+    if _is_smoke(row) != _is_smoke(step):
+        return "one is a smoke run, the other is not"
+    return (f"the job scored {ABOUT_WORDS[row['about']]}, the step scores {ABOUT_WORDS[step['about']]}; if the step is "
+            f"wrong about that, set the plan again with about: {row['about']} on it")
+
+
 def filed(project: Any, sid: str, job_id: str, named: bool) -> str:
     """What the call that started a job is told about where it went: nothing when it named the step, the step when it
     was worked out, and which steps it could be when that is not known. "" when the plan has nothing like it."""
@@ -1102,7 +1121,8 @@ def filed(project: Any, sid: str, job_id: str, named: bool) -> str:
         return ""
     if is_loose(row):
         if not row.get("fits"):
-            return ""
+            return "" if not row.get("about") else (
+                f"This job scores {ABOUT_WORDS[row['about']]} and no step of the plan is for that, so it is beside the steps.")
         could = "; ".join(f"{s['id']} ({s['label']})" for s in steps if s["id"] in row["fits"])
         return (f"Job {job_id} is on no step of the plan yet: you named none and it is not clear which it is for. Put it on its "
                 f"step now: `plan file job={job_id} step=<id>` (`step=none`: it is for none of them). Could be: {could}. Next time name it in the call "

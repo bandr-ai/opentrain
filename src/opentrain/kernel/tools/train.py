@@ -253,7 +253,7 @@ def plan_show(ctx: ToolContext) -> Any:
 
 
 def plan_file(ctx: ToolContext, job: str, step: str) -> Any:
-    from opentrain.kernel.plan import PlanError, refile, show
+    from opentrain.kernel.plan import PlanError, beside, refile, show
 
     try:
         on = refile(ctx.project, ctx.session_id, job, step)
@@ -262,7 +262,9 @@ def plan_file(ctx: ToolContext, job: str, step: str) -> Any:
     if on["id"] == "none":
         return f"{job} is on no step of the plan."
     now = next(s for s in show(ctx.project, ctx.session_id)["steps"] if s["id"] == on["id"])
-    return f"{job} is on step {on['id']} ({on['label']}), which is now {now['state']}."
+    why = beside(ctx.project, ctx.session_id, job)
+    return (f"{job} is on step {on['id']} ({on['label']}), which is now {now['state']}."
+            + (f" It does not complete the step: {why}." if why else ""))
 
 
 def work_item(ctx: ToolContext, id: str, status: str, reason: str = "", evidence: list[str] | None = None,
