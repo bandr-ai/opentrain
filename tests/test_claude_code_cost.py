@@ -55,6 +55,7 @@ def say(**ev): print(json.dumps(ev), flush=True)
 a = sys.argv
 flag = "--resume" if "--resume" in a else "--session-id"
 open({str(log)!r}, "a").write(json.dumps({{"flag": flag, "id": a[a.index(flag) + 1], "prompt": a[a.index("-p") + 1] if not a[a.index("-p") + 1].startswith("--") else sys.stdin.read()}}) + "\\n")
+if any(x.startswith("- ") for x in a): sys.exit("error: unknown option")  # as the real CLI
 say(type="system", subtype="init", session_id=a[a.index(flag) + 1])
 mode = open({str(mode)!r}).read()
 if mode == "hang": time.sleep(60)
@@ -97,3 +98,8 @@ say(type="result", subtype="success", usage={{}}, total_cost_usd=0.1, result="Th
     c.post(f"/api/session/{sid}/prompt", {"text": "long," * 40_000})  # over what Linux takes as one argument
     c.post(f"/api/session/{sid}/wait", {"timeout": 20})
     assert json.loads(log.read_text().splitlines()[-1])["prompt"].count("long,") == 40_000
+    for text in ("- use the small model\n- 2 epochs", "well?"):  # a list, as an argument, read as a flag
+        c.post(f"/api/session/{sid}/prompt", {"text": text})
+        c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    said = [json.loads(x)["prompt"] for x in log.read_text().splitlines()][-2:]
+    assert said[0].startswith("- use the small model") and said[1].startswith("well?")

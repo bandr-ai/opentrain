@@ -40,4 +40,6 @@ def opened(runner: Runner, sid: str, agent: Any, engine: str, thread: str | None
         # an earlier turn may say autonomy is on: off is said, on is in the instructions
         off = f"{autonomy.OFF}\n\n---\n\n" if thread and not tail else ""
         return told + off + prompt, {f"{engine}_tail": tail, f"{engine}_since": len((off + prompt).encode())}
+    # counted before the turn runs: one that fails before an answer (a usage limit) may still be in the thread
+    runner.store.update("session", sid, {"metadata": {f"{engine}_since": since + size}})
     return switched + prompt, {f"{engine}_tail": tail, f"{engine}_since": since + size}

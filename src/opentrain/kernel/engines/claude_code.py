@@ -105,7 +105,7 @@ class ClaudeCodeProvider:
         prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
         tools = runner.tools_for(agent)  # every tool the agent may use; the bridge lists what is visible now
         allowed = ",".join(f"mcp__{SERVER_NAME}__{t.name}" for t in tools)
-        piped = len(prompt.encode()) > ARG_MAX
+        piped = prompt.startswith("-") or len(prompt.encode()) > ARG_MAX  # "- a list" would be read as a flag
         argv = [shutil.which("claude") or "claude", "-p", *([] if piped else [prompt]), "--output-format", "stream-json", "--verbose",
                 "--include-partial-messages", "--tools", "", "--mcp-config", self._mcp_config(runner, sid, agent),
                 "--strict-mcp-config", "--setting-sources", "",

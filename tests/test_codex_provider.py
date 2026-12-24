@@ -262,6 +262,20 @@ def test_the_instructions_outlive_a_compaction_at_any_point(live, tmp_path, monk
         assert sum(whole in p for p in sent) <= len(sent) / 2  # not with every turn
 
 
+def test_failed_turns_count_towards_sending_the_instructions_again(live, tmp_path, monkeypatch):
+    """A turn a usage limit ended may still be in the thread, where it pushes the instructions out all the same."""
+    prompts, mode = _fake_codex(tmp_path, monkeypatch)
+    chat = _Chat(live)
+    chat.post("prompt", {"text": "hi"})
+    mode("fail")
+    for i in range(6):
+        chat.post("prompt", {"text": f"{i} " + "x" * 9_000})
+    sent = [p["prompt"] for p in prompts()]
+    whole = sent[0].split("\n\n---\n\n")[0]
+    for n in range(1, len(sent) + 1):
+        assert any(whole in k for k in _compacted(sent[:n])), n
+
+
 def test_a_thread_codex_does_not_have_is_replaced(live, tmp_path, monkeypatch):
     """Chats an early Stop broke before this was fixed: every turn failed with "no rollout found"."""
     prompts, mode = _fake_codex(tmp_path, monkeypatch)
