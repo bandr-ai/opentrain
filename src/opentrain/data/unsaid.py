@@ -170,7 +170,7 @@ def check_tasks(state: Path, task_ids: list[str] | None = None, *, fix: bool = F
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
         rows = list(pool.map(one, todo))
     shut = {t.task_id for store, sealed in _stores(state) if sealed for t in store}  # sealed by the time it is told
-    rows = [(sealed or tid in shut, tid, facts, why) for sealed, tid, facts, why in rows]
+    rows = [(sealed or tid in shut, tid, facts, why.split(":")[0] if tid in shut else why) for sealed, tid, facts, why in rows]
     read = [r for r in rows if r[2] is not None]
     lacking = [r for r in read if r[2]]
     return {"checked": len(read), "lacking": len(lacking), "fixed": len(lacking) if fix else 0,

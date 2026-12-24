@@ -139,14 +139,22 @@ def test_the_time_up_is_the_containers_own_however_late_its_line_is_read():
 
 
 @pytest.mark.parametrize("left,ran", [({"starts": 1, "started_at": 1300.0}, True), ({"files": 0}, False),
+                                      ({"files": 3}, True),  # its start is listed and could not be read
                                       ({"error": "NotFoundError: no such directory"}, False),
-                                      ({"error": "ConnectionError: offline"}, True)])
+                                      ({"error": "ConnectionError: offline"}, True), (None, True)])
 def test_a_job_is_only_free_when_its_folder_shows_it_never_ran(monkeypatch, left, ran):
-    monkeypatch.setattr(mj, "left_on_volume", lambda key: left)
+    monkeypatch.setattr(mj, "LOOK_SECONDS", 0.05 if left is None else 5)
+    monkeypatch.setattr(mj, "left_on_volume", lambda key: left if left is not None else time.sleep(1))  # no answer
     rec = {"usd_per_hour": 6.0, "began": 1000.0}
-    up = command._note_came_up(_job(rec), "k")
+    up, _ = command._note_ran(_job(rec), "k")
     assert up is ran and (cost.accrued(rec, 1600.0, "to its end", up=up)["usd"] > 0) is ran
-    assert rec.get("work_began") == left.get("started_at")
+    assert rec.get("work_began") == (left or {}).get("started_at")
+
+
+def test_when_an_entry_ended_is_read_with_when_it_began(monkeypatch):
+    monkeypatch.setattr(mj, "left_on_volume", lambda key: {"files": 2, "starts": 1, "started_at": 5.0,
+                                                           "exit": {"code": 0, "ended": 9.0}})
+    assert mj.ran("k") == (True, 5.0, 9.0)
 
 
 def test_no_container_is_only_said_when_modal_was_asked():
@@ -353,6 +361,17 @@ def test_a_task_sealed_during_the_check_is_told_as_a_count_only(tasks, monkeypat
     order = iter(range(9))
     r = unsaid.check_tasks(tasks.state, workers=1, say=lambda text: next(order) == 2 and seal())
     assert r["checked"] == 3 and r["sealed_lacking"] == 2 and "open" not in r["missing"]
+
+
+def test_why_a_task_could_not_be_read_is_not_told_once_it_is_sealed(tasks, monkeypatch):
+    def missing(t, model):
+        tasks.sealed.update(tasks.open)
+        tasks.open.clear()
+        raise ValueError("the tests want SECRET")
+
+    monkeypatch.setattr(unsaid, "missing", missing)
+    r = unsaid.check_tasks(tasks.state, workers=1)
+    assert len(r["failed"]) == 3 and "SECRET" not in json.dumps(r) and "open" not in json.dumps(r)
 
 
 def test_a_task_dropped_or_edited_while_it_is_read_does_not_end_the_check(tasks, monkeypatch):
