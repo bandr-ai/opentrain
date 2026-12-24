@@ -6,6 +6,11 @@ says so here.
 
 ## [Unreleased]
 
+### Two recipe rules become options, and a dead job frees the final test
+- A dataset's licence no longer rules it out of a recipe: it is stated beside the dataset, which is an option to try.
+- Retraining the chosen recipe on the run's own dev rows is an option with its price, not a step every run takes.
+- A final test whose scoring job died can be scored again. It was refused for good as "being scored now".
+
 ### Training runs on the built-in trainer by default
 - A plan step that trains with a script is planned as a `run dataset` step when the built-in trainer has its method,
   and the agent is told. `script_why` on the step (what the trainer cannot do) keeps the script. Before, a note about

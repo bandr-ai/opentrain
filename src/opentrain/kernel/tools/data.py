@@ -1036,7 +1036,7 @@ def _final(ctx: ToolContext, name: str, pick: str, test: dict[str, Any], base: l
 
     def alive(jid: str) -> bool:
         try:
-            return jobs.get(jid).get("status") not in TERMINAL
+            return jobs.get(jid).get("state") not in TERMINAL
         except KeyError:
             return False
 
@@ -3004,9 +3004,8 @@ def tools() -> list[Tool]:
           "result also gives how it compares with the best prompt version. Records the run in the recipe ledger. on: judge "
           "on another dataset's held-out rows (your own evaluation set) when they share nothing with what the "
           "version was trained on; by default the training dataset's own, or the one other you evaluated it on. "
-          "The version you ship is trained on everything you held out only to choose the recipe (your own dev slice "
-          "of training rows, held-out units), with the chosen settings; held-out rows of a dataset and sealed rows "
-          "never train. Say in the report which rows went back in.",
+          "Held-out rows of a dataset and sealed rows never train; if rows you held out yourself to choose the recipe "
+          "went back into training, the report says which.",
           S({"version": {"type": "string"}, "baseline": {"type": "string"}, "on": {"type": "string"}}, ["version"]),
           dataset_promote,
           permission=lambda a: [("promote", a["version"])], changes_state=True),

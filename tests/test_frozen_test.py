@@ -210,6 +210,26 @@ def test_the_eval_tool_runs_practice_then_the_final_once(live):
     assert shown["final"]["scored"] and shown["practice"] and "final" not in str(shown.get("practice"))
 
 
+def test_a_final_whose_job_died_can_be_scored_again(live):
+    """Round 10 tool-agent: the server died while it scored the final slice. The claim kept the dead job's id, and
+    every later final was refused as "being scored now"."""
+    c = live.client(live.proj)
+    content = "".join(json.dumps({"question": f"q{i}", "answer": f"a{i}"}) + "\n" for i in range(12))
+    c.post("/api/dataset/fd/upload", {"filename": "fd.jsonl", "content": content})
+    c.patch("/api/dataset/fd", {"grader": {"type": "exact"}})
+    r, _ = _call(c, "test_freeze", name="fd")
+    assert not r["is_error"], r["output"]
+    ScriptedProvider.register("fdm", [])
+    ScriptedProvider.register("fdb", [])
+    r, _ = _call(c, "dataset_eval", name="fd", model="scripted/fdb")
+    ended = _wait(c, r)
+    assert ended["state"] == "succeeded"
+    frozen.note_final(state_dir(live.proj), "fd", job=ended["id"])
+    r, _ = _call(c, "dataset_eval", name="fd", model="scripted/fdm", split="final")
+    assert not r["is_error"], r["output"]
+    assert set(_wait(c, r)["result"]["final"]) == {"scripted/fdb", "scripted/fdm"}
+
+
 def test_an_empty_reference_does_not_make_the_setup_check_contradict_itself(tmp_path):
     state = tmp_path / "state"
     ds = dsm.Datasets(state)
