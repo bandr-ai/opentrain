@@ -134,6 +134,19 @@ def test_the_final_is_claimed_once_on_the_pick(tmp_path):
         frozen.claim_final(state, "t", "v4", ["base-model"])
 
 
+def test_a_final_that_died_after_scoring_a_pick_can_be_finished_but_not_moved_to_another(tmp_path):
+    """The job saves each score as it comes and marks the final scored at its end: a server that died in between left
+    a scored pick that another claim would drop."""
+    state, _ = _test(tmp_path)
+    frozen.freeze(state, tmp_path, "t")
+    frozen.claim_final(state, "t", "v2", ["base-model"], picks=["v3"])
+    frozen.note_final(state, "t", job="job_dead", evals={"base-model": "eval_b", "v2": "eval_p"})
+    with pytest.raises(frozen.FrozenError, match="already scored on v2"):
+        frozen.claim_final(state, "t", "v4", ["base-model"], lambda j: False)
+    again = frozen.claim_final(state, "t", "v2", ["base-model"], lambda j: False, ["v3"])
+    assert again["evals"] == {"base-model": "eval_b", "v2": "eval_p"}  # only v3 is still to be scored
+
+
 def test_the_base_screen_and_the_report_line_come_from_the_record(tmp_path):
     state, _ = _test(tmp_path)
     assert frozen.report_line(state).startswith("UNVERIFIED: no frozen test")
