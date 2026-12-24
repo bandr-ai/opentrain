@@ -348,10 +348,10 @@ def test_two_paid_calls_at_once_take_two_steps(tmp_path):
                                             {"kind": "train", "label": "SFT b", "estimate_usd": 5.0}])
     plan.approve(p, "ses_a")
 
-    async def call():  # as kernel.tool.run runs each call of one model step
+    async def call(name=None):  # as kernel.tool.run runs each call of one model step
         c = plan.Call()
         plan.CALL.set(c)
-        step = plan.require(p, "ses_a", "train")
+        step = plan.require(p, "ses_a", "train", prefer=name, named=bool(name))
         await asyncio.sleep(0.05)  # the ask and the launch, before the job is linked
         job = p.store.create("job", {"session_id": "ses_a", "kind": "train", "state": "running"})
         plan.link(p, "ses_a", step, job["id"])
@@ -359,9 +359,13 @@ def test_two_paid_calls_at_once_take_two_steps(tmp_path):
         return step
 
     async def both():
-        return await asyncio.gather(call(), call())
+        return await asyncio.gather(call(), call()), await asyncio.gather(call("s1"), call("s2"))
 
-    assert sorted(asyncio.run(both())) == ["s1", "s2"]
+    unnamed, named = asyncio.run(both())
+    assert named == ["s1", "s2"]
+    shown = plan.show(p, "ses_a")  # the two that named none are on neither step: both show, and are asked for
+    assert len(set(unnamed)) == 2 and len(shown["others"]) == 2 == len(plan.unfiled(p, "ses_a"))
+    assert all(len(s["all_runs"]) == 1 for s in shown["steps"] if s["id"] in ("s1", "s2"))
 
 
 def test_a_step_a_failed_call_took_is_free_again(tmp_path):

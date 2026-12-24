@@ -702,7 +702,7 @@ def _card(n: int, name: str, body: str, wide: bool = False) -> str:
 
 
 def page(r: Recipe) -> dict[str, Any]:
-    """The recipe as a page for the chat's Live tab. Every recipe has the same three parts, so the page is those
+    """The recipe as a page for the chat's Live view. Every recipe has the same three parts, so the page is those
     three: Data (what goes in and how it is cleaned), Training (the method and its settings), Eval. The evidence
     and what lost sit folded below. The same content as ``render``."""
     from opentrain.app.artifact_page import esc, inline

@@ -19,7 +19,7 @@ type TaskItem = {
   id: string; repo: string; family?: string | null; instruction: string; test_command: string; created_at?: string | null;
   files: number; lines: number; rewritten: boolean; models: Record<string, { passed: number; tries: number; graded: number; ungraded: number }>;
 };
-type ChatData = {
+export type ChatDataRows = {
   tasks: { training: number; sealed: number; items: TaskItem[]; repos: { repo: string; training: number; sealed: number }[] };
   training_set: null | { run_id: string | null; examples: number; from_traces: number; from_tasks: number;
     models: Record<string, number>; skipped: unknown[]; bytes: number; sizes: number[] };
@@ -44,9 +44,10 @@ type TaskDetail = {
 const model = (m: string) => m.replace(/^teacher:/, "").replace(/^base:/, "base · ").replace(/^.*\//, (x) => (m.startsWith("base:") ? "" : x));
 
 export function ChatData({ sid }: { sid: string }) {
-  const { jobs } = useApp();
+  const { jobs, artifacts } = useApp();
+  const explained = (artifacts || []).some((a) => a.session_id === sid && a.tab === "data"); // a page already shows some
   const sampling = jobs.filter((j) => j.session_id === sid && j.kind === "sample" && j.experiment);
-  const { data, error } = useResource<ChatData>(`/api/session/${sid}/data`, {
+  const { data, error } = useResource<ChatDataRows>(`/api/session/${sid}/data`, {
     events: (e) => e.type === "job.updated" && e.data?.state && e.data.state !== "running", poll: 30000,
   });
   const recipes = useRecipes(sid);
@@ -66,7 +67,7 @@ export function ChatData({ sid }: { sid: string }) {
         <h1>{m || ts ? "Training data" : "Data"}</h1>
         {m && <p className="ev-answer">{dataAnswer(m)}</p>}
         {!m && ts && <p className="ev-answer">{ts.examples} training examples</p>}
-        {!m && nothing && !sampling.length && <p className="rv-muted">No data yet.</p>}
+        {!m && nothing && !explained && !sampling.length && <p className="rv-muted">No data yet.</p>}
       </header>
       {recipes?.data && Object.keys(recipes.data).length > 0 && <RecipeCard title="Data recipe" part={recipes.data} empty="" />}
       <TabPages sid={sid} tab="data" />
@@ -108,7 +109,7 @@ export function ChatData({ sid }: { sid: string }) {
   );
 }
 
-function TrainingSet({ sid, ts, onOpen, bare }: { sid: string; ts: NonNullable<ChatData["training_set"]>; onOpen: (i: number) => void; bare?: boolean }) {
+function TrainingSet({ sid, ts, onOpen, bare }: { sid: string; ts: NonNullable<ChatDataRows["training_set"]>; onOpen: (i: number) => void; bare?: boolean }) {
   const [offset, setOffset] = useState(0);
   const PAGE = 25;
   const { data } = useResource<{ total: number; rows: RowShape[] }>(`/api/session/${sid}/data/rows?offset=${offset}&limit=${PAGE}`);
@@ -145,7 +146,7 @@ function TrainingSet({ sid, ts, onOpen, bare }: { sid: string; ts: NonNullable<C
   );
 }
 
-function Tasks({ data, onOpen }: { data: ChatData["tasks"]; onOpen: (id: string) => void }) {
+function Tasks({ data, onOpen }: { data: ChatDataRows["tasks"]; onOpen: (id: string) => void }) {
   const [repo, setRepo] = useState("");
   const [show, setShow] = useState<"all" | "solved" | "unsolved" | "untried">("all");
   const models = useMemo(() => Array.from(new Set(data.items.flatMap((t) => Object.keys(t.models)))).sort(), [data.items]);

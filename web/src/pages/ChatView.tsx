@@ -1,24 +1,14 @@
 import { CSSProperties, KeyboardEvent, PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PLAN_PAGES, store, stored, useApp } from "../App";
+import { store, stored, useApp } from "../App";
 import { useMedia } from "../ui";
 import { AgentPanel } from "./Agent";
-import Artifacts from "./Artifacts";
 import { UsageStrip } from "./LoopLive";
 import { ChatLive } from "./Live";
-import { ChatData } from "./ChatData";
-import { ChatMetrics } from "./ChatMetrics";
-import { PlanView } from "./Plan";
-import { ChatRuns } from "./ChatRuns";
 
-/** The chat's own tabs, always there; the pages the agent makes follow them. */
-const FIXED = [["live", "Live"], ["plan", "Plan"], ["data", "Data"], ["metrics", "Metrics"], ["runs", "Runs"]] as const;
-const isFixed = (t: string) => FIXED.some(([id]) => id === t);
-
-// One chat, at its own link (#/c/<id>): the conversation on the left, and beside it what the chat is doing
-// live plus every page it has made, each a tab. The first page a chat makes opens by itself, and only while you
-// are on Live; any later page, or one made while you read another tab, marks its tab "new" instead of moving
-// you. On a narrow screen nothing ever switches you away from the chat. The app mounts one per chat (keyed by
-// its id), so tabs and panes never carry over from another chat.
+// One chat, at its own link (#/c/<id>): the conversation on the left and, beside it, Live: the one place the work
+// shows. There are no tabs. Live stays away until there is something to show, then brings each thing forward when it
+// matters and folds it afterwards (`Live.tsx`). On a narrow screen the two share the space and nothing ever switches
+// you away from the chat. The app mounts one per chat (keyed by its id), so nothing carries over from another chat.
 
 /** Pages that are the chat's own records, not pages the agent made for you to read. */
 const RECORD_KINDS = new Set(["canonical_plan", "experiment"]);
@@ -26,121 +16,62 @@ const RECORD_KINDS = new Set(["canonical_plan", "experiment"]);
 export default function ChatView({ sid }: { sid: string }) {
   const { artifacts, needsYou } = useApp();
   const [fromChat, setFromChat] = useState<string[]>([]);
-  const [tab, setTabState] = useState<string>("live");
   const [collapsed, setCollapsed] = useState(false);
+  const [any, setAny] = useState(false); // whether Live has anything to show
   const [pane, setPane] = useState<"chat" | "panel">("chat");
-  // tabs holding a page made since you last looked at them
-  const [fresh, setFresh] = useState<Set<string>>(() => new Set());
+  const [fresh, setFresh] = useState(false); // a page was made while Live was out of sight
   const narrow = useMedia(NARROW);
 
+  // pages put nowhere in particular: a section of their own in Live
   const pages = useMemo(() => {
     const ids = [...fromChat, ...(artifacts || []).filter((a) => a.session_id === sid).map((a) => a.id)];
-    const uniq = Array.from(new Set(ids));
-    // Plans and job-backed experiments already have dedicated views in Plan and Runs.
-    return uniq.map((id) => (artifacts || []).find((a) => a.id === id)).filter((a): a is NonNullable<typeof a> => !!a && !a.tab && !RECORD_KINDS.has(a.kind));
+    return Array.from(new Set(ids)).map((id) => (artifacts || []).find((a) => a.id === id))
+      .filter((a): a is NonNullable<typeof a> => !!a && !a.tab && !RECORD_KINDS.has(a.kind));
   }, [fromChat, artifacts, sid]);
-
-  const setTab = useCallback((t: string) => {
-    setTabState(t);
-    setFresh((f) => (f.has(t) ? new Set([...f].filter((x) => x !== t)) : f));
-  }, []);
   const onPages = useCallback((ids: string[]) => {
     setFromChat((cur) => (cur.join(" ") === ids.join(" ") ? cur : ids));
   }, []);
-  // A page the agent just made. Whether it may open is decided as it arrives (the chat's first page, never one
-  // seen before); where it goes (its tab) once the page list has it, which can be a moment later.
-  const now = useRef({ artifacts, fromChat });
-  now.current = { artifacts, fromChat };
-  const seen = useRef(new Set<string>());
-  const [arrived, setArrived] = useState<{ id: string; first: boolean }[]>([]);
-  const onOpen = useCallback((id: string) => {
-    if (seen.current.has(id)) return; // a new version of a page already announced: it updates in place
-    seen.current.add(id);
-    const { artifacts: list, fromChat: said } = now.current;
-    const others = new Set([...said, ...(list || []).filter((x) => x.session_id === sid && !RECORD_KINDS.has(x.kind)).map((x) => x.id)]);
-    others.delete(id);
-    setArrived((q) => [...q, { id, first: others.size === 0 }]);
-  }, [sid]);
+  const hidden = narrow ? pane === "chat" : collapsed;
+  const hiddenNow = useRef(hidden);
   useEffect(() => {
-    if (!arrived.length || !artifacts) return;
-    const ready = arrived.filter((x) => artifacts.some((a) => a.id === x.id));
-    if (!ready.length) return;
-    setArrived((q) => q.filter((x) => !ready.includes(x)));
-    const hidden = narrow && pane === "chat"; // on a narrow screen reading the chat: the panel is out of sight
-    const mark = (t: string) => setFresh((f) => (f.has(t) ? f : new Set([...f, t])));
-    for (const x of ready) {
-      const page = artifacts.find((a) => a.id === x.id);
-      if (!page || RECORD_KINDS.has(page.kind)) continue;
-      const target = page.tab || x.id;
-      if (x.first && tab === "live") { setTab(target); if (hidden) mark(target); } // the chat's first page, on Live
-      else if (target !== tab || hidden) mark(target);
-    }
-  }, [arrived, artifacts, tab, setTab, narrow, pane]);
-  const open = isFixed(tab) || pages.some((p) => p.id === tab) ? tab : "live";
-  // a tab's "new" clears once you actually see it
-  useEffect(() => {
-    if (!narrow || pane === "panel") setFresh((f) => (f.has(open) ? new Set([...f].filter((x) => x !== open)) : f));
-  }, [narrow, pane, open]);
+    hiddenNow.current = hidden;
+    if (!hidden) setFresh(false);
+  }, [hidden]);
+  const onOpen = useCallback(() => { if (hiddenNow.current) setFresh(true); }, []);
 
-  // the Live panel's "Waiting on you" jumps to the question in the chat: on a narrow screen that means showing it
   useEffect(() => {
-    const show = () => setPane("chat");
-    window.addEventListener("opentrain:show-chat", show);
-    return () => window.removeEventListener("opentrain:show-chat", show);
+    const chat = () => setPane("chat"); // Live's "waiting on you" jumps to the question in the chat
+    const live = () => { setPane("panel"); setCollapsed(false); }; // a page's card in the chat shows it in Live
+    window.addEventListener("opentrain:show-chat", chat);
+    window.addEventListener("opentrain:open-live", live);
+    return () => { window.removeEventListener("opentrain:show-chat", chat); window.removeEventListener("opentrain:open-live", live); };
   }, []);
 
   const split = useSplit();
   const waiting = needsYou.has(sid);
-  const tabIds = [...FIXED.map(([id]) => id as string), ...pages.map((p) => p.id)];
-  const tabKeys = rovingKeys(tabIds, open, setTab, (id) => `ptab-${id}`);
   const paneKeys = rovingKeys(["chat", "panel"], pane, (p) => setPane(p as "chat" | "panel"), (p) => `pane-${p}`);
-  const newHere = [...fresh].some((t) => tabIds.includes(t));
-  const panelLabel = pages.length ? `Live & details · ${pages.length} page${pages.length > 1 ? "s" : ""}` : "Live & details";
-  const NEW = <span className="tab-new" aria-hidden="true">new</span>;
+  const shownPane = any ? pane : "chat";
 
   return (
-    <div ref={split.ref} className={`chat-split show-${pane} ${collapsed ? "chat-only" : ""} ${split.width ? "sized" : ""}`} style={split.style}>
-      <nav className="chat-panes" aria-label="Show" role="tablist" onKeyDown={paneKeys}>
+    <div ref={split.ref} className={`chat-split show-${shownPane} ${collapsed || !any ? "chat-only" : ""} ${split.width ? "sized" : ""}`} style={split.style}>
+      {any && <nav className="chat-panes" aria-label="Show" role="tablist" onKeyDown={paneKeys}>
         <button id="pane-chat" role="tab" aria-selected={pane === "chat"} aria-controls="pane-chat-body" tabIndex={pane === "chat" ? 0 : -1}
           className={pane === "chat" ? "on" : ""} onClick={() => setPane("chat")}>Chat</button>
         <button id="pane-panel" role="tab" aria-selected={pane === "panel"} aria-controls="pane-panel-body" tabIndex={pane === "panel" ? 0 : -1}
-          className={pane === "panel" ? "on" : ""} onClick={() => setPane("panel")}
-          title={[waiting && "A decision is waiting on you", newHere && "A new page arrived"].filter(Boolean).join(" · ") || undefined}>
-          {panelLabel}{waiting && <> <span className="dot waiting" /></>}{newHere && pane !== "panel" && NEW}
+          className={pane === "panel" ? "on" : ""} onClick={() => { setPane("panel"); setCollapsed(false); }}
+          title={[waiting && "A decision is waiting on you", fresh && "Something new"].filter(Boolean).join(" · ") || undefined}>
+          Live{waiting && <> <span className="dot waiting" /></>}{fresh && <span className="tab-new" aria-hidden="true">new</span>}
         </button>
-      </nav>
-      <section id="pane-chat-body" className="chat-col" {...(narrow ? { role: "tabpanel", "aria-labelledby": "pane-chat" } : {})}>
-        <AgentPanel collapsed={collapsed} togglePanel={() => setCollapsed(!collapsed)} onPages={onPages} onOpen={onOpen} />
+      </nav>}
+      <section id="pane-chat-body" className="chat-col" {...(narrow && any ? { role: "tabpanel", "aria-labelledby": "pane-chat" } : {})}>
+        <AgentPanel panel={any} fresh={fresh} collapsed={collapsed} togglePanel={() => setCollapsed(!collapsed)} onPages={onPages} onOpen={onOpen} />
       </section>
       <div className={`split-handle ${split.dragging ? "drag" : ""}`} role="separator" aria-orientation="vertical"
-        aria-label="Resize the chat and the live panel" aria-valuenow={split.width ?? undefined} tabIndex={0}
+        aria-label="Resize the chat and Live" aria-valuenow={split.width ?? undefined} tabIndex={0}
         title="Drag to resize; double-click to reset" {...split.handle} />
-      <section id="pane-panel-body" className="panel-col" {...(narrow ? { role: "tabpanel", "aria-labelledby": "pane-panel" } : {})}>
-        <div className="ptabs-row">
-        <div className="ptabs" role="tablist" aria-label="Chat panels" onKeyDown={tabKeys}>
-          {FIXED.map(([id, label]) => (
-            <button key={id} id={`ptab-${id}`} role="tab" aria-selected={open === id} aria-controls="ptab-panel" tabIndex={open === id ? 0 : -1}
-              className={`fixed ${open === id ? "on" : ""}`} onClick={() => setTab(id)}
-              title={fresh.has(id) ? "A new page arrived here" : undefined}>
-              {label}{id === "live" && waiting && <span className="dot waiting" />}{fresh.has(id) && NEW}
-            </button>
-          ))}
-          {pages.length > 0 && <span className="ptabs-sep" aria-hidden="true" />}
-          {pages.map((a) => (
-            <button key={a.id} id={`ptab-${a.id}`} role="tab" aria-selected={open === a.id} aria-controls="ptab-panel" tabIndex={open === a.id ? 0 : -1}
-              className={open === a.id ? "on" : ""} onClick={() => setTab(a.id)} title={a.title}>
-              {a.title}
-              {a.decision && !a.decision.chosen && !PLAN_PAGES.has(a.kind) && <span className="dot waiting" />}
-              {fresh.has(a.id) && NEW}
-            </button>
-          ))}
-        </div>
-        <UsageStrip sid={sid} />
-        </div>
-        <div className="panel-body" id="ptab-panel" role="tabpanel" aria-labelledby={`ptab-${open}`}>
-          {open === "live" ? <ChatLive sid={sid} onPlan={() => setTab("plan")} /> : open === "data" ? <ChatData sid={sid} />
-            : open === "plan" ? <PlanView sid={sid} /> : open === "metrics" ? <ChatMetrics sid={sid} /> : open === "runs" ? <ChatRuns sid={sid} /> : <Artifacts key={open} id={open} />}
-        </div>
+      <section id="pane-panel-body" className="panel-col" {...(narrow ? { role: "tabpanel", "aria-labelledby": "pane-panel" } : { "aria-label": "Live" })}>
+        <div className="live-top"><h2>Live</h2><UsageStrip sid={sid} /></div>
+        <div className="panel-body"><ChatLive sid={sid} pages={pages} onContent={setAny} /></div>
       </section>
     </div>
   );

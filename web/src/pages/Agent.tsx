@@ -34,7 +34,7 @@ function merge<T extends Record<string, any>>(base: T, patch: Record<string, any
 const MessageRow = memo(MessageView);
 
 /** One chat's conversation. `onPages` hears every page (artifact) the chat has made; `onOpen` one just made. */
-export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collapsed: boolean; togglePanel: () => void; onPages?: (ids: string[]) => void; onOpen?: (id: string) => void }) {
+export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = true, fresh = false }: { collapsed: boolean; panel?: boolean; fresh?: boolean; togglePanel: () => void; onPages?: (ids: string[]) => void; onOpen?: (id: string) => void }) {
   const { sid, setSid, busy, jobs, open, asks, reloadAsks, reloadSessions } = useApp();
   // Both load per chat and drop anything still on its way from the chat before, so switching chats never
   // shows the old one's messages; on reconnect they load again to catch up on what was missed.
@@ -188,8 +188,8 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel }: { collap
       <div className="agent-head">
         <span className={`dot ${isBusy ? (state === "waiting" ? "waiting" : "busy") : ""}`} />
         <span className="agent-title-t">{displayTitle(session?.title, sid ? "…" : "New chat")}</span>
-        <button type="button" className="toggle-details" aria-controls="pane-panel-body" aria-expanded={!collapsed}
-          onClick={togglePanel}>{collapsed ? "Show details" : "Hide details"}</button>
+        {panel && <button type="button" className="toggle-details" aria-controls="pane-panel-body" aria-expanded={!collapsed}
+          onClick={togglePanel}>{collapsed ? "Show Live" : "Hide Live"}{collapsed && fresh && <span className="tab-new">new</span>}</button>}
       </div>
       <div className="conversation-view">
       <div className="agent-scroll" ref={scroller} onScroll={(e) => {

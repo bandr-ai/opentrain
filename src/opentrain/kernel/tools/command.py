@@ -556,7 +556,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     lin = mj.lineage(cwd, fp, found, parent, where_)
     remote_ckpt = f"{output_dir} on the {mj.VOLUME} Modal volume" if managed else None
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
-    step = _plan_step(ctx, "command", command=command, cwd=cwd) if paid else None
+    step = _plan_step(ctx, "command", command=command, cwd=cwd) if paid else _named_free(ctx)
     ledger, rid = _record(ctx, cost_usd, title)
 
     def run(job: JobContext) -> Any:
@@ -813,6 +813,16 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     if paid and (builtin := builtin_note(ctx)):
         started.output += " " + builtin
     return started
+
+
+def _named_free(ctx: ToolContext) -> str | None:
+    """A free script is on a plan step only when its call named one: a helper script is no step's work by itself."""
+    from opentrain.kernel import plan, worklist
+
+    prefer = worklist.step_for(ctx.project, ctx.session_id, getattr(ctx, "for_item", None))
+    if not prefer or getattr(ctx, "under_ladder", False):
+        return None
+    return plan.attach(ctx.project, ctx.session_id, "command", None, prefer) or None
 
 
 def _managed(ctx: ToolContext, key: str, entry: str, cwd: Path, gpu: str | None, image: str | None,
