@@ -1121,11 +1121,21 @@ def _jina(url: str, get: Callable = _get) -> str:
     return get(f"https://r.jina.ai/{url}", timeout=40).decode("utf-8", errors="replace")
 
 
-_SECRET_NAME = re.compile(r"(?:^|[^a-z])(?:key|code|sig|sign|pw|pwd|pass|auth|jwt|sid|otp|share|invite)(?:$|[^a-z])"
-                          r"|token|secret|signature|passw|credential|apikey|accesskey|session|policy", re.I)
+_SECRET_NAME = re.compile(r"(?:^|[^a-z])(?:[a-z]*key|code|sig|sign|pw|pwd|pass|auth|oauth|jwt|sid|otp|share|invite|hash|hmac|"
+                          r"ticket|magic|bearer|creds?)(?:$|[^a-z])"
+                          r"|token|secret|signature|passw|credential|session|policy", re.I)
 _UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
-_OPEN_PAPERS = ("arxiv.org", "openreview.net", "proceedings.neurips.cc", "papers.nips.cc")
-"""Hosts whose every link is public, though a paper's address there holds a long hash."""
+_PUBLIC_HOSTS = ("arxiv.org", "openreview.net", "neurips.cc", "nips.cc", "iclr.cc", "semanticscholar.org", "sciencedirect.com",
+                 "cdn.openai.com", "www-cdn.anthropic.com", "assets.anthropic.com")
+"""Paper and report hosts: their public links hold a long hash."""
+_SHARE_HOSTS = ("hooks.slack.com", "dropbox.com", "overleaf.com", "we.tl", "share.icloud.com")
+"""Hosts where whoever has the link has the page, however short it is."""
+
+
+def _random(run: str) -> bool:
+    """Letters and digits mixed as in a key, not words and numbers joined up (``Segment_Anything_CVPR_2023_paper``)."""
+    odd = [w for w in re.split(r"[-_]", run) if not re.fullmatch(r"[A-Z]?[a-z]+|[A-Z]+|\d+", w)]
+    return bool(re.search(r"\d", run)) and sum(map(len, odd)) >= 16
 
 
 def _may_be_private(url: str) -> bool:
@@ -1136,19 +1146,21 @@ def _may_be_private(url: str) -> bool:
 
     parts = urllib.parse.urlsplit(url)
     host = (parts.hostname or "").lower()
-    if "@" in parts.netloc:
+
+    def among(hosts: tuple[str, ...]) -> bool:
+        return any(host == h or host.endswith("." + h) for h in hosts)
+
+    if "@" in parts.netloc or among(_SHARE_HOSTS) or len(url) > 2000:
         return True
     path, query = parts.path, parts.query
     for _ in range(3):  # a link inside a link is encoded again
         path, query = urllib.parse.unquote(path), urllib.parse.unquote(query)
-    if scrub(f"{path}?{query}") != f"{path}?{query}":
+    rest = f"{path}?{query}"
+    names = (re.sub(r"(?<=[a-z])(?=[A-Z])", "_", n) for n in re.findall(r"([^?&;=/]+)=", rest))
+    if scrub(rest) != rest or any(map(_SECRET_NAME.search, names)):
         return True
-    if any(_SECRET_NAME.search(re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name)) for name in re.findall(r"([^?&;=/]+)=", f"{path}&{query}")):
-        return True
-    if any(host == h or host.endswith("." + h) for h in _OPEN_PAPERS):
-        return False
-    return bool(_UUID.search(f"{path}?{query}")) or any(
-        re.search(r"\d", run) and re.search(r"[A-Za-z]", run) for run in re.findall(r"[A-Za-z0-9_+~]{16,}", f"{path}?{query}"))
+    return not among(_PUBLIC_HOSTS) and (
+        bool(_UUID.search(rest)) or any(map(_random, re.findall(r"[A-Za-z0-9_+~-]{16,}", rest))))
 
 
 class _NotSent(RuntimeError):
@@ -1236,10 +1248,10 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json, local:
     ``local`` (``webfetch``): an address on this machine or network is read too, and no page goes through Jina Reader.
     A link that may be private (``_may_be_private``) never does."""
     def outside() -> str:
-        if local:
-            raise _NotSent("webfetch uses no outside reader; `research page` does")
         if _may_be_private(url):
             raise _NotSent("the link may hold a key, so it was not sent to an outside reader")
+        if local:
+            raise _NotSent("webfetch uses no outside reader; `research page` does")
         return _jina(url, get)
 
     if _on_this_network(url):

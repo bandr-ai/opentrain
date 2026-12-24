@@ -613,10 +613,16 @@ PRIVATE = ["https://user:hunter2@files.example.com/a.pdf", "https://example.com/
            "https://b.s3.amazonaws.com/a.pdf?X-Amz-Expires=60&X-Amz-Signature=0f", "https://x.blob.core.windows.net/a?sv=1&sig=ab%2Bc",
            "https://example.com/reset/9f8a7c6b5d4e3f2a1b0c", "https://hooks.slack.com/services/T0/B0/a1B2c3D4e5F6g7H8i9J0k1L2",
            "https://docs.google.com/document/d/1aBcD3fGhIjKlMnOpQrStUvWxYz0123456789/edit", "https://example.com/r?u=a%2526password%253Dhunter2",
-           "https://example.com/s/123e4567-e89b-12d3-a456-426614174000", "https://example.com/dl;key=abc/file.pdf"]
+           "https://example.com/s/123e4567-e89b-12d3-a456-426614174000", "https://example.com/dl;key=abc/file.pdf",
+           "https://example.com/a?authkey=1", "https://example.com/a?ticket=abc123", "https://www.dropbox.com/s/abc123def456ghi/a.pdf",
+           "https://example.com/v/aB3-dE6_gH9-jK2mN5pQ8r", "https://example.com/" + "eyJa." * 20_000]
 OPEN = ["https://openreview.net/pdf?id=aBcD3fGhIj", "https://arxiv.org/pdf/2501.00001", "https://example.com/blog?page=2&lang=en",
         "https://proceedings.neurips.cc/paper_files/paper/2023/file/ac662d74829e4407ce1d126477f4a03a-Paper-Conference.pdf",
-        "https://example.com/2026/12/how-we-trained-a-4b-model-on-one-gpu-in-3-hours", "https://example.com/keyboards/tokenizers.pdf"]
+        "https://example.com/2026/12/how-we-trained-a-4b-model-on-one-gpu-in-3-hours", "https://example.com/keyboards/tokenizers.pdf",
+        "https://openaccess.thecvf.com/content/CVPR2023/papers/Kirillov_Segment_Anything_CVPR_2023_paper.pdf",
+        "https://storage.googleapis.com/deepmind-media/gemini/gemini_v2_5_report.pdf",
+        "https://proceedings.iclr.cc/paper_files/paper/2024/file/ac662d74829e4407ce1d126477f4a03a-Paper-Conference.pdf",
+        "https://cdn.openai.com/pdf/123e4567-e89b-12d3-a456-426614174000/model_card.pdf"]
 
 
 def _refuses(sent, body=None):
