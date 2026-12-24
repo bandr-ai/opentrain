@@ -25,7 +25,7 @@ MAIN = {"sft": ["loss"], "rl": ["reward"], "rejection": ["solved"], "opd": ["kl"
 
 MORE = {"sft": [], "rl": ["signal", "kl", "length"], "rejection": ["reward", "kept"], "opd": ["reward"],
         "prompt": [], "gepa": []}
-"""Charts worth having on the Metrics tab for that method."""
+"""Charts worth having in Live's scores for that method."""
 
 LIVE_MAX = 3
 

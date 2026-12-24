@@ -825,19 +825,67 @@ def _without_harmless(lines: list[str]) -> list[str]:
     return out
 
 
+_STEP = re.compile(r"\bOPENTRAIN_METRIC\b.*\bstep=(\d+(?:\.\d+)?)")
+_PHASE = re.compile(r"\bphase=(\S+)")
+
+
+def _reached(lines: list[str]) -> dict[str, float]:
+    """The furthest step each phase declared."""
+    out: dict[str, float] = {}
+    for x in lines:
+        if m := _STEP.search(x):
+            phase = p.group(1) if (p := _PHASE.search(x)) else ""
+            out[phase] = max(out.get(phase, -1.0), float(m.group(1)))
+    return out
+
+
+def _went_on(before: list[str], after: list[str]) -> bool:
+    """The work got further after its error than it had before (``OPENTRAIN_METRIC step=…``): it handled it and went
+    on. The same step said again (a ``finally``, a summary) is no progress."""
+    had = _reached(before)
+    return any(step > had.get(phase, -1.0) for phase, step in _reached(after).items())
+
+
+def passed_errors(lines: list[str]) -> list[str]:
+    """The exceptions in a log that the work went on from (``_went_on``), each once, in order: a script that skips an
+    item it could not do still finished, and what it skipped is worth a look."""
+    rows = _without_harmless([x for x in clean(lines) if x.strip()])
+    steps = [i for i, x in enumerate(rows) if _STEP.search(x)]
+    if not steps:
+        return []
+    out: list[str] = []
+    i = 0
+    while i < steps[-1]:
+        if not _TRACEBACK.search(rows[i]):  # its header, or the frames of one that was cut short
+            i += 1
+            continue
+        end = next((k for k in range(i + 1, len(rows)) if _EXC.match(rows[k].strip())), None)
+        if end is None or end > steps[-1]:
+            break
+        if (said := rows[end].strip()[:300]) not in out:
+            out.append(said)
+        i = end + 1
+    return out
+
+
 def crash_in_log(lines: list[str], window: int = 40) -> str | None:
     """The exception a log ends in, or None. A job whose process exited 0 can still have crashed: a script that
     catches its own error, or one piped through ``tee``. Only a crash near the end counts (within ``window``
     non-empty lines), so a retried error earlier in a run that then went on is not mistaken for the outcome. A
     tail cut short (``| tail -5``) still counts: frames without their header, a lone last exception line, or
     the OOM killer's ``Killed``. A traceback Python printed and ignored ("Exception ignored in: ...", an
-    atexit callback's) is not a crash: the run had ended as it would have."""
-    tail = _without_harmless([x for x in clean(lines) if x.strip()])[-window:]
+    atexit callback's) is not a crash: the run had ended as it would have. Nor is one the work went on from: it
+    declared more progress after it (``passed_errors`` says which those were)."""
+    rows = _without_harmless([x for x in clean(lines) if x.strip()])
+    tail = rows[-window:]
     starts = [i for i, x in enumerate(tail) if _TRACEBACK.search(x)]
-    if not starts:
+    after = tail[starts[-1]:] if starts else []
+    went_on = bool(starts) and _went_on(rows[:len(rows) - len(after)], after)
+    if went_on:  # it may still have ended in another error, after the last progress it declared
+        tail = after[max(i for i, x in enumerate(after) if _STEP.search(x)) + 1:]
+    if went_on or not starts:
         last = next((x.strip() for x in reversed(tail[-2:]) if _LAST_EXC.match(x.strip())), None)
         return last[:300] if last else None
-    after = tail[starts[-1]:]
     exc = next((x.strip() for x in reversed(after) if _EXC.match(x.strip())), None)
     return (exc or after[0].strip())[:300]
 

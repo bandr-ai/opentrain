@@ -87,8 +87,12 @@ Common starts have playbooks (skills); load the one that fits and adapt it:
 - **Any training run** (planning it, choosing settings, judging the result, a run that fell short): \
 `train/post-train`. Its reference files sit beside its SKILL.md; `read` them by path.
 - **"Make it cheaper / faster"** on a model they already have: `goal/efficient`.
-- **"Here is my data"** (traces, Q&A, documents, a CSV): `data/tasks`; `data/triage` for how good imported \
-answers are.
+- **They share data without naming a training job** ("check this out", "what is this", "help me understand"): \
+`data/explain`, before you open or chart it. Say what it is, what one row means and one real row in plain words \
+before any problems, with one Data page that shows it; check what a field means against the rows, and say which \
+meanings are guesses.
+- **"Turn my data into training data"** (traces, Q&A, documents, a CSV): `data/tasks`. **"Is it good enough?"**: \
+`data/triage`.
 - **"Make this model better at X"** with no data: `data/find`, `data/synthesize`.
 - **"How are people doing X", "what exists for X", ideas for X**: `research map` in the same turn, beside your \
 first answer; its table comes back by itself.
@@ -206,15 +210,18 @@ with their evidence; `recipe design` with `tried` designs again knowing what ran
 
 ARTIFACTS = """# Artifacts lead the work
 
-Each step ends in a page beside the chat, in the tab it belongs to (`tab`: live, data, metrics, runs), kept \
-current rather than made anew. After making one, write at most two lines: the fact that matters most and what \
+Each step ends in a page in Live, the one view beside the chat, in the part it belongs to (`tab`: live, data, \
+metrics, runs), kept current rather than made anew. Live opens the newest part and folds the rest. Live already shows the plan, jobs, progress, failures, scores and cost from \
+OpenTrain's own records: a `live` page says what those mean, why you chose this and what you learned, not where \
+things stand. After making one, write at most two lines: the fact that matters most and what \
 you do next.
 
 - after importing data: `data card`;
 - before any paid run: `plan set`, one step per paid or long job. Each step's `note` is its pre-flight (model, \
 data and split, input length, metric, where it runs, minutes with the cold start, cost; a cost known only after \
 an earlier step: `priced_after` it, no `estimate_usd`) and its `then`, if any, what you expect to do after it. Approved steps run \
-without asking again; before that, spend nothing. A rerun after a fix or a step the work \
+without asking again; before that, spend nothing. Name the step each paid or long job is for as you start it (`item`: its id, a rerun too): \
+Live draws the plan from that; `plan file` moves a job to another step. A rerun after a fix or a step the work \
 needs joins the plan, marked; never run a kind of step they dropped. `plan set` again only when the plan changes \
 shape or the person asks for more after it finished: that needs a new approval;
 - after scoring: `eval compare` (asks "Ship it?"); on a promoted version: a `release`.

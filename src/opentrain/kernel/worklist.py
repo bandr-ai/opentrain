@@ -542,6 +542,18 @@ def job_started(project: Any, sid: str, ref: str | None, job_id: str, step: str 
         return ref
 
 
+def step_moved(project: Any, sid: str, job_id: str, step: str) -> None:
+    """A job was put on another plan step: its item runs under that one from now on."""
+    from opentrain.kernel.store import lock_for
+
+    root = _root(project, sid)
+    with lock_for(f"work:{root}"):
+        rec = record(project, sid)
+        if rec and any((i.get("jobs") or [None])[-1] == job_id for i in rec.get("items") or []):
+            project.store.update("work", rec["id"], {"items": [
+                {**i, "step": step} if (i.get("jobs") or [None])[-1] == job_id else i for i in rec["items"]]})
+
+
 def step_for(project: Any, sid: str, ref: str | None) -> str | None:
     """The plan step a call that named ``ref`` runs under: the step itself, or the step its work item ran under."""
     if not ref:

@@ -4,7 +4,7 @@
 It is optional: training, prices and data builds run with or without a filed recipe. The job hands a brief to the recipe agent, which
 works in its own session: it finds datasets (``dataset_search``, ``dataset_peek``) and what papers and practice measured (``research_search``,
 ``paper_read``, ``page_read``), then compares that with the recipes that already exist (``recipe_library``)
-and files one recipe with ``recipe_file``. The recipe lands as a page on the chat's Live tab, is saved to the recipe library, and
+and files one recipe with ``recipe_file``. The recipe lands as a page in the chat's Live view, is saved to the recipe library, and
 becomes this chat's data and training recipe, so the run trains from it.
 """
 
@@ -1182,7 +1182,7 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     runs = f"\n\nHow it runs here (training reads it; nothing to fix in the recipe): {fit['summary']}" \
         if fit and not fit.get("ok") else ""
     lock = ("\n\n**Against their words:** " + " ".join(against)) if against else ""
-    return ToolResult(D.render(r) + lock + "\n\nFiled on the chat's Live tab and saved to the recipe library." + kept + runs
+    return ToolResult(D.render(r) + lock + "\n\nFiled in the chat's Live view and saved to the recipe library." + kept + runs
                       + " Now reply: the recommended recipe (what it trains on, how), what else you considered and why "
                       "not, and what is least certain.",
                       title="recipe filed", metadata={"artifact": a["id"], "recipe": r.id})
@@ -1669,7 +1669,7 @@ def tools() -> list[Tool]:
           "compares that with the recipes that already exist (measured runs, past runs here, saved recipes), "
           "and files one recipe (datasets, data steps, method and settings, eval), every choice "
           "with its source. The recipe becomes this chat's data and training recipe (its settings the starting points "
-          "for its method's rung) and a page on the Live tab. "
+          "for its method's rung) and a page in Live. "
           "It returns at once: the research runs in the background as a job, and the recipe reaches you as a "
           "reminder when it is filed (one design runs per chat at a time); every other tool stays open meanwhile. "
           "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "

@@ -384,7 +384,7 @@ class Evaluator:
         sid = current_session()
         body = {"name": name, **summarise(scores), "scores": [asdict(s) for s in scores], "session_id": sid or ""}
         if sid:  # the chat that scored it keeps its own copy: another chat scoring the same version later
-            # must not change what this chat's Metrics tab shows
+            # must not change what this chat's scores show
             write_json(self.heldout.root / "scores" / "by-chat" / file_stem(sid) / f"{file_stem(name)}.json", body)
         return write_json(self._scores_path(name), body)
 

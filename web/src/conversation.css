@@ -2,15 +2,13 @@
   .chat-split:not(.sized) { grid-template-columns:minmax(320px,1.2fr) 6px minmax(320px,1fr); }
 }
 .chat-col .agent { container-type:inline-size; }
-.chat-col .agent-head, .chat-split .ptabs {
+.chat-col .agent-head {
   min-height:46px;
   padding-block:0;
   background:var(--bg);
   gap:8px;
   scrollbar-width:none;
 }
-.chat-split .ptabs button { padding-inline:10px; margin:0; }
-.chat-split .ptabs button.on { border-color:var(--teal); font-weight:550; }
 .chat-col .agent-head, .chat-col .agent-convo, .chat-col .agent-foot {
   padding-inline:clamp(14px,4cqi,32px);
 }
@@ -72,7 +70,6 @@
 }
 
 /* Chat Data can be a narrow split pane even on a large display. */
-.chat-split .ptabs button:focus-visible { outline:2px solid var(--teal); outline-offset:-5px; border-radius:7px; }
 .chat-data { grid-template-columns:minmax(0,1fr); }
 .chat-data .now-head h1 { font-size:22px; letter-spacing:-.025em; }
 .chat-data .tx { container-type:inline-size; font-variant-numeric:tabular-nums; }

@@ -89,17 +89,28 @@ test("switching chats quickly shows the chat you switched to", async () => {
   await p.close();
 });
 
-test("a chat's Data, Metrics and Runs tabs open, with no page errors", async () => {
-  const s = await api(A, "POST", "/api/session", { title: "tabs check" });
-  const p = await browser.newPage({ storageState });
+test("Live stays away from a chat with nothing to show, and has no tabs once it does", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "empty then busy" });
+  const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 950 } });
   const errors = [];
   p.on("pageerror", (e) => errors.push(String(e)));
+  let jobs = [];
+  await p.route("**/api/job", r => r.fulfill({ json: jobs }));
   await p.goto(page(A, `#/c/${s.id}`));
-  for (const [tab, heading] of [["Data", "Data"], ["Metrics", "Metrics"], ["Runs", "Runs"]]) {
-    await p.getByRole("tab", { name: new RegExp(tab) }).click();
-    await until(async () => (await p.locator(".panel-body h1").first().textContent())?.includes(heading));
-  }
-  assert.equal(await p.getByText("What the agent did").count(), 0);
+  await p.locator("#composer").waitFor();
+  assert.equal(await p.locator(".panel-col").isVisible(), false);
+  assert.equal(await p.getByRole("button", { name: /Live/ }).count(), 0);
+  jobs = [{ id: "j", session_id: s.id, title: "Score base", kind: "eval", state: "succeeded", cost_usd: 2,
+    result: { passed: 5, tasks: 9, ungraded: 0 }, time: { started: Date.now() / 1000 - 60, ended: Date.now() / 1000 } }];
+  const live = p.locator(".live-panel");
+  await live.getByText("5 of 9 passed").first().waitFor({ timeout: 15000 });
+  assert.equal(await p.locator(".panel-col").getByRole("tab").count(), 0);
+  assert.equal(await live.locator("#live-scores").getAttribute("open"), "", "a new score opens by itself");
+  await live.locator("#live-runs > summary").click(); // the rest opens in place
+  await live.locator("#live-runs[open] .tabpage").waitFor();
+  assert.match(await live.locator("#live-runs > summary").innerText(), /Runs/);
+  await p.getByRole("button", { name: "Hide Live" }).click();
+  assert.equal(await p.locator(".panel-col").isVisible(), false);
   assert.deepEqual(errors, []);
   await p.close();
 });
@@ -152,7 +163,6 @@ test("the plan keeps success, constraints and editable assumptions readable", as
   };
   await p.route("**/api/session/*/plan*", r => r.fulfill({ json: plan }));
   await p.goto(page(A, `#/c/${s.id}`));
-  await p.getByRole("tab", { name: /^Plan/ }).click();
   const card = p.locator("header.plan-card").first();
   await card.getByText("Target", { exact: true }).waitFor({ timeout: 5000 });
   assert.equal(await card.locator(".plan-target dd").innerText(), plan.brief.done);
@@ -185,15 +195,179 @@ test("a running job shows the latest update and expandable log before its recipe
   await p.route("**/api/artifacts", r => r.fulfill({ json: [{ id: "recipe", session_id: s.id, tab: "live",
     title: "An IT helpdesk model trained with LoRA on Qwen3.5-9B", version: 1, kind: "recipe_design" }] }));
   await p.goto(page(A, `#/c/${s.id}`));
-  await p.getByRole("tab", { name: /^Live/ }).click();
   const panel = p.locator(".live-panel");
   await panel.getByText("Loading Qwen/Qwen3.5-9B on NVIDIA L40S").waitFor({ timeout: 5000 });
-  assert.deepEqual(await panel.locator(".live-disclosure .live-caption").allTextContents(), ["Activity and logs", "Recipe in use"]);
+  assert.deepEqual(await panel.locator(".live-disclosure .live-caption").allTextContents(), ["Activity and logs", "Scores", "Recipe in use", "Runs"]);
+  assert.equal(await panel.locator(".live-section[open]").count(), 0, "while a job runs, the job is the thing to look at");
   if (process.env.OT_PLAN_PREVIEW) await panel.screenshot({ path: process.env.OT_PLAN_PREVIEW + "live.png" });
   await panel.getByText("View logs").click();
   assert.ok(await panel.getByRole("log").isVisible());
   await panel.getByText("Hide logs").click();
-  await panel.getByText("View recipe").click();
-  assert.ok(await panel.getByText("Hide recipe").isVisible());
+  await panel.locator("#live-recipe > summary").click();
+  await panel.getByRole("article", { name: /IT helpdesk/ }).waitFor();
+  await p.close();
+});
+
+test("Live is right at every step of a project whose agent never makes a page", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Silent agent" });
+  const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 950 } });
+  const now = () => Date.now() / 1000;
+  const job = (id, title, kind, more) => ({ id, session_id: s.id, title, kind, state: "running", time: { started: now() - 60 }, active_at: now(), ...more });
+  let jobs = [], down = false;
+  await p.route("**/api/job", r => down ? r.abort() : r.fulfill({ json: jobs }));
+  await p.route("**/api/job/*/logs*", r => r.fulfill({ json: { lines: [] } }));
+  await p.route("**/api/artifacts", r => r.fulfill({ json: [] }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  const live = p.locator(".live-panel"), work = live.getByRole("region", { name: "Current work" }), broken = live.getByRole("region", { name: "Not fixed yet" });
+  // No event is ever sent for these changes: each step has to show up from the app's own look at the records.
+  const shows = (loc) => loc.waitFor({ timeout: 25000 });
+
+  jobs = [job("teach", "Teacher attempts", "teach")];
+  await shows(work.getByText("Teacher attempts"));
+
+  const failed = job("teach", "Teacher attempts", "teach", { state: "failed", error: "out of GPU memory", time: { started: now() - 60, ended: now() - 30 } });
+  down = true; // the server cannot be read for a while: Live catches up by itself
+  jobs = [failed, job("train", "Train the student", "train", { progress: 0.4, active_at: now() - 420 })];
+  await p.waitForTimeout(11000);
+  down = false;
+  await shows(work.getByText("Train the student"));
+  await shows(broken.getByText("out of GPU memory"));
+  await shows(work.getByText(/No new progress for 7m/));
+
+  const trained = job("train", "Train the student", "train", { state: "succeeded", time: { started: now() - 60, ended: now() - 20 } });
+  const score = { state: "failed", error: "the evaluator stopped", result: { passed: 3, tasks: 8, ungraded: 0 }, time: { started: now() - 15, ended: now() } };
+  const reviews = [1, 2, 3].map((n) => job("review" + n, "Data review " + n, "subagent", { state: "succeeded", time: { started: now(), ended: now() + n } }));
+  jobs = [failed, trained, job("score", "Score the student", "eval", score), ...reviews];
+  await shows(broken.getByText(/failed partway · 3 of 8 passed/));
+  assert.equal(await work.count(), 0, "nothing runs any more");
+  // training worked after the teacher failed, so only the score is still broken; reviews are not results
+  assert.deepEqual(await broken.locator(".live-result b").allTextContents(), ["Score the student"]);
+  assert.match(await live.locator("#live-runs > summary").innerText(), /6 jobs · 2 failed/);
+
+  await p.reload();
+  await shows(broken.getByText(/failed partway/));
+
+  jobs = [...jobs, job("score2", "Score the student again", "eval", { state: "succeeded", result: { passed: 6, tasks: 8, ungraded: 0 }, time: { started: now(), ended: now() + 5 } })];
+  await shows(live.getByRole("region", { name: "Latest result" }).getByText("6 of 8 passed"));
+  assert.equal(await broken.count(), 0, "a rerun that worked puts it right");
+  assert.equal(await live.locator("#live-scores").getAttribute("open"), "");
+  await p.close();
+});
+
+test("the plan is approved in Live, then stays drawn as a board that follows the work; reading further down is never interrupted", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Plan to bar" });
+  const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 700 } });
+  const now = () => Date.now() / 1000;
+  const plan = { id: "p", session_id: s.id, approved: false, goal: "Better replies", steps: [
+    { id: "s1", state: "planned", label: "Score the base", kind: "eval", estimate_usd: 1 },
+    { id: "s2", state: "planned", label: "Train", kind: "train", estimate_usd: 3 }] };
+  let jobs = [];
+  await p.route("**/api/session/*/plan", r => r.fulfill({ json: plan }));
+  await p.route("**/api/session/*/plan/approve", r => { plan.approved = true; return r.fulfill({ json: plan }); });
+  await p.route("**/api/session/*/prompt", r => r.fulfill({ json: {} }));
+  await p.route("**/api/job", r => r.fulfill({ json: jobs }));
+  await p.route("**/api/artifacts", r => r.fulfill({ json: [{ id: "d", session_id: s.id, tab: "data", kind: "data_explained", title: "What your data is",
+    version: 1, created: new Date(Date.now() - 60000).toISOString(), links: [], summary: "" }] }));
+  await p.route("**/api/artifacts/d/html*", r => r.fulfill({ contentType: "text/html", body: "<body style='margin:0'><div style='height:2400px'>rows</div></body>" }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  const live = p.locator(".live-panel"), board = live.getByRole("region", { name: "Plan progress" });
+  const approve = live.getByRole("button", { name: /^Approve & run/ });
+  await approve.waitFor({ timeout: 8000 });
+  assert.equal(await live.locator("#live-data").getAttribute("open"), null, "the plan is the one thing to look at");
+  assert.equal(await board.locator(".board-box").count(), 2, "the drawing is there before the approval");
+  await approve.click();
+  await board.getByText("0 of 2 done").waitFor();
+  assert.equal(await approve.count(), 0);
+  await live.locator("#live-data[open]").waitFor(); // nothing runs yet: back to the newest thing
+  await live.frameLocator("iframe").getByText("rows").waitFor();
+  await p.locator(".panel-body").evaluate((el) => { el.scrollTop = 900; });
+  plan.steps[0] = { ...plan.steps[0], state: "succeeded", job_id: "e" };
+  jobs = [{ id: "e", session_id: s.id, plan_step_id: "s1", title: "Score the base", kind: "eval", state: "succeeded",
+    result: { passed: 2, tasks: 9, ungraded: 0 }, time: { started: now() - 5, ended: now() } }];
+  const news = live.getByRole("button", { name: "Scores are in ↑" });
+  await news.waitFor({ timeout: 15000 });
+  assert.equal(await live.locator("#live-data").getAttribute("open"), "", "what is being read stays open");
+  await news.click();
+  await live.locator("#live-scores[open]").waitFor();
+  assert.equal(await live.locator("#live-data").getAttribute("open"), null);
+  await board.getByText("1 of 2 done").waitFor({ timeout: 20000 });
+  await board.getByRole("button", { name: /Score the base/ }).click();
+  await board.getByText("2 of 9 passed").waitFor();
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.getByRole("tab", { name: /^Live/ }).click();
+  assert.ok(await p.locator(".panel-body").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await p.close();
+});
+
+test("steps stopped and run again say running, then done, on the board and in the full plan", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Run again" });
+  const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 700 } });
+  const now = () => Date.now() / 1000;
+  const step = (id, label, more) => ({ id, label, kind: "command", about: "base", estimate_usd: 5, minutes: 100, state: "cancelled",
+    error: "cancelled by the agent (job_stop)", job_id: `j-${id}`, started: now() - 900, ended: now() - 400, ...more });
+  const again = (s, id) => ({ ...s, state: "running", error: null, job_id: `j-${id}`, started: now() - 5, ended: null,
+    all_runs: [{ job_id: s.job_id, state: "cancelled", title: s.label }, { job_id: `j-${id}`, state: "running", title: s.label }] });
+  const plan = { id: "rerun", session_id: s.id, approved: true, estimate_usd: 10, spent_usd: 0.5, goal: "Screen", assumes: [],
+    steps: [step("screen", "Screen the models"), step("rival", "Score the rival")] };
+  await p.route("**/api/session/*/plan", r => r.fulfill({ json: plan }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  const board = p.locator(".live-panel").getByRole("region", { name: "Plan progress" });
+  await board.locator(".board-box.st-stopped").nth(1).waitFor({ timeout: 8000 });
+  assert.equal(await board.locator(".st-failed").count(), 0, "a stopped job did not fail");
+  plan.steps = [again(plan.steps[0], "a3"), again(plan.steps[1], "a4")];
+  await board.locator(".board-box.st-running").nth(1).waitFor({ timeout: 20000 });
+  await board.getByText("step 1 of 2").waitFor();
+  await board.getByRole("button", { name: "Full plan" }).click();
+  await board.locator(".pstep.st-running").nth(1).waitFor(); // the full plan loads when it is opened
+  assert.equal(await board.getByText("cancelled by the agent").count(), 0);
+  assert.equal(await board.getByRole("link", { name: "log ↗" }).first().getAttribute("href"), "#/jobs/j-a3");
+  assert.equal(await board.getByLabel("1 more runs").count(), 2);
+  plan.steps[0] = { ...plan.steps[0], state: "succeeded", ended: now() };
+  plan.others = [{ job_id: "j-x", title: "A run nobody placed", started: now(), fits: [{ id: "screen", label: "Screen the models" }, { id: "rival", label: "Score the rival" }] },
+    { job_id: "j-y", title: "Install the packages", started: now(), fits: [] }];
+  await board.locator(".board-box.st-done").waitFor({ timeout: 20000 });
+  const also = board.getByLabel("Also running");
+  await also.getByText("A run nobody placed").waitFor();
+  await also.getByText("not on a step yet").waitFor();
+  await also.getByText("could be: Screen the models or Score the rival").waitFor();
+  await also.getByText("Install the packages").waitFor();
+  await p.close();
+});
+
+test("the agent's notes keep their place when the recipe is saved again, and say what they predate", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Notes and recipe" });
+  const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 950 } });
+  const ago = (sec) => new Date(Date.now() - sec * 1000).toISOString();
+  await p.route("**/api/job", r => r.fulfill({ json: [{ id: "j", session_id: s.id, title: "Score base", kind: "eval", state: "succeeded",
+    result: { passed: 5, tasks: 9, ungraded: 0 }, time: { started: Date.now() / 1000 - 600, ended: Date.now() / 1000 - 300 } }] }));
+  await p.route("**/api/artifacts", r => r.fulfill({ json: [
+    { id: "recipe", session_id: s.id, tab: "live", title: "The recipe", version: 6, kind: "recipe_design", created: ago(10) },
+    { id: "notes", session_id: s.id, tab: "live", title: "Why this model", version: 1, kind: "run_overview", created: ago(900) }] }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  const live = p.locator(".live-panel");
+  await live.locator("#live-scores").waitFor({ timeout: 8000 });
+  assert.match(await live.locator("#live-notes > summary").innerText(), /Why this model/);
+  await live.locator("#live-recipe[open]").getByRole("article", { name: "The recipe" }).waitFor();
+  await live.locator("#live-notes > summary").click();
+  await live.getByRole("article", { name: "Why this model" }).getByText("Written before the latest result.").waitFor();
+  await p.close();
+});
+
+test("a runs page has its place in Live before any job ran, and a subagent's job shows in the chat that started it", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Runs page" });
+  const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 950 } });
+  let jobs = [];
+  await p.route("**/api/job", r => r.fulfill({ json: jobs }));
+  await p.route("**/api/artifacts", r => r.fulfill({ json: [{ id: "sweep", session_id: s.id, tab: "runs", title: "Sweep so far",
+    version: 1, kind: "report", links: [], blocks: [], created: new Date().toISOString() }] }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  const runs = p.locator("#live-runs");
+  await runs.waitFor({ timeout: 5000 });
+  assert.match(await runs.innerText(), /Sweep so far/);
+  await p.evaluate(() => window.dispatchEvent(new CustomEvent("opentrain:open-live", { detail: "sweep" })));
+  await until(async () => (await runs.getAttribute("open")) === "");
+  jobs = [{ id: "sub", session_id: "ses_helper", chat_id: s.id, title: "Helper's run", kind: "command", state: "running",
+    time: { started: Date.now() / 1000 } }];
+  await p.getByRole("region", { name: "Current work" }).getByText("Helper's run").waitFor({ timeout: 25000 });
   await p.close();
 });

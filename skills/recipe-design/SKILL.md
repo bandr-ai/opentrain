@@ -36,7 +36,7 @@ Goal in, one recipe out. It runs in the background as a job; training does not w
    a search needs, so it searches what has no evidence yet. Existing recipes are candidates and sources, never a
    way to skip a part that has none.
 3. It files one recipe. Every source must be something the design opened or a search returned, what the
-   person said, a saved recipe or measured run, or a default marked as one. The recipe is on the Live tab,
+   person said, a saved recipe or measured run, or a default marked as one. The recipe is in Live,
    saved in the recipe library, and set as this chat's data and training recipe (`recipe show`): `run dataset`
    trains a built-in method with its settings and builds the data with its data recipe; any other method runs
    as a script with `run command`, from the recipe's `how`.
