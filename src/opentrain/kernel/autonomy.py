@@ -66,7 +66,8 @@ TIMED = ("The person gave this run {limit}, counted from its start, to be used i
          "is met, go on with what would improve or confirm the result most. `plan end` ends the run early only when "
          "the person asked you to stop (`person_asked`).")
 TIMED_END = ("Recorded, and the run goes on: the person gave it a time limit, and only they or that limit end it. Do "
-             "the next thing that would move the goal most.")
+             "the next thing that would move the goal most. If the person did ask you to stop, call it again with "
+             "`person_asked`.")
 TIMED_HELD = "Recorded. The run is held as the person asked: it goes on when they write or turn the mode on again."
 REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are off. Write the final report from what "
           "you already have, as exactly these six lines and nothing before them:\n"
@@ -77,7 +78,7 @@ REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are of
           "**Spent:** {spent}\n"
           "**Next:** the one thing you would do next with more time\n"
           "You may add a few short lines after them.")
-REPORT_AGAIN = ("The server restarted before your final report was written. The time is up and tools are off: write "
+REPORT_AGAIN = ("Your final report is not written yet: the server restarted, or the engine failed. The time is up and tools are off: write "
                 "the whole report now, from what you already have, as the lines Best, Scores, Targets, Stopped, Spent "
                 "and Next.")
 WORK_NUDGE = "Run still open: {room}.{buys}{rule}{ship}{next}{end}"
@@ -499,7 +500,8 @@ def set_mode(project: Any, sid: str, on: bool, minutes: Any = _KEEP) -> dict[str
     meta: dict[str, Any] = {"autonomous": bool(on)}
     if on:
         # the person starts it (again): a cutoff, a hold, an earlier `plan end` or a count of quiet turns is over
-        meta.update({"auto_cut": None, "auto_held": None, "auto_rests": None, "idle_turns": 0})
+        meta.update({"auto_cut": None, "auto_held": None, "auto_rests": None, "idle_turns": 0,
+                     "auto_reporting": None, "auto_report_tries": None})
         worklist.reopen(project, root)
     if minutes is not _KEEP:
         m = float(minutes or 0)

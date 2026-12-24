@@ -120,6 +120,25 @@ def test_a_timed_run_whose_model_is_not_there_says_so_and_returns(live, monkeypa
     assert s["metadata"].get("auto_held")  # writing to it, once the model is there, starts the run
 
 
+def test_a_timed_run_shows_what_its_engine_failed_on_while_it_waits(live, monkeypatch):
+    """A wrong key was shown only when the time was up: hours of silence."""
+    from opentrain.kernel import autonomy
+    from opentrain.kernel.loop import Runner
+
+    monkeypatch.setattr(Runner, "DEADLINE_EVERY", 0.5)
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.5,))
+
+    async def refused(self, req):
+        raise RuntimeError("401 invalid api key")
+        yield
+
+    ScriptedProvider.register("cli9", [["ok"]])
+    monkeypatch.setattr(ScriptedProvider, "stream", refused)
+    r = _run(live, "run", "--autonomous", "--minutes", "0.05", "--model", "scripted/cli9", "go")
+    assert r.returncode == 1
+    assert r.stderr.index("401 invalid api key") < r.stderr.index("woken again after a pause")
+
+
 def test_run_waits_for_the_final_report_of_an_agent_busy_at_the_limit(live, monkeypatch):
     from opentrain.kernel.loop import Runner
 

@@ -353,10 +353,12 @@ class Runner:
         asked = [i for i in self.store.find("inbox", session_id=sid)
                  if str(i.get("text") or "").startswith(autonomy.REPORT.split("{")[0])
                  and i["time"]["created"] >= float(meta.get("auto_until") or 0)]
+        if meta.get("auto_report_tries") and not cut and not pending:
+            return  # its engine failed: the watch asks again after the pause
         if any(not i.get("synthetic") for i in pending) or (asked and not cut and not pending):
             # the person wrote (their message runs with its tools), or the mark is left over from a report's turn
             # that ended before this restart
-            self.store.update("session", sid, {"metadata": {"auto_reporting": None}})
+            self.store.update("session", sid, {"metadata": {"auto_reporting": None, "auto_report_tries": None}})
             return
         self.store.update("session", sid, {"metadata": {"idle_turns": 0}})
         if not any(i in asked or i["text"] == autonomy.REPORT_AGAIN for i in pending):
@@ -379,6 +381,9 @@ class Runner:
         meta = self.project.session(sid).get("metadata") or {}
         if not synthetic and (meta.get("auto_held") or meta.get("auto_rests")):
             patch["metadata"] = {"auto_held": None, "auto_rests": None}  # they write: a run they stopped goes on
+        if not synthetic and meta.get("auto_report_tries") and not self.busy(sid):
+            # the report waits for its engine: their message comes first, with its tools
+            patch["metadata"] = {**patch.get("metadata", {}), "auto_reporting": None, "auto_report_tries": None}
         if patch:
             self.store.update("session", sid, patch)
         item = self.store.create("inbox", {"session_id": sid, "text": text, "delivery": delivery, "status": "pending",
@@ -422,6 +427,8 @@ class Runner:
         sid = turn.session_id
         from opentrain.kernel import autonomy
 
+        if (self.project.session(sid).get("metadata") or {}).get("auto_reporting"):
+            return False  # the final report is the run's last word
         if autonomy.is_on(self.project, sid):
             return self._auto_nudge(turn)
         if not self._plan_unfinished(sid) and self._plan_done(sid):
@@ -655,6 +662,9 @@ class Runner:
         """One round of the watch: cut off the timed runs whose time is up, and wake those gone quiet before it.
         Returns the chats cut off."""
         now, cut = _now(), []
+        for s in self.store.find("session"):
+            if (s.get("metadata") or {}).get("auto_report_tries"):
+                self._report_again(s["id"], now)
         for sid in [s["id"] for s in self.store.find("session") if (s.get("metadata") or {}).get("autonomous")]:
             s = self.store.get("session", sid) or {}  # as it is now: a cutoff before it in this round takes a while
             meta = s.get("metadata") or {}
@@ -1074,16 +1084,14 @@ class Runner:
                                  job_news=any(i.get("job_news") for i in items))
                 meta = self.project.session(sid).get("metadata") or {}
                 if meta.get("auto_reporting"):
-                    self.store.update("session", sid, {"metadata": {"auto_reporting": None}})  # the report is written
-                    last = self.store.find("message", session_id=sid, newest_first=True, limit=1)
-                    if last and last[0].get("role") == "assistant":  # shown as the run's report card
-                        self.store.update("message", last[0]["id"], {"auto_report": {
-                            "minutes": meta.get("auto_minutes"), "scores": _recorded_scores(self.project, sid)}})
+                    self._reported(sid, meta)
         except asyncio.CancelledError:
             hub = self.project.services.get("hub")
             stopping = self._server_stopping()
             if stopping:  # the next start takes this chat up again (``_resume``)
                 self.store.update("session", sid, {"metadata": {"cut_by_restart": True}})
+            else:  # they stopped the final report: the chat goes on as any other, with its tools
+                self.store.update("session", sid, {"metadata": {"auto_reporting": None, "auto_report_tries": None}})
             self._close_turn(sid, "interrupted", ("interrupted: the server restarted" if getattr(hub, "restart_requested", "")
                                                   else "interrupted: the server stopped") if stopping
                              else "interrupted by the user")
@@ -1098,13 +1106,43 @@ class Runner:
                            for m in self.store.find("message", session_id=sid)):
                     self.hold(sid)  # a run that cannot start waits for the person; one under way tries again
             self._close_turn(sid, "error", f"{type(exc).__name__}: {exc}")
+            if (meta := self.project.session(sid).get("metadata") or {}).get("auto_reporting"):
+                self._reported(sid, meta, failed=True)
         finally:
-            if not self._server_stopping() and (self.project.session(sid).get("metadata") or {}).get("auto_reporting"):
-                # the report's turn was stopped or failed: the chat goes on as any other, with its tools
-                self.store.update("session", sid, {"metadata": {"auto_reporting": None}})
             self.turns.pop(sid, None)
             self._status(sid, "idle")
             self._title(sid)
+
+    def _reported(self, sid: str, meta: dict[str, Any], failed: bool = False) -> None:
+        """The final report's turn ended. Written, it is shown as the run's report card. When the engine failed, the
+        watch asks for it again after a pause (``_report_again``), at most once per ``TIMED_PAUSES``; not when the
+        person has written since, nor when the engine never answered in this chat: there is nothing to report."""
+        from opentrain.kernel import autonomy
+
+        said = [m for m in self.store.find("message", session_id=sid)
+                if m.get("role") == "assistant" and m.get("agent") != "system"]
+        failed = failed or bool(said and said[-1].get("finish") == "error")
+        tries = int(meta.get("auto_report_tries") or 0) + 1
+        if (failed and tries <= len(autonomy.TIMED_PAUSES) and any(m.get("finish") not in ("error", None) for m in said)
+                and not self.heard.get(sid) and all(i.get("synthetic") for i in self._pending(sid))):
+            self.store.update("session", sid, {"metadata": {"auto_report_tries": tries}})
+            return
+        self.store.update("session", sid, {"metadata": {"auto_reporting": None, "auto_report_tries": None}})
+        if said and not failed:
+            self.store.update("message", said[-1]["id"], {"auto_report": {
+                "minutes": meta.get("auto_minutes"), "scores": _recorded_scores(self.project, sid)}})
+
+    def _report_again(self, sid: str, now: float) -> None:
+        """Ask again for a final report its engine failed to write, after a pause."""
+        from opentrain.kernel import autonomy
+
+        tries = int((self.project.session(sid).get("metadata") or {}).get("auto_report_tries") or 0)
+        last = next(iter(self.store.find("message", session_id=sid, newest_first=True, limit=1)), None) or {}
+        at = (last.get("time") or {}).get("completed") or (last.get("time") or {}).get("created") or now
+        if not tries or self.busy(sid) or self._pending(sid) or now - float(at) < autonomy.TIMED_PAUSES[tries - 1]:
+            return
+        self.store.update("session", sid, {"metadata": {"idle_turns": 0}})
+        self.prompt(sid, autonomy.REPORT_AGAIN, delivery="queue", synthetic=True, hidden=True)
 
     def _close_turn(self, sid: str, finish: str, error: str | None) -> None:
         turn = self.turns.get(sid)
@@ -1158,6 +1196,8 @@ class Runner:
             if not self._timed_root(sid):  # a timed run waits for nobody: the watch wakes it after a pause
                 self._note_once(sid, idle_limit.stalled_note(idle))
             return
+        elif not job_news and self._timed_root(sid) and (self.project.session(sid).get("metadata") or {}).get("auto_held"):
+            return  # the person stopped the run: a warning or a reminder is kept for the next turn, and starts none
         before = self._progress_mark(sid)
         try:
             await self._run_turn(sid)
