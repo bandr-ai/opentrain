@@ -302,6 +302,9 @@ def _lead_rows(out: dict[str, Any]) -> list[dict[str, str]]:
     return [r for r in rows if r["url"]]
 
 
+MORE_LEADS = "What else it found, a line each:"
+
+
 async def first_search(ctx, asked: list[str], terms: dict[str, list[str]], search=None) -> list[str]:
     """The brief's lines with what the first search found, run by the code on every design so the research starts
     from the person's words and today's web, not from what the model already believes."""
@@ -346,7 +349,7 @@ async def first_search(ctx, asked: list[str], terms: dict[str, list[str]], searc
     out += [f"- {r['title'][:120]} ({r['url']})" + (f": {' '.join(r['text'].split())[:220]}" if r["text"] else "")
             for r in rows[:FIRST_RESULTS]]
     if more:
-        out.append("What else it found, a line each:")
+        out.append(MORE_LEADS)
         out += [f"- {source}: {line}" for source, lines in list(more.items()) for line in list(lines)]
     return out + slow
 
@@ -390,13 +393,14 @@ def research_review(ctx, follow_ups: Any = None, measure: Any = None, summary: s
 
 
 def was_opened(url: str, pool: set[str]) -> bool:
-    """Whether a link counts as opened (or seen) in this design: its own key is in ``pool``, or it is a repository
-    or a model's page and a page inside it was read (its README, a file, its releases). The one rule every check
-    uses, so a link one tool takes is never refused by the next."""
+    """Whether a link counts as opened (or seen) in this design: its own key is in ``pool``, or it is a GitHub
+    repository or a Hugging Face page and a page inside it was read (its README, a file, its releases). The one rule
+    every check uses, so a link one tool takes is never refused by the next."""
     from opentrain.recipes.research import link_key
 
     k = link_key(url)
-    return bool(k) and (k in pool or (k.count("/") >= 2 and any(x.startswith(k + "/") for x in pool)))
+    return bool(k) and (k in pool or (k.startswith(("github.com/", "huggingface.co/")) and k.count("/") >= 2
+                                       and any(x.startswith(k + "/") for x in pool)))
 
 
 FINDING_KEYS = {"finding": ("finding", "claim", "what", "text", "summary"), "url": ("url", "link", "source"),
@@ -486,13 +490,16 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
     if not plan:
         return first, None
 
+    # the lead weighed the long list; each researcher has one question and searches for it
+    brief = [x for x in common if x not in set(first[first.index(MORE_LEADS):] if MORE_LEADS in first else [])]
+
     async def answer(asks: list[dict[str, str]], round_no: int) -> list[dict[str, Any]]:
         def task(q: dict[str, str]) -> str:
             lines = [f"Your question: {q['question']}"]
             lines += [f"{label}: {q[k]}" for k, label in (("goal", "Its goal"), ("known", "Already found"),
                                                           ("missing", "Still missing"), ("affects", "It decides"))
                       if q.get(k)]
-            return "\n".join([*lines, "", *common])
+            return "\n".join([*lines, "", *brief])
 
         runs = await asyncio.gather(*[_subagent(ctx, RESEARCHER_AGENT, task(q),
                                                 description=f"recipe: research {round_no}.{i + 1}")
