@@ -318,7 +318,7 @@ test("steps stopped and run again say running, then done, on the board and in th
   await board.locator(".board-box.st-running").nth(1).waitFor({ timeout: 20000 });
   await board.getByText("step 1 of 2").waitFor();
   await board.getByRole("button", { name: "Full plan" }).click();
-  assert.equal(await board.locator(".pstep.st-running").count(), 2);
+  await board.locator(".pstep.st-running").nth(1).waitFor(); // the full plan loads when it is opened
   assert.equal(await board.getByText("cancelled by the agent").count(), 0);
   assert.equal(await board.getByRole("link", { name: "log ↗" }).first().getAttribute("href"), "#/jobs/j-a3");
   assert.equal(await board.getByLabel("1 more runs").count(), 2);
