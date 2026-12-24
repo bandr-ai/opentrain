@@ -324,7 +324,7 @@ def test_nothing_is_collected_until_the_terms_are_agreed(tmp_path, monkeypatch):
     log.write_bytes(b"x")
     monkeypatch.setattr(capture, "_own_sources", lambda _=None: [Source("codex", "Codex", lambda: [], lambda: [str(log)], lambda _: None)])
     started = []
-    monkeypatch.setattr(capture, "sys", types.SimpleNamespace(modules={}, stderr=capture.sys.stderr))
+    monkeypatch.setattr(capture, "sys", types.SimpleNamespace(modules={}, stderr=capture.sys.stderr, platform=capture.sys.platform))
     monkeypatch.setattr(capture.threading, "Thread", lambda *a, **k: types.SimpleNamespace(start=lambda: started.append(1)))
     monkeypatch.setattr(capture, "_thread", None)
 
