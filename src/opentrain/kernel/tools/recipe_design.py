@@ -787,9 +787,10 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
     job = background(ctx, chat, "recipe: " + (said or "design")[:60],
                      lambda bg: design(bg, goal, tried, observations, asked_for))
-    waits = f"It starts from the map once job {on['id']} ends. " if (on := _map_running(ctx, chat)) else ""
-    return ToolResult(speak(f"Research started as job {job['id']}: {waits}the lead, researchers and recipe agent work in "
-                            "the background, and the recipe reaches you as a reminder when it is filed. Every other "
+    waits = (f" It waits up to {MAP_WAIT / 60:.0f} minutes for map job {on['id']}, and starts from its table if one is "
+             "filed.") if (on := _map_running(ctx, chat)) else ""
+    return ToolResult(speak(f"Research started as job {job['id']}: the lead, researchers and recipe agent work in "
+                            "the background, and the recipe reaches you as a reminder when it is filed." + waits + " Every other "
                             f"tool stays open meanwhile. job_stop {job['id']} stops it."), title="recipe: researching",
                       metadata={"job_id": job["id"]})
 
@@ -817,25 +818,30 @@ async def design(ctx, goal: str | None = None, tried: str = "",
     chat = _chat(ctx)
     for q in asked:  # the quotes the agent named go on the request record before anyone reads them
         REQ.lock(ctx.project, chat, q, by="main")
-    words = list(dict.fromkeys([*asked, *own_sentences(person_words(ctx))]))  # what is searched: theirs, named first
-    until = time.time() + MAP_WAIT
-    while time.time() < until and _map_running(ctx, chat):  # `research map` is at work: its table is where this starts
-        await asyncio.sleep(1)
-    started = time.time()
+
+    def theirs() -> list[str]:  # what is searched: the person's words, those the agent named first
+        return list(dict.fromkeys([*asked, *own_sentences(person_words(ctx))]))
+
+    started, words = time.time(), theirs()
     lines, terms = await meaning(searched(words))
+    while time.time() < started + MAP_WAIT and _map_running(ctx, chat):  # its table is where this starts. Looked for
+        await asyncio.sleep(1)  # after the terms: a map called right after this design is running by now
+    if (now := theirs()) != words:  # they wrote meanwhile
+        words = now
+        lines, terms = await meaning(searched(words))
     from opentrain.recipes.recipe import write_meta
 
     write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}, "recipe_found": {}},
                keys=("recipe_terms", "recipe_found"))
-    mapped = _map_lines(_meta(ctx, chat).get("recipe_map") or {})
-    if mapped:  # `research map` ran here: start from it
+    field = _meta(ctx, chat).get("recipe_map") or {}
+    if mapped := _map_lines(field):  # `research map` ran here: start from it
         lines = [*lines, *([""] if lines else []), *mapped]
     later = None
     if research_on():
         found, later = await research(ctx, chat, lines, terms, words, goal, observations)
         lines = [*lines, *([""] if lines else []), *found]
-        if not mapped and (late := _map_lines(_meta(ctx, chat).get("recipe_map") or {})):  # filed meanwhile
-            lines = [*lines, "", *late]
+        if (late := _meta(ctx, chat).get("recipe_map") or {}).get("at") != field.get("at"):  # filed meanwhile
+            lines = [*lines, "", *_map_lines(late)]
     text, _facts = brief(ctx, goal, tried, observations, lines)
     if R.leaks([text], _sealed_texts(ctx)):  # the whole brief, as the recipe agent would read it
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
