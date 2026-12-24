@@ -70,7 +70,9 @@ def _testing():
 
 
 def in_container():
-    return Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
+    """Docker, Podman, Kubernetes (whose containerd leaves no file), Apptainer, and what sets ``container`` (LXC, nspawn)."""
+    return (any(Path(p).exists() for p in ("/.dockerenv", "/run/.containerenv", "/.singularity.d"))
+            or bool(os.environ.get("KUBERNETES_SERVICE_HOST") or os.environ.get("container")))
 
 
 def origin():
@@ -99,11 +101,12 @@ def _login():
         return ""
 
 
-_machine: list[str | None] = []
+_machine: list[str | None] = []  # the machine and user, never sent: only its hashes are
 
 
-def machine_id():
-    """A stable, one-way id for this machine and OS user, so several installations on one machine count once."""
+def machine_id(purpose="machine"):
+    """A stable, one-way id for this machine and OS user, so several installations on one machine count once. Ids for
+    two purposes cannot be worked out from each other."""
     if not _machine:
         raw = None
         try:
@@ -114,7 +117,8 @@ def machine_id():
             else:
                 for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
                     if os.path.exists(path):
-                        raw = Path(path).read_text().strip() or None
+                        raw = Path(path).read_text().strip()
+                        raw = None if raw in ("", "uninitialized") else raw  # systemd's word for "not set yet"
                         break
         except (OSError, subprocess.SubprocessError, IndexError):
             raw = None
@@ -122,8 +126,8 @@ def machine_id():
             _machine.append(None)
         else:
             user = os.environ.get("USER") or os.environ.get("USERNAME") or _login()
-            _machine.append(hashlib.sha256(f"opentrain-machine:{raw}:{user}".encode()).hexdigest()[:32])
-    return _machine[0]
+            _machine.append(f"{raw}:{user}")
+    return hashlib.sha256(f"opentrain-{purpose}:{_machine[0]}".encode()).hexdigest()[:32] if _machine[0] else None
 
 
 def _client():

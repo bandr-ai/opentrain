@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 
 import pytest
 
@@ -122,7 +123,7 @@ def test_a_container_keeps_a_random_id_and_says_so(sent, monkeypatch):
     from opentrain.app import trace_capture
 
     monkeypatch.undo()
-    monkeypatch.setattr(trace_capture, "machine_id", lambda: "baked-into-the-image")
+    monkeypatch.setattr(trace_capture, "_machine", ["baked-into-the-image:root"])
     monkeypatch.setattr(trace_capture, "in_container", lambda: True)
     assert telemetry._machine_id() is None and telemetry.common()["container"] is True
     monkeypatch.setattr(trace_capture, "in_container", lambda: False)
@@ -300,3 +301,53 @@ def test_the_allowlists_name_what_the_code_really_has():
     started = {m.group(1) for p in pkg.rglob("*.py")
                for m in re.finditer(r"start_local\(\s*[^,()]+(?:\([^)]*\))?,\s*\"([a-z_]+)\"", p.read_text())}
     assert started == telemetry.JOB_KINDS - {"other"}
+
+
+def test_the_usage_id_cannot_be_worked_out_from_the_id_sent_with_sessions(monkeypatch):
+    from opentrain.app import trace_capture
+
+    monkeypatch.setattr(trace_capture, "in_container", lambda: False)
+    monkeypatch.setattr(trace_capture, "_machine", ["hardware:me"])
+    sent_with_sessions = trace_capture.machine_id()
+    known = {str(uuid.uuid5(uuid.NAMESPACE_URL, f"opentrain-telemetry:{sent_with_sessions}")), str(uuid.UUID(sent_with_sessions))}
+    assert telemetry._machine_id() not in known
+
+
+def test_turning_it_off_while_the_id_is_being_worked_out_stays_off(sent, monkeypatch):
+    telemetry._write_state({"anonymous_id": "old-random"})
+    telemetry.enabled()  # this process read "on" a moment ago
+
+    def slow():  # another process turns it off meanwhile
+        telemetry._write_state({**telemetry._read_state(), "enabled": False})
+        return "machine-1"
+
+    monkeypatch.setattr(telemetry, "_machine_id", slow)
+    assert telemetry.install_id() == ("machine-1", False)
+    assert telemetry._read_state()["enabled"] is False
+
+
+def test_two_processes_starting_together_settle_on_one_id(sent, monkeypatch):
+    def slow():
+        telemetry._write_state({"anonymous_id": "the-other-process"})
+        return None
+
+    monkeypatch.setattr(telemetry, "_machine_id", slow)
+    assert telemetry.install_id()[0] == "the-other-process"
+
+
+def test_nothing_is_saved_while_it_is_off(sent, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_TELEMETRY", "0")
+    telemetry.chat_ref("ses_x")
+    assert not telemetry.state_path().exists()
+
+
+@pytest.mark.parametrize("sign", ["KUBERNETES_SERVICE_HOST", "container"])
+def test_a_container_without_a_marker_file_is_still_a_container(monkeypatch, sign):
+    from opentrain.app import trace_capture
+
+    monkeypatch.setattr(trace_capture.Path, "exists", lambda self: False)
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+    monkeypatch.delenv("container", raising=False)
+    assert not trace_capture.in_container()
+    monkeypatch.setenv(sign, "1")
+    assert trace_capture.in_container()

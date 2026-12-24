@@ -49,6 +49,7 @@ import threading
 import time
 import urllib.request
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -316,6 +317,24 @@ def _write_state(data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def _change_state(change: Callable[[dict[str, Any]], None]) -> None:
+    """Read, change and write the settings as one step, so another process's change (turning it off) is never undone."""
+    path = state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "w") as lock:
+        try:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except ImportError:  # no flock on this platform: one writer is the common case
+            pass
+        data = _read_state()
+        before = dict(data)
+        change(data)
+        if data != before:
+            _write_state(data)
+
+
 _FALSY = {"0", "false", "off", "no"}
 
 
@@ -363,9 +382,7 @@ def enabled() -> bool:
 
 def set_enabled(on: bool) -> None:
     global _gate
-    data = _read_state()
-    data["enabled"] = on
-    _write_state(data)
+    _change_state(lambda data: data.update(enabled=on))
     _gate = None
 
 
@@ -385,8 +402,8 @@ def _machine_id() -> str | None:
     container, where the image's own machine id would be shared by everyone who runs that image."""
     from opentrain.app import trace_capture
 
-    raw = None if trace_capture.in_container() else trace_capture.machine_id()
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"opentrain-telemetry:{raw}")) if raw else None
+    raw = None if trace_capture.in_container() else trace_capture.machine_id("telemetry")
+    return str(uuid.UUID(raw)) if raw else None
 
 
 def install_id() -> tuple[str, bool]:
@@ -397,22 +414,28 @@ def install_id() -> tuple[str, bool]:
     path = state_path()
     if path in _ids:
         return _ids[path]
-    data = _read_state()
-    saved = data.get("anonymous_id")
-    saved = saved if isinstance(saved, str) and saved else None
-    anon = saved
-    if not (saved and data.get("machine")):
-        machine = _machine_id()
-        anon = machine or saved or str(uuid.uuid4())
+    machine = None if _read_state().get("machine") else _machine_id()  # may take a while: before the lock
+    got: dict[str, Any] = {}
+
+    def settle(data: dict[str, Any]) -> None:
+        saved = data.get("anonymous_id")
+        saved = saved if isinstance(saved, str) and saved else None
+        anon = saved if saved and (data.get("machine") or not machine) else machine or str(uuid.uuid4())
+        got.update(id=anon, new=saved is None)
         if anon != saved:
             data.update(anonymous_id=anon, machine=machine is not None)
             if saved:
                 data["previous_id"] = saved
-            try:
-                _write_state(data)
-            except OSError:
-                pass
-    _ids[path] = (anon, saved is None)
+
+    if not enabled():  # nothing is sent, so nothing is saved or remembered
+        settle(_read_state())
+        return got["id"], got["new"]
+    try:
+        _change_state(settle)
+    except OSError:  # a folder that cannot be written
+        if not got:
+            settle(_read_state())
+    _ids[path] = (got["id"], got["new"])
     return _ids[path]
 
 
@@ -520,9 +543,7 @@ def flush() -> None:
     try:
         post({"api_key": KEY, "batch": batch})
         if any(e["event"] == "$create_alias" for e in batch):
-            data = _read_state()
-            data.pop("previous_id", None)
-            _write_state(data)
+            _change_state(lambda data: data.pop("previous_id", None))
     except Exception:  # noqa: BLE001 - offline or refused: the events are dropped, the alias is sent next time
         pass
 
