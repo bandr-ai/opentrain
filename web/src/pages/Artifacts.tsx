@@ -1,6 +1,6 @@
 import { PlanView } from "./Plan";
 import { JobDetail } from "./Jobs";
-import { Ref, useEffect, useRef, useState } from "react";
+import { MouseEvent, Ref, useEffect, useRef, useState } from "react";
 import { api, ApiError, withDir } from "../api";
 import { useResource } from "../useResource";
 import { ago, Empty, money, toast, toastError } from "../ui";
@@ -44,7 +44,7 @@ export function artifactIdOf(tool: { name: string; state: string; output?: strin
 }
 
 /** What an older plan page says instead of asking: plans are approved on the chat's live plan now. */
-const PLAN_NOTE = "Plans are approved in the chat's Live tab, step by step.";
+const PLAN_NOTE = "Plans are approved in the chat's Live view, step by step.";
 
 /** Record a decision and hand it to the agent's conversation, so the work goes on from there. `version` is the
  *  version on screen: if the page changed since, the server refuses (409) instead of deciding the new one blind. */
@@ -139,17 +139,27 @@ export function PendingDecision({ page, chat }: { page: Artifact; chat?: string 
   </section>;
 }
 
-/** An artifact as a card in the conversation: what it is, its decision as buttons, a link to open it. */
+/** Show a page (or, with no id, Live itself) in the Live view beside the chat it belongs to. */
+export const openInLive = (id?: string) => window.dispatchEvent(new CustomEvent("opentrain:open-live", { detail: id }));
+
+/** An artifact as a card in the conversation: what it is, its decision as buttons, a link that shows it in Live. */
 export function ArtifactInline({ id }: { id: string }) {
+  const { sid } = useApp();
   const a = useArtifact(id).artifact;
   const { decide, pending, stale } = useDecide(a);
   if (!a) return null;
   const d = a.decision;
   const asks = d && !d.chosen && !PLAN_PAGES.has(a.kind);
+  const beside = !!sid && a.session_id === sid; // this chat's own page: Live has it, so nobody leaves the chat
+  const show = (e: MouseEvent) => {
+    if (!beside || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    openInLive(a.id);
+  };
   return (
     <div className="card card-pad art-inline">
       <div><span className="kind">{kindLabel(a.kind)}</span></div>
-      <a className="art-title" href={`#/a/${encodeURIComponent(a.id)}`}>{a.title}</a>
+      <a className="art-title" href={`#/a/${encodeURIComponent(a.id)}`} onClick={show}>{a.title}</a>
       {a.summary && <div className="small">{a.summary}</div>}
       {d && d.chosen && <div className="small faint">Decided: {d.chosen}</div>}
       {d && !d.chosen && !asks && <div className="small faint">{PLAN_NOTE}</div>}
@@ -163,7 +173,7 @@ export function ArtifactInline({ id }: { id: string }) {
         </div>
       )}
       {stale && <StaleNote {...stale} />}
-      <div className="art-inline-open"><a className="small" href={`#/a/${encodeURIComponent(a.id)}`}>Open page</a></div>
+      <div className="art-inline-open"><a className="small" href={`#/a/${encodeURIComponent(a.id)}`} onClick={show}>{beside ? "Show in Live" : "Open page"}</a></div>
     </div>
   );
 }
@@ -204,30 +214,14 @@ export function livePages(artifacts: Artifact[] | null, sid: string): { main: Ar
   return { main, recipe, earlier: mine.filter((a) => a !== main && a !== recipe) };
 }
 
-/** The main document on Live, drawn without a frame around it: its title in the app's own type with a small
- *  action to open it on its own, then the page. `shown` is the version on screen, which may lag the newest one
- *  while the reader is further down (Live offers "New findings" instead of moving the page under them). */
-export function LiveDocument({ shown, headRef, folded, inUse, behind = 0 }: { shown: Artifact; headRef?: Ref<HTMLHeadingElement>; folded?: boolean;
-  /** folded: whether a run is using this recipe now */ inUse?: boolean;
-  /** how many jobs ended after the page was written: it cannot know about them, and says so */ behind?: number }) {
-  // A recipe already in use (its run is going) is folded to one line under the run: open it to read it again.
-  if (folded) return (
-    <details className="live-doc live-doc-folded live-disclosure" aria-label={shown.title}>
-      <summary>
-        <span className="live-caption">{inUse ? "Recipe in use" : "Recipe"}</span>
-        <span className="live-action"><span>View recipe</span><span>Hide recipe</span></span>
-        <span className="live-preview">{shown.title}</span>
-      </summary>
-      <div className="live-doc-body">
-        <DocHead a={shown} headRef={headRef} compact />
-        <ArtifactFrame id={shown.id} version={shown.version} title={shown.title} />
-      </div>
-    </details>
-  );
+/** The agent's notes on Live: the title in the app's own type with a small action to open it on its own, then the
+ *  page. `shown` is the version on screen, which may lag the newest one while the reader is further down. `behind`:
+ *  how many runs ended after it was written; it cannot know about them, and says so. */
+export function LiveDocument({ shown, headRef, behind = 0 }: { shown: Artifact; headRef?: Ref<HTMLHeadingElement>; behind?: number }) {
   return (
     <article className="live-doc" aria-label={shown.title}>
       <DocHead a={shown} headRef={headRef} compact={shown.kind === "recipe_design"} />
-      {behind > 0 && <p className="live-behind" role="note">Written before {behind === 1 ? "the latest result" : `the latest ${behind} results`} above.</p>}
+      {behind > 0 && <p className="live-behind" role="note">Written before {behind === 1 ? "the latest result" : `the latest ${behind} results`}.</p>}
       <ArtifactFrame id={shown.id} version={shown.version} title={shown.title} />
     </article>
   );
@@ -238,7 +232,6 @@ export function EarlierPages({ pages }: { pages: Artifact[] }) {
   if (!pages.length) return null;
   return (
     <section className="live-earlier" aria-label="Earlier pages">
-      <h3 className="live-k">Earlier pages</h3>
       <ul>
         {pages.map((a) => (
           <li key={a.id}><a href={`#/a/${encodeURIComponent(a.id)}`}>

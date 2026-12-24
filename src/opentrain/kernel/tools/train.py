@@ -2183,8 +2183,8 @@ def _job_view(ctx: ToolContext, job_id: str) -> dict[str, Any]:
 
 def job_charts(ctx: ToolContext, job_id: str, live: list[str], metrics: list[str] | None = None,
                why: dict[str, str] | None = None, x: str | None = None) -> Any:
-    """Choose which of a job's series the person sees: ``live`` on the Live tab (at most 3, first is the main
-    chart), ``metrics`` on the Metrics tab (default: all). ``why`` says, per chart, why it is worth watching.
+    """Choose which of a job's series the person sees: ``live`` in Live (at most 3, first is the main
+    chart), ``metrics`` in Live's scores (default: all). ``why`` says, per chart, why it is worth watching.
     ``x`` is the x axis for all of them: one of the job's ``x_axes`` (progress, step, epoch, round, candidate,
     time); left out, the recommended one."""
     from opentrain.kernel.charts import LIVE_MAX, axes_of, recommend, series_of
@@ -2731,7 +2731,7 @@ def tools() -> list[Tool]:
           "something else: change the plan (plan set) or answer. "
           "`quote`: their words that say go, copied exactly from that reply (at least two words, or their whole "
           "reply); the server checks it is theirs. `skip`: steps (ids or labels) the reply said to drop, as "
-          "the Plan tab's checkboxes would.",
+          "the plan's checkboxes in Live would.",
           S({"quote": {"type": "string"}, "skip": {"type": "array", "items": {"type": "string"}}}, ["quote"]),
           plan_approve, changes_state=True),
         T("plan_limit", "The most this chat may spend: nothing starts that would pass it, and running work stops when it is "
@@ -2811,7 +2811,7 @@ def tools() -> list[Tool]:
           "imported trace examples (traces: auto|all|themes|none). Trace examples are scored 0 to 1 on evidence "
           "the work was good (its lines survived in the repo, checks passed, what the person said next; "
           "traces_score): auto keeps those at or above recipe traces.min_score (default 0.5), best first, plus any "
-          "the person chose in the Data tab; all keeps every one. Trace examples that touch a sealed task's work, or "
+          "the person chose in Live's data; all keeps every one. Trace examples that touch a sealed task's work, or "
           "come from its session, are left out. Every example is written in pi's own format. "
           f"recipe: {{preset}} names a proven data recipe ({', '.join(PRESETS)}; the "
           "Recipes page lists them), and any other key given changes that part of it; or spell one out: "
@@ -2869,8 +2869,8 @@ def tools() -> list[Tool]:
           "Recommended charts show until you choose; pin what matters for this run, with a one-line reason each, "
           "and the x axis that reads best (step, epoch, round, candidate, time or progress).",
           S({"job_id": {"type": "string"},
-             "live": {"type": "array", "items": {"type": "string"}, "description": "1 to 3 series for the Live tab, the main one first"},
-             "metrics": {"type": "array", "items": {"type": "string"}, "description": "series for the Metrics tab; left out: all"},
+             "live": {"type": "array", "items": {"type": "string"}, "description": "1 to 3 series for Live's running job, the main one first"},
+             "metrics": {"type": "array", "items": {"type": "string"}, "description": "series for Live's scores; left out: all"},
              "why": {"type": "object", "additionalProperties": {"type": "string"}, "description": "per series: why to watch it, in one line"},
              "x": {"type": "string", "enum": ["progress", "step", "epoch", "round", "candidate", "time"],
                    "description": "x axis for these charts, one of job_status charts.x_axes; left out: the recommended one"}},

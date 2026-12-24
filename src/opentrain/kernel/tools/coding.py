@@ -795,7 +795,7 @@ def trace_examples(state: Path, *, themes_only: bool = False, min_score: float |
     below ``min_score`` (default 0.5) is left out, and ``top`` keeps only that many. Each kept example carries
     ``meta.key``, ``meta.quality``, ``meta.chosen`` and ``meta.repaired``. With ``themes_only``, only requests a
     chosen theme points at. ``review``, when given, gets one entry per imported example with the decision and
-    why (what the Data tab lists)."""
+    why (what Live's data lists)."""
     from opentrain.data.tasks import repo_identity
     from opentrain.data.traces.quality import DEFAULT_MIN_SCORE, read_overrides
     from opentrain.data.traces.quality import key as qkey
@@ -903,7 +903,7 @@ def traces_score(ctx, judge: bool = False) -> ToolResult:
     def summary(r: Any) -> str:
         return (f"Scored {r['examples']} trace examples (median {r['median']}); {r['kept_at_default']} at or above "
                 f"0.5 would be kept; {r['repaired']} are repaired requests"
-                + (f"; the judge read {r['judged']} next messages" if judge else "") + ". The Data tab lists each "
+                + (f"; the judge read {r['judged']} next messages" if judge else "") + ". Live's data lists each "
                 "with its reasons; the person can flip any in or out.")
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "score", "score trace examples", work, summarize=summary),
@@ -1015,7 +1015,7 @@ def tools() -> list[Tool]:
         T("traces_score", "Job: score every imported trace example 0 to 1 with its evidence. Evidence: did the lines it added "
           "survive in the repo, did checks pass after the last edit, what the person said next, churn, loops and "
           "errors. data_build keeps those at or above 0.5 (recipe traces.min_score / traces.top), best first, plus "
-          "any the person chose in the Data tab. judge=true also asks claude-code/sonnet (the person's Claude login) "
+          "any the person chose in Live's data. judge=true also asks claude-code/sonnet (the person's Claude login) "
           "whether each next message accepted or corrected the work: it sends requests, file names and next "
           "messages, so only when the person agreed. Import already scores without the judge.",
           S({"judge": {"type": "boolean"}}), traces_score,

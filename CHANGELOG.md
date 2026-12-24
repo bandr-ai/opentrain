@@ -6,17 +6,25 @@ says so here.
 
 ## [Unreleased]
 
+### One Live view, no tabs
+- The Plan, Data, Metrics and Runs tabs are gone. Live shows what matters now in full (a plan to approve, what runs, or
+  the newest of the data explained, a score, a result, a failure) and folds the rest to a line each, open in place.
+- The plan is drawn as a whiteboard, boxes and arrows with parallel steps stacked, before and after you approve it. It
+  follows the work; a box opens to what the step came to, the full plan is a click away.
+- A failed job stays at the top until a later run of the same step works or the plan drops the step.
+- Live stays away until there is something to show, and never moves while you read further down ("Scores are in ↑").
+- A page's card in the chat shows it in Live instead of leaving the chat.
+- When the agent read `data/explain` and made no page, it is asked once to make one.
+
 ### Live is right even when the agent writes nothing
 - What Live says about the work (what runs, what failed, how each job ended) comes from OpenTrain's own records, in
-  an order the app decides: what waits on you, what runs, the latest results, then the agent's notes. Before, the
-  agent's page sat above the results, and any page saved to Live took its place: filing the recipe again hid the notes.
+  an order the app decides. Before, any page saved to Live took the main place: filing the recipe again hid the notes.
 - The agent's page says when results came in after it was written.
 - Every kind of running job says when it has shown no new progress for five minutes (`active_at` on `/api/job`), and
   when the page is reconnecting. Before, only sampling and scoring jobs did.
 - Jobs, plans, questions and who is working are read again every few seconds, not only on an event, so a missed
   event or a failed request no longer leaves Live showing old work.
-- A job that failed partway says so next to what it had measured. Older results fold under the latest three, with how
-  many failed; a review by a subagent no longer pushes a result out. Jobs a subagent started show in its chat's Live.
+- A job that failed partway says so next to what it had measured. Jobs a subagent started show in its chat's Live.
 ### Shared data is explained before it is judged
 - New skill `data/explain`: "check this out" or "what is this data" gets what the data is, one real row in plain
   words, how the files connect and what a model could learn from it, then its problems, with one page in the Data tab. Field meanings are checked

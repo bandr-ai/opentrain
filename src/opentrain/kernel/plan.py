@@ -646,7 +646,7 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
 
     by = autonomy.approver(project, sid)  # autonomous mode or `opentrain run --yes`: nobody waits on the person
     again = ("revise the plan (plan_set); " + (f"it is approved automatically ({by})" if by else
-                                               "the person approves it again on the Plan tab"))
+                                               "the person approves it again in Live"))
     if rec is None:
         raise PlanError("Not run (plan gate): this costs money or runs long and the chat has no plan. To clear it: "
                         "set the plan (plan_set)" + (f"; it is approved automatically ({by})" if by else
@@ -660,7 +660,7 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
                             "run` without --yes) nobody can approve it. Stop here and say what the plan needs; the "
                             "person can approve it in the app or rerun with --yes")
         else:
-            raise PlanError("Not run (plan gate): the plan is waiting for the person's approval on the Plan tab; "
+            raise PlanError("Not run (plan gate): the plan is waiting for the person's approval in Live; "
                             "nothing paid runs before it. To clear it: end your turn and wait for the approval (do "
                             "not also `propose` this step)")
     ended = finished_at(project, rec)
@@ -668,7 +668,7 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
         raise PlanError("Not run (plan finished): this chat's plan is finished and the person has asked for more "
                         "since. To clear it: set a new plan for this request (plan_set: every paid or long step, "
                         "with its estimate, or priced_after <step> where it is not known yet)"
-                        + (f"; it is approved automatically ({by})" if by else "; the person approves it on the Plan tab"))
+                        + (f"; it is approved automatically ({by})" if by else "; the person approves it in Live"))
     named_step = next((s for s in rec["steps"] if named and s["id"] == prefer), None)
     if named_step is not None:  # the call named this step: bound to it (or a child under it), or refused
         return _named_step(project, rec, kind, smoke, about, root, prefer)

@@ -113,17 +113,16 @@ def tools() -> list[Tool]:
           "what was held back, how examples look), `metrics` (scores, comparisons, curves: did it work), `runs` "
           "(compute, settings, cost of the jobs), `live` (your notes: why this approach, what was found, what it means; Live shows the plan, jobs, "
           "progress and results itself). "
-          "A page with a tab shows inside that tab, and making the same kind again in this chat updates it in place: "
-          "keep one page per kind and tab current instead of making new ones. Every page lives in one of the four "
-          "tabs; left out, the tab follows the kind (data_* in Data, eval_*/score_* in Metrics, run_*/release in "
-          "Runs, the rest in Live). Kinds: recipe_plan (base model, method stages, "
+          "Live, beside the chat, shows each in its part, the newest open and the rest folded. Making the same kind again in this chat updates it in place: "
+          "keep one page per kind and tab current instead of making new ones. Left out, the tab follows the kind "
+          "(data_* in data, eval_*/score_* in metrics, run_*/release in runs, the rest in live). Kinds: recipe_plan (base model, method stages, "
           "settings, trainer, cost and time, which tests gate it; before spending: the one page that asks to "
           "spend, with approves), "
           "run_page (curves as steps and loss, cost so far), release (scores, limits, download and serving), "
           "cost_ledger, or a new kind. The artifact/design skill describes the page layout. Never put held-out task content or answers in an artifact.",
           S({"kind": {"type": "string", "description": "snake_case: recipe_plan, run_page, release, cost_ledger, ..."},
              "tab": {"type": "string", "enum": ["live", "data", "metrics", "runs"],
-                     "description": "the chat tab this page belongs in"},
+                     "description": "the part of Live this page belongs in"},
              "title": {"type": "string"}, "summary": {"type": "string"},
              "blocks": {"type": "array", "items": BLOCK},
              "decision": {"type": "object", "description": "Only for what the person must decide: spending, "

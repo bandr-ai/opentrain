@@ -157,6 +157,8 @@ export type Job = {
   cost_source?: "estimate" | "modal" | string | null;
   estimate_usd?: number;
   version?: string;
+  /** The plan step it ran for. */
+  plan_step_id?: string;
   dataset?: string;
   error?: string;
   result?: any;

@@ -15,8 +15,8 @@ for the plan.
 
 ## Where a page goes
 
-A chat is one run, and its panel has four tabs that are always there. Put each page in the one it
-belongs to (`tab`), and keep it current: making the same kind again in the same chat updates that page
+A chat is one run, and Live, the view beside it, shows all of it: the newest part open, the rest folded to
+a line. Put each page in the part it belongs to (`tab`), and keep it current: making the same kind again in the same chat updates that page
 in place, so a run has one data page that keeps up, not a new page per step.
 
 - `live`: the run's story for someone arriving now: the goal, what was tried, what was found, what
@@ -30,9 +30,8 @@ in place, so a run has one data page that keeps up, not a new page per step.
 - `runs`: the training recipe and its compute: method and settings (`stats`), the curves (`chart`
   line), cost against the estimate.
 
-The tabs already show the live numbers (tasks, attempts, scores, jobs, costs). A page adds what they
-cannot: the comparison, the reading of the numbers, the decision. A page without a tab opens as a tab
-of its own; that is for the rare page that fits none of the four.
+Live already shows the numbers (tasks, attempts, scores, jobs, costs). A page adds what they cannot: the
+comparison, the reading of the numbers, the decision.
 
 ## Pictures, not prose
 

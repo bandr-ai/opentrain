@@ -1115,7 +1115,7 @@ def recipe_export(state: Path, recipe_id: str, fmt: str = "md") -> tuple[str, st
 # records OpenTrain already keeps. Values come from persisted data, never from agent prose; a missing value is
 # None or "unknown", never a zero. Shapes (agent D builds the UI on these):
 #
-# chat_comparison(project, sid, a=None, b=None) -> Metrics tab "Did it work?"
+# chat_comparison(project, sid, a=None, b=None) -> Live's scores "Did it work?"
 #   {available: bool, baseline: Side|None, candidate: Side|None, choices: [score name],
 #    matched: int (task ids scored on both sides), graded_both: int (matched and graded on both: the denominator
 #    of fixed/regressed/unchanged and of both rates), comparable: bool, limits: [str],
@@ -1139,7 +1139,7 @@ def recipe_export(state: Path, recipe_id: str, fmt: str = "md") -> tuple[str, st
 #    no producer wrote one), cost_status: {usd: float|None, source: str ("unknown" when absent),
 #    settlement: billed|estimate|pending|running|unknown, final_cost_pending: bool}}
 #
-# chat_manifest(project, sid) -> Data tab, merged into /api/session/{sid}/data as "manifest"
+# chat_manifest(project, sid) -> Live's data, merged into /api/session/{sid}/data as "manifest"
 #   {available: bool, manifest_id: str|None, format: str|None,
 #    output: {kind: sft|rl|dataset, unit: str, count: int|None, tasks: int|None, path: str|None, sha256: str|None},
 #    sources: [{name, kind, count (rows in), kept (rows in the output) | None, snapshot_id: str|None}],

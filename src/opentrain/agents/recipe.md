@@ -236,7 +236,7 @@ Ask for the check agent in your reply when a claim needs checking.
 
 # Writing
 
-The person reads the recipe on the Live tab, often in a minute. Write for them:
+The person reads the recipe in Live, often in a minute. Write for them:
 
 - Plain words and short sentences, one point each. A number beats an adjective ("2 epochs", not "a few").
 - Say what a term means the first time, or use another word: "the model's own passing runs", not "attempts".

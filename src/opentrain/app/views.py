@@ -1,4 +1,4 @@
-"""What a chat's Data, Metrics and Runs tabs show, read from what OpenTrain already keeps.
+"""What a chat's data, scores and runs show in Live, read from what OpenTrain already keeps.
 
 Data: the tasks to learn from (with how each model did on them), the sealed tasks as counts only (their
 contents stay sealed in the app too), this chat's training set example by example, and why trace
@@ -152,7 +152,7 @@ def data(project: Any, sid: str) -> dict[str, Any]:
 
 
 DATA_JOBS = {"import", "mine", "generate", "prove", "sample", "eval", "train", "rewrite", "command"}
-"""Job kinds that mean a chat has started on data or training: its Data tab shows the project's data from then."""
+"""Job kinds that mean a chat has started on data or training: its Live shows the project's data from then."""
 
 
 def _chat_did_data(project: Any, sid: str) -> bool:

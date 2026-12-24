@@ -611,7 +611,7 @@ async def plans(request: web.Request):
     return ok({rec["session_id"]: show(p, rec["session_id"]) for rec in p.store.find("plan")})
 
 
-# ------------------------------------------------------------------ a chat's Data, Metrics and Runs tabs
+# ------------------------------------------------------------------ a chat's data, scores and runs
 
 
 @routes.get("/api/session/{sid}/data")
@@ -622,7 +622,7 @@ async def chat_data(request: web.Request):
 
 
 def _chat_data(p: Any, sid: str) -> dict[str, Any]:
-    """The Data tab: what views.data reads, plus the training set's manifest in full (``web.api.chat_manifest``)."""
+    """Live's data: what views.data reads, plus the training set's manifest in full (``web.api.chat_manifest``)."""
     from opentrain.app import views
     from opentrain.web import api
 
@@ -681,7 +681,7 @@ async def chat_metrics(request: web.Request):
 
 
 def _chat_metrics(p: Any, sid: str, a: str | None, b: str | None) -> dict[str, Any]:
-    """The Metrics tab: every score and attempt this chat measured, plus the paired comparison of its baseline
+    """Live's scores: every score and attempt this chat measured, plus the paired comparison of its baseline
     and candidate (``web.api.chat_comparison``; ``a``/``b`` pick other score names of this chat)."""
     from opentrain.app import views
     from opentrain.web import api
@@ -697,7 +697,7 @@ async def chat_runs(request: web.Request):
 
 
 def _chat_runs(p: Any, sid: str) -> list[dict[str, Any]]:
-    """The Runs tab: each job's compute, plus its resource release and cost settlement as recorded
+    """Live's runs: each job's compute, plus its resource release and cost settlement as recorded
     (``web.api.job_evidence``: ``unknown`` where nothing recorded them)."""
     from opentrain.app import views
     from opentrain.kernel.jobs import with_release
