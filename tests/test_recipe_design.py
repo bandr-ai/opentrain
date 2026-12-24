@@ -1094,6 +1094,13 @@ def test_a_map_holds_only_what_was_opened_and_a_later_design_starts_from_it(tmp_
     assert "Unsettled: latency on a laptop" in brief
     assert "for \u201cwho trained a small invoice tagger\u201d" in brief  # what it was about is said, not guessed
     _said(ctx, "here is my log. " + "error at step nine. " * 9000)
+
+    async def again(c, agent, text, **kw):
+        mine = type("C", (), {**vars(c), "agent": type("A", (), {"name": "explore"})()})()
+        RD.explore_file(mine, approaches=[a, b])
+        return ToolResult("notes", title="", metadata={})
+
+    monkeypatch.setattr(general, "_subagent", again)
     asyncio.run(RD.map_field(ctx))  # no question: what they pasted is not copied into every later brief
     lines = RD._map_lines(RD._meta(ctx, ctx.session_id)["recipe_map"])
     assert len("".join(lines)) < 2000 and "None" not in lines[0]
