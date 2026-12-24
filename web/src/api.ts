@@ -299,6 +299,8 @@ export type PlanStep = {
   estimate_usd?: number;
   minutes?: number | null;
   skipped?: boolean;
+  /** A few steps to check the real run's shape, never the real run. */
+  smoke?: boolean;
   job_id?: string | null;
   state: PlanStepState;
   cost_usd?: number | null;

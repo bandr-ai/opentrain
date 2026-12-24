@@ -702,7 +702,9 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
         ran = [s for s in of_kind if not s.get("skipped") and (s.get("job_id") or _held(root, s["id"]))
                and _is_base(s, rec["steps"]) == (about == "base")]
         if ran:
-            step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": ran[0]["label"], "of": ran[0]["id"],
+            of = _rerun_of(project, rec["steps"], ran, root) or _root(rec["steps"], ran[0]["id"])
+            label = next(s["label"] for s in ran if _root(rec["steps"], s["id"]) == of)
+            step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": label, "of": of,
                     "note": "run again after approval", "estimate_usd": 0.0, "minutes": None, "skipped": False,
                     "added": True, "then": [], "about": about, "smoke": smoke}
             project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
@@ -715,9 +717,10 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
                 "added": True, "then": [], "smoke": True}
         project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
         return step["id"]
-    ran = [s for s in of_kind if not s.get("skipped") and s.get("job_id") and not s.get("smoke")
+    ran = [s for s in of_kind if not s.get("skipped") and (s.get("job_id") or _held(root, s["id"])) and not s.get("smoke")
            and (about is None or _is_base(s, rec["steps"]) == (about == "base"))]
-    of = _root(rec["steps"], ran[-1]["id"]) if ran else None  # the planned step it runs again, if any
+    # the planned step it runs again, if any
+    of = (_rerun_of(project, rec["steps"], ran, root) or _root(rec["steps"], ran[-1]["id"])) if ran else None
     step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": KINDS[kind].capitalize()[:120],
             "note": "run again after approval", "estimate_usd": 0.0, "minutes": None, "skipped": False,
             "added": True, "smoke": smoke, **({"about": about} if about else {}), **({"of": of} if of else {})}
@@ -897,6 +900,21 @@ def _runs(project: Any, steps: list[dict[str, Any]], root: str) -> list[dict[str
     """The jobs that ran a planned step: its own and every rerun's."""
     ids = [s.get("job_id") for s in steps if s.get("job_id") and _root(steps, s["id"]) == root]
     return [j for j in (project.store.get("job", i) for i in ids) if j]
+
+
+def _rerun_of(project: Any, steps: list[dict[str, Any]], ran: list[dict[str, Any]], root: str) -> str | None:
+    """The planned step a job that named none runs again, among ``ran`` (the steps it could be, in plan order): the
+    first whose latest run failed or was stopped and has nothing running or starting since. Two stopped steps run
+    again are each put right in turn, not both filed under the last one. With none left broken, None."""
+    ids = {s["id"] for s in ran}
+    for of in dict.fromkeys(_root(steps, s["id"]) for s in ran):
+        runs = [s for s in steps if s["id"] in ids and _root(steps, s["id"]) == of]
+        if any(_held(root, s["id"]) for s in runs):
+            continue
+        states = [_job(project, s).get("state") for s in runs]
+        if states[-1] in ENDED_BADLY and all(x in ENDED for x in states):
+            return of
+    return None
 
 
 def link(project: Any, sid: str, step_id: str, job_id: str) -> None:

@@ -11,7 +11,7 @@ import { ChatData, ChatDataRows } from "./ChatData";
 import { answer, ChatMetrics, Metrics } from "./ChatMetrics";
 import { ChatRuns } from "./ChatRuns";
 import { JobDetail } from "./Jobs";
-import { ended, isWork, openFailures, Spot, spotOf, written } from "./liveOrder";
+import { currentRun, ended, isWork, openFailures, Spot, spotOf, written } from "./liveOrder";
 import { groupSteps, planPending, PlanView, Station, stationOf, usePlan } from "./Plan";
 import { ThisRun } from "./Recipes";
 import { RecipeDesignLive } from "./RecipeLive";
@@ -282,8 +282,7 @@ const jobEnded = (e: ServerEvent) => e.type === "job.updated" && !!e.data?.state
 function PlanBoard({ sid, plan, jobs, full, setFull }: { sid: string; plan: Plan; jobs: Job[]; full: boolean; setFull: (on: boolean) => void }) {
   const [pick, setPick] = useState<string | null>(null);
   const steps = groupSteps(plan.steps).map(({ step, runs }) => ({ step, jobs: jobs.filter((j) => [step, ...runs].some((s) => s.job_id === j.id)),
-    // a step run again stands where its latest run does
-    state: step.state === "cancelled" ? "failed" as const : stationOf(runs.length ? runs[runs.length - 1] : step) }));
+    state: stationOf(currentRun(step, runs)) }));
   const columns: (typeof steps)[] = [];
   for (const s of steps) {
     const last = columns[columns.length - 1];
@@ -324,7 +323,7 @@ function PlanBoard({ sid, plan, jobs, full, setFull }: { sid: string; plan: Plan
   );
 }
 
-const STATION_WORD: Record<Station["state"], string> = { done: "done", failed: "failed", running: "running", todo: "planned", skipped: "dropped" };
+const STATION_WORD: Record<Station["state"], string> = { done: "done", failed: "failed", stopped: "stopped", running: "running", todo: "planned", skipped: "dropped" };
 
 /** How many runs ended after a page was written (a subagent's job is not news the page has to carry). */
 function endedAfter(jobs: Job[], at: number): number {

@@ -254,6 +254,31 @@ test("Live is right at every step of a project whose agent never makes a page", 
   await p.close();
 });
 
+test("steps stopped and run again show the run going now, on the board and in the full plan", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Wrong account" });
+  const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 900 } });
+  const now = Date.now() / 1000;
+  const row = (id, state, more) => ({ id, kind: "command", state, job_id: `j-${id}`, label: id === "s1" ? "Screen the models" : "Score the rival", ...more });
+  const plan = { id: "p", session_id: s.id, approved: true, goal: "Pick a model", steps: [
+    row("s1", "cancelled", { estimate_usd: 3 }), row("s2", "cancelled", { estimate_usd: 1 })] };
+  const job = (id, state, title) => ({ id: `j-${id}`, session_id: s.id, plan_step_id: id, title, kind: "command", state,
+    time: { started: now - 60, ended: state === "running" ? null : now - 30 } });
+  let jobs = [job("s1", "cancelled", "Screen"), job("s2", "cancelled", "Score")];
+  await p.route("**/api/session/*/plan", r => r.fulfill({ json: plan }));
+  await p.route("**/api/job", r => r.fulfill({ json: jobs }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  const board = p.locator(".live-panel").getByRole("region", { name: "Plan progress" });
+  await board.getByRole("button", { name: /1 · stopped/ }).waitFor();
+  assert.equal(await board.locator(".st-failed").count(), 0, "a job the person stopped did not fail");
+  plan.steps.push(row("a3", "running", { of: "s1", started: now }));
+  jobs = [...jobs, job("a3", "running", "Screen on the right account")];
+  await board.getByRole("button", { name: /1 · running/ }).waitFor({ timeout: 20000 });
+  await board.getByText("Plan · step 1 of 2").waitFor();
+  await board.getByRole("button", { name: "Full plan" }).click();
+  await board.locator(".pstep.st-running").getByText("Screen the models").waitFor();
+  await p.close();
+});
+
 test("the plan is approved in Live, then stays drawn as a board that follows the work; reading further down is never interrupted", async () => {
   const s = await api(A, "POST", "/api/session", { title: "Plan to bar" });
   const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 700 } });

@@ -4,6 +4,7 @@ import { useApp } from "../App";
 import { dur, money, toast, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { fillComposer } from "./Composer";
+import { currentRun } from "./liveOrder";
 
 // The chat's plan, live: the recipe's steps in order, what each costs (estimated, or as billed), how far it got.
 // Before approval each step can be dropped and one button runs the rest; after it, each step follows its job.
@@ -17,7 +18,7 @@ const ACTIVE = new Set(["running"]);
 const FINISHED = new Set(["succeeded", "failed", "cancelled"]);
 
 /** Where a step stands, in the states the plan map shows. */
-export type Station = { id: string; label: string; state: "done" | "failed" | "running" | "todo" | "skipped" };
+export type Station = { id: string; label: string; state: "done" | "failed" | "stopped" | "running" | "todo" | "skipped" };
 
 /** Whether a chat's plan waits for the person's go-ahead. */
 export const planPending = (p: Plan | null | undefined): p is Plan => !!p && !p.approved && p.steps.length > 0;
@@ -211,11 +212,12 @@ export function groupSteps(steps: PlanStep[]): StepGroup[] {
   return out;
 }
 
-/** Where a step stands, in the four states a picture can show. A finished step with no measured pass is still "done": the result line says what it measured. */
+/** Where a step stands, in the states a picture can show. A finished step with no measured pass is still "done": the result line says what it measured. */
 export function stationOf(s: PlanStep): Station["state"] {
   if (s.state === "skipped" || s.skipped) return "skipped";
   if (s.state === "running") return "running";
   if (s.state === "failed") return "failed";
+  if (s.state === "cancelled") return "stopped";
   if (s.state === "succeeded") return "done";
   return "todo";
 }
@@ -256,7 +258,7 @@ function Setup({ r, approved }: { r: Readiness; approved: boolean }) {
   );
 }
 
-const MARK: Record<Station["state"], string> = { done: "✓", failed: "✕", skipped: "–", running: "▸", todo: "" };
+const MARK: Record<Station["state"], string> = { done: "✓", failed: "✕", stopped: "■", skipped: "–", running: "▸", todo: "" };
 
 /** One step, one line, like the Live card: tick (while the plan waits) or its state, the label, and on the right
  *  its price and time, or how long it has run. What it printed, its needs and its rules sit below, quietly. */
@@ -266,13 +268,14 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
   needs?: Need[];
 }) {
   const s = group.step;
-  const state = pending && !kept ? "skipped" : s.state;
-  const st = state === "skipped" ? "skipped" : stationOf(s);
+  const cur = currentRun(s, group.runs); // how it stands, its time and its result are its current run's, not its first's
+  const state = pending && !kept ? "skipped" : cur.state;
+  const st = state === "skipped" ? "skipped" : stationOf(cur);
   const running = ACTIVE.has(state);
   const finished = FINISHED.has(state);
-  const elapsed = s.started ? (running ? now - s.started : s.ended ? s.ended - s.started : null) : null;
-  const failed = finished && !!s.error && state !== "succeeded";
-  const out = failed ? s.error : (finished || running) ? s.result : null;
+  const elapsed = cur.started ? (running ? now - cur.started : cur.ended ? cur.ended - cur.started : null) : null;
+  const failed = finished && !!cur.error && state !== "succeeded";
+  const out = failed ? cur.error : (finished || running) ? cur.result : null;
   // what it cost beside what was approved, so a step that went over shows it
   // what the step cost over all its runs (reruns included) beside what was approved, so going over shows
   const spent = Math.max(s.runs_cost_usd ?? 0, s.cost_usd ?? 0);
@@ -307,7 +310,7 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
                 className={`plan-run st-${stationOf(r)}`} title={`${STATE_LABEL[r.state] || r.state}${r.result ? `: ${r.result}` : ""}`} />)}
               <span>+{group.runs.length} run{group.runs.length > 1 ? "s" : ""}</span>
             </span>}
-            {s.job_id && <a href={`#/jobs/${encodeURIComponent(s.job_id)}`}>log ↗</a>}
+            {cur.job_id && <a href={`#/jobs/${encodeURIComponent(cur.job_id)}`}>log ↗</a>}
             {(s.note || (s.then?.length ?? 0) > 0) && <details className="pstep-more"><summary>details</summary>
               {s.note && <p>{s.note}</p>}
               {s.then && s.then.length > 0 && <ul>{s.then.map((r) => <li key={r.if}>{r.if} <b>→ {r.next}</b></li>)}</ul>}

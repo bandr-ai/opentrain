@@ -1740,6 +1740,7 @@ header.plan-card .plan-top:first-child { display: grid; gap: 10px; padding: 18px
 .board-box.st-done small { color: var(--good); }
 .board-box.st-failed { border-color: var(--bad); }
 .board-box.st-failed small { color: var(--bad); }
+.board-box.st-stopped { border-color: var(--muted); }
 .board-box.st-skipped { border-style: dashed; opacity: .7; }
 .board-step { display: grid; gap: var(--sp-1); }
 .board-step p { margin: 0; }

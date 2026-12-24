@@ -55,3 +55,16 @@ test("subagents and stopped jobs never take the screen as failures", () => {
   assert.equal(spot({ jobs }), "result");
   assert.equal(spot({ jobs: [job("r", "subagent", "running", 1, null)], data: [page("data", 5)] }), "data");
 });
+
+test("a step stands on its current run, not on its first", () => {
+  const run = (id, state, more) => ({ id, kind: "command", state, job_id: `j-${id}`, ...more });
+  const at = (step, ...runs) => live.currentRun(step, runs).id;
+  assert.equal(at(run("s1", "cancelled"), run("a1", "running")), "a1", "stopped, then started again");
+  assert.equal(at(run("s1", "failed"), run("a1", "succeeded")), "a1");
+  assert.equal(at(run("s1", "failed"), run("a1", "running"), run("a2", "failed")), "a1", "one still runs beside a failed one");
+  assert.equal(at(run("s1", "failed"), { id: "a1", kind: "command", state: "ready" }), "s1", "a run with no job yet says nothing");
+  const todo = { id: "s1", kind: "command", state: "ready" };
+  assert.equal(at(todo, run("a1", "succeeded", { smoke: true })), "s1", "a smoke run is not the step done");
+  assert.equal(at(todo, run("a1", "running", { smoke: true })), "a1");
+  assert.equal(at({ ...run("s1", "cancelled"), skipped: true }, run("a1", "running")), "s1", "a dropped step stays dropped");
+});

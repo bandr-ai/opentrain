@@ -383,3 +383,22 @@ def test_the_base_score_is_found_when_the_base_was_scored_through_its_provider(t
 def test_the_base_is_matched_by_its_full_name_only_the_provider_dropped():
     assert plan.is_base("modal/org/model", "org/model") and plan.is_base("org/model", "org/model")
     assert not plan.is_base("other/model", "org/model") and not plan.is_base("modal/other/model", "org/model")
+
+
+def test_two_stopped_steps_run_again_are_each_put_right_in_turn(tmp_path):
+    """Jobs stopped for running on the wrong account, then started again without naming a step: both were filed under
+    the last step, so the first one never moved."""
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "r", [{"kind": "command", "label": "Screen the models", "estimate_usd": 3.5},
+                                    {"kind": "command", "label": "Score the rival", "estimate_usd": 1.0}])
+    plan.approve(p, "ses_a")
+
+    def run(n, state):
+        step = plan.require(p, "ses_a", "command")
+        p.store.create("job", {"id": f"job_{n}", "state": state, "kind": "command", "session_id": "ses_a"})
+        plan.link(p, "ses_a", step, f"job_{n}")
+        return next(s.get("of") or s["id"] for s in plan.show(p, "ses_a")["steps"] if s["id"] == step)
+
+    assert [run(1, "cancelled"), run(2, "failed")] == ["s1", "s2"]
+    assert [run(3, "failed"), run(4, "running")] == ["s1", "s1"]  # s1 again, and again after that failed too
+    assert run(5, "running") == "s2"  # s1 has a run going: this one is for the step still broken
