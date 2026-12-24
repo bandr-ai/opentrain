@@ -332,11 +332,12 @@ class Store:
         return task
 
     def move_to(self, task_id: str, other: Store) -> None:
-        src = self.folder(task_id)
-        dest = other.folder(task_id)
-        if dest.exists():
-            shutil.rmtree(dest)
-        shutil.move(str(src), str(dest))
+        with store_lock(self.root.parent):  # nobody is reading or writing the task as it moves
+            src = self.folder(task_id)
+            dest = other.folder(task_id)
+            if dest.exists():
+                shutil.rmtree(dest)
+            shutil.move(str(src), str(dest))
 
 
 class HeldoutStore(Store):
