@@ -21,8 +21,10 @@ A time limit (``metadata.auto_minutes``, chosen beside the switch: 1h, 4h, 24h, 
 for "until done") changes when the run ends. Until ``metadata.auto_until`` (stamped when the mode is turned on in a chat
 already under way, else at its first step), the agent is pushed on even once the work is finished: to check it and keep improving
 toward the goal. The agent is told the limit the person set (its whole length) but never a countdown or the clock;
-it decides what to run and whether to end early (``plan end``, with its reason). Only
-three replies in a row with no work in them end it early. Once the time is up the cutoff is hard (``Runner.cutoff``, within ``Runner.DEADLINE_EVERY`` seconds): the turn and its subagents are stopped, every
+it decides what to run, not when the run is over: its own ``plan end`` is kept as its reason and the run goes on,
+unless it says the person asked for the end (``person_asked``). Replies with no work in them only space the
+reminders out (``TIMED_PAUSES``). The person's Stop holds the reminders until they write or turn the mode on again. Once the
+time is up the cutoff is hard (``Runner.cutoff``, within ``Runner.DEADLINE_EVERY`` seconds): the turn and its subagents are stopped, every
 job of the chat is cancelled (a training run ends at its next step, keeping its adapter), autonomous mode turns
 off, and the agent gets one last turn with no tools to write the final report.
 
@@ -53,10 +55,14 @@ OFF = ("# Autonomous mode\n"
 TURNED_ON = ("Autonomous mode is now on for this chat: the person will not approve or answer anything. Carry on "
              "with the work, make each call yourself, and finish it.")
 
-KEEP_GOING = ("The run goes on until OpenTrain stops it.")
-TIMED = ("The person gave this run {limit}, counted from its start. OpenTrain stops it when that is up and keeps "
-         "the best result you saved; you get no countdown. If "
-         "you judge nothing left is worth running, `plan end` with your reason ends it early.")
+KEEP_GOING = ("The run is still on and nobody will write to you, so do not wait or hold: do the next thing that would "
+              "move the goal most.")
+TIMED = ("The person gave this run {limit}, counted from its start, to be used in full. OpenTrain stops it when that "
+         "is up and keeps the best result you saved; you get no countdown. When one direction is used up or the goal "
+         "is met, go on with what would improve or confirm the result most. `plan end` ends the run early only when "
+         "the person asked you to stop (`person_asked`).")
+TIMED_END = ("Recorded, and the run goes on: the person gave it a time limit, and only they or that limit end it. Do "
+             "the next thing that would move the goal most.")
 REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are off. Write the final report from what "
           "you already have, as exactly these six lines and nothing before them:\n"
           "**Best:** the best result, how much it improved on the start, and where it is\n"
@@ -66,8 +72,8 @@ REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are of
           "**Spent:** {spent}\n"
           "**Next:** the one thing you would do next with more time\n"
           "You may add a few short lines after them.")
-WORK_NUDGE = ("Run still open: {room}.{buys}{rule}{ship}{next} If you judge nothing left is worth running, end the run with `plan end` and "
-              "your reason.")
+WORK_NUDGE = "Run still open: {room}.{buys}{rule}{ship}{next}{end}"
+WORK_NUDGE_END = " If you judge nothing left is worth running, end the run with `plan end` and your reason."
 WORK_REPORT = "\nThe work list, from the record (show it in the report as it stands):\n{lines}"
 
 
@@ -76,16 +82,18 @@ UNTRIED_SHOWN = 8
 
 
 def work_nudge(items: list[dict[str, Any]], left: str, *, buys: str = "", rule: str = "",
-               next_up: list[dict[str, Any]] | None = None) -> str:
+               next_up: list[dict[str, Any]] | None = None, timed: bool = False) -> str:
     """The wake-up once the plan is done with work open: the spend and the room left first (``room_text``), what
     that buys, the agent's own rule when the record says it is not met, the open ship step (an item of kind
-    ``final``), then the next things to try (open items, and the work list's next-to-try)."""
+    ``final``), then the next things to try (open items, and the work list's next-to-try). ``timed``: a run with a time
+    limit is not the agent's to end, so ``plan end`` is not offered."""
     ship = [i for i in items if i.get("kind") == "final"]
     titles = [f"{i['id']} {i['title']}" for i in items if i.get("kind") != "final"]
     titles += [f"{e['title']} ({e.get('status') or 'open'})" for e in next_up or []
                if not any(e["title"] in t for t in titles)]
     more = f"; and {len(titles) - UNTRIED_SHOWN} more (`plan show`)" if len(titles) > UNTRIED_SHOWN else ""
     return WORK_NUDGE.format(
+        end="" if timed else WORK_NUDGE_END,
         room=left, buys=f" {buys.strip()}" if buys and buys.strip() else "", rule=f" {rule}" if rule else "",
         ship=(" Delivery step open: " + "; ".join(f"{i['id']} {i['title']}" for i in ship) + ".") if ship else "",
         next=(" Untried or open: " + "; ".join(titles[:UNTRIED_SHOWN]) + more + ".") if titles else "")
@@ -347,7 +355,10 @@ def targets(project: Any, sid: str) -> str:
     return f"{goal}: met, missed or not measured, each with the number that says so"
 
 
-TIMED_IDLE = 3  # replies in a row with no tool call before a timed run ends early: it has nothing left to try
+TIMED_IDLE = 3  # replies in a row with no tool call before the turn is let end; the next reminder comes after a pause
+TIMED_PAUSES = (300.0, 600.0, 1200.0, 1800.0)
+"""Seconds a quiet timed run rests before it is woken again, longer each time nothing comes of it (the last one
+repeats): the run lasts until its time is up without a reminder a minute, each of which costs a whole turn."""
 
 
 def differs_line(project: Any, sid: str) -> str:
@@ -473,12 +484,15 @@ def set_mode(project: Any, sid: str, on: bool, minutes: Any = _KEEP) -> dict[str
     """Turn the mode on or off for a chat; turning it on settles everything already waiting on the person.
     ``minutes``: the run's time limit (None or 0: until done), counted from now in a chat with messages, else from
     its first step; left out, the limit stays."""
+    from opentrain.kernel import worklist
     from opentrain.kernel.plan import reopen_if_autonomous, root_session
 
     root = root_session(project, sid)
     meta: dict[str, Any] = {"autonomous": bool(on)}
     if on:
-        meta["auto_cut"] = None  # a run cut off at its time limit can be started again
+        # the person starts it (again): a cutoff, a hold, an earlier `plan end` or a count of quiet turns is over
+        meta.update({"auto_cut": None, "auto_held": None, "auto_rests": None, "idle_turns": 0})
+        worklist.reopen(project, root)
     if minutes is not _KEEP:
         m = float(minutes or 0)
         if m < 0:

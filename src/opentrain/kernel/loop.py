@@ -342,6 +342,8 @@ class Runner:
         if delivery not in ("steer", "queue"):
             raise ValueError("delivery must be steer or queue")
         patch = {k: v for k, v in {"agent": agent, "model": model}.items() if v}
+        if not synthetic and (self.project.session(sid).get("metadata") or {}).get("auto_held"):
+            patch["metadata"] = {"auto_held": None}  # they stopped the run and now write: it goes on
         if patch:
             self.store.update("session", sid, patch)
         item = self.store.create("inbox", {"session_id": sid, "text": text, "delivery": delivery, "status": "pending",
@@ -521,8 +523,9 @@ class Runner:
 
     def _timed_nudge(self, turn: Turn) -> bool:
         """Autonomous mode with a time limit: until it is up, push the agent on even past finished work (check it,
-        improve it toward the goal); once it is up, tell it once to wrap up and push no more. A run that answers
-        ``autonomy.TIMED_IDLE`` reminders in a row with words only has nothing left to try, and ends early."""
+        improve it toward the goal); once it is up, push no more. After ``autonomy.TIMED_IDLE`` reminders in a row
+        answered with words only (one, when the engine failed or the run was woken from a rest) the turn ends, and the watch wakes
+        the chat again after a pause (``_wake_quiet``)."""
         from opentrain.kernel import autonomy
 
         sid = turn.session_id
@@ -533,17 +536,45 @@ class Runner:
         if self._working(sid) or self._waiting_on_person(sid):
             return False  # a job's result (or the person's own yes) wakes the chat again
         turn.idle = turn.idle + 1 if self._declined(turn) else 0
-        if turn.idle >= autonomy.TIMED_IDLE:
+        failed = (self.store.get("message", turn.message_id or "") or {}).get("finish") == "error"
+        rested = (self.project.session(sid).get("metadata") or {}).get("auto_rests")
+        if turn.idle >= (1 if failed or rested else autonomy.TIMED_IDLE):
             return False
-        text = autonomy.KEEP_GOING  # never a countdown: the limit the person set is in the prompt
-        try:
-            from opentrain.kernel import worklist
+        return self._remind(turn, self._keep_going(sid), hidden=True)
 
+    def _keep_going(self, sid: str) -> str:
+        """A timed run's reminder: never a countdown (the limit the person set is in the prompt), and what is open."""
+        from opentrain.kernel import autonomy, worklist
+
+        text = autonomy.KEEP_GOING
+        try:
             if items := worklist.open_items(self.project, sid):
-                text += " " + autonomy.work_nudge(items, autonomy.room_text(worklist.room(self.project, sid)))
+                text += " " + autonomy.work_nudge(items, autonomy.room_text(worklist.room(self.project, sid)),
+                                                  timed=True)
         except Exception:  # noqa: BLE001 - the reminder goes without it
             pass
-        return self._remind(turn, text, hidden=True)
+        return text
+
+    def _wake_quiet(self, s: dict[str, Any], now: float) -> bool:
+        """A timed run gone quiet with time left (it only answered in words, its engine failed, its turn was
+        stopped for repeating itself) is woken after a pause. Not while anything of it runs or waits, nor once the
+        person stopped it, or had the agent end it."""
+        from opentrain.kernel import autonomy
+
+        sid, meta = s["id"], s.get("metadata") or {}
+        if (meta.get("auto_held") or self.busy(sid) or self._pending(sid) or self._working(sid)
+                or self._waiting_on_person(sid) or self._run_ended(sid)):
+            return False
+        last = next(iter(self.store.find("message", session_id=sid, newest_first=True, limit=1)), None)
+        if last is None:
+            return False  # nothing was asked of it yet
+        rests = int(meta.get("auto_rests") or 0)
+        at = (last.get("time") or {}).get("completed") or (last.get("time") or {}).get("created") or now
+        if now - float(at) < autonomy.TIMED_PAUSES[min(rests, len(autonomy.TIMED_PAUSES) - 1)]:
+            return False
+        self.store.update("session", sid, {"metadata": {"auto_rests": rests + 1, "idle_turns": 0}})
+        self.prompt(sid, self._keep_going(sid), delivery="queue", synthetic=True, hidden=True)
+        return True
 
     def _out_of_time(self, sid: str) -> bool:
         """No more tool calls, in the chat or any of its subagents: a timed run's time is up, or its final report
@@ -572,15 +603,20 @@ class Runner:
             await asyncio.sleep(self.DEADLINE_EVERY)
 
     async def sweep_deadlines(self) -> list[str]:
-        """One round of the watch: cut off the timed runs whose time is up. Returns their chats."""
+        """One round of the watch: cut off the timed runs whose time is up, and wake those gone quiet before it.
+        Returns the chats cut off."""
         now, cut = _now(), []
         for s in self.store.find("session"):
             meta = s.get("metadata") or {}
             if s.get("parent_id") or not meta.get("autonomous") or meta.get("auto_cut"):
                 continue
-            if meta.get("auto_minutes") and meta.get("auto_until") and float(meta["auto_until"]) <= now:
+            if not (meta.get("auto_minutes") and meta.get("auto_until")):
+                continue
+            if float(meta["auto_until"]) <= now:
                 await self.cutoff(s["id"])
                 cut.append(s["id"])
+            else:
+                self._wake_quiet(s, now)
         return cut
 
     async def cutoff(self, sid: str) -> dict[str, Any]:
@@ -653,7 +689,8 @@ class Runner:
         """A timed autonomous run whose turn ended at the step limit with time left goes on in a new turn."""
         from opentrain.kernel import autonomy
 
-        if self._timed_root(sid) and (autonomy.time_left(self.project, sid) or 0) > 0 and not self._pending(sid):
+        if (self._timed_root(sid) and not self._run_ended(sid) and not self._pending(sid)
+                and (autonomy.time_left(self.project, sid) or 0) > 0):
             self.store.create("inbox", {"session_id": sid, "text": autonomy.KEEP_GOING,
                                         "delivery": "queue", "status": "pending", "synthetic": True, "hidden": True,
                                         "files": [], "time": {"created": _now()}})
@@ -715,9 +752,15 @@ class Runner:
         for p in self.store.find("part", session_id=turn.session_id, newest_first=True, limit=400):
             if p["id"] == turn.nudge_part:
                 return True  # reached the reminder without meeting a tool call after it
-            if p.get("type") == "tool":
+            if p.get("type") == "tool" and not self._is_end(p):
                 return False
         return False
+
+    @staticmethod
+    def _is_end(part: dict[str, Any]) -> bool:
+        """A `plan end` call: it says the agent sees nothing to do, so it is no work done. Counted as work, an
+        agent that repeats it in a timed run would be reminded again at once, without a pause."""
+        return (part.get("tool") or {}).get("name", "").split("__")[-1] == "plan_end"
 
     def _working(self, sid: str) -> list[dict[str, Any]]:
         """The chat's jobs that are running, but a data review (``kernel.review``): nothing waits for one, so it
@@ -851,6 +894,14 @@ class Runner:
             pass
         return True
 
+    def hold(self, sid: str) -> None:
+        """The person stopped the chat: a timed run's watch does not wake it until they write or turn the mode on
+        again (``_wake_quiet``). A job's result still does."""
+        from opentrain.kernel import autonomy
+
+        if autonomy.is_on(self.project, sid):
+            self.store.update("session", sid, {"metadata": {"auto_held": True}})
+
     async def stop(self, sid: str, end_autonomous_run: bool = False) -> dict[str, Any]:
         """The person's Stop: the turn is interrupted, and so is every subagent of the chat that is working: those
         running as jobs (their jobs are cancelled without waking this chat; a background recipe design is one, and
@@ -865,6 +916,7 @@ class Runner:
         from opentrain.kernel import autonomy
 
         jobs = self.project.services["jobs"]
+        self.hold(sid)
         cancelled: list[dict[str, Any]] = []
         ended = bool(end_autonomous_run and autonomy.is_on(self.project, sid))
         if ended:
@@ -1038,16 +1090,16 @@ class Runner:
         if person:
             self.store.update("session", sid, {"metadata": {"idle_turns": 0}})
         elif not job_news and (idle := idle_limit.idle_turns(self.project, sid)) >= idle_limit.IDLE_TURNS:
-            self._note_once(sid, idle_limit.stalled_note(idle))
+            if not self._timed_root(sid):  # a timed run waits for nobody: the watch wakes it after a pause
+                self._note_once(sid, idle_limit.stalled_note(idle))
             return
         before = self._progress_mark(sid)
         try:
             await self._run_turn(sid)
         finally:
-            if not person:
-                moved = job_news or self._progress_mark(sid) != before
-                idle = 0 if moved else idle_limit.idle_turns(self.project, sid) + 1
-                self.store.update("session", sid, {"metadata": {"idle_turns": idle}})
+            moved = person or job_news or self._progress_mark(sid) != before
+            idle = 0 if moved else idle_limit.idle_turns(self.project, sid) + 1
+            self.store.update("session", sid, {"metadata": {"idle_turns": idle, **({"auto_rests": None} if moved else {})}})
 
     def _progress_mark(self, sid: str) -> tuple:
         """What a turn that made progress changes: the chat's jobs (evals included) and their states (one that
@@ -1062,7 +1114,7 @@ class Runner:
 
         written = sum(1 for p in self.store.find("part", session_id=sid)
                       if p.get("type") == "tool" and (p.get("tool") or {}).get("state") == "completed"
-                      and changed((p.get("tool") or {}).get("name", "")))
+                      and not self._is_end(p) and changed((p.get("tool") or {}).get("name", "")))
         try:
             from opentrain.kernel.plan import show
 
@@ -1089,8 +1141,10 @@ class Runner:
                 await provider.run_turn(self, turn, agent, ref)
                 # an engine that runs its own loop (Claude Code, Codex) can stop mid-plan the same way: the
                 # reminder goes in as a new message and the engine's session resumes to read it
-                while self._nudge(turn):
+                while not turn.guard.stop and self._nudge(turn):
                     await provider.run_turn(self, turn, agent, ref)
+                if turn.guard.stop:  # every call of a stopped turn is refused: a reminder in it could do nothing
+                    self._note(sid, f"Stopped: {turn.guard.reason}.", kind="error")
             finally:
                 self._end_calls(turn)
             return

@@ -243,7 +243,7 @@ def test_a_plan_with_no_steps_left_ends_the_run(live):
     assert _synthetic(c, s["id"]) == []
 
 
-def test_a_timed_run_keeps_working_past_finished_work_until_it_runs_dry(live):
+def test_a_timed_run_keeps_working_past_finished_work_and_rests_when_replies_carry_none(live):
     from opentrain.kernel import autonomy
 
     turns = [["All done: shipped."], [{"tool": "shell", "input": {"command": "echo more"}}],
@@ -253,7 +253,7 @@ def test_a_timed_run_keeps_working_past_finished_work_until_it_runs_dry(live):
     said = _synthetic(c, s["id"])
     assert len(said) == 4 and all(t.startswith(autonomy.KEEP_GOING) for t in said)
     assert not any(w in t for t in said for w in ("minute", "hour", " left"))  # never the clock
-    # three replies in a row with no work in them end it early, time or not
+    # three replies in a row with no work in them end the turn, not the run: the watch wakes it after a pause
     assert len(ScriptedProvider.named("t1").requests) == 6
     assert c.get(f"/api/session/{s['id']}")["metadata"]["auto_until"] > 0
     said = autonomy.system(live.hub.project(live.proj), s["id"])
