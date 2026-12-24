@@ -30,7 +30,7 @@ def test_a_bar_chart_groups_series_by_category():
          "series": [{"name": "base", "points": [["css", 30], ["api", 0]]},
                     {"name": "trained", "points": [["css", 60], ["api", 10]]}]}
     svg = ap.chart_svg(b)
-    assert svg.count("<rect") == 4 and ">100%<" in svg and 'class="legend"' in svg
+    assert svg.count("</title></path>") == 4 and ">100%<" in svg and 'class="legend"' in svg
 
 
 def test_agent_html_stays_static():
@@ -93,7 +93,7 @@ def test_the_page_route_forbids_scripts_and_outside_loads(live):
 
 def test_flow_groups_only_explicit_adjacent_parallel_steps():
     html = ap.block({"type": "flow", "steps": [
-        {"label": "Prepare"},
+        {"label": "Prepare", "state": "done"},
         {"label": "Score A", "parallel_group": "score"},
         {"label": "Score B", "parallel_group": "score"},
         {"label": "Compare"},
@@ -102,3 +102,54 @@ def test_flow_groups_only_explicit_adjacent_parallel_steps():
     assert html.count("Planned in parallel") == 1
     assert "Workflow snapshot" in html
     assert "<svg" not in html  # plain bordered boxes, no hand-drawn outline
+
+
+def test_a_flow_of_parts_draws_no_status_and_a_bar_keeps_its_note_apart():
+    """On 2026-12-24 a data page drew prompts.csv as "1 · Planned" under "Workflow snapshot", and a bar of score 4.47
+    from 36 rows read "4.4736 rows"."""
+    parts = ap.block({"type": "flow", "steps": [{"label": "prompts.csv"}, {"label": "ratings.jsonl"}]})
+    assert "Planned" not in parts and "Workflow snapshot" not in parts and "prompts.csv" in parts
+    bar = ap.block({"type": "bars", "items": [{"label": "Hindi reply", "value": 4.47, "max": 5, "note": "36 rows"}]})
+    assert '<span class="v">4.47</span>' in bar and '<span class="bn">36 rows</span>' in bar  # one number at the end
+
+
+def test_a_split_shows_each_part_of_one_whole_and_folds_a_long_tail():
+    html = ap.block({"type": "split", "items": [{"label": "on topic", "value": 41}, {"label": "off topic", "value": 199}]})
+    assert ">17%<" in html and ">83%<" in html and "<b>199</b>" in html
+    many = ap.block({"type": "split", "items": [{"label": f"k{i}", "value": 10 - i} for i in range(8)]})
+    assert many.count('class="sg') == 6 and "3 more" in many
+    part = ap.block({"type": "split", "items": [{"label": "checked", "value": 30}], "total": 120})
+    assert "the rest" in part and ">25%<" in part
+
+
+def test_a_matrix_shades_by_size_and_outlines_agreement():
+    html = ap.block({"type": "matrix", "rows": ["1", "2"], "columns": ["1", "2"], "values": [[8, 1], [2, 30]],
+                     "diagonal": True, "totals": True})
+    assert html.count('class="dg') + html.count(' dg"') == 2  # the two cells where the raters agree
+    assert 'class="hi dg"' in html  # the largest cell is dark enough to carry light text
+    assert ">41<" in html  # the grand total
+
+
+def test_matrix_values_must_fit_its_rows_and_columns():
+    with pytest.raises(art.ArtifactError):
+        art.check_blocks([{"type": "matrix", "rows": ["a", "b"], "columns": ["x"], "values": [[1]]}])
+    assert art.check_blocks([{"type": "matrix", "rows": ["a"], "columns": ["x", "y"], "values": [[1, 2]]}])
+
+
+def test_a_bar_chart_keeps_thin_bars_with_tooltips_and_greys_what_is_not_the_point():
+    html = ap.block({"type": "chart", "kind": "bar", "highlight": ["off"],
+                     "series": [{"name": "rows", "points": [["on", 41], ["off", 199]]}]})
+    assert html.count("</title></path>") == 2 and "off: 199" in html
+    assert html.count('fill-opacity="0.45"') == 1  # "on" recedes
+    widths = [float(w) for w in __import__("re").findall(r"H([\d.]+)Q", html)]
+    assert widths  # rounded data ends are drawn as paths
+
+
+def test_a_word_unit_is_said_once_and_a_symbol_rides_on_each_number():
+    """On 2026-12-24 a matrix with unit "rows" printed "9rows" in every cell."""
+    grid = ap.block({"type": "matrix", "rows": ["a"], "columns": ["x"], "values": [[9]], "unit": "rows"})
+    assert "9rows" not in grid and ">9<" in grid and "(rows)" in grid and "a · x: 9 rows" in grid
+    words = ap.chart_svg({"kind": "bar", "unit": "rows", "series": [{"name": "n", "points": [["1", 72]]}]})
+    assert "72rows" not in words and ">rows<" in words  # named once, on the axis
+    pct = ap.chart_svg({"kind": "bar", "unit": "%", "series": [{"name": "n", "points": [["a", 40]]}]})
+    assert ">40%<" in pct

@@ -55,6 +55,16 @@ says so here.
   not count as opened, so neither can be cited unread.
 - Claude Code and Codex are told to take tool results as long as OpenTrain gives; Codex cut them at 10,000 tokens.
 
+### Data pages draw the finding, and their numbers read right
+- Two new page blocks: `split` (one whole in up to six parts, each share on its part) and `matrix` (counts of one
+  thing against another, shaded by size, with agreement outlined). Bar charts can grey out what is not the point
+  (`highlight`), keep thin bars with a rounded end, and say each bar's value on hover.
+- A bar's end shows one number. Its `note` is a line under the name, so a score of 4.47 from 36 rows no longer
+  reads "4.4736 rows". A unit that is a word ("rows") is named once on the axis or grid, never glued to each number.
+- A `flow` without a `state` draws parts (files and what is made from what) with no "Planned" status.
+- `artifact/design` says which picture answers which question, and `data/explain` asks for the finding itself
+  drawn as a comparison, on one page of kind `data_explain`.
+
 ### Training runs on the built-in trainer by default
 - A plan step that trains with a script is planned as a `run dataset` step when the built-in trainer has its method,
   and the agent is told. `script_why` on the step (what the trainer cannot do) keeps the script. Before, a note about

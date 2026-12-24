@@ -67,11 +67,33 @@ a{color:var(--info)}
 .stat .n{font-size:13px;color:var(--muted);line-height:1.4}
 .t-good{color:var(--good)}.t-bad{color:var(--bad)}.t-warn{color:var(--warn)}.t-info{color:var(--info)}
 /* horizontal bars: one scale per group */
-.bars{display:grid;grid-template-columns:minmax(110px,32%) 1fr auto;gap:8px 14px;align-items:center;font-size:14px}
-.bars .l{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bars{display:grid;gap:10px;font-size:14px}
+.br{display:grid;grid-template-columns:minmax(110px,32%) 1fr auto;gap:1px 14px;align-items:center}
+.br .l{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.br .bn{grid-column:1/-1;font-size:12.5px;line-height:1.35;color:var(--muted);min-width:0}
 .track{height:8px;background:var(--soft);border-radius:4px;overflow:hidden}
 .fill{height:100%;background:var(--c1);border-radius:4px}
-.bars .v{color:var(--muted);font-variant-numeric:tabular-nums;text-align:right;font-size:13px}
+.br .v{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums;text-align:right;font-size:13px}
+/* one whole in parts: a tall segmented bar and a legend that names each part */
+.split{display:flex;gap:2px;height:28px;min-width:0}
+.sg{min-width:3px;display:flex;align-items:center;padding:0 8px;overflow:hidden;white-space:nowrap;
+  font:600 12px/1 var(--text);color:var(--bg);font-variant-numeric:tabular-nums}
+.sg:first-child{border-radius:4px 0 0 4px}.sg:last-child{border-radius:0 4px 4px 0}.sg:only-child{border-radius:4px}
+.sg.rest{background:var(--soft);color:var(--muted)}
+.split-key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13.5px;color:var(--muted)}
+.split-key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.split-key b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+/* two things counted against each other: a grid shaded by size, one hue */
+.mxw{overflow-x:auto}
+.mx{border-collapse:separate;border-spacing:2px;width:auto;font-size:13px}
+.mx th{background:none;border:0;padding:4px 8px;font:500 12.5px/1.25 var(--text);color:var(--muted);white-space:normal;max-width:160px}
+.mx thead th{text-align:center;vertical-align:bottom}
+.mx tbody th{text-align:right}
+.mx .ax{color:var(--faint);font-size:12px;text-align:left}
+.mx td{border:0;padding:8px 10px;min-width:46px;text-align:center;border-radius:4px;font-variant-numeric:tabular-nums;color:var(--ink)}
+.mx td.hi{color:var(--bg);font-weight:600}
+.mx td.dg{box-shadow:inset 0 0 0 2px var(--ink)}
+.mx td.tot,.mx th.tot{background:none;color:var(--muted);font-weight:600}
 /* charts */
 figure{margin:0;display:flex;flex-direction:column;gap:8px;min-width:0}
 figure svg{width:100%;height:auto;display:block;overflow:visible}
@@ -164,7 +186,8 @@ footer{font-size:12.5px;color:var(--faint)}
 .rc-fold[open] summary::before{content:"▾"}
 .rc-fold summary span{color:var(--muted);font-weight:500}
 .rc-fold .rc-list{padding-bottom:14px}
-@media (max-width:640px){h1{font-size:25px}.pair{grid-template-columns:1fr}.bars{grid-template-columns:minmax(90px,38%) 1fr auto}.rc{grid-template-columns:1fr}}
+@media (max-width:640px){h1{font-size:25px}.pair{grid-template-columns:1fr}.br{grid-template-columns:minmax(90px,38%) 1fr auto}
+  .chart-scroll{overflow-x:auto}.chart-scroll svg{min-width:520px}.rc{grid-template-columns:1fr}}
 @media print{.scroll{overflow:visible}}
 """
 
@@ -234,11 +257,24 @@ def _legend(series: list[dict[str, Any]]) -> str:
         for i, s in enumerate(series)) + "</div>"
 
 
+def _units(raw: Any) -> tuple[str, str]:
+    """(suffix, name) for a unit. A symbol ("%", "s", "$", "ms", "x") rides on every number; a word ("rows",
+    "tasks", "tokens") is said once, where the axis or the grid names what it counts, and never glued on."""
+    u = str(raw or "").strip()
+    if not u:
+        return "", ""
+    if " " in u or re.fullmatch(r"[^\W\d_]{3,}", u):
+        return "", esc(u)
+    return esc(u), ""
+
+
 def chart_svg(b: dict[str, Any]) -> str:
     series = [s for s in b.get("series") or [] if s.get("points")]
     if not series:
         return ""
-    unit = esc(b.get("unit") or "")
+    unit, name = _units(b.get("unit"))
+    if name:
+        b = {**b, "y_label": b.get("y_label") or name, "_unit_name": name}
     title = esc(b.get("title") or b.get("y_label") or "chart")
     if b.get("kind") == "bar":
         return _bar_svg(series, unit, title, b)
@@ -315,31 +351,56 @@ def _bar_svg(series: list[dict[str, Any]], unit: str, title: str, b: dict[str, A
     y = lambda v: MT + (1 - (v - y0) / ((y1 - y0) or 1)) * (H - MT - MB)  # noqa: E731
     out = _axes(y_ticks, step, y, unit, b)
     band = (W - ML - MR) / max(len(cats), 1)
-    gap = band * 0.28
-    bw = (band - gap) / max(len(series), 1)
+    # bars stay thin and the band's leftover is air: a few categories do not become slabs
+    bw = min((band * 0.72) / max(len(series), 1), 36.0)
+    hl = {str(h) for h in b.get("highlight") or []}  # the categories the chart is about; the rest recede
+    labelled = bw >= 14
     for ci, c in enumerate(cats):
+        x0 = ML + ci * band + (band - bw * len(series)) / 2
         for si in range(len(series)):
             v = vals.get((si, c))
             if v is None:
                 continue
-            bx = ML + ci * band + gap / 2 + si * bw
+            bx = x0 + si * bw
+            w = max(bw - 2, 1)
             top, base = y(max(v, 0)), y(min(v, 0))
-            out.append(f'<rect x="{bx:.1f}" y="{top:.1f}" width="{max(bw - 2, 1):.1f}" height="{max(base - top, 0.5):.1f}" '
-                       f'rx="2" fill="{SERIES[si % len(SERIES)]}"/>')
-            out.append(f'<text class="vlabel" x="{bx + (bw - 2) / 2:.1f}" y="{top - 6:.1f}" text-anchor="middle">'
-                       f'{_fmt(v, step / 10)}{unit}</text>')
-        label = c if len(c) <= 16 else c[:15] + "…"
+            back = bool(hl) and c not in hl
+            fill = "var(--faint)" if back else SERIES[si % len(SERIES)]
+            fade = ' fill-opacity="0.45"' if back else ""
+            name = series[si].get("name")
+            tip = (f"{c}{' · ' + str(name) if name and len(series) > 1 else ''}: {_fmt(v, step / 10)}{unit}"
+                   + (f" {b['_unit_name']}" if b.get("_unit_name") else ""))
+            out.append(f'<path d="{_bar_path(bx, top, w, base - top, v >= 0)}" fill="{fill}"'
+                       f'{fade}><title>{esc(tip)}</title></path>')
+            if labelled:
+                ly = top - 6 if v >= 0 else base + 14
+                out.append(f'<text class="vlabel" x="{bx + w / 2:.1f}" y="{ly:.1f}" text-anchor="middle">'
+                           f'{_fmt(v, step / 10)}{unit}</text>')
+        room = max(6, int(band / 6.6))
+        label = c if len(c) <= room else c[:room - 1] + "…"
         out.append(f'<text class="axis" x="{ML + ci * band + band / 2:.1f}" y="{H - MB + 16}" text-anchor="middle">'
                    f"{esc(label)}<title>{esc(c)}</title></text>")
     out.append(f'<line class="base" x1="{ML}" x2="{W - MR}" y1="{y(0):.1f}" y2="{y(0):.1f}"/>')
     return _figure(out, title, series, b)
 
 
+def _bar_path(x: float, top: float, w: float, h: float, up: bool) -> str:
+    """A bar with a 4px rounded data end and a square end on the baseline."""
+    h = max(h, 0.5)
+    r = min(4.0, w / 2, h)
+    if up:
+        return (f"M{x:.1f},{top + h:.1f}V{top + r:.1f}Q{x:.1f},{top:.1f} {x + r:.1f},{top:.1f}"
+                f"H{x + w - r:.1f}Q{x + w:.1f},{top:.1f} {x + w:.1f},{top + r:.1f}V{top + h:.1f}Z")
+    return (f"M{x:.1f},{top:.1f}V{top + h - r:.1f}Q{x:.1f},{top + h:.1f} {x + r:.1f},{top + h:.1f}"
+            f"H{x + w - r:.1f}Q{x + w:.1f},{top + h:.1f} {x + w:.1f},{top + h - r:.1f}V{top:.1f}Z")
+
+
 def _figure(parts: list[str], title: str, series: list[dict[str, Any]], b: dict[str, Any]) -> str:
     svg = (f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{title}" preserveAspectRatio="xMidYMid meet">'
            + "".join(parts) + "</svg>")
     cap = f"<figcaption>{inline(b['note'])}</figcaption>" if b.get("note") else ""
-    return f"<figure>{_legend(series)}{svg}{cap}</figure>"
+    # on a phone the drawing keeps a readable size and scrolls sideways inside itself, not the page
+    return f'<figure>{_legend(series)}<div class="chart-scroll">{svg}</div>{cap}</figure>'
 
 
 # ---------------------------------------------------------------------------- agent-written HTML
@@ -390,17 +451,27 @@ def block(b: dict[str, Any]) -> str:
             for i in b.get("items") or [])
         return f'<section>{head}<div class="stats">{tiles}</div></section>'
     if t == "bars":
-        items = b.get("items") or []
+        items = [i for i in b.get("items") or [] if isinstance(i, dict)]
         top = max([_num(i.get("max")) or 0 for i in items] + [_num(i.get("value")) or 0 for i in items] + [1])
         rows = []
         for i in items:
             v = _num(i.get("value")) or 0
             m = _num(i.get("max")) or top
             tone = f'background:var(--{i["tone"]});' if i.get("tone") in TONES else ""
-            rows.append(f'<span class="l" title="{esc(i.get("label"))}">{esc(i.get("label"))}</span>'
+            # the bar's end carries one number; anything else said about the row sits under its name
+            shown = i.get("text") if str(i.get("text") or "").strip() else i.get("value")
+            note = str(i.get("note") or "").strip()
+            tip = " · ".join(x for x in (str(i.get("label") or ""), f"{shown}" + (
+                f" of {i['max']}" if i.get("max") is not None else ""), note) if x)
+            rows.append(f'<div class="br" title="{esc(tip)}"><span class="l">{esc(i.get("label"))}</span>'
                         f'<div class="track"><div class="fill" style="{tone}width:{min(100, v / (m or 1) * 100):.1f}%"></div></div>'
-                        f'<span class="v">{esc(i.get("value"))}{esc(i.get("note") or "")}</span>')
+                        f'<span class="v">{esc(shown)}</span>'
+                        + (f'<span class="bn">{inline(note)}</span>' if note else "") + "</div>")
         return f'<section>{head}<div class="bars">{"".join(rows)}</div></section>'
+    if t == "split":
+        return f"<section>{head}{_split(b)}</section>"
+    if t == "matrix":
+        return f"<section>{head}{_matrix(b)}</section>"
     if t == "chart":
         return f"<section>{head}{chart_svg(b)}</section>"
     if t == "flow":
@@ -409,22 +480,26 @@ def block(b: dict[str, Any]) -> str:
         groups: list[list[str]] = []
         previous = None
         for i, st in enumerate(steps):
-            state = st.get("state") if st.get("state") in ("done", "running", "todo", "skip") else "todo"
+            given = st.get("state") in labels
+            state = st["state"] if given else "todo"
             group = st.get("parallel_group")
             if not isinstance(group, str) or not group.strip() or group != previous:
                 groups.append([])
             previous = group
             meta = " · ".join(esc(st[k]) for k in ("cost", "time") if st.get(k))
             groups[-1].append(
-                f'<div class="fs {state}"><span class="fs-n">{i + 1} · {labels[state]}'
+                f'<div class="fs {state}"><span class="fs-n">{i + 1}' + (f" · {labels[state]}" if given else "")
                 + (f" · {meta}" if meta else "") + f'</span><b>{esc(st.get("label"))}</b>'
                 + (f'<span class="fs-note">{inline(st["note"])}</span>' if st.get("note") else "") + "</div>")
         stages = []
         for group_boxes in groups:
-            caption = '<span class="flow-caption">Planned in parallel</span>' if len(group_boxes) > 1 else ""
+            together = "Planned in parallel" if any(st.get("state") in labels for st in steps) else "Side by side"
+            caption = f'<span class="flow-caption">{together}</span>' if len(group_boxes) > 1 else ""
             stages.append(f'<li class="flow-stage">{caption}<div class="flow-row">{"".join(group_boxes)}</div></li>')
-        return f'<section>{head}<p class="flow-caption">Workflow snapshot · status at time of writing</p>' \
-               f'<ol class="flow">{"".join(stages)}</ol></section>'
+        # steps with a state are work (a plan); without one, parts of something (files, a pipeline): no status
+        caption = '<p class="flow-caption">Workflow snapshot · status at time of writing</p>' \
+            if any(st.get("state") in labels for st in steps) else ""
+        return f'<section>{head}{caption}<ol class="flow">{"".join(stages)}</ol></section>'
     if t == "funnel":
         items = [x for x in b.get("items") or [] if isinstance(x, dict)]
         top = max([_num(x.get("value")) or 0 for x in items] + [1])
@@ -471,6 +546,74 @@ def block(b: dict[str, Any]) -> str:
     if t == "html":
         return f'<section>{head}<div class="custom">{clean_html(str(b.get("html", "")))}</div></section>'
     return ""
+
+
+def _split(b: dict[str, Any]) -> str:
+    """One whole in up to six parts: block widths by value, each part's share on it where it fits, and a key that
+    names every part with its count. A longer tail folds into one "other" part."""
+    items = [x for x in b.get("items") or [] if isinstance(x, dict) and (_num(x.get("value")) or 0) > 0]
+    if len(items) > 6:
+        rest = sum(_num(x["value"]) or 0 for x in items[5:])
+        items = items[:5] + [{"label": "other", "value": rest, "note": f"{len(items) - 5} more"}]
+    parts = [(x, _num(x["value"]) or 0.0) for x in items]
+    total = max(_num(b.get("total")) or 0.0, sum(v for _, v in parts)) or 1.0
+    left = total - sum(v for _, v in parts)
+    if left > 0:
+        parts.append(({"label": b.get("rest_label") or "the rest", "value": _fmt(left), "rest": True}, left))
+    segs, key = [], []
+    for k, (x, v) in enumerate(parts):
+        share = v / total
+        pct = "<1%" if share < .01 else f"{share * 100:.0f}%"
+        color = "var(--soft)" if x.get("rest") else (
+            f"var(--{x['tone']})" if x.get("tone") in TONES else SERIES[k % len(SERIES)])
+        tip = f"{x.get('label')}: {x.get('value')} of {_fmt(total)} ({pct})" + (f" · {x['note']}" if x.get("note") else "")
+        segs.append(f'<div class="sg{" rest" if x.get("rest") else ""}" style="flex:{v:g} 1 0;'
+                    f'{"" if x.get("rest") else "background:" + color}" title="{esc(tip)}">{pct if share >= .08 else ""}</div>')
+        key.append(f'<span><i style="background:{color}"></i>{esc(x.get("label"))} <b>{esc(x.get("value"))}</b>'
+                   + (f" · {inline(x['note'])}" if x.get("note") else "") + "</span>")
+    cap = f"<figcaption>{inline(b['note'])}</figcaption>" if b.get("note") else ""
+    return (f'<figure><div class="split" role="img" aria-label="{esc(b.get("title") or "parts of a whole")}">'
+            f'{"".join(segs)}</div><div class="split-key">{"".join(key)}</div>{cap}</figure>')
+
+
+def _matrix(b: dict[str, Any]) -> str:
+    """Counts of one thing against another (rater against rater, answer against question, label against
+    prediction): a grid shaded by size in one hue, the number in every cell, and the matching cells outlined
+    when the two sides share their labels (``diagonal``)."""
+    rows, cols = [str(r) for r in b.get("rows") or []], [str(c) for c in b.get("columns") or []]
+    vals = [list(r) for r in b.get("values") or []]
+    nums = [_num(v) for r in vals for v in r]
+    top = max([n for n in nums if n is not None] + [0.0]) or 1.0
+    hue = f"var(--{b['tone']})" if b.get("tone") in TONES else "var(--c2)"
+    # the grid holds bare numbers; what they count is said once, in the corner and in each cell's tooltip
+    sym, word = _units(b.get("unit"))
+    said = f" {word}" if word else sym
+    totals = bool(b.get("totals"))
+    corner = " / ".join(esc(x) for x in (b.get("y_label"), b.get("x_label")) if x) + (
+        f" ({word or sym})" if word or sym else "")
+    th = "".join(f'<th scope="col">{esc(c)}</th>' for c in cols) + ('<th class="tot" scope="col">total</th>' if totals else "")
+    body = []
+    for ri, r in enumerate(rows):
+        cells = []
+        line = vals[ri] if ri < len(vals) else []
+        for ci, c in enumerate(cols):
+            raw = line[ci] if ci < len(line) else None
+            n = _num(raw)
+            share = (n or 0) / top
+            bg = f"background:color-mix(in srgb,{hue} {max(share * 88, 4 if n else 0):.0f}%,var(--raised))"
+            cls = " ".join(x for x in ("hi" if share > .55 else "", "dg" if b.get("diagonal") and r == c else "") if x)
+            cells.append(f'<td class="{cls}" style="{bg}" title="{esc(r)} · {esc(c)}: {esc(raw)}{said}">'
+                         f'{esc("" if raw is None else raw)}</td>')
+        if totals:
+            cells.append(f'<td class="tot">{_fmt(sum(_num(v) or 0 for v in line))}</td>')
+        body.append(f'<tr><th scope="row">{esc(r)}</th>{"".join(cells)}</tr>')
+    if totals:
+        sums = [sum(_num(line[ci]) or 0 for line in vals if ci < len(line)) for ci in range(len(cols))]
+        body.append('<tr><th class="tot" scope="row">total</th>' + "".join(
+            f'<td class="tot">{_fmt(v)}</td>' for v in sums) + f'<td class="tot">{_fmt(sum(sums))}</td></tr>')
+    cap = f"<figcaption>{inline(b['note'])}</figcaption>" if b.get("note") else ""
+    return (f'<figure><div class="mxw"><table class="mx"><thead><tr><th class="ax">{corner}</th>{th}</tr></thead>'
+            f'<tbody>{"".join(body)}</tbody></table></div>{cap}</figure>')
 
 
 def _fonts() -> str:
