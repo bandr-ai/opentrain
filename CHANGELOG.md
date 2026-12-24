@@ -43,6 +43,18 @@ says so here.
   against the rows, and the ones that are guesses say so. Before, such a message had no playbook.
 - `scripts/data_explain_eval.py` compares two checkouts on datasets whose meaning is known, and checks that the skill
   loads when it should.
+### A failed setup is not a result, and says why
+- A custom `image` with its own entrypoint (a model server's image) runs the job's command: the entrypoint used to
+  swallow Modal's start command, and the job stood at "running" with nothing behind it. An image with only `python3` works.
+- A job whose container ends at startup again and again is stopped after three, and fails with what the container said.
+- GPU time counts from when the job's container is up, not from the launch: an image build or a queue is not GPU time.
+- A script that hits an error, goes on and finishes (it declares more progress, exit 0) succeeded; the errors it passed
+  are named in its result. It used to be marked failed.
+- An attempt whose box failed before the agent started (a download timeout, a slow build) is set up again once, in
+  Docker too. An attempt the model made is never repeated.
+- `tasks rewrite mode=check` reads a commit task's description against its tests and lists what they check that it never
+  says; `mode=complete` adds it. Mining says how many tasks nobody has read this way.
+
 ### Two recipe rules become options, and a dead job frees the final test
 - A dataset's licence no longer rules it out of a recipe: it is stated beside the dataset, which is an option to try.
 - Retraining the chosen recipe on the run's own dev rows is an option with its price, not a step every run takes.

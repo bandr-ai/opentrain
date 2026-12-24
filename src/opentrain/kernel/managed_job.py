@@ -46,6 +46,8 @@ of the same input after it (Modal running it again) returns without running the 
 lost the job's local client reads how it ended from it."""
 STARTS_FILE = "opentrain_starts.json"
 """When each container of the job started its entry: more than one means Modal ran the input again."""
+STARTED = "OpenTrain: the job's container is up"
+"""The first line the job's container prints: before it nothing of the job ran, and its GPU time counts from it."""
 KERNELS_FILE = "opentrain_kernels.json"
 """Written to the job's output folder on the volume before its entry runs: what kernel packages were installed."""
 LAUNCH_FILE = "launch.json"
@@ -205,6 +207,19 @@ BUILD_CUDA = os.environ.get("OT_KERNEL_BUILD_CUDA")  # set only for the kernel b
 BUILD_TOOLS = ["setuptools", "wheel", "ninja", "packaging", "pip"]  # fastpath.BUILD_TOOLS
 
 
+PYTHON = ("RUN command -v python >/dev/null 2>&1 || ln -s \\"$(command -v python3)\\" /usr/local/bin/python "
+          "2>/dev/null || true")
+
+
+def _own(tag):
+    """An image that was not made for Modal, made to run this job. Its ENTRYPOINT (a server, a wrapper) would be
+    given Modal's own start command as arguments, so it is cleared: the job runs its command, not the image's. Modal
+    looks for ``python``; an image that has only ``python3`` gets the name."""
+    if S["python"]:
+        return modal.Image.from_registry(tag, add_python=S["python"]).entrypoint([])
+    return modal.Image.from_registry(tag, setup_dockerfile_commands=[PYTHON]).entrypoint([])
+
+
 def _common(image):
     image = image.env(S["env"])
     if K.get("fastpath_py"):
@@ -220,7 +235,7 @@ if BUILD_CUDA:  # the job's packages on the CUDA compiler image, on a CPU contai
     image = _common(image.pip_install(*S["pip"], *BUILD_TOOLS))
     app = modal.App(S["app"] + "-kernels")
 else:
-    image = (modal.Image.from_registry(S["image"], add_python=S["python"]) if S["image"]
+    image = (_own(S["image"]) if S["image"]
              else modal.Image.debian_slim(python_version=S["python"] or "3.12"))
     if S["apt"]:
         image = image.apt_install(*S["apt"])
@@ -317,6 +332,7 @@ else:
 
     @app.function(image=image, gpu=S["gpu"], timeout=S["timeout"], secrets=_secrets(), volumes=VOLUMES)
     def run(install: list = ()):
+        print(S["started_line"], flush=True)  # the container is up: before this line nothing of the job ran
         kern = {}
         out = S["remote_out"]
         os.makedirs(out, exist_ok=True)
@@ -485,7 +501,7 @@ def modal_spec(key: str, entry: str, cwd: Path, local_out: Path, *, gpu: str | N
             "parent": parent, "secrets": sorted({"HF_TOKEN", *(secrets or [])}), "timeout": timeout, "env": env,
             "small": SMALL, "small_total": SMALL_TOTAL, "small_suffixes": list(SMALL_SUFFIXES),
             "kernels": kernels or {"mode": "none"},
-            "exit_file": EXIT_FILE, "starts_file": STARTS_FILE, "kernels_file": KERNELS_FILE,
+            "exit_file": EXIT_FILE, "starts_file": STARTS_FILE, "started_line": STARTED, "kernels_file": KERNELS_FILE,
             "launch_file": LAUNCH_FILE}
 
 

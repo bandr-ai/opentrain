@@ -14,6 +14,14 @@ import sys
 from pathlib import Path
 
 PREFIX = "OPENTRAIN_EVENT "
+SETUP_RETRIES = "OPENTRAIN_SETUP_RETRIES"
+
+
+def never_started(result) -> bool:
+    """The attempt ended in an error before its agent ran at all: its box did not build, start or take the agent (a
+    download that timed out, a full disk, a slow registry). It says nothing about the model, whatever the error is
+    called, so it can be tried again without favouring any answer."""
+    return bool(result.exception_info) and result.agent_execution is None and not result.step_results
 
 
 def main() -> None:
@@ -26,13 +34,16 @@ def main() -> None:
     from harbor.trial.hooks import TrialEvent
 
     original = Job.__init__
+    tries = max(0, int(os.environ.pop(SETUP_RETRIES, "0") or 0))
+    failed: dict[str, int] = {}  # attempt name -> setups that failed so far
 
     async def emit(event):
         result = event.result
+        again = event.event == TrialEvent.END and never_started(result) and failed.get(event.trial_name, 0) < tries
         exc = result.exception_info
         rewards = getattr(result.verifier_result, "rewards", None) or {}
         record = {"id": str(event.trial_id), "task": event.task_name, "name": event.trial_name,
-                  "event": event.event.value, "at": event.timestamp.timestamp(),
+                  "event": "setup-again" if again else event.event.value, "at": event.timestamp.timestamp(),
                   "reward": rewards.get("reward"),
                   "error_type": exc.exception_type if exc else None}
         agent = getattr(result, "agent_result", None)
@@ -50,6 +61,25 @@ def main() -> None:
             self.add_hook(event, emit)
 
     Job.__init__ = init
+    if tries:
+        import asyncio
+        import shutil
+
+        from harbor.trial.queue import TrialQueue
+
+        run_once = TrialQueue._execute_trial_with_retries
+
+        async def run(self, config):
+            while True:
+                result = await run_once(self, config)
+                n = failed.get(result.trial_name, 0)
+                if not never_started(result) or n >= tries:
+                    return result
+                failed[result.trial_name] = n + 1
+                shutil.rmtree(Path(config.trials_dir) / result.trial_name, ignore_errors=True)
+                await asyncio.sleep(min(60, 10 * 2 ** n))
+
+        TrialQueue._execute_trial_with_retries = run
     from harbor.cli.main import app
 
     app()
