@@ -160,7 +160,8 @@ def test_a_free_dataset_eval_completes_its_planned_step(tmp_path):
     job = project.store.create("job", {"session_id": sid, "kind": "eval", "state": "succeeded"})
     plan.link(project, sid, "s1", job["id"])
     assert plan.show(project, sid)["steps"][0]["state"] == "succeeded"
-    assert plan.attach(project, sid, "eval", "base") == ""
+    again = plan.attach(project, sid, "eval", "base")  # scored again: one more run of that step
+    assert next(s for s in plan._record(project, sid)["steps"] if s["id"] == again)["of"] == "s1"
 
 
 def test_a_restart_wakes_chats_with_queued_work(tmp_path, monkeypatch):
