@@ -70,9 +70,9 @@ export default function TermsPage() {
 
       <h2>3. Anonymous usage counts</h2>
       <p>OpenTrain sends counts of how it is used to PostHog: which commands, pages, buttons and tools are used,
-        how long things take and whether they worked, plus your OpenTrain, Python and operating-system versions and
-        a random id. It never sends your prompts, code, data, sessions, file paths, project names, model outputs,
-        error messages or keys. Turn it off in Settings, with <code>opentrain telemetry off</code>, or with
+        how long things take and whether they worked, plus your OpenTrain, Python and operating-system versions,
+        whether it runs in a container, and an anonymous id for this computer. It never sends your prompts, code,
+        data, sessions, file paths, project names, model outputs, error messages or keys. Turn it off in Settings, with <code>opentrain telemetry off</code>, or with
         <code> OPENTRAIN_TELEMETRY=0</code> or <code>DO_NOT_TRACK=1</code>.{data ? onOff(data.telemetry) : ""}</p>
 
       <h2>4. Services you connect</h2>

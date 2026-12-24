@@ -338,6 +338,7 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, au
         # seal=False: every task stays in training until `tasks pick` chooses the eval
         split = split_store(state, tf.heldout_fraction) if seal else {"skipped": "seal=false; use tasks pick"}
         from opentrain.data.tier import mix
+        from opentrain.data.unsaid import unchecked
 
         run.add("data", source="history", repos=list(repos), accepted=r["accepted"], rejected=r["rejected"],
                 reasons=r["reasons"], split=split)
@@ -346,7 +347,7 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, au
                 "repos": [Path(x).name for x in repos], "split": split, "runners_learned": learned,
                 "rejections": report(r["rows"]), "rejections_log": str(state / REJECTIONS),
                 "train": len(Store(state).ids()), "heldout": len(HeldoutStore(state).ids()),
-                "tiers": mix(state), "personal_eval": personal_report(state)}
+                "tiers": mix(state), "descriptions_unchecked": unchecked(state), "personal_eval": personal_report(state)}
 
     def summary(r: Any) -> str:
         top = ", ".join(f"{v} {k}" for k, v in list(r["reasons"].items())[:3])
@@ -354,7 +355,10 @@ def tasks_from_history(ctx, repos: list[str] | None = None, limit: int = 200, au
 
         return (f"{r['accepted']} new short tasks from {r['tried']} commits in {', '.join(r['repos'])} "
                 f"(rejected: {top or 'none'}); {verifier_line(r['verifiers'])}. "
-                f"Store: {r['train']} training, {r['heldout']} sealed. {r['personal_eval']['verdict']}")
+                f"Store: {r['train']} training, {r['heldout']} sealed. {r['personal_eval']['verdict']}"
+                + (f" Not known yet: whether the descriptions of {n} commit tasks say what their tests check (their "
+                   "controls cannot show it); `tasks_rewrite mode=check` reads them." if (n := r["descriptions_unchecked"])
+                   else ""))
 
     job = _jobs(ctx).start_local(ctx.session_id, "mine", f"tasks from {len(repos)} repos' history", work,
                                  run_id=run.run_id, summarize=summary)
@@ -433,9 +437,14 @@ def _rewrite_step(ctx, upload: str | None = None) -> str:
     return step
 
 
-def tasks_rewrite(ctx, task_ids: list[str] | None = None) -> ToolResult:
-    """Job: clearer instructions for tasks made from commits."""
+def tasks_rewrite(ctx, task_ids: list[str] | None = None, mode: str = "rewrite") -> ToolResult:
+    """Job: clearer instructions for tasks made from commits (``rewrite``), or each one read against its tests
+    (``check``: only say what is missing; ``complete``: add it, ``data.unsaid``)."""
+    if mode not in ("rewrite", "check", "complete"):
+        raise ToolError(f"mode is rewrite, check or complete; got {mode!r}")
     step = _rewrite_step(ctx)
+    if mode != "rewrite":
+        return _read_against_tests(ctx, step, task_ids, mode == "complete")
     state = ctx.project.state
 
     def work(job: JobContext) -> Any:
@@ -452,6 +461,32 @@ def tasks_rewrite(ctx, task_ids: list[str] | None = None) -> ToolResult:
 
     link(ctx.project, ctx.session_id, step, job["id"])
     return _started(job, "rewriting task instructions")
+
+
+def _read_against_tests(ctx, step: str, task_ids: list[str] | None, fix: bool) -> ToolResult:
+    state = ctx.project.state
+
+    def work(job: JobContext) -> Any:
+        from opentrain.data.unsaid import check_tasks
+
+        return check_tasks(state, task_ids, fix=fix, say=job.log)
+
+    def summary(r: Any) -> str:
+        shown = list(r["missing"].items())[:5]
+        return (f"Read {r['checked']} task descriptions against their tests ({r['sealed_checked']} sealed): "
+                f"{r['lacking']} leave out something the tests check ({r['sealed_lacking']} sealed)"
+                + (", now added to them; scores from before are on other texts" if r["fixed"] else "") + "."
+                + "".join(f"\n- {tid}: {'; '.join(facts[:3])}" for tid, facts in shown)
+                + (f"\n{len(r['failed'])} could not be read: {r['failed'][0]['error']}" if r["failed"] else "")
+                + ("" if fix or not r["lacking"] else "\nA model can only guess at these. mode=complete adds what is "
+                   "missing; or leave those tasks out."))
+
+    job = _jobs(ctx).start_local(ctx.session_id, "rewrite", "read task descriptions against their tests", work,
+                                 summarize=summary)
+    from opentrain.kernel.plan import link
+
+    link(ctx.project, ctx.session_id, step, job["id"])
+    return _started(job, "reading task descriptions against their tests")
 
 
 # ---------------------------------------------------------------------- public coding trajectories
@@ -795,7 +830,7 @@ def trace_examples(state: Path, *, themes_only: bool = False, min_score: float |
     below ``min_score`` (default 0.5) is left out, and ``top`` keeps only that many. Each kept example carries
     ``meta.key``, ``meta.quality``, ``meta.chosen`` and ``meta.repaired``. With ``themes_only``, only requests a
     chosen theme points at. ``review``, when given, gets one entry per imported example with the decision and
-    why (what the Data tab lists)."""
+    why (what Live's data lists)."""
     from opentrain.data.tasks import repo_identity
     from opentrain.data.traces.quality import DEFAULT_MIN_SCORE, read_overrides
     from opentrain.data.traces.quality import key as qkey
@@ -903,7 +938,7 @@ def traces_score(ctx, judge: bool = False) -> ToolResult:
     def summary(r: Any) -> str:
         return (f"Scored {r['examples']} trace examples (median {r['median']}); {r['kept_at_default']} at or above "
                 f"0.5 would be kept; {r['repaired']} are repaired requests"
-                + (f"; the judge read {r['judged']} next messages" if judge else "") + ". The Data tab lists each "
+                + (f"; the judge read {r['judged']} next messages" if judge else "") + ". Live's data lists each "
                 "with its reasons; the person can flip any in or out.")
 
     return _started(_jobs(ctx).start_local(ctx.session_id, "score", "score trace examples", work, summarize=summary),
@@ -1015,7 +1050,7 @@ def tools() -> list[Tool]:
         T("traces_score", "Job: score every imported trace example 0 to 1 with its evidence. Evidence: did the lines it added "
           "survive in the repo, did checks pass after the last edit, what the person said next, churn, loops and "
           "errors. data_build keeps those at or above 0.5 (recipe traces.min_score / traces.top), best first, plus "
-          "any the person chose in the Data tab. judge=true also asks claude-code/sonnet (the person's Claude login) "
+          "any the person chose in Live's data. judge=true also asks claude-code/sonnet (the person's Claude login) "
           "whether each next message accepted or corrected the work: it sends requests, file names and next "
           "messages, so only when the person agreed. Import already scores without the judge.",
           S({"judge": {"type": "boolean"}}), traces_score,
@@ -1064,8 +1099,12 @@ def tools() -> list[Tool]:
           "would have typed, with claude-code/sonnet (the person's Claude login). Commit messages alone are often "
           "too vague for any model. Sends each commit's diff to Claude, so it needs an approved 'rewrite' step in "
           "the plan. All commit tasks by default (training and sealed alike, so tests match training; sealed text "
-          "goes only to that call, never to you); task_ids to limit it. Tests are unchanged.",
-          S({"task_ids": strs}), tasks_rewrite, changes_state=True),
+          "goes only to that call, never to you); task_ids to limit it. Tests are unchanged. mode: rewrite (default); "
+          "check: no text changes, each description is read against its tests and what they check that neither it nor "
+          "the code says is listed (a count only for sealed tasks), since a task can pass its controls and still be "
+          "unsolvable from its words; complete: check, and add what is missing. Changed texts are new tasks to score: "
+          "do it before a baseline.",
+          S({"task_ids": strs, "mode": {"type": "string", "enum": ["rewrite", "check", "complete"]}}), tasks_rewrite, changes_state=True),
         T("tasks_from_history", "Job: short verified tasks from the repos' own commits, one per commit that changed "
           "code and its tests. Each has an answer of at most max_lines (default 150) code lines in at most 5 files. The "
           "repo at the parent commit is the task; the commit's tests decide (reference passes, doing nothing fails). "

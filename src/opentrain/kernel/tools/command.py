@@ -556,7 +556,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     lin = mj.lineage(cwd, fp, found, parent, where_)
     remote_ckpt = f"{output_dir} on the {mj.VOLUME} Modal volume" if managed else None
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
-    step = _plan_step(ctx, "command", command=command, cwd=cwd) if paid else None
+    step = _plan_step(ctx, "command", command=command, cwd=cwd) if paid else _named_free(ctx)
     ledger, rid = _record(ctx, cost_usd, title)
 
     def run(job: JobContext) -> Any:
@@ -595,9 +595,15 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         def _so_far() -> tuple[float, str] | None:
             """The job's cost while it runs: its apps' containers so far once they are seen and metered, else its
             run time at the rate given; None with neither."""
+            began = (_jobs(ctx).get(job.job_id) or {}).get("work_began")
             usd, kind = cost.booked({cost.METERED: cost.metered(_reading(watch)), cost.ACCRUED: cost.accrued(
-                {"usd_per_hour": usd_per_hour, "began": t0}, time.time(), "so far")})
+                {"usd_per_hour": usd_per_hour, "began": t0, "work_began": began}, time.time(), "so far", up=_up())})
             return None if kind == cost.QUOTE else (usd, kind)
+
+        def _up() -> bool:
+            """Whether a container of the job may be running: False only for a job OpenTrain put on Modal while Modal,
+            asked, has shown none. Anything else is counted from its start, as nobody can say it is not running."""
+            return not (managed and watch is not None and watch.claimed and watch.meter.none_up())
 
         # with cost_command the biller's own figure is shown instead
         stop_meter = job.meter(_so_far) if (usd_per_hour or watch is not None) and not cost_command \
@@ -734,7 +740,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     "usd": round(billed[0], 4), "source": cost_source or "billed", "through": time.time()})
             elif paid or _reading(watch) is not None:  # until the provider's bill is read (billing.reconcile)
                 spent, kind, how = cost.book(ctx.project, job.job_id, metered=cost.metered(_reading(watch)),
-                                             accrued=cost.accrued(_jobs(ctx).get(job.job_id), time.time(), "to its end"))
+                                             accrued=cost.accrued(_jobs(ctx).get(job.job_id), time.time(), "to its end",
+                                                                  up=_up()))
                 job.log(f"booked ${spent:.2f} for now ({kind}): {how}. The provider's bill replaces it once it can "
                         "be read", own=True)
         prog.tick()
@@ -743,7 +750,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             raise RuntimeError(_with_report(f"exit code {code}. Last log lines:\n"
                                             + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)),
                                             _jobs(ctx).get(job.job_id), cwd, ctx.project))
-        from opentrain.kernel.failures import crash_in_log
+        from opentrain.kernel.failures import crash_in_log, passed_errors
 
         crash = crash_in_log(_jobs(ctx).logs(job.job_id, 80))
         if crash:  # exit 0 is not success when the log ends in a crash (a script that swallows its own error)
@@ -763,7 +770,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 job.note(self_scored=own)
         except Exception:  # noqa: BLE001 - a note about the result, never a reason to lose it
             logging.getLogger("opentrain").exception("self-scored lines of %s", job.job_id)
+        passed = passed_errors(_jobs(ctx).logs(job.job_id, 2000))
         return {"exit": code, "seconds": round(time.time() - t0, 1), "cost_usd": spent or None,
+                **({"errors_on_the_way": passed} if passed else {}),
                 "outputs": str(local_out), **({"predictions": pred["path"]} if pred else {}),
                 **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
 
@@ -786,6 +795,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         else:
             head = (f"Exit code {r.get('exit')}" if r.get("exit") is not None else "The process ended") + \
                 f" after {r['seconds']:.0f}s"
+        if errs := r.get("errors_on_the_way"):
+            head += (f". It went on after {len(errs)} error{'s' if len(errs) != 1 else ''} in its log and finished, so "
+                     f"check what was skipped: {'; '.join(errs[:3])}" + (f"; and {len(errs) - 3} more" if len(errs) > 3 else ""))
         return _with_report(head + ". " + out_line + " Last log lines:\n" + "\n".join(tail), j, cwd, ctx.project)
 
     try:
@@ -813,6 +825,16 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     if paid and (builtin := builtin_note(ctx)):
         started.output += " " + builtin
     return started
+
+
+def _named_free(ctx: ToolContext) -> str | None:
+    """A free script is on a plan step only when its call named one: a helper script is no step's work by itself."""
+    from opentrain.kernel import plan, worklist
+
+    prefer = worklist.step_for(ctx.project, ctx.session_id, getattr(ctx, "for_item", None))
+    if not prefer or getattr(ctx, "under_ladder", False):
+        return None
+    return plan.attach(ctx.project, ctx.session_id, "command", None, prefer) or None
 
 
 def _managed(ctx: ToolContext, key: str, entry: str, cwd: Path, gpu: str | None, image: str | None,
@@ -1376,6 +1398,15 @@ def _ended_on_volume(job: JobContext, key: str, local_out: Path, seen: Any) -> t
         return None, facts, copied
 
 
+def _note_up(job: JobContext, text: str) -> None:
+    """The first line OpenTrain's Modal job prints (``managed_job.STARTED``): its container is up, so its GPU time
+    counts from here (``cost.accrued``). Only the first start is kept."""
+    from opentrain.kernel.managed_job import STARTED
+
+    if text.strip() == STARTED and not (job.jobs.store.get("job", job.job_id) or {}).get("work_began"):
+        job.note(work_began=time.time())
+
+
 def _follow_managed(job: JobContext, key: str, local_out: Path, cancel_command: str | None, cwd: Path,
                     prog: _Progress, tick: Callable[[], None]) -> int:
     """After the launch exited 0: the job's ref kept, its work followed on Modal (``remote.follow``) until Modal says
@@ -1394,6 +1425,7 @@ def _follow_managed(job: JobContext, key: str, local_out: Path, cancel_command: 
         rm.keep_ref(job, ref)
 
     def line(text: str) -> None:
+        _note_up(job, text)
         job.log(text)
         prog.line(text)
 
@@ -1436,6 +1468,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
         prog = _Progress(job, workdir, None, None, None).follow(usd_per_hour=per_hour)
 
         def line(text: str) -> None:
+            _note_up(job, text)
             job.log(text)
             prog.line(text)
 

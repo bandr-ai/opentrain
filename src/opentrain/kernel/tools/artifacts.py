@@ -17,7 +17,7 @@ def _out(a: dict[str, Any]) -> dict[str, Any]:
     return {"id": a["id"], "kind": a["kind"], "version": a["version"], "title": a["title"], "summary": a["summary"],
             "open": f"#/a/{a['id']}", "decision": d.get("question"), "options": d.get("options"),
             "chosen": d.get("chosen"), "approves": d.get("approves"),
-            "shown_in": f"the chat's {a['tab'].capitalize()} tab" if a.get("tab") else "the project's pages"}
+            "shown_in": "Live, beside the chat" if a.get("tab") else "the project's pages"}
 
 
 def _guard(fn, *a, **kw):
@@ -82,11 +82,15 @@ def artifact_show(ctx, id: str, version: int | None = None) -> Any:
     return out
 
 
-BLOCK = {"type": "object", "description": "One block: {type: flow|funnel|stats|bars|chart|table|samples|text|list|"
+BLOCK = {"type": "object", "description": "One block: {type: flow|funnel|stats|bars|split|matrix|chart|table|samples|text|list|"
          "callout|html, title?, ...}. flow: {steps:[{label, note?, cost?, time?, state?: done|running|todo|skip}]} "
-         "(a plan or a process, step by step); funnel: {items:[{label, value, note?}]} (counts that narrow, largest "
-         "first); stats: {items:[{label,value,note?,tone?}]}; bars: {items:[{label,value,max?,note?,tone?}]}; chart: "
-         "{kind: line|bar, series:[{name, points:[[x,y],..]}], unit?, x_label?, y_label?, note?, max?, zero?}; "
+         "(a plan, with state; leave state out for parts such as files and what is made from what); funnel: {items:[{label, value, note?}]} (counts that narrow, largest "
+         "first); stats: {items:[{label,value,note?,tone?}]}; bars: {items:[{label,value,text?,max?,note?,tone?}]} (value sets "
+         "the length and is the one number shown, or text in its place such as '4.47 / 5'; note is a line under the "
+         "name); split: {items:[{label,value,note?,tone?}], total?} (one whole in up to 6 parts); matrix: {rows, "
+         "columns, values:[[n,..],..], x_label?, y_label?, diagonal?, totals?, unit?, note?} (counts of one thing "
+         "against another, shaded by size); chart: {kind: line|bar, series:[{name, points:[[x,y],..]}], unit?, "
+         "x_label?, y_label?, note?, max?, zero?, highlight?:[x,..]} (highlight: the bars the chart is about); "
          "table: {columns, rows}; samples: {items:[{title?,left_label,left,right_label,right}]}; text: {text}; list: "
          "{items:[..]}; callout: {tone: good|warn|bad|info, title?, text}; html: {html} (static HTML and CSS, no "
          "scripts or outside files). tone is good|warn|bad|info. Prefer pictures to prose: a page usually reads "
@@ -111,18 +115,18 @@ def tools() -> list[Tool]:
         T("artifact_make", "Make an artifact of any other kind, or a new version of one (pass its id): a page of "
           "blocks that leads one step. Put it where it belongs with `tab`: `data` (what the training set is made of, "
           "what was held back, how examples look), `metrics` (scores, comparisons, curves: did it work), `runs` "
-          "(compute, settings, cost of the jobs), `live` (the run's story: what was tried, found and decided next). "
-          "A page with a tab shows inside that tab, and making the same kind again in this chat updates it in place: "
-          "keep one page per kind and tab current instead of making new ones. Every page lives in one of the four "
-          "tabs; left out, the tab follows the kind (data_* in Data, eval_*/score_* in Metrics, run_*/release in "
-          "Runs, the rest in Live). Kinds: recipe_plan (base model, method stages, "
+          "(compute, settings, cost of the jobs), `live` (your notes: why this approach, what was found, what it means; Live shows the plan, jobs, "
+          "progress and results itself). "
+          "Live, beside the chat, shows each in its part, the newest open and the rest folded. Making the same kind again in this chat updates it in place: "
+          "keep one page per kind and tab current instead of making new ones. Left out, the tab follows the kind "
+          "(data_* in data, eval_*/score_* in metrics, run_*/release in runs, the rest in live). Kinds: recipe_plan (base model, method stages, "
           "settings, trainer, cost and time, which tests gate it; before spending: the one page that asks to "
           "spend, with approves), "
           "run_page (curves as steps and loss, cost so far), release (scores, limits, download and serving), "
           "cost_ledger, or a new kind. The artifact/design skill describes the page layout. Never put held-out task content or answers in an artifact.",
           S({"kind": {"type": "string", "description": "snake_case: recipe_plan, run_page, release, cost_ledger, ..."},
              "tab": {"type": "string", "enum": ["live", "data", "metrics", "runs"],
-                     "description": "the chat tab this page belongs in"},
+                     "description": "the part of Live this page belongs in"},
              "title": {"type": "string"}, "summary": {"type": "string"},
              "blocks": {"type": "array", "items": BLOCK},
              "decision": {"type": "object", "description": "Only for what the person must decide: spending, "

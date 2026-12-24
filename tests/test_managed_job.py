@@ -254,7 +254,7 @@ def test_a_modal_entry_point_is_refused_for_an_unknown_gpu_or_without_an_entry(l
     assert r["is_error"] and "entry point" in r["output"]
 
 
-def test_two_jobs_run_at_once_and_each_end_is_pushed_to_the_chat(live, monkeypatch):
+def test_two_jobs_run_at_once_and_each_end_is_pushed_to_the_chat(live, monkeypatch, tmp_path):
     from opentrain.kernel import jobs as jobs_mod
 
     told: list[str] = []
@@ -266,11 +266,12 @@ def test_two_jobs_run_at_once_and_each_end_is_pushed_to_the_chat(live, monkeypat
 
     monkeypatch.setattr(jobs_mod.Jobs, "_notify", notify)
     c = live.client(live.proj)
-    t0 = time.time()
-    a = _job_id(_call(c, "job_command", title="pilot a", command="sleep 1; echo a"))
-    b = _job_id(_call(c, "job_command", title="pilot b", command="sleep 1; echo b"))
+    # each ends only once the other has begun: side by side, however slow the machine is
+    meet = "touch {0}; for i in $(seq 300); do [ -e {1} ] && exit 0; sleep 0.1; done; exit 1"
+    here, there = tmp_path / "a-began", tmp_path / "b-began"
+    a = _job_id(_call(c, "job_command", title="pilot a", command=meet.format(here, there)))
+    b = _job_id(_call(c, "job_command", title="pilot b", command=meet.format(there, here)))
     assert _wait(c, a)["state"] == "succeeded" and _wait(c, b)["state"] == "succeeded"
-    assert time.time() - t0 < 6  # side by side, not one after the other
     for _ in range(50):
         if {a, b} <= set(told):
             break

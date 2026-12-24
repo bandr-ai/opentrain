@@ -1041,9 +1041,10 @@ def test_another_kind_than_their_words_name_is_filed_and_shown_beside_their_word
     assert len(built) == 1 and built[0]["as_asked"] is False  # only the filing that named the quote's id
 
 
-def test_the_explorer_maps_the_approaches_before_the_recipe_agent_picks(tmp_path, monkeypatch):
-    """The recipe agent formed its answer in the first second and dismissed the rest in a line. An explorer that
-    cannot pick maps the approaches first, each with a link it opened; the recipe agent gets the map and picks."""
+def test_a_map_holds_only_what_was_opened_and_a_later_design_starts_from_it(tmp_path, monkeypatch):
+    """Asked how everyone builds a thing, the chat agent answered from search titles (Skydive chat, 2026-12-24).
+    The explorer's map refuses an approach with no opened link, reaches the chat as a table with its links, and is
+    in the brief of a recipe designed later in that chat."""
     import asyncio
 
     from opentrain.kernel.tool import ToolError, ToolResult
@@ -1051,32 +1052,70 @@ def test_the_explorer_maps_the_approaches_before_the_recipe_agent_picks(tmp_path
     from opentrain.kernel.tools import recipe_design as RD
     from opentrain.kernel.tools.research import note_links
 
-    monkeypatch.setenv("OPENTRAIN_EXPLORE", "on")
     ctx = _chat(tmp_path)
-    _said(ctx, "i want a small fast invoice tagger for my accounting agent")
-    a = {"approach": "invoice tagger", "how": "scores each option in one pass", "evidence": [
-        "https://huggingface.co/org/d1"], "measured": "matched tagging APIs"}
-    b = {"approach": "generative selector", "how": "SFT to write the ids", "evidence": ["https://arxiv.org/abs/2501.00001"]}
-    briefs = []
+    _said(ctx, "how are people building a small fast invoice tagger")
+    a = {"approach": "invoice tagger", "model": "a 2B model, LoRA on 40k invoices", "how": "scores each option in one pass",
+         "evidence": ["https://huggingface.co/org/d1"], "measured": "matched tagging | APIs"}
+    b = {"approach": "generative selector", "how": "SFT to write the ids", "evidence": "https://arxiv.org/abs/2501.00001"}
+    briefs, asked = [], []
+
+    async def first(ctx, words, terms, search=None):
+        asked.extend(words)
+        return ["- a lead (https://a.example/1)"]
 
     async def subagent(c, agent, text, **kw):
         briefs.append((agent, text))
         if agent == "explore":
-            c.agent = type("A", (), {"name": "explore"})()
-            with pytest.raises(ToolError, match="a link you opened"):
-                RD.explore_file(c, approaches=[a, b])
-            note_links(c, {}, {"url": "https://huggingface.co/org/d1"}, opened=True)
-            note_links(c, {}, {"paper": "2501.00001"}, opened=True)
-            RD.explore_file(c, approaches=[a, b], unsettled="latency on a laptop")
+            mine = type("C", (), {**vars(c), "agent": type("A", (), {"name": "explore"})()})()
+            with pytest.raises(ToolError, match="only links you opened"):
+                RD.explore_file(mine, approaches=[a, b])
+            note_links(mine, {"seen": "https://a.example/1 https://a.example/2"}, {"url": "https://huggingface.co/org/d1"}, opened=True)
+            note_links(mine, {}, {"paper": "2501.00001"}, opened=True)
+            with pytest.raises(ToolError, match="not opened: https://a.example/2"):  # one opened link vouched for it
+                RD.explore_file(mine, approaches=[{**a, "evidence": [*a["evidence"], "https://a.example/2"]}, b])
+            with monkeypatch.context() as mp:
+                mp.setattr(RD, "_sealed_texts", lambda c: ["the task says it scores each option in one pass"])
+                with pytest.raises(ToolError, match="sealed task"):
+                    RD.explore_file(mine, approaches=[a, b])
+            RD.explore_file(mine, approaches=[a, b], unsettled="latency on a laptop")
         return ToolResult("notes", title="", metadata={})
 
     monkeypatch.setattr(general, "_subagent", subagent)
-    asyncio.run(RD.design(ctx, goal="a classifier", asked_for=["i want a small fast invoice tagger"]))
-    (who1, explore_brief), (who2, recipe_brief) = briefs
-    assert who1 == "explore" and who2 == "recipe"
-    assert "Goal summary" not in explore_brief and "i want a small fast invoice tagger" in explore_brief
-    assert "- invoice tagger: scores each option in one pass Measured: matched tagging APIs." in recipe_brief
-    assert "Unsettled: latency on a laptop" in recipe_brief
+    monkeypatch.setattr(RD, "first_search", first)
+    out = asyncio.run(RD.map_field(ctx, "who trained a small invoice tagger")).output
+    assert asked[0] == "who trained a small invoice tagger" and "https://a.example/1" in briefs[0][1]
+    assert "how are people building a small fast invoice tagger" in briefs[0][1]
+    row = next(x for x in out.splitlines() if "invoice tagger" in x)
+    assert "LoRA on 40k invoices" in row and "matched tagging \\| APIs" in row and "https://huggingface.co/org/d1" in row
+    assert "Not settled: latency on a laptop" in out and "saw 4 links and opened 2" in out
+    asyncio.run(RD.design(ctx, goal="a classifier"))
+    who, brief = briefs[-1]
+    assert who == "recipe" and "- invoice tagger: scores each option in one pass Model: a 2B model" in brief
+    assert "Unsettled: latency on a laptop" in brief
+    assert "for \u201cwho trained a small invoice tagger\u201d" in brief  # what it was about is said, not guessed
+    _said(ctx, "here is my log. " + "error at step nine. " * 9000)
+
+    async def again(c, agent, text, **kw):
+        mine = type("C", (), {**vars(c), "agent": type("A", (), {"name": "explore"})()})()
+        RD.explore_file(mine, approaches=[a, b])
+        return ToolResult("notes", title="", metadata={})
+
+    monkeypatch.setattr(general, "_subagent", again)
+    asyncio.run(RD.map_field(ctx))  # no question: what they pasted is not copied into every later brief
+    lines = RD._map_lines(RD._meta(ctx, ctx.session_id)["recipe_map"])
+    assert len("".join(lines)) < 2000 and "None" not in lines[0]
+
+
+def test_a_map_of_nothing_is_not_started(tmp_path):
+    import asyncio
+
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _chat(tmp_path, "outside")
+    ctx.project.services["jobs"] = type("J", (), {"list": lambda *a, **k: []})()
+    with pytest.raises(ToolError, match="give question"):
+        asyncio.run(RD.field_map(ctx))
 
 
 def test_a_shipped_recipe_is_found_by_the_terms_in_the_persons_words():
@@ -1169,5 +1208,16 @@ def test_a_slow_first_search_batch_keeps_the_batches_that_came_back(tmp_path, mo
     out = asyncio.run(RD.first_search(ctx, ["pick the right tool for each step"], {"speech tagger": []}, search))
     assert "- A paper on pick the right tool for each step (https://arxiv.org/abs/2501.00001)" in out
     assert out[-1] == "The first search got no answer within 0.3 s for: speech tagger model."
+
+
+def test_the_first_search_hands_the_lead_every_lead_it_found(tmp_path):
+    import asyncio
+
+    from opentrain.kernel.tools import recipe_design as RD
+
+    found = {"practice": [{"title": "First", "url": "https://a.example/1"}],
+             "more_leads": {"github": ["A local clone (42283 stars) https://github.com/o/clone"]}}
+    out = asyncio.run(RD.first_search(_chat(tmp_path), ["tag each invoice"], {}, lambda qs: found))
+    assert out[-1] == "- github: A local clone (42283 stars) https://github.com/o/clone"
 
 

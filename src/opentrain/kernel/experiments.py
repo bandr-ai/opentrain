@@ -70,6 +70,8 @@ def apply(experiment: dict[str, Any], event: dict[str, Any], task_names: list[st
     """Apply one allowlisted lifecycle event. Stable ids, monotonic times, terminal immutability."""
     if event.get("event") == "activity":
         return activity(experiment, event)
+    if event.get("event") == "setup-again":
+        return _set_up_again(experiment, event)
     stage = STAGES.get(event.get("event"))
     if not stage or not isinstance(event.get("id"), str) or event.get("task") not in task_names:
         return False
@@ -109,6 +111,25 @@ def apply(experiment: dict[str, Any], event: dict[str, Any], task_names: list[st
     elif stage == "finished":
         return _settle(experiment, row, event)
     experiment["last_activity"] = max(experiment["last_activity"], at)
+    experiment["revision"] += 1
+    return True
+
+
+def _set_up_again(experiment: dict[str, Any], event: dict[str, Any]) -> bool:
+    """An attempt whose box failed before the agent started waits for its next start, as a queued row."""
+    import hashlib
+
+    ident = str(event.get("id"))
+    if experiment["sealed"]:
+        ident = "trial-" + hashlib.sha256(ident.encode()).hexdigest()[:20]
+    row = next((r for r in experiment["attempts"] if r["id"] == ident), None)
+    if row is None or row["stage"] in TERMINAL:
+        return False
+    n = int(row.get("setup_failures") or 0) + 1
+    for key in ("doing", "began"):
+        row.pop(key, None)
+    row.update(id=f"again:{n}:{ident}", stage="queued", phase="setup failed, trying again", setup_failures=n)
+    experiment["last_activity"] = time.time()
     experiment["revision"] += 1
     return True
 

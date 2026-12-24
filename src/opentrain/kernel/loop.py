@@ -377,6 +377,24 @@ class Runner:
     PLAN_NUDGES = 2  # reminders per turn to carry on with an approved plan
     PLAN_NUDGE = ("The plan was approved and has steps left, and nothing of this chat is running.")
 
+    DATA_NUDGE = ("You read `data/explain`, and this chat has no page that shows the data. If they asked what the data as a "
+                  "whole is, make that page now (`artifact make`, `tab` data) and answer with one line. If they asked "
+                  "something narrower, which you answered, reply with nothing more than \"Done.\"")
+
+    def _data_unshown(self, sid: str) -> bool:
+        """The agent read the playbook for explaining data, yet no page shows any: Live has nothing to put up, and only
+        the agent can say what the data means. Asked once a chat, whatever it answers."""
+        if (self.project.session(sid).get("metadata") or {}).get("data_page_asked"):
+            return False
+        read = any(p.get("type") == "tool" and (t := p.get("tool") or {}).get("name") == "skill"
+                   and t.get("state") == "completed" and (t.get("input") or {}).get("name") == "data/explain"
+                   for p in self.store.find("part", session_id=sid, newest_first=True, limit=400))
+        if not read:
+            return False
+        from opentrain.app import artifacts
+
+        return not any(a.get("session_id") == sid and a.get("tab") == "data" for a in artifacts.list_all(self.project.state))
+
     AUTO_NUDGES = 6  # in autonomous mode: reminders per chat (not per turn) to make the call and carry on
 
     def _nudge(self, turn: Turn) -> bool:
@@ -387,6 +405,9 @@ class Runner:
         sid = turn.session_id
         from opentrain.kernel import autonomy
 
+        if self._data_unshown(sid):
+            self.store.update("session", sid, {"metadata": {"data_page_asked": True}})
+            return self._remind(turn, self.DATA_NUDGE, hidden=True)
         if autonomy.is_on(self.project, sid):
             return self._auto_nudge(turn)
         if not self._plan_unfinished(sid) and self._plan_done(sid):
@@ -693,7 +714,7 @@ class Runner:
             if not plan or not plan.get("approved") or not plan.get("steps"):
                 return False
             if any(s.get("state") in ("ready", "planned", "running") or s.get("verified") is False
-                   for s in plan["steps"] if not s.get("skipped")):
+                   for s in plan["steps"] if not s.get("skipped") and not s.get("of")):
                 return False
             return not self._working(sid)
         except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
@@ -1619,7 +1640,7 @@ class Runner:
                 if plan.get("goal") and plan["goal"] != goal:
                     lines.append(f"The plan's goal: {plan['goal']}")
                 steps = "; ".join(f"{s['label']} ({'dropped' if s.get('skipped') else s.get('state')})"
-                                  for s in plan["steps"])
+                                  for s in plan["steps"] if not s.get("of"))
                 lines.append(f"The plan ({'approved' if plan.get('approved') else 'not approved yet'}): {steps}")
         except Exception:  # noqa: BLE001 - the summary still stands without it
             pass

@@ -193,9 +193,9 @@ train agent runs cheaply first, never as a fact:
   to measure on a subset, with the numbers.
 - **Big public data.** A public dataset that fits the task is an option at any size: a subset fits any time
   limit, and how much of it helps is a measurement. Rule one out only for a reason a source you opened shows
-  (a format no conversion fixes, its licence, overlap with the eval), not for its size, the time you expect or a
-  drift you expect: put it in `options`, with a `compare` such as a short run on a subset against your pick,
-  scored on the same dev rows and the same general check.
+  (a format no conversion fixes, overlap with the eval), not for its size, its licence, the time you expect or a
+  drift you expect: put it in `options`, with its licence as its card gives it and a `compare` such as a short
+  run on a subset against your pick, scored on the same dev rows and the same general check.
 - **Sampling a base model** (keep-what-passes data, rejection, RL): a model that was not tuned to chat may answer
   far better in one prompt format than another (its chat template, a plain few-shot completion, ...). Which
   format gives usable samples is a measurement: list the candidate formats in `options` with `compare` "sample
@@ -220,9 +220,10 @@ behaviour the person asked for.
 - Split train and eval by the unit most likely to leak (the script family, the document, the conversation),
   not by row.
 - That split is for choosing the recipe. Once it is chosen, what the run held out itself to choose (its dev
-  slice of training rows, held-out units such as terms or documents) goes back into training for the model it
-  ships, with the same settings; the person's held-out eval (`heldout=1` datasets, sealed rows) never trains. Say
-  so in `eval`, and the report says which rows went back in.
+  slice of training rows, held-out units such as terms or documents) can train too: one more run, after which
+  nothing here measures the shipped model but the person's held-out eval. Put it in `options` with its price and
+  the rows it adds, against shipping the version already measured. The held-out eval (`heldout=1` datasets, sealed
+  rows) never trains. The report says which rows went back in.
 
 # Before filing
 
@@ -238,7 +239,7 @@ Ask for the check agent in your reply when a claim needs checking.
 
 # Writing
 
-The person reads the recipe on the Live tab, often in a minute. Write for them:
+The person reads the recipe in Live, often in a minute. Write for them:
 
 - Plain words and short sentences, one point each. A number beats an adjective ("2 epochs", not "a few").
 - Say what a term means the first time, or use another word: "the model's own passing runs", not "attempts".

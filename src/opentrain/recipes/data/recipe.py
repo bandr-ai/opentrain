@@ -88,7 +88,7 @@ class DataRecipe:
     largest source sets, instead of cutting every other source to match the shortest."""
     traces: dict[str, Any] = field(default_factory=dict)
     """Which of the person's trace examples come in, by quality score (``traces.quality``): ``min_score``
-    (default 0.5) and ``top`` (keep only the best N). Examples the person chose in the Data tab always come in.
+    (default 0.5) and ``top`` (keep only the best N). Examples the person chose in Live's data always come in.
     ``max_share``: most of the examples and loss tokens they may be beside teacher passes (default 0.5,
     ``diagnostics.cap_sessions``)."""
 

@@ -303,7 +303,7 @@ def test_a_cloud_sandbox_error_retries_once_but_a_model_timeout_never(tmp_path, 
     seen = {}
 
     def capture(cmd, *args, **kw):
-        seen["cmd"] = cmd
+        seen.update(cmd=cmd, retries=kw["secrets_env"][harbor.SETUP_RETRIES])
         return -1, "timeout"
 
     monkeypatch.setattr(harbor, "_execute", capture)
@@ -312,7 +312,7 @@ def test_a_cloud_sandbox_error_retries_once_but_a_model_timeout_never(tmp_path, 
     cmd = seen["cmd"]
     assert cmd[cmd.index("--max-retries") + 1] == "1"
     included = [cmd[i + 1] for i, w in enumerate(cmd) if w == "--retry-include"]
-    assert included == ["ConflictError", "EnvironmentStartTimeoutError"]
+    assert included == ["ConflictError"] and seen["retries"] == "1"  # a box that never came up: harbor_bridge
     with pytest.raises(harbor.HarborError):
         harbor.run([tmp_path / "t1"], work=tmp_path, env="docker")
-    assert "--max-retries" not in seen["cmd"]
+    assert "--max-retries" not in seen["cmd"] and seen["retries"] == "1"

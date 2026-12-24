@@ -497,6 +497,20 @@ class Jobs:
         out = self.store.find("job", session_id=session_id, newest_first=True)
         return [j for j in out if not active or j["state"] not in TERMINAL]
 
+    def active_at(self, j: dict[str, Any]) -> float | None:
+        """When a running job last showed progress: a line it wrote, a step, an attempt that moved. None for a job that
+        is over or that nothing has been heard from yet. What the person sees as "no new progress for 6 min"."""
+        if not j or j.get("state") in TERMINAL:
+            return None
+        seen = [self.moved.get(j["id"]), j.get("moved_at"), (j.get("experiment") or {}).get("last_activity")]
+        if not any(seen):  # followed again after a restart: its log says when it last wrote
+            try:
+                seen.append((self.dir / f"{j['id']}.log").stat().st_mtime)
+            except OSError:
+                pass
+        times = [float(t) for t in seen if isinstance(t, (int, float))]
+        return max(times) if times else None
+
     def append_log(self, job_id: str, line: str, own: bool = False) -> None:
         """One line of a job's log. ``own``: OpenTrain's own line about the job (a warning, a note), marked with
         ``failures.OWN`` so it is never read as the job's output: not as evidence of why it failed, not as the job
