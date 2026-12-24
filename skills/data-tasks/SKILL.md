@@ -1,6 +1,6 @@
 ---
 name: data/tasks
-description: The user brings their own data (traces, Q&A, documents, tables, tickets, logs). Decide what tasks it should become (SFT traces, QA, MCQ, extraction, labels, RL tasks) and build them in checked batches.
+description: Turn data the user brings into training data (traces, Q&A, documents, tables, tickets, logs), once they want to train or test on it; when they only want to understand it, data/explain. Decide what tasks it should become (SFT traces, QA, MCQ, extraction, labels, RL tasks) and build them in checked batches.
 ---
 
 # data/tasks

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -284,7 +285,26 @@ async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any],
     finally:
         call.ended = True
         plan.CALL.reset(token)
-    return _normalize(result, ctx, tool.max_output)
+    return _filed(_normalize(result, ctx, tool.max_output), ctx, call)
+
+
+def _filed(result: ToolResult, ctx: ToolContext, call: Any) -> ToolResult:
+    """Every call that started a job says which plan step the job went on, or asks for it, whatever tool it was."""
+    job_id = (result.metadata or {}).get("job_id")
+    if not job_id or getattr(ctx, "project", None) is None:
+        return result
+    try:
+        from opentrain.kernel import plan
+
+        job = ctx.project.store.get("job", job_id) or {}
+        if float((job.get("time") or {}).get("created") or 0) < call.began:
+            return result  # it only looked at a job
+        line = plan.filed(ctx.project, ctx.session_id, job_id, bool(ctx.for_item))
+        if line and line not in result.output:
+            result.output += "\n" + line
+    except Exception:  # noqa: BLE001 - a line about the job, never a reason its call fails
+        logging.getLogger("opentrain").warning("could not say where job %s was filed", job_id, exc_info=True)
+    return result
 
 
 class Registry:

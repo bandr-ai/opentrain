@@ -69,14 +69,18 @@ def turn_state(project: Any, sid: str) -> str:
 
         p = show(project, sid)
         if p:
-            steps = [s for s in p["steps"] if not s.get("skipped")]
-            done = sum(1 for s in steps if s.get("state") == "succeeded" and s.get("verified", True))
-            unseen = sum(1 for s in steps if s.get("verified") is False)
+            at = p["progress"]
+            unseen = sum(1 for s in p["steps"] if s.get("verified") is False and not s.get("of") and not s.get("skipped"))
             state = "approved" if p.get("approved") else "waiting for approval"
-            parts.append(f"plan {state}, {done} of {len(steps)} steps done"
+            parts.append(f"plan {state}, {at['done']} of {at['steps']} steps done"
                          + (f" ({unseen} more ended unverified)" if unseen else "")
                          + f", estimated ${p.get('estimate_usd') or 0:.2f}"
                          + (" (some steps not priced yet)" if p.get("unpriced") else ""))
+            from opentrain.kernel.plan import unfiled
+
+            if lost := unfiled(project, sid):
+                parts.append("on no plan step yet, put each on its own with `plan file`: " + "; ".join(
+                    f"{j['title'][:60]} ({j['job_id']}, could be {' or '.join(j['fits'])})" for j in lost[:3]))
     except Exception:  # noqa: BLE001
         pass
     try:

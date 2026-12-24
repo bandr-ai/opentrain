@@ -11,6 +11,8 @@ from opentrain.app import artifacts
 from opentrain.kernel import plan
 from opentrain.kernel.engines.scripted import ScriptedProvider
 from opentrain.kernel.progress import event
+from opentrain.server.app import person_link_code
+from opentrain.server.service import cookie_key_path
 
 
 @pytest.mark.skipif(not os.environ.get("OT_BROWSER_TESTS"), reason="opt-in browser integration")
@@ -58,10 +60,13 @@ def test_experiment_browser(live, tmp_path):
     thread = threading.Thread(target=launch, daemon=True)
     thread.start()
     root = Path(__file__).resolve().parents[1]
+    key = cookie_key_path().read_bytes()[:32]  # each code signs in one browser, once
+    codes = {name: person_link_code(key) for name in ("OT_E2E_SIGNIN", "OT_E2E_SIGNIN_2")}
     try:
         result = subprocess.run(["node", "--test", "e2e/experiment.test.mjs"], cwd=root / "web",
                                 env={**os.environ, "OT_EXPERIMENT_URL": f"{live.url}/#/c/{sid}",
-                                     "OT_HISTORY_URL": f"{live.url}/#/c/{history}", "OT_EXPERIMENT_RELEASE": str(release)},
+                                     "OT_HISTORY_URL": f"{live.url}/#/c/{history}", "OT_EXPERIMENT_RELEASE": str(release),
+                                     **codes},
                                 capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stdout + result.stderr
     finally:

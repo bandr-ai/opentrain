@@ -81,16 +81,72 @@ def _job(project: Any, step: dict[str, Any]) -> dict[str, Any]:
 
 
 def finished_at(project: Any, rec: dict[str, Any]) -> float | None:
-    """When the plan's last step ended, if every step it kept has run to an end; else None (work left)."""
+    """When the plan's work ended, if every step it kept has run to an end and nothing runs; else None (work left)."""
+    planned, loose = groups(project, rec)
     ends = []
-    for s in rec.get("steps") or []:
-        if s.get("skipped"):
+    for g in planned:
+        if g["step"].get("skipped"):
             continue
-        job = _job(project, s)
-        if job.get("state") not in ENDED:
+        now = standing(g["step"], g["runs"])
+        if now is None or now["state"] not in ENDED:
             return None
-        ends.append(float((job.get("time") or {}).get("ended") or job.get("updated") or 0))
-    return max(ends) if ends else None
+        ends += [j for _, j in g["runs"]]
+    ends += [j for _, j in loose]
+    if any(j["state"] not in ENDED for j in ends):
+        return None
+    return max((float((j.get("time") or {}).get("ended") or j.get("updated") or 0) for j in ends), default=None)
+
+
+def is_loose(s: dict[str, Any]) -> bool:
+    """A row for a job that is on no planned step: it runs under the plan's approval, and which step it is for is not
+    known yet (``fits``: the steps it could be). ``refile`` puts it on one. A proposal's own row (``p...``) is a step."""
+    return bool(s.get("added")) and not s.get("of") and not str(s["id"]).startswith("p")
+
+
+def groups(project: Any, rec: dict[str, Any]) -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], dict[str, Any]]]]:
+    """The plan's steps, each with every job that ran for it, and the jobs that are on no step.
+    ``([{"step", "runs": [(row, job)]}], [(row, job)])``, runs in the order they started. Every question about where a
+    step stands starts here, so no two parts of the app can answer it differently."""
+    steps = rec.get("steps") or []
+    out = {s["id"]: {"step": s, "runs": []} for s in steps if not s.get("of") and not is_loose(s)}
+    loose = []
+    for s in steps:
+        job = _job(project, s)
+        if not job:
+            continue  # never started (its launch was refused, or is on its way): it says nothing about the step
+        job = {**job, "state": job.get("state") or "running"}
+        g = out.get(_root(steps, s["id"]))
+        (g["runs"] if g else loose).append((s, job))
+    for g in out.values():
+        g["runs"].sort(key=lambda r: _began(r[1]))
+    return list(out.values()), loose
+
+
+def _began(job: dict[str, Any]) -> float:
+    t = job.get("time") or {}
+    return float(t.get("started") or t.get("created") or 0)
+
+
+def _same_work(step: dict[str, Any], row: dict[str, Any]) -> bool:
+    """A run of the step itself. A smoke run, or a check of another kind or model filed under it, is not."""
+    return (row["kind"] == step["kind"] and _is_smoke(row) == _is_smoke(step)
+            and (not row.get("about") or not step.get("about") or row["about"] == step["about"]))
+
+
+def standing(step: dict[str, Any], runs: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any] | None:
+    """The job that says where a step stands, or None when nothing says so yet: one running for it now (a smoke run
+    or a check counts while it runs), else the latest time the step itself ran. Stopping a run that repeated a good
+    one takes nothing away from the good one."""
+    if step.get("skipped"):
+        return None
+    going = [j for _, j in runs if j["state"] not in ENDED]
+    if going:
+        return going[-1]
+    own = [j for r, j in runs if _same_work(step, r)]
+    good = [j for j in own if j["state"] == "succeeded"]
+    if own and own[-1]["state"] == "cancelled" and good:
+        return good[-1]
+    return own[-1] if own else None
 
 
 def _asked_since(project: Any, sid: str, t: float) -> bool:
@@ -148,13 +204,6 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
     filed design (``{part, design, plan}`` each, worked out by the caller), ``differs_why`` the agent's reason; a
     plan set again with the same differences and no reason keeps the last one."""
     root = root_session(project, sid)
-    old = _record(project, sid)
-    # a step keeps its job only when that job is running or succeeded: a cancelled or failed run is history,
-    # and the step it belonged to is still to do (never shown as "up next" pointing at a dead job)
-    # A finished plan's successor is a new plan: none of the old jobs carry over.
-    fresh = old is not None and finished_at(project, old) is not None
-    done = {} if fresh else {s["id"]: s for s in old.get("steps", []) if s.get("job_id")
-                             and _job(project, s).get("state") not in ENDED_BADLY} if old else {}
     clean = []
     trained = False  # an eval step after a training step scores a trained version, unless it says otherwise
     for i, s in enumerate(steps or []):
@@ -191,21 +240,46 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
                       **({"unpriced": True, "priced_after": str(s.get("priced_after") or "")[:60]} if unpriced else {}),
                       **({"approves": _approves(i, s.get("approves"))} if s.get("approves") else {}),
                       **{k: v for k, v in _designed(i, s).items() if v},
-                      **({"parallel_group": parallel.strip()} if parallel else {}),
-                      **({"job_id": done[sid_]["job_id"]} if sid_ in done and done[sid_]["kind"] == kind else {})})
+                      **({"parallel_group": parallel.strip()} if parallel else {})})
     if not clean:
         raise PlanError("a plan needs at least one step")
     from opentrain.kernel.readiness import assess
+    from opentrain.kernel.store import lock_for
 
-    body = {"revision": (old or {}).get("revision", 0) + 1, "session_id": root, "recipe": str(recipe or "")[:80], "steps": clean, "approved": False,
-            "updated": time.time(), "goal": str(goal or (old or {}).get("goal") or ""),
-            "change": str(change or ""), "brief": _brief(brief, (old or {}).get("brief")),
-            "assumes": _assumes(assumes) if assumes is not None else (old or {}).get("assumes") or [],
-            "readiness": assess(project, clean), "differs": _differs(differs, differs_why, (old or {}).get("differs"))}
-    if old:
-        project.store.update("plan", old["id"], body)
-    else:
-        project.store.create("plan", body)
+    readiness = assess(project, clean)  # may look at this machine: before the lock
+    with lock_for(f"plan:{root}"):
+        old = _record(project, sid)
+        # a step keeps the job it stands on only when that is running or succeeded: a cancelled or failed run is history,
+        # and the step it belonged to is still to do (never shown as "up next" pointing at a dead job)
+        # A finished plan's successor is a new plan: none of the old jobs carry over.
+        fresh = old is not None and finished_at(project, old) is not None
+        here = {s["id"]: s for s in clean}
+        said_about = {c["id"] for c, s in zip(clean, steps) if s.get("about")}
+        for g in [] if fresh or old is None else groups(project, old)[0]:
+            step = here.get(g["step"]["id"])
+            if step is None or step["kind"] != g["step"]["kind"]:
+                continue
+            if g["runs"] and g["step"].get("about") and step["id"] not in said_about:
+                step["about"] = g["step"]["about"]  # what it scored does not change with the steps around it
+            # its own run that worked, whatever ran or failed after it, else the one going now
+            own = [] if g["step"].get("skipped") else [j for r, j in g["runs"] if _same_work(step, r) and j["state"] not in ENDED_BADLY]
+            if own:
+                step["job_id"] = ([j for j in own if j["state"] == "succeeded"] or own)[-1]["id"]
+            # what else still runs for the step stays on it, whatever changed around it
+            clean += [_still_running(r, j, here, of=step["id"])
+                      for r, j in g["runs"] if j["state"] not in ENDED and j["id"] != step.get("job_id")]
+        for r, j in [] if fresh or old is None else groups(project, old)[1]:
+            if j["state"] not in ENDED and is_loose(r):  # and what runs on no step yet can still be put on one
+                clean.append(_still_running(r, j, here, fits=[i for i in r.get("fits") or [] if i in here]))
+        body = {"revision": (old or {}).get("revision", 0) + 1, "session_id": root, "recipe": str(recipe or "")[:80], "steps": clean, "approved": False,
+                "rows": max((old or {}).get("rows") or 0, len((old or {}).get("steps") or []), len(clean)), "updated": time.time(), "goal": str(goal or (old or {}).get("goal") or ""),
+                "change": str(change or ""), "brief": _brief(brief, (old or {}).get("brief")),
+                "assumes": _assumes(assumes) if assumes is not None else (old or {}).get("assumes") or [],
+                "readiness": readiness, "differs": _differs(differs, differs_why, (old or {}).get("differs"))}
+        if old:
+            project.store.update("plan", old["id"], body)
+        else:
+            project.store.create("plan", body)
     out = show(project, sid)
     ignored = sorted({k for s in steps or [] if isinstance(s, dict) for k in s} - set(STEP_FIELDS))
     if ignored and isinstance(out, dict):
@@ -214,6 +288,15 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
                                  f"(a step holds {', '.join(STEP_FIELDS)}; its price in dollars goes in estimate_usd)"
                                  + (f". Unpriced, since no estimate_usd was given: {'; '.join(bare)}" if bare else "")}
     return out
+
+
+def _still_running(row: dict[str, Any], job: dict[str, Any], here: dict[str, Any], **more: Any) -> dict[str, Any]:
+    """The row a running job keeps when the plan around it is revised: which job, and what it is a run of. Its price and
+    what approving it allowed belong to the plan the person sees now, so neither comes along."""
+    return {"id": row["id"] if row["id"] not in here else f"{row['id']}-{job['id'][-6:]}", "kind": row["kind"],
+            "label": row["label"], "note": row.get("note") or "", "estimate_usd": 0.0, "minutes": None, "skipped": False,
+            "added": True, "then": [], "smoke": _is_smoke(row), "job_id": job["id"],
+            **({"about": row["about"]} if row.get("about") else {}), **more}
 
 
 BRIEF_KEYS = ("for", "data", "limits", "done")
@@ -443,19 +526,22 @@ def approve(project: Any, sid: str, skip: list[str] | None = None, by: str = "pe
     if rec is None:
         raise PlanError("this chat has no plan to approve")
     skip = set(skip or [])
-    steps = [{**s, "skipped": s["id"] in skip} for s in rec["steps"]]
-    now = time.time()
-    history = rec.get("approvals", [])
-    if not rec.get("approved"):
-        differs = {"differs": rec["differs"]} if rec.get("differs") else {}
-        history = [*history, {"revision": rec.get("revision", 1), "at": now, "steps": steps,
-                              "goal": rec.get("goal", ""), **differs}]
     from opentrain.kernel.readiness import assess
+    from opentrain.kernel.store import lock_for
 
     # checked again: the machine may have changed since the plan was made (Docker closed, a key added)
-    readiness = assess(project, [s for s in steps if not s.get("skipped")])
-    project.store.update("plan", rec["id"], {"steps": steps, "approved": True, "approved_at": now, "approved_by": by,
-                                            "approvals": history, "readiness": readiness})
+    readiness = assess(project, [s for s in rec["steps"] if s["id"] not in skip])
+    with lock_for(f"plan:{root_session(project, sid)}"):
+        rec = _record(project, sid) or rec  # a job may have joined it meanwhile
+        steps = [{**s, "skipped": s["id"] in skip} for s in rec["steps"]]
+        now = time.time()
+        history = rec.get("approvals", [])
+        if not rec.get("approved"):
+            differs = {"differs": rec["differs"]} if rec.get("differs") else {}
+            history = [*history, {"revision": rec.get("revision", 1), "at": now, "steps": steps,
+                                  "goal": rec.get("goal", ""), **differs}]
+        project.store.update("plan", rec["id"], {"steps": steps, "approved": True, "approved_at": now, "approved_by": by,
+                                                "approvals": history, "readiness": readiness})
     from opentrain.app import artifacts
 
     artifact_id = f"plan-{rec['id']}".lower()
@@ -518,7 +604,8 @@ def reopen_if_autonomous(project: Any, sid: str) -> bool:
     rec = _record(project, sid)
     if rec is None or not rec.get("approved") or rec.get("approved_by") != "autonomous":
         return False
-    if not any(not s.get("skipped") and not s.get("job_id") for s in rec["steps"]):
+    if not any(not g["step"].get("skipped") and not any(_same_work(g["step"], r) for r, _ in g["runs"])
+               for g in groups(project, rec)[0]):  # a smoke run or a check of a step is not the step's own run
         return False
     project.store.update("plan", rec["id"], {"approved": False, "approved_by": None,
                                             "change": "autonomous mode was turned off: waiting for your approval"})
@@ -527,7 +614,8 @@ def reopen_if_autonomous(project: Any, sid: str) -> bool:
 
 HOLD_SECONDS = 3600.0
 """A step taken by a call that has not linked its job yet stays its own this long at most (a call that died)."""
-_holds: dict[str, tuple[Call, float]] = {}  # "<root session>:<step>" -> (the call that took it, when)
+_holds: dict[str, tuple[Call, float, str | None]] = {}
+"""``"<root session>:<step>"`` -> (the call that took it, when, whether its job is about the base or a version)."""
 
 
 class Call:
@@ -536,6 +624,7 @@ class Call:
 
     def __init__(self, tool: str = "", args: dict | None = None) -> None:
         self.ended = False
+        self.began = time.time()
         self.tool, self.args = tool, dict(args or {})
 
     def done(self) -> bool:
@@ -550,7 +639,7 @@ def _held(root: str, step_id: str) -> bool:
     held = _holds.get(f"{root}:{step_id}")
     if held is None:
         return False
-    call, at = held
+    call, at, _ = held
     if not call.done() and time.time() - at < HOLD_SECONDS:
         return True
     _holds.pop(f"{root}:{step_id}", None)
@@ -577,8 +666,59 @@ def require(project: Any, sid: str, kind: str, smoke: bool = False, about: str |
         step = _require(project, sid, kind, smoke, about, root, prefer, named)
         call = CALL.get()  # a tool call (its context reaches the thread a sync tool runs in)
         if step and call is not None:
-            _holds[f"{root}:{step}"] = (call, time.time())
+            _holds[f"{root}:{step}"] = (call, time.time(), about)
         return step
+
+
+def _add_row(project: Any, rec: dict[str, Any], root: str, kind: str, label: str, note: str, smoke: bool,
+             about: str | None, **more: Any) -> str:
+    """A row for a job the plan did not list by itself: a run of a step (``of``), or a job on no step yet. Its id is
+    never used twice in a plan, and rows whose job never started are cleared away."""
+    n = max(int(rec.get("rows") or 0), len(rec["steps"])) + 1
+    while any(s["id"] == f"a{n}" for s in rec["steps"]):
+        n += 1
+    row = {"id": f"a{n}", "kind": kind, "label": label[:120], "note": note, "estimate_usd": 0.0, "minutes": None,
+           "skipped": False, "added": True, "then": [], "smoke": smoke, **({"about": about} if about else {}), **more}
+    steps = [s for s in rec["steps"] if not s.get("added") or s.get("job_id") or str(s["id"]).startswith("p")
+             or _held(root, s["id"])]
+    project.store.update("plan", rec["id"], {"steps": [*steps, row], "rows": n})
+    return row["id"]
+
+
+def _place(project: Any, rec: dict[str, Any], root: str, kind: str, smoke: bool,
+           about: str | None) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """The step a job that named none is for, when only one can be meant: the one step of its sort that still needs a
+    run, or the only one there is. ``(None, the steps it could be)`` when more than one fits: it is asked, never guessed.
+    ``(None, [])`` when none does (the base scored when the plan only scores a trained version)."""
+    planned = [g for g in groups(project, rec)[0] if g["step"]["kind"] == kind and not g["step"].get("skipped")]
+
+    def of_model(g: dict[str, Any]) -> bool:
+        return about is None or _is_base(g["step"], rec["steps"]) == (about == "base")
+
+    fits = [g for g in planned if _is_smoke(g["step"]) == smoke and of_model(g)]
+    if not fits and smoke:  # a smoke run nobody planned: a check of the real run's step
+        fits = [g for g in planned if of_model(g)]
+    if not fits:
+        return None, []
+
+    def needs_run(g: dict[str, Any]) -> bool:
+        if any(_held(root, s["id"]) for s in rec["steps"] if _root(rec["steps"], s["id"]) == g["step"]["id"]):
+            return False  # a call is starting its job right now
+        now = standing(g["step"], g["runs"])
+        return now is None or now["state"] in ENDED_BADLY
+
+    need = [g for g in fits if needs_run(g)]
+    one = need if len(need) == 1 else fits if len(fits) == 1 else []
+    return (one[0]["step"], []) if one else (None, [g["step"] for g in need or fits])
+
+
+def _run_of(project: Any, rec: dict[str, Any], root: str, step: dict[str, Any], kind: str, smoke: bool,
+            about: str | None) -> str:
+    """The row for one more job of ``step``: the step itself when nothing has run for it, else a run of it."""
+    if _open(step, root) and _same_work(step, {"kind": kind, "smoke": smoke, "about": about}):
+        return step["id"]
+    return _add_row(project, rec, root, kind, step["label"], "added after approval" if smoke and not _is_smoke(step)
+                    else "run again after approval", smoke, about, of=step["id"])
 
 
 def _open(s: dict[str, Any], root: str) -> bool:
@@ -613,13 +753,9 @@ def _named_step(project: Any, rec: dict[str, Any], kind: str, smoke: bool, about
                                   ("a smoke run" if smoke else "a full run", _is_smoke(step) != smoke),
                                   (f"about {'the base model' if about == 'base' else 'a trained version'}",
                                    about is not None and _is_base(step, steps) != (about == "base"))) if d]
-        child = {"id": f"a{len(steps) + 1}", "kind": kind, "label": step["label"], "of": _root(steps, step["id"]),
-                 "note": f"added under {step['id']} ({', '.join(differs)}; {step['id']} is {step['kind']}"
-                         f"{', smoke' if _is_smoke(step) else ''})",
-                 "estimate_usd": 0.0, "minutes": None, "skipped": False, "added": True, "then": [], "smoke": smoke,
-                 **({"about": about} if about else {})}
-        project.store.update("plan", rec["id"], {"steps": [*steps, child]})
-        return child["id"]
+        return _add_row(project, rec, root, kind, step["label"],
+                        f"added under {step['id']} ({', '.join(differs)}; {step['id']} is {step['kind']}"
+                        f"{', smoke' if _is_smoke(step) else ''})", smoke, about, of=_root(steps, step["id"]))
     if _open(step, root):
         return step["id"]
     job = project.store.get("job", step["job_id"]) if step.get("job_id") else None
@@ -627,12 +763,8 @@ def _named_step(project: Any, rec: dict[str, Any], kind: str, smoke: bool, about
         held = f"job {job['id']}, {job.get('state') or 'starting'}" if job else "a call starting its job"
         raise PlanError(f"Not run (plan step): {prefer} ({step['label']}) is taken by {held}. Open {kind} steps: "
                         f"{open_ids}")
-    again = {"id": f"a{len(steps) + 1}", "kind": kind, "label": step["label"], "of": _root(steps, step["id"]),
-             "note": f"run again after {step['id']}'s job {job['id']} {job['state']}", "estimate_usd": 0.0,
-             "minutes": None, "skipped": False, "added": True, "then": [], "smoke": smoke,
-             **({"about": about} if about else {})}
-    project.store.update("plan", rec["id"], {"steps": [*steps, again]})
-    return again["id"]
+    return _add_row(project, rec, root, kind, step["label"], f"run again after {step['id']}'s job {job['id']} {job['state']}",
+                    smoke, about, of=_root(steps, step["id"]))
 
 
 def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, root: str,
@@ -646,7 +778,7 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
 
     by = autonomy.approver(project, sid)  # autonomous mode or `opentrain run --yes`: nobody waits on the person
     again = ("revise the plan (plan_set); " + (f"it is approved automatically ({by})" if by else
-                                               "the person approves it again on the Plan tab"))
+                                               "the person approves it again in Live"))
     if rec is None:
         raise PlanError("Not run (plan gate): this costs money or runs long and the chat has no plan. To clear it: "
                         "set the plan (plan_set)" + (f"; it is approved automatically ({by})" if by else
@@ -660,7 +792,7 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
                             "run` without --yes) nobody can approve it. Stop here and say what the plan needs; the "
                             "person can approve it in the app or rerun with --yes")
         else:
-            raise PlanError("Not run (plan gate): the plan is waiting for the person's approval on the Plan tab; "
+            raise PlanError("Not run (plan gate): the plan is waiting for the person's approval in Live; "
                             "nothing paid runs before it. To clear it: end your turn and wait for the approval (do "
                             "not also `propose` this step)")
     ended = finished_at(project, rec)
@@ -668,7 +800,7 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
         raise PlanError("Not run (plan finished): this chat's plan is finished and the person has asked for more "
                         "since. To clear it: set a new plan for this request (plan_set: every paid or long step, "
                         "with its estimate, or priced_after <step> where it is not known yet)"
-                        + (f"; it is approved automatically ({by})" if by else "; the person approves it on the Plan tab"))
+                        + (f"; it is approved automatically ({by})" if by else "; the person approves it in Live"))
     named_step = next((s for s in rec["steps"] if named and s["id"] == prefer), None)
     if named_step is not None:  # the call named this step: bound to it (or a child under it), or refused
         return _named_step(project, rec, kind, smoke, about, root, prefer)
@@ -686,43 +818,16 @@ def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, 
                         "do not run it")
     if named and prefer:  # the call named this step: bound to it, or refused; never another step of the kind
         return _named_step(project, rec, kind, smoke, about, root, prefer)
-    keep = [s for s in of_kind if _open(s, root)]
-    # a smoke run takes a step planned as one ("Smoke run: ..."), never the real run's step, and the other way round
-    keep = [s for s in keep if _is_smoke(s) == smoke]
-    named = [s for s in keep if prefer and s["id"] == prefer
-             and (about is None or _is_base(s, rec["steps"]) == (about == "base"))]
-    if named:  # the step the call is for: bound to it, not to the first open step of the kind
-        return named[0]["id"]
-    if about is not None:  # which of the planned steps of this kind: base or a trained version
-        fits = [s for s in keep if _is_base(s, rec["steps"]) == (about == "base")]
-        if fits:
-            return fits[0]["id"]
-        # every step that fits already has its job: this is that step again (a retry after a failure, a rerun),
-        # not the next planned step of the kind, which is for something else ("Score again" is not the base)
-        ran = [s for s in of_kind if not s.get("skipped") and (s.get("job_id") or _held(root, s["id"]))
-               and _is_base(s, rec["steps"]) == (about == "base")]
-        if ran:
-            step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": ran[0]["label"], "of": ran[0]["id"],
-                    "note": "run again after approval", "estimate_usd": 0.0, "minutes": None, "skipped": False,
-                    "added": True, "then": [], "about": about, "smoke": smoke}
-            project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
-            return step["id"]
-    elif keep:  # about given: never a step about the other model (the base eval must not take the version's)
-        return keep[0]["id"]
-    if smoke:  # a check before the real run, not planned: it joins the plan, marked, with its cost
-        step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": "Smoke run (a few steps, same shape)",
-                "note": "added after approval", "estimate_usd": 0.0, "minutes": None, "skipped": False,
-                "added": True, "then": [], "smoke": True}
-        project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
-        return step["id"]
-    ran = [s for s in of_kind if not s.get("skipped") and s.get("job_id") and not s.get("smoke")
-           and (about is None or _is_base(s, rec["steps"]) == (about == "base"))]
-    of = _root(rec["steps"], ran[-1]["id"]) if ran else None  # the planned step it runs again, if any
-    step = {"id": f"a{len(rec['steps']) + 1}", "kind": kind, "label": KINDS[kind].capitalize()[:120],
-            "note": "run again after approval", "estimate_usd": 0.0, "minutes": None, "skipped": False,
-            "added": True, "smoke": smoke, **({"about": about} if about else {}), **({"of": of} if of else {})}
-    project.store.update("plan", rec["id"], {"steps": [*rec["steps"], step]})
-    return step["id"]
+    by_id = {s["id"]: s for s in rec["steps"]}
+    known = by_id.get(_root(rec["steps"], prefer)) if prefer else None  # the step its work item already ran under
+    if known is not None and not known.get("skipped") and not is_loose(known):
+        return _run_of(project, rec, root, known, kind, smoke, about)
+    step, fits = _place(project, rec, root, kind, smoke, about)
+    if step is not None:
+        return _run_of(project, rec, root, step, kind, smoke, about)
+    return _add_row(project, rec, root, kind, "Smoke run (a few steps, same shape)" if smoke else KINDS[kind].capitalize(),
+                    "added after approval" if smoke else "run again after approval", smoke, about,
+                    fits=[s["id"] for s in fits])
 
 
 def _unattended(project: Any, sid: str) -> bool:
@@ -853,9 +958,8 @@ def reprice(project: Any, sid: str, step_id: str, usd: float | None) -> None:
     """A step's real price. A step planned with no price ("priced after" an earlier one) gets it as its estimate.
     A step that had an estimate keeps it: the estimate the person approved stays the plan's figure, and the
     higher price is recorded beside it (``priced_usd``), so the plan shows the step went over."""
-    rec = _record(project, sid)
-    if rec is None:
-        return
+    from opentrain.kernel.store import lock_for
+
     now = time.time()
 
     def priced(s: dict[str, Any]) -> dict[str, Any]:
@@ -865,22 +969,37 @@ def reprice(project: Any, sid: str, step_id: str, usd: float | None) -> None:
             return {"estimate_usd": round(float(usd), 2)}  # its first price: nothing was approved before it
         return {"priced_usd": round(max(float(usd), float(s.get("priced_usd") or 0.0)), 2)}
 
-    steps = [{**s, **priced(s), "priced_at": now} if s["id"] == step_id else s for s in rec["steps"]]
-    project.store.update("plan", rec["id"], {"steps": steps})
+    with lock_for(f"plan:{root_session(project, sid)}"):
+        rec = _record(project, sid)
+        if rec is not None:
+            steps = [{**s, **priced(s), "priced_at": now} if s["id"] == step_id else s for s in rec["steps"]]
+            project.store.update("plan", rec["id"], {"steps": steps})
 
 
 def attach(project: Any, sid: str, kind: str, about: str | None = None, prefer: str | None = None) -> str:
-    """For free work of a planned kind (an eval on the person's Claude login): the approved plan's open step it
-    is, so the step completes when the job ends; "" when none fits. Never refuses and never adds a step."""
-    rec = _active(project, sid)
-    if rec is None:
+    """For free work: the approved plan's step it is, so the step follows the job; "" when the plan has none like it.
+    Never refuses. Which step is settled as for paid work: named, or the only one it can be, or asked."""
+    from opentrain.kernel.store import lock_for
+
+    if _active(project, sid) is None:
         return ""
     root = root_session(project, sid)
-    for s in sorted(rec["steps"], key=lambda s: s["id"] != prefer):  # the step the call named first
-        if s["kind"] == kind and _open(s, root) and not _is_smoke(s) \
-                and (about is None or _is_base(s, rec["steps"]) == (about == "base")):
-            return s["id"]
-    return ""
+    with lock_for(f"plan:{root}"):
+        rec = _record(project, sid)
+        named = next((s for s in rec["steps"] if s["id"] == _root(rec["steps"], prefer)), None) if prefer else None
+        if named is not None and not named.get("skipped") and not is_loose(named):
+            row = _run_of(project, rec, root, named, kind, False, about)
+        else:
+            step, fits = _place(project, rec, root, kind, False, about)
+            if step is None and (not fits or not any(_same_work(s, {"kind": kind, "smoke": False, "about": about})
+                                                     for s in fits)):
+                return ""
+            row = _run_of(project, rec, root, step, kind, False, about) if step is not None else \
+                _add_row(project, rec, root, kind, KINDS[kind].capitalize(), "run after approval", False, about,
+                         fits=[s["id"] for s in fits])
+        if (call := CALL.get()) is not None:
+            _holds[f"{root}:{row}"] = (call, time.time(), about)
+        return row
 
 
 def _root(steps: list[dict[str, Any]], step_id: str) -> str:
@@ -900,20 +1019,129 @@ def _runs(project: Any, steps: list[dict[str, Any]], root: str) -> list[dict[str
 
 
 def link(project: Any, sid: str, step_id: str, job_id: str) -> None:
-    _holds.pop(f"{root_session(project, sid)}:{step_id}", None)  # its job names it now
-    rec = _record(project, sid)
-    if rec is None:
-        return
-    steps = [{**s, "job_id": job_id} if s["id"] == step_id else s for s in rec["steps"]]
-    project.store.update("plan", rec["id"], {"steps": steps})
-    fields: dict[str, Any] = {"plan_id": rec["id"], "plan_revision": rec.get("revision", 1), "plan_step_id": step_id}
-    root = _root(steps, step_id)
-    if root != step_id:  # a rerun: its alerts count what the step's earlier runs cost, against what was approved
-        est = next((s.get("estimate_usd") for s in steps if s["id"] == root), None)
-        earlier = [j for j in _runs(project, steps, root) if j["id"] != job_id]
+    from opentrain.kernel.store import lock_for
+
+    root = root_session(project, sid)
+    with lock_for(f"plan:{root}"):  # the rows are read and written whole: another call may be adding one
+        held = _holds.pop(f"{root}:{step_id}", None)  # its job names it now
+        rec = _record(project, sid)
+        if rec is None:
+            return
+        steps = [{**s, "job_id": job_id} if s["id"] == step_id else s for s in rec["steps"]]
+        project.store.update("plan", rec["id"], {"steps": steps})
+        _on_job(project, rec, steps, step_id, job_id, held[2] if held else None)
+
+
+def _on_job(project: Any, rec: dict[str, Any], steps: list[dict[str, Any]], step_id: str, job_id: str,
+            about: str | None = None) -> None:
+    fields: dict[str, Any] = {"plan_id": rec["id"], "plan_revision": rec.get("revision", 1), "plan_step_id": step_id,
+                              "plan_estimate_usd": None, "plan_runs": None, "plan_prior_usd": None}
+    row = next((s for s in steps if s["id"] == step_id), None)
+    if row:  # what it is a run of stays with the job when the plan around it changes
+        about = about or ((project.store.get("job", job_id) or {}).get("plan_work") or {}).get("about")
+        fields["plan_work"] = {"kind": row["kind"], "smoke": _is_smoke(row), **({"about": about} if about else {})}
+    of = _root(steps, step_id)
+    if of != step_id:  # a rerun: its alerts count what the step's earlier runs cost, against what was approved
+        est = next((s.get("estimate_usd") for s in steps if s["id"] == of), None)
+        earlier = [j for j in _runs(project, steps, of) if j["id"] != job_id]
         fields.update(plan_estimate_usd=est, plan_runs=len(earlier) + 1,
                       plan_prior_usd=round(sum(float(j.get("cost_usd") or 0.0) for j in earlier), 4))
     project.store.update("job", job_id, fields)
+
+
+def refile(project: Any, sid: str, job_id: str, step_id: str) -> dict[str, Any]:
+    """Put a job of this chat on the plan step it is really for, at any time, running or ended; ``none`` says it is for
+    no step, so nobody asks again. The step it was on goes back to what its other runs say. Returns the step."""
+    from opentrain.kernel import worklist
+    from opentrain.kernel.store import lock_for
+
+    root = root_session(project, sid)
+    with lock_for(f"plan:{root}"):
+        rec, job = _record(project, sid), project.store.get("job", job_id)
+        if rec is None:
+            raise PlanError("this chat has no plan")
+        if job is None or not job.get("session_id") or root_session(project, job["session_id"]) != root:
+            raise PlanError(f"{job_id!r} is no job of this chat")
+        steps = rec["steps"]
+        if step_id == "none":
+            row = next((s for s in steps if s.get("job_id") == job_id), None)
+            if row is not None and not is_loose(row):
+                raise PlanError(f"{job_id} already ran as {_root(steps, row['id'])}: put it on the step it is for")
+            project.store.update("plan", rec["id"], {"steps": [{**s, "fits": []} if s is row else s for s in steps]})
+            return {"id": "none", "label": "no step"}
+        planned = [s for s in steps if not s.get("of") and not is_loose(s) and not s.get("skipped")]
+        step = next((s for s in planned if s["id"] == _root(steps, step_id)), None)
+        if step is None:
+            raise PlanError(f"{step_id!r} is no step of the plan. Its steps: "
+                            + "; ".join(f"{s['id']} ({s['label']})" for s in planned))
+        old = next((s for s in steps if s.get("job_id") == job_id), None)
+        if old is not None and _root(steps, old["id"]) == step["id"]:
+            return step
+        ran = str(job.get("kind") or "")
+        work = job.get("plan_work") or {"kind": step["kind"] if ran == "sample" and step["kind"].startswith("sample")
+                                        else ran if ran in KINDS else "command", "smoke": False}
+        kind, smoke = work["kind"], bool(work.get("smoke"))
+        steps = [{k: v for k, v in s.items() if k != "job_id"} if s is old else s for s in steps
+                 if not (s is old and s.get("added") and not str(s["id"]).startswith("p"))]
+        project.store.update("plan", rec["id"], {"steps": steps})
+        rec = {**rec, "steps": steps}
+        # scoring the base is not the step that scores a trained version, whoever files it there: a check beside it
+        row = _run_of(project, rec, root, step, kind, smoke, work.get("about"))
+        link(project, sid, row, job_id)
+        if old is not None:
+            worklist.step_moved(project, root, job_id, row)
+        return step
+
+
+ABOUT_WORDS = {"base": "the base model", "version": "a trained version"}
+
+
+def beside(project: Any, sid: str, job_id: str) -> str:
+    """Why a job put on a step is a check beside it and not the step's own run, or "" when it is the step's own."""
+    steps = (_record(project, sid) or {}).get("steps") or []
+    row = next((s for s in steps if s.get("job_id") == job_id), None)
+    step = row and next((s for s in steps if s["id"] == _root(steps, row["id"])), None)
+    if not row or not step or _same_work(step, row):
+        return ""
+    if row["kind"] != step["kind"]:
+        return f"the job is {row['kind']}, the step is {step['kind']}"
+    if _is_smoke(row) != _is_smoke(step):
+        return "one is a smoke run, the other is not"
+    return (f"the job scored {ABOUT_WORDS[row['about']]}, the step scores {ABOUT_WORDS[step['about']]}; if the step is "
+            f"wrong about that, set the plan again with about: {row['about']} on it")
+
+
+def filed(project: Any, sid: str, job_id: str, named: bool) -> str:
+    """What the call that started a job is told about where it went: nothing when it named the step, the step when it
+    was worked out, and which steps it could be when that is not known. "" when the plan has nothing like it."""
+    rec = _record(project, sid)
+    steps = (rec or {}).get("steps") or []
+    row = next((s for s in steps if s.get("job_id") == job_id), None)
+    if row is None or not rec.get("approved"):
+        return ""
+    if is_loose(row):
+        if not row.get("fits"):
+            return "" if not row.get("about") else (
+                f"This job scores {ABOUT_WORDS[row['about']]} and no step of the plan is for that, so it is beside the steps.")
+        could = "; ".join(f"{s['id']} ({s['label']})" for s in steps if s["id"] in row["fits"])
+        return (f"Job {job_id} is on no step of the plan yet: you named none and it is not clear which it is for. Put it on its "
+                f"step now: `plan file job={job_id} step=<id>` (`step=none`: it is for none of them). Could be: {could}. Next time name it in the call "
+                "(`item`: the step's id).")
+    if named:
+        return ""
+    of = next(s for s in steps if s["id"] == _root(steps, row["id"]))
+    same = [s for s in steps if s["kind"] == of["kind"] and not s.get("of") and not is_loose(s) and not s.get("skipped")]
+    return (f"Filed under plan step {of['id']} ({of['label']}). Wrong step? `plan file job={job_id} step=<id>`."
+            if len(same) > 1 else "")
+
+
+def unfiled(project: Any, sid: str) -> list[dict[str, Any]]:
+    """The chat's jobs still waiting to be put on a step: ``[{job_id, title, state, fits}]``."""
+    rec = _record(project, sid)
+    if rec is None or not rec.get("approved"):
+        return []
+    return [{"job_id": j["id"], "title": j.get("title") or r["label"], "state": j["state"], "fits": r["fits"]}
+            for r, j in groups(project, rec)[1] if r.get("fits")]
 
 
 def unverified(job: dict[str, Any] | None) -> bool:
@@ -927,17 +1155,34 @@ UNVERIFIED = ("ended without its outcome being seen, so it is not a step done; i
               "own output is")
 
 
-def show(project: Any, sid: str) -> dict[str, Any] | None:
-    """The plan with each step's live state, cost and result, read from its job."""
+def active_jobs(project: Any) -> list[dict[str, Any]]:
+    return [j for j in project.store.find("job") if j.get("state") not in ENDED]
+
+
+def show(project: Any, sid: str, active: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """The plan with each step's live state, cost and result, read from its job. ``active``: the project's unfinished
+    jobs (``active_jobs``), when the caller shows many plans and has read them once."""
     rec = _record(project, sid)
     if rec is None:
         return None
+    planned, loose = groups(project, rec)
+    by_step = {g["step"]["id"]: g for g in planned}
     steps, spent, estimate = [], 0.0, 0.0
     for s in rec["steps"]:
-        job = project.store.get("job", s["job_id"]) if s.get("job_id") else None
-        state = ("skipped" if s.get("skipped") else
-                 (job or {}).get("state") or ("ready" if rec.get("approved") else "planned"))
-        cost = (job or {}).get("cost_usd")
+        own = project.store.get("job", s["job_id"]) if s.get("job_id") else None
+        if s.get("added") and own is None and not str(s["id"]).startswith("p"):
+            continue  # a run whose job never started
+        g = by_step.get(s["id"])
+        job = standing(s, g["runs"]) if g else own  # a planned step says what its runs come to, a run its own job
+        state = "skipped" if s.get("skipped") else job["state"] if job and job.get("state") in ENDED else \
+            "running" if job else "ready" if rec.get("approved") else "planned"
+        cost = (own or {}).get("cost_usd")
+        if g:
+            s = {**s, "job_id": (job or own or {}).get("id"),
+                 "all_runs": [{"job_id": j["id"], "state": j["state"] if j["state"] in ENDED else "running",
+                               "title": j.get("title") or ""} for _, j in g["runs"]]}
+        elif is_loose(s):
+            s = {**s, "unfiled": True}
         if not s.get("skipped"):
             estimate += s.get("estimate_usd") or 0.0
         spent += float(cost or 0.0)
@@ -948,7 +1193,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
         result = (f"{measured['passed']}/{measured['graded']} graded attempts passed; "
                   f"{measured['ungraded']} ungraded" if measured else
                   (job or {}).get("summary") or (job or {}).get("detail"))
-        steps.append({**s, "state": state, "cost_usd": cost, **({"sends": SENDS[s["kind"]]} if s["kind"] in SENDS else {}), "cost_source": (job or {}).get("cost_source") or
+        steps.append({**s, "state": state, "cost_usd": cost, **({"sends": SENDS[s["kind"]]} if s["kind"] in SENDS else {}), "cost_source": (own or {}).get("cost_source") or
                       ("estimate" if cost else None), "result": result,
                       "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended"),
                       **({"verified": False, "check": UNVERIFIED} if unverified(job) else {}),
@@ -962,7 +1207,7 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
         if checked and not st.get("skipped") and (st["kind"] in review.TRAINING_KINDS or st["id"] in for_ids):
             st["review"] = checked
     for st in steps:  # each planned step's cost over all its runs (its own and its reruns'), beside its estimate
-        if not st.get("of"):
+        if st["id"] in by_step:
             runs = _runs(project, rec["steps"], st["id"])
             st["runs_cost_usd"] = round(sum(float(j.get("cost_usd") or 0.0) for j in runs), 2)
             st["runs"] = len(runs)
@@ -977,10 +1222,41 @@ def show(project: Any, sid: str) -> dict[str, Any] | None:
             **({"differs": rec["differs"]} if rec.get("differs") else {}),
             "approved": bool(rec.get("approved")), "approved_at": rec.get("approved_at"),
             "approved_by": rec.get("approved_by") if rec.get("approved") else None,
+            "progress": progress(steps), "others": _others(project, rec, planned, loose, active_jobs(project) if active is None else active),
             "estimate_usd": round(estimate, 2), "spent_usd": round(spent, 2),
             **({"unpriced": f"not in estimate_usd, no price yet: {'; '.join(unpriced)}"} if unpriced else {}),
             "readiness": _setup(rec.get("readiness"), bool(rec.get("approved"))),
             **({"data_review": checked} if checked else {})}
+
+
+def progress(steps: list[dict[str, Any]]) -> dict[str, int]:
+    """How far a shown plan got: its kept steps, how many are done well, failed and running."""
+    kept = [s for s in steps if not s.get("of") and not s.get("unfiled") and not s.get("skipped")]
+    return {"steps": len(kept), "done": sum(s["state"] == "succeeded" and s.get("verified", True) for s in kept),
+            "failed": sum(s["state"] == "failed" for s in kept), "running": sum(s["state"] == "running" for s in kept)}
+
+
+def _others(project: Any, rec: dict[str, Any], planned: list[dict[str, Any]],
+            loose: list[tuple[dict[str, Any], dict[str, Any]]], active: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What runs in this chat outside the plan's steps, started by any path at all (free work, a script followed in
+    the background, a job no step is known for yet): work that runs is always on the board."""
+    rows = {j["id"]: r for r, j in loose}
+    on = {j["id"] for g in planned if not g["step"].get("skipped") for _, j in g["runs"]}  # a dropped step shows no work
+    labels = {s["id"]: s["label"] for s in rec["steps"]}
+    out = []
+    for j in active:
+        if j["id"] in on or j.get("kind") == "subagent" or not j.get("session_id"):
+            continue
+        if j["session_id"] != rec["session_id"]:
+            try:
+                if root_session(project, j["session_id"]) != rec["session_id"]:
+                    continue
+            except KeyError:
+                continue
+        fits = [{"id": i, "label": labels[i]} for i in (rows.get(j["id"]) or {}).get("fits") or [] if i in labels]
+        out.append({"job_id": j["id"], "title": j.get("title") or j.get("kind") or "job", "started": _began(j) or None,
+                    "fits": fits})
+    return out
 
 
 def _resolved(project: Any, sid: str, brief: dict[str, Any]) -> dict[str, Any]:
