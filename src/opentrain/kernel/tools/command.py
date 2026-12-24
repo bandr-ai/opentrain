@@ -32,6 +32,7 @@ from opentrain.kernel.jobs import JobCancelled, JobContext
 from opentrain.kernel.tool import ToolContext, ToolError, ToolResult
 from opentrain.serve.gpus import MODAL_APP_REF as _MODAL_APP
 from opentrain.serve.gpus import ModalWatch
+from opentrain.serve.modal_account import active, using
 
 TAIL = 15  # log lines handed to the agent when the job ends
 REMOTE_POLL = 60.0  # seconds between looks at what a detached launch left running on the provider
@@ -529,6 +530,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     kspec: dict[str, Any] | None = None
     entry = command
     found: list[dict[str, Any]] = []
+    account: str | None = None  # the Modal profile the job is launched on, and stays with
     if managed:
         if not command or attach_pid:
             raise ToolError("gpu, image, pip and apt run a command (your entry point, e.g. `python train.py`) on "
@@ -541,7 +543,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                                                    parent, secrets, usd_per_hour, cost_usd, expected_minutes,
                                                    timeout_minutes, kspec)
         output_dir = output_dir or f"{mj.REMOTE_ROOT}/{key}"  # a path in the container, on the volume
-        cancel_command = cancel_command or mj.stop_command(key)  # the detached app is stopped on Modal by name
+        if not (env or {}).get("MODAL_TOKEN_ID"):
+            account = (env or {}).get("MODAL_PROFILE") or active()
+        cancel_command = cancel_command or mj.stop_command(key, account)  # the detached app is stopped on Modal by name
     cwd, log_file = command_checks(ctx, command, workdir, cost_usd, usd_per_hour, progress_regex, log_path,
                                    cancel_command, cost_command, expected_minutes, attach_pid)
     if not managed:
@@ -552,7 +556,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         if managed else None
     if managed:  # the same script in another image or on another GPU is another run
         fp = hashlib.sha256((fp + json.dumps(where_, sort_keys=True)).encode()).hexdigest()[:16]
-    env = {**(env or {}), "OT_OUT": str(local_out), "OT_JOB_KEY": key, **({"OT_PARENT": parent} if parent else {})}
+    env = {**(env or {}), "OT_OUT": str(local_out), "OT_JOB_KEY": key, **({"OT_PARENT": parent} if parent else {}),
+           **({"MODAL_PROFILE": account} if account else {})}
     lin = mj.lineage(cwd, fp, found, parent, where_)
     remote_ckpt = f"{output_dir} on the {mj.VOLUME} Modal volume" if managed else None
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
@@ -565,6 +570,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         job.note(output_dir=output_dir, design_base_model=design_base, design_method=design_method,
                  **({"method": canonical(method)} if method else {}),
                  outputs=str(local_out), run_key=key, lineage=lin, **({"entry": entry} if managed else {}),
+                 **({"modal_profile": account} if account else {}),
                  **({"wake_on_metrics": [str(w) for w in wake_on_metrics]} if wake_on_metrics else {}))
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=cost_source or None,
@@ -768,7 +774,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
 
     # model folders it wrote, however it ends: candidates the deliverable lists until one is a version
-    work = _keeps_written(run, ctx.project, local_out, None if managed else output_dir, cwd, in_workdir=kspec is None)
+    work = _keeps_written(_on_account(run, account), ctx.project, local_out, None if managed else output_dir, cwd, in_workdir=kspec is None)
 
     def summary(r: Any) -> str:
         tail = _jobs(ctx).logs(job["id"], TAIL)
@@ -886,6 +892,16 @@ def _ended_as(job: JobContext, exc: BaseException | None) -> str:
             return "cancelled"
         return "timed_out" if "timeout" in str(job.stopped) else "failed"
     return "failed"
+
+
+def _on_account(work: Callable[[JobContext], Any], profile: str | None) -> Callable[[JobContext], Any]:
+    """``work`` with every call to Modal going to the profile the job was launched on."""
+
+    def run(job: JobContext) -> Any:
+        with using(profile):
+            return work(job)
+
+    return run
 
 
 def _keeps_written(work: Callable[[JobContext], Any], project: Any, local_out: Path, output_dir: str | None,
@@ -1344,9 +1360,11 @@ def app_logs(app_id: str) -> subprocess.Popen:
     Modal logged it, as a process to read lines from. Modal sends the app's earlier lines too (``LogCursor``)."""
     import sys
 
+    from opentrain.serve.modal_account import cli_env
+
     return subprocess.Popen([sys.executable, "-m", "modal", "app", "logs", app_id, "--timestamps"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                            start_new_session=True)
+                            start_new_session=True, env=cli_env())
 
 
 
@@ -1513,6 +1531,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
                             + "\n".join(jobs.logs(j["id"], TAIL)), jobs.get(j["id"]), workdir, project)
 
     jobs.start_local(j.get("session_id"), "command", j.get("title") or "command",
-                     _keeps_written(work, project, local_out, None, workdir, in_workdir=False),
+                     _keeps_written(_on_account(work, j.get("modal_profile")), project, local_out, None, workdir,
+                                    in_workdir=False),
                      summarize=summary, job_id=j["id"])
     return True

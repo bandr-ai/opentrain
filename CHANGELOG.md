@@ -6,6 +6,11 @@ says so here.
 
 ## [Unreleased]
 
+### A job stays with the Modal account it was launched on
+- Switching profiles (`modal profile activate`) while the server runs no longer loses jobs. The server kept looking in
+  the account it started with, so a job that had finished in the new one was marked failed, its files not copied back.
+- A job keeps its profile: it is followed, metered, stopped and its files fetched there, also after another switch.
+
 ### Two recipe rules become options, and a dead job frees the final test
 - A dataset's licence no longer rules it out of a recipe: it is stated beside the dataset, which is an option to try.
 - Retraining the chosen recipe on the run's own dev rows is an option with its price, not a step every run takes.

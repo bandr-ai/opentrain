@@ -591,13 +591,14 @@ def app_name(key: str) -> str:
     return f"opentrain-job-{key}"
 
 
-def stop_command(key: str) -> str:
+def stop_command(key: str, profile: str | None = None) -> str:
     """The job's ``cancel_command``: stop its app on Modal, found by its name (a detached run has no deployed name
-    ``modal app stop`` could look up)."""
+    ``modal app stop`` could look up), in the Modal profile it was launched on."""
     import shlex
     import sys
 
-    return f"{shlex.quote(sys.executable)} -m opentrain.kernel.managed_job stop {shlex.quote(app_name(key))}"
+    return (f"{shlex.quote(sys.executable)} -m opentrain.kernel.managed_job stop {shlex.quote(app_name(key))}"
+            + (f" {shlex.quote(profile)}" if profile else ""))
 
 
 def apps_of(key: str, ids: list[str] | tuple[str, ...] = ()) -> list[dict[str, Any]] | None:
@@ -634,8 +635,10 @@ def _vol_list(path: str) -> list[tuple[str, int, bool]]:
     """Every entry under ``path`` on the job volume: (path, bytes, is a folder). Modal's SDK; a free call."""
     import modal
 
+    from opentrain.serve.modal_account import sdk
+
     out = []
-    for e in modal.Volume.from_name(VOLUME).listdir(path, recursive=True):
+    for e in modal.Volume.from_name(VOLUME, **sdk()).listdir(path, recursive=True):
         kind = str(getattr(e, "type", "")).lower()
         out.append((str(e.path), int(getattr(e, "size", 0) or 0), "dir" in kind))
     return out
@@ -644,7 +647,9 @@ def _vol_list(path: str) -> list[tuple[str, int, bool]]:
 def _vol_read(path: str) -> bytes:
     import modal
 
-    return b"".join(modal.Volume.from_name(VOLUME).read_file(path))
+    from opentrain.serve.modal_account import sdk
+
+    return b"".join(modal.Volume.from_name(VOLUME, **sdk()).read_file(path))
 
 
 _CKPT = re.compile(r"(?:^|/)(?:checkpoint|step|ckpt|global_step)[-_]?(\d+)(?:/|$)", re.IGNORECASE)
@@ -734,12 +739,15 @@ def fetch_small(key: str, local_out: Path, facts: dict[str, Any] | None = None) 
 
 
 def main(argv: list[str]) -> int:
-    """``python -m opentrain.kernel.managed_job stop opentrain-job-<key>``: the job's cancel_command."""
-    if len(argv) == 2 and argv[0] == "stop" and argv[1].startswith("opentrain-job-"):
-        ok, said = stop_apps(argv[1][len("opentrain-job-"):])
+    """``python -m opentrain.kernel.managed_job stop opentrain-job-<key> [profile]``: the job's cancel_command."""
+    from opentrain.serve.modal_account import using
+
+    if len(argv) in (2, 3) and argv[0] == "stop" and argv[1].startswith("opentrain-job-"):
+        with using(argv[2] if len(argv) == 3 else None):
+            ok, said = stop_apps(argv[1][len("opentrain-job-"):])
         print("; ".join(said))
         return 0 if ok else 1
-    print("usage: python -m opentrain.kernel.managed_job stop opentrain-job-<key>")
+    print("usage: python -m opentrain.kernel.managed_job stop opentrain-job-<key> [profile]")
     return 2
 
 

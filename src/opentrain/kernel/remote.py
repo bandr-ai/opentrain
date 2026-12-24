@@ -135,9 +135,10 @@ def call_state(function_call_id: str) -> Seen:
     except ImportError:
         return Seen("unknown", said="the modal package does not import here")
     from opentrain.recipes.backends.modal_backend import _remote_failure
+    from opentrain.serve.modal_account import sdk
 
     try:
-        value = modal.FunctionCall.from_id(function_call_id).get(timeout=0)
+        value = modal.FunctionCall.from_id(function_call_id, **sdk()).get(timeout=0)
     except me.TimeoutError as exc:
         if type(exc) is me.TimeoutError:  # not done yet (FunctionTimeoutError, a subclass, is the call's own)
             return Seen("running", said=f"call {function_call_id} has not returned")
