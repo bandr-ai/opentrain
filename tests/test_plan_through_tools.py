@@ -24,9 +24,10 @@ def _states(c, sid):
     return {s["id"]: s["state"] for s in p["steps"] if not s.get("of") and not s.get("unfiled")}, [o["title"] for o in p["others"]]
 
 
-def _until(c, sid, want, seconds=20):
+def _until(c, sid, want, seconds=60):
+    """A stop is asked for, then happens: wait for the board to say so."""
     end = time.time() + seconds
-    while (got := _states(c, sid)[0]) != want and time.time() < end:
+    while (got := _states(c, sid)) != want and time.time() < end:
         time.sleep(0.2)
     assert got == want
 
@@ -42,7 +43,7 @@ def test_jobs_stopped_and_started_again_are_right_on_the_plan(live):
     first = _job(_paid(c, sid, "screen on the wrong account", item="s1"))
     assert _states(c, sid) == ({"s1": "running", "s2": "ready"}, [])
     _call(c, sid, "job_stop", job_id=first)
-    _until(c, sid, {"s1": "cancelled", "s2": "ready"})
+    _until(c, sid, ({"s1": "cancelled", "s2": "ready"}, []))
     again = _paid(c, sid, "screen on the right account", command="sleep 61")  # it did not say which step
     job = _job(again)
     assert f"plan file job={job}" in again["output"] and "s1 (Screen the models)" in again["output"]
@@ -55,5 +56,4 @@ def test_jobs_stopped_and_started_again_are_right_on_the_plan(live):
     assert _states(c, sid)[1] == ["install packages"]
     for j in (job, _job(free)):
         _call(c, sid, "job_stop", job_id=j)
-    _until(c, sid, {"s1": "cancelled", "s2": "ready"})
-    assert _states(c, sid)[1] == []
+    _until(c, sid, ({"s1": "cancelled", "s2": "ready"}, []))
