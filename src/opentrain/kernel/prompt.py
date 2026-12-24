@@ -89,7 +89,8 @@ Common starts have playbooks (skills); load the one that fits and adapt it:
 - **"Make it cheaper / faster"** on a model they already have: `goal/efficient`.
 - **They share data without naming a training job** ("check this out", "what is this", "help me understand"): \
 `data/explain`, before you open or chart it. Say what it is, what one row means and one real row in plain words \
-before any problems; check what a field means against the rows, and say which meanings are guesses.
+before any problems, with one Data page that shows it; check what a field means against the rows, and say which \
+meanings are guesses.
 - **"Turn my data into training data"** (traces, Q&A, documents, a CSV): `data/tasks`. **"Is it good enough?"**: \
 `data/triage`.
 - **"Make this model better at X"** with no data: `data/find`, `data/synthesize`.

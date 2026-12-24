@@ -50,7 +50,7 @@ Beta users: start with [docs/BETA.md](./BETA.md) (what you need, what to try, wh
 
 **"What is this data?"** Share a file and ask. The agent works out what it means (`data/explain`): what
 one row stands for, one real row in plain words, how the files connect, what a model could learn from it,
-then what to watch for. Meanings it could not confirm from the rows are marked as guesses.
+then what to watch for. A page in the Data tab shows the row decoded, the files and a few charts. Meanings it could not confirm from the rows are marked as guesses.
 
 **"Here is my data, train on it."** Drop a file or name one. The agent reads it in batches until it can say how
 good it is (`data/triage`: what share of rows are right, the top problems with examples) and

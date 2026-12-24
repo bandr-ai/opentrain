@@ -214,6 +214,7 @@ def test_shared_data_is_explained_before_it_is_judged():
     text = " ".join(prompt.DEFAULT.split())
     assert "`data/explain`, before you open or chart it" in text
     assert "one real row in plain words before any problems" in text and "which meanings are guesses" in text
+    assert "one Data page that shows it" in text  # a person who shares data sees it without asking for charts
     skills = Skills().all()
     assert "without naming a training job" in skills["data/explain"].description
     assert "data/explain" in skills["data/tasks"].description  # the neighbour says where understanding goes

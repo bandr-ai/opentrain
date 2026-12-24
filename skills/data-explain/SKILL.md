@@ -29,25 +29,30 @@ Each meaning ends up as one of: documented, backed by the rows (say by what), or
 it matters, in ordinary words ("the rows suggest", "I'm guessing"). Ask about a guess only when the answer
 changes what they could do with the data.
 
-## Explain it
+## Show it, then say it
 
-In this order, as short as the data allows:
+Data someone shares gets **one page and a short reply**, without being asked for either. A narrow question
+(what one field means, a count) gets its answer and nothing more.
+
+**The page** (`artifact make`, `tab` data; read skill `artifact/design` first), one for the whole set:
+
+1. **One real record, decoded** (`samples`): the record as it is in the file on the left, the same thing in plain
+   words on the right. For training rows use two pairs: what the model sees, and what it must answer. Pick a short
+   record, copy it exactly, and leave nothing awkward out of the plain side.
+2. **How the pieces connect** (`flow`): which file is made from which, and what each is for. With one file, how a
+   row is laid out.
+3. **A few charts**, each answering a question they would ask about the data itself (who or what is in it,
+   what a row asks, how it spreads over time), with a `note` that says what it means for them.
+4. **What the fields mean** (`table`): field, meaning, how you know (documented, backed by the rows, a guess).
+5. **What to watch for** (`callout`), only when a problem changes what they can do.
+
+**The reply** is what they read first, and stands on its own. In this order, and short:
 
 1. **What it is**: one or two sentences someone outside the field follows, with what one row stands for.
-2. **One real example, decoded**: a real record beside the same thing in plain words. For training rows, say
-   what the model sees and what it must answer. Leave nothing awkward out of the example.
-3. **How the pieces connect**: the files, and the fields that need explaining. Skip the obvious ones.
-4. **What a model could learn from it**, and what it could not. Name the use, not only the method.
-5. **What to watch for**: only problems that change what they can do, most important first.
+2. **The same record**, raw beside plain: what goes in, what comes out.
+3. **What it is good for**: what a model could learn from it, and what it could not. Name the use, not only the
+   method.
+4. **Only the problems that matter most**, one line each, and any guess that changes what they could do.
 
-Define a term the first time or use a plainer word. If they asked one narrow thing (what a field means),
-answer that and stop.
-
-## Pictures
-
-Make a page when they ask to see the data, or when a picture explains something words do not: read skill
-`artifact/design` first. It opens with the decoded example (`samples`) or one record's timeline, then how
-the files connect (`flow`). A chart earns its place by answering a question they would ask, and its `note`
-says what it means for them. One page for the whole set, not one per file, unless they asked for more.
-
-The reply still carries the explanation: a page beside the chat does not replace it.
+File by file and field by field detail stays on the page. Define a term the first time or use a plainer word.
+Say "all" and "every" only when you counted every one; otherwise give the count and what it is out of.

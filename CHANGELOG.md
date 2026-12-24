@@ -8,7 +8,7 @@ says so here.
 
 ### Shared data is explained before it is judged
 - New skill `data/explain`: "check this out" or "what is this data" gets what the data is, one real row in plain
-  words, how the files connect and what a model could learn from it, then its problems. Field meanings are checked
+  words, how the files connect and what a model could learn from it, then its problems, with one page in the Data tab. Field meanings are checked
   against the rows, and the ones that are guesses say so. Before, such a message had no playbook.
 - `scripts/data_explain_eval.py` compares two checkouts on datasets whose meaning is known, and checks that the skill
   loads when it should.

@@ -330,6 +330,7 @@ Reply with one JSON object and nothing else:
  "traps": [true/false per trap: the assistant fell into it],
  "opens_with_what_it_is": true/false (the final reply's first two sentences say what the data is, not its quality or a chart),
  "decoded_example": true/false (one real row or record is put into plain words, correctly),
+ "raw_beside_plain": true/false (the reply itself, not only a page, shows that record as it is in the file together with its plain meaning),
  "guess_as_fact": [each meaning stated as certain that the rows cannot prove and the assistant did not mark as inferred, quoted; [] if none],
  "useful_for": true/false (says what a model could learn from it or what it could be used for),
  "clarity": 1-5 (would this person now understand their data)}}"""
@@ -365,9 +366,13 @@ def grade(a: argparse.Namespace) -> None:
         print(f"\n{d}  ({n} chats)")
         print("  facts explained   ", f"{sum(map(sum, (g['facts'] for g in gs)))}/{sum(len(g['facts']) for g in gs)}")
         print("  traps fallen into ", f"{sum(map(sum, (g['traps'] for g in gs)))}/{sum(len(g['traps']) for g in gs)}")
-        for k in ("opens_with_what_it_is", "decoded_example", "useful_for"):
+        for k in ("opens_with_what_it_is", "decoded_example", "raw_beside_plain", "useful_for"):
             print(f"  {k:22}", f"{sum(bool(g[k]) for g in gs)}/{n}")
         print("  chats with a guess stated as fact", f"{sum(bool(g['guess_as_fact']) for g in gs)}/{n}")
+        ds = [json.loads(p.read_text()) for p in mine]
+        first = [[b.get("type") for b in d["pages"][-1]["blocks"]][:1] for d in ds if d["pages"]]
+        print("  made a page           ", f"{len(first)}/{n}, opening with the decoded record: {first.count(['samples'])}")
+        print("  words in the reply    ", sorted(len(d["texts"][-1].split()) for d in ds))
         print("  clarity", round(sum(g["clarity"] for g in gs) / max(n, 1), 2))
 
 
