@@ -112,13 +112,17 @@ def system_prompt(project: Any, agent: Any, extra: list[str] | None = None, sess
                 _frozen.popitem(last=False)
     elif key:
         _frozen.move_to_end(key)
-    parts = [body]
+    parts = [body, system_tail(project, session_id), *(extra or [])]
+    return "\n\n".join(p for p in parts if p)
+
+
+def system_tail(project: Any, session_id: str | None) -> str:
+    """The part of a chat's system prompt that the person can change between two steps: the autonomous-mode
+    section (with its time limit), "" when autonomy is off. An engine that is given the system prompt only when its
+    thread starts (Codex) gets this again whenever it changed."""
     from opentrain.kernel import autonomy
 
-    if autonomy.is_on(project, session_id):
-        parts.append(autonomy.system(project, session_id))
-    parts.extend(extra or [])
-    return "\n\n".join(p for p in parts if p)
+    return autonomy.system(project, session_id) if autonomy.is_on(project, session_id) else ""
 
 
 def _body(project: Any, agent: Any, session_id: str | None) -> str:
