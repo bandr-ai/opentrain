@@ -1740,6 +1740,10 @@ header.plan-card .plan-top:first-child { display: grid; gap: 10px; padding: 18px
 .board-box.st-done small { color: var(--good); }
 .board-box.st-failed { border-color: var(--bad); }
 .board-box.st-failed small { color: var(--bad); }
+.board-others { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
+.board-others .board-box { width: auto; height: auto; max-width: 100%; border-style: dashed; box-shadow: none; }
+.board-others .board-box:hover { background: var(--raised); }
+.board-others .board-box small.muted { color: var(--muted); }
 .board-box.st-stopped { border-color: var(--muted); }
 .board-box.st-skipped { border-style: dashed; opacity: .7; }
 .board-step { display: grid; gap: var(--sp-1); }

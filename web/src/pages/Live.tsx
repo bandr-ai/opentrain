@@ -11,8 +11,8 @@ import { ChatData, ChatDataRows } from "./ChatData";
 import { answer, ChatMetrics, Metrics } from "./ChatMetrics";
 import { ChatRuns } from "./ChatRuns";
 import { JobDetail } from "./Jobs";
-import { currentRun, ended, isWork, openFailures, Spot, spotOf, written } from "./liveOrder";
-import { groupSteps, planPending, PlanView, Station, stationOf, usePlan } from "./Plan";
+import { ended, isWork, openFailures, Spot, spotOf, written } from "./liveOrder";
+import { doneOf, planPending, PlanView, Station, stationOf, stepsOf, usePlan } from "./Plan";
 import { ThisRun } from "./Recipes";
 import { RecipeDesignLive } from "./RecipeLive";
 
@@ -281,22 +281,22 @@ const jobEnded = (e: ServerEvent) => e.type === "job.updated" && !!e.data?.state
  *  opens to what the step came to; the whole plan (brief, prices, approvals) is a click away once approved. */
 function PlanBoard({ sid, plan, jobs, full, setFull }: { sid: string; plan: Plan; jobs: Job[]; full: boolean; setFull: (on: boolean) => void }) {
   const [pick, setPick] = useState<string | null>(null);
-  const steps = groupSteps(plan.steps).map(({ step, runs }) => ({ step, jobs: jobs.filter((j) => [step, ...runs].some((s) => s.job_id === j.id)),
-    state: stationOf(currentRun(step, runs)) }));
+  // what each step has come to is the server's word, the same the agent reads; nothing is worked out again here
+  const steps = stepsOf(plan).map((step) => ({ step, state: stationOf(step),
+    jobs: jobs.filter((j) => step.all_runs?.some((r) => r.job_id === j.id) ?? step.job_id === j.id) }));
   const columns: (typeof steps)[] = [];
   for (const s of steps) {
     const last = columns[columns.length - 1];
     if (s.step.parallel_group && last?.[0].step.parallel_group === s.step.parallel_group) last.push(s);
     else columns.push([s]);
   }
-  const done = steps.filter((s) => s.state === "done" || s.state === "skipped").length;
   const running = steps.findIndex((s) => s.state === "running");
   const chosen = steps.find((s) => s.step.id === pick);
   return (
     <section className="plan-board" aria-label="Plan progress">
       <div className="work-caption">
         <span>{!plan.approved ? `The plan · ${steps.length} ${steps.length === 1 ? "step" : "steps"}`
-          : running >= 0 ? `Plan · step ${running + 1} of ${steps.length}` : `Plan · ${done} of ${steps.length} done`}</span>
+          : running >= 0 ? `Plan · step ${running + 1} of ${steps.length}` : `Plan · ${doneOf(plan)}`}</span>
         {plan.approved && <button className="link-ish" aria-expanded={full} onClick={() => setFull(!full)}>{full ? "Hide details" : "Full plan"}</button>}
       </div>
       <ol className="board">
@@ -313,6 +313,13 @@ function PlanBoard({ sid, plan, jobs, full, setFull }: { sid: string; plan: Plan
           </li>
         ))}
       </ol>
+      {(plan.others?.length ?? 0) > 0 && <ul className="board-others" aria-label="Also running">
+        {plan.others!.map((o) => <li key={o.job_id} className="board-box st-running">
+          <small>also running{o.fits.length > 0 ? " · not on a step yet" : ""}</small>
+          <strong>{o.title}</strong>
+          {o.fits.length > 0 && <small className="muted">could be: {o.fits.map((f) => f.label).join(" or ")}</small>}
+        </li>)}
+      </ul>}
       {chosen && <div className="board-step">
         {chosen.step.note && <p className="small">{chosen.step.note}</p>}
         {chosen.jobs.filter(ended).map((j) => <ResultRow key={j.id} job={j} />)}

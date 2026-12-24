@@ -31,7 +31,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
     "plan": ("This chat's plan: one step per paid or long job, each with its estimate; approved "
              "once by the person, then every approved step runs without asking again",
              {"set": "plan_set", "show": "plan_show", "approve": "plan_approve", "limit": "plan_limit",
-              "item": "plan_item", "end": "plan_end"}),
+              "item": "plan_item", "file": "plan_file", "end": "plan_end"}),
     "artifact": ("Pages beside the chat that lead the work (load skill artifact-design before your first make)",
                  {"make": "artifact_make", "list": "artifacts", "show": "artifact_show"}),
     # ---------------------------------------------------------------- the post-training loop
@@ -130,7 +130,7 @@ shows is one of these: a verb that also writes (``data`` shows and labels) is li
 CHEAP_WRITES: frozenset[str] = frozenset({
     "artifact_make", "data_card", "eval_comparison", "framework_file", "goal_set", "init", "job_charts", "job_watch",
     "key_request",
-    "plan_set", "plan_limit", "plan_item", "plan_end", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
+    "plan_set", "plan_limit", "plan_item", "plan_file", "plan_end", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
     "review_file", "run_doctor", "tasks_lint", "tasks_pick", "themes_choose", "themes_set", "traces_profile", "traces_scan",
     "trainer_set", "web_search_engine", "research_plan", "research_review", "findings_file", "explore_file",
     "request_lock",

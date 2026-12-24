@@ -13,32 +13,19 @@ export const written = (a: { created: string }) => Date.parse(a.created) / 1000 
 /** A subagent's own job (a review, a search) is part of the agent's work, not a step of the project. */
 export const isWork = (j: Job) => j.kind !== "subagent";
 
-/** The run a planned step stands on. A step can be run many times (stopped, failed, tried again), so it is never judged
- *  by its first job alone: whatever runs for it now, else its latest run. A smoke run or a score made under it is
- *  not the step itself, so that one counts only while it runs; a run still being started has nothing to say yet. */
-export function currentRun(step: PlanStep, runs: PlanStep[]): PlanStep {
-  if (step.skipped || step.state === "skipped") return step;
-  const all = [step, ...runs].filter((s) => s.job_id);
-  const going = all.filter((s) => s.state === "running");
-  if (going.length) return going[going.length - 1];
-  const own = all.filter((s) => s === step || (s.kind === step.kind && !!s.smoke === !!step.smoke));
-  return own[own.length - 1] ?? step;
-}
-
-/** Failed jobs nothing has put right: no later run of the same step worked, and the step is still in the plan. A
- *  job outside the plan is behind once later work succeeded. The agent saying it is fixed does not count. */
+/** Failed jobs nothing has put right. A step's failures are behind once the step is done or dropped (the server says
+ *  so), or a later run of it worked. A job on no step is behind once later work succeeded. The agent saying it is
+ *  fixed does not count. */
 export function openFailures(jobs: Job[], plan?: Plan | null): Job[] {
-  const steps = plan?.steps || [];
-  const stepOf = (j: Job) => {
-    const s = steps.find((x) => x.job_id === j.id) ?? steps.find((x) => x.id === j.plan_step_id);
-    return s ? s.of || s.id : null;
-  };
-  const planned = (j: Job) => !!j.plan_step_id;
+  const steps = (plan?.steps || []).filter((s) => !s.of && !s.unfiled);
+  const runsOf = (s: PlanStep) => s.all_runs?.map((r) => r.job_id) ?? (s.job_id ? [s.job_id] : []);
+  const stepOf = (j: Job) => steps.find((s) => runsOf(s).includes(j.id));
+  const loose = new Set((plan?.steps || []).filter((s) => s.unfiled).map((s) => s.job_id));
   return jobs.filter((j) => {
     if (j.state !== "failed" || !isWork(j)) return false;
     const step = stepOf(j);
-    if (planned(j) && steps.length && !step) return false; // the plan moved on without this step
-    if (step && steps.some((s) => s.id === step && s.skipped)) return false;
+    if (!step && j.plan_step_id && steps.length && !loose.has(j.id)) return false; // the plan moved on without it
+    if (step && (step.state === "succeeded" || step.state === "skipped" || step.skipped)) return false;
     return !jobs.some((k) => k.state === "succeeded" && startedAt(k) >= startedAt(j) && k.id !== j.id
       && (step ? stepOf(k) === step : isWork(k)));
   }).sort((a, b) => endedAt(b) - endedAt(a));

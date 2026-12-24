@@ -4,14 +4,13 @@ import { useApp } from "../App";
 import { dur, money, toast, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { fillComposer } from "./Composer";
-import { currentRun } from "./liveOrder";
 
 // The chat's plan, live: the recipe's steps in order, what each costs (estimated, or as billed), how far it got.
 // Before approval each step can be dropped and one button runs the rest; after it, each step follows its job.
 
 const STATE_LABEL: Record<string, string> = {
   planned: "planned", ready: "ready", skipped: "dropped", running: "running",
-  succeeded: "done", failed: "failed", cancelled: "cancelled",
+  succeeded: "done", failed: "failed", cancelled: "stopped",
 };
 
 const ACTIVE = new Set(["running"]);
@@ -99,11 +98,10 @@ export function PlanView({ sid }: { sid: string }) {
   };
 
   const spent = totals.billed + totals.estimated;
-  const groups = groupSteps(plan.steps);
+  const steps = stepsOf(plan);
   const minutes = plan.steps.filter((s) => !s.skipped && !dropped.has(s.id)).reduce((a, s) => a + (s.minutes || 0), 0);
-  const parallel = groups.filter(({ step }) => step.parallel_group && !step.skipped && !dropped.has(step.id));
+  const parallel = steps.filter((step) => step.parallel_group && !step.skipped && !dropped.has(step.id));
   const [headline, ...restGoal] = splitGoal(plan.goal || plan.recipe || "The plan");
-  const done = groups.filter((g) => FINISHED.has(g.step.state) || g.step.state === "skipped").length;
   return (
     <section className={`plan-view ${pending ? "is-pending" : ""}`} aria-label="The plan">
       <header className="plan-card">
@@ -114,7 +112,7 @@ export function PlanView({ sid }: { sid: string }) {
                 <span>Estimated cost <b>{money(totals.keepUsd)}</b></span>
                 {minutes > 0 && <span>{parallel.length > 1 ? "Total step time" : "Est. time"} <b>{hours(minutes)}</b></span>}
               </>
-            : <>{done}/{groups.length} · {money(spent || plan.spent_usd)} of {money(plan.estimate_usd)}
+            : <>{doneOf(plan)} · {money(spent || plan.spent_usd)} of {money(plan.estimate_usd)}
               {plan.approved_by === "autonomous" && <span className="plan-auto" title="Autonomous mode was on: OpenTrain approved this plan itself"> · approved automatically</span>}</>}</span>
         </div>
         <Brief plan={plan} rest={restGoal.join(" ")} pending={pending} />
@@ -124,11 +122,11 @@ export function PlanView({ sid }: { sid: string }) {
         && <Setup r={plan.readiness} approved={plan.approved} />}
 
       <ol className="plan-card plan-steps">
-        {groups.map((g, i) => (
-          <StepRow parallel={!!g.step.parallel_group && parallel.some(({ step }) => step.id !== g.step.id && step.parallel_group === g.step.parallel_group)}
-            key={g.step.id} group={g} n={i + 1} now={now} pending={pending}
-            kept={!dropped.has(g.step.id)} onToggle={() => toggle(g.step.id)} disabled={busy}
-            needs={plan.readiness?.steps.find((x) => x.step === g.step.id)?.needs} />
+        {steps.map((s, i) => (
+          <StepRow parallel={!!s.parallel_group && parallel.some((x) => x.id !== s.id && x.parallel_group === s.parallel_group)}
+            key={s.id} step={s} n={i + 1} now={now} pending={pending}
+            kept={!dropped.has(s.id)} onToggle={() => toggle(s.id)} disabled={busy}
+            needs={plan.readiness?.steps.find((x) => x.step === s.id)?.needs} />
         ))}
       </ol>
 
@@ -198,22 +196,17 @@ function Brief({ plan, rest, pending }: { plan: Plan; rest: string; pending: boo
   );
 }
 
-/** A planned step and the extra runs of the same kind started after it (re-runs, retries), shown as dots on it, not as more steps. */
-export type StepGroup = { step: PlanStep; runs: PlanStep[] };
+/** The plan's steps, without the rows that are one more run of a step or a job on no step yet. */
+export const stepsOf = (plan: Plan): PlanStep[] => plan.steps.filter((s) => !s.of && !s.unfiled);
 
-const isExtraRun = (s: PlanStep) => !s.then?.length && !s.minutes && !s.estimate_usd && !!s.job_id;
-
-export function groupSteps(steps: PlanStep[]): StepGroup[] {
-  const out: StepGroup[] = [];
-  for (const s of steps) {
-    const home = s.of ? out.find((g) => g.step.id === s.of) : !s.parallel_group && isExtraRun(s) ? out.find((g) => !g.step.parallel_group && g.step.kind === s.kind) : undefined;
-    if (home) home.runs.push(s); else out.push({ step: s, runs: [] });
-  }
-  return out;
-}
+/** How many of the kept steps are done, as the server counts them. */
+export const doneOf = (plan: Plan): string => {
+  const kept = stepsOf(plan).filter((s) => !s.skipped);
+  return `${plan.progress?.done ?? kept.filter((s) => s.state === "succeeded").length} of ${plan.progress?.steps ?? kept.length} done`;
+};
 
 /** Where a step stands, in the states a picture can show. A finished step with no measured pass is still "done": the result line says what it measured. */
-export function stationOf(s: PlanStep): Station["state"] {
+export function stationOf(s: { state: PlanStep["state"]; skipped?: boolean }): Station["state"] {
   if (s.state === "skipped" || s.skipped) return "skipped";
   if (s.state === "running") return "running";
   if (s.state === "failed") return "failed";
@@ -262,20 +255,19 @@ const MARK: Record<Station["state"], string> = { done: "✓", failed: "✕", sto
 
 /** One step, one line, like the Live card: tick (while the plan waits) or its state, the label, and on the right
  *  its price and time, or how long it has run. What it printed, its needs and its rules sit below, quietly. */
-function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, parallel }: {
+function StepRow({ step: s, n, now, pending, kept, onToggle, disabled, needs, parallel }: {
   parallel: boolean;
-  group: StepGroup; n: number; now: number; pending: boolean; kept: boolean; onToggle: () => void; disabled: boolean;
+  step: PlanStep; n: number; now: number; pending: boolean; kept: boolean; onToggle: () => void; disabled: boolean;
   needs?: Need[];
 }) {
-  const s = group.step;
-  const cur = currentRun(s, group.runs); // how it stands, its time and its result are its current run's, not its first's
-  const state = pending && !kept ? "skipped" : cur.state;
-  const st = state === "skipped" ? "skipped" : stationOf(cur);
+  const earlier = (s.all_runs || []).filter((r) => r.job_id !== s.job_id);
+  const state = pending && !kept ? "skipped" : s.state;
+  const st = state === "skipped" ? "skipped" : stationOf(s);
   const running = ACTIVE.has(state);
   const finished = FINISHED.has(state);
-  const elapsed = cur.started ? (running ? now - cur.started : cur.ended ? cur.ended - cur.started : null) : null;
-  const failed = finished && !!cur.error && state !== "succeeded";
-  const out = failed ? cur.error : (finished || running) ? cur.result : null;
+  const elapsed = s.started ? (running ? now - s.started : s.ended ? s.ended - s.started : null) : null;
+  const failed = finished && !!s.error && state !== "succeeded";
+  const out = failed ? s.error : (finished || running) ? s.result : null;
   // what it cost beside what was approved, so a step that went over shows it
   // what the step cost over all its runs (reruns included) beside what was approved, so going over shows
   const spent = Math.max(s.runs_cost_usd ?? 0, s.cost_usd ?? 0);
@@ -299,18 +291,18 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
         </span>
         <span className={`pstep-nums${over ? " over" : ""}`} title={costText(s, running, finished)}>{[cost, time].filter(Boolean).join(" · ") || STATE_LABEL[state]}</span>
       </div>
-      {(out || shown.length > 0 || group.runs.length > 0 || s.job_id || s.note || s.review || (s.then?.length ?? 0) > 0) && (
+      {(out || shown.length > 0 || earlier.length > 0 || s.job_id || s.note || s.review || (s.then?.length ?? 0) > 0) && (
         <div className="pstep-sub">
           {out && <p className={failed ? "err" : ""}>{out.slice(0, 220)}</p>}
           {s.review && <Review r={s.review} />}
           {!finished && shown.length > 0 && <p>{shown.map((x) => `${x.name}: ${NEED_LABEL[x.state]}`).join(" · ")}</p>}
           <div className="pstep-links">
-            {group.runs.length > 0 && <span className="plan-runs" aria-label={`${group.runs.length} more runs`}>
-              {group.runs.map((r) => <a key={r.id} href={r.job_id ? `#/jobs/${encodeURIComponent(r.job_id)}` : undefined}
-                className={`plan-run st-${stationOf(r)}`} title={`${STATE_LABEL[r.state] || r.state}${r.result ? `: ${r.result}` : ""}`} />)}
-              <span>+{group.runs.length} run{group.runs.length > 1 ? "s" : ""}</span>
+            {earlier.length > 0 && <span className="plan-runs" aria-label={`${earlier.length} more runs`}>
+              {earlier.map((r) => <a key={r.job_id} href={`#/jobs/${encodeURIComponent(r.job_id)}`}
+                className={`plan-run st-${stationOf(r)}`} title={`${r.title ? `${r.title}: ` : ""}${STATE_LABEL[r.state] || r.state}`} />)}
+              <span>+{earlier.length} run{earlier.length > 1 ? "s" : ""}</span>
             </span>}
-            {cur.job_id && <a href={`#/jobs/${encodeURIComponent(cur.job_id)}`}>log ↗</a>}
+            {s.job_id && <a href={`#/jobs/${encodeURIComponent(s.job_id)}`}>log ↗</a>}
             {(s.note || (s.then?.length ?? 0) > 0) && <details className="pstep-more"><summary>details</summary>
               {s.note && <p>{s.note}</p>}
               {s.then && s.then.length > 0 && <ul>{s.then.map((r) => <li key={r.if}>{r.if} <b>→ {r.next}</b></li>)}</ul>}

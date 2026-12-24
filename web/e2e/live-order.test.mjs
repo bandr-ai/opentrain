@@ -28,9 +28,11 @@ test("each moment of a project brings its own thing forward", () => {
   jobs.push(job("t", "train", "failed", 5000, 6000, "train"));
   assert.equal(spot({ data, recipe, plan, jobs }), "failed");
   jobs.push({ ...job("t2", "train", "running", 7000, null, "train") });
+  plan.steps[1] = { id: "train", state: "running", job_id: "t2", all_runs: [{ job_id: "t" }, { job_id: "t2" }] };
   assert.equal(spot({ data, recipe, plan, jobs }), "running");
   assert.deepEqual(live.openFailures(jobs, plan).map((j) => j.id), ["t"], "a rerun has not fixed it until it works");
   jobs[2] = job("t2", "train", "succeeded", 7000, 8000, "train");
+  plan.steps[1].state = "succeeded";
   assert.deepEqual(live.openFailures(jobs, plan), []);
   assert.equal(spot({ data, recipe, plan, jobs }), "result");
   jobs.push(job("s", "eval", "succeeded", 9000, 10000, "score"));
@@ -45,7 +47,7 @@ test("a failure stays until its own step works, or the plan drops the step", () 
   assert.deepEqual(live.openFailures(jobs, plan).map((j) => j.id), ["x"], "another step working fixes nothing");
   assert.deepEqual(live.openFailures(jobs, { steps: [{ id: "b", job_id: "y" }] }), []);
   assert.deepEqual(live.openFailures(jobs, { steps: [{ id: "a", skipped: true }, { id: "b", job_id: "y" }] }), []);
-  const rerun = { steps: [...plan.steps, { id: "a2", of: "a", job_id: "z" }] };
+  const rerun = { steps: [{ id: "a", state: "succeeded", job_id: "z", all_runs: [{ job_id: "x" }, { job_id: "z" }] }, plan.steps[1]] };
   assert.deepEqual(live.openFailures([...jobs, job("z", "sample", "succeeded", 5, 6, "a")], rerun), []);
 });
 
@@ -54,17 +56,4 @@ test("subagents and stopped jobs never take the screen as failures", () => {
   assert.deepEqual(live.openFailures(jobs), []);
   assert.equal(spot({ jobs }), "result");
   assert.equal(spot({ jobs: [job("r", "subagent", "running", 1, null)], data: [page("data", 5)] }), "data");
-});
-
-test("a step stands on its current run, not on its first", () => {
-  const run = (id, state, more) => ({ id, kind: "command", state, job_id: `j-${id}`, ...more });
-  const at = (step, ...runs) => live.currentRun(step, runs).id;
-  assert.equal(at(run("s1", "cancelled"), run("a1", "running")), "a1", "stopped, then started again");
-  assert.equal(at(run("s1", "failed"), run("a1", "succeeded")), "a1");
-  assert.equal(at(run("s1", "failed"), run("a1", "running"), run("a2", "failed")), "a1", "one still runs beside a failed one");
-  assert.equal(at(run("s1", "failed"), { id: "a1", kind: "command", state: "ready" }), "s1", "a run with no job yet says nothing");
-  const todo = { id: "s1", kind: "command", state: "ready" };
-  assert.equal(at(todo, run("a1", "succeeded", { smoke: true })), "s1", "a smoke run is not the step done");
-  assert.equal(at(todo, run("a1", "running", { smoke: true })), "a1");
-  assert.equal(at({ ...run("s1", "cancelled"), skipped: true }, run("a1", "running")), "s1", "a dropped step stays dropped");
 });

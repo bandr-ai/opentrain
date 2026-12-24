@@ -252,6 +252,17 @@ def plan_show(ctx: ToolContext) -> Any:
     return {**out, "work": work} if work else out
 
 
+def plan_file(ctx: ToolContext, job: str, step: str) -> Any:
+    from opentrain.kernel.plan import PlanError, refile, show
+
+    try:
+        on = refile(ctx.project, ctx.session_id, job, step)
+    except PlanError as exc:
+        raise ToolError(str(exc)) from None
+    now = next(s for s in show(ctx.project, ctx.session_id)["steps"] if s["id"] == on["id"])
+    return f"{job} is on step {on['id']} ({on['label']}), which is now {now['state']}."
+
+
 def work_item(ctx: ToolContext, id: str, status: str, reason: str = "", evidence: list[str] | None = None,
               by: str = "", outcome: str = "", against: str = "", built: str = "") -> Any:
     from opentrain.kernel import worklist
@@ -2752,13 +2763,18 @@ def tools() -> list[Tool]:
              "by": {"type": "string"}, "outcome": {"type": "string"}, "against": {"type": "string"},
              "built": {"type": "string"}},
             ["id", "status"]), work_item, changes_state=True),
+        T("plan_file", "Put a job of this chat on the plan step it is for, running or ended: when it is on no step yet, or on "
+          "the wrong one. The board and the plan follow at once. Naming the step as you start a job (`item: <step id>`) "
+          "makes this unnecessary.",
+          S({"job": {"type": "string"}, "step": {"type": "string", "description": "the step's id, from `plan show`"}},
+            ["job", "step"]), plan_file, changes_state=True),
         T("plan_end", "End this run yourself, with `reason`: what you judged from the evidence (in your own words). "
           "OpenTrain stops waking you after the plan is done; a job you start later reopens the run. A reply in words "
           "does not end the run, so when the person asks you to stop, this is what stops it.",
           S({"reason": {"type": "string"}}, ["reason"]), work_end, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
-          "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "
-          "cancelled.", S(), plan_show),
+          "whether it is approved, and the totals. A step's state is what all its runs come to (`all_runs`); `others`: what runs "
+          "outside the steps. States: planned, skipped, ready, running, succeeded, failed, cancelled.", S(), plan_show),
         T("sample_run", "Job: attempt training tasks n times each, several at once, each in its own history-free box, "
           "then verify every attempt by the task's tests. teacher: base (the default: the untrained base model), a trained "
           "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex: no "

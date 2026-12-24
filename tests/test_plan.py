@@ -64,7 +64,8 @@ def test_steps_read_their_state_and_cost_from_the_job(tmp_path):
     s1 = plan.show(p, "ses_a")["steps"][0]
     assert s1["state"] == "succeeded" and s1["cost_source"] == "modal" and plan.show(p, "ses_a")["spent_usd"] == 1.9
     again = plan.require(p, "ses_a", "eval")  # run again after approval: allowed, and shown in the plan
-    added = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == again)
+    assert all(s["id"] != again for s in plan.show(p, "ses_a")["steps"])  # not shown until its job starts
+    added = next(s for s in plan._record(p, "ses_a")["steps"] if s["id"] == again)
     assert added["added"] and added["note"] == "run again after approval" and again != step
     with pytest.raises(plan.PlanError, match="has no step of this kind \\(rewrite"):  # a kind nobody planned needs a new plan
         plan.require(p, "ses_a", "rewrite")
@@ -255,7 +256,7 @@ def test_a_base_rescore_after_a_failure_is_that_step_again_not_the_final_score(t
     p.store.create("job", {"id": "job_1", "state": "failed", "kind": "eval"})
     plan.link(p, "ses_a", "s1", "job_1")
     again = plan.require(p, "ses_a", "eval", about="base")  # the base scoring failed and runs again
-    step = next(s for s in plan.show(p, "ses_a")["steps"] if s["id"] == again)
+    step = next(s for s in plan._record(p, "ses_a")["steps"] if s["id"] == again)
     assert again != "s3" and step["of"] == "s1" and step["label"] == "Score the base"
     assert plan.require(p, "ses_a", "eval", about="version") == "s3"  # the trained version still gets its step
 
@@ -385,20 +386,67 @@ def test_the_base_is_matched_by_its_full_name_only_the_provider_dropped():
     assert not plan.is_base("other/model", "org/model") and not plan.is_base("modal/other/model", "org/model")
 
 
-def test_two_stopped_steps_run_again_are_each_put_right_in_turn(tmp_path):
-    """Jobs stopped for running on the wrong account, then started again without naming a step: both were filed under
-    the last step, so the first one never moved."""
+def _two_commands(tmp_path):
     p = _project(tmp_path)
     plan.set_plan(p, "ses_a", "r", [{"kind": "command", "label": "Screen the models", "estimate_usd": 3.5},
                                     {"kind": "command", "label": "Score the rival", "estimate_usd": 1.0}])
     plan.approve(p, "ses_a")
+    return p
 
-    def run(n, state):
-        step = plan.require(p, "ses_a", "command")
-        p.store.create("job", {"id": f"job_{n}", "state": state, "kind": "command", "session_id": "ses_a"})
-        plan.link(p, "ses_a", step, f"job_{n}")
-        return next(s.get("of") or s["id"] for s in plan.show(p, "ses_a")["steps"] if s["id"] == step)
 
-    assert [run(1, "cancelled"), run(2, "failed")] == ["s1", "s2"]
-    assert [run(3, "failed"), run(4, "running")] == ["s1", "s1"]  # s1 again, and again after that failed too
-    assert run(5, "running") == "s2"  # s1 has a run going: this one is for the step still broken
+def _start(p, job, state, **named):
+    """A job started for a command step; returns the step it went on, or None."""
+    row = plan.require(p, "ses_a", "command", **named)
+    p.store.create("job", {"id": job, "state": state, "kind": "command", "session_id": "ses_a", "title": job})
+    plan.link(p, "ses_a", row, job)
+    return next((s["id"] for s in plan.show(p, "ses_a")["steps"] if job in [r["job_id"] for r in s.get("all_runs", [])]), None)
+
+
+def _states(p):
+    return {s["id"]: s["state"] for s in plan.show(p, "ses_a")["steps"] if not s.get("of") and not s.get("unfiled")}
+
+
+def test_stopped_steps_run_again_by_name_show_the_new_run(tmp_path):
+    p = _two_commands(tmp_path)
+    for n, step in enumerate(("s1", "s2")):
+        assert _start(p, f"job_{n}", "cancelled", prefer=step, named=True) == step
+    assert _states(p) == {"s1": "cancelled", "s2": "cancelled"}
+    assert _start(p, "job_3", "running", prefer="s2", named=True) == "s2"
+    assert _states(p) == {"s1": "cancelled", "s2": "running"}
+
+
+def test_a_job_whose_step_is_not_known_is_never_guessed_and_can_be_moved(tmp_path):
+    """The first step failed and was run again before the second had started: the rerun was filed as the second step
+    done, and the second step's own job as the first one running."""
+    p = _two_commands(tmp_path)
+    assert _start(p, "job_1", "failed", prefer="s1", named=True) == "s1"
+    assert _start(p, "job_2", "running") is None  # s1 again, or s2? both still need a run
+    assert _states(p) == {"s1": "failed", "s2": "ready"}
+    other = plan.show(p, "ses_a")["others"]
+    assert [o["job_id"] for o in other] == ["job_2"] and [f["id"] for f in other[0]["fits"]] == ["s1", "s2"]
+    said = plan.filed(p, "ses_a", "job_2", False)
+    assert "plan file job=job_2" in said and "s1 (Screen the models)" in said
+    assert [j["job_id"] for j in plan.unfiled(p, "ses_a")] == ["job_2"]
+    plan.refile(p, "ses_a", "job_2", "s1")
+    assert _states(p) == {"s1": "running", "s2": "ready"} and not plan.show(p, "ses_a")["others"]
+    assert p.store.get("job", "job_2")["plan_estimate_usd"] == 3.5  # its cost alerts follow it
+    plan.refile(p, "ses_a", "job_2", "s2")  # moved again: s1 is back to what its own run says
+    assert _states(p) == {"s1": "failed", "s2": "running"}
+    p.store.update("job", "job_2", {"state": "succeeded"})
+    assert _start(p, "job_3", "running") == "s1"  # only one step still needs a run: no question
+    assert "Filed under plan step s1" in plan.filed(p, "ses_a", "job_3", False)
+    assert plan.filed(p, "ses_a", "job_3", True) == ""
+    with pytest.raises(plan.PlanError, match="no job of this chat"):
+        plan.refile(p, "ses_a", "job_99", "s1")
+    with pytest.raises(plan.PlanError, match=r"no step of the plan. Its steps: s1 \(Screen"):
+        plan.refile(p, "ses_a", "job_2", "s9")
+
+
+def test_a_revised_plan_keeps_what_a_rerun_came_to(tmp_path):
+    p = _two_commands(tmp_path)
+    _start(p, "job_1", "failed", prefer="s1", named=True)
+    _start(p, "job_2", "succeeded", prefer="s1", named=True)
+    _start(p, "job_3", "running", prefer="s2", named=True)
+    plan.set_plan(p, "ses_a", "r", [{"id": "s1", "kind": "command", "label": "Screen"}, {"id": "s2", "kind": "command", "label": "Score"},
+                                    {"id": "s3", "kind": "train", "label": "Train"}])
+    assert _states(p) == {"s1": "succeeded", "s2": "running", "s3": "planned"}

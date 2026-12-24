@@ -254,31 +254,6 @@ test("Live is right at every step of a project whose agent never makes a page", 
   await p.close();
 });
 
-test("steps stopped and run again show the run going now, on the board and in the full plan", async () => {
-  const s = await api(A, "POST", "/api/session", { title: "Wrong account" });
-  const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 900 } });
-  const now = Date.now() / 1000;
-  const row = (id, state, more) => ({ id, kind: "command", state, job_id: `j-${id}`, label: id === "s1" ? "Screen the models" : "Score the rival", ...more });
-  const plan = { id: "p", session_id: s.id, approved: true, goal: "Pick a model", steps: [
-    row("s1", "cancelled", { estimate_usd: 3 }), row("s2", "cancelled", { estimate_usd: 1 })] };
-  const job = (id, state, title) => ({ id: `j-${id}`, session_id: s.id, plan_step_id: id, title, kind: "command", state,
-    time: { started: now - 60, ended: state === "running" ? null : now - 30 } });
-  let jobs = [job("s1", "cancelled", "Screen"), job("s2", "cancelled", "Score")];
-  await p.route("**/api/session/*/plan", r => r.fulfill({ json: plan }));
-  await p.route("**/api/job", r => r.fulfill({ json: jobs }));
-  await p.goto(page(A, `#/c/${s.id}`));
-  const board = p.locator(".live-panel").getByRole("region", { name: "Plan progress" });
-  await board.getByRole("button", { name: /1 · stopped/ }).waitFor();
-  assert.equal(await board.locator(".st-failed").count(), 0, "a job the person stopped did not fail");
-  plan.steps.push(row("a3", "running", { of: "s1", started: now }));
-  jobs = [...jobs, job("a3", "running", "Screen on the right account")];
-  await board.getByRole("button", { name: /1 · running/ }).waitFor({ timeout: 20000 });
-  await board.getByText("Plan · step 1 of 2").waitFor();
-  await board.getByRole("button", { name: "Full plan" }).click();
-  await board.locator(".pstep.st-running").getByText("Screen the models").waitFor();
-  await p.close();
-});
-
 test("the plan is approved in Live, then stays drawn as a board that follows the work; reading further down is never interrupted", async () => {
   const s = await api(A, "POST", "/api/session", { title: "Plan to bar" });
   const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 700 } });
@@ -321,6 +296,41 @@ test("the plan is approved in Live, then stays drawn as a board that follows the
   await p.setViewportSize({ width: 390, height: 844 });
   await p.getByRole("tab", { name: /^Live/ }).click();
   assert.ok(await p.locator(".panel-body").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await p.close();
+});
+
+test("steps stopped and run again say running, then done, on the board and in the full plan", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Run again" });
+  const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 700 } });
+  const now = () => Date.now() / 1000;
+  const step = (id, label, more) => ({ id, label, kind: "command", about: "base", estimate_usd: 5, minutes: 100, state: "cancelled",
+    error: "cancelled by the agent (job_stop)", job_id: `j-${id}`, started: now() - 900, ended: now() - 400, ...more });
+  const again = (s, id) => ({ ...s, state: "running", error: null, job_id: `j-${id}`, started: now() - 5, ended: null,
+    all_runs: [{ job_id: s.job_id, state: "cancelled", title: s.label }, { job_id: `j-${id}`, state: "running", title: s.label }] });
+  const plan = { id: "rerun", session_id: s.id, approved: true, estimate_usd: 10, spent_usd: 0.5, goal: "Screen", assumes: [],
+    steps: [step("screen", "Screen the models"), step("rival", "Score the rival")] };
+  await p.route("**/api/session/*/plan", r => r.fulfill({ json: plan }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  const board = p.locator(".live-panel").getByRole("region", { name: "Plan progress" });
+  await board.locator(".board-box.st-stopped").nth(1).waitFor({ timeout: 8000 });
+  assert.equal(await board.locator(".st-failed").count(), 0, "a stopped job did not fail");
+  plan.steps = [again(plan.steps[0], "a3"), again(plan.steps[1], "a4")];
+  await board.locator(".board-box.st-running").nth(1).waitFor({ timeout: 20000 });
+  await board.getByText("step 1 of 2").waitFor();
+  await board.getByRole("button", { name: "Full plan" }).click();
+  assert.equal(await board.locator(".pstep.st-running").count(), 2);
+  assert.equal(await board.getByText("cancelled by the agent").count(), 0);
+  assert.equal(await board.getByRole("link", { name: "log ↗" }).first().getAttribute("href"), "#/jobs/j-a3");
+  assert.equal(await board.getByLabel("1 more runs").count(), 2);
+  plan.steps[0] = { ...plan.steps[0], state: "succeeded", ended: now() };
+  plan.others = [{ job_id: "j-x", title: "A run nobody placed", started: now(), fits: [{ id: "screen", label: "Screen the models" }, { id: "rival", label: "Score the rival" }] },
+    { job_id: "j-y", title: "Install the packages", started: now(), fits: [] }];
+  await board.locator(".board-box.st-done").waitFor({ timeout: 20000 });
+  const also = board.getByLabel("Also running");
+  await also.getByText("A run nobody placed").waitFor();
+  await also.getByText("not on a step yet").waitFor();
+  await also.getByText("could be: Screen the models or Score the rival").waitFor();
+  await also.getByText("Install the packages").waitFor();
   await p.close();
 });
 

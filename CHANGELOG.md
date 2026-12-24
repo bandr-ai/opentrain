@@ -11,6 +11,12 @@ says so here.
   the newest of the data explained, a score, a result, a failure) and folds the rest to a line each, open in place.
 - The plan is drawn as a whiteboard, boxes and arrows with parallel steps stacked, before and after you approve it. It
   follows the work; a box opens to what the step came to, the full plan is a click away.
+- Where a step stands is worked out in one place, from every run it had, and the board, the full plan, the counts and
+  the agent all read that. Before, each judged by itself, and a step stopped and run again said failed for good.
+- A job is never filed under a guessed step. The agent names it (`item`); when it does not and several fit, the job runs,
+  shows as "not on a step yet", and the agent is asked. `plan file` moves a job to its step at any time.
+- Everything that runs is on the board: beside the steps when it belongs to none.
+- A job that was stopped says stopped, not failed.
 - A failed job stays at the top until a later run of the same step works or the plan drops the step.
 - Live stays away until there is something to show, and never moves while you read further down ("Scores are in ↑").
 - A page's card in the chat shows it in Live instead of leaving the chat.
