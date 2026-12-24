@@ -359,7 +359,7 @@ class Runner:
             self.store.update("session", sid, {"metadata": {"auto_reporting": None}})
             return
         self.store.update("session", sid, {"metadata": {"idle_turns": 0}})
-        if not any(i in pending for i in asked):
+        if not any(i in asked or i["text"] == autonomy.REPORT_AGAIN for i in pending):
             self.store.create("inbox", {"session_id": sid, "text": autonomy.REPORT_AGAIN, "delivery": "queue",
                                         "status": "pending", "synthetic": True, "hidden": True, "files": [],
                                         "time": {"created": _now()}})
