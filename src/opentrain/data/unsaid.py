@@ -41,8 +41,11 @@ PART = 24_000
 """Characters of each part shown to the model; a longer part is cut, and the model is told."""
 
 
-def _git(repo: str, *args: str) -> str:
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, errors="replace").stdout
+def _git(repo: str, *args: str, absent_ok: bool = False) -> str:
+    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, errors="replace")
+    if r.returncode and not absent_ok:
+        raise ValueError(f"its repo could not be read: {r.stderr.strip()[:160]}")
+    return r.stdout
 
 
 def _part(name: str, text: str) -> str:
@@ -60,10 +63,13 @@ def missing(task: Any, model: str) -> list[str]:
 
     changed = _git(task.repo, "diff", "--name-only", "--no-renames", task.base_commit, task.reference_commit).split("\n")
     code = [f for f in changed if f and f not in task.test_files]
-    before = "\n\n".join(f"### {f}\n{body}" for f in code if (body := _git(task.repo, "show", f"{task.base_commit}:{f}")))
+    before = "\n\n".join(f"### {f}\n{body}" for f in code if (body := _git(task.repo, "show", f"{task.base_commit}:{f}", absent_ok=True)))
     diff = ("diff", "--no-renames", "--no-color", task.base_commit, task.reference_commit, "--")
+    tests = _git(task.repo, *diff, *task.test_files) if task.test_files else ""
+    if not tests.strip():  # nothing to read against is never "says enough"
+        raise ValueError("its commit changes no test that can be read")
     body = "\n\n".join([
-        _part("Description", task.instruction), _part("Hidden tests, as changed", _git(task.repo, *diff, *task.test_files)),
+        _part("Description", task.instruction), _part("Hidden tests, as changed", tests),
         _part("The change (the agent never sees it)", _git(task.repo, *diff, *code) if code else ""),
         _part("Those files before the change", before)])
     out = complete(model, [{"role": "system", "content": ASK}, {"role": "user", "content": body}], max_tokens=1500,
@@ -121,6 +127,12 @@ def check_tasks(state: Path, task_ids: list[str] | None = None, *, fix: bool = F
     kept: its text goes to the reading call alone."""
     from concurrent.futures import ThreadPoolExecutor
 
+    from opentrain.data.tasks import store_lock
+
+    def home(task_id: str) -> tuple[Any, bool] | None:
+        """Where the task is now: it may have been sealed, or dropped, while the model read it."""
+        return next(((s, sealed) for s, sealed in reversed(_stores(state)) if task_id in s), None)
+
     todo = [(store, sealed, t) for store, sealed in _stores(state) for t in store
             if (t.task_id in task_ids if task_ids is not None else _from_commit(t))]
 
@@ -131,18 +143,25 @@ def check_tasks(state: Path, task_ids: list[str] | None = None, *, fix: bool = F
         except Exception as exc:  # noqa: BLE001 - one unread task is reported, the rest are read
             why = type(exc).__name__ if sealed else f"{type(exc).__name__}: {str(exc)[:160]}"
             return sealed, t.task_id, None, why
-        folder = store.folder(t.task_id)
-        path, text = folder / "instruction.md", t.instruction
-        if fix and facts:
-            old = path.read_text()
-            if not (folder / "instruction.original.md").exists():
-                (folder / "instruction.original.md").write_text(old)
-            text = add(old, facts)
-            path.write_text(text)
-            text = store.get(t.task_id).instruction  # as it is read from now on
-        (folder / "meta.json").write_text(json.dumps({**_meta(folder), "description_check": {
-            "by": model, "missing": len(facts), "added": bool(fix and facts), "text": _digest(text),
-            **({} if sealed else {"facts": facts})}}, indent=2))
+        with store_lock(state):
+            now = home(t.task_id)
+            if now is None:
+                return sealed, t.task_id, None, "it left the store while it was read"
+            store, sealed = now
+            if store.get(t.task_id).instruction != t.instruction:
+                return sealed, t.task_id, None, "its description changed while it was read"
+            folder = store.folder(t.task_id)
+            path, text = folder / "instruction.md", t.instruction
+            if fix and facts:
+                old = path.read_text()
+                if not (folder / "instruction.original.md").exists():
+                    (folder / "instruction.original.md").write_text(old)
+                text = add(old, facts)
+                path.write_text(text)
+                text = store.get(t.task_id).instruction  # as it is read from now on
+            (folder / "meta.json").write_text(json.dumps({**_meta(folder), "description_check": {
+                "by": model, "missing": len(facts), "added": bool(fix and facts), "text": _digest(text),
+                **({} if sealed else {"facts": facts})}}, indent=2))
         if say:
             name = "a sealed task" if sealed else t.task_id
             say(f"{name}: " + (f"{len(facts)} things its tests check are not said" if facts else "says enough"))
@@ -150,6 +169,8 @@ def check_tasks(state: Path, task_ids: list[str] | None = None, *, fix: bool = F
 
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
         rows = list(pool.map(one, todo))
+    shut = {t.task_id for store, sealed in _stores(state) if sealed for t in store}  # sealed by the time it is told
+    rows = [(sealed or tid in shut, tid, facts, why) for sealed, tid, facts, why in rows]
     read = [r for r in rows if r[2] is not None]
     lacking = [r for r in read if r[2]]
     return {"checked": len(read), "lacking": len(lacking), "fixed": len(lacking) if fix else 0,

@@ -47,7 +47,8 @@ lost the job's local client reads how it ended from it."""
 STARTS_FILE = "opentrain_starts.json"
 """When each container of the job started its entry: more than one means Modal ran the input again."""
 STARTED = "OpenTrain: the job's container is up"
-"""The first line the job's container prints: before it nothing of the job ran, and its GPU time counts from it."""
+"""The first line the job's container prints, with when by its own clock (``up_at``): before it nothing of the job ran,
+and its GPU time counts from it, however late the line is read."""
 KERNELS_FILE = "opentrain_kernels.json"
 """Written to the job's output folder on the volume before its entry runs: what kernel packages were installed."""
 LAUNCH_FILE = "launch.json"
@@ -332,7 +333,8 @@ else:
 
     @app.function(image=image, gpu=S["gpu"], timeout=S["timeout"], secrets=_secrets(), volumes=VOLUMES)
     def run(install: list = ()):
-        print(S["started_line"], flush=True)  # the container is up: before this line nothing of the job ran
+        up = time.time()
+        print(f"{S['started_line']} ({up:.0f})", flush=True)  # before this line nothing of the job ran
         kern = {}
         out = S["remote_out"]
         os.makedirs(out, exist_ok=True)
@@ -355,7 +357,7 @@ else:
                 starts = json.load(f)
         except (OSError, ValueError):
             starts = []
-        starts.append(time.time())
+        starts.append(up)
         with open(starts_file, "w") as f:
             json.dump(starts, f)
         try:
@@ -694,9 +696,26 @@ def left_on_volume(key: str) -> dict[str, Any]:
             try:
                 value = json.loads(_vol_read(f"{root}/{name}"))
                 facts[field] = len(value) if field == "starts" and isinstance(value, list) else value
+                if field == "starts" and isinstance(value, list) and value:
+                    facts["started_at"] = float(value[0])
             except Exception:  # noqa: BLE001 - listed, not read: said by its absence
                 pass
     return facts
+
+
+def up_at(line: str) -> float | None:
+    """When the job's container came up, from its first line (``STARTED``); None for any other line."""
+    m = re.match(re.escape(STARTED) + r" \((\d+)\)$", line.strip())
+    return float(m.group(1)) if m else None
+
+
+def came_up(key: str) -> float | bool:
+    """Whether the job's container ever came up, from what it left on the volume: when, or False when Modal answered
+    and there is no trace of a start. True when it is not known: then its time counts, never $0 on a guess."""
+    facts = left_on_volume(key)
+    if err := facts.get("error"):
+        return not err.startswith(("NotFound", "FileNotFound"))  # no folder: nothing ever wrote one
+    return facts.get("started_at") or bool(facts.get("starts") or facts.get("exit"))
 
 
 def left_line(facts: dict[str, Any] | None) -> str:
