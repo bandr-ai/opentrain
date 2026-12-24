@@ -48,8 +48,8 @@ SYSTEM = ("# Autonomous mode\n"
           "goal, check results, keep to any limit they gave, and carry the work through "
           "to the end (shipped, with the result checked) without stopping to ask. Say what you decided as you go.")
 OFF = ("# Autonomous mode\n"
-       "The person turned autonomous mode off for this chat: the autonomous-mode instructions given earlier no "
-       "longer apply. Plans, steps that spend and questions wait for the person again.")
+       "Autonomous mode is off for this chat: any autonomous-mode instructions given earlier do not apply. "
+       "Plans, steps that spend and questions wait for the person.")
 TURNED_ON = ("Autonomous mode is now on for this chat: the person will not approve or answer anything. Carry on "
              "with the work, make each call yourself, and finish it.")
 

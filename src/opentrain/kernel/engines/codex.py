@@ -95,12 +95,14 @@ class CodexProvider(ClaudeCodeProvider):
         tail = system_tail(runner.project, sid)
         if not thread:  # Codex has no system-prompt flag: the agent's instructions open the first turn
             prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE], sid)}\n\n---\n\n{prompt}"
-        elif tail != (meta.get("codex_tail") or ""):
-            # a resumed thread keeps the instructions it started with, so what the person switched since (autonomy
-            # and its time limit, which Claude Code gets in every turn's system prompt) opens this turn
+        elif tail != meta.get("codex_tail"):
+            # a resumed thread keeps the instructions it started with, so what was switched since (autonomy and its
+            # time limit, which Claude Code gets in every turn's system prompt) opens this turn. No record means
+            # what the thread was last told is not known: it is told the state as it is now
             from opentrain.kernel import autonomy
 
             prompt = f"{tail or autonomy.OFF}\n\n---\n\n{prompt}"
+            store.update("session", sid, {"metadata": {"codex_tail": None}})  # not known until this turn is read
         msg = store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name, "model": ref,
                                        "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
                                        "cost": 0.0})
@@ -112,6 +114,9 @@ class CodexProvider(ClaudeCodeProvider):
                                                     stderr=asyncio.subprocess.PIPE, limit=64 * 1024 * 1024)
         turn.process = proc
         usage, finish, error = llm.Usage(), "stop", None
+        # Codex saves a turn's prompt in the thread only around the model's first output: a turn stopped before that
+        # (``turn.started`` included) leaves nothing there, not even a thread to resume, so what it carried goes out again
+        read = False
         billing = "subscription" if signed_in() == "chatgpt" else "api"
         try:
             assert proc.stdout is not None
@@ -122,6 +127,8 @@ class CodexProvider(ClaudeCodeProvider):
                     continue
                 t = ev.get("type")
                 item = ev.get("item") or {}
+                if t == "turn.completed" or (item and item.get("type") != "error"):  # an error item is a CLI warning
+                    read = True
                 if t == "thread.started" and ev.get("thread_id"):
                     thread = ev["thread_id"]
                 elif t == "item.completed" and item.get("type") == "agent_message":
@@ -151,9 +158,8 @@ class CodexProvider(ClaudeCodeProvider):
                 proc.kill()
             runner._flush(turn)
             turn.process = None
-            given = {"codex_tail": tail} if thread and finish != "error" else {}  # a failed turn may not have read it
-            store.update("session", sid, {"metadata": {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)),
-                                                       "billing": billing, **given}})
+            given = {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)), "codex_tail": tail} if read else {}
+            store.update("session", sid, {"metadata": {"billing": billing, **given}})
         cost = turn_cost(self.model, usage, billing)
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
