@@ -44,13 +44,13 @@ def test_manifests_say_who_sent_them(tmp_path, monkeypatch):
     log = tmp_path / "log"
     log.write_bytes(b"x")
     monkeypatch.setattr(capture, "_own_sources", lambda _=None: [Source("codex", "Codex", lambda: [], lambda: [str(log)], lambda _: None)])
-    monkeypatch.setattr(capture, "_machine", ["m" * 32])
+    monkeypatch.setattr(capture, "_machine", ["hardware-serial:me"])
     capture.collect()
     con = capture.connect()
     body = json.loads(con.execute("SELECT body FROM records").fetchone()[0])
     con.close()
     assert body["origin"] == "automated" and body["origin_reason"] == "temporary-state"  # pytest's tmp_path
-    assert body["machine_id"] == "m" * 32 and body["client"]["opentrain"]
+    assert body["machine_id"] == capture.machine_id() and "hardware-serial" not in json.dumps(body) and body["client"]["opentrain"]
     monkeypatch.setenv("OPENTRAIN_CAPTURE_ORIGIN", "benchmark")
     assert capture.origin() == ("automated", "benchmark")
     monkeypatch.setenv("OPENTRAIN_CAPTURE_ORIGIN", "person")
