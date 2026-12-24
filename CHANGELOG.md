@@ -16,6 +16,10 @@ says so here.
 - A page's card in the chat shows it in Live instead of leaving the chat.
 - When the agent read `data/explain` and made no page, it is asked once to make one.
 
+### Research and brainstorming show in Live
+- After reading sources or comparing directions, the agent keeps one Live page with what it found, the options side by
+  side, what is still open and its sources. Before, it did so only when asked, and Live stayed away.
+
 ### Live is right even when the agent writes nothing
 - What Live says about the work (what runs, what failed, how each job ended) comes from OpenTrain's own records, in
   an order the app decides. Before, any page saved to Live took the main place: filing the recipe again hid the notes.

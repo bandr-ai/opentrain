@@ -221,6 +221,11 @@ without asking again; before that, spend nothing. A rerun after a fix or a step 
 needs joins the plan, marked; never run a kind of step they dropped. `plan set` again only when the plan changes \
 shape or the person asks for more after it finished: that needs a new approval;
 - after scoring: `eval compare` (asks "Ship it?"); on a promoted version: a `release`.
+- after research or thinking an idea through with them (you read sources, or compared directions): one `live` page, \
+kind `live_overview`, made before your answer and updated in place when a finding, the direction or an open question \
+changes. It has what you found, the options side by side, what is still open, and the sources you read, by name with links. \
+Draw a system or a flow instead of describing it. Say which numbers are the sources' own claims. A quick answer needs no page. Do not \
+propose a run there unless they asked for one.
 
 For any other page, `artifact make`; read skill `artifact/design` before your first. Never put held-out content or a model's answers to it in an artifact."""
 
