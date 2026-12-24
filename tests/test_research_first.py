@@ -365,6 +365,29 @@ def test_recipe_design_returns_at_once_and_its_result_wakes_the_chat(live):
     assert "No recipe was filed" in told[0]
 
 
+def test_a_map_runs_beside_the_chat_and_a_second_call_returns_the_running_one(live, monkeypatch):
+    from test_tools import _until
+
+    from opentrain.kernel.tools import recipe_design as RD
+
+    async def no_search(*a, **k):  # the first search asks the web
+        return []
+
+    monkeypatch.setattr(RD, "first_search", no_search)
+    c, s, sp, p, jobs, runner = _design_chat(
+        live, "mapbg", [[{"tool": "field_map", "input": {"question": "how do people build this"}}],
+                        [{"tool": "field_map", "input": {}}], ["answering meanwhile"], ["noted"]],
+        [["one", "two", "three"]], child_delay=1.0)
+    job = _until(lambda: next((j for j in jobs.list(s["id"]) if j.get("field_map")), None))
+    done = lambda: [t for t in _calls(c, s["id"], "field_map") if t["state"] == "completed"]  # noqa: E731
+    first, second = _until(lambda: done() if len(done()) == 2 else None)
+    assert f"The map started as job {job['id']}" in first["output"] and f"already running for this chat as job {job['id']}" in second["output"]
+    assert _until(lambda: jobs.get(job["id"])["state"] == "succeeded")
+    told = _until(lambda: [pt["text"] for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"
+                           for pt in m["parts"] if job["id"] in (pt.get("text") or "")])
+    assert "No map was filed" in told[0]
+
+
 def test_a_second_design_while_one_runs_returns_the_running_one(live):
     from test_tools import _until
 
