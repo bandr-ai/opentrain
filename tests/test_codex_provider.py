@@ -222,3 +222,44 @@ def test_a_thread_with_no_record_of_what_it_was_told_is_told_the_state(live, tmp
     chat.post("prompt", {"text": "and now?"})
     assert prompts()[1]["prompt"].startswith(autonomy.OFF)
     assert prompts()[2]["prompt"].startswith("and now?")
+
+
+def _compacted(prompts, budget=80_000):
+    """What Codex keeps of a thread's user messages: the newest that fit 20,000 tokens at 4 bytes each."""
+    kept, room = [], budget
+    for p in reversed(prompts):
+        if len(p.encode()) > room:
+            break
+        kept.append(p)
+        room -= len(p.encode())
+    return kept
+
+
+def test_the_instructions_outlive_a_compaction_at_any_point(live, tmp_path, monkeypatch):
+    prompts, _ = _fake_codex(tmp_path, monkeypatch)
+    chat = _Chat(live)
+    chat.post("autonomous", {"on": True, "minutes": 300}, wait=False)
+    chat.post("prompt", {"text": "hi"})
+    chat.post("interrupt", {})
+    for i in range(12):
+        chat.post("prompt", {"text": f"{i} " + "é" * 6_000})
+    sent = [p["prompt"] for p in prompts()]
+    for n in range(1, len(sent) + 1):
+        kept = "".join(_compacted(sent[:n]))
+        assert "You are OpenTrain" in kept and "The person gave this run 5 hours" in kept, n
+    assert sum("You are OpenTrain" in p for p in sent) < len(sent) / 2  # not with every turn
+
+
+def test_a_thread_with_no_count_gets_the_instructions_and_that_autonomy_is_off(live, tmp_path, monkeypatch):
+    """A long Codex chat from before the count was kept may have lost them already."""
+    from opentrain.kernel import autonomy
+    from opentrain.kernel.engines import standing
+
+    prompts, _ = _fake_codex(tmp_path, monkeypatch)
+    chat = _Chat(live)
+    monkeypatch.setattr(standing, "AGAIN_AFTER", 0)  # as good as no count: the instructions are due
+    chat.post("prompt", {"text": "hi"})
+    chat.post("prompt", {"text": "status?"})
+    again = prompts()[1]
+    assert again["resumed"] and "You are OpenTrain" in again["prompt"] and autonomy.OFF in again["prompt"]
+    assert autonomy.OFF not in prompts()[0]["prompt"]

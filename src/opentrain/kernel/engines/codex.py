@@ -21,8 +21,8 @@ import shutil
 from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
-from opentrain.kernel.context import system_prompt, system_tail
 from opentrain.kernel.engines.claude_code import INIT_NOTE, ClaudeCodeProvider, runner_now
+from opentrain.kernel.engines.standing import opened
 from opentrain.kernel.turn_state import turn_state
 
 if TYPE_CHECKING:
@@ -92,17 +92,7 @@ class CodexProvider(ClaudeCodeProvider):
         seen = set(meta.get("codex_seen") or [])
         prompt, ids = self._prompt(runner, sid, seen)
         prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
-        tail = system_tail(runner.project, sid)
-        if not thread:  # Codex has no system-prompt flag: the agent's instructions open the first turn
-            prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE], sid)}\n\n---\n\n{prompt}"
-        elif tail != meta.get("codex_tail"):
-            # a resumed thread keeps the instructions it started with, so what was switched since (autonomy and its
-            # time limit, which Claude Code gets in every turn's system prompt) opens this turn. No record means
-            # what the thread was last told is not known: it is told the state as it is now
-            from opentrain.kernel import autonomy
-
-            prompt = f"{tail or autonomy.OFF}\n\n---\n\n{prompt}"
-            store.update("session", sid, {"metadata": {"codex_tail": None}})  # not known until this turn is read
+        prompt, told = opened(runner, sid, agent, "codex", thread, prompt, [INIT_NOTE])
         msg = store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name, "model": ref,
                                        "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
                                        "cost": 0.0})
@@ -158,7 +148,7 @@ class CodexProvider(ClaudeCodeProvider):
                 proc.kill()
             runner._flush(turn)
             turn.process = None
-            given = {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)), "codex_tail": tail} if read else {}
+            given = {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)), **told} if read else {}
             store.update("session", sid, {"metadata": {"billing": billing, **given}})
         cost = turn_cost(self.model, usage, billing)
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,

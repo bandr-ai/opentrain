@@ -142,3 +142,60 @@ def test_cursor_sign_in_uses_the_api_key_or_asks_the_cli(monkeypatch):
     cursor._login.clear()
     Out.stdout = "Not logged in"
     assert cursor.signed_in() is None
+
+
+def test_cursor_is_told_when_autonomy_is_switched_and_a_turn_stopped_early_is_sent_again(live, tmp_path, monkeypatch):
+    """Cursor has no system-prompt flag either: like Codex, a chat it started before autonomy was turned on was never
+    told. (A stand-in for its CLI.)"""
+    import json
+    import sys
+    import time
+
+    from opentrain.kernel import autonomy
+    from opentrain.kernel.engines import cursor
+
+    log, mode, exe = tmp_path / "prompts.jsonl", tmp_path / "mode", tmp_path / "cursor-agent"
+    mode.write_text("ok")
+    exe.write_text(f"""#!{sys.executable}
+import json, sys, time
+def say(**ev): print(json.dumps(ev), flush=True)
+with open({str(log)!r}, "a") as f:
+    f.write(json.dumps({{"resumed": "--resume" in sys.argv, "prompt": sys.argv[-1]}}) + "\\n")
+say(type="system", subtype="init", session_id="chat_1")
+say(type="user")
+if open({str(mode)!r}).read() == "hang": time.sleep(60)
+say(type="assistant", message={{"content": [{{"type": "text", "text": "Noted."}}]}})
+say(type="result", subtype="success", usage={{}})
+""")
+    exe.chmod(0o755)
+    monkeypatch.setattr(cursor, "cursor_path", lambda: str(exe))
+    monkeypatch.setattr(cursor, "signed_in", lambda: "login")
+    monkeypatch.setattr(providers, "get", lambda ref: cursor.CursorProvider("default"))
+    monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
+    prompts = lambda: [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []  # noqa: E731
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "cursor/default", "agent": "train"})["id"]
+
+    def post(what, body, wait=True):
+        c.post(f"/api/session/{sid}/{what}", body)
+        if wait:
+            c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+
+    mode.write_text("hang")
+    post("prompt", {"text": "first note"}, wait=False)
+    for _ in range(200):
+        if prompts():
+            break
+        time.sleep(0.05)
+    post("interrupt", {})
+    mode.write_text("ok")
+    post("prompt", {"text": "hi"})
+    again = prompts()[1]
+    assert not again["resumed"] and "You are OpenTrain" in again["prompt"] and "first note" in again["prompt"]
+    n = len(prompts())
+    post("autonomous", {"on": True, "minutes": 300})
+    assert prompts()[n]["resumed"] and prompts()[n]["prompt"].startswith("# Autonomous mode")
+    assert "The person gave this run 5 hours" in prompts()[n]["prompt"]
+    post("autonomous", {"on": False})
+    post("prompt", {"text": "status?"})
+    assert prompts()[-1]["prompt"].startswith(autonomy.OFF)

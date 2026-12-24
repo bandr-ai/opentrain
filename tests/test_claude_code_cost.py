@@ -37,3 +37,43 @@ def test_each_turn_records_what_it_added_not_the_running_total(live, tmp_path, m
     costs = [m.get("cost") for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "assistant"]
     assert [round(x, 2) for x in costs] == [0.10, 0.20, 0.15]
     assert round(c.get(f"/api/session/{s['id']}")["cost"], 2) == 0.45
+
+
+def test_a_chat_stopped_before_claude_code_saved_it_starts_again(live, tmp_path, monkeypatch):
+    """Stopped right after `init`, the real CLI has saved no session: every later turn resumed it and failed with "No
+    conversation found with session ID", and the person's message was marked as read."""
+    import json
+    import time
+
+    log, mode = tmp_path / "args.jsonl", tmp_path / "mode"
+    mode.write_text("hang")
+    script = tmp_path / "bin" / "claude"
+    script.parent.mkdir()
+    script.write_text(f"""#!/usr/bin/env python3
+import json, sys, time
+def say(**ev): print(json.dumps(ev), flush=True)
+a = sys.argv
+flag = "--resume" if "--resume" in a else "--session-id"
+open({str(log)!r}, "a").write(json.dumps({{"flag": flag, "id": a[a.index(flag) + 1], "prompt": a[a.index("-p") + 1]}}) + "\\n")
+say(type="system", subtype="init", session_id=a[a.index(flag) + 1])
+if open({str(mode)!r}).read() == "hang": time.sleep(60)
+say(type="stream_event", event={{"type": "message_start"}})
+say(type="result", subtype="success", usage={{}}, total_cost_usd=0.1)
+""")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{script.parent}{os.pathsep}{os.environ['PATH']}")
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "claude-code/opus", "agent": "train"})["id"]
+    c.post(f"/api/session/{sid}/prompt", {"text": "train a router"})
+    for _ in range(200):
+        if log.exists() and log.read_text():
+            break
+        time.sleep(0.05)
+    c.post(f"/api/session/{sid}/interrupt", {})
+    mode.write_text("ok")
+    for text in ("go", "next"):
+        c.post(f"/api/session/{sid}/prompt", {"text": text})
+        c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    first, again, after = [json.loads(x) for x in log.read_text().splitlines()]
+    assert again["flag"] == "--session-id" and again["id"] != first["id"] and "train a router" in again["prompt"]
+    assert after["flag"] == "--resume" and after["id"] == again["id"] and "train a router" not in after["prompt"]

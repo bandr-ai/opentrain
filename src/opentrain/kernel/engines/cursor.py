@@ -25,8 +25,8 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
-from opentrain.kernel.context import system_prompt
 from opentrain.kernel.engines.claude_code import INIT_NOTE, ClaudeCodeProvider, runner_now
+from opentrain.kernel.engines.standing import opened
 from opentrain.kernel.turn_state import turn_state
 
 if TYPE_CHECKING:
@@ -130,9 +130,8 @@ class CursorProvider(ClaudeCodeProvider):
         seen = set(meta.get("cursor_seen") or [])
         prompt, ids = self._prompt(runner, sid, seen)
         prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
-        if not chat:  # Cursor has no system-prompt flag: the agent's instructions open the first turn
-            note = f"The project is at {runner.project.directory}."
-            prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE, note], sid)}\n\n---\n\n{prompt}"
+        note = f"The project is at {runner.project.directory}."
+        prompt, told = opened(runner, sid, agent, "cursor", chat, prompt, [INIT_NOTE, note])
         msg = store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name, "model": ref,
                                        "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
                                        "cost": 0.0})
@@ -146,6 +145,7 @@ class CursorProvider(ClaudeCodeProvider):
         usage, finish, error = llm.Usage(), "stop", None
         billing = "subscription" if signed_in() != "api key" else "api"
         thinking: list[str] = []
+        read = False  # the model answered: until then a stopped turn may have left nothing in the chat
         try:
             assert proc.stdout is not None
             async for raw in proc.stdout:
@@ -154,6 +154,7 @@ class CursorProvider(ClaudeCodeProvider):
                 except ValueError:
                     continue
                 t = ev.get("type")
+                read = read or t in ("thinking", "assistant", "tool_call")
                 if t == "system" and ev.get("subtype") == "init":
                     billing = _billing(ev)
                     chat = ev.get("session_id") or chat
@@ -193,8 +194,8 @@ class CursorProvider(ClaudeCodeProvider):
                 proc.kill()
             runner._flush(turn)
             turn.process = None
-            store.update("session", sid, {"metadata": {"cursor_chat": chat, "cursor_seen": sorted(seen | set(ids)),
-                                                       "billing": billing}})
+            given = {"cursor_chat": chat, "cursor_seen": sorted(seen | set(ids)), **told} if read else {}
+            store.update("session", sid, {"metadata": {"billing": billing, **given}})
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": 0.0, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
                                                        "cache_read": usage.cache_read,
