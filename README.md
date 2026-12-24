@@ -1,6 +1,11 @@
 <div align="center">
 
-# OpenTrain
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/logo-light.svg" alt="OpenTrain" height="72">
+  </picture>
+</h1>
 
 ### The agent that post-trains open models
 
