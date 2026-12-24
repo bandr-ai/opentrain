@@ -6,6 +6,19 @@ says so here.
 
 ## [Unreleased]
 
+### Research shows everything it finds, and reads pages whole
+- A search listed 10 leads and only counted the rest (often 150 or more). Every other lead now comes in one line under
+  `more_leads`, by source, with its stars or likes and its link. The lead of a `recipe design` gets them too.
+- `research search` also searches models on the Hugging Face Hub, by what their cards say and by name.
+- `webfetch` and `research page` are one reader. `webfetch` used to get "JavaScript is not available" from X; it now
+  reads X posts, Reddit threads, repositories and model cards as `research page` does, and takes `find` and `offset`.
+- Pages come up to 24,000 characters at a time (was 6,000), and a long one is read on instead of losing its middle.
+- An address on this machine or its network is known by where its name leads, is never handed to an outside page
+  reader, and a public page cannot redirect a read to it.
+- Two threads of one site (`item?id=1` and `item?id=2`) are two links, and a page that answered with a bot check does
+  not count as opened, so neither can be cited unread.
+- Claude Code and Codex are told to take tool results as long as OpenTrain gives; Codex cut them at 10,000 tokens.
+
 ### Training runs on the built-in trainer by default
 - A plan step that trains with a script is planned as a `run dataset` step when the built-in trainer has its method,
   and the agent is told. `script_why` on the step (what the trainer cannot do) keeps the script. Before, a note about
