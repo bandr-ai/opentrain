@@ -1698,6 +1698,9 @@ header.plan-card .plan-top:first-child { display: grid; gap: 10px; padding: 18px
 .live-results { display: grid; gap: var(--sp-1); }
 .live-results > .live-k { margin-bottom: var(--sp-1); }
 .live-result .live-rel.warn { color: var(--warn); }
+.live-older > summary { padding: var(--sp-2) 4px; cursor: pointer; font: var(--t-label); color: var(--muted); border-radius: 8px; }
+.live-older > summary:hover { background: var(--hover); }
+.live-behind { margin: 0; font: var(--t-label); color: var(--warn); }
 .live-result .live-err { color: var(--bad); white-space: normal; overflow-wrap: anywhere; }
 .live-empty { margin: 0; font: var(--t-body); color: var(--muted); max-width: 52ch; }
 

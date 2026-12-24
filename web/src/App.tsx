@@ -99,7 +99,6 @@ export default function App() {
   const [busy, setBusy] = useState<Record<string, string>>({});
   const [models, setModels] = useState<ModelRow[]>([]);
   const [defaultModel, setDefaultModel] = useState("");
-  const [jobs, setJobs] = useState<Job[]>([]);
   const [menu, setMenu] = useState(false);
   // the chat list on the left: shown unless closed (remembered); on a narrow window it is the menu instead
   const [sideOpen, setSideOpen] = useState(() => stored("ot.side") !== "closed");
@@ -171,10 +170,16 @@ export default function App() {
   const reloadStatus = useCallback(() => {
     api.get<Status>("/api/status").then(keep(setStatus)).catch((e) => e?.status === 401 && setAuthError(true));
   }, []);
+  const sessionsAsked = useRef(0), sessionsShown = useRef(0);
   const reloadSessions = useCallback(() => {
-    api.get<Session[]>("/api/session").then((s) =>
-      keep(setSessions)([...s].sort((a, b) => (b.time?.updated ?? b.time?.created ?? 0) - (a.time?.updated ?? a.time?.created ?? 0))),
-    ).catch(() => {});
+    const n = ++sessionsAsked.current;
+    api.get<Session[]>("/api/session").then((s) => {
+      if (n < sessionsShown.current) return; // a newer answer already landed
+      sessionsShown.current = n;
+      keep(setSessions)([...s].sort((a, b) => (b.time?.updated ?? b.time?.created ?? 0) - (a.time?.updated ?? a.time?.created ?? 0)));
+      // the server's word on who is working: a turn that ended while the stream was down does not stay "working"
+      keep(setBusy)(Object.fromEntries(s.filter((x) => x.status && x.status !== "idle").map((x) => [x.id, x.status!])));
+    }).catch(() => {});
   }, []);
   const reloadModels = useCallback(() => {
     api.get<{ models: ModelRow[]; default: string }>("/api/model").then((m) => {
@@ -182,9 +187,11 @@ export default function App() {
       setDefaultModel(m.default);
     }).catch(() => {});
   }, []);
-  const reloadJobs = useCallback(() => {
-    api.get<Job[]>("/api/job").then(keep(setJobs)).catch(() => {});
-  }, []);
+  // Jobs: reloaded on their events, and every few seconds anyway. An event missed or a request that failed must
+  // never leave Live showing a job that is over, and a quiet job is only quiet if the app has just looked.
+  const jobList = useResource<Job[]>("/api/job", { poll: 10_000 });
+  const jobs = jobList.data ?? NO_JOBS;
+  const reloadJobs = jobList.reload;
   // Pages: reloaded when the server says one was saved or decided (artifact.saved / artifact.decided) and when a
   // tool finishes; a slow poll (paused in a hidden tab) and the reload on reconnect catch anything missed.
   const arts = useResource<Artifact[]>("/api/artifacts", { events: madeAPage, poll: 30_000 });
@@ -197,9 +204,9 @@ export default function App() {
     reloadArtifacts();
   }, [patchArtifacts, reloadArtifacts]);
   // What waits on the person, loaded at start (so a reload still shows it) and again on each of its events.
-  const questions = useResource<Question[]>("/api/question", { events: (e) => e.type.startsWith("question.") });
-  const permissions = useResource<Permission[]>("/api/permission", { events: (e) => e.type.startsWith("permission.") });
-  const proposals = useResource<Proposal[]>("/api/proposal", { events: (e) => e.type.startsWith("proposal.") });
+  const questions = useResource<Question[]>("/api/question", { events: (e) => e.type.startsWith("question."), poll: 15_000 });
+  const permissions = useResource<Permission[]>("/api/permission", { events: (e) => e.type.startsWith("permission."), poll: 15_000 });
+  const proposals = useResource<Proposal[]>("/api/proposal", { events: (e) => e.type.startsWith("proposal."), poll: 15_000 });
   const asks = useMemo<Asks>(() => ({
     questions: questions.data ?? [], permissions: permissions.data ?? [], proposals: proposals.data ?? [],
   }), [questions.data, permissions.data, proposals.data]);
@@ -217,18 +224,17 @@ export default function App() {
     reloadStatus();
     reloadSessions();
     reloadModels();
-    reloadJobs();
     events.start();
     const offc = events.onConnection((c) => {
       setConnected(c);
       if (c) {
         reloadStatus();
         reloadSessions();
-        reloadJobs();
       }
     });
-    return offc;
-  }, [reloadStatus, reloadSessions, reloadModels, reloadJobs]);
+    const t = setInterval(() => { if (!pageHidden()) reloadSessions(); }, 15_000);
+    return () => { offc(); clearInterval(t); };
+  }, [reloadStatus, reloadSessions, reloadModels]);
 
   useEffect(() => {
     const st = throttle(reloadStatus, 1500);
@@ -424,6 +430,7 @@ function useStale(): "restart" | "reload" | null {
 }
 
 const NO_ARTIFACTS: Artifact[] = [];
+const NO_JOBS: Job[] = [];
 
 /** A setter that keeps the current value when a reload brings the same data, so nothing re-renders for it. */
 function keep<T>(set: React.Dispatch<React.SetStateAction<T>>) {

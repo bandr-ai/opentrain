@@ -192,23 +192,29 @@ export function TabPages({ sid, tab }: { sid: string; tab: string }) {
   return <>{mine.map((a) => <section key={a.id} className="now-card tab-page"><ArtifactView key={a.id} id={a.id} /></section>)}</>;
 }
 
-/** Live's pages: the main document (the newest page in the Live tab that is not a decision) and the rest, older
- *  pages and decision pages, listed under it. Old chats with several Live pages read the same way. */
-export function livePages(artifacts: Artifact[] | null, sid: string): { main: Artifact | null; earlier: Artifact[] } {
+/** Live's pages: the agent's notes (its newest page in the Live tab that is not a decision), the recipe, and the
+ *  rest, older pages and decision pages, listed under them. The recipe is filed again whenever a run differs from
+ *  it, so it takes the main place only while the agent has written nothing else: saving it never hides the notes. */
+export function livePages(artifacts: Artifact[] | null, sid: string): { main: Artifact | null; recipe: Artifact | null; earlier: Artifact[] } {
   const mine = (artifacts || []).filter((a) => a.session_id === sid && a.tab === "live").sort(newest);
-  const main = mine.find((a) => !a.decision) ?? null;
-  return { main, earlier: mine.filter((a) => a !== main) };
+  const pages = mine.filter((a) => !a.decision);
+  const filed = pages.find((a) => a.kind === "recipe_design") ?? null;
+  const main = pages.find((a) => a.kind !== "recipe_design") ?? filed;
+  const recipe = filed === main ? null : filed;
+  return { main, recipe, earlier: mine.filter((a) => a !== main && a !== recipe) };
 }
 
 /** The main document on Live, drawn without a frame around it: its title in the app's own type with a small
  *  action to open it on its own, then the page. `shown` is the version on screen, which may lag the newest one
  *  while the reader is further down (Live offers "New findings" instead of moving the page under them). */
-export function LiveDocument({ shown, headRef, folded }: { shown: Artifact; headRef?: Ref<HTMLHeadingElement>; folded?: boolean }) {
+export function LiveDocument({ shown, headRef, folded, inUse, behind = 0 }: { shown: Artifact; headRef?: Ref<HTMLHeadingElement>; folded?: boolean;
+  /** folded: whether a run is using this recipe now */ inUse?: boolean;
+  /** how many jobs ended after the page was written: it cannot know about them, and says so */ behind?: number }) {
   // A recipe already in use (its run is going) is folded to one line under the run: open it to read it again.
   if (folded) return (
     <details className="live-doc live-doc-folded live-disclosure" aria-label={shown.title}>
       <summary>
-        <span className="live-caption">Recipe in use</span>
+        <span className="live-caption">{inUse ? "Recipe in use" : "Recipe"}</span>
         <span className="live-action"><span>View recipe</span><span>Hide recipe</span></span>
         <span className="live-preview">{shown.title}</span>
       </summary>
@@ -221,6 +227,7 @@ export function LiveDocument({ shown, headRef, folded }: { shown: Artifact; head
   return (
     <article className="live-doc" aria-label={shown.title}>
       <DocHead a={shown} headRef={headRef} compact={shown.kind === "recipe_design"} />
+      {behind > 0 && <p className="live-behind" role="note">Written before {behind === 1 ? "the latest result" : `the latest ${behind} results`} above.</p>}
       <ArtifactFrame id={shown.id} version={shown.version} title={shown.title} />
     </article>
   );

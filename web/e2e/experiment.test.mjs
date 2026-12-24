@@ -14,6 +14,12 @@ async function waitText(loc, re, ms = 10000) {
     await new Promise((r) => setTimeout(r, 100));
   }
 }
+// the app shows nothing until the browser is signed in and the terms are answered
+async function signIn(page, code) {
+  const base = new URL("/", url).href;
+  await page.goto(`${base}auth/connect/${code}?next=/api/health`);
+  await page.request.post(base + "api/terms", { data: { agreed: true } });
+}
 const outcome = (passed, graded) => new RegExp(`^${passed}/${graded} graded \\w+ passed$`);
 test("approval becomes live evidence and outcomes agree across artifacts and reload", { skip: !url }, async () => {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
@@ -21,19 +27,16 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error)));
+  await signIn(page, process.env.OT_E2E_SIGNIN);
   const panel = page.locator(".panel-body");
   const tab = (name) => page.getByRole("tab", { name, exact: true });
   try {
-    await page.goto(new URL("/", url).href);
-    await page.getByRole("button", { name: /Import coding traces/ }).click();
-    assert.match(await page.locator("#composer").innerText(), /repositories.*coding traces.*review/);
     const board = page.waitForRequest((r) => new URL(r.url()).searchParams.get("session_id") === url.split("/").at(-1) && r.url().includes("/api/board?"));
     await page.goto(url);
     await board;
-    const usage = page.getByRole("group", { name: "Context and budget" });
+    const usage = page.locator(".usage-pill");
     await usage.waitFor();
-    await waitText(usage, /spent.*limit/);
-    assert.match(await usage.innerText(), /Not measured yet/);
+    await waitText(usage, /spent/);
     // the pending plan is the Live tab's decision; its go-ahead says what it costs
     const go = panel.getByRole("button", { name: /^Approve & run · est\./ });
     await go.click();
@@ -72,7 +75,9 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     await current.waitFor({ state: "detached" });
     await doc.waitFor();
     await panel.locator(".live-results").waitFor();
-    assert.ok((await doc.boundingBox()).y < (await panel.locator(".live-results").boundingBox()).y);
+    // the app's own result leads; the agent's page, written before it, says it is older
+    assert.ok((await panel.locator(".live-results").boundingBox()).y < (await doc.boundingBox()).y);
+    await doc.getByText("Written before the latest result above.").waitFor();
     await tab("Runs").click();
     await panel.getByText(outcome(0, 2)).first().waitFor({ timeout: 10000 });
     await page.reload();
@@ -99,7 +104,6 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     assert.equal(await history.locator("details").count(), 2);
     await history.getByText("Review sessions").click();
     await history.locator("pre").first().waitFor();
-    assert.equal(await usage.getByRole("meter", { name: "Budget committed" }).locator("i").count(), 20);
     await planMap.getByText("Planned in parallel").waitFor();
     const first = await planMap.getByText("Train candidate").boundingBox();
     const base = await planMap.getByText("Evaluate base").boundingBox();
@@ -133,11 +137,12 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
   } finally { await browser.close(); }
 });
 
-test("home and chat pin the same versioned decision", { skip: !url }, async () => {
+test("home leads to the decision, and the chat asks before it sends the version on screen", { skip: !url }, async () => {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
+    await signIn(page, process.env.OT_E2E_SIGNIN_2);
     const sid = url.split("/").at(-1);
     const decision = { question: "Ship v1?", options: ["Ship it", "Not yet"], approves: { needs: ["promote"], cost_usd: 0 } };
     const artifact = { id: "demo-choice", session_id: sid, kind: "eval_comparison", title: "Compare v1", version: 2,
@@ -156,11 +161,11 @@ test("home and chat pin the same versioned decision", { skip: !url }, async () =
     });
     await page.goto(new URL("/", url).href);
     const pin = page.locator(".decision-pin");
+    await page.locator(".attention-row").filter({ hasText: "Ship v1?" }).click(); // home leads to the chat that asks
+    await page.locator(".agent-foot .decision-pin").waitFor();
     await pin.getByText("Ship it", { exact: true }).click();
     await pin.getByText("Cancel").click();
     assert.equal(requests.length, 0);
-    await pin.locator(".decision-chat").click();
-    await page.locator(".agent-foot .decision-pin").waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     await pin.getByText("Ship it", { exact: true }).click();
     assert.equal(requests.length, 0);

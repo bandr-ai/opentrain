@@ -271,9 +271,10 @@ async def jobs(request: web.Request):
     from opentrain.web.api import job_evidence
 
     p = project_of(request)
-    found = p.services["jobs"].list(request.query.get("session"), active=request.query.get("active") == "1")
+    svc = p.services["jobs"]
+    found = svc.list(request.query.get("session"), active=request.query.get("active") == "1")
     found = [with_release(p, j) for j in found]  # the backend's own record: a release lands after the job ends
-    return ok([{**j, **job_evidence(j)} for j in found])
+    return ok([{**j, **job_evidence(j), "active_at": svc.active_at(j)} for j in found])
 
 
 @routes.get("/api/experiments")
@@ -289,8 +290,9 @@ async def job(request: web.Request):
     from opentrain.web.api import job_evidence
 
     p = project_of(request)
-    j = with_release(p, p.services["jobs"].get(request.match_info["jid"]))
-    return ok({**j, **job_evidence(j)})
+    svc = p.services["jobs"]
+    j = with_release(p, svc.get(request.match_info["jid"]))
+    return ok({**j, **job_evidence(j), "active_at": svc.active_at(j)})
 
 
 @routes.get("/api/job/{jid}/logs")

@@ -105,8 +105,18 @@ const releaseOf = (j: Job) => (j as Job & { release?: Release }).release;
 const DOING_KIND: Record<string, string> = { train: "Training", eval: "Scoring", sample: "Practice attempts", mine: "Making tasks",
   generate: "Making practice bugs", prove: "Checking tasks in Docker", import: "Importing sessions", rewrite: "Rewriting tasks" };
 
-/** One chat, live: the panel beside its conversation. Read top to bottom: what is happening, what waits on you, the
- *  current answer (the agent's main page), the evidence the app measures itself, what comes next, then the detail. */
+/** The jobs that ended, newest first, split into the few to show and the rest. A subagent's own job (a review, a
+ *  search) is shown only when it failed or nothing else ran: it must not push a run's result out of sight. */
+function endedJobs(jobs: Job[]): { shown: Job[]; rest: Job[] } {
+  const ended = jobs.filter((j) => j.state !== "running").sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0));
+  const work = ended.filter((j) => j.kind !== "subagent" || j.state === "failed");
+  const shown = (work.length ? work : ended).slice(0, 3);
+  return { shown, rest: ended.filter((j) => !shown.includes(j)) };
+}
+
+/** One chat, live: the panel beside its conversation. Every fact here (the plan, what runs, how it ended, whether it
+ *  still moves) is the app's own record, in an order the app decides, so it is right even when the agent writes
+ *  nothing. Top to bottom: what waits on you, what is happening, how the latest jobs ended, then the agent's notes. */
 export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) {
   const { jobs, busy, open, asks: all, artifacts, sessions } = useApp();
   const { steps, finish } = useSteps(sid);
@@ -116,9 +126,10 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
     perms: all.permissions.filter((p) => p.session_id === sid),
   };
   const pages = open.filter((a) => a.session_id === sid);
-  const mine = jobs.filter((j) => j.session_id === sid);
+  const own = new Set([sid, ...sessions.filter((s) => s.parent_id === sid).map((s) => s.id)]); // its subagents' jobs too
+  const mine = jobs.filter((j) => j.session_id && own.has(j.session_id));
   const running = mine.filter((j) => j.state === "running");
-  const done = mine.filter((j) => j.state !== "running").sort((a, b) => (b.time?.ended || 0) - (a.time?.ended || 0)).slice(0, 3);
+  const { shown: done, rest: earlierJobs } = endedJobs(mine);
   const { plan } = usePlan(sid);
   const agent = busy[sid] ?? sessions.find((s) => s.id === sid)?.status;
   const working = !!agent && agent !== "idle" && agent !== "waiting";
@@ -136,7 +147,7 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
   const finished = stations.length > 0 && at < 0 && !stations.some((x) => x.state === "todo");
 
   const root = useRef<HTMLDivElement>(null);
-  const { main, earlier } = livePages(artifacts, sid);
+  const { main, recipe, earlier } = livePages(artifacts, sid);
   const doc = useHeldDoc(main, root);
   const head = useRef<HTMLHeadingElement>(null);
   const showNew = () => { // the newest version, and the reader taken to its headline
@@ -182,12 +193,18 @@ export function ChatLive({ sid, onPlan }: { sid: string; onPlan?: () => void }) 
         {running.map((j) => <LiveRun key={j.id} job={j} />)}
       </section>}
       {mine.length > 0 && <LiveLog jobs={mine}><ThisRun sid={sid} /></LiveLog>}
-      {doc.shown && <LiveDocument shown={doc.shown} headRef={head}
-        folded={doc.shown.kind === "recipe_design" && running.length > 0} />}
-      {!firstApproval && done.length > 0 && <section className="live-results">
+      {done.length > 0 && <section className="live-results" aria-label="Results">
         <h3 className="live-k">{finished ? "Results" : "Latest results"}</h3>
         {done.map((j) => <ResultRow key={j.id} job={j} />)}
+        {earlierJobs.length > 0 && <details className="live-older">
+          <summary>{earlierJobs.length} earlier{failures(earlierJobs)}</summary>
+          {earlierJobs.map((j) => <ResultRow key={j.id} job={j} />)}
+        </details>}
       </section>}
+      {doc.shown && <LiveDocument shown={doc.shown} headRef={head} inUse
+        behind={doc.shown.kind === "recipe_design" ? 0 : endedAfter(mine, doc.shown.created)}
+        folded={doc.shown.kind === "recipe_design" && running.length > 0} />}
+      {recipe && <LiveDocument shown={recipe} folded inUse={running.length > 0} />}
       {(!working || waiting || pendingPlan || running.length > 0) && recent.length > 0 && <Activity steps={recent} />}
       {empty && <p className="live-empty">No activity yet.</p>}
       <EarlierPages pages={earlier} />
@@ -242,6 +259,25 @@ function PlanMap({ stations, active, onPlan }: { stations: PlanNode[]; active: n
 
 const STATION_WORD: Record<Station["state"], string> = { done: "done", failed: "failed", running: "running", todo: "planned", skipped: "dropped" };
 
+const failures = (jobs: Job[]) => {
+  const n = jobs.filter((j) => j.state === "failed").length;
+  return n ? ` · ${n} failed` : "";
+};
+
+/** How many runs ended after a page was written (a subagent's job is not news the page has to carry). */
+function endedAfter(jobs: Job[], written: string): number {
+  const at = Date.parse(written) / 1000;
+  return at ? jobs.filter((j) => j.kind !== "subagent" && j.state !== "running" && (j.time?.ended || 0) > at).length : 0;
+}
+
+/** What a finished job came to. One that stopped partway says so before what it had measured by then. */
+function outcomeOf(j: Job, m: ReturnType<typeof measured>): string {
+  const cut = j.state === "failed" ? "failed" : j.state === "cancelled" ? "stopped" : null;
+  if (m && m.graded) return `${cut ? `${cut} partway · ` : ""}${m.passed} of ${m.graded} passed`;
+  if (cut) return cut === "failed" && (j.kind === "eval" || j.kind === "sample") ? "failed before measuring anything" : cut;
+  return j.kind === "train" ? "training finished" : "finished";
+}
+
 /** One finished job: a mark for how it ended, what it measured, and a link to its log. */
 function ResultRow({ job: j }: { job: Job }) {
   const m = measured(j);
@@ -254,7 +290,7 @@ function ResultRow({ job: j }: { job: Job }) {
     <a className="live-result" href={`#/jobs/${j.id}`}>
       <span className={`res-dot st-${mark}`} aria-hidden="true">{mark === "failed" ? "✕" : mark === "skipped" ? "–" : "✓"}</span>
       <div><b>{j.title}</b>
-        <span>{m && m.graded ? `${m.passed} of ${m.graded} passed` : j.state === "failed" ? "failed before measuring anything" : j.state === "cancelled" ? "cancelled" : j.kind === "train" ? "training finished" : "finished"}
+        <span>{outcomeOf(j, m)}
           {j.time?.ended ? ` · ${ago(j.time.ended)}` : ""}{rel && <span className={rel.warn ? "live-rel warn" : "live-rel"}> · {rel.text}</span>}</span>
         {j.state === "failed" && j.error && <span className="live-err">{j.error.slice(0, 200)}</span>}</div>
       {pct !== null && <span className="live-meter" aria-hidden="true"><i style={{ width: `${Math.max(pct * 100, 3)}%` }} /></span>}

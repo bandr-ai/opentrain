@@ -34,7 +34,7 @@ export function usePlan(sid: string) {
       if (!e.type.startsWith("job.")) return false;
       return e.type === "job.created" || jobIds.current.has(e.data?.id) || e.data?.session_id === sid;
     },
-    poll: live ? 4000 : false,
+    poll: live ? 4000 : 15_000, // a plan that starts waiting shows even if its event was missed
   });
   const plan = res.data !== undefined ? res.data : plans[sid];
   const running = !!plan?.steps.some((s) => ACTIVE.has(s.state));

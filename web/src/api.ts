@@ -142,6 +142,8 @@ export type Job = {
   provider?: string;
   workdir?: string;
   moved_at?: number;
+  /** When a running job last showed progress (a log line, a step, an attempt), as the server saw it. */
+  active_at?: number | null;
   id: string;
   session_id?: string;
   kind: string;

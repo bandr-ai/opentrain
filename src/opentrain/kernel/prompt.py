@@ -204,7 +204,9 @@ with their evidence; `recipe design` with `tried` designs again knowing what ran
 ARTIFACTS = """# Artifacts lead the work
 
 Each step ends in a page beside the chat, in the tab it belongs to (`tab`: live, data, metrics, runs), kept \
-current rather than made anew. After making one, write at most two lines: the fact that matters most and what \
+current rather than made anew. Live already shows the plan, jobs, progress, failures, scores and cost from \
+OpenTrain's own records: a `live` page says what those mean, why you chose this and what you learned, not where \
+things stand. After making one, write at most two lines: the fact that matters most and what \
 you do next.
 
 - after importing data: `data card`;

@@ -6,6 +6,18 @@ says so here.
 
 ## [Unreleased]
 
+### Live is right even when the agent writes nothing
+- What Live says about the work (what runs, what failed, how each job ended) comes from OpenTrain's own records, in
+  an order the app decides: what waits on you, what runs, the latest results, then the agent's notes. Before, the
+  agent's page sat above the results, and any page saved to Live took its place: filing the recipe again hid the notes.
+- The agent's page says when results came in after it was written.
+- Every kind of running job says when it has shown no new progress for five minutes (`active_at` on `/api/job`), and
+  when the page is reconnecting. Before, only sampling and scoring jobs did.
+- Jobs, plans, questions and who is working are read again every few seconds, not only on an event, so a missed
+  event or a failed request no longer leaves Live showing old work.
+- A job that failed partway says so next to what it had measured. Older results fold under the latest three, with how
+  many failed; a review by a subagent no longer pushes a result out. Jobs a subagent started show in its chat's Live.
+
 ### Training runs on the built-in trainer by default
 - A plan step that trains with a script is planned as a `run dataset` step when the built-in trainer has its method,
   and the agent is told. `script_why` on the step (what the trainer cannot do) keeps the script. Before, a note about
