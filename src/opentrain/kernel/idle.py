@@ -24,8 +24,10 @@ def idle_turns(project: Any, sid: str) -> int:
 
 def status(project: Any, sid: str) -> str:
     """The limit as the state line shows it: empty until a turn without progress has happened."""
+    from opentrain.kernel import autonomy
+
     idle = idle_turns(project, sid)
-    if not idle:
+    if not idle or autonomy.timed(project, sid):  # a timed run waits for nobody: it is woken again after a pause
         return ""
     return (f"{idle} of {IDLE_TURNS} turns in a row started without the person and changed nothing "
             "(at the limit the chat waits for them)")

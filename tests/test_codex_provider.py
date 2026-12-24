@@ -150,7 +150,7 @@ def test_a_turn_stopped_before_codex_answered_is_sent_again(live, tmp_path, monk
     chat.post("interrupt", {})
     mode("hang")
     n = len(prompts())
-    chat.post("prompt", {"text": "go on"}, wait=False)
+    chat.post("prompt", {"text": "second note"}, wait=False)
     _until(lambda: len(prompts()) > n)
     chat.post("interrupt", {})
     n = len(prompts())
@@ -158,7 +158,7 @@ def test_a_turn_stopped_before_codex_answered_is_sent_again(live, tmp_path, monk
     chat.post("prompt", {"text": "well?"})
     first = prompts()[n]["prompt"]
     assert first.startswith("# Autonomous mode") and "5 hours" in first
-    assert first.index("use the small model") < first.index("go on") < first.index("well?")
+    assert first.index("use the small model") < first.index("second note") < first.index("well?")
     assert not any("use the small model" in p["prompt"] for p in prompts()[n + 1:])
 
 

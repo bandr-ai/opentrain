@@ -126,6 +126,7 @@ async def interrupt(request: web.Request):
     runner, sid = _runner(request), request.match_info["sid"]
     if b.get("stop_subagents"):
         return ok(await runner.stop(sid, end_autonomous_run=bool(b.get("end_autonomous_run"))))
+    runner.hold(sid)
     return ok({"interrupted": await runner.interrupt(sid)})
 
 

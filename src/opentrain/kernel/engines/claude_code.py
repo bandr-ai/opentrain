@@ -76,14 +76,16 @@ class ClaudeCodeProvider:
         return str(path)
 
     def _prompt(self, runner: Runner, sid: str, seen: set[str]) -> tuple[str, list[str]]:
-        parts, ids, answered = [], [], False
+        new, ids, answered = [], [], False
         for m in runner.project.messages(sid):
             if m["role"] == "assistant" and m.get("agent") != "system" and m["parts"]:
                 answered = True
             if m["role"] in ("user", "synthetic") and m["id"] not in seen and not m.get("answered_in_turn"):
                 text = "\n".join(p.get("text", "") for p in m["parts"] if p["type"] == "text")
-                parts.append(f"<system-reminder>\n{text}\n</system-reminder>" if m["role"] == "synthetic" else text)
+                new.append(f"<system-reminder>\n{text}\n</system-reminder>" if m["role"] == "synthetic" else text)
                 ids.append(m["id"])
+        # the same reminder again and again, from turns that failed before it was read, is said once
+        parts = [t for i, t in enumerate(new) if not (t.startswith("<system-reminder>") and t in new[i + 1:])]
         if answered and not seen and len(parts) > 1:  # an engine new to the chat, or a new thread for a lost one
             parts.insert(0, f"<system-reminder>\n{EARLIER}\n</system-reminder>")
         return "\n\n".join(parts) or "Continue.", ids

@@ -62,6 +62,7 @@ if mode == "gone":
     say(type="result", subtype="error_during_execution", is_error=True, total_cost_usd=0, errors=["No conversation found with session ID: x"])
     sys.exit(1)
 say(type="stream_event", event={{"type": "message_start"}})
+say(type="stream_event", event={{"type": "content_block_delta", "delta": {{"type": "text_delta", "text": "Noted."}}}})
 say(type="result", subtype="success", usage={{}}, total_cost_usd=0.1, result="The log says: No conversation found")
 """)
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -93,6 +94,6 @@ say(type="result", subtype="success", usage={{}}, total_cost_usd=0.1, result="Th
     from opentrain.kernel.engines.claude_code import EARLIER
 
     assert EARLIER in healed["prompt"] and EARLIER not in again["prompt"] and EARLIER not in after["prompt"]
-    c.post(f"/api/session/{sid}/prompt", {"text": "long " * 40_000})  # over what Linux takes as one argument
+    c.post(f"/api/session/{sid}/prompt", {"text": "long," * 40_000})  # over what Linux takes as one argument
     c.post(f"/api/session/{sid}/wait", {"timeout": 20})
-    assert json.loads(log.read_text().splitlines()[-1])["prompt"].count("long ") == 40_000
+    assert json.loads(log.read_text().splitlines()[-1])["prompt"].count("long,") == 40_000
