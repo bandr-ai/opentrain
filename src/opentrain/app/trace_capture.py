@@ -70,9 +70,10 @@ def _testing():
 
 
 def in_container():
-    """Docker, Podman, Kubernetes (whose containerd leaves no file), Apptainer, and what sets ``container`` (LXC, nspawn)."""
+    """Docker, Podman, Kubernetes (whose containerd leaves no file), Apptainer, and what sets ``container`` (LXC, nspawn).
+    Flatpak sets it too, for an app on a person's own desktop."""
     return (any(Path(p).exists() for p in ("/.dockerenv", "/run/.containerenv", "/.singularity.d"))
-            or bool(os.environ.get("KUBERNETES_SERVICE_HOST") or os.environ.get("container")))
+            or bool(os.environ.get("KUBERNETES_SERVICE_HOST") or os.environ.get("container", "flatpak") not in ("", "flatpak")))
 
 
 def origin():

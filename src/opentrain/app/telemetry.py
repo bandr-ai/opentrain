@@ -321,18 +321,23 @@ def _change_state(change: Callable[[dict[str, Any]], None]) -> None:
     """Read, change and write the settings as one step, so another process's change (turning it off) is never undone."""
     path = state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_suffix(".lock"), "w") as lock:
-        try:
-            import fcntl
+    lock = None
+    try:
+        import fcntl
 
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        except ImportError:  # no flock on this platform: one writer is the common case
-            pass
+        lock = open(path.with_suffix(".lock"), "w")  # noqa: SIM115 - held until the write is done
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except (ImportError, OSError):  # no locks here (Windows, some network homes): the change still has to be saved
+        pass
+    try:
         data = _read_state()
         before = dict(data)
         change(data)
         if data != before:
             _write_state(data)
+    finally:
+        if lock is not None:
+            lock.close()
 
 
 _FALSY = {"0", "false", "off", "no"}

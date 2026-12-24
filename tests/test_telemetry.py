@@ -349,5 +349,18 @@ def test_a_container_without_a_marker_file_is_still_a_container(monkeypatch, sig
     monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
     monkeypatch.delenv("container", raising=False)
     assert not trace_capture.in_container()
+    monkeypatch.setenv("container", "flatpak")
+    assert not trace_capture.in_container()
     monkeypatch.setenv(sign, "1")
     assert trace_capture.in_container()
+
+
+def test_it_can_be_turned_off_where_files_cannot_be_locked(sent, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+
+    def no_locks(*_):
+        raise OSError("No locks available")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    telemetry.set_enabled(False)
+    assert not telemetry.enabled() and telemetry._read_state()["enabled"] is False
