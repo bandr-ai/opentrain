@@ -6,6 +6,12 @@ says so here.
 
 ## [Unreleased]
 
+### `research map`: how others do it, from sources that were opened
+- An open question ("how are people doing this", "what exists") can start an explorer in the background. It comes back
+  as a table: each approach, its model and what that was trained on, how it works, what was measured, and the links it
+  opened. An approach with no opened link is refused.
+- A `recipe design` in the same chat starts from the map. The `OPENTRAIN_EXPLORE` switch, off by default, is gone.
+
 ### Research shows everything it finds, and reads pages whole
 - A search listed 10 leads and only counted the rest (often 150 or more). Every other lead now comes in one line under
   `more_leads`, by source, with its stars or likes and its link. The lead of a `recipe design` gets them too.

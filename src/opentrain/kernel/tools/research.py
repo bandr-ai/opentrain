@@ -116,8 +116,9 @@ def noting(fn, kind: str | None = None):
 
 
 TEAM = ("a recommendation (which method, model, data or recipe) comes from `recipe design`: a lead plans the "
-        "questions, researchers read in parallel and a review checks each claim against a page they opened. This "
-        "read checks one fact.")
+        "questions, researchers read in parallel and a review checks each claim against a page they opened. How "
+        "others do something, compared, comes from `research map`: an explorer opens the sources. This read checks one "
+        "fact.")
 """Said with the main agent's own reads in a chat with no recipe yet, so research asked for as research goes to the
 team and not to one agent's searches."""
 
