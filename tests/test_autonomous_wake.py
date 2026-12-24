@@ -680,6 +680,44 @@ def test_a_final_report_is_not_asked_for_without_end_nor_before_the_persons_mess
     assert "auto_reporting" not in p.session(sid)["metadata"] and not _cards(p, sid)
 
 
+def test_the_persons_stop_ends_the_wait_for_a_final_report(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,) * 4)
+    for name, body in (("w75", {"stop_subagents": True}), ("w76", {})):
+        c, p, sid, down, said = _engine(monkeypatch, live, name, **_timed())
+        _run(c, sid, "go")
+        down[0] = True
+        _cut(c, p, sid)
+        n = len(said)
+        c.post(f"/api/session/{sid}/interrupt", body)
+        _sweep(c, p, sid)
+        assert len(said) == n and "auto_reporting" not in p.session(sid)["metadata"]
+
+
+def test_a_report_whose_turn_crashed_with_a_jobs_result_waiting_is_still_written(live, monkeypatch):
+    """The result left in the inbox kept the watch from ever asking again, and `opentrain run` from returning."""
+    from types import SimpleNamespace
+
+    from opentrain.kernel import engines
+
+    c, p, sid, _, said = _engine(monkeypatch, live, "w77", **_timed())
+    _run(c, sid, "go")
+    answer, crashed = engines.get("x").run_turn, []
+
+    async def crash_once(runner, turn, agent, ref):
+        if not crashed:
+            crashed.append(runner.prompt(sid, "Job x stopped.", delivery="queue", synthetic=True, job_news=True))
+            raise RuntimeError("the engine died")
+        await answer(runner, turn, agent, ref)
+
+    monkeypatch.setattr(engines, "get", lambda ref: SimpleNamespace(kind="agent", run_turn=crash_once))
+    _cut(c, p, sid)
+    assert crashed and not _cards(p, sid)
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,) * 4)
+    _sweep(c, p, sid)
+    assert len(_cards(p, sid)) == 1 and "auto_reporting" not in p.session(sid)["metadata"]
+    assert _synthetic(c, sid)[-2:] == ["Job x stopped.", autonomy.REPORT_AGAIN]
+
+
 def test_the_final_report_is_the_last_word_though_the_persons_plan_has_steps_left(live, monkeypatch):
     from opentrain.kernel.plan import approve, set_plan
 

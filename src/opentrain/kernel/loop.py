@@ -963,9 +963,10 @@ class Runner:
 
     def hold(self, sid: str) -> None:
         """The person stopped the chat: a timed run is not woken or reminded until they write or turn the mode on
-        again. A job's result is still handed over, in one turn."""
+        again. A job's result is still handed over, in one turn. A final report still owed is not asked for any more."""
         from opentrain.kernel import autonomy
 
+        self.store.update("session", sid, {"metadata": {"auto_reporting": None, "auto_report_tries": None}})
         if autonomy.is_on(self.project, sid):
             self.store.update("session", sid, {"metadata": {"auto_held": True}})
 
@@ -1133,13 +1134,14 @@ class Runner:
                 "minutes": meta.get("auto_minutes"), "scores": _recorded_scores(self.project, sid)}})
 
     def _report_again(self, sid: str, now: float) -> None:
-        """Ask again for a final report its engine failed to write, after a pause."""
+        """Ask again for a final report its engine failed to write, after a pause, with whatever the turn that
+        crashed left in the inbox."""
         from opentrain.kernel import autonomy
 
         tries = int((self.project.session(sid).get("metadata") or {}).get("auto_report_tries") or 0)
         last = next(iter(self.store.find("message", session_id=sid, newest_first=True, limit=1)), None) or {}
         at = (last.get("time") or {}).get("completed") or (last.get("time") or {}).get("created") or now
-        if not tries or self.busy(sid) or self._pending(sid) or now - float(at) < autonomy.TIMED_PAUSES[tries - 1]:
+        if not tries or self.busy(sid) or now - float(at) < autonomy.TIMED_PAUSES[tries - 1]:
             return
         self.store.update("session", sid, {"metadata": {"idle_turns": 0}})
         self.prompt(sid, autonomy.REPORT_AGAIN, delivery="queue", synthetic=True, hidden=True)

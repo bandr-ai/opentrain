@@ -109,7 +109,7 @@ def cmd_run(a: argparse.Namespace) -> int:
                     _show_proposal(c, sid, d, interactive)
                 elif t == "proposal.updated" and not a.json and d.get("status") in ("approved", "skipped", "changed"):
                     print(f"  → {d['status']}" + (f": {d['message']}" if d.get("message") else ""), file=sys.stderr)
-                elif t == "message.updated" and d.get("error"):
+                elif t == "message.updated" and d.get("error") and d.get("finish") != "interrupted":
                     errors.append(str(d["error"]))
                 elif t in ("job.created", "job.updated") and not a.json:
                     _show_job(d, shown_jobs)
@@ -134,6 +134,8 @@ def cmd_run(a: argparse.Namespace) -> int:
                             if errors:  # an engine that is down (a wrong key, a usage limit): theirs to fix
                                 print(f"\n  {errors[-1]}", file=sys.stderr)
                             print(("\n  … waiting for the job; the agent continues when it ends " if working else
+                                   "\n  … the time is up; waiting for the final report "
+                                   if (chat.get("metadata") or {}).get("auto_reporting") else
                                    "\n  … the run has time left; the agent is woken again after a pause ")
                                   + ("(ctrl+c ends the autonomous run and its jobs)" if a.autonomous or on
                                      else "(ctrl+c to leave it running)"), file=sys.stderr)

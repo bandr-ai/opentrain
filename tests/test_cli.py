@@ -146,6 +146,7 @@ def test_run_waits_for_the_final_report_of_an_agent_busy_at_the_limit(live, monk
     ScriptedProvider.register("cli8", [[{"tool": "shell", "input": {"command": "sleep 30"}}], ["The final report."]])
     r = _run(live, "run", "--autonomous", "--minutes", "0.05", "--model", "scripted/cli8", "go")
     assert r.returncode == 0 and "The final report." in r.stdout, r.stderr
+    assert "interrupted by the user" not in r.stderr
 
 
 def test_first_run_checks_require_only_the_agents_model(tmp_path, monkeypatch):
