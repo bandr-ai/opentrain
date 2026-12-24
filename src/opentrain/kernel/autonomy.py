@@ -77,6 +77,9 @@ REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are of
           "**Spent:** {spent}\n"
           "**Next:** the one thing you would do next with more time\n"
           "You may add a few short lines after them.")
+REPORT_AGAIN = ("The server restarted before your final report was written. The time is up and tools are off: write "
+                "the whole report now, from what you already have, as the lines Best, Scores, Targets, Stopped, Spent "
+                "and Next.")
 WORK_NUDGE = "Run still open: {room}.{buys}{rule}{ship}{next}{end}"
 WORK_NUDGE_END = " If you judge nothing left is worth running, end the run with `plan end` and your reason."
 WORK_REPORT = "\nThe work list, from the record (show it in the report as it stands):\n{lines}"

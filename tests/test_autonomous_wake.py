@@ -617,6 +617,41 @@ def test_a_final_report_that_never_came_leaves_a_normal_chat(live, monkeypatch, 
     assert ran and "auto_reporting" not in p.session(s["id"])["metadata"]
 
 
+def test_a_restart_during_the_final_report_asks_for_it_again(live, monkeypatch):
+    """The request was already handed over and the mode already off, so nothing woke the chat after the restart."""
+    c, s = _session(live, "w61", [], **_timed())
+    p, tools_off = live.hub.project(live.proj), []
+
+    async def run_turn(runner, turn, agent, ref):
+        tools_off.append(bool(p.session(s["id"])["metadata"].get("auto_reporting")))
+        turn.message_id = runner.store.create("message", {"session_id": s["id"], "role": "assistant",
+                                                          "time": {"created": time.time()}})["id"]
+
+    _agent_engine(monkeypatch, run_turn)
+    p.store.update("session", s["id"], {"metadata": {"autonomous": False, "auto_cut": True, "auto_reporting": True}})
+    p.services["runner"]._resume([s["id"]])
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    assert tools_off == [True] and "auto_reporting" not in p.session(s["id"])["metadata"]
+    assert any(m.get("auto_report") for m in p.store.find("message", session_id=s["id"]))
+    p.services["runner"]._resume([])  # written now: the next restart asks for nothing
+    assert not p.services["runner"]._pending(s["id"]) and len(tools_off) == 1
+
+
+def test_a_restart_while_a_timed_run_was_being_stopped_stops_it_again(live, monkeypatch):
+    """Marked as stopped, but its mode still on: the watch skipped it and it ran on past its time."""
+    c, s = _session(live, "w62", [], **_timed())
+    p, ran = live.hub.project(live.proj), []
+
+    async def run_turn(runner, turn, agent, ref):
+        ran.append(1)
+
+    _agent_engine(monkeypatch, run_turn)
+    p.store.update("session", s["id"], {"metadata": {"auto_until": 1.0, "auto_cut": True}})
+    p.services["runner"]._resume([])
+    _sweep(c, p, s["id"])
+    assert ran and p.session(s["id"])["metadata"]["autonomous"] is False
+
+
 def test_writing_resumes_a_run_the_person_had_ended(live, monkeypatch):
     monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
     turns = [[{"tool": "plan_end", "input": {"reason": "they said to hold", "person_asked": True}}], ["Holding."]]
