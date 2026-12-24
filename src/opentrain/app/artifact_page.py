@@ -353,7 +353,8 @@ def _bar_svg(series: list[dict[str, Any]], unit: str, title: str, b: dict[str, A
     band = (W - ML - MR) / max(len(cats), 1)
     # bars stay thin and the band's leftover is air: a few categories do not become slabs
     bw = min((band * 0.72) / max(len(series), 1), 36.0)
-    hl = {str(h) for h in b.get("highlight") or []}  # the categories the chart is about; the rest recede
+    lit = b.get("highlight")
+    hl = {str(h) for h in (lit if isinstance(lit, list) else [] if lit is None else [lit])}  # the categories the chart is about; the rest recede
     labelled = bw >= 14
     for ci, c in enumerate(cats):
         x0 = ML + ci * band + (band - bw * len(series)) / 2
@@ -480,7 +481,7 @@ def block(b: dict[str, Any]) -> str:
         groups: list[list[str]] = []
         previous = None
         for i, st in enumerate(steps):
-            given = st.get("state") in labels
+            given = str(st.get("state")) in labels
             state = st["state"] if given else "todo"
             group = st.get("parallel_group")
             if not isinstance(group, str) or not group.strip() or group != previous:
@@ -493,12 +494,12 @@ def block(b: dict[str, Any]) -> str:
                 + (f'<span class="fs-note">{inline(st["note"])}</span>' if st.get("note") else "") + "</div>")
         stages = []
         for group_boxes in groups:
-            together = "Planned in parallel" if any(st.get("state") in labels for st in steps) else "Side by side"
+            together = "Planned in parallel" if any(str(st.get("state")) in labels for st in steps) else "Side by side"
             caption = f'<span class="flow-caption">{together}</span>' if len(group_boxes) > 1 else ""
             stages.append(f'<li class="flow-stage">{caption}<div class="flow-row">{"".join(group_boxes)}</div></li>')
         # steps with a state are work (a plan); without one, parts of something (files, a pipeline): no status
         caption = '<p class="flow-caption">Workflow snapshot · status at time of writing</p>' \
-            if any(st.get("state") in labels for st in steps) else ""
+            if any(str(st.get("state")) in labels for st in steps) else ""
         return f'<section>{head}{caption}<ol class="flow">{"".join(stages)}</ol></section>'
     if t == "funnel":
         items = [x for x in b.get("items") or [] if isinstance(x, dict)]

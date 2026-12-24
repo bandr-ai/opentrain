@@ -102,7 +102,7 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     await panel.getByText("Planned in parallel · compare").first().waitFor();
     // A project trace can be eligible without belonging to a built training set.
     await page.route("**/api/session/*/data", route => route.fulfill({ json: {
-      chat: {started:true}, tasks:{training:1, sealed:0, items:[], repos:[]},
+      chat: {started:true}, tasks:{training:0, sealed:0, items:[], repos:[]},
       datasets:[], training_set:null, traces:{imported:2},
     }}));
     await page.route("**/api/traces/examples", route => route.fulfill({ json: {

@@ -265,6 +265,16 @@ async def proposals(request: web.Request):
     return ok(project_of(request).services["proposals"].pending(request.query.get("session")))
 
 
+def _chat_of(p: Any, sid: Any) -> Any:
+    """The chat a session's work shows in: itself, or the chat that started this subagent."""
+    from opentrain.kernel.plan import root_session
+
+    try:
+        return root_session(p, sid) if sid else sid
+    except KeyError:
+        return sid
+
+
 @routes.get("/api/job")
 async def jobs(request: web.Request):
     from opentrain.kernel.jobs import with_release
@@ -274,7 +284,9 @@ async def jobs(request: web.Request):
     svc = p.services["jobs"]
     found = svc.list(request.query.get("session"), active=request.query.get("active") == "1")
     found = [with_release(p, j) for j in found]  # the backend's own record: a release lands after the job ends
-    return ok([{**j, **job_evidence(j), "active_at": svc.active_at(j)} for j in found])
+    chat = {sid: _chat_of(p, sid) for sid in {j.get("session_id") for j in found}}
+    return ok([{**j, **job_evidence(j), "active_at": svc.active_at(j),
+                "chat_id": chat[j.get("session_id")]} for j in found])
 
 
 @routes.get("/api/experiments")
@@ -605,10 +617,15 @@ async def session_autonomous(request: web.Request):
 @routes.get("/api/plan")
 async def plans(request: web.Request):
     """Every chat's plan, live, keyed by chat: what waits on the person shows wherever they are."""
-    from opentrain.kernel.plan import show
+    from opentrain.kernel.plan import active_jobs, show
 
     p = project_of(request)
-    return ok({rec["session_id"]: show(p, rec["session_id"]) for rec in p.store.find("plan")})
+
+    def read() -> dict[str, Any]:
+        active = active_jobs(p)
+        return {rec["session_id"]: show(p, rec["session_id"], active) for rec in p.store.find("plan")}
+
+    return ok(await asyncio.to_thread(read))
 
 
 # ------------------------------------------------------------------ a chat's data, scores and runs

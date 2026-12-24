@@ -54,6 +54,12 @@ test("a failure stays until its own step works, or the plan drops the step", () 
   assert.deepEqual(live.openFailures([...jobs, job("z", "sample", "succeeded", 5, 6, "a")], rerun), []);
 });
 
+test("a step that kept failing is one failure, its latest", () => {
+  const jobs = [job("t1", "train", "failed", 1, 2, "t"), job("t2", "train", "failed", 3, 4, "t"), job("t3", "train", "failed", 5, 6, "t")];
+  const plan = { steps: [{ id: "t", state: "failed", job_id: "t3", all_runs: jobs.map((j) => ({ job_id: j.id })) }] };
+  assert.deepEqual(live.openFailures(jobs, plan).map((j) => j.id), ["t3"]);
+});
+
 test("subagents and stopped jobs never take the screen as failures", () => {
   const jobs = [job("r", "subagent", "failed", 1, 9), job("c", "sample", "cancelled", 1, 3)];
   assert.deepEqual(live.openFailures(jobs), []);

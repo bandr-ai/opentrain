@@ -153,3 +153,11 @@ def test_a_word_unit_is_said_once_and_a_symbol_rides_on_each_number():
     assert "72rows" not in words and ">rows<" in words  # named once, on the axis
     pct = ap.chart_svg({"kind": "bar", "unit": "%", "series": [{"name": "n", "points": [["a", 40]]}]})
     assert ">40%<" in pct
+
+
+def test_a_page_with_a_wrong_kind_of_value_still_draws():
+    chart = {"type": "chart", "kind": "bar", "series": [{"name": "a", "points": [["x", 1], ["y", 2]]}]}
+    for odd in (True, 3, "x", {"x": 1}, None):
+        assert "<svg" in ap.block({**chart, "highlight": odd})
+    for odd in (["done"], {"is": "done"}, 1):
+        assert "Train" in ap.block({"type": "flow", "steps": [{"label": "Train", "state": odd}, {"label": "Score"}]})

@@ -48,14 +48,14 @@ class World:
         steps = [{k: s[k] for k in ("id", "kind", "label", "smoke")} for s in keep] + new
         rec = plan._record(self.p, "ses")
         over = rec is not None and plan.finished_at(self.p, rec) is not None
-        before = {i: self.expected(i) for i in self.steps}
+        before = {i: self.good_run(i) for i in self.steps}
         plan.set_plan(self.p, "ses", "r", steps, goal="g")
         rec = plan._record(self.p, "ses")
         self.steps = {s["id"]: {**s, "skipped": False, "about": next(x for x in rec["steps"] if x["id"] == s["id"]).get("about")}
                       for s in steps}
         self.approved = False
         for i, j in self.jobs.items():  # a finished plan's jobs, and runs that came to nothing, are history
-            stands = j["step"] in self.steps and not over and (j["state"] == "running" or before.get(j["step"]) == ("succeeded", i))
+            stands = j["step"] in self.steps and not over and (j["state"] == "running" or before.get(j["step"]) == i)
             j["step"] = j["step"] if stands else None
         self.log.append(f"revise {[s['id'] for s in steps]} over={over}")
 
@@ -104,7 +104,8 @@ class World:
             assert on == step["id"], f"{job} named {step['id']} but is on {on}"
         self.jobs[job] = {"state": "running", "at": self.clock, "step": on, "kind": kind, "smoke": smoke}
         if not named and on is None and row:
-            assert "plan file" in plan.filed(self.p, "ses", job, False)
+            could = job in [j["job_id"] for j in plan.unfiled(self.p, "ses")]  # asked only when a step could be meant
+            assert ("plan file" in plan.filed(self.p, "ses", job, False)) == could
         self.log.append(f"start {job} {kind}{' smoke' if smoke else ''} named={step['id'] if named else None} on={on}")
 
     def background(self):
@@ -144,6 +145,13 @@ class World:
     # ---- the account kept apart, and the checks
     def where(self, job):
         return next((s["id"] for s in plan.show(self.p, "ses")["steps"] if job in [r["job_id"] for r in s.get("all_runs") or []]), None)
+
+    def good_run(self, step):
+        """The run a revised plan keeps for a step: the latest that worked, whatever failed after it."""
+        s = self.steps[step]
+        good = [(j["at"], i) for i, j in self.jobs.items() if j["step"] == step and j["state"] == "succeeded"
+                and j["kind"] == s["kind"] and j["smoke"] == s["smoke"]]
+        return max(good)[1] if good and not s["skipped"] else None
 
     def expected(self, step):
         """(state, job) of a step, worked out from the account alone."""

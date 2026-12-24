@@ -352,3 +352,22 @@ test("the agent's notes keep their place when the recipe is saved again, and say
   await live.getByRole("article", { name: "Why this model" }).getByText("Written before the latest result.").waitFor();
   await p.close();
 });
+
+test("a runs page has its place in Live before any job ran, and a subagent's job shows in the chat that started it", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Runs page" });
+  const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 950 } });
+  let jobs = [];
+  await p.route("**/api/job", r => r.fulfill({ json: jobs }));
+  await p.route("**/api/artifacts", r => r.fulfill({ json: [{ id: "sweep", session_id: s.id, tab: "runs", title: "Sweep so far",
+    version: 1, kind: "report", links: [], blocks: [], created: new Date().toISOString() }] }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  const runs = p.locator("#live-runs");
+  await runs.waitFor({ timeout: 5000 });
+  assert.match(await runs.innerText(), /Sweep so far/);
+  await p.evaluate(() => window.dispatchEvent(new CustomEvent("opentrain:open-live", { detail: "sweep" })));
+  await until(async () => (await runs.getAttribute("open")) === "");
+  jobs = [{ id: "sub", session_id: "ses_helper", chat_id: s.id, title: "Helper's run", kind: "command", state: "running",
+    time: { started: Date.now() / 1000 } }];
+  await p.getByRole("region", { name: "Current work" }).getByText("Helper's run").waitFor({ timeout: 25000 });
+  await p.close();
+});

@@ -259,6 +259,8 @@ def plan_file(ctx: ToolContext, job: str, step: str) -> Any:
         on = refile(ctx.project, ctx.session_id, job, step)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
+    if on["id"] == "none":
+        return f"{job} is on no step of the plan."
     now = next(s for s in show(ctx.project, ctx.session_id)["steps"] if s["id"] == on["id"])
     return f"{job} is on step {on['id']} ({on['label']}), which is now {now['state']}."
 
@@ -2766,7 +2768,7 @@ def tools() -> list[Tool]:
         T("plan_file", "Put a job of this chat on the plan step it is for, running or ended: when it is on no step yet, or on "
           "the wrong one. The board and the plan follow at once. Naming the step as you start a job (`item: <step id>`) "
           "makes this unnecessary.",
-          S({"job": {"type": "string"}, "step": {"type": "string", "description": "the step's id, from `plan show`"}},
+          S({"job": {"type": "string"}, "step": {"type": "string", "description": "the step's id, from `plan show`; none when it is for no step"}},
             ["job", "step"]), plan_file, changes_state=True),
         T("plan_end", "End this run yourself, with `reason`: what you judged from the evidence (in your own words). "
           "OpenTrain stops waking you after the plan is done; a job you start later reopens the run. A reply in words "

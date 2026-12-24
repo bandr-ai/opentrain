@@ -450,3 +450,63 @@ def test_a_revised_plan_keeps_what_a_rerun_came_to(tmp_path):
     plan.set_plan(p, "ses_a", "r", [{"id": "s1", "kind": "command", "label": "Screen"}, {"id": "s2", "kind": "command", "label": "Score"},
                                     {"id": "s3", "kind": "train", "label": "Train"}])
     assert _states(p) == {"s1": "succeeded", "s2": "running", "s3": "planned"}
+
+
+def test_a_revised_plan_keeps_running_work_without_its_old_price_or_approval(tmp_path):
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "own-model", [{"id": "s1", "kind": "command", "label": "SFT", "estimate_usd": 5.0,
+                                             "approves": ["promote"]}])
+    plan.approve(p, "ses_a")
+    assert _start(p, "job_1", "running") == _start(p, "job_2", "running") == "s1"
+    shown = plan.set_plan(p, "ses_a", "own-model", [{"id": "s1", "kind": "command", "label": "SFT", "estimate_usd": 5.0}])
+    step, kept = plan._record(p, "ses_a")["steps"]
+    assert {step["job_id"], kept["job_id"]} == {"job_1", "job_2"} and kept["of"] == "s1"
+    assert not kept.get("approves") and shown["estimate_usd"] == 5.0
+
+
+def test_a_failed_rerun_does_not_make_finished_work_to_do_again_when_the_plan_is_revised(tmp_path):
+    p = _two_commands(tmp_path)
+    _start(p, "good", "succeeded", prefer="s1", named=True)
+    _start(p, "bad", "failed", prefer="s1", named=True)
+    plan.set_plan(p, "ses_a", "r", [{"id": "s1", "kind": "command", "label": "Screen the models", "estimate_usd": 3.5},
+                                    {"id": "s2", "kind": "command", "label": "Score the rival", "estimate_usd": 1.0}])
+    assert plan._record(p, "ses_a")["steps"][0]["job_id"] == "good"
+
+
+def test_a_running_job_on_no_step_can_still_be_filed_after_the_plan_is_revised(tmp_path):
+    p = _two_commands(tmp_path)
+    assert _start(p, "job_1", "running") is None
+    plan.set_plan(p, "ses_a", "r", [{"id": "s1", "kind": "command", "label": "Screen the models", "estimate_usd": 3.5},
+                                    {"id": "s3", "kind": "command", "label": "Something else", "estimate_usd": 1.0}])
+    plan.approve(p, "ses_a")
+    assert [(j["job_id"], j["fits"]) for j in plan.unfiled(p, "ses_a")] == [("job_1", ["s1"])]
+
+
+def test_a_job_for_no_step_is_asked_about_once_and_never_when_nothing_fits(tmp_path):
+    p = _two_commands(tmp_path)
+    _start(p, "job_1", "running")
+    assert plan.unfiled(p, "ses_a")
+    assert plan.refile(p, "ses_a", "job_1", "none")["id"] == "none"
+    assert not plan.unfiled(p, "ses_a") and [o["job_id"] for o in plan.show(p, "ses_a")["others"]] == ["job_1"]
+    _start(p, "job_2", "succeeded", prefer="s1", named=True)
+    with pytest.raises(plan.PlanError, match="already ran as s1"):
+        plan.refile(p, "ses_a", "job_2", "none")
+
+
+def test_scoring_the_base_never_completes_the_step_that_scores_the_trained_version(tmp_path):
+    p = _project(tmp_path)
+    plan.set_plan(p, "ses_a", "own-model", [{"kind": "train", "label": "SFT", "estimate_usd": 5.0},
+                                            {"kind": "eval", "label": "Score the trained version", "estimate_usd": 2.0,
+                                             "about": "version"}])
+    plan.approve(p, "ses_a")
+    call = plan.Call("t", {})
+    token = plan.CALL.set(call)
+    try:
+        row = plan.require(p, "ses_a", "eval", about="base")
+    finally:
+        plan.CALL.reset(token)
+    p.store.create("job", {"id": "base", "state": "succeeded", "kind": "eval", "session_id": "ses_a", "title": "base"})
+    plan.link(p, "ses_a", row, "base")
+    assert not plan.unfiled(p, "ses_a") and plan.filed(p, "ses_a", "base", False) == ""
+    plan.refile(p, "ses_a", "base", "s2")
+    assert _states(p)["s2"] == "ready"

@@ -14,13 +14,15 @@ export const written = (a: { created: string }) => Date.parse(a.created) / 1000 
 export const isWork = (j: Job) => j.kind !== "subagent";
 
 /** Failed jobs nothing has put right. A step's failures are behind once the step is done or dropped (the server says
- *  so), or a later run of it worked; while it runs again they step aside, and come back if that run ends badly. A job on no step is behind once later work succeeded. The agent saying it is
- *  fixed does not count. */
+ *  so), or a later run of it worked; while it runs again they step aside, and come back if that run ends badly. A job
+ *  on no step is behind once later work succeeded. The agent saying it is fixed does not count. A step that
+ *  failed five times is one failure, its latest: the others are under Runs. */
 export function openFailures(jobs: Job[], plan?: Plan | null): Job[] {
   const steps = (plan?.steps || []).filter((s) => !s.of && !s.unfiled);
   const runsOf = (s: PlanStep) => s.all_runs?.map((r) => r.job_id) ?? (s.job_id ? [s.job_id] : []);
   const stepOf = (j: Job) => steps.find((s) => runsOf(s).includes(j.id));
   const loose = new Set((plan?.steps || []).filter((s) => s.unfiled).map((s) => s.job_id));
+  const told = new Set<PlanStep>();
   return jobs.filter((j) => {
     if (j.state !== "failed" || !isWork(j)) return false;
     const step = stepOf(j);
@@ -28,7 +30,11 @@ export function openFailures(jobs: Job[], plan?: Plan | null): Job[] {
     if (step && (step.state === "running" || step.state === "succeeded" || step.state === "skipped" || step.skipped)) return false;
     return !jobs.some((k) => k.state === "succeeded" && startedAt(k) >= startedAt(j) && k.id !== j.id
       && (step ? stepOf(k) === step : isWork(k)));
-  }).sort((a, b) => endedAt(b) - endedAt(a));
+  }).sort((a, b) => endedAt(b) - endedAt(a)).filter((j) => {
+    const step = stepOf(j);
+    if (!step) return true;
+    return !told.has(step) && !!told.add(step);
+  });
 }
 
 /** The one thing to show in full: what needs the person, then what runs, then whatever is newest. */

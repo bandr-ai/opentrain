@@ -22,6 +22,11 @@ says so here.
 - Live stays away until there is something to show, and never moves while you read further down ("Scores are in ↑").
 - A page's card in the chat shows it in Live instead of leaving the chat.
 - When the agent read `data/explain` and made no page, it is asked once to make one.
+- A revised plan keeps the work that runs, without the old price or approvals, and keeps a step's successful run even
+  when a later rerun failed.
+- Scoring the base never completes the step that scores the trained version. `plan file job=<id> step=none` says a job is
+  for no step, and the agent stops being asked.
+- A subagent's jobs show in the chat that started it, and a step that failed several times shows its latest failure.
 
 ### Live is right even when the agent writes nothing
 - What Live says about the work (what runs, what failed, how each job ended) comes from OpenTrain's own records, in

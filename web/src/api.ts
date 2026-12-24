@@ -146,6 +146,8 @@ export type Job = {
   active_at?: number | null;
   id: string;
   session_id?: string;
+  /** The chat it shows in: its own, or the one that started its subagent. */
+  chat_id?: string;
   kind: string;
   title: string;
   state: "running" | "succeeded" | "failed" | "cancelled";

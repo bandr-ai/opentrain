@@ -17,7 +17,7 @@ def _out(a: dict[str, Any]) -> dict[str, Any]:
     return {"id": a["id"], "kind": a["kind"], "version": a["version"], "title": a["title"], "summary": a["summary"],
             "open": f"#/a/{a['id']}", "decision": d.get("question"), "options": d.get("options"),
             "chosen": d.get("chosen"), "approves": d.get("approves"),
-            "shown_in": f"the chat's {a['tab'].capitalize()} tab" if a.get("tab") else "the project's pages"}
+            "shown_in": "Live, beside the chat" if a.get("tab") else "the project's pages"}
 
 
 def _guard(fn, *a, **kw):
