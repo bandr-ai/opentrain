@@ -358,8 +358,8 @@ def picks_of(f: dict[str, Any]) -> list[str]:
 def claim_final(state: Path, dataset: str, pick: str, bases: list[str], job_alive: Any = None,
                 picks: list[str] | None = None) -> dict[str, Any]:
     """Name the pick(s) and claim the final scoring. Refused once a pick was scored there: it is scored once, all
-    picks together. A scoring that failed before any pick's score was saved can be claimed again (a base already
-    scored keeps its eval)."""
+    picks together. A scoring that died before any pick's score was saved can be claimed again for any pick; one that
+    died after can only be finished, for the same picks. Every eval already saved is kept."""
     t = test_of(state, dataset)
     if t is None:
         raise FrozenError(f"{dataset} is not frozen: there is no final slice yet (`eval freeze` first)")
@@ -372,7 +372,10 @@ def claim_final(state: Path, dataset: str, pick: str, bases: list[str], job_aliv
         if f.get("job") and job_alive is not None and job_alive(f["job"]):
             raise FrozenError(f"the final slice is being scored now (job {f['job']})")
         chosen = list(dict.fromkeys([pick, *(picks or [])]))
-        evals = {k: v for k, v in (f.get("evals") or {}).items() if k in bases and k not in chosen}
+        evals = {k: v for k, v in (f.get("evals") or {}).items() if k in [*bases, *chosen]}
+        if (spent := [p for p in picks_of(f) if p in (f.get("evals") or {})]) and set(chosen) != set(picks_of(f)):
+            raise FrozenError(f"the final slice of {t['id']} was already scored on {', '.join(spent)} before that job "
+                              f"died: only the same pick(s) can be finished ({', '.join(picks_of(f))})")
         rec = {"test": t["id"], "pick": pick, "picks": chosen, "bases": list(bases), "evals": evals,
                "claimed": time.time()}
         p = _final_file(state, dataset)

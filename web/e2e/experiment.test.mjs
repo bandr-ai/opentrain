@@ -90,12 +90,7 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     await history.getByText("Review sessions").waitFor();
     await page.reload();
     await history.getByText("Record query").waitFor();
-    const avatar = page.locator(".msg-avatar .monkey").first();
-    await avatar.waitFor();
-    const theme = await page.addStyleTag({ content: "svg rect { fill: currentColor !important }" });
-    const colors = await avatar.locator("rect").evaluateAll(rs => new Set(rs.map(r => getComputedStyle(r).fill)).size);
-    assert.equal(colors, 4, "avatar keeps distinct fur, face, eyes and highlights");
-    await theme.evaluate(el => el.remove());
+    await page.locator(".msg-avatar .ot-mark").first().waitFor();
     assert.equal(await history.locator("details").count(), 2);
     await history.getByText("Review sessions").click();
     await history.locator("pre").first().waitFor();

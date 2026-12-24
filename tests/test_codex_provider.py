@@ -24,6 +24,7 @@ def test_codex_runs_inside_the_sandbox_with_openTrain_tools_and_never_asks(tmp_p
     rest = argv[i:]
     assert rest[1] == "exec" and "--json" in rest and "--ignore-user-config" in rest
     assert "--dangerously-bypass-approvals-and-sandbox" in rest and 'approval_policy="never"' in rest
+    assert "tool_output_token_limit=40000" in rest  # its own 10,000 would cut the middle out of a search
     assert any(a.startswith("mcp_servers.opentrain.command=") for a in rest)
     assert "-m" not in rest and rest[-1] == "hi"
     profile = argv[2]
