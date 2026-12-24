@@ -4,7 +4,7 @@
 It is optional: training, prices and data builds run with or without a filed recipe. The job hands a brief to the recipe agent, which
 works in its own session: it finds datasets (``dataset_search``, ``dataset_peek``) and what papers and practice measured (``research_search``,
 ``paper_read``, ``page_read``), then compares that with the recipes that already exist (``recipe_library``)
-and files one recipe with ``recipe_file``. The recipe lands as a page on the chat's Live tab, is saved to the recipe library, and
+and files one recipe with ``recipe_file``. The recipe lands as a page in the chat's Live view, is saved to the recipe library, and
 becomes this chat's data and training recipe, so the run trains from it.
 """
 
@@ -19,7 +19,7 @@ from typing import Any
 
 from opentrain.kernel import requirements as REQ
 from opentrain.kernel.tool import Tool, ToolError, ToolResult, schema
-from opentrain.kernel.tools.research import RECIPE_AGENT, _sealed_texts, is_recipe_agent
+from opentrain.kernel.tools.research import RECIPE_AGENT, _sealed_texts, is_recipe_agent, leaves
 from opentrain.recipes import design as D
 from opentrain.recipes import library as L
 from opentrain.recipes import research as R
@@ -254,13 +254,6 @@ def what_is_known(goal: str, kind: str, base: str) -> dict[str, str]:
     return {"data": data, "method": method, "context": context}
 
 
-def explore_on() -> bool:
-    """The explorer maps the approaches before the recipe agent picks (``OPENTRAIN_EXPLORE=on`` runs it)."""
-    import os
-
-    return os.environ.get("OPENTRAIN_EXPLORE", "off").lower() not in ("off", "0", "false")
-
-
 def research_on() -> bool:
     """Researchers answer the lead's questions before the recipe agent designs (``OPENTRAIN_RESEARCH=off`` skips)."""
     import os
@@ -302,17 +295,22 @@ def _lead_rows(out: dict[str, Any]) -> list[dict[str, str]]:
     return [r for r in rows if r["url"]]
 
 
+MORE_LEADS = "What else it found, a line each:"
+
+
 async def first_search(ctx, asked: list[str], terms: dict[str, list[str]], search=None) -> list[str]:
     """The brief's lines with what the first search found, run by the code on every design so the research starts
     from the person's words and today's web, not from what the model already believes."""
     import asyncio
 
-    from opentrain.kernel.tools.research import leaves
+    more: dict[str, dict[str, None]] = {}  # the leads past the first few, a line each, by source
 
     def one(qs: list[str]) -> list[dict[str, str]]:
         if leaves(ctx, qs):
             return []
         out = (search or (lambda q: R.search(q, None, 6, fetch=R.FETCH, chase=lambda *a, **k: [])))(qs)
+        for source, lines in (out.get("more_leads") or {}).items():
+            more.setdefault(source, {}).update(dict.fromkeys(lines))
         return _lead_rows(out)
 
     batches = first_queries(asked, terms)
@@ -341,6 +339,9 @@ async def first_search(ctx, asked: list[str], terms: dict[str, list[str]], searc
            "probably real:"]
     out += [f"- {r['title'][:120]} ({r['url']})" + (f": {' '.join(r['text'].split())[:220]}" if r["text"] else "")
             for r in rows[:FIRST_RESULTS]]
+    if more:
+        out.append(MORE_LEADS)
+        out += [f"- {source}: {line}" for source, lines in list(more.items()) for line in list(lines)]
     return out + slow
 
 
@@ -383,13 +384,14 @@ def research_review(ctx, follow_ups: Any = None, measure: Any = None, summary: s
 
 
 def was_opened(url: str, pool: set[str]) -> bool:
-    """Whether a link counts as opened (or seen) in this design: its own key is in ``pool``, or it is a repository
-    or a model's page and a page inside it was read (its README, a file, its releases). The one rule every check
-    uses, so a link one tool takes is never refused by the next."""
+    """Whether a link counts as opened (or seen) in this design: its own key is in ``pool``, or it is a GitHub
+    repository or a Hugging Face page and a page inside it was read (its README, a file, its releases). The one rule
+    every check uses, so a link one tool takes is never refused by the next."""
     from opentrain.recipes.research import link_key
 
     k = link_key(url)
-    return bool(k) and (k in pool or (k.count("/") >= 2 and any(x.startswith(k + "/") for x in pool)))
+    return bool(k) and (k in pool or (k.startswith(("github.com/", "huggingface.co/")) and k.count("/") >= 2
+                                       and any(x.startswith(k + "/") for x in pool)))
 
 
 FINDING_KEYS = {"finding": ("finding", "claim", "what", "text", "summary"), "url": ("url", "link", "source"),
@@ -479,13 +481,16 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
     if not plan:
         return first, None
 
+    # the lead weighed the long list; each researcher has one question and searches for it
+    brief = [x for x in common if x not in set(first[first.index(MORE_LEADS):] if MORE_LEADS in first else [])]
+
     async def answer(asks: list[dict[str, str]], round_no: int) -> list[dict[str, Any]]:
         def task(q: dict[str, str]) -> str:
             lines = [f"Your question: {q['question']}"]
             lines += [f"{label}: {q[k]}" for k, label in (("goal", "Its goal"), ("known", "Already found"),
                                                           ("missing", "Still missing"), ("affects", "It decides"))
                       if q.get(k)]
-            return "\n".join([*lines, "", *common])
+            return "\n".join([*lines, "", *brief])
 
         runs = await asyncio.gather(*[_subagent(ctx, RESEARCHER_AGENT, task(q),
                                                 description=f"recipe: research {round_no}.{i + 1}")
@@ -766,7 +771,7 @@ def background(ctx, chat: str, title: str, make: Any, mark: str = "recipe_design
 
 async def recipe_design(ctx, goal: str | None = None, tried: str = "",
                         observations: str = "", asked_for: Any = None) -> ToolResult:
-    """The `recipe design` tool: starts the whole design (``design``: the meaning lookups, the research or explore
+    """The `recipe design` tool: starts the whole design (``design``: the meaning lookups, the research
     subagents, the recipe agent) as a background job and returns at once, so the turn goes on meanwhile. When
     it ends, its result (the filed recipe, or the note that none was) reaches the chat as a reminder that wakes it.
     While one runs for the chat, another call returns that one. The person's Stop stops it (``Runner.stop``)."""
@@ -794,7 +799,7 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
 async def design(ctx, goal: str | None = None, tried: str = "",
                  observations: str = "", asked_for: Any = None) -> ToolResult:
     """The design itself, start to end, as ``recipe_design``'s job runs it: the terms in the person's words, the
-    research (or the explorer), then the recipe agent's brief and its filing. Returns what the chat is told: the
+    research, then the recipe agent's brief and its filing. Returns what the chat is told: the
     filed recipe with its page and next steps, or that none was filed."""
     from opentrain.kernel.tools.general import _subagent
 
@@ -810,24 +815,14 @@ async def design(ctx, goal: str | None = None, tried: str = "",
     lines, terms = await meaning(searched(words))
     from opentrain.recipes.recipe import write_meta
 
-    write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}, "recipe_map": {},
-                                   "recipe_found": {}}, keys=("recipe_terms", "recipe_map", "recipe_found"))
+    write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}, "recipe_found": {}},
+               keys=("recipe_terms", "recipe_found"))
+    if mapped := _map_lines(_meta(ctx, chat).get("recipe_map") or {}):  # `research map` ran here: start from it
+        lines = [*lines, *([""] if lines else []), *mapped]
     later = None
     if research_on():
         found, later = await research(ctx, chat, lines, terms, words, goal, observations)
         lines = [*lines, *([""] if lines else []), *found]
-    elif explore_on():
-        from opentrain.kernel.tools.research import EXPLORE_AGENT
-
-        heard = person_words(ctx)
-        ex = ["Explore brief", *_heard(heard), *([""] + lines if lines else []),
-              f"Task kind: {_kind(ctx)}."]
-        if here := project_data(ctx):
-            ex.append("Their data here: " + "; ".join(f"{k} ({v})" for k, v in here.items()) + ".")
-        ex.append("Their project folder is open to read, glob and grep; never put what is in it in a query.")
-        ex += machine_lines(ctx, data=False)
-        await _subagent(ctx, EXPLORE_AGENT, "\n".join(ex), description="recipe: explore")
-        lines = [*lines, *([""] if lines else []), *_map_lines(_meta(ctx, chat).get("recipe_map") or {})]
     text, _facts = brief(ctx, goal, tried, observations, lines)
     if R.leaks([text], _sealed_texts(ctx)):  # the whole brief, as the recipe agent would read it
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
@@ -913,34 +908,42 @@ def recipe_library(ctx, goal: str | None = None, kind: str | None = None) -> Any
 
 
 def explore_file(ctx, approaches: Any = None, unsettled: str = "", only_one: str = "") -> ToolResult:
-    """The explorer's map: every approach with links it opened. Checked here, so the recipe agent picks from a
-    field that was explored, not from what the first search returned."""
+    """The explorer's map: every approach with links it opened. Checked here, so the map is of a field that was
+    explored, not of what the first search returned."""
     from opentrain.kernel.tools.research import EXPLORE_AGENT, seen_by
 
     if getattr(getattr(ctx, "agent", None), "name", "") != EXPLORE_AGENT:
         raise ToolError("only the explorer files a map")
     chat = _chat(ctx)
-    rows = [a for a in approaches or [] if isinstance(a, dict)]
+    rows = [{**a, "evidence": [a["evidence"]] if isinstance(a.get("evidence"), str) else a.get("evidence")}
+            for a in approaches or [] if isinstance(a, dict)]
     opened = set(seen_by(ctx).get("opened") or [])
     problems: list[str] = []
     if not rows:
         problems.append("map at least one approach")
     for i, a in enumerate(rows):
         name = " ".join(str(a.get("approach") or "").split())
-        links = [str(u) for u in a.get("evidence") or [] if isinstance(u, str)]
+        links = [str(u) for u in a.get("evidence") or []]
         if not name or not str(a.get("how") or "").strip():
             problems.append(f"approaches[{i}] needs approach (its name) and how (how it works and is trained)")
-        if not any(was_opened(u, opened) for u in links):
-            problems.append(f"approaches[{i}] \"{name or '?'}\": evidence needs a link you opened (`research paper`, "
-                            "`research page`, `data peek`); a search result is a lead, not evidence")
+        if unread := [u for u in links if not was_opened(u, opened)] or ([] if links else ["none given"]):
+            problems.append(f"approaches[{i}] \"{name or '?'}\": evidence holds only links you opened (`research paper`, "
+                            f"`research page`, `data peek`); not opened: {', '.join(unread)}")
+    # a later design's brief carries the map, and may not repeat a sealed task: said now, while it can be reworded
+    if R.leaks([str(a.get(k) or "") for a in rows for k in ("approach", "how", "model", "measured", "fit")]
+               + [unsettled, only_one], _sealed_texts(ctx)):
+        problems.append("the map repeats text from a sealed task: say it in your own words")
     if problems:
         raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
     mapped = [{"approach": " ".join(str(a["approach"]).split()), "how": str(a.get("how") or "").strip(),
+               "model": str(a.get("model") or "").strip(),
                "evidence": [str(u) for u in a.get("evidence") or []], "measured": str(a.get("measured") or "").strip(),
                "fit": str(a.get("fit") or "").strip()} for a in rows]
     from opentrain.recipes.recipe import write_meta
 
+    seen = seen_by(ctx)
     write_meta(ctx.project, chat, {"recipe_map": {"at": time.time(), "approaches": mapped,
+                                                  "found": len(seen.get("links") or []), "opened": len(opened),
                                                   "unsettled": unsettled.strip(), "only_one": only_one.strip()}},
                keys=("recipe_map",))
     return ToolResult(f"Map filed: {len(mapped)} approaches. Reply in two lines: the approaches, and what is unsettled.",
@@ -958,17 +961,83 @@ def _opened_for(ctx, chat: str) -> set[str]:
 
 
 def _map_lines(m: dict[str, Any]) -> list[str]:
-    """The explorer's map, for the recipe agent's brief: pick from it, the rest are the alternatives."""
+    """The chat's map of the field, for a brief."""
     if not m.get("approaches"):
         return []
-    out = ["The explorer's map of approaches (each link opened; cite them as sources). Pick the method from "
-           "these; the others go in `alternatives`, each why_not from its evidence:"]
+    about = f" for \u201c{m['question']}\u201d" if m.get("question") else ""
+    out = [f"How others do this, as mapped earlier in this chat{about} (each link was opened, and may be cited; the map "
+           "may be about something else than this recipe):"]
     for a in m["approaches"]:
-        out.append(f"- {a['approach']}: {a['how']}" + (f" Measured: {a['measured']}." if a.get("measured") else "")
+        out.append(f"- {a['approach']}: {a['how']}" + (f" Model: {a['model']}." if a.get("model") else "") + (f" Measured: {a['measured']}." if a.get("measured") else "")
                    + (f" Fit: {a['fit']}." if a.get("fit") else "") + " Evidence: " + ", ".join(a["evidence"]))
     if m.get("unsettled"):
         out.append(f"Unsettled: {m['unsettled']}")
     return out
+
+
+def _map_table(m: dict[str, Any]) -> str:
+    """The map as the chat gets it: one row per approach with its links, then what is open and how much was read."""
+    cell = lambda x: " ".join(str(x or "").split()).replace("|", "\\|") or "not found"  # noqa: E731
+    rows = [f"| {cell(a['approach'])} | {cell(a.get('model'))} | {cell(a['how'])} | {cell(a.get('measured'))} | "
+            f"{cell(a.get('fit'))} | {' '.join(a['evidence'])} |" for a in m["approaches"]]
+    return "\n".join(["| Approach | Model, and what it was trained on | How it works | Measured | Fit | Opened |",
+                      "|---|---|---|---|---|---|", *rows, "",
+                      *([f"Not settled: {m['unsettled']}"] if m.get("unsettled") else []),
+                      f"The explorer saw {m.get('found') or 0} links and opened {m.get('opened') or 0}."])
+
+
+async def field_map(ctx, question: str = "") -> ToolResult:
+    """The `research map` tool: the explorer maps how others do what the person asked about, as a background job
+    (``map_field``). While one runs for the chat, another call returns that one."""
+    from opentrain.ot import speak
+
+    chat = _chat(ctx)
+    if not getattr(ctx.agent, "primary", True) or (ctx.project.session(ctx.session_id) or {}).get("parent_id"):
+        raise ToolError("subagents cannot start subagents")
+    if running := next((j for j in ctx.project.services["jobs"].list(chat, active=True) if j.get("field_map")), None):
+        return ToolResult(f"A map is already running for this chat as job {running['id']}. You will get a "
+                          "system reminder with its table.", title="map: already running", metadata={"job_id": running["id"]})
+    question = " ".join(question.split())
+    if not question and not person_words(ctx):
+        raise ToolError("give question: what to map, in a line")
+    if why := leaves(ctx, [question]):
+        raise ToolError(why)
+    job = background(ctx, chat, "map: " + (question or "how others do this")[:60], lambda bg: map_field(bg, question),
+                     mark="field_map")
+    return ToolResult(speak(f"The map started as job {job['id']}: an explorer searches and opens sources in the "
+                            "background. You will get a system reminder with its table. Every other tool stays "
+                            f"open meanwhile, and you can answer now with what you know. job_stop {job['id']} stops it."),
+                      title="map: exploring", metadata={"job_id": job["id"]})
+
+
+async def map_field(ctx, question: str = "") -> ToolResult:
+    """The map, start to end, as ``field_map``'s job runs it: a first search on the person's words, then the
+    explorer, which files only what it opened (``explore_file``). Returns the table for the chat, or that none was
+    filed."""
+    from opentrain.kernel.tools.general import _subagent
+    from opentrain.kernel.tools.research import EXPLORE_AGENT
+    from opentrain.recipes.recipe import write_meta
+
+    chat, started = _chat(ctx), time.time()
+    heard = person_words(ctx)
+    words = own_sentences(heard)
+    terms_lines, terms = await meaning(searched(words))
+    first = await first_search(ctx, [*([question] if question else []), *words], terms)
+    text = "\n".join(["Explore brief", *([f"The question: {question}"] if question else []), *_heard(heard),
+                      *([""] + terms_lines if terms_lines else []), *([""] + first if first else []), "",
+                      "Their project folder is open to read, glob and grep; never put what is in it in a query.",
+                      *machine_lines(ctx, data=False)])
+    if R.leaks([text], _sealed_texts(ctx)):
+        raise ToolError("the brief repeats text from a sealed task; ask the question in your own words")
+    res = await _subagent(ctx, EXPLORE_AGENT, text, description="map: explore")
+    m = _meta(ctx, chat).get("recipe_map") or {}
+    if m.get("at", 0) < started:
+        return ToolResult(res.output + "\n\nNo map was filed: these are notes; tell the person so.",
+                          title="map: none filed", metadata=res.metadata)
+    if question:
+        write_meta(ctx.project, chat, {"recipe_map": {**m, "question": question}}, keys=("recipe_map",))
+    return ToolResult(_map_table(m) + "\n\nThe person has not seen this table. A `recipe design` in this chat "
+                      "starts from it.", title=f"map: {len(m['approaches'])} approaches", metadata=res.metadata)
 
 
 def _shown(ctx, chat: str) -> set[str]:
@@ -1113,7 +1182,7 @@ def recipe_file(ctx, **payload: Any) -> ToolResult:
     runs = f"\n\nHow it runs here (training reads it; nothing to fix in the recipe): {fit['summary']}" \
         if fit and not fit.get("ok") else ""
     lock = ("\n\n**Against their words:** " + " ".join(against)) if against else ""
-    return ToolResult(D.render(r) + lock + "\n\nFiled on the chat's Live tab and saved to the recipe library." + kept + runs
+    return ToolResult(D.render(r) + lock + "\n\nFiled in the chat's Live view and saved to the recipe library." + kept + runs
                       + " Now reply: the recommended recipe (what it trains on, how), what else you considered and why "
                       "not, and what is least certain.",
                       title="recipe filed", metadata={"artifact": a["id"], "recipe": r.id})
@@ -1600,7 +1669,7 @@ def tools() -> list[Tool]:
           "compares that with the recipes that already exist (measured runs, past runs here, saved recipes), "
           "and files one recipe (datasets, data steps, method and settings, eval), every choice "
           "with its source. The recipe becomes this chat's data and training recipe (its settings the starting points "
-          "for its method's rung) and a page on the Live tab. "
+          "for its method's rung) and a page in Live. "
           "It returns at once: the research runs in the background as a job, and the recipe reaches you as a "
           "reminder when it is filed (one design runs per chat at a time); every other tool stays open meanwhile. "
           "The recipe agent reads the person's own messages in this chat: only those make a choice theirs. "
@@ -1614,7 +1683,16 @@ def tools() -> list[Tool]:
           S({"asked_for": {"type": "array", "items": {"type": "string"}}, "goal": {"type": "string"},
              "observations": {"type": "string"}, "tried": {"type": "string"}}), recipe_design,
           title=lambda a: "recipe: " + (a.get("goal") or "design")[:60]),
-        T("explore_file", "File the map of approaches (explorer only). `approaches` [{approach, how, evidence: "
+        T("field_map", "Map how others do something, from sources that are opened: who built what, on which model, how it "
+          "was trained, what was measured, with links. For an open question about a field (how are people doing this, "
+          "what exists, ideas), where a few searches show titles. It picks no recipe and trains nothing. It returns at "
+          "once: an explorer works in the background as a job, usually for some minutes, on the person's model "
+          "account, and its table reaches you as a reminder. `question`: what to map, in a line, without their code, "
+          "repo names or data; by default the person's own messages in this chat.",
+          S({"question": {"type": "string"}}), field_map,
+          title=lambda a: "map: " + (a.get("question") or "how others do this")[:60]),
+        T("explore_file", "File the map of approaches (explorer only). `approaches` [{approach, model: the model it "
+          "runs and what it was trained on, or that it was not trained, how, evidence: "
           "[links you opened], measured, fit}] (`only_one`: why only one exists, when you map one); `unsettled`: what you could not settle.",
           S({"approaches": arr, "unsettled": {"type": "string"}, "only_one": {"type": "string"}}, ["approaches"]),
           explore_file, title=lambda a: f"map: {len(a.get('approaches') or [])} approaches"),

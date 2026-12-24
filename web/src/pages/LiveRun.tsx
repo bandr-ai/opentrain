@@ -24,6 +24,18 @@ function Lane({ cell }: { cell: Cell }) {
   </span>;
 }
 
+/** How long without progress before Live says so. A model loading or a slow step is often a few minutes. */
+const QUIET = 300;
+
+/** Whether a running job is still moving, from the server's own clock on it: said for every kind of job, so a
+ *  stuck one never looks like a healthy one. Nothing while it moves; the line above already says what it does. */
+function Pulse({ job, now, connected }: { job: Job; now: number; connected: boolean }) {
+  if (job.state !== "running") return null;
+  if (!connected) return <p className="lr-pulse warn" role="status">Reconnecting to OpenTrain. This may be out of date.</p>;
+  const quiet = job.active_at ? now - job.active_at : 0;
+  return quiet > QUIET ? <p className="lr-pulse warn" role="status">No new progress for {dur(quiet)}</p> : null;
+}
+
 type Row = ExperimentAttempt & { cell: Cell };
 
 /** One line on what an attempt is doing this second, from the agent's own stream when there is one. */
@@ -138,6 +150,7 @@ export function LiveRun({ job }: { job: Job }) {
       </div>}
       <TrainCharts job={job} only="main" />
       {job.error && <p className="lr-pulse warn">{job.error.slice(0, 240)}</p>}
+      <Pulse job={job} now={now} connected={connected} />
       <Foot job={job} />
     </section>
   );

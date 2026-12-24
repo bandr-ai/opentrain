@@ -252,6 +252,21 @@ def plan_show(ctx: ToolContext) -> Any:
     return {**out, "work": work} if work else out
 
 
+def plan_file(ctx: ToolContext, job: str, step: str) -> Any:
+    from opentrain.kernel.plan import PlanError, beside, refile, show
+
+    try:
+        on = refile(ctx.project, ctx.session_id, job, step)
+    except PlanError as exc:
+        raise ToolError(str(exc)) from None
+    if on["id"] == "none":
+        return f"{job} is on no step of the plan."
+    now = next(s for s in show(ctx.project, ctx.session_id)["steps"] if s["id"] == on["id"])
+    why = beside(ctx.project, ctx.session_id, job)
+    return (f"{job} is on step {on['id']} ({on['label']}), which is now {now['state']}."
+            + (f" It does not complete the step: {why}." if why else ""))
+
+
 def work_item(ctx: ToolContext, id: str, status: str, reason: str = "", evidence: list[str] | None = None,
               by: str = "", outcome: str = "", against: str = "", built: str = "") -> Any:
     from opentrain.kernel import worklist
@@ -2185,8 +2200,8 @@ def _job_view(ctx: ToolContext, job_id: str) -> dict[str, Any]:
 
 def job_charts(ctx: ToolContext, job_id: str, live: list[str], metrics: list[str] | None = None,
                why: dict[str, str] | None = None, x: str | None = None) -> Any:
-    """Choose which of a job's series the person sees: ``live`` on the Live tab (at most 3, first is the main
-    chart), ``metrics`` on the Metrics tab (default: all). ``why`` says, per chart, why it is worth watching.
+    """Choose which of a job's series the person sees: ``live`` in Live (at most 3, first is the main
+    chart), ``metrics`` in Live's scores (default: all). ``why`` says, per chart, why it is worth watching.
     ``x`` is the x axis for all of them: one of the job's ``x_axes`` (progress, step, epoch, round, candidate,
     time); left out, the recommended one."""
     from opentrain.kernel.charts import LIVE_MAX, axes_of, recommend, series_of
@@ -2750,7 +2765,7 @@ def tools() -> list[Tool]:
           "something else: change the plan (plan set) or answer. "
           "`quote`: their words that say go, copied exactly from that reply (at least two words, or their whole "
           "reply); the server checks it is theirs. `skip`: steps (ids or labels) the reply said to drop, as "
-          "the Plan tab's checkboxes would.",
+          "the plan's checkboxes in Live would.",
           S({"quote": {"type": "string"}, "skip": {"type": "array", "items": {"type": "string"}}}, ["quote"]),
           plan_approve, changes_state=True),
         T("plan_limit", "The most this chat may spend: nothing starts that would pass it, and running work stops when it is "
@@ -2771,13 +2786,18 @@ def tools() -> list[Tool]:
              "by": {"type": "string"}, "outcome": {"type": "string"}, "against": {"type": "string"},
              "built": {"type": "string"}},
             ["id", "status"]), work_item, changes_state=True),
+        T("plan_file", "Put a job of this chat on the plan step it is for, running or ended: when it is on no step yet, or on "
+          "the wrong one. The board and the plan follow at once. Naming the step as you start a job (`item: <step id>`) "
+          "makes this unnecessary.",
+          S({"job": {"type": "string"}, "step": {"type": "string", "description": "the step's id, from `plan show`; none when it is for no step"}},
+            ["job", "step"]), plan_file, changes_state=True),
         T("plan_end", "End this run yourself, with `reason`: what you judged from the evidence (in your own words). "
           "OpenTrain stops waking you after the plan is done; a job you start later reopens the run. A reply in words "
           "does not end the run, so when the person asks you to stop, this is what stops it.",
           S({"reason": {"type": "string"}}, ["reason"]), work_end, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
-          "whether it is approved, and the totals. States: planned, skipped, ready, running, succeeded, failed, "
-          "cancelled.", S(), plan_show),
+          "whether it is approved, and the totals. A step's state is what all its runs come to (`all_runs`); `others`: what runs "
+          "outside the steps. States: planned, skipped, ready, running, succeeded, failed, cancelled.", S(), plan_show),
         T("sample_run", "Job: attempt training tasks n times each, several at once, each in its own history-free box, "
           "then verify every attempt by the task's tests. teacher: base (the default: the untrained base model), a trained "
           "version id (v1, v2: a keep-what-passes round on its own passes), or frontier (the user's Claude Code/Codex: no "
@@ -2830,7 +2850,7 @@ def tools() -> list[Tool]:
           "imported trace examples (traces: auto|all|themes|none). Trace examples are scored 0 to 1 on evidence "
           "the work was good (its lines survived in the repo, checks passed, what the person said next; "
           "traces_score): auto keeps those at or above recipe traces.min_score (default 0.5), best first, plus any "
-          "the person chose in the Data tab; all keeps every one. Trace examples that touch a sealed task's work, or "
+          "the person chose in Live's data; all keeps every one. Trace examples that touch a sealed task's work, or "
           "come from its session, are left out. Every example is written in pi's own format. "
           f"recipe: {{preset}} names a proven data recipe ({', '.join(PRESETS)}; the "
           "Recipes page lists them), and any other key given changes that part of it; or spell one out: "
@@ -2888,8 +2908,8 @@ def tools() -> list[Tool]:
           "Recommended charts show until you choose; pin what matters for this run, with a one-line reason each, "
           "and the x axis that reads best (step, epoch, round, candidate, time or progress).",
           S({"job_id": {"type": "string"},
-             "live": {"type": "array", "items": {"type": "string"}, "description": "1 to 3 series for the Live tab, the main one first"},
-             "metrics": {"type": "array", "items": {"type": "string"}, "description": "series for the Metrics tab; left out: all"},
+             "live": {"type": "array", "items": {"type": "string"}, "description": "1 to 3 series for Live's running job, the main one first"},
+             "metrics": {"type": "array", "items": {"type": "string"}, "description": "series for Live's scores; left out: all"},
              "why": {"type": "object", "additionalProperties": {"type": "string"}, "description": "per series: why to watch it, in one line"},
              "x": {"type": "string", "enum": ["progress", "step", "epoch", "round", "candidate", "time"],
                    "description": "x axis for these charts, one of job_status charts.x_axes; left out: the recommended one"}},

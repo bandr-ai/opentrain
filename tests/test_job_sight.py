@@ -417,7 +417,7 @@ def test_a_steps_jobs_that_run_side_by_side_count_what_each_costs_by_now(env):
         plan.link(p, sid, step, j["id"])
         jobs.append(j["id"])
     steps = plan.show(p, sid)["steps"]
-    assert [s.get("of") for s in steps] == [None, "s1", "s1"] and {s["job_id"] for s in steps} == set(jobs)
+    assert [s.get("of") for s in steps] == [None, "s1", "s1"] and {r["job_id"] for r in steps[0]["all_runs"]} == set(jobs)
     p.store.update("job", jobs[0], {"cost_usd": 7.0})  # after the others had started
     last = p.store.get("job", jobs[2])
     assert last["plan_prior_usd"] == 0.0  # what they had cost when it joined

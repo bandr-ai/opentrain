@@ -142,8 +142,12 @@ export type Job = {
   provider?: string;
   workdir?: string;
   moved_at?: number;
+  /** When a running job last showed progress (a log line, a step, an attempt), as the server saw it. */
+  active_at?: number | null;
   id: string;
   session_id?: string;
+  /** The chat it shows in: its own, or the one that started its subagent. */
+  chat_id?: string;
   kind: string;
   title: string;
   state: "running" | "succeeded" | "failed" | "cancelled";
@@ -155,6 +159,8 @@ export type Job = {
   cost_source?: "estimate" | "modal" | string | null;
   estimate_usd?: number;
   version?: string;
+  /** The plan step it ran for. */
+  plan_step_id?: string;
   dataset?: string;
   error?: string;
   result?: any;
@@ -287,6 +293,11 @@ export type PlanStep = {
   id: string;
   /** A rerun added after approval: the planned step it runs again. */
   of?: string;
+  /** Every job that ran for this step, oldest first. The step's own state, times and result are what they come to,
+   *  worked out by the server (`standing` in kernel/plan.py): never work it out again here. */
+  all_runs?: { job_id: string; state: PlanStepState; title: string }[];
+  /** A job on no step yet, not a step: it is in the plan's `others` while it runs. */
+  unfiled?: boolean;
   kind: string;
   label: string;
   note?: string;
@@ -321,6 +332,10 @@ export type DataReview = {
 };
 
 export type Plan = {
+  /** How far it got: its kept steps, and how many are done, failed and running. */
+  progress?: { steps: number; done: number; failed: number; running: number };
+  /** What runs in this chat beside the plan's steps; `fits`: the steps it could be for, when that is not known yet. */
+  others?: { job_id: string; title: string; started: number | null; fits: { id: string; label: string }[] }[];
   artifact_id?: string | null;
   revision?: number;
   approvals?: { revision: number; at: number; goal: string; steps: PlanStep[] }[];

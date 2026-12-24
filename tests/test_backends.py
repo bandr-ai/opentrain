@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -574,3 +575,26 @@ def test_tinker_worker_stops_on_cancel_flag(tmp_path, data, monkeypatch):
     st = store.status(jid)
     assert st.state == "cancelled" and st.checkpoint is None and "step 2/9" in st.detail
     assert sum(c[0] == "fb" for c in calls) == 2 and not any(c[0] == "save" for c in calls)
+
+
+def test_a_served_request_is_on_record_before_its_answer_is_sent(served, monkeypatch):
+    """A client that has its answer may ask again at once: that request must not be logged first."""
+    from opentrain.serve import serving
+
+    state, _, _, _ = served
+    server, base = _proxy(state)
+    real = serving.Proxy.record
+
+    def slow(self, entry):
+        time.sleep(0.3)
+        return real(self, entry)
+
+    monkeypatch.setattr(serving.Proxy, "record", slow)
+    try:
+        status, _, _ = _post(f"{base}/v1/chat/completions",
+                             {"model": "opentrain/current", "messages": [{"role": "user", "content": "hi"}]})
+        assert status == 200
+        assert len((state / "serving" / "requests.jsonl").read_text().splitlines()) == 1
+    finally:
+        stop_server(server)
+        server.server_close()

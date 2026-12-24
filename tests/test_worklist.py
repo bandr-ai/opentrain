@@ -304,7 +304,8 @@ def test_a_job_is_bound_to_the_step_or_item_that_launched_it(tmp_path):
     it = worklist.record(p, "ses_a")["items"][1]
     assert it["status"] == "running" and it["jobs"] == [job["id"]] and it["step"] == "s3"
     assert worklist.step_for(p, "ses_a", "w2") == "s3" and worklist.step_for(p, "ses_a", "s2") == "s2"
-    assert plan.require(p, "ses_a", "train", prefer="s3") == "s2"  # its step has a job: the next open one
+    again = plan.require(p, "ses_a", "train", prefer="s3")  # its step has a job: one more run of it, never another step
+    assert next(s for s in plan._record(p, "ses_a")["steps"] if s["id"] == again)["of"] == "s3"
 
 
 def test_paid_operations_take_an_item_argument():

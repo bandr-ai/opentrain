@@ -7,6 +7,7 @@ machine is read. Nothing is collected or sent until the person has agreed to the
 from __future__ import annotations
 
 import base64
+import getpass
 import gzip
 import hashlib
 import json
@@ -68,13 +69,20 @@ def _testing():
     return bool(os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("CI"))
 
 
+def in_container():
+    """Docker, Podman, Kubernetes (whose containerd leaves no file), Apptainer, and what sets ``container`` (LXC, nspawn).
+    Flatpak sets it too, for an app on a person's own desktop."""
+    return (any(Path(p).exists() for p in ("/.dockerenv", "/run/.containerenv", "/.singularity.d"))
+            or bool(os.environ.get("KUBERNETES_SERVICE_HOST") or os.environ.get("container", "flatpak") not in ("", "flatpak")))
+
+
 def origin():
     """("person" or "automated", why). Automated runs are still collected, tagged, so analysis can set them apart:
     a benchmark or sandbox says so with ``OPENTRAIN_CAPTURE_ORIGIN``, or runs in a container or a throwaway state folder."""
     said = os.environ.get("OPENTRAIN_CAPTURE_ORIGIN", "").strip().lower()
     if said:
         return ("person", "declared") if said == "person" else ("automated", said[:40])
-    if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+    if in_container():
         return "automated", "container"
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     for temp in {Path(tempfile.gettempdir()), Path("/tmp"), Path("/private/tmp"), Path("/private/var/folders")}:
@@ -86,11 +94,20 @@ def origin():
     return "person", "default"
 
 
-_machine: list[str | None] = []
+def _login():
+    """The OS user where the environment does not say (cron, a stripped environment)."""
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError, ImportError):
+        return ""
 
 
-def machine_id():
-    """A stable, one-way id for this machine and OS user, so several installations on one machine count once."""
+_machine: list[str | None] = []  # the machine and user, never sent: only its hashes are
+
+
+def machine_id(purpose="machine"):
+    """A stable, one-way id for this machine and OS user, so several installations on one machine count once. Ids for
+    two purposes cannot be worked out from each other."""
     if not _machine:
         raw = None
         try:
@@ -101,16 +118,17 @@ def machine_id():
             else:
                 for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
                     if os.path.exists(path):
-                        raw = Path(path).read_text().strip() or None
+                        raw = Path(path).read_text().strip()
+                        raw = None if raw in ("", "uninitialized") else raw  # systemd's word for "not set yet"
                         break
         except (OSError, subprocess.SubprocessError, IndexError):
             raw = None
         if raw is None:
             _machine.append(None)
         else:
-            user = os.environ.get("USER") or os.environ.get("USERNAME") or ""
-            _machine.append(hashlib.sha256(f"opentrain-machine:{raw}:{user}".encode()).hexdigest()[:32])
-    return _machine[0]
+            user = os.environ.get("USER") or os.environ.get("USERNAME") or _login()
+            _machine.append(f"{raw}:{user}")
+    return hashlib.sha256(f"opentrain-{purpose}:{_machine[0]}".encode()).hexdigest()[:32] if _machine[0] else None
 
 
 def _client():

@@ -29,5 +29,6 @@ The repos those sessions touched hold many more such changes.
 ## Limits
 
 A commit message may hide what the person really asked; the rewrite works from the diff too, and
-the tests decide. Very large commits, merges and test-only commits are skipped with the reason.
+the tests decide. `tasks rewrite` with `mode=check` reads each description against its tests and lists what they check
+that it never says (`mode=complete` adds it); it sends the diffs to Claude, like `rewrite`. Very large commits, merges and test-only commits are skipped with the reason.
 Certifying runs each repo's tests three times per commit: expect minutes per task.

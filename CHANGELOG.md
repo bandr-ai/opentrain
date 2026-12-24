@@ -19,6 +19,91 @@ says so here.
   what it has not saved is lost, when this machine's connection drops.
 - One plan step can hold several jobs at once: naming a step whose job still runs adds another beside it instead of
   being refused, and their cost counts together against the step. The same call sent twice still starts one job.
+### One Live view, no tabs
+- The Plan, Data, Metrics and Runs tabs are gone. Live shows what matters now in full (a plan to approve, what runs, or
+  the newest of the data explained, a score, a result, a failure) and folds the rest to a line each, open in place.
+- The plan is drawn as a whiteboard, boxes and arrows with parallel steps stacked, before and after you approve it. It
+  follows the work; a box opens to what the step came to, the full plan is a click away.
+- Where a step stands is worked out in one place, from every run it had, and the board, the full plan, the counts and
+  the agent all read that. Before, each judged by itself, and a step stopped and run again said failed for good.
+- A job is never filed under a guessed step. The agent names it (`item`); when it does not and several fit, the job runs,
+  shows as "not on a step yet", and the agent is asked. `plan file` moves a job to its step at any time.
+- Everything that runs is on the board: beside the steps when it belongs to none.
+- A job that was stopped says stopped, not failed.
+- A failed job stays at the top until its step works or the plan drops the step. While the step runs again it steps
+  aside, and comes back if that run ends badly too.
+- Live stays away until there is something to show, and never moves while you read further down ("Scores are in ↑").
+- A page's card in the chat shows it in Live instead of leaving the chat.
+- When the agent read `data/explain` and made no page, it is asked once to make one.
+- A revised plan keeps the work that runs, without the old price or approvals, and keeps a step's successful run even
+  when a later rerun failed.
+- Scoring the base never completes the step that scores the trained version. `plan file job=<id> step=none` says a job is
+  for no step, and the agent stops being asked.
+- A subagent's jobs show in the chat that started it, and a step that failed several times shows its latest failure.
+
+### Live is right even when the agent writes nothing
+- What Live says about the work (what runs, what failed, how each job ended) comes from OpenTrain's own records, in
+  an order the app decides. Before, any page saved to Live took the main place: filing the recipe again hid the notes.
+- The agent's page says when results came in after it was written.
+- Every kind of running job says when it has shown no new progress for five minutes (`active_at` on `/api/job`), and
+  when the page is reconnecting. Before, only sampling and scoring jobs did.
+- Jobs, plans, questions and who is working are read again every few seconds, not only on an event, so a missed
+  event or a failed request no longer leaves Live showing old work.
+- A job that failed partway says so next to what it had measured. Jobs a subagent started show in its chat's Live.
+### Shared data is explained before it is judged
+- New skill `data/explain`: "check this out" or "what is this data" gets what the data is, one real row in plain
+  words, how the files connect and what a model could learn from it, then its problems, with one page in the Data tab. Field meanings are checked
+  against the rows, and the ones that are guesses say so. Before, such a message had no playbook.
+- `scripts/data_explain_eval.py` compares two checkouts on datasets whose meaning is known, and checks that the skill
+  loads when it should.
+### A failed setup is not a result, and says why
+- A custom `image` with its own entrypoint (a model server's image) runs the job's command: the entrypoint used to
+  swallow Modal's start command, and the job stood at "running" with nothing behind it. An image with only `python3` works.
+- A job whose container ends at startup again and again is stopped after three, and fails with what the container said.
+- GPU time counts from when the job's container is up, not from the launch: an image build or a queue is not GPU time.
+- A script that hits an error, goes on and finishes (it declares more progress, exit 0) succeeded; the errors it passed
+  are named in its result. It used to be marked failed.
+- An attempt whose box failed before the agent started (a download timeout, a slow build) is set up again, in
+  Docker too: once if it took long to fail, up to four times if it failed quickly, as on a patchy connection. An
+  attempt the model made is never repeated.
+- `opentrain serve` logs a request before it sends the answer, so the log keeps their order and a client that hangs up
+  is still in it.
+- `tasks rewrite mode=check` reads a commit task's description against its tests and lists what they check that it never
+  says; `mode=complete` adds it. Mining says how many tasks nobody has read this way.
+
+### Two recipe rules become options, and a dead job frees the final test
+- A dataset's licence no longer rules it out of a recipe: it is stated beside the dataset, which is an option to try.
+- Retraining the chosen recipe on the run's own dev rows is an option with its price, not a step every run takes.
+- A final test whose scoring job died can be scored again. It was refused for good as "being scored now".
+
+### `research map`: how others do it, from sources that were opened
+- An open question ("how are people doing this", "what exists") can start an explorer in the background. It comes back
+  as a table: each approach, its model and what that was trained on, how it works, what was measured, and the links it
+  opened. An approach with no opened link is refused.
+- A `recipe design` in the same chat starts from the map. The `OPENTRAIN_EXPLORE` switch, off by default, is gone.
+
+### Research shows everything it finds, and reads pages whole
+- A search listed 10 leads and only counted the rest (often 150 or more). Every other lead now comes in one line under
+  `more_leads`, by source, with its stars or likes and its link. The lead of a `recipe design` gets them too.
+- `research search` also searches models on the Hugging Face Hub, by what their cards say and by name.
+- `webfetch` and `research page` are one reader. `webfetch` used to get "JavaScript is not available" from X; it now
+  reads X posts, Reddit threads, repositories and model cards as `research page` does, and takes `find` and `offset`.
+- Pages come up to 24,000 characters at a time (was 6,000), and a long one is read on instead of losing its middle.
+- An address on this machine or its network is known by where its name leads, is never handed to an outside page
+  reader, and a public page cannot redirect a read to it.
+- Two threads of one site (`item?id=1` and `item?id=2`) are two links, and a page that answered with a bot check does
+  not count as opened, so neither can be cited unread.
+- Claude Code and Codex are told to take tool results as long as OpenTrain gives; Codex cut them at 10,000 tokens.
+
+### Data pages draw the finding, and their numbers read right
+- Two new page blocks: `split` (one whole in up to six parts, each share on its part) and `matrix` (counts of one
+  thing against another, shaded by size, with agreement outlined). Bar charts can grey out what is not the point
+  (`highlight`), keep thin bars with a rounded end, and say each bar's value on hover.
+- A bar's end shows one number. Its `note` is a line under the name, so a score of 4.47 from 36 rows no longer
+  reads "4.4736 rows". A unit that is a word ("rows") is named once on the axis or grid, never glued to each number.
+- A `flow` without a `state` draws parts (files and what is made from what) with no "Planned" status.
+- `artifact/design` says which picture answers which question, and `data/explain` asks for the finding itself
+  drawn as a comparison, on one page of kind `data_explain`.
 
 ### Training runs on the built-in trainer by default
 - A plan step that trains with a script is planned as a `run dataset` step when the built-in trainer has its method,

@@ -22,6 +22,7 @@ def test_codex_runs_inside_the_sandbox_with_openTrain_tools_and_never_asks(tmp_p
     rest = argv[i:]
     assert rest[1] == "exec" and "--json" in rest and "--ignore-user-config" in rest
     assert "--dangerously-bypass-approvals-and-sandbox" in rest and 'approval_policy="never"' in rest
+    assert "tool_output_token_limit=40000" in rest  # its own 10,000 would cut the middle out of a search
     assert any(a.startswith("mcp_servers.opentrain.command=") for a in rest)
     assert "-m" not in rest and rest[-1] == "hi"
     profile = argv[2]
@@ -40,3 +41,185 @@ def test_signed_in_reads_only_the_login_mode(tmp_path, monkeypatch):
     (tmp_path / "auth.json").write_text('{"auth_mode": "chatgpt", "tokens": {"access_token": "secret"}}')
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     assert codex.signed_in() == "chatgpt"
+
+
+def _fake_codex(tmp_path, monkeypatch):
+    """A stand-in for the Codex CLI: it records the prompt of each turn and answers in words. Returns the prompts so
+    far, and a switch for the next turns: "ok", "fail" (a usage limit), "hang" (no output yet: the real CLI has saved
+    nothing in the thread at that point) or "work" (output, then still working)."""
+    import json
+    import sys
+
+    log, mode, exe = tmp_path / "prompts.jsonl", tmp_path / "mode", tmp_path / "codex"
+    mode.write_text("ok")
+    exe.write_text(f"""#!{sys.executable}
+import json, sys, time
+def say(**ev): print(json.dumps(ev), flush=True)
+resumed, mode = sys.argv[2] == "resume", open({str(mode)!r}).read()
+with open({str(log)!r}, "a") as f:
+    f.write(json.dumps({{"resumed": resumed, "mode": mode, "prompt": sys.argv[-1]}}) + "\\n")
+say(type="thread.started", thread_id="th_1")
+say(type="item.completed", item={{"type": "error", "message": "a warning of the CLI"}})
+say(type="turn.started")
+if mode == "hang": time.sleep(60)
+if mode == "fail":
+    say(type="turn.failed", error={{"message": "usage limit"}})
+    sys.exit(1)
+say(type="item.completed", item={{"type": "agent_message", "text": "Noted."}})
+if mode == "work": time.sleep(60)
+say(type="turn.completed", usage={{"input_tokens": 1, "output_tokens": 1}})
+""")
+    exe.chmod(0o755)
+    (tmp_path / "codex-home").mkdir()
+    (tmp_path / "codex-home" / "auth.json").write_text('{"auth_mode": "chatgpt"}')
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    monkeypatch.setattr(codex, "codex_path", lambda: str(exe))
+    monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
+    return (lambda: [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []), mode.write_text
+
+
+class _Chat:
+    def __init__(self, live):
+        self.c = live.client(live.proj)
+        self.sid = self.c.post("/api/session", {"model": "codex/gpt-x", "agent": "train"})["id"]
+
+    def post(self, what, body, wait=True):
+        self.c.post(f"/api/session/{self.sid}/{what}", body)
+        if wait:
+            self.c.post(f"/api/session/{self.sid}/wait", {"timeout": 20})
+
+    def replies(self):
+        return [p.get("text") for m in self.c.get(f"/api/session/{self.sid}/message") if m["role"] == "assistant"
+                for p in m["parts"] if p.get("type") == "text"]
+
+
+def _until(true):
+    import time
+
+    for _ in range(200):
+        if true():
+            return
+        time.sleep(0.05)
+    raise AssertionError("it never happened")
+
+
+def test_a_resumed_codex_thread_is_told_when_autonomy_is_switched(live, tmp_path, monkeypatch):
+    """Codex is given OpenTrain's instructions only in its thread's first turn. On 2026-12-24 autonomous mode with
+    a 5-hour limit was turned on in a chat whose Codex thread had started without it: Codex never saw the
+    autonomous-mode section or the limit, and ended the run six minutes in. What the person switches reaches the
+    thread's next turn, once."""
+    from opentrain.kernel import autonomy
+
+    prompts, _ = _fake_codex(tmp_path, monkeypatch)
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "codex/gpt-x", "agent": "train"})["id"]
+    c.post(f"/api/session/{sid}/prompt", {"text": "hi"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    assert len(prompts()) == 1 and "# Autonomous mode" not in prompts()[0]["prompt"]
+
+    c.post(f"/api/session/{sid}/autonomous", {"on": True, "minutes": 300})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    after_on = prompts()[1:]
+    assert after_on and all(p["resumed"] for p in after_on)
+    told = [p for p in after_on if "# Autonomous mode" in p["prompt"]]
+    assert told and told[0] is after_on[0]  # the first turn after the switch opens with it
+    assert "5 hours" in told[0]["prompt"] and "carry the work through" in told[0]["prompt"]
+    assert len(told) == 1  # unchanged, it is not sent again
+
+    c.post(f"/api/session/{sid}/autonomous", {"on": False})
+    c.post(f"/api/session/{sid}/prompt", {"text": "status?"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    assert prompts()[-1]["prompt"].startswith(autonomy.OFF)
+
+
+def test_a_turn_stopped_before_codex_answered_is_sent_again(live, tmp_path, monkeypatch):
+    """The real CLI (0.179) stopped at ``turn.started`` had saved nothing in the thread: neither the
+    autonomous-mode section nor the person's message may count as told."""
+    prompts, mode = _fake_codex(tmp_path, monkeypatch)
+    chat = _Chat(live)
+    chat.post("prompt", {"text": "hi"})
+    mode("hang")
+    chat.post("prompt", {"text": "use the small model"}, wait=False)
+    _until(lambda: prompts()[-1]["mode"] == "hang")
+    chat.post("autonomous", {"on": True, "minutes": 300}, wait=False)  # while busy, as in the chat of 2026-12-24
+    chat.post("interrupt", {})
+    mode("hang")
+    n = len(prompts())
+    chat.post("prompt", {"text": "go on"}, wait=False)
+    _until(lambda: len(prompts()) > n)
+    chat.post("interrupt", {})
+    n = len(prompts())
+    mode("ok")
+    chat.post("prompt", {"text": "well?"})
+    first = prompts()[n]["prompt"]
+    assert first.startswith("# Autonomous mode") and "5 hours" in first
+    assert first.index("use the small model") < first.index("go on") < first.index("well?")
+    assert not any("use the small model" in p["prompt"] for p in prompts()[n + 1:])
+
+
+def test_a_new_chat_stopped_before_codex_answered_starts_again(live, tmp_path, monkeypatch):
+    """Resuming a thread whose first turn was stopped early fails for good in the real CLI ("no rollout found") or
+    goes on without OpenTrain's instructions: the next turn starts a new thread with them."""
+    prompts, mode = _fake_codex(tmp_path, monkeypatch)
+    chat = _Chat(live)
+    mode("hang")
+    chat.post("prompt", {"text": "train a router"}, wait=False)
+    _until(lambda: prompts())
+    chat.post("interrupt", {})
+    mode("ok")
+    chat.post("prompt", {"text": "go on"})
+    again = prompts()[1]
+    assert not again["resumed"] and "You are OpenTrain" in again["prompt"] and "train a router" in again["prompt"]
+    chat.post("prompt", {"text": "next"})
+    assert prompts()[-1]["resumed"] and "You are OpenTrain" not in prompts()[-1]["prompt"]
+
+
+def test_a_turn_stopped_while_codex_worked_is_not_sent_again(live, tmp_path, monkeypatch):
+    prompts, mode = _fake_codex(tmp_path, monkeypatch)
+    chat = _Chat(live)
+    chat.post("prompt", {"text": "hi"})
+    mode("work")
+    chat.post("prompt", {"text": "use the small model"}, wait=False)
+    _until(lambda: sum("Noted." in (t or "") for t in chat.replies()) == 2)
+    chat.post("interrupt", {})
+    mode("ok")
+    chat.post("prompt", {"text": "status?"})
+    assert prompts()[-1]["prompt"].startswith("status?")
+
+
+def test_autonomy_off_is_said_when_the_turn_that_said_on_failed(live, tmp_path, monkeypatch):
+    from opentrain.kernel import autonomy
+
+    prompts, mode = _fake_codex(tmp_path, monkeypatch)
+    chat = _Chat(live)
+    chat.post("prompt", {"text": "hi"})
+    mode("fail")
+    chat.post("autonomous", {"on": True, "minutes": 300})
+    assert any(p["mode"] == "fail" and "# Autonomous mode" in p["prompt"] for p in prompts())
+    chat.post("autonomous", {"on": False})
+    mode("ok")
+    chat.post("prompt", {"text": "status?"})
+    assert prompts()[-1]["prompt"].startswith(autonomy.OFF)
+
+
+def test_a_thread_with_no_record_of_what_it_was_told_is_told_the_state(live, tmp_path, monkeypatch):
+    """A Codex chat from before the record existed: it may have started with autonomy on."""
+    from opentrain.kernel import autonomy
+
+    prompts, _ = _fake_codex(tmp_path, monkeypatch)
+    chat = _Chat(live)
+    chat.post("prompt", {"text": "hi"})
+    from opentrain.kernel.loop import Runner
+
+    real, forgot = Runner._run_turn, []
+
+    async def without_record(self, sid):
+        if not forgot:
+            forgot.append(self.store.update("session", sid, {"metadata": {"codex_tail": None}}))
+        await real(self, sid)
+
+    monkeypatch.setattr(Runner, "_run_turn", without_record)
+    chat.post("prompt", {"text": "status?"})
+    chat.post("prompt", {"text": "and now?"})
+    assert prompts()[1]["prompt"].startswith(autonomy.OFF)
+    assert prompts()[2]["prompt"].startswith("and now?")

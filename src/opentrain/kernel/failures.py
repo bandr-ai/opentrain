@@ -845,20 +845,53 @@ def _without_harmless(lines: list[str]) -> list[str]:
     return out
 
 
+_STEP = re.compile(r"\bOPENTRAIN_METRIC\b.*\bstep=(\d+(?:\.\d+)?)")
+
+
+def _went_on(after: list[str]) -> bool:
+    """The work declared more progress (``OPENTRAIN_METRIC step=…``) after its error: it handled it and went on."""
+    return any(_STEP.search(x) for x in after)
+
+
+def passed_errors(lines: list[str]) -> list[str]:
+    """The exceptions in a log that the work went on from (``_went_on``), each once, in order: a script that skips an
+    item it could not do still finished, and what it skipped is worth a look."""
+    rows = _without_harmless([x for x in clean(lines) if x.strip()])
+    steps = [i for i, x in enumerate(rows) if _STEP.search(x)]
+    if not steps:
+        return []
+    out: list[str] = []
+    i = 0
+    while i < steps[-1]:
+        if not _TRACEBACK.search(rows[i]):  # its header, or the frames of one that was cut short
+            i += 1
+            continue
+        end = next((k for k in range(i + 1, len(rows)) if _EXC.match(rows[k].strip())), None)
+        if end is None or end > steps[-1]:
+            break
+        if (said := rows[end].strip()[:300]) not in out:
+            out.append(said)
+        i = end + 1
+    return out
+
+
 def crash_in_log(lines: list[str], window: int = 40) -> str | None:
     """The exception a log ends in, or None. A job whose process exited 0 can still have crashed: a script that
     catches its own error, or one piped through ``tee``. Only a crash near the end counts (within ``window``
     non-empty lines), so a retried error earlier in a run that then went on is not mistaken for the outcome. A
     tail cut short (``| tail -5``) still counts: frames without their header, a lone last exception line, or
     the OOM killer's ``Killed``. A traceback Python printed and ignored ("Exception ignored in: ...", an
-    atexit callback's) is not a crash: the run had ended as it would have. OpenTrain's own lines (``OWN``) are not the
-    run's: a log client that crashed says nothing of the job it read."""
+    atexit callback's) is not a crash: the run had ended as it would have. Nor is one the work went on from: it
+    declared more progress after it (``passed_errors`` says which those were). OpenTrain's own lines (``OWN``) are not
+    the run's: a log client that crashed says nothing of the job it read."""
     tail = _without_harmless([x for x in clean(_theirs(lines)) if x.strip()])[-window:]
     starts = [i for i, x in enumerate(tail) if _TRACEBACK.search(x)]
     if not starts:
         last = next((x.strip() for x in reversed(tail[-2:]) if _LAST_EXC.match(x.strip())), None)
         return last[:300] if last else None
     after = tail[starts[-1]:]
+    if _went_on(after):
+        return None
     exc = next((x.strip() for x in reversed(after) if _EXC.match(x.strip())), None)
     return (exc or after[0].strip())[:300]
 

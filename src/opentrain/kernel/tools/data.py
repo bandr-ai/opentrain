@@ -1036,7 +1036,7 @@ def _final(ctx: ToolContext, name: str, pick: str, test: dict[str, Any], base: l
 
     def alive(jid: str) -> bool:
         try:
-            return jobs.get(jid).get("status") not in TERMINAL
+            return jobs.get(jid).get("state") not in TERMINAL
         except KeyError:
             return False
 
@@ -1103,7 +1103,8 @@ def _final(ctx: ToolContext, name: str, pick: str, test: dict[str, Any], base: l
         return {"test": test["id"], "dataset": name, "pick": pick, "picks": chosen,
                 "final": {t: {"eval": r["id"], **{k: r["summary"].get(k) for k in keys if k in r["summary"]},
                               **facts.get(t, {})} for t, r in recs.items()},
-                "compared": compared, **({"skipped": skipped} if skipped else {})}
+                "compared": compared, **({"skipped": skipped} if skipped else {}),
+                **({"scored_earlier": sorted(claim["evals"])} if claim["evals"] else {})}
 
     def summary(r: Any) -> str:
         def one(t: str, s: dict[str, Any]) -> str:
@@ -1120,6 +1121,9 @@ def _final(ctx: ToolContext, name: str, pick: str, test: dict[str, Any], base: l
         said = "; ".join(one(t, s) for t, s in r["final"].items())
         left = (f" Not scored as a base: {', '.join(r['skipped'])} (no command predicts for it; pass "
                 "commands={name: command} next time)." if r.get("skipped") else "")
+        if r.get("scored_earlier"):
+            left += (f" Scored by the earlier job that died, and kept: {', '.join(r['scored_earlier'])}; a command given "
+                     "now was not run for them.")
         return f"Final slice of {r['test']} ({r['dataset']}), scored once: {said}. " + " ".join(r["compared"]) + left
 
     job = jobs.start_local(ctx.session_id, "eval", f"final slice of {name}: {', '.join(chosen)}", work,
@@ -3004,9 +3008,8 @@ def tools() -> list[Tool]:
           "result also gives how it compares with the best prompt version. Records the run in the recipe ledger. on: judge "
           "on another dataset's held-out rows (your own evaluation set) when they share nothing with what the "
           "version was trained on; by default the training dataset's own, or the one other you evaluated it on. "
-          "The version you ship is trained on everything you held out only to choose the recipe (your own dev slice "
-          "of training rows, held-out units), with the chosen settings; held-out rows of a dataset and sealed rows "
-          "never train. Say in the report which rows went back in.",
+          "Held-out rows of a dataset and sealed rows never train; if rows you held out yourself to choose the recipe "
+          "went back into training, the report says which.",
           S({"version": {"type": "string"}, "baseline": {"type": "string"}, "on": {"type": "string"}}, ["version"]),
           dataset_promote,
           permission=lambda a: [("promote", a["version"])], changes_state=True),
