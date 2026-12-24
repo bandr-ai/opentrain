@@ -14,7 +14,7 @@ export const written = (a: { created: string }) => Date.parse(a.created) / 1000 
 export const isWork = (j: Job) => j.kind !== "subagent";
 
 /** Failed jobs nothing has put right. A step's failures are behind once the step is done or dropped (the server says
- *  so), or a later run of it worked. A job on no step is behind once later work succeeded. The agent saying it is
+ *  so), or a later run of it worked; while it runs again they step aside, and come back if that run ends badly. A job on no step is behind once later work succeeded. The agent saying it is
  *  fixed does not count. */
 export function openFailures(jobs: Job[], plan?: Plan | null): Job[] {
   const steps = (plan?.steps || []).filter((s) => !s.of && !s.unfiled);
@@ -25,7 +25,7 @@ export function openFailures(jobs: Job[], plan?: Plan | null): Job[] {
     if (j.state !== "failed" || !isWork(j)) return false;
     const step = stepOf(j);
     if (!step && j.plan_step_id && steps.length && !loose.has(j.id)) return false; // the plan moved on without it
-    if (step && (step.state === "succeeded" || step.state === "skipped" || step.skipped)) return false;
+    if (step && (step.state === "running" || step.state === "succeeded" || step.state === "skipped" || step.skipped)) return false;
     return !jobs.some((k) => k.state === "succeeded" && startedAt(k) >= startedAt(j) && k.id !== j.id
       && (step ? stepOf(k) === step : isWork(k)));
   }).sort((a, b) => endedAt(b) - endedAt(a));

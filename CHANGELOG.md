@@ -17,7 +17,8 @@ says so here.
   shows as "not on a step yet", and the agent is asked. `plan file` moves a job to its step at any time.
 - Everything that runs is on the board: beside the steps when it belongs to none.
 - A job that was stopped says stopped, not failed.
-- A failed job stays at the top until a later run of the same step works or the plan drops the step.
+- A failed job stays at the top until its step works or the plan drops the step. While the step runs again it steps
+  aside, and comes back if that run ends badly too.
 - Live stays away until there is something to show, and never moves while you read further down ("Scores are in ↑").
 - A page's card in the chat shows it in Live instead of leaving the chat.
 - When the agent read `data/explain` and made no page, it is asked once to make one.

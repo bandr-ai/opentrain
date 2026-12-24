@@ -30,7 +30,10 @@ test("each moment of a project brings its own thing forward", () => {
   jobs.push({ ...job("t2", "train", "running", 7000, null, "train") });
   plan.steps[1] = { id: "train", state: "running", job_id: "t2", all_runs: [{ job_id: "t" }, { job_id: "t2" }] };
   assert.equal(spot({ data, recipe, plan, jobs }), "running");
-  assert.deepEqual(live.openFailures(jobs, plan).map((j) => j.id), ["t"], "a rerun has not fixed it until it works");
+  assert.deepEqual(live.openFailures(jobs, plan), [], "a step running again is not shown as failed");
+  jobs[2] = job("t2", "train", "cancelled", 7000, 7500, "train");
+  plan.steps[1].state = "cancelled";
+  assert.deepEqual(live.openFailures(jobs, plan).map((j) => j.id), ["t"], "a rerun that did not work has fixed nothing");
   jobs[2] = job("t2", "train", "succeeded", 7000, 8000, "train");
   plan.steps[1].state = "succeeded";
   assert.deepEqual(live.openFailures(jobs, plan), []);
