@@ -178,7 +178,7 @@ def test_the_base_model_is_called_on_tinker_by_its_name(tmp_path):
 
 def test_one_turn_failure_keeps_negative_weight():
     messages = [{"role": "user", "content": "fix"}, {"role": "assistant", "content": "done"}]
-    attempts = [types.SimpleNamespace(task_id="x", messages=messages, passed=v, error=None)
+    attempts = [types.SimpleNamespace(task_id="x", messages=messages, passed=v, error=None, windows=[], settings={})
                 for v in (True, False, False, False, None)]
     scored, counts = hr.advantages(attempts)
     assert counts["masked"] == 1

@@ -98,6 +98,20 @@ class Trial:
             return None
         return atif_example(json.loads(p.read_text()), scaffold)
 
+    def patch(self) -> str | None:
+        """The diff this attempt left in the box, as the box recorded it (``KEEP_DIFF``), however the files were
+        changed: an edit tool, a shell command, a script. "" is a recorded "changed nothing"; None: not recorded."""
+        p = self.trial_dir / "verifier" / PATCH_FILE if self.trial_dir else None
+        try:
+            return p.read_text(errors="replace") if p and p.exists() else None
+        except OSError:
+            return None
+
+    def windows(self, scaffold: str = "pi") -> list[list[dict[str, Any]]]:
+        """What the model was really sent, when the agent summarised its context on the way: ``context_windows``.
+        [] when it never did (then ``example`` is what it saw)."""
+        return context_windows(self.trial_dir, scaffold) if self.trial_dir else []
+
 
 MODEL_OWN = {"AgentTimeoutError": "timed_out", "ContextLengthExceededError": "out_of_tokens",
              "ContextWindowExceededError": "out_of_tokens", "AgentSafetyRefusalError": "refused"}
@@ -107,6 +121,10 @@ ENDPOINT_FAILED = {"AgentAuthenticationError", "ApiKeyRejectedError", "Authentic
 BOX_FAILED = {"EnvironmentStartTimeoutError", "AgentSetupTimeoutError", "SandboxBuildFailedError", "HealthcheckError",
               "ComposeLoadError", "AddTestsDirError", "DownloadVerifierDirError", "VerifierTimeoutError",
               "MemoryLimitExceededError", "HostedQuotaExceededError", "HostedNotApprovedError"}
+
+
+CONTROLS = ("oracle", "nop")
+"""Harbor agents that are no model: the reference answer, and doing nothing. Their runs measure the tasks."""
 
 
 @dataclass
@@ -122,35 +140,115 @@ class Run:
         return out
 
 
+SUMMARY = ("The conversation history before this point was compacted into the following summary:\n\n<summary>\n",
+           "\n</summary>")
+"""What pi puts around a summary of its own context when it sends it back to the model, as a user message."""
+
+
+def compactions(trial_dir: Path) -> list[dict[str, Any]]:
+    """Each time the agent summarised its context, from its own session record: when (``at``), the summary, and
+    when the first turn it kept word for word was made (``kept``). [] when it never did, or left no record."""
+    out: list[dict[str, Any]] = []
+    for path in sorted((trial_dir / "agent" / "pi" / "sessions").glob("*.jsonl")):
+        made: dict[str, str] = {}
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict):
+                continue
+            if e.get("id"):
+                made[e["id"]] = e.get("timestamp") or ""
+            if e.get("type") == "compaction":
+                out.append({"at": e.get("timestamp") or "", "summary": e.get("summary") or "",
+                            "kept": made.get(e.get("firstKeptEntryId") or "", "")})
+    return out
+
+
+def context_windows(trial_dir: Path, scaffold: str = "pi") -> list[list[dict[str, Any]]]:
+    """An attempt whose agent summarised its context, as the conversations the model was really sent: one per
+    window, each starting from the summary and the turns kept with it. A turn the model wrote in an earlier window
+    is there as context only (``train: false``), so every turn is learned from once, in the context it was written
+    in. The summaries themselves are context too: what the model was sent to write them is not recorded. [] when
+    the context was never summarised, or the record does not say where (never a guess)."""
+    path = trial_dir / "agent" / "trajectory.json"
+    cuts = compactions(trial_dir)
+    if not cuts or not path.exists():
+        return []
+    steps = json.loads(path.read_text()).get("steps") or []
+    where = {s.get("timestamp"): i for i, s in enumerate(steps)}
+    marks = [(where.get(c["at"]), where.get(c["kept"]), c["summary"]) for c in cuts]
+    if any(at is None or kept is None or steps[at].get("message") != text for at, kept, text in marks):
+        return []
+    summaries = {at for at, _, _ in marks}
+    asked = next((s for s in steps if s.get("source") == "user"), None)
+    if asked is None:
+        return []
+    out = []
+    for n, end in enumerate([*(at for at, _, _ in marks), len(steps)]):
+        at, kept, text = marks[n - 1] if n else (-1, 0, "")
+        body = [i for i in range(kept, end) if i not in summaries]
+        if not any(i > at and steps[i].get("source") == "agent" for i in body):
+            continue  # the model wrote nothing in this window
+        head = [{"source": "user", "message": SUMMARY[0] + text + SUMMARY[1], "wrapped": True}] if n else []
+        out.append(_messages([*head, *(steps[i] for i in body)], scaffold,
+                             context={len(head) + k for k, i in enumerate(body) if i < at}))
+    return [_ending_on_the_model(w) for w in out]
+
+
+def _ending_on_the_model(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Without the tool results after the model's last turn: nothing was written after them in this window."""
+    while msgs and msgs[-1]["role"] != "assistant":
+        msgs = msgs[:-1]
+    return msgs
+
+
 def atif_example(traj: dict[str, Any], scaffold: str = "pi") -> dict[str, Any] | None:
-    """An ATIF trajectory (Harbor's agent log) as a chat example in ``scaffold``'s format."""
+    """An ATIF trajectory (Harbor's agent log) as a chat example in ``scaffold``'s format: the whole attempt from
+    start to end. Where the agent summarised its context on the way, the model never saw this as one conversation:
+    ``context_windows`` has what it did see."""
+    from opentrain.recipes.scaffolds import get
+
+    sc = get(scaffold)
+    msgs = _messages(traj.get("steps") or [], scaffold)
+    if not any(m.get("tool_calls") for m in msgs) or msgs[-1]["role"] != "assistant":
+        return None  # nothing done, or it stopped mid-step: not something to imitate
+    return {"messages": msgs, "tools": sc.tools, "scaffold": sc.name}
+
+
+def _messages(steps: list[dict[str, Any]], scaffold: str, context: set[int] = frozenset()) -> list[dict[str, Any]]:
+    """ATIF steps as chat messages after the scaffold's system prompt; the model's turns at the positions in
+    ``context`` are marked as not to be trained on. A ``wrapped`` user step is sent as it is."""
     from opentrain.recipes.scaffolds import get
 
     sc = get(scaffold)
     msgs: list[dict[str, Any]] = [{"role": "system", "content": sc.system()}]
-    calls_seen = False
-    for step in traj.get("steps") or []:
+    for k, step in enumerate(steps):
+        seen = {"train": False} if k in context else {}
         src = step.get("source")
         if src == "user":
-            msgs.append(sc.user(step.get("message") or ""))
+            text = step.get("message") or ""
+            msgs.append({"role": "user", "content": text} if step.get("wrapped") else sc.user(text))
         elif src == "agent":
             calls = [{"id": c.get("tool_call_id") or f"call_{i}", "type": "function",
                       "function": {"name": c.get("function_name"), "arguments": sc.arguments(c.get("arguments") or {})}}
                      for i, c in enumerate(step.get("tool_calls") or [])]
             text = step.get("message") or ""
             if calls:
-                calls_seen = True
-                msgs.append({"role": "assistant", "content": text, "tool_calls": calls})
+                msgs.append({"role": "assistant", "content": text, "tool_calls": calls, **seen})
                 for r in (step.get("observation") or {}).get("results") or []:
                     content = r.get("content")
                     if isinstance(content, list):
                         content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
                     msgs.append({"role": "tool", "tool_call_id": r.get("source_call_id"), "content": content or ""})
             elif text:
-                msgs.append({"role": "assistant", "content": text})
-    if not calls_seen or msgs[-1]["role"] != "assistant":
-        return None  # nothing done, or it stopped mid-step: not something to imitate
-    return {"messages": msgs, "tools": sc.tools, "scaffold": sc.name}
+                msgs.append({"role": "assistant", "content": text, **seen})
+    return msgs
 
 
 def _meta(folder: Path) -> dict[str, Any]:
@@ -176,7 +274,7 @@ def materialize(folder: Path, dest_root: Path) -> Path:
                    start_patch=start)
     test_sh = dest / "tests" / "test.sh"
     if meta.get("repo") and test_sh.exists():
-        test_sh.write_text(_container_test_sh(test_sh.read_text(), meta, phase_seconds(dest, "verifier")))
+        test_sh.write_text(keep_diff(_container_test_sh(test_sh.read_text(), meta, phase_seconds(dest, "verifier"))))
     _set_agent_seconds(dest)
     return dest
 
@@ -196,6 +294,23 @@ def _set_agent_seconds(dest: Path) -> None:
                  flags=re.S)
     if new != text:
         toml.write_text(new)
+
+
+PATCH_FILE = "attempt.patch"
+KEEP_DIFF = f"""( cd {envs.APP} && base="$(git rev-list --max-parents=0 HEAD | tail -n 1)" && [ -n "$base" ] \\
+  && GIT_INDEX_FILE="$(mktemp -u)" && export GIT_INDEX_FILE && git read-tree "$base" && git add -A \\
+  && mkdir -p /logs/verifier && git diff --cached --no-ext-diff --no-color "$base" > /logs/verifier/{PATCH_FILE}.part \\
+  && mv /logs/verifier/{PATCH_FILE}.part /logs/verifier/{PATCH_FILE} ) >/dev/null 2>&1 || true
+"""
+"""Before the tests run, what the attempt changed is written beside their output: the files against the environment's
+own baseline commit, committed or not, in an index of its own so the repo is left as the attempt left it. It can fail
+(no git in the box) without touching the grade: then nothing is recorded, which is not "changed nothing"."""
+
+
+def keep_diff(text: str) -> str:
+    """A task's test script that first records the attempt's diff (``KEEP_DIFF``)."""
+    first, nl, rest = text.partition("\n")
+    return first + nl + KEEP_DIFF + rest if first.startswith("#!") else KEEP_DIFF + text
 
 
 TEST_MARGIN = 30.0
@@ -597,7 +712,7 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     task_names = list(names)
     agent_cap = max((phase_seconds(tasks_root / n, "agent") for n in names), default=900.0)
     event({"event": "begin", "tasks": task_names, "n": attempts, "sealed": sealed, "agent_seconds": agent_cap,
-           "concurrent": concurrent})
+           "concurrent": concurrent, **({"measures": "tasks"} if agent in CONTROLS else {})})
     limit = timeout if timeout is not None else job_timeout(len(folders) * attempts, concurrent, per_trial)
     from opentrain.serve.load import Watch
 

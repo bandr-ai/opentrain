@@ -186,7 +186,8 @@ class Evaluator:
             from opentrain.recipes.data.behavior import metrics, pytest_credit
 
             ex = tr.example() if tr else None
-            behavior = metrics(ex["messages"]) if ex else {}
+            patch = tr.patch() if tr else None
+            behavior = metrics(ex["messages"], patch or "", recorded=patch is not None) if ex else {}
             verifier = tr.trial_dir / "verifier" / "test-stdout.txt" if tr and tr.trial_dir else None
             credit = pytest_credit(verifier.read_text(errors="replace")) if verifier and verifier.exists() else None
             scores.append(Score(t.task_id, passed, round(tr.seconds or 0.0, 3) if tr else 0.0, tokens or None,
@@ -330,11 +331,11 @@ class Evaluator:
             write_json(private / "attempt.json", asdict(att))
             (private / "attempt.json").chmod(0o600)
             tokens = att.tokens_in + att.tokens_out
-            from opentrain.recipes.data.behavior import metrics
+            from opentrain.recipes.data.behavior import changed_files, metrics
 
             scores.append(Score(task.task_id, att.passed is True and graded, round(att.seconds, 3), tokens or None,
                                 graded=graded, partial_credit=att.settings.get("partial_credit"),
-                                end_reason=att.end_reason, **metrics(att.messages, att.patch)))
+                                end_reason=att.end_reason, **{**metrics(att.messages, att.patch), "edited": changed_files(att)}))
         if scores and errors > len(scores) // 2:
             raise EvalBroken(f"{errors} of {len(scores)} attempts by {runner.name} could not reach or run the model "
                              "(see the job log for each reason); check it is logged in and the endpoint is up, "

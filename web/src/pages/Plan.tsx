@@ -321,7 +321,7 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
 
 const REVIEW_LABEL: Record<string, string> = { ready: "Data ready", not_ready: "Data not ready", cant_tell: "Data: can't tell" };
 
-/** The data review beside a training step: its verdict, its numbers and what to change. It blocks nothing. */
+/** The data review beside a training step: its verdict, its numbers and what to change. */
 function Review({ r }: { r: DataReview }) {
   if (r.state !== "done") return <p className="pstep-review muted">{r.text}</p>;
   return (

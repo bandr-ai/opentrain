@@ -59,6 +59,24 @@ def transcript(att: Any) -> list[dict[str, Any]]:
     return ex["messages"] if ex else []
 
 
+def transcripts(att: Any) -> list[list[dict[str, Any]]]:
+    """The conversations to train an attempt on, exactly as the model was sent them: its transcript, or one per
+    context window when the agent summarised its context on the way (``harbor.context_windows``). [] when nothing was
+    recorded, or when the context was summarised and the record does not say where."""
+    if att.windows:
+        return att.windows
+    trial = (att.settings or {}).get("trial")
+    if trial:  # an attempt that stopped mid-step, or one saved before windows were kept
+        from opentrain.evals.harbor import compactions, context_windows
+
+        if got := context_windows(Path(trial)):
+            return got
+        if compactions(Path(trial)):
+            return []
+    msgs = transcript(att)
+    return [msgs] if msgs else []
+
+
 def timed_out(att: Any) -> bool:
     """The agent ran out of time (Harbor's ``AgentTimeoutError``)."""
     return getattr(att, "end_reason", None) == "timed_out"
@@ -123,10 +141,20 @@ def task_reward(passed: bool, tokens: int, efficiency: float) -> float:
     return 1.0 - efficiency * min(tokens / 8192, 1.0) if passed else 0.0
 
 
-def advantages(attempts: list[Any], *, efficiency: float = 0.0,
-               timeouts: Any = None) -> tuple[list[tuple[Any, float]], dict[str, int]]:
+SUMMARISED = ("train", "skip")
+"""An attempt whose agent summarised its context on the way: ``train`` on each window as the model was sent it, or
+``skip`` it."""
+
+
+def advantages(attempts: list[Any], *, efficiency: float = 0.0, timeouts: Any = None,
+               summarised: str = "train") -> tuple[list[tuple[Any, float]], dict[str, int]]:
     """``[(attempt, advantage)]`` for the attempts that carry signal, and counts of what was left out
-    (``timed_out``: the attempts that ran out of time and were left out, ``timeouts="skip"``)."""
+    (``timed_out``: the attempts that ran out of time and were left out, ``timeouts="skip"``; ``summarised``: those
+    left out because their context was summarised, ``summarised="skip"``)."""
+    if summarised not in SUMMARISED:
+        raise ValueError(f"summarised must be {' or '.join(SUMMARISED)}, not {summarised!r}")
+    cut = [a for a in attempts if summarised == "skip" and len(transcripts(a)) != 1]
+    attempts = [a for a in attempts if not any(a is c for c in cut)]
     groups: dict[str, list[Any]] = defaultdict(list)
     masked = left_out = 0
     for a in attempts:
@@ -144,13 +172,15 @@ def advantages(attempts: list[Any], *, efficiency: float = 0.0,
             continue
         mean = sum(r) / len(r)
         out += [(a, g - mean) for a, g in zip(group, r)]
-    return out, {"masked": masked, "timed_out": left_out, "flat_tasks": flat, "tasks": len(groups)}
+    return out, {"masked": masked + len(cut), "timed_out": left_out, "flat_tasks": flat, "tasks": len(groups),
+                 **({"summarised": len(cut)} if cut else {})}
 
 
 def masked_note(counts: dict[str, int]) -> str:
     """How many attempts were left out of the update, and why, in words."""
-    other = counts["masked"] - counts.get("timed_out", 0)
+    other = counts["masked"] - counts.get("timed_out", 0) - counts.get("summarised", 0)
     parts = ([f"{counts['timed_out']} ran out of time"] if counts.get("timed_out") else []) + \
+        ([f"{counts['summarised']} had their context summarised"] if counts.get("summarised") else []) + \
         ([f"{other} errored or went ungraded"] if other else [])
     return f"{counts['masked']} masked" + (f" ({', '.join(parts)}; not counted as fails)" if parts else "")
 
@@ -163,18 +193,18 @@ def token_mean(rendered: list[tuple[list[int], list[float], float, Any]]) -> lis
 
 
 def rows_for(scored: list[tuple[Any, float]]) -> list[dict[str, Any]]:
-    """One training row per attempt with signal: its pi transcript, pi's tools, its advantage and its task. A
-    mixed group with a transcript missing is refused: training on part of a group biases the update."""
+    """A training row per conversation of each attempt with signal (one, or one per context window: ``transcripts``):
+    its messages, pi's tools, its attempt's advantage and its task. A mixed group with a transcript missing is
+    refused: training on part of a group biases the update."""
     from opentrain.recipes.scaffolds import get
 
     tools = get("pi").tools
     out = []
     incomplete = set()
     for att, adv in scored:
-        msgs = transcript(att)
-        if msgs and any(m.get("role") == "assistant" for m in msgs):
-            out.append({"messages": msgs, "tools": tools, "advantage": round(float(adv), 6), "group": att.task_id})
-        else:
+        got = [w for w in transcripts(att) if any(m.get("role") == "assistant" for m in w)]
+        out += [{"messages": w, "tools": tools, "advantage": round(float(adv), 6), "group": att.task_id} for w in got]
+        if not got:
             incomplete.add(att.task_id)
     if incomplete:
         raise ValueError(f"missing transcript in a mixed group ({', '.join(sorted(incomplete))}), refusing a "

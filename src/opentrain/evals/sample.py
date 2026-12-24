@@ -102,7 +102,7 @@ def behave(tasks: list[Task], runner: AgentRunner, *, timeout: float = 600, work
     calls, turns and whether it edited (``behavior.metrics``). No verifier runs and nothing is saved: this is the
     canary, a cheap look at behaviour, not a score and not training data."""
     from opentrain.evals.gate import Score
-    from opentrain.recipes.data.behavior import metrics
+    from opentrain.recipes.data.behavior import changed_files, metrics
 
     say = log or (lambda _: None)
 
@@ -116,7 +116,7 @@ def behave(tasks: list[Task], runner: AgentRunner, *, timeout: float = 600, work
                 return Score(task.task_id, False, 0.0, graded=False)
         from opentrain.evals.evaluator import infra_error
 
-        m = metrics(att.messages, att.patch)
+        m = {**metrics(att.messages, att.patch), "edited": changed_files(att)}
         if keep is not None:  # training tasks only: the transcript, so a failed check can be read, not guessed at
             keep.mkdir(parents=True, exist_ok=True)
             (keep / f"{task.task_id}.json").write_text(json.dumps(asdict(att), default=str))
@@ -131,7 +131,10 @@ def behave(tasks: list[Task], runner: AgentRunner, *, timeout: float = 600, work
 def describe(att: Attempt) -> str:
     """One line on how an attempt went: the result, how it ended and what it changed (no task content)."""
     lines = len([x for x in (att.patch or "").splitlines() if x[:1] in "+-" and x[:3] not in ("+++", "---")])
-    edits = f"{lines} changed lines" if lines else "no edits"
+    from opentrain.recipes.data.behavior import changed_files
+
+    edits = f"{lines} changed lines" if lines else {True: "edited files", False: "no edits",
+                                                    None: "changes not recorded"}[changed_files(att)]
     why = f": {att.error[:160]}" if att.error and att.end_reason not in ("finished",) else ""
     return (f"{'ungraded' if not att.graded else 'passed' if att.passed else 'failed'} · ended {att.end_reason or '?'}{why} · {att.steps} steps · "
             f"{edits} · {att.seconds:.0f}s")
@@ -254,6 +257,71 @@ def sample(tasks: list[Task], runner: AgentRunner, n: int, state: Path, ledger: 
     return [a for a in results if a is not None]
 
 
+PROOF = "container.json"
+
+
+def task_proof(folder: Path, digest: str, where: str) -> dict[str, Any] | None:
+    """The task's own controls as last run in ``where``, or None: never run there, or the task changed since."""
+    try:
+        got = json.loads((folder / PROOF).read_text())
+    except (OSError, ValueError):
+        return None
+    return got if got.get("where") == where and got.get("digest", digest) == digest else None
+
+
+def save_proof(folder: Path, digest: str, where: str, proof: Any) -> dict[str, Any]:
+    out = {"where": where, "digest": digest, "reference": proof.reference, "noop": proof.noop, "ok": proof.ok,
+           "detail": proof.detail}
+    (folder / PROOF).write_text(json.dumps(out))
+    return out
+
+
+def control_reason(proof: dict[str, Any]) -> str:
+    """Why a task's controls did not hold where they ran, in words; "" when they did."""
+    if proof.get("noop"):
+        return "doing nothing passes"
+    if proof.get("reference") is False:
+        return "the reference answer fails"
+    return "" if proof.get("ok") else "its controls did not run" + (f": {proof['detail'][:80]}" if proof.get("detail") else "")
+
+
+def with_reasons(why: dict[str, str], most: int = 20) -> str:
+    """Tasks and what is wrong with each, in a line; past ``most`` the rest are counted by reason."""
+    from collections import Counter
+
+    rest = Counter(list(why.values())[most:])
+    return "; ".join([*(f"{i}: {w}" for i, w in list(why.items())[:most]), *(f"{n} more: {w}" for w, n in rest.items())])
+
+
+def tasks_that_work(tasks: list[Task], state: Path, where: str) -> tuple[list[Task], dict[str, str]]:
+    """The tasks to give a model in ``where``, and those set aside with why. An attempt at a task whose reference
+    answer fails there, or that passes with nothing done, says nothing about the model, and a reward from it teaches
+    the wrong thing. Each task's controls run there once per content (no model is called) and are remembered. Only
+    a control that ran and came out wrong sets a task aside: one that could not run is not evidence against it."""
+    from opentrain.data.tasks import Store
+    from opentrain.evals import harbor
+    from opentrain.kernel.progress import observing, say
+
+    store = Store(state)
+    proofs = {t.task_id: task_proof(store.folder(t.task_id), t.digest(), where) for t in tasks}
+    new = [t for t in tasks if proofs[t.task_id] is None and (store.folder(t.task_id) / "solution").is_dir()]
+    if new:
+        say(f"checking {len(new)} task(s) in {where} before the model starts, once per task: the reference answer must "
+            "pass and doing nothing must fail. No model is called")
+        work = state / "tmp" / "harbor"
+        work.mkdir(parents=True, exist_ok=True)
+        with observing(None):  # the controls' runs are not the model's attempts
+            got = harbor.prove([store.folder(t.task_id) for t in new], env=where, work=work)
+        for t in new:
+            if p := got.get(t.task_id):
+                proofs[t.task_id] = save_proof(store.folder(t.task_id), t.digest(), where, p)
+    aside = {i: control_reason(p) for i, p in proofs.items() if p and (p.get("reference") is False or p.get("noop"))}
+    if aside:
+        say(f"set aside {len(aside)} of {len(tasks)} task(s) that do not work in {where}: "
+            + with_reasons(aside))
+    return [t for t in tasks if t.task_id not in aside], aside
+
+
 def container_url(base_url: str, where: str) -> str:
     """An endpoint as an attempt's container reaches it: this machine's localhost is the host's from Docker."""
     if where == "docker":
@@ -310,13 +378,17 @@ def trial_attempt(tr: Any, model: str, where: str) -> Attempt:
     end = tr.end_reason() if tr.error else ("finished" if ex else "stopped")
     if not tr.graded and end not in ("model_error", "crashed", "environment"):
         end = "environment"  # missing/invalid verdict is never a graded model failure
+    patch = tr.patch()
+    calls = sum(len(m.get("tool_calls") or []) for m in ex["messages"]) if ex else 0
     # Harbor's result says how long the agent ran, not how much of that was spent waiting on the model, and
     # may not say how many tokens came back: both stay unknown (None), never a measured 0
     return Attempt(task_id=tr.task_id, model=model, passed=tr.passed if tr.graded else None,
                    seconds=tr.seconds or 0.0, model_seconds=None,
                    tokens_in=tr.tokens_in or 0, tokens_out=tr.tokens_out, cost_usd=tr.cost_usd or 0.0,
+                   tool_calls=calls, patch=patch or "", windows=tr.windows("pi"),
                    messages=ex["messages"] if ex else [], error=tr.error, end_reason=end,
-                   settings={"scaffold": "pi", "where": where, "trial": str(tr.trial_dir or "")})
+                   settings={"scaffold": "pi", "where": where, "trial": str(tr.trial_dir or ""),
+                             "patch_recorded": patch is not None})
 
 
 def _run_all(one, jobs, workers: int):
