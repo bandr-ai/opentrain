@@ -104,11 +104,12 @@ def _on_this_network(url: str) -> bool:
         found = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)}
     except (OSError, UnicodeError):
         return False
-    # a VPN client that answers DNS itself gives every public name an address in 198.18.0.0/15
-    return any(not a.is_global and a not in _VPN_NAMES for a in found)
+    # a VPN client that answers DNS itself gives every public name an address in 198.18.0.0/15, and often one in fc00::/7
+    made_up = _VPN_NAMES if any(a in _VPN_NAMES[0] for a in found) else ()
+    return any(not a.is_global and not any(a in net for net in made_up) for a in found)
 
 
-_VPN_NAMES = ipaddress.ip_network("198.18.0.0/15")
+_VPN_NAMES = (ipaddress.ip_network("198.18.0.0/15"), ipaddress.ip_network("fc00::/7"))
 
 
 class _PublicRedirects(urllib.request.HTTPRedirectHandler):
@@ -1645,7 +1646,7 @@ _TRACKING = re.compile(r"(?i)^(utm_\w+|fbclid|gclid|ref|ref_src|share|si|igsh)$"
 
 def link_key(url: str) -> str:
     """One key per thing a link points at: every arXiv form of a paper (abs, pdf, html, Hugging Face Papers) is the
-    paper, every form of a Reddit thread or X post is that post; otherwise the host, path and query (``item?id=1`` is
+    paper, as is every form of an OpenReview one, and every form of a Reddit thread or X post is that post; otherwise the host, path and query (``item?id=1`` is
     not ``item?id=2``), without scheme, www, fragment, trailing slash or what only says where a click came from."""
     if aid := _arxiv_id(url):
         return f"arxiv:{aid}"
@@ -1655,6 +1656,8 @@ def link_key(url: str) -> str:
         return f"x:{m.group(2)}"
     p = urllib.parse.urlparse(url.strip())
     host = (p.netloc or "").lower().removeprefix("www.")
+    if host == "openreview.net" and (paper := urllib.parse.parse_qs(p.query).get("id")):
+        return f"openreview:{paper[0]}"
     # GitHub and Hugging Face name a page by its path alone; their query picks a tab or a sort
     query = "" if host in ("github.com", "huggingface.co") else urllib.parse.urlencode(sorted(
         (k, v) for k, v in urllib.parse.parse_qsl(p.query, keep_blank_values=True) if not _TRACKING.match(k)))
@@ -1686,6 +1689,8 @@ def links_in(out: Any, args: dict[str, Any] | None = None) -> set[str]:
             keys.add(link_key(a[k]))
     if isinstance(a.get("paper"), str) and (aid := _arxiv_id(a["paper"])):
         keys.add(f"arxiv:{aid}")
+    if isinstance(a.get("paper"), str) and a["paper"].startswith("openreview:"):
+        keys.add(a["paper"])
     if isinstance(a.get("hf"), str):
         keys.add(link_key(f"https://huggingface.co/datasets/{a['hf']}"))
     if isinstance(a.get("kaggle"), str):

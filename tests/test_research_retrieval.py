@@ -612,9 +612,11 @@ def test_an_address_on_this_machine_is_read_by_webfetch_only_and_no_outside_read
 def test_a_private_address_is_known_by_where_it_leads_not_by_how_it_is_written(monkeypatch):
     """A name that resolves to a private address had its whole link, token and all, sent to Jina Reader."""
     names = {"wiki.corp.example.com": "10.1.2.3", "blog.example.com": "93.184.215.14", "vpn.example.com": "198.18.0.9"}
+    v6 = {"vpn.example.com": "fdfe:dcba:9876::5", "home.example.com": "fdfe:dcba:9876::6"}
 
     def resolve(host, port, *a, **kw):
-        return [(2, 1, 6, "", (names.get(host) or {"127.1": "127.0.0.1", "0x7f.0.0.1": "127.0.0.1"}[host], 0))]
+        found = [names.get(host) or {"127.1": "127.0.0.1", "0x7f.0.0.1": "127.0.0.1"}.get(host), v6.get(host)]
+        return [(2, 1, 6, "", (a, 0)) for a in found if a]
 
     monkeypatch.setattr(R.socket, "getaddrinfo", resolve)
     sent = []
@@ -623,6 +625,7 @@ def test_a_private_address_is_known_by_where_it_leads_not_by_how_it_is_written(m
             R.read_page(f"http://{host}/x?token=abc", get=lambda url, timeout=20: sent.append(url) or b"")
     assert not sent
     assert not R._on_this_network("https://blog.example.com/") and not R._on_this_network("https://vpn.example.com/")
+    assert R._on_this_network("https://home.example.com/")
 
 
 def test_a_public_page_cannot_send_the_reader_to_this_machine():
@@ -664,6 +667,9 @@ def test_two_threads_of_one_site_are_two_links():
     post = "https://www.reddit.com/r/LocalLLaMA/comments/1abc2/a_title/"
     assert was_opened("https://old.reddit.com/r/LocalLLaMA/comments/1abc2", {R.link_key(post)})
     assert not was_opened("https://www.reddit.com/r/LocalLLaMA/", {R.link_key(post)})
+    paper = R.links_in({}, {"paper": "openreview:695uEGvktv"})
+    assert was_opened("https://openreview.net/forum?id=695uEGvktv&noteId=x", paper)
+    assert was_opened("https://openreview.net/pdf?id=695uEGvktv", paper) and not was_opened("https://openreview.net/forum?id=B", paper)
     assert R.link_key("https://twitter.com/a/status/12") == R.link_key("https://x.com/a/status/12?s=20")
     assert was_opened("https://github.com/o/r?tab=readme-ov-file", {R.link_key("https://github.com/o/r/blob/main/a.md")})
 
