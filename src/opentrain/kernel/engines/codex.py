@@ -70,13 +70,15 @@ class CodexProvider(ClaudeCodeProvider):
     def argv(self, runner: Runner, sid: str, agent: Any, prompt: str, thread: str | None) -> list[str]:
         from opentrain.evals.runtime.headless import _codex_mcp_overrides
         from opentrain.kernel.sandbox import wrap
+        from opentrain.kernel.tool import ENGINE_TOKENS
 
         mcp = self._mcp_config(runner, sid, agent)
         exe = codex_path() or "codex"
         head = [exe, "exec"] + (["resume", thread] if thread else [])
         argv = [*head, "--json", "--skip-git-repo-check", "--ignore-user-config",
                 "--dangerously-bypass-approvals-and-sandbox",  # OpenTrain's sandbox is around the whole process
-                "-c", "approval_policy=\"never\"", *_codex_mcp_overrides(mcp)]
+                "-c", "approval_policy=\"never\"", "-c", f"tool_output_token_limit={ENGINE_TOKENS}",
+                *_codex_mcp_overrides(mcp)]
         if not thread:
             argv += ["-C", str(runner.project.directory)]
         if self.model not in ("default", ""):
