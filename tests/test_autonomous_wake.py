@@ -620,7 +620,7 @@ def test_a_final_report_that_never_came_leaves_a_normal_chat(live, monkeypatch, 
 def test_a_restart_during_the_final_report_asks_for_it_again(live, monkeypatch):
     """The request was already handed over and the mode already off, so nothing woke the chat after the restart."""
     c, s = _session(live, "w61", [], **_timed())
-    p, tools_off = live.hub.project(live.proj), []
+    p, tools_off = _started(live), []
 
     async def run_turn(runner, turn, agent, ref):
         tools_off.append(bool(p.session(s["id"])["metadata"].get("auto_reporting")))
@@ -637,9 +637,16 @@ def test_a_restart_during_the_final_report_asks_for_it_again(live, monkeypatch):
     assert not p.services["runner"]._pending(s["id"]) and len(tools_off) == 1
 
 
+def _started(live):
+    """The project, once its server's own look at what a restart left is over (it would act on what a test sets up)."""
+    p = live.hub.project(live.proj)
+    p.services["runner"].resumed.result(20)
+    return p
+
+
 def _report_cut(live, name, idle_turns=0):
     c, s = _session(live, name, [], **_timed())
-    p = live.hub.project(live.proj)
+    p = _started(live)
     p.store.update("session", s["id"], {"metadata": {"autonomous": False, "auto_cut": True, "auto_reporting": True,
                                                      "auto_until": time.time() - 60, "idle_turns": idle_turns}})
     p.store.create("inbox", {"session_id": s["id"], "text": autonomy.REPORT.split("{")[0], "delivery": "queue",
@@ -659,6 +666,8 @@ def test_no_other_message_takes_the_place_of_the_report_after_a_restart(live, mo
     r._resume([sid])
     assert _queued(r, sid) == [autonomy.REPORT_AGAIN]
     assert not p.session(sid)["metadata"]["idle_turns"]  # restarts are not turns without progress
+    r._resume([])  # restarted again before that was handed over: asked for once
+    assert _queued(r, sid) == [autonomy.REPORT_AGAIN]
 
     p, sid, r = _report_cut(live, "w64")
     r.prompt(sid, "Job x succeeded.", delivery="queue", synthetic=True, job_news=True)
@@ -682,7 +691,7 @@ def test_an_old_chat_with_the_report_mark_left_on_is_not_woken(live):
 def test_a_restart_while_a_timed_run_was_being_stopped_stops_it_again(live, monkeypatch):
     """Marked as stopped, but its mode still on: the watch skipped it and it ran on past its time."""
     c, s = _session(live, "w62", [], **_timed())
-    p, ran = live.hub.project(live.proj), []
+    p, ran = _started(live), []
 
     async def run_turn(runner, turn, agent, ref):
         ran.append(1)
