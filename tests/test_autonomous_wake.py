@@ -693,6 +693,12 @@ def test_the_persons_stop_ends_the_wait_for_a_final_report(live, monkeypatch):
         assert len(said) == n and "auto_reporting" not in p.session(sid)["metadata"]
 
 
+def test_stop_on_a_chat_that_is_gone_is_no_error(live):
+    c = live.client(live.proj)
+    for body in ({}, {"stop_subagents": True}):
+        assert not c.post("/api/session/ses_gone/interrupt", body)["interrupted"]
+
+
 def test_a_report_whose_turn_crashed_with_a_jobs_result_waiting_is_still_written(live, monkeypatch):
     """The result left in the inbox kept the watch from ever asking again, and `opentrain run` from returning."""
     from types import SimpleNamespace
