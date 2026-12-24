@@ -966,7 +966,8 @@ class Runner:
         again. A job's result is still handed over, in one turn. A final report still owed is not asked for any more."""
         from opentrain.kernel import autonomy
 
-        self.store.update("session", sid, {"metadata": {"auto_reporting": None, "auto_report_tries": None}})
+        if ((self.store.get("session", sid) or {}).get("metadata") or {}).get("auto_reporting"):
+            self.store.update("session", sid, {"metadata": {"auto_reporting": None, "auto_report_tries": None}})
         if autonomy.is_on(self.project, sid):
             self.store.update("session", sid, {"metadata": {"auto_held": True}})
 
