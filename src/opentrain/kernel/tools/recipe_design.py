@@ -10,6 +10,7 @@ becomes this chat's data and training recipe, so the run trains from it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -301,7 +302,6 @@ MORE_LEADS = "What else it found, a line each:"
 async def first_search(ctx, asked: list[str], terms: dict[str, list[str]], search=None) -> list[str]:
     """The brief's lines with what the first search found, run by the code on every design so the research starts
     from the person's words and today's web, not from what the model already believes."""
-    import asyncio
 
     more: dict[str, dict[str, None]] = {}  # the leads past the first few, a line each, by source
 
@@ -452,7 +452,6 @@ async def research(ctx, chat: str, terms_lines: list[str], terms: dict[str, list
     review, and, when that review asked for follow-ups, an async callable that runs them (after the recipe is filed
     from the first round, so research leads without holding training back) and returns the brief's lines with
     every round; else None."""
-    import asyncio
 
     from opentrain.kernel.tools.general import _subagent
     from opentrain.kernel.tools.research import LEAD_AGENT, RESEARCHER_AGENT
@@ -686,7 +685,6 @@ async def meaning(asked: list[str], find=None) -> tuple[list[str], dict[str, lis
     """The brief's lines with the terms in the person's own words, found by the code every time, so finding out what
     a term means today never waits on the agent noticing it does not know; and each term's links, which `meant`
     must cite."""
-    import asyncio
 
     if not asked:
         return [], {}
@@ -715,7 +713,6 @@ def background(ctx, chat: str, title: str, make: Any, mark: str = "recipe_design
     """Run ``make(bg)`` (a coroutine on a copy of ``ctx``) as a background job of the chat, marked ``mark`` (the
     design's ``recipe_design``, so `recipe design` sees it running), and return the job at once. Its result reaches the chat as a reminder
     that wakes it; its subagents' tool calls show as the job's progress; job_stop and the person's Stop stop it."""
-    import asyncio
     import concurrent.futures
     import copy
     import threading
@@ -790,10 +787,20 @@ async def recipe_design(ctx, goal: str | None = None, tried: str = "",
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
     job = background(ctx, chat, "recipe: " + (said or "design")[:60],
                      lambda bg: design(bg, goal, tried, observations, asked_for))
-    return ToolResult(speak(f"Research started as job {job['id']}: the lead, researchers and recipe agent work in "
+    waits = f"It starts from the map once job {on['id']} ends. " if (on := _map_running(ctx, chat)) else ""
+    return ToolResult(speak(f"Research started as job {job['id']}: {waits}the lead, researchers and recipe agent work in "
                             "the background, and the recipe reaches you as a reminder when it is filed. Every other "
                             f"tool stays open meanwhile. job_stop {job['id']} stops it."), title="recipe: researching",
                       metadata={"job_id": job["id"]})
+
+
+MAP_WAIT = 600.0
+"""Seconds a design waits at most for a map that is still running (one takes about 4 minutes)."""
+
+
+def _map_running(ctx, chat: str) -> dict[str, Any] | None:
+    jobs = ctx.project.services.get("jobs")
+    return next((j for j in jobs.list(chat, active=True) if j.get("field_map")), None) if jobs is not None else None
 
 
 async def design(ctx, goal: str | None = None, tried: str = "",
@@ -811,18 +818,24 @@ async def design(ctx, goal: str | None = None, tried: str = "",
     for q in asked:  # the quotes the agent named go on the request record before anyone reads them
         REQ.lock(ctx.project, chat, q, by="main")
     words = list(dict.fromkeys([*asked, *own_sentences(person_words(ctx))]))  # what is searched: theirs, named first
+    until = time.time() + MAP_WAIT
+    while time.time() < until and _map_running(ctx, chat):  # `research map` is at work: its table is where this starts
+        await asyncio.sleep(1)
     started = time.time()
     lines, terms = await meaning(searched(words))
     from opentrain.recipes.recipe import write_meta
 
     write_meta(ctx.project, chat, {"recipe_terms": {"at": started, "terms": terms}, "recipe_found": {}},
                keys=("recipe_terms", "recipe_found"))
-    if mapped := _map_lines(_meta(ctx, chat).get("recipe_map") or {}):  # `research map` ran here: start from it
+    mapped = _map_lines(_meta(ctx, chat).get("recipe_map") or {})
+    if mapped:  # `research map` ran here: start from it
         lines = [*lines, *([""] if lines else []), *mapped]
     later = None
     if research_on():
         found, later = await research(ctx, chat, lines, terms, words, goal, observations)
         lines = [*lines, *([""] if lines else []), *found]
+        if not mapped and (late := _map_lines(_meta(ctx, chat).get("recipe_map") or {})):  # filed meanwhile
+            lines = [*lines, "", *late]
     text, _facts = brief(ctx, goal, tried, observations, lines)
     if R.leaks([text], _sealed_texts(ctx)):  # the whole brief, as the recipe agent would read it
         raise ToolError("the brief repeats text from a sealed task; say what the model should do in your own words")
@@ -994,7 +1007,7 @@ async def field_map(ctx, question: str = "") -> ToolResult:
     chat = _chat(ctx)
     if not getattr(ctx.agent, "primary", True) or (ctx.project.session(ctx.session_id) or {}).get("parent_id"):
         raise ToolError("subagents cannot start subagents")
-    if running := next((j for j in ctx.project.services["jobs"].list(chat, active=True) if j.get("field_map")), None):
+    if running := _map_running(ctx, chat):
         return ToolResult(f"A map is already running for this chat as job {running['id']}. You will get a "
                           "system reminder with its table.", title="map: already running", metadata={"job_id": running["id"]})
     question = " ".join(question.split())
