@@ -741,7 +741,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
             elif paid or _reading(watch) is not None:  # until the provider's bill is read (billing.reconcile)
                 up = _up() or bool((_jobs(ctx).get(job.job_id) or {}).get("work_began"))
                 if not up:  # a short run can come and go between two looks: what it left says whether it ran
-                    up = _note_came_up(job, key)
+                    up, _ = _note_ran(job, key)
                 spent, kind, how = cost.book(ctx.project, job.job_id, metered=cost.metered(_reading(watch)),
                                              accrued=cost.accrued(_jobs(ctx).get(job.job_id), time.time(), "to its end",
                                                                   up=up))
@@ -755,7 +755,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                                             _jobs(ctx).get(job.job_id), cwd, ctx.project))
         from opentrain.kernel.failures import crash_in_log, passed_errors
 
-        crash = crash_in_log(_jobs(ctx).logs(job.job_id, 80))
+        crash = crash_in_log(_jobs(ctx).logs(job.job_id, 2000))
         if crash:  # exit 0 is not success when the log ends in a crash (a script that swallows its own error)
             raise RuntimeError(_with_report(f"exit code {code or 0}, but the log ends in a crash: {crash}. Last log "
                                             "lines:\n" + "\n".join(_jobs(ctx).logs(job.job_id, TAIL)),
@@ -1339,7 +1339,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         code = (kept_exit(j.get("out_path")) or (None, 0.0))[0]
         from opentrain.kernel.failures import crash_in_log
 
-        crash = None if code else crash_in_log(jobs.logs(j["id"], 80))
+        crash = None if code else crash_in_log(jobs.logs(j["id"], 2000))
         # it writes its exit code last, whatever the code: with none, it was killed
         killed = code is None and bool(j.get("keeps_exit")) and not remote
         if code or crash or killed:
@@ -1411,14 +1411,15 @@ def _note_up(job: JobContext, text: str) -> None:
         job.note(work_began=at)
 
 
-def _note_came_up(job: JobContext, key: str) -> bool:
-    """For a job at its end with no sign that it ran: what the volume says (``managed_job.came_up``), kept."""
+def _note_ran(job: JobContext, key: str) -> tuple[bool, float | None]:
+    """At a job's end, what the volume says of its run (``managed_job.ran``): whether it ran, and when it ended. When
+    its container came up is kept, unless its own line said so already."""
     from opentrain.kernel import managed_job as mj
 
-    at = mj.came_up(key)
-    if isinstance(at, float):
-        job.note(work_began=at)
-    return bool(at)
+    ran, up, ended = mj.ran(key)
+    if up and not (job.jobs.store.get("job", job.job_id) or {}).get("work_began"):
+        job.note(work_began=up)
+    return ran, ended
 
 
 def _follow_managed(job: JobContext, key: str, local_out: Path, cancel_command: str | None, cwd: Path,
@@ -1534,10 +1535,12 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
             stop_meter()
             # its run time at its rate, to the last moment it was seen alive; the provider's bill replaces it
             to, why = _seen_alive(j, time.time() if live else read_to)
+            _, ended = _note_ran(job, key)
             now = jobs.get(j["id"])
-            if not now.get("work_began"):
-                _note_came_up(job, key)
-                now = jobs.get(j["id"])
+            if ended and ended > to:  # it ran on after the last sign of it here
+                to, why = ended, "to when its entry ended"
+            if to <= float(now.get("work_began") or 0.0):  # it came up after that sign, and its end is not known
+                to, why = time.time(), "to when it was seen ended"
             spent, _, _ = cost.book(project, j["id"], accrued=cost.accrued(now, to, why))
         code, facts, copied = _ended_on_volume(job, key, local_out, seen)
         pred = mj.check_predictions(local_out / mj.PREDICTIONS)

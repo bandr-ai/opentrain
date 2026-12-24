@@ -709,13 +709,26 @@ def up_at(line: str) -> float | None:
     return float(m.group(1)) if m else None
 
 
-def came_up(key: str) -> float | bool:
-    """Whether the job's container ever came up, from what it left on the volume: when, or False when Modal answered
-    and there is no trace of a start. True when it is not known: then its time counts, never $0 on a guess."""
-    facts = left_on_volume(key)
+LOOK_SECONDS = 20.0
+"""How long the end of a job waits for the volume to say whether it ran: past it, it is not known."""
+
+
+def ran(key: str) -> tuple[bool, float | None, float | None]:
+    """Whether the job's container ever came up, from what it left on the volume, with when and when its entry ended
+    where that is recorded. False only when Modal answered and nothing was left: only the container writes there. True
+    when it is not known (Modal cannot be reached, a file cannot be read): its time counts, never $0 on a guess."""
+    import threading
+
+    got: list[dict[str, Any]] = []
+    look = threading.Thread(target=lambda: got.append(left_on_volume(key)), daemon=True)  # the SDK sets no limit
+    look.start()
+    look.join(LOOK_SECONDS)
+    facts = got[0] if got else {"error": "no answer"}
     if err := facts.get("error"):
-        return not err.startswith(("NotFound", "FileNotFound"))  # no folder: nothing ever wrote one
-    return facts.get("started_at") or bool(facts.get("starts") or facts.get("exit"))
+        return not err.startswith(("NotFound", "FileNotFound")), None, None  # no folder: nothing ever wrote one
+    ended = facts["exit"].get("ended") if isinstance(facts.get("exit"), dict) else None
+    return (any(facts.get(k) for k in ("files", "starts", "exit")), facts.get("started_at"),
+            float(ended) if isinstance(ended, (int, float)) else None)
 
 
 def left_line(facts: dict[str, Any] | None) -> str:
