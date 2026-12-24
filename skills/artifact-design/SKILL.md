@@ -39,7 +39,24 @@ of its own; that is for the rare page that fits none of the four.
 The page explains with pictures; words mostly label them. A plan is a `flow` (one box per step, with
 its cost and time). Counts that narrow (sessions, then requests, then tasks) are a `funnel`.
 Comparisons are `bars` or a `chart`. Before writing a paragraph, ask whether a picture would say it
-better, and draw that instead. Usually that means a summary of a sentence or two, one or two pictures
+better, and draw that instead.
+
+Pick the picture by the question it answers, not by the numbers you happen to have:
+
+- One to four numbers that matter on their own: `stats`, not a chart.
+- One whole split into parts (pass and fail, on topic and off, languages): `split`. Two bars of a
+  chart for two parts of one whole waste the page.
+- Named things ranked by one number: `bars`, largest first. A second number goes in `note`.
+- How a number spreads (scores 1 to 5, lengths, turns per chat): a `chart` bar over the values in order.
+- One thing against another (rater against rater, a reply's topic against its question's): `matrix`.
+  This is often the picture that shows the finding.
+- Groups compared on the same number (score when on topic and when not, per reply): a `chart` bar with
+  one series per group.
+- Over steps or time: a `chart` line.
+
+Draw the finding itself. If the page's point is "the score does not depend on X", the picture puts the
+score with X and without it side by side; a chart of something nearby leaves the reader to work it out.
+When a count rests on your own judgment (which replies are on topic), its `note` says how you judged. Usually that means a summary of a sentence or two, one or two pictures
 and a short line of text. It is your call: some pages need more words (a caveat that changes the
 decision, a step that needs explaining), and then write them, plainly and short.
 
@@ -66,7 +83,14 @@ The decision goes in `decision`, not in the page: the app shows it as buttons un
 
 - `flow`: `steps: [{label, note?, cost?, time?, state?}]`, one box per step in order; `state` is
   `done`, `running`, `todo` or `skip`. Labels are a few words ("Score the base"), notes one short
-  line, `cost` and `time` the step's own ("~$0.40", "15 min").
+  line, `cost` and `time` the step's own ("~$0.40", "15 min"). Leave `state` out on every step when the
+  boxes are parts, not work (files and how one is made from another): it then draws no status.
+- `split`: `items: [{label, value, note?, tone?}]`, optional `total`: one whole in up to six parts (rows that
+  pass and fail, languages, on topic and off). Each part's share is printed on it and its count in the key.
+- `matrix`: `rows`, `columns`, `values` (one list per row), plus `x_label`, `y_label`, `unit`, `note`:
+  counts of one thing against another (rater 1 against rater 2, reply topic against question topic, label
+  against prediction), shaded by size. `diagonal: true` outlines the cells whose row and column agree;
+  `totals: true` adds sums.
 - `funnel`: `items: [{label, value, note?}]`, largest first, each a subset of the one above
   (sessions read → changed code → requests to learn from → tasks). A zero shows red.
 - `text`: one or two short sentences, only what no picture can show. `**bold**`, `` `code` `` and
@@ -74,12 +98,14 @@ The decision goes in `decision`, not in the page: the app shows it as buttons un
 - `stats`: `items: [{label, value, note?, tone?}]`. Labels are a few words. Values are the
   number itself ("31%", "$0.42", "1,206"), not a sentence.
 - `bars`: `items: [{label, value, max?, note?, tone?}]` for a ranked count (repos, tool calls,
-  reasons). Sort largest first. One scale per group: give the same `max` when it matters.
+  reasons). The bar's end shows one number: `value`, or `text` in its
+  place ("4.47 / 5"). `note` is a short line under the name ("36 rows", "a setting fixes it"). Sort largest first. One scale per group: give the same `max` when it matters.
 - `chart`: `kind: line | bar`, `series: [{name, points: [[x, y], ...]}]`, plus `title`, `unit`
   ("%", "s", "$"), `x_label`, `y_label`, `note`, `max`. Use `line` for anything over steps or
   time (loss, reward, cost so far), `bar` to compare a few named things (base vs trained, model
   vs model). Up to five series. The y axis starts at zero unless you pass `zero: false`, which
-  you do only for loss-like curves where the shape is the point.
+  you do only for loss-like curves where the shape is the point. `highlight: [x, ...]` draws the bars the
+  chart is about in colour and the rest in grey.
 - `table`: `columns`, `rows`. Cells reading pass/fail, yes/no, fixed/regressed become coloured
   chips; numbers right-align by themselves. Keep cells short; put long text in `samples`.
 - `samples`: side by side, `left_label/left` and `right_label/right`: a request and what the

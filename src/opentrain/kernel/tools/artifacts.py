@@ -82,11 +82,15 @@ def artifact_show(ctx, id: str, version: int | None = None) -> Any:
     return out
 
 
-BLOCK = {"type": "object", "description": "One block: {type: flow|funnel|stats|bars|chart|table|samples|text|list|"
+BLOCK = {"type": "object", "description": "One block: {type: flow|funnel|stats|bars|split|matrix|chart|table|samples|text|list|"
          "callout|html, title?, ...}. flow: {steps:[{label, note?, cost?, time?, state?: done|running|todo|skip}]} "
-         "(a plan or a process, step by step); funnel: {items:[{label, value, note?}]} (counts that narrow, largest "
-         "first); stats: {items:[{label,value,note?,tone?}]}; bars: {items:[{label,value,max?,note?,tone?}]}; chart: "
-         "{kind: line|bar, series:[{name, points:[[x,y],..]}], unit?, x_label?, y_label?, note?, max?, zero?}; "
+         "(a plan, with state; leave state out for parts such as files and what is made from what); funnel: {items:[{label, value, note?}]} (counts that narrow, largest "
+         "first); stats: {items:[{label,value,note?,tone?}]}; bars: {items:[{label,value,text?,max?,note?,tone?}]} (value sets "
+         "the length and is the one number shown, or text in its place such as '4.47 / 5'; note is a line under the "
+         "name); split: {items:[{label,value,note?,tone?}], total?} (one whole in up to 6 parts); matrix: {rows, "
+         "columns, values:[[n,..],..], x_label?, y_label?, diagonal?, totals?, unit?, note?} (counts of one thing "
+         "against another, shaded by size); chart: {kind: line|bar, series:[{name, points:[[x,y],..]}], unit?, "
+         "x_label?, y_label?, note?, max?, zero?, highlight?:[x,..]} (highlight: the bars the chart is about); "
          "table: {columns, rows}; samples: {items:[{title?,left_label,left,right_label,right}]}; text: {text}; list: "
          "{items:[..]}; callout: {tone: good|warn|bad|info, title?, text}; html: {html} (static HTML and CSS, no "
          "scripts or outside files). tone is good|warn|bad|info. Prefer pictures to prose: a page usually reads "
