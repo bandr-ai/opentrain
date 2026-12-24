@@ -286,10 +286,11 @@ def test_research_lead_and_researchers_read_the_task_files_goal_and_observations
     assert "project:BRIEF.md" in text and "single, multiple, parallel" in text
 
 
-def test_the_recipe_steers_to_measured_numbers_and_the_shipped_model_trains_on_its_own_dev_rows():
+def test_the_recipe_steers_to_measured_numbers_and_no_rule_drops_data_or_forces_a_retrain():
     """Unmeasured beliefs cut data (a finding's 50-100 hours cut to fit a budget nobody priced; 100K+ public rows
-    dismissed as too slow), and a measurement split was shipped untrained: the skills say to measure and to train
-    the shipped model on what the run held out only to choose."""
+    dismissed as too slow). Two rules then decided what a measurement should have: a licence dropped a dataset from
+    training and eval (round 10 search-picks lost its web half, 0.854 to 0.789, unseen), and a full retrain on the
+    dev rows ran whatever it cost (dictation: $5, 70 min). Both are options with a price."""
     from pathlib import Path
 
     import opentrain
@@ -298,17 +299,18 @@ def test_the_recipe_steers_to_measured_numbers_and_the_shipped_model_trains_on_i
     recipe = " ".join((agents / "recipe.md").read_text().split())
     lead = " ".join((agents / "lead.md").read_text().split())
     for rule in ("never call it free", "a subset fits any time limit", "as many as it takes to tell the formats apart",
-                 "Do not state which token ends a training target", "goes back into training for the model it ships",
+                 "Do not state which token ends a training target", "not for its size, its licence,",
+                 "Put it in `options` with its price and the rows it adds",
                  "(`heldout=1` datasets, sealed rows) never trains", "keep the finding's amount as an option"):
         assert rule in recipe, rule
     assert "price` before cutting scope for cost" in lead and "Scope first" in lead
 
 
-def test_promote_says_the_shipped_version_trains_on_the_runs_own_dev_rows():
+def test_promote_orders_no_retrain_and_says_what_never_trains():
     from opentrain.kernel.tools.data import tools
 
     promote = next(t for t in tools() if t.name == "dataset_promote")
-    assert "trained on everything you held out only to choose the recipe" in promote.description
+    assert "sealed rows never train" in promote.description and "The version you ship is trained" not in promote.description
 
 
 # ------------------------------------------------------------------ research runs beside the work, never before it

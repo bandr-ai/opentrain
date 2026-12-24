@@ -6,6 +6,11 @@ says so here.
 
 ## [Unreleased]
 
+### Two recipe rules become options, and a dead job frees the final test
+- A dataset's licence no longer rules it out of a recipe: it is stated beside the dataset, which is an option to try.
+- Retraining the chosen recipe on the run's own dev rows is an option with its price, not a step every run takes.
+- A final test whose scoring job died can be scored again. It was refused for good as "being scored now".
+
 ### `research map`: how others do it, from sources that were opened
 - An open question ("how are people doing this", "what exists") can start an explorer in the background. It comes back
   as a table: each approach, its model and what that was trained on, how it works, what was measured, and the links it
