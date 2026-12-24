@@ -733,9 +733,12 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 spent, _, _ = cost.book(ctx.project, job.job_id, billed={
                     "usd": round(billed[0], 4), "source": cost_source or "billed", "through": time.time()})
             elif paid or _reading(watch) is not None:  # until the provider's bill is read (billing.reconcile)
+                up = _up() or bool((_jobs(ctx).get(job.job_id) or {}).get("work_began"))
+                if not up:  # a short run can come and go between two looks: what it left says whether it ran
+                    up = _note_came_up(job, key)
                 spent, kind, how = cost.book(ctx.project, job.job_id, metered=cost.metered(_reading(watch)),
                                              accrued=cost.accrued(_jobs(ctx).get(job.job_id), time.time(), "to its end",
-                                                                  up=_up()))
+                                                                  up=up))
                 job.log(f"booked ${spent:.2f} for now ({kind}): {how}. The provider's bill replaces it once it can "
                         "be read", own=True)
         prog.tick()
@@ -1400,10 +1403,20 @@ def _ended_on_volume(job: JobContext, key: str, local_out: Path, seen: Any) -> t
 def _note_up(job: JobContext, text: str) -> None:
     """The first line OpenTrain's Modal job prints (``managed_job.STARTED``): its container is up, so its GPU time
     counts from here (``cost.accrued``). Only the first start is kept."""
-    from opentrain.kernel.managed_job import STARTED
+    from opentrain.kernel.managed_job import up_at
 
-    if text.strip() == STARTED and not (job.jobs.store.get("job", job.job_id) or {}).get("work_began"):
-        job.note(work_began=time.time())
+    if (at := up_at(text)) and not (job.jobs.store.get("job", job.job_id) or {}).get("work_began"):
+        job.note(work_began=at)
+
+
+def _note_came_up(job: JobContext, key: str) -> bool:
+    """For a job at its end with no sign that it ran: what the volume says (``managed_job.came_up``), kept."""
+    from opentrain.kernel import managed_job as mj
+
+    at = mj.came_up(key)
+    if isinstance(at, float):
+        job.note(work_began=at)
+    return bool(at)
 
 
 def _follow_managed(job: JobContext, key: str, local_out: Path, cancel_command: str | None, cwd: Path,
@@ -1521,7 +1534,11 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
             stop_meter()
             # its run time at its rate, to the last moment it was seen alive; the provider's bill replaces it
             to, why = _seen_alive(j, time.time() if live else read_to)
-            spent, _, _ = cost.book(project, j["id"], accrued=cost.accrued(j, to, why))
+            now = jobs.get(j["id"])
+            if not now.get("work_began"):
+                _note_came_up(job, key)
+                now = jobs.get(j["id"])
+            spent, _, _ = cost.book(project, j["id"], accrued=cost.accrued(now, to, why))
         code, facts, copied = _ended_on_volume(job, key, local_out, seen)
         pred = mj.check_predictions(local_out / mj.PREDICTIONS)
         job.note(predictions=pred)

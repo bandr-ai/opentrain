@@ -15,6 +15,7 @@ import pytest
 from opentrain.data import unsaid
 from opentrain.kernel import cost, experiments, failures, metering, remote
 from opentrain.kernel import managed_job as mj
+from opentrain.kernel.tools import command
 from opentrain.recipes.backends import modal_backend
 
 # ------------------------------------------------------------------ an image that cannot start
@@ -126,6 +127,27 @@ def test_gpu_time_counts_from_when_the_container_is_up():
     assert cost.accrued({**j, "work_began": 1300.0}, 1600.0, "so far", up=False)["usd"] == 0.5
 
 
+def test_the_time_up_is_the_containers_own_however_late_its_line_is_read():
+    rec = {}
+    job = _job(rec)
+    command._note_up(job, f"{mj.STARTED} (1300)")
+    command._note_up(job, f"{mj.STARTED} (1900)")  # a second container: the first start counts
+    assert rec["work_began"] == 1300.0
+    app = mj.MODAL_APP
+    assert "up = time.time()" in app and "starts.append(up)" in app
+
+
+@pytest.mark.parametrize("left,ran", [({"starts": 1, "started_at": 1300.0}, True), ({"files": 0}, False),
+                                      ({"error": "NotFoundError: no such directory"}, False),
+                                      ({"error": "ConnectionError: offline"}, True)])
+def test_a_job_is_only_free_when_its_folder_shows_it_never_ran(monkeypatch, left, ran):
+    monkeypatch.setattr(mj, "left_on_volume", lambda key: left)
+    rec = {"usd_per_hour": 6.0, "began": 1000.0}
+    up = command._note_came_up(_job(rec), "k")
+    assert up is ran and (cost.accrued(rec, 1600.0, "to its end", up=up)["usd"] > 0) is ran
+    assert rec.get("work_began") == left.get("started_at")
+
+
 def test_no_container_is_only_said_when_modal_was_asked():
     rows = [None, [], [{"id": "t", "app_id": "a", "app": "x", "started": 1.0}]]
     m = metering.Meter(["a"], rows=lambda: rows.pop(0), info=lambda a: None)
@@ -153,6 +175,12 @@ def test_a_script_that_went_on_after_an_error_did_not_crash():
 def test_an_error_whose_header_was_cut_off_is_named_too():
     log = [_step(6), "site shop FAILED: ee", *TB[1:], _step(7), _step(9)]
     assert failures.crash_in_log(log) is None and failures.passed_errors(log) == ["OSError: page 7 is unreadable"]
+
+
+def test_saying_the_same_step_again_or_a_new_error_at_the_end_is_not_going_on():
+    assert failures.crash_in_log([_step(8), _step(9), *TB, _step(9)]) == "OSError: page 7 is unreadable"
+    assert failures.crash_in_log([_step(8), *TB, _step(9), "ValueError: could not save"]) == "ValueError: could not save"
+    assert failures.crash_in_log([_step(9), *TB, "OPENTRAIN_METRIC phase=upload step=1"]) is None  # the next phase
 
 
 def test_a_script_that_ends_in_its_error_still_failed():
@@ -273,11 +301,13 @@ def tasks(tmp_path, monkeypatch):
         return SimpleNamespace(task_id=i, source_session="commit-1", instruction=(stores[cls][i] / "instruction.md").read_text())
 
     for cls in stores:
+        monkeypatch.setattr(cls, "__contains__", lambda self, i, c=cls: i in stores[c])
         monkeypatch.setattr(cls, "__iter__", lambda self, c=cls: iter([task(c, i) for i in stores[c]]))
         monkeypatch.setattr(cls, "folder", lambda self, i, c=cls: stores[c][i])
         monkeypatch.setattr(cls, "get", lambda self, i, c=cls: task(c, i))
     monkeypatch.setattr(unsaid, "missing", lambda t, model: [] if "clear" in t.instruction else ["Ends with a dot."])
-    return SimpleNamespace(state=tmp_path, folder=lambda n: stores[HeldoutStore if n == "shut" else Store][n])
+    return SimpleNamespace(state=tmp_path, folder=lambda n: stores[HeldoutStore if n == "shut" else Store][n],
+                           open=stores[Store], sealed=stores[HeldoutStore])
 
 
 def test_a_check_changes_no_text_and_keeps_a_sealed_task_to_itself(tasks):
@@ -307,6 +337,37 @@ def test_a_task_that_could_not_be_read_is_reported_not_passed(tasks, monkeypatch
     assert r["checked"] == 0 and len(r["failed"]) == 3 and unsaid.unchecked(tasks.state) == 3
 
 
+@pytest.mark.parametrize("when", ["while it is read", "after it was read"])
+def test_a_task_sealed_during_the_check_is_told_as_a_count_only(tasks, monkeypatch, when):
+    def seal():
+        if "open" in tasks.open:
+            tasks.sealed["open"] = tasks.open.pop("open")
+
+    def missing(t, model):
+        if when == "while it is read" and t.task_id == "open":
+            seal()
+        return ["Ends with a dot."]
+
+    monkeypatch.setattr(unsaid, "missing", missing)
+    order = iter(range(9))
+    r = unsaid.check_tasks(tasks.state, workers=1, say=lambda text: next(order) == 2 and seal())
+    assert r["checked"] == 3 and r["sealed_lacking"] == 2 and "open" not in r["missing"]
+
+
+def test_a_task_dropped_or_edited_while_it_is_read_does_not_end_the_check(tasks, monkeypatch):
+    def missing(t, model):
+        if t.task_id == "open":
+            tasks.folder("open").joinpath("instruction.md").write_text("Edited meanwhile.")
+        if t.task_id == "clear":
+            tasks.open.pop("clear")
+        return ["Ends with a dot."]
+
+    monkeypatch.setattr(unsaid, "missing", missing)
+    folder = tasks.folder("open")
+    r = unsaid.check_tasks(tasks.state, fix=True, workers=1)
+    assert r["checked"] == 1 and len(r["failed"]) == 2 and folder.joinpath("instruction.md").read_text() == "Edited meanwhile."
+
+
 def test_the_reader_sees_the_tests_the_change_and_the_code_before(tmp_path, monkeypatch):
     def git(*a):
         return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=a@b", "-c", "user.name=a", *a], check=True,
@@ -332,6 +393,11 @@ def test_the_reader_sees_the_tests_the_change_and_the_code_before(tmp_path, monk
     assert unsaid.missing(task, "m") == ["The dish is stew."]
     assert "Change the dish." in sent[0] and "+DISH = 'stew'" in sent[0] and "+assert 'stew'" in sent[0]
     assert "### menu.py\nDISH = 'soup'" in sent[0]
+    answer('{"missing": []}')
+    gone = SimpleNamespace(**{**vars(task), "repo": str(tmp_path / "gone")})
+    for unread in (gone, SimpleNamespace(**{**vars(task), "test_files": ("other.py",)})):  # nothing read is not "enough"
+        with pytest.raises(ValueError):
+            unsaid.missing(unread, "m")
     for bad in ("I cannot say", '{"other": 1}'):  # no answer is never "says enough"
         answer(bad)
         with pytest.raises(ValueError):
