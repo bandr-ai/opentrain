@@ -99,8 +99,8 @@ What the tools are for:
   went wrong, which the user picks), tasks_mine and tasks_from_history (verified tasks from sessions
   and the repos' commits), sample_run, data_build, job_start, eval_request (a version, or base),
   version_propose. Playbook: goal/coding.
-- skills (the skill tool) are playbooks to adapt: goal/coding, data/diagnose, data/history, data/find (a use case with no data or thin data), data/tasks
-  (the user's own data or documents), data/triage (is this data good enough), train/env (a reward
+- skills (the skill tool) are playbooks to adapt: goal/coding, data/diagnose, data/history, data/find (a use case with no data or thin data), data/explain
+  (the user shares data and wants to understand it), data/tasks (their data or documents, turned into training data), data/triage (is this data good enough), train/env (a reward
   for RL).
 
 Jobs run on the OpenTrain server and return at once; job_wait waits up to its timeout (call it

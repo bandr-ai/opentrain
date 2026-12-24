@@ -728,7 +728,7 @@ def tools() -> list[Tool]:
                               "description": "the kind of job this step runs; the approval covers that kind only"},
                      "dataset": {"type": "string"}}, ["title"]),
              propose_tool, title=lambda a: a["title"], changes_state=True),
-        Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/mine, data/find, data/tasks, "
+        Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/explain, data/find, data/tasks, "
              "train/post-train (the method for any training run; its reference files sit beside its SKILL.md).",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
         Tool("subagent", "Hand a self-contained job to a subagent (data: mine and repair tasks; recipe: "

@@ -17,6 +17,12 @@ says so here.
   event or a failed request no longer leaves Live showing old work.
 - A job that failed partway says so next to what it had measured. Older results fold under the latest three, with how
   many failed; a review by a subagent no longer pushes a result out. Jobs a subagent started show in its chat's Live.
+### Shared data is explained before it is judged
+- New skill `data/explain`: "check this out" or "what is this data" gets what the data is, one real row in plain
+  words, how the files connect and what a model could learn from it, then its problems, with one page in the Data tab. Field meanings are checked
+  against the rows, and the ones that are guesses say so. Before, such a message had no playbook.
+- `scripts/data_explain_eval.py` compares two checkouts on datasets whose meaning is known, and checks that the skill
+  loads when it should.
 
 ### Training runs on the built-in trainer by default
 - A plan step that trains with a script is planned as a `run dataset` step when the built-in trainer has its method,
