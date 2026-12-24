@@ -672,8 +672,9 @@ class Runner:
                             svc[name].reply(w["id"], "skip" if name == "proposals" else "reject", autonomy.OUT_OF_TIME)
                     except Exception:  # noqa: BLE001 - a turn that is gone already closed it
                         pass
-        autonomy.set_mode(self.project, sid, False)  # from here the person decides
+        # before the mode goes off: whoever follows the run sees that its report is still to come
         self.store.update("session", sid, {"metadata": {"auto_reporting": True, "idle_turns": 0}})
+        autonomy.set_mode(self.project, sid, False)  # from here the person decides
         said = f" and cancelled {len(stopped)} running job{'s' if len(stopped) != 1 else ''} ({', '.join(stopped)})" \
             if stopped else ""
         cost = float(self.project.session(sid).get("cost") or 0)
@@ -1060,6 +1061,11 @@ class Runner:
             from opentrain.app import telemetry
 
             telemetry.exception("turn", exc)
+            if self.turns.get(sid) is None:  # it never began (an engine that is not there): said, or nobody knows
+                self._note(sid, str(exc) or type(exc).__name__, kind="error")
+                if not any(m.get("role") == "assistant" and m.get("agent") != "system"
+                           for m in self.store.find("message", session_id=sid)):
+                    self.hold(sid)  # a run that cannot start waits for the person; one under way tries again
             self._close_turn(sid, "error", f"{type(exc).__name__}: {exc}")
         finally:
             self.turns.pop(sid, None)

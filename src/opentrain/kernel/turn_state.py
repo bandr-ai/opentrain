@@ -36,6 +36,11 @@ def turn_state(project: Any, sid: str) -> str:
         pass
     parts += limits_left(project, sid)
     try:
+        if (project.session(sid).get("metadata") or {}).get("auto_held"):  # a job's result came after their Stop
+            parts.append("the person stopped this run: it is held until they write")
+    except KeyError:
+        pass
+    try:
         from opentrain.kernel import idle
 
         if note := idle.status(project, sid):

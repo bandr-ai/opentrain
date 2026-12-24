@@ -3,6 +3,8 @@ what the wake-up says, when it goes on, and what ends it."""
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from test_autonomous import AUTO, STEP, _session, _synthetic
 from test_autonomous import _tools as _calls
@@ -342,8 +344,6 @@ def test_a_target_over_the_base_is_read_against_the_base_on_the_same_final_and_m
 
 
 def _timed(minutes=120):
-    import time
-
     return {"metadata": {"autonomous": True, "auto_minutes": minutes, "auto_until": time.time() + minutes * 60}}
 
 
@@ -481,7 +481,7 @@ def test_a_turn_the_repetition_guard_stopped_is_not_reminded_but_woken_afresh(li
     guards = []
 
     async def run_turn(runner, turn, agent, ref):
-        m = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "time": {"created": 1}})
+        m = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "time": {"created": time.time()}})
         turn.message_id = m["id"]
         guards.append((id(turn), turn.guard.stop))
         if len(guards) == 1:
@@ -503,7 +503,7 @@ def test_a_failed_engine_is_tried_once_more_then_again_after_a_pause(live, monke
     ran, down = [], [True]
 
     async def run_turn(runner, turn, agent, ref):
-        m = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "time": {"created": 1},
+        m = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "time": {"created": time.time()},
                                             "finish": "error" if down[0] else "stop",
                                             "error": "usage limit" if down[0] else None})
         turn.message_id = m["id"]
@@ -539,7 +539,7 @@ def test_reminders_that_change_nothing_are_bounded_though_the_agent_calls_tools(
     async def run_turn(runner, turn, agent, ref):
         sid = turn.session_id
         turn.message_id = runner.store.create("message", {"session_id": sid, "role": "assistant",
-                                                          "time": {"created": 1}})["id"]
+                                                          "time": {"created": time.time()}})["id"]
         runner.store.create("part", {"session_id": sid, "message_id": turn.message_id, "type": "tool",
                                      "tool": {"name": "plan_show", "state": "completed"}})
 
@@ -560,6 +560,11 @@ def test_a_jobs_result_after_the_persons_stop_does_not_start_the_run_again(live,
     _sweep(c, p, s["id"])
     _sweep(c, p, s["id"])
     assert _synthetic(c, s["id"])[n:] == ["Job x succeeded."]
+    from opentrain.kernel.turn_state import turn_state
+
+    assert "the person stopped this run" in turn_state(p, s["id"])  # what the agent reads with that result
+    _run(c, s["id"], "go on")
+    assert "the person stopped this run" not in turn_state(p, s["id"])
 
 
 def test_what_a_crashed_turn_left_in_the_inbox_is_taken_up(live, monkeypatch):
@@ -573,7 +578,7 @@ def test_what_a_crashed_turn_left_in_the_inbox_is_taken_up(live, monkeypatch):
             runner.prompt(s["id"], "Job x succeeded.", delivery="queue", synthetic=True, job_news=True)
             raise ValueError("Separator is not found, and chunk exceed the limit")
         turn.message_id = runner.store.create("message", {"session_id": s["id"], "role": "assistant",
-                                                          "time": {"created": 1}})["id"]
+                                                          "time": {"created": time.time()}})["id"]
 
     _agent_engine(monkeypatch, run_turn)
     _run(c, s["id"], "go")
@@ -642,7 +647,7 @@ def test_the_same_reminder_from_failed_turns_is_said_once(live):
     c, s = _session(live, "w59", [["ok"]])
     p = live.hub.project(live.proj)
     for role, text in (("synthetic", "keep going"), ("user", "yes"), ("synthetic", "keep going"), ("user", "yes")):
-        m = p.store.create("message", {"session_id": s["id"], "role": role, "time": {"created": 1}})
+        m = p.store.create("message", {"session_id": s["id"], "role": role, "time": {"created": time.time()}})
         p.store.create("part", {"session_id": s["id"], "message_id": m["id"], "type": "text", "text": text})
     prompt, ids = CodexProvider("default")._prompt(p.services["runner"], s["id"], set())
     assert prompt.count("keep going") == 1 and prompt.count("yes") == 2 and len(ids) == 4
@@ -651,8 +656,6 @@ def test_the_same_reminder_from_failed_turns_is_said_once(live):
 def test_a_timed_runs_agent_is_never_shown_the_clock(live):
     """No deadline in the system prompt, no time left in the state line, the reminder or the budget line; the
     untimed run's state line still has the time."""
-    import time
-
     from opentrain.kernel import turn_state, walls
 
     until = time.time() + 3600
