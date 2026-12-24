@@ -50,8 +50,11 @@ says so here.
 - GPU time counts from when the job's container is up, not from the launch: an image build or a queue is not GPU time.
 - A script that hits an error, goes on and finishes (it declares more progress, exit 0) succeeded; the errors it passed
   are named in its result. It used to be marked failed.
-- An attempt whose box failed before the agent started (a download timeout, a slow build) is set up again once, in
-  Docker too. An attempt the model made is never repeated.
+- An attempt whose box failed before the agent started (a download timeout, a slow build) is set up again, in
+  Docker too: once if it took long to fail, up to four times if it failed quickly, as on a patchy connection. An
+  attempt the model made is never repeated.
+- `opentrain serve` logs a request before it sends the answer, so the log keeps their order and a client that hangs up
+  is still in it.
 - `tasks rewrite mode=check` reads a commit task's description against its tests and lists what they check that it never
   says; `mode=complete` adds it. Mining says how many tasks nobody has read this way.
 

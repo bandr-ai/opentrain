@@ -208,16 +208,29 @@ def test_only_an_attempt_whose_agent_never_ran_is_set_up_again(tmp_path):
     (tmp_path / "lib/harbor/fake.py").write_text(FAKE)
     from opentrain.evals import harbor
 
-    cases = {"slow": ["setup", "ok"], "broken": ["setup", "setup", "ok"], "model": ["agent", "ok"], "fine": ["ok", "ok"]}
+    cases = {"slow": ["setup", "ok"], "broken": ["setup"] * 5 + ["ok"], "patchy": ["setup"] * 4 + ["ok"], "model": ["agent", "ok"], "fine": ["ok", "ok"]}
     p = subprocess.run([sys.executable, str(Path(harbor.__file__).with_name("harbor_bridge.py")), json.dumps(cases),
                         str(tmp_path / "trials")], capture_output=True, text=True,
                        env={"PYTHONPATH": str(tmp_path / "lib"), harbor.SETUP_RETRIES: "1", "OPENTRAIN_EVENT_SECRET": "s"})
     assert p.returncode == 0, p.stderr
-    assert p.stdout.split("\n")[:4] == ["slow 0", "broken 1", "model 1", "fine 1"]  # once more, and only for setup
+    assert p.stdout.split("\n")[:5] == ["slow 0", "broken 1", "patchy 0", "model 1", "fine 1"]  # only for setup
     ev = [json.loads(json.loads(x.split(" ", 1)[1])["payload"]) for x in p.stderr.splitlines() if "OPENTRAIN_EVENT" in x]
     ends = [(e["name"], e["event"]) for e in ev if e["event"] != "start"]
-    assert ends == [("slow", "setup-again"), ("slow", "end"), ("broken", "setup-again"), ("broken", "end"),
-                    ("model", "end"), ("fine", "end")]
+    assert ends == [("slow", "setup-again"), ("slow", "end"), *[("broken", "setup-again")] * 4, ("broken", "end"),
+                    *[("patchy", "setup-again")] * 4, ("patchy", "end"), ("model", "end"), ("fine", "end")]
+
+
+def test_a_setup_that_fails_quickly_gets_more_tries_than_a_slow_one():
+    from opentrain.evals.harbor_bridge import QUICK_SECONDS, set_up_again
+
+    def setups(seconds, tries=1):
+        n = 0
+        while set_up_again(n, (n + 1) * seconds, tries):
+            n += 1
+        return n
+
+    assert setups(75) == 4 and setups(QUICK_SECONDS) == 1 and setups(250) == 2
+    assert setups(1, tries=0) == 0 and setups(QUICK_SECONDS, tries=6) == 6
 
 
 @pytest.mark.parametrize("sealed", [False, True])

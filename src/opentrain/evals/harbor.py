@@ -532,7 +532,8 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     """Run ``agent`` on every task in ``folders`` in ``env``; ``attempts`` tries per task.
 
     ``setup_retries``: how often an attempt whose box failed before the agent started is set up again
-    (``harbor_bridge.never_started``). Nothing was measured yet, so no attempt the model made is ever repeated.
+    whatever it cost (``harbor_bridge.never_started``); one that failed quickly, like a dropped download, gets a few
+    more (``harbor_bridge.set_up_again``). 0: never. Nothing was measured yet, so no attempt the model made is ever repeated.
 
     ``load_url``: the model server's address as this machine reaches it (``base_url`` is the one the boxes use).
     While the attempts run, its own load numbers (``serve.load``) go to the job as ``server`` events.
