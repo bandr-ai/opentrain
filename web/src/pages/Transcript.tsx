@@ -2,7 +2,7 @@ import { ActivityCard } from "./ActivityCard";
 import { ExperimentCard } from "./Experiment";
 import { useEffect, useState } from "react";
 import { api, Job, Message, Part } from "../api";
-import { dur, Icon, Markdown, money, Monkey } from "../ui";
+import { dur, Icon, Markdown, money, OpenTrainMark } from "../ui";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
 import { splitCites } from "./Cite";
 import { attachmentUrl, AutoMark, FileGlyph, short } from "./Composer";
@@ -52,7 +52,7 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
     <div className={`msg-ai${m.auto_report ? " ar-report" : ""}`}>
       {m.auto_report && <div className="ar-report-h"><AutoMark /> Autoresearch report
         {m.auto_report.minutes ? <span> · {short(m.auto_report.minutes)}</span> : null}</div>}
-      <span className="msg-avatar" aria-hidden="true"><Monkey size={20} mood={live ? "working" : "idle"} /></span>
+      <span className="msg-avatar" aria-hidden="true"><OpenTrainMark size={18} working={live} /></span>
       {groupSteps(m.parts).map((g) => {
         if (Array.isArray(g)) return <Steps key={g[0].id} parts={g} />;
         const p = g;

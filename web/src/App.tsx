@@ -7,7 +7,7 @@ import ModelPage from "./pages/ModelPage";
 import TasksPage from "./pages/TasksPage";
 import RecipesPage from "./pages/RecipesPage";
 import ChatView from "./pages/ChatView";
-import { Boundary, Icon, Monkey, money, onVisible, pageHidden, same, throttle, Toasts, useMedia } from "./ui";
+import { Boundary, Icon, money, onVisible, OpenTrainMark, pageHidden, same, throttle, Toasts, useMedia } from "./ui";
 import BoardPage, { DropZone } from "./pages/Board";
 import GridPage from "./pages/Grid";
 import { EvalDetail } from "./pages/Evals";
@@ -369,7 +369,7 @@ export default function App() {
         <header className="top">
           <button className="menu-btn" aria-label={shown ? "Hide the chats" : "Show the chats"} aria-expanded={shown}
             title={`${shown ? "Hide" : "Show"} the chats (${mac ? "⌘" : "Ctrl+"}B)`} onClick={toggleSide}><Icon name="sidebar" /></button>
-          <a className="brand" href="#/" aria-label="opentrain home"><Monkey size={22} mood={running.length ? "working" : "idle"} />opentrain</a>
+          <a className="brand" href="#/" aria-label="opentrain home"><OpenTrainMark size={20} working={running.length > 0} />opentrain</a>
           <ProjectName root={board?.project.directory || status?.project?.directory} folder={status?.project?.folder} fallback={status?.project?.name} />
           {board?.dataset && <span className="ds" title="the dataset in focus">{board.dataset}</span>}
           <span className="grow" />

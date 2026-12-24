@@ -1,10 +1,10 @@
-import { Component, type CSSProperties, type MouseEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Component, type MouseEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { CiteRef, renderMarkdown } from "./markdown";
 
-// ------------------------------------------------------------------ pixel glyphs and the mascot
+// ------------------------------------------------------------------ pixel glyphs and the mark
 //
-// No icon set: a handful of 8x8 pixel glyphs where a mark says more than a word, and a pixel monkey (bandr's
-// mascot) for the brand, empty tabs and "working". Drawn as crisp rects so they stay sharp at any size.
+// No icon set: a handful of 8x8 pixel glyphs where a mark says more than a word, drawn as crisp
+// rects so they stay sharp at any size. The OpenTrain mark stands for the brand and the agent.
 
 const glyphs: Record<string, string[]> = {
   terminal: ["########", "#......#", "#.#....#", "#..#...#", "#.#....#", "#...##.#", "#......#", "########"],
@@ -19,12 +19,11 @@ const glyphs: Record<string, string[]> = {
   pen: ["......##", ".....###", "....###.", "...###..", "..###...", ".###....", "##......", "##......"],
 };
 
-function pixels(rows: string[], color: (ch: string) => string | null) {
+function pixels(rows: string[]) {
   const out: ReactNode[] = [];
   rows.forEach((row, y) => {
     for (let x = 0; x < row.length; x++) {
-      const c = color(row[x]);
-      if (c) out.push(<rect key={`${x}.${y}`} x={x} y={y} width={1.04} height={1.04} {...(c === "currentColor" ? { fill: c } : { style: { "--pixel": c } as CSSProperties })} />);
+      if (row[x] === "#") out.push(<rect key={`${x}.${y}`} x={x} y={y} width={1.04} height={1.04} fill="currentColor" />);
     }
   });
   return out;
@@ -35,38 +34,18 @@ export function Icon({ name, className }: { name: keyof typeof glyphs | string; 
   if (!rows) return null;
   return (
     <svg viewBox="0 0 8 8" className={`px ${className || ""}`} shapeRendering="crispEdges" aria-hidden="true">
-      {pixels(rows, (ch) => (ch === "#" ? "currentColor" : null))}
+      {pixels(rows)}
     </svg>
   );
 }
 
-const MONKEY = [
-  "......BBBB......",
-  "....BBBBBBBB....",
-  "...BBBBBBBBBB...",
-  ".BBBBTTBBTTBBBB.",
-  "BTTBTTTTTTTTBTTB",
-  "BTTBTWETTWETBTTB",
-  "BTTBTEETTEETBTTB",
-  ".BBBTTTTTTTTBBB.",
-  "...BTTTTTTTTB...",
-  "...BTTNTTNTTB...",
-  "...BTTTTTTTTB...",
-  "....BTTMMTTB....",
-  ".....BTTTTB.....",
-  "......BBBB......",
-];
-const FUR: Record<string, string> = { B: "var(--fur)", T: "var(--face)", E: "var(--eye)", W: "#ffffff", N: "var(--fur)", M: "var(--fur)" };
-
-/** bandr's monkey, in pixels. `mood`: "idle", "working" (bobs) or "sleeping" (eyes shut, for empty states). */
-export function Monkey({ size = 32, mood = "idle", className }: { size?: number; mood?: "idle" | "working" | "sleeping"; className?: string }) {
-  const rows = mood === "sleeping"
-    ? MONKEY.map((r, y) => (y === 5 ? r.replace(/[WE]/g, "T") : y === 6 ? r.replace(/E/g, "M") : r))
-    : MONKEY;
+/** The OpenTrain mark: a bar over a ring, in the text colour. `working` lifts the bar while a run goes on. */
+export function OpenTrainMark({ size = 22, working = false }: { size?: number; working?: boolean }) {
   return (
-    <svg viewBox="0 0 16 14" width={size} height={(size * 14) / 16} shapeRendering="crispEdges" aria-hidden="true"
-      className={`monkey monkey-${mood}${className ? ` ${className}` : ""}`}>
-      {pixels(rows, (ch) => FUR[ch] || null)}
+    <svg viewBox="0 0 64 64" width={size} height={size} fill="currentColor" aria-hidden="true"
+      className={`ot-mark${working ? " ot-mark-working" : ""}`}>
+      <path className="ot-mark-bar" d="M11 2H53V12H11Z" />
+      <path d="M10 40a22 22 0 1 1 44 0a22 22 0 1 1-44 0ZM22 40a10 10 0 1 0 20 0a10 10 0 1 0-20 0Z" />
     </svg>
   );
 }

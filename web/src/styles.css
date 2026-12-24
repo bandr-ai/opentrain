@@ -960,18 +960,13 @@ body { background: var(--bg); }
 .job-log > details { flex: 1; min-width: 0; }
 .job-log > a { flex: none; line-height: 1.6; }
 
-/* ---------------------------------------------------------------- pixel glyphs and the monkey */
+/* ---------------------------------------------------------------- pixel glyphs and the mark */
 
-:root { --fur: #6b3f26; --face: #e9c49b; --eye: #202630; }
-:root[data-theme="dark"] { --fur: #a8653d; --face: #edcfa9; --eye: #0d0e10; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --fur: #a8653d; --face: #edcfa9; --eye: #0d0e10; } }
 svg.px { width: 12px; height: 12px; flex: none; }
-.monkey { flex: none; image-rendering: pixelated; }
-/* Keep the mascot multicolored even when a theme recolors SVG icons. */
-svg.monkey > rect { fill: var(--pixel) !important; }
-.monkey.monkey-working { animation: bob 0.7s steps(2) infinite; }
-@keyframes bob { 50% { transform: translateY(-2px); } }
-@media (prefers-reduced-motion: reduce) { .monkey.monkey-working { animation: none; } }
+.ot-mark { flex: none; overflow: visible; }
+.ot-mark-working .ot-mark-bar { animation: ot-lift 1.4s ease-in-out infinite; }
+@keyframes ot-lift { 50% { transform: translateY(-7px); } }
+@media (prefers-reduced-motion: reduce) { .ot-mark-working .ot-mark-bar { animation: none; } }
 
 /* ---------------------------------------------------------------- the chat's tabs: 01 Live, 02 Data, 03 Metrics, 04 Runs, then pages */
 
@@ -1088,7 +1083,7 @@ svg.monkey > rect { fill: var(--pixel) !important; }
 .table.fixed td.clip { max-width: none; }
 
 /* ---------------------------------------------------------------- calm pass
-   Nothing blinks: state is said in words and a still dot (the monkey moves while work runs, nothing else).
+   Nothing blinks: state is said in words and a still dot (the mark's bar lifts while work runs, nothing else).
    Labels are sentence case in the reading face; mono stays for code, ids and bandr's main action. */
 .label, .card-head h3, .stat span, .field > span, .next-k, .side-k, .now-card > h2, .now-needs > h2, .home-sec h2,
 .chart figcaption .label, .task-detail .label, .run .label {
@@ -1537,8 +1532,8 @@ body { letter-spacing: -0.005em; }
 .msg-ai > .msg-meta { margin: 0; padding: 0; }
 /* ---------------------------------------------------------------- top bar: brand / project
    The project reads as a path after the brand ("opentrain / bandr-platform"), so the two names never look
-   like the same word said twice. The monkey keeps its own size and never takes a container's styles. */
-.brand .monkey { width: 22px; height: auto; padding: 0; border: 0; background: none; }
+   like the same word said twice. The mark keeps its own size and never takes a container's styles. */
+.brand .ot-mark { width: 20px; height: 20px; padding: 0; border: 0; background: none; }
 .top .proj { display: block; color: var(--text); font-weight: 500; }
 .top .proj::before { content: "/"; margin-right: 10px; color: var(--line-strong); font-weight: 400; }
 
