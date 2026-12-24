@@ -922,12 +922,16 @@ def explore_file(ctx, approaches: Any = None, unsettled: str = "", only_one: str
         problems.append("map at least one approach")
     for i, a in enumerate(rows):
         name = " ".join(str(a.get("approach") or "").split())
-        links = [str(u) for u in a.get("evidence") or [] if isinstance(u, str)]
+        links = [str(u) for u in a.get("evidence") or []]
         if not name or not str(a.get("how") or "").strip():
             problems.append(f"approaches[{i}] needs approach (its name) and how (how it works and is trained)")
-        if not any(was_opened(u, opened) for u in links):
-            problems.append(f"approaches[{i}] \"{name or '?'}\": evidence needs a link you opened (`research paper`, "
-                            "`research page`, `data peek`); a search result is a lead, not evidence")
+        if unread := [u for u in links if not was_opened(u, opened)] or ([] if links else ["none given"]):
+            problems.append(f"approaches[{i}] \"{name or '?'}\": evidence holds only links you opened (`research paper`, "
+                            f"`research page`, `data peek`); not opened: {', '.join(unread)}")
+    # a later design's brief carries the map, and may not repeat a sealed task: said now, while it can be reworded
+    if R.leaks([str(a.get(k) or "") for a in rows for k in ("approach", "how", "model", "measured", "fit")]
+               + [unsettled, only_one], _sealed_texts(ctx)):
+        problems.append("the map repeats text from a sealed task: say it in your own words")
     if problems:
         raise ToolError("Not filed: " + "; ".join(problems) + ". Fix and file again.")
     mapped = [{"approach": " ".join(str(a["approach"]).split()), "how": str(a.get("how") or "").strip(),
@@ -959,7 +963,8 @@ def _map_lines(m: dict[str, Any]) -> list[str]:
     """The chat's map of the field, for a brief."""
     if not m.get("approaches"):
         return []
-    out = ["How others do this, as mapped earlier in this chat (each link was opened, and may be cited):"]
+    out = [f"How others do this, as mapped earlier in this chat for \u201c{m.get('question')}\u201d (each link was "
+           "opened, and may be cited; the map may be about something else than this recipe):"]
     for a in m["approaches"]:
         out.append(f"- {a['approach']}: {a['how']}" + (f" Model: {a['model']}." if a.get("model") else "") + (f" Measured: {a['measured']}." if a.get("measured") else "")
                    + (f" Fit: {a['fit']}." if a.get("fit") else "") + " Evidence: " + ", ".join(a["evidence"]))
@@ -988,16 +993,18 @@ async def field_map(ctx, question: str = "") -> ToolResult:
     if not getattr(ctx.agent, "primary", True) or (ctx.project.session(ctx.session_id) or {}).get("parent_id"):
         raise ToolError("subagents cannot start subagents")
     if running := next((j for j in ctx.project.services["jobs"].list(chat, active=True) if j.get("field_map")), None):
-        return ToolResult(f"A map is already running for this chat as job {running['id']}: it reaches you as a "
-                          "reminder when it is filed.", title="map: already running", metadata={"job_id": running["id"]})
+        return ToolResult(f"A map is already running for this chat as job {running['id']}. You will get a "
+                          "system reminder with its table.", title="map: already running", metadata={"job_id": running["id"]})
     question = " ".join(question.split())
+    if not question and not person_words(ctx):
+        raise ToolError("give question: what to map, in a line")
     if why := leaves(ctx, [question]):
         raise ToolError(why)
     job = background(ctx, chat, "map: " + (question or "how others do this")[:60], lambda bg: map_field(bg, question),
                      mark="field_map")
     return ToolResult(speak(f"The map started as job {job['id']}: an explorer searches and opens sources in the "
-                            "background, and its table reaches you as a reminder. Every other tool stays open "
-                            f"meanwhile, and you can answer now with what you know. job_stop {job['id']} stops it."),
+                            "background. You will get a system reminder with its table. Every other tool stays "
+                            f"open meanwhile, and you can answer now with what you know. job_stop {job['id']} stops it."),
                       title="map: exploring", metadata={"job_id": job["id"]})
 
 
@@ -1007,6 +1014,7 @@ async def map_field(ctx, question: str = "") -> ToolResult:
     filed."""
     from opentrain.kernel.tools.general import _subagent
     from opentrain.kernel.tools.research import EXPLORE_AGENT
+    from opentrain.recipes.recipe import write_meta
 
     chat, started = _chat(ctx), time.time()
     heard = person_words(ctx)
@@ -1024,6 +1032,7 @@ async def map_field(ctx, question: str = "") -> ToolResult:
     if m.get("at", 0) < started:
         return ToolResult(res.output + "\n\nNo map was filed: these are notes; tell the person so.",
                           title="map: none filed", metadata=res.metadata)
+    write_meta(ctx.project, chat, {"recipe_map": {**m, "question": question or " ".join(words)}}, keys=("recipe_map",))
     return ToolResult(_map_table(m) + "\n\nThe person has not seen this table. A `recipe design` in this chat "
                       "starts from it.", title=f"map: {len(m['approaches'])} approaches", metadata=res.metadata)
 

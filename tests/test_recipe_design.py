@@ -1067,10 +1067,16 @@ def test_a_map_holds_only_what_was_opened_and_a_later_design_starts_from_it(tmp_
         briefs.append((agent, text))
         if agent == "explore":
             mine = type("C", (), {**vars(c), "agent": type("A", (), {"name": "explore"})()})()
-            with pytest.raises(ToolError, match="a link you opened"):
+            with pytest.raises(ToolError, match="only links you opened"):
                 RD.explore_file(mine, approaches=[a, b])
             note_links(mine, {"seen": "https://a.example/1 https://a.example/2"}, {"url": "https://huggingface.co/org/d1"}, opened=True)
             note_links(mine, {}, {"paper": "2501.00001"}, opened=True)
+            with pytest.raises(ToolError, match="not opened: https://a.example/2"):  # one opened link vouched for it
+                RD.explore_file(mine, approaches=[{**a, "evidence": [*a["evidence"], "https://a.example/2"]}, b])
+            with monkeypatch.context() as mp:
+                mp.setattr(RD, "_sealed_texts", lambda c: ["the task says it scores each option in one pass"])
+                with pytest.raises(ToolError, match="sealed task"):
+                    RD.explore_file(mine, approaches=[a, b])
             RD.explore_file(mine, approaches=[a, b], unsettled="latency on a laptop")
         return ToolResult("notes", title="", metadata={})
 
@@ -1086,6 +1092,19 @@ def test_a_map_holds_only_what_was_opened_and_a_later_design_starts_from_it(tmp_
     who, brief = briefs[-1]
     assert who == "recipe" and "- invoice tagger: scores each option in one pass Model: a 2B model" in brief
     assert "Unsettled: latency on a laptop" in brief
+    assert "for \u201cwho trained a small invoice tagger\u201d" in brief  # what it was about is said, not guessed
+
+
+def test_a_map_of_nothing_is_not_started(tmp_path):
+    import asyncio
+
+    from opentrain.kernel.tool import ToolError
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _chat(tmp_path, "outside")
+    ctx.project.services["jobs"] = type("J", (), {"list": lambda *a, **k: []})()
+    with pytest.raises(ToolError, match="give question"):
+        asyncio.run(RD.field_map(ctx))
 
 
 def test_a_shipped_recipe_is_found_by_the_terms_in_the_persons_words():

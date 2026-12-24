@@ -365,9 +365,15 @@ def test_recipe_design_returns_at_once_and_its_result_wakes_the_chat(live):
     assert "No recipe was filed" in told[0]
 
 
-def test_a_map_runs_beside_the_chat_and_a_second_call_returns_the_running_one(live):
+def test_a_map_runs_beside_the_chat_and_a_second_call_returns_the_running_one(live, monkeypatch):
     from test_tools import _until
 
+    from opentrain.kernel.tools import recipe_design as RD
+
+    async def no_search(*a, **k):  # the first search asks the web
+        return []
+
+    monkeypatch.setattr(RD, "first_search", no_search)
     c, s, sp, p, jobs, runner = _design_chat(
         live, "mapbg", [[{"tool": "field_map", "input": {"question": "how do people build this"}}],
                         [{"tool": "field_map", "input": {}}], ["answering meanwhile"], ["noted"]],
