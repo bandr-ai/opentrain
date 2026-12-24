@@ -843,7 +843,7 @@ def passed_errors(lines: list[str]) -> list[str]:
     out: list[str] = []
     i = 0
     while i < steps[-1]:
-        if not _TB_HEAD.search(rows[i]):
+        if not _TRACEBACK.search(rows[i]):  # its header, or the frames of one that was cut short
             i += 1
             continue
         end = next((k for k in range(i + 1, len(rows)) if _EXC.match(rows[k].strip())), None)

@@ -150,6 +150,11 @@ def test_a_script_that_went_on_after_an_error_did_not_crash():
     assert failures.crash_in_log(log) is None and failures.passed_errors(log) == ["OSError: page 7 is unreadable"]
 
 
+def test_an_error_whose_header_was_cut_off_is_named_too():
+    log = [_step(6), "site shop FAILED: ee", *TB[1:], _step(7), _step(9)]
+    assert failures.crash_in_log(log) is None and failures.passed_errors(log) == ["OSError: page 7 is unreadable"]
+
+
 def test_a_script_that_ends_in_its_error_still_failed():
     for log in ([_step(6), *TB], [_step(6), *TB, "cleaning up", "bye"], [*TB]):
         assert failures.crash_in_log(log) == "OSError: page 7 is unreadable" and failures.passed_errors(log) == []
