@@ -40,3 +40,58 @@ def test_signed_in_reads_only_the_login_mode(tmp_path, monkeypatch):
     (tmp_path / "auth.json").write_text('{"auth_mode": "chatgpt", "tokens": {"access_token": "secret"}}')
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     assert codex.signed_in() == "chatgpt"
+
+
+def _fake_codex(tmp_path, monkeypatch):
+    """A stand-in for the Codex CLI: it records the prompt of each turn and answers in words."""
+    import json
+    import sys
+
+    log = tmp_path / "prompts.jsonl"
+    exe = tmp_path / "codex"
+    exe.write_text(f"""#!{sys.executable}
+import json, sys
+resumed = sys.argv[2] == "resume"
+with open({str(log)!r}, "a") as f:
+    f.write(json.dumps({{"resumed": resumed, "prompt": sys.argv[-1]}}) + "\\n")
+if not resumed:
+    print(json.dumps({{"type": "thread.started", "thread_id": "th_1"}}))
+print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", "text": "Noted."}}}}))
+print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 1, "output_tokens": 1}}}}))
+""")
+    exe.chmod(0o755)
+    (tmp_path / "codex-home").mkdir()
+    (tmp_path / "codex-home" / "auth.json").write_text('{"auth_mode": "chatgpt"}')
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    monkeypatch.setattr(codex, "codex_path", lambda: str(exe))
+    monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
+    return lambda: [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def test_a_resumed_codex_thread_is_told_when_autonomy_is_switched(live, tmp_path, monkeypatch):
+    """Codex is given OpenTrain's instructions only in its thread's first turn. On 2026-12-24 autonomous mode with
+    a 5-hour limit was turned on in a chat whose Codex thread had started without it: Codex never saw the
+    autonomous-mode section or the limit, and ended the run six minutes in. What the person switches reaches the
+    thread's next turn, once."""
+    from opentrain.kernel import autonomy
+
+    prompts = _fake_codex(tmp_path, monkeypatch)
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "codex/gpt-x", "agent": "train"})["id"]
+    c.post(f"/api/session/{sid}/prompt", {"text": "hi"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    assert len(prompts()) == 1 and "# Autonomous mode" not in prompts()[0]["prompt"]
+
+    c.post(f"/api/session/{sid}/autonomous", {"on": True, "minutes": 300})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    after_on = prompts()[1:]
+    assert after_on and all(p["resumed"] for p in after_on)
+    told = [p for p in after_on if "# Autonomous mode" in p["prompt"]]
+    assert told and told[0] is after_on[0]  # the first turn after the switch opens with it
+    assert "5 hours" in told[0]["prompt"] and "carry the work through" in told[0]["prompt"]
+    assert len(told) == 1  # unchanged, it is not sent again
+
+    c.post(f"/api/session/{sid}/autonomous", {"on": False})
+    c.post(f"/api/session/{sid}/prompt", {"text": "status?"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    assert prompts()[-1]["prompt"].startswith(autonomy.OFF)

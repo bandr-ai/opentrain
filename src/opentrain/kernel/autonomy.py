@@ -47,6 +47,9 @@ SYSTEM = ("# Autonomous mode\n"
           "recommended answer at once. So decide as they would want: pick the recipe most likely to meet the "
           "goal, check results, keep to any limit they gave, and carry the work through "
           "to the end (shipped, with the result checked) without stopping to ask. Say what you decided as you go.")
+OFF = ("# Autonomous mode\n"
+       "The person turned autonomous mode off for this chat: the autonomous-mode instructions given earlier no "
+       "longer apply. Plans, steps that spend and questions wait for the person again.")
 TURNED_ON = ("Autonomous mode is now on for this chat: the person will not approve or answer anything. Carry on "
              "with the work, make each call yourself, and finish it.")
 

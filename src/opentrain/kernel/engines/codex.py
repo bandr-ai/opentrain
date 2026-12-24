@@ -21,7 +21,7 @@ import shutil
 from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
-from opentrain.kernel.context import system_prompt
+from opentrain.kernel.context import system_prompt, system_tail
 from opentrain.kernel.engines.claude_code import INIT_NOTE, ClaudeCodeProvider, runner_now
 from opentrain.kernel.turn_state import turn_state
 
@@ -92,8 +92,15 @@ class CodexProvider(ClaudeCodeProvider):
         seen = set(meta.get("codex_seen") or [])
         prompt, ids = self._prompt(runner, sid, seen)
         prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
+        tail = system_tail(runner.project, sid)
         if not thread:  # Codex has no system-prompt flag: the agent's instructions open the first turn
             prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE], sid)}\n\n---\n\n{prompt}"
+        elif tail != (meta.get("codex_tail") or ""):
+            # a resumed thread keeps the instructions it started with, so what the person switched since (autonomy
+            # and its time limit, which Claude Code gets in every turn's system prompt) opens this turn
+            from opentrain.kernel import autonomy
+
+            prompt = f"{tail or autonomy.OFF}\n\n---\n\n{prompt}"
         msg = store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name, "model": ref,
                                        "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
                                        "cost": 0.0})
@@ -144,8 +151,9 @@ class CodexProvider(ClaudeCodeProvider):
                 proc.kill()
             runner._flush(turn)
             turn.process = None
+            given = {"codex_tail": tail} if thread and finish != "error" else {}  # a failed turn may not have read it
             store.update("session", sid, {"metadata": {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)),
-                                                       "billing": billing}})
+                                                       "billing": billing, **given}})
         cost = turn_cost(self.model, usage, billing)
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
