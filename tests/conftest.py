@@ -107,6 +107,16 @@ def _offline_model_hub(_opentrain_home, monkeypatch):
         return real(req, *a, **kw)
 
     monkeypatch.setattr(urllib.request, "urlopen", no_hub)
+    from opentrain.recipes import research
+
+    reads = research._PUBLIC.open  # the page reader's own opener
+
+    def no_hub_page(req, *a, **kw):
+        if req.full_url.startswith("https://huggingface.co/"):
+            raise OSError("offline in tests")
+        return reads(req, *a, **kw)
+
+    monkeypatch.setattr(research._PUBLIC, "open", no_hub_page)
 
 
 @pytest.fixture(autouse=True)

@@ -28,6 +28,7 @@ import itertools
 import json
 import os
 import re
+import socket
 import string
 import threading
 import time
@@ -86,10 +87,40 @@ def _get(url: str, timeout: float = 15, headers: dict[str, str] | None = None) -
             (token := github_token()):
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers={"User-Agent": UA, **headers})
-    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https hosts
-        if not r.geturl().startswith("https://"):
+    with _PUBLIC.open(req, timeout=timeout) as r:
+        if url.startswith("https://") and not r.geturl().startswith("https://"):
             raise RuntimeError(f"redirected off https: {r.geturl()[:80]}")
         return r.read(MAX_BYTES)
+
+
+def _on_this_network(url: str) -> bool:
+    """Whether ``url`` leads to this machine or its private network, by the addresses its host resolves to: a name
+    says nothing (``127.1``, an intranet's ``wiki.corp.example.com``). A name that does not resolve here goes by its
+    ending."""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+    if "." not in host and ":" not in host or host.endswith((".localhost", ".local", ".internal", ".lan")):
+        return True
+    try:
+        found = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)}
+    except (OSError, UnicodeError):
+        return False
+    # a VPN client that answers DNS itself gives every public name an address in 198.18.0.0/15
+    return any(not a.is_global and a not in _VPN_NAMES for a in found)
+
+
+_VPN_NAMES = ipaddress.ip_network("198.18.0.0/15")
+
+
+class _PublicRedirects(urllib.request.HTTPRedirectHandler):
+    """A public page may not send the reader on to this machine or its network."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, ANN201
+        if _on_this_network(newurl):
+            raise RuntimeError("it redirects to a private address")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_PUBLIC = urllib.request.build_opener(_PublicRedirects)
 
 
 def _json(url: str, **kw: Any) -> Any:
@@ -1154,15 +1185,6 @@ THIN = 300
 check, a shell its script fills): Jina Reader reads it instead."""
 
 
-def _on_this_network(url: str) -> bool:
-    """Whether ``url`` names this machine or its private network, not a public site."""
-    host = (urllib.parse.urlsplit(url).hostname or "").lower()
-    try:
-        return not ipaddress.ip_address(host).is_global
-    except ValueError:
-        return "." not in host or host.endswith((".localhost", ".local", ".internal", ".lan"))
-
-
 def _get_local(url: str) -> str:
     """A page on this machine or network, over http or https, as text."""
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=20) as r:  # noqa: S310
@@ -1175,7 +1197,7 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json, local:
     Hugging Face model and dataset pages as their raw card, everything else directly (the page's main content,
     parsed before any clipping), then through Jina Reader when the site refuses, the page is a PDF, or too little of
     its text came through (``THIN``); a thin page Jina Reader cannot read either comes back as read, with a note
-    saying so (and naming the bot check, when it is one). ``unusable`` says whether the text is worth reading. An
+    saying so (and naming the bot check, when it is one: read as ``bot-check``, so it never counts as opened). ``unusable`` says whether the text is worth reading. An
     address on this machine or network is read only with ``local``, and never handed to an outside reader."""
     if _on_this_network(url):
         if not local:
@@ -1190,7 +1212,7 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json, local:
             return _hf_card(bool(m.group(1)), f"{m.group(2)}/{m.group(3)}", get, get_json)
         except Exception:  # noqa: BLE001 - the page itself next
             pass
-    thin = ""  # the page's text, when too little of it came through
+    thin, via = "", "direct"  # the page's text, when too little of it came through
     try:
         if (gh := _github_page(url, get, get_json)) and gh[0].strip():
             return gh
@@ -1205,6 +1227,7 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json, local:
             body = page_text(text)
             if (why := unusable(body)) or sum(map(str.isalpha, body)) < THIN:
                 thin, said = body, challenge(text)
+                via = "bot-check" if said else via
                 raise RuntimeError(f"the page looked like a bot check (the site showed {said})" if said
                                    else why or "too little of the page's text came through")
             text = body
@@ -1221,7 +1244,7 @@ def read_page(url: str, get: Callable = _get, get_json: Callable = _json, local:
             return _jina(url, get), "jina-reader"
         except Exception as exc:  # noqa: BLE001
             if thin:
-                return f"[Read directly: {first} and Jina Reader failed ({_clip(str(exc), 80)}).]\n\n{thin}", "direct"
+                return f"[Read directly: {first} and Jina Reader failed ({_clip(str(exc), 80)}).]\n\n{thin}", via
             raise RuntimeError(f"{_clip(str(first), 80)}; Jina Reader: {_clip(str(exc), 80)}") from None
 
 
@@ -1327,8 +1350,6 @@ def _thread(row: dict) -> str:
     else the link itself."""
     if row.get("thread"):
         return str(row["thread"])
-    if m := _REDDIT.match(row.get("url") or ""):
-        return f"reddit:{m.group(1).lower()}"
     return link_key(row.get("url") or "")
 
 
@@ -1619,14 +1640,25 @@ _URL = re.compile(r"https?://[^\s\"'<>)\]\\]+")
 _ARXIV_FIELD = re.compile(r'"arxiv":\s*"(\d{4}\.\d{4,5})')
 
 
+_TRACKING = re.compile(r"(?i)^(utm_\w+|fbclid|gclid|ref|ref_src|share|si|igsh)$")
+
+
 def link_key(url: str) -> str:
     """One key per thing a link points at: every arXiv form of a paper (abs, pdf, html, Hugging Face Papers) is the
-    paper; otherwise the host and path, without scheme, www, query, fragment or trailing slash."""
+    paper, every form of a Reddit thread or X post is that post; otherwise the host, path and query (``item?id=1`` is
+    not ``item?id=2``), without scheme, www, fragment, trailing slash or what only says where a click came from."""
     if aid := _arxiv_id(url):
         return f"arxiv:{aid}"
+    if m := _REDDIT.match(url.strip()):
+        return f"reddit:{m.group(1).lower()}"
+    if m := _TWEET.match(url.strip()):
+        return f"x:{m.group(2)}"
     p = urllib.parse.urlparse(url.strip())
     host = (p.netloc or "").lower().removeprefix("www.")
-    return f"{host}{p.path.rstrip('/')}".lower()
+    # GitHub and Hugging Face name a page by its path alone; their query picks a tab or a sort
+    query = "" if host in ("github.com", "huggingface.co") else urllib.parse.urlencode(sorted(
+        (k, v) for k, v in urllib.parse.parse_qsl(p.query, keep_blank_values=True) if not _TRACKING.match(k)))
+    return f"{host}{p.path.rstrip('/')}{'?' + query if query else ''}".lower()
 
 
 def links_in(out: Any, args: dict[str, Any] | None = None) -> set[str]:

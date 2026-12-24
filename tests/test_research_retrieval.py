@@ -291,8 +291,8 @@ def test_cloudflares_check_page_is_still_a_bot_check_and_said_so_when_the_reader
           "</div></body></html>")
     assert R.challenge(cf) == "Cloudflare's browser check"
     text, via = R.read_page("https://example.org/post", get=_no_reader(cf))
-    assert via == "direct" and text.startswith("[Read directly: the page looked like a bot check (the site showed "
-                                               "Cloudflare's browser check) and Jina Reader failed (HTTP 429).]")
+    assert via == "bot-check" and text.startswith("[Read directly: the page looked like a bot check (the site showed "
+                                                  "Cloudflare's browser check) and Jina Reader failed (HTTP 429).]")
     assert "Verify you are human" in text
 
 
@@ -346,7 +346,7 @@ def test_a_non_ascii_path_is_fetched_percent_encoded(monkeypatch):
         def read(self, n):
             return b"ok"
 
-    monkeypatch.setattr(R.urllib.request, "urlopen", lambda req, timeout: seen.append(req.full_url) or Answer())
+    monkeypatch.setattr(R._PUBLIC, "open", lambda req, timeout: seen.append(req.full_url) or Answer())
     assert R._get("https://zh.wikipedia.org/wiki/机器学习?a=b%20c") == b"ok"
     assert seen == ["https://zh.wikipedia.org/wiki/%E6%9C%BA%E5%99%A8%E5%AD%A6%E4%B9%A0?a=b%20c"]
 
@@ -607,3 +607,78 @@ def test_an_address_on_this_machine_is_read_by_webfetch_only_and_no_outside_read
         with pytest.raises(RuntimeError, match="on this machine"):
             R.read_page(url)
     assert not R._on_this_network("https://8.8.8.8/") and not R._on_this_network("https://openai.com/index")
+
+
+def test_a_private_address_is_known_by_where_it_leads_not_by_how_it_is_written(monkeypatch):
+    """A name that resolves to a private address had its whole link, token and all, sent to Jina Reader."""
+    names = {"wiki.corp.example.com": "10.1.2.3", "blog.example.com": "93.184.215.14", "vpn.example.com": "198.18.0.9"}
+
+    def resolve(host, port, *a, **kw):
+        return [(2, 1, 6, "", (names.get(host) or {"127.1": "127.0.0.1", "0x7f.0.0.1": "127.0.0.1"}[host], 0))]
+
+    monkeypatch.setattr(R.socket, "getaddrinfo", resolve)
+    sent = []
+    for host in ("127.1", "0x7f.0.0.1", "localhost.", "wiki.corp.example.com"):
+        with pytest.raises(RuntimeError, match="not a public page"):
+            R.read_page(f"http://{host}/x?token=abc", get=lambda url, timeout=20: sent.append(url) or b"")
+    assert not sent
+    assert not R._on_this_network("https://blog.example.com/") and not R._on_this_network("https://vpn.example.com/")
+
+
+def test_a_public_page_cannot_send_the_reader_to_this_machine():
+    req = R.urllib.request.Request("https://blog.example.com/")
+    with pytest.raises(RuntimeError, match="private address"):
+        R._PublicRedirects().redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1:7477/api")
+
+
+def test_a_public_page_over_plain_http_is_read(monkeypatch):
+    import http.server
+    import threading
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"plain")
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert R._get(f"http://127.0.0.1:{srv.server_port}/") == b"plain"
+    finally:
+        srv.shutdown()
+
+
+def test_two_threads_of_one_site_are_two_links():
+    """The query names the page on many sites: four Hacker News threads were merged into one lead, and opening one
+    counted as opening the others."""
+    from opentrain.kernel.tools.recipe_design import was_opened
+
+    hn = [f"https://news.ycombinator.com/item?id={i}" for i in (111, 222, 333)]
+    kept, more, repeats = R._practice({("web", 0): [{"source": "web", "title": u, "url": u} for u in hn]}, ["web"], 1)
+    assert len(kept) == 1 and len(more["web"]) == 2 and repeats == 0
+    assert was_opened(hn[0] + "&utm_source=x", {R.link_key(hn[0])}) and not was_opened(hn[1], {R.link_key(hn[0])})
+    post = "https://www.reddit.com/r/LocalLLaMA/comments/1abc2/a_title/"
+    assert was_opened("https://old.reddit.com/r/LocalLLaMA/comments/1abc2", {R.link_key(post)})
+    assert not was_opened("https://www.reddit.com/r/LocalLLaMA/", {R.link_key(post)})
+    assert R.link_key("https://twitter.com/a/status/12") == R.link_key("https://x.com/a/status/12?s=20")
+    assert was_opened("https://github.com/o/r?tab=readme-ov-file", {R.link_key("https://github.com/o/r/blob/main/a.md")})
+
+
+def test_a_bot_check_is_not_an_opened_page(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.tools import research as T
+
+    project = Project(tmp_path)
+    sid = project.store.create("session", {"title": "r"})["id"]
+    ctx = SimpleNamespace(project=project, session_id=sid, agent=SimpleNamespace(name="explore"))
+    monkeypatch.setattr(R, "read_page", lambda url, **kw: ("Just a moment", "bot-check") if "wall" in url
+                        else ("The post. " * 40, "direct"))
+    T.page_read(ctx, "https://wall.example/a")
+    T.page_read(ctx, "https://blog.example/b")
+    assert T.seen_by(ctx)["opened"] == ["blog.example/b"]

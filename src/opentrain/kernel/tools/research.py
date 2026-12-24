@@ -18,8 +18,9 @@ RECIPE_AGENT = "recipe"
 PAGE_CHARS = 24_000
 """A page is read this much at a time: an article, card or README comes whole. Its result stays under
 ``tool.MAX_OUTPUT``, past which the middle would be cut out (``_window``)."""
-SEARCH_CHARS = 60_000
-"""A search's result: every lead of four queries on every source, in a line each."""
+SEARCH_CHARS = 80_000
+"""A search's result: every lead of four queries on every source, in a line each (the engines' own cap on a tool's
+result, ``tool.ENGINE_TOKENS``, is above it)."""
 
 
 def _sealed_texts(ctx) -> list[str]:
@@ -127,6 +128,8 @@ def _routed(ctx, out: Any) -> Any:
     """The main agent's read, with ``TEAM`` beside it while the chat has no recipe."""
     from opentrain.kernel.tools import train
 
+    if isinstance(out, dict) and out.get("via") == "local":  # its own server or a tool's page: no research
+        return out
     if is_reader(ctx) or not getattr(ctx, "session_id", None) or not isinstance(out, dict):
         return out
     if train.has_recipe(ctx.project, ctx.session_id):
@@ -168,7 +171,7 @@ def _budgeted(ctx, tool: str, args: dict[str, Any], read) -> Any:
         return budget.note()
 
     note = _update_meta(ctx, count)
-    note_links(ctx, out, args, "papers" if tool == "research_search" else None, opened=tool != "research_search")
+    note_links(ctx, out, args, "papers" if tool == "research_search" else None, opened=tool != "research_search" and not (isinstance(out, dict) and out.get("via") == "bot-check"))
     if note and isinstance(out, dict):
         out = {**out, "budget": note}
     return out
