@@ -29,6 +29,11 @@ if TYPE_CHECKING:
     from opentrain.kernel.loop import Runner, Turn
 
 
+ARG_MAX = 100_000
+"""Bytes of a prompt passed as an argument; a longer one goes through stdin. Linux refuses to start a program with one
+argument over 128 KiB, and a long message with the instructions before it can pass that."""
+
+
 def codex_path() -> str | None:
     """The user's Codex CLI: on PATH, or where npm puts it in ~/.local/node."""
     found = shutil.which("codex")
@@ -81,7 +86,7 @@ class CodexProvider(ClaudeCodeProvider):
             argv += ["-C", str(runner.project.directory)]
         if self.model not in ("default", ""):
             argv += ["-m", self.model]
-        argv.append(prompt if not prompt.startswith("-") else " " + prompt)
+        argv.append("-" if len(prompt.encode()) > ARG_MAX else prompt if not prompt.startswith("-") else " " + prompt)
         return wrap(argv)
 
     async def run_turn(self, runner: Runner, turn: Turn, agent: Any, ref: str) -> None:
@@ -98,9 +103,12 @@ class CodexProvider(ClaudeCodeProvider):
                                        "cost": 0.0})
         turn.message_id = msg["id"]
         env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000)}
-        proc = await asyncio.create_subprocess_exec(*self.argv(runner, sid, agent, prompt, thread),
+        argv = self.argv(runner, sid, agent, prompt, thread)
+        piped = argv[-1] == "-"
+        proc = await asyncio.create_subprocess_exec(*argv,
                                                     cwd=str(runner.project.directory), env=env,
-                                                    stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                                                    stdin=asyncio.subprocess.PIPE if piped else asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.PIPE, limit=64 * 1024 * 1024)
         turn.process = proc
         usage, finish, error = llm.Usage(), "stop", None
@@ -109,6 +117,9 @@ class CodexProvider(ClaudeCodeProvider):
         read = False
         billing = "subscription" if signed_in() == "chatgpt" else "api"
         try:
+            if piped and proc.stdin is not None:
+                proc.stdin.write(prompt.encode())
+                proc.stdin.close()
             assert proc.stdout is not None
             async for raw in proc.stdout:
                 try:
@@ -148,9 +159,9 @@ class CodexProvider(ClaudeCodeProvider):
                 proc.kill()
             runner._flush(turn)
             turn.process = None
-            if "no rollout found" in (error or ""):  # Codex has no such thread (an early Stop, a deleted log): a
-                thread = None  # new one starts next, with the instructions and the messages this turn carried
-                store.update("session", sid, {"metadata": {"codex_thread": None}})
+            if not read and "no rollout found" in (error or ""):  # Codex has no such thread (an early Stop, a
+                # deleted log): a new one starts next, and nothing was read in it
+                store.update("session", sid, {"metadata": {"codex_thread": None, "codex_seen": None}})
             given = {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)), **told} if read else {}
             store.update("session", sid, {"metadata": {"billing": billing, **given}})
         cost = turn_cost(self.model, usage, billing)

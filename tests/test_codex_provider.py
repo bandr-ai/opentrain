@@ -57,8 +57,9 @@ def _fake_codex(tmp_path, monkeypatch):
 import json, sys, time
 def say(**ev): print(json.dumps(ev), flush=True)
 resumed, mode = sys.argv[2] == "resume", open({str(mode)!r}).read()
+prompt = sys.stdin.read() if sys.argv[-1] == "-" else sys.argv[-1]
 with open({str(log)!r}, "a") as f:
-    f.write(json.dumps({{"resumed": resumed, "mode": mode, "prompt": sys.argv[-1]}}) + "\\n")
+    f.write(json.dumps({{"resumed": resumed, "mode": mode, "prompt": prompt, "arg": len(sys.argv[-1].encode())}}) + "\\n")
 if mode == "gone":
     print("Error: thread/resume failed: no rollout found for thread id th_1", file=sys.stderr)
     sys.exit(1)
@@ -251,6 +252,7 @@ def test_the_instructions_outlive_a_compaction_at_any_point(live, tmp_path, monk
     for i, n in enumerate(sizes):
         chat.post("prompt", {"text": f"{i} " + "é" * (n // 2)})
     sent = [p["prompt"] for p in prompts()]
+    assert all(p["arg"] < 128 * 1024 for p in prompts())  # Linux starts no program with a longer argument
     whole = sent[0].split("\n\n---\n\n")[0]
     assert "You are OpenTrain" in whole and len(sent) == len(sizes) + 1
     for n in range(1, len(sent) + 1):
@@ -270,6 +272,7 @@ def test_a_thread_codex_does_not_have_is_replaced(live, tmp_path, monkeypatch):
     chat.post("prompt", {"text": "go on"})
     new = prompts()[-1]
     assert not new["resumed"] and "You are OpenTrain" in new["prompt"] and "train a router" in new["prompt"]
+    assert "hi" in new["prompt"].split("---")[-1].split()  # the new thread has read none of the chat
 
 
 def test_a_thread_with_no_count_gets_the_instructions_and_that_autonomy_is_off(live, tmp_path, monkeypatch):

@@ -62,7 +62,7 @@ if mode == "gone":
     say(type="result", subtype="error_during_execution", is_error=True, total_cost_usd=0, errors=["No conversation found with session ID: x"])
     sys.exit(1)
 say(type="stream_event", event={{"type": "message_start"}})
-say(type="result", subtype="success", usage={{}}, total_cost_usd=0.1)
+say(type="result", subtype="success", usage={{}}, total_cost_usd=0.1, result="The log says: No conversation found")
 """)
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{script.parent}{os.pathsep}{os.environ['PATH']}")
@@ -89,3 +89,4 @@ say(type="result", subtype="success", usage={{}}, total_cost_usd=0.1)
     c.post(f"/api/session/{sid}/wait", {"timeout": 20})
     healed = json.loads(log.read_text().splitlines()[-1])
     assert healed["flag"] == "--session-id" and "use the small model" in healed["prompt"]
+    assert "train a router" in healed["prompt"]  # the new session has read none of the chat

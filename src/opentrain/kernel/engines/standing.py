@@ -35,7 +35,8 @@ def opened(runner: Runner, sid: str, agent: Any, engine: str, thread: str | None
     if switched:
         runner.store.update("session", sid, {"metadata": {f"{engine}_tail": None}})  # not known until it is read
     size = len((switched + prompt).encode())
-    if not thread or since is None or since + size + len(told.encode()) > KEPT:
+    # instructions near the budget on their own (long project files) are still not sent with every turn
+    if not thread or since is None or since + size > max(KEPT - len(told.encode()), KEPT // 4):
         # an earlier turn may say autonomy is on: off is said, on is in the instructions
         off = f"{autonomy.OFF}\n\n---\n\n" if thread and not tail else ""
         return told + off + prompt, {f"{engine}_tail": tail, f"{engine}_since": len((off + prompt).encode())}

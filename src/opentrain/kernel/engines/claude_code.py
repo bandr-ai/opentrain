@@ -149,7 +149,8 @@ class ClaudeCodeProvider:
                         context = sum(int(u.get(k) or 0) for k in
                                       ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
                 elif t == "result":
-                    gone = "No conversation found" in str(ev.get("errors") or ev.get("result") or "")
+                    gone = bool(resumed_from and not read and ev.get("is_error")
+                                and "No conversation found" in str(ev.get("errors") or ""))
                     u = ev.get("usage") or {}
                     usage = llm.Usage(input=u.get("input_tokens", 0) or 0, output=u.get("output_tokens", 0) or 0,
                                       cache_read=u.get("cache_read_input_tokens", 0) or 0,
@@ -179,8 +180,9 @@ class ClaudeCodeProvider:
             # (12-09 to 12-14: each turn after an interruption recorded the running total; $125 kept for $48 spent)
             total = cost if reported or not same else before
             cost = (total - before) if same and total >= before else total
-            if gone:  # Claude Code has no such session: a new one starts next, with the messages this turn carried
-                store.update("session", sid, {"metadata": {"claude_session": None, "claude_cost_total": None}})
+            if gone:  # Claude Code has no such session: a new one starts next, and nothing was read in it
+                store.update("session", sid, {"metadata": {"claude_session": None, "claude_cost_total": None,
+                                                           "claude_seen": None}})
             given = {"claude_session": claude_session, "claude_seen": sorted(seen | set(ids)),
                      "claude_cost_total": total} if (read or reported) and not gone else {}
             store.update("session", sid, {"metadata": {"billing": billing, **given}})
