@@ -92,6 +92,23 @@ def test_run_follows_a_job_to_the_end(live):
     assert r.returncode == 0 and "waiting for the job" not in r.stderr
 
 
+def test_run_follows_a_timed_run_through_its_rests_to_the_final_report(live, monkeypatch):
+    """The agent's replies carry no work, so the run rests: `run` used to return there, with the server waking the
+    agent (and spending) after it."""
+    from opentrain.kernel import autonomy
+    from opentrain.kernel.loop import Runner
+
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.5,))
+    monkeypatch.setattr(Runner, "DEADLINE_EVERY", 0.5)
+    ScriptedProvider.register("cli7", [["Nothing left."]] * 400)
+    r = _run(live, "run", "--autonomous", "--minutes", "0.1", "--model", "scripted/cli7", "go")
+    assert r.returncode == 0, r.stderr
+    assert "woken again after a pause" in r.stderr
+    c = live.client(live.proj)
+    s = next(x for x in c.get("/api/session") if x.get("model") == "scripted/cli7")
+    assert s["metadata"].get("auto_cut") and not s["metadata"].get("autonomous")  # it ended by its limit
+
+
 def test_first_run_checks_require_only_the_agents_model(tmp_path, monkeypatch):
     from opentrain.app.commands import top
     from opentrain.kernel import engines

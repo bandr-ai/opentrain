@@ -273,8 +273,9 @@ def work_end(ctx: ToolContext, reason: str, person_asked: bool = False) -> Any:
     except worklist.WorkError as exc:
         raise ToolError(str(exc)) from None
     left = what_is_left(ctx.project, ctx.session_id)
-    if worklist.ended(ctx.project, ctx.session_id) is None:  # a timed run: not the agent's to end
-        return {"recorded": out, **({"left": left} if left else {}), "note": autonomy.TIMED_END}
+    if autonomy.timed(ctx.project, ctx.session_id):  # the person's to end, not the agent's
+        return {"recorded": out, **({"left": left} if left else {}),
+                "note": autonomy.TIMED_HELD if person_asked else autonomy.TIMED_END}
     return {"ended": out, **({"left": left} if left else {}),
             "note": "Recorded. No more wake-ups for this run unless a new job starts."
                     + (" `left` is what the run leaves behind, as facts: whether any of it is worth running is "

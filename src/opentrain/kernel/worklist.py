@@ -561,8 +561,9 @@ def _newest_job(project: Any, sid: str) -> str | None:
 
 def end(project: Any, sid: str, reason: str, person_asked: bool = False) -> dict[str, Any]:
     """The agent ends the run, in its own words: no more wake-ups or pushes until a job of the chat starts after
-    it, or the person turns autonomous mode on again. ``person_asked``: it says they asked for the end.
-    Kept on the work list, or on the chat itself before there is one (a run can end before a recipe)."""
+    it, or the person turns autonomous mode on again. ``person_asked``: it says they asked for the end, which
+    holds a run with a time limit as their Stop does. Kept on the work list, or on the chat itself before there is one (a run can end before a recipe)."""
+    from opentrain.kernel import autonomy
     from opentrain.kernel.store import lock_for
 
     reason = _flat(reason)
@@ -576,6 +577,8 @@ def end(project: Any, sid: str, reason: str, person_asked: bool = False) -> dict
             project.store.update("work", rec["id"], {"ended": out})
         else:
             project.store.update("session", root, {"metadata": {"run_ended": out}})
+        if person_asked and autonomy.timed(project, root):
+            project.store.update("session", root, {"metadata": {"auto_held": True}})
         return out
 
 
@@ -587,8 +590,8 @@ def reopen(project: Any, sid: str) -> None:
 
 
 def ended(project: Any, sid: str) -> dict[str, Any] | None:
-    """The agent's own end of the run, unless a job of the chat started since. A run with a time limit is the
-    person's to end: there it counts only when the agent says they asked for it."""
+    """The agent's own end of the run, unless a job of the chat started since. Never of a run with a time limit:
+    that is the person's to end (``auto_held``)."""
     from opentrain.kernel import autonomy
 
     e = (record(project, sid) or {}).get("ended")
@@ -597,9 +600,9 @@ def ended(project: Any, sid: str) -> dict[str, Any] | None:
             e = ((project.store.get("session", _root(project, sid)) or {}).get("metadata") or {}).get("run_ended")
         except Exception:  # noqa: BLE001 - no session: no end recorded
             e = None
-    if not e or e.get("after_job") != _newest_job(project, sid):
+    if not e or e.get("after_job") != _newest_job(project, sid) or autonomy.timed(project, sid):
         return None
-    return e if e.get("person_asked") or not autonomy.timed(project, sid) else None
+    return e
 
 
 def open_items(project: Any, sid: str) -> list[dict[str, Any]]:

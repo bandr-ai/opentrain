@@ -393,7 +393,7 @@ def test_plan_end_ends_a_timed_run_when_the_person_asked(live, monkeypatch):
     _run(c, s["id"], "wait, hold")
     p = live.hub.project(live.proj)
     _sweep(c, p, s["id"])
-    assert _synthetic(c, s["id"]) == [] and worklist.ended(p, s["id"])["person_asked"] is True
+    assert _synthetic(c, s["id"]) == [] and p.session(s["id"])["metadata"]["auto_held"] is True
 
 
 def test_a_quiet_timed_run_is_woken_after_longer_and_longer_pauses(live, monkeypatch):
@@ -518,6 +518,134 @@ def test_a_failed_engine_is_tried_once_more_then_again_after_a_pause(live, monke
     monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
     _sweep(c, p, s["id"])
     assert ran[2:] and not any(ran[2:])
+
+
+def test_looking_around_before_plan_end_is_not_work(live):
+    """An agent that sees nothing to do looks at something first and words its reason anew each time: reminded at
+    once every time, it made 400 model calls in 6 seconds."""
+    from opentrain.kernel.engines.scripted import ScriptedProvider
+
+    turns = [x for i in range(60) for x in (
+        [{"tool": "shell", "input": {"command": f"echo {i}"}}, {"tool": "plan_end", "input": {"reason": f"nothing left ({i})"}}],
+        ["Nothing left."])]
+    c, s = _session(live, "w51", turns, **_timed())
+    _run(c, s["id"], "go")
+    assert len(_synthetic(c, s["id"])) == autonomy.TIMED_IDLE and len(ScriptedProvider.named("w51").requests) < 12
+
+
+def test_reminders_that_change_nothing_are_bounded_though_the_agent_calls_tools(live, monkeypatch):
+    from opentrain.kernel import idle
+
+    async def run_turn(runner, turn, agent, ref):
+        sid = turn.session_id
+        turn.message_id = runner.store.create("message", {"session_id": sid, "role": "assistant",
+                                                          "time": {"created": 1}})["id"]
+        runner.store.create("part", {"session_id": sid, "message_id": turn.message_id, "type": "tool",
+                                     "tool": {"name": "plan_show", "state": "completed"}})
+
+    c, s = _session(live, "w52", [], **_timed())
+    _agent_engine(monkeypatch, run_turn)
+    _run(c, s["id"], "go")
+    assert len(_synthetic(c, s["id"])) == idle.IDLE_TURNS
+
+
+def test_a_jobs_result_after_the_persons_stop_does_not_start_the_run_again(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    c, s = _session(live, "w53", [["ok"]] * 30, **_timed())
+    p = live.hub.project(live.proj)
+    _run(c, s["id"], "go")
+    c.post(f"/api/session/{s['id']}/interrupt", {"stop_subagents": True})
+    n = len(_synthetic(c, s["id"]))
+    p.services["runner"].prompt(s["id"], "Job x succeeded.", delivery="queue", synthetic=True, job_news=True)
+    _sweep(c, p, s["id"])
+    _sweep(c, p, s["id"])
+    assert _synthetic(c, s["id"])[n:] == ["Job x succeeded."]
+
+
+def test_what_a_crashed_turn_left_in_the_inbox_is_taken_up(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    c, s = _session(live, "w54", [], **_timed())
+    p, ran = live.hub.project(live.proj), []
+
+    async def run_turn(runner, turn, agent, ref):
+        ran.append(1)
+        if len(ran) == 1:
+            runner.prompt(s["id"], "Job x succeeded.", delivery="queue", synthetic=True, job_news=True)
+            raise ValueError("Separator is not found, and chunk exceed the limit")
+        turn.message_id = runner.store.create("message", {"session_id": s["id"], "role": "assistant",
+                                                          "time": {"created": 1}})["id"]
+
+    _agent_engine(monkeypatch, run_turn)
+    _run(c, s["id"], "go")
+    assert len(ran) == 1
+    _sweep(c, p, s["id"])
+    assert len(ran) > 1 and not p.services["runner"]._pending(s["id"])
+
+
+def test_writing_resumes_a_run_the_person_had_ended(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    turns = [[{"tool": "plan_end", "input": {"reason": "they said to hold", "person_asked": True}}], ["Holding."]]
+    c, s = _session(live, "w55", turns + [["ok"]] * 20, **_timed())
+    _run(c, s["id"], "hold")
+    assert _synthetic(c, s["id"]) == []
+    _run(c, s["id"], "continue")
+    assert _synthetic(c, s["id"])
+
+
+def test_the_reminder_says_when_no_paid_step_can_run(live, monkeypatch):
+    c, s = _session(live, "w56", [["ok"]], **_timed())
+    runner = live.hub.project(live.proj).services["runner"]
+    _room(monkeypatch, limit=5.0, left=0.0)
+    assert autonomy.NO_ROOM in runner._keep_going(s["id"])
+    _room(monkeypatch, limit=5.0, left=5.0)
+    assert autonomy.NO_ROOM not in runner._keep_going(s["id"])
+    _room(monkeypatch)
+    assert autonomy.NO_ROOM not in runner._keep_going(s["id"])
+
+
+def test_a_chat_switched_off_during_a_round_of_the_watch_is_not_woken_in_it(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    (c, a), (_, b) = _session(live, "w57a", [["ok"]] * 30, **_timed()), _session(live, "w57b", [["ok"]] * 30, **_timed())
+    p = live.hub.project(live.proj)
+    r = p.services["runner"]
+    for x in (a, b):
+        _run(c, x["id"], "go")
+        p.store.update("session", x["id"], {"metadata": {"auto_until": 1.0}})
+    cut = []
+
+    async def cutoff(sid):  # whichever is cut off first, the person turns the other one off meanwhile
+        cut.append(sid)
+        autonomy.set_mode(p, next(x["id"] for x in (a, b) if x["id"] != sid), False)
+
+    monkeypatch.setattr(r, "cutoff", cutoff)
+    _sweep(c, p, a["id"])
+    assert len(cut) == 1
+
+
+def test_a_quiet_run_with_a_job_going_is_woken_only_after_the_longest_pause(live, monkeypatch):
+    c, s = _session(live, "w58", [["Waiting for the job."]] * 20, **_timed())
+    p = live.hub.project(live.proj)
+    runner = p.services["runner"]
+    monkeypatch.setattr(runner, "_working", lambda sid: [{"id": "job_1"}])
+    _run(c, s["id"], "go")
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0, 3600.0))
+    _sweep(c, p, s["id"])
+    assert _synthetic(c, s["id"]) == []
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (3600.0, 0.0))
+    _sweep(c, p, s["id"])
+    assert [t.split(".")[0] for t in _synthetic(c, s["id"])] == [autonomy.JOB_GOING.split(".")[0]]
+
+
+def test_the_same_reminder_from_failed_turns_is_said_once(live):
+    from opentrain.kernel.engines.codex import CodexProvider
+
+    c, s = _session(live, "w59", [["ok"]])
+    p = live.hub.project(live.proj)
+    for role, text in (("synthetic", "keep going"), ("user", "yes"), ("synthetic", "keep going"), ("user", "yes")):
+        m = p.store.create("message", {"session_id": s["id"], "role": role, "time": {"created": 1}})
+        p.store.create("part", {"session_id": s["id"], "message_id": m["id"], "type": "text", "text": text})
+    prompt, ids = CodexProvider("default")._prompt(p.services["runner"], s["id"], set())
+    assert prompt.count("keep going") == 1 and prompt.count("yes") == 2 and len(ids) == 4
 
 
 def test_a_timed_runs_agent_is_never_shown_the_clock(live):

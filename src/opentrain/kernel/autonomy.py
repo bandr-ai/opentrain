@@ -22,8 +22,9 @@ for "until done") changes when the run ends. Until ``metadata.auto_until`` (stam
 already under way, else at its first step), the agent is pushed on even once the work is finished: to check it and keep improving
 toward the goal. The agent is told the limit the person set (its whole length) but never a countdown or the clock;
 it decides what to run, not when the run is over: its own ``plan end`` is kept as its reason and the run goes on,
-unless it says the person asked for the end (``person_asked``). Replies with no work in them only space the
-reminders out (``TIMED_PAUSES``). The person's Stop holds the reminders until they write or turn the mode on again. Once the
+unless it says the person asked for the end (``person_asked``). That, like their Stop, holds the run
+(``metadata.auto_held``) until they write or turn the mode on again. Replies with no work in them only space the
+reminders out (``TIMED_PAUSES``). Once the
 time is up the cutoff is hard (``Runner.cutoff``, within ``Runner.DEADLINE_EVERY`` seconds): the turn and its subagents are stopped, every
 job of the chat is cancelled (a training run ends at its next step, keeping its adapter), autonomous mode turns
 off, and the agent gets one last turn with no tools to write the final report.
@@ -57,12 +58,16 @@ TURNED_ON = ("Autonomous mode is now on for this chat: the person will not appro
 
 KEEP_GOING = ("The run is still on and nobody will write to you, so do not wait or hold: do the next thing that would "
               "move the goal most.")
+JOB_GOING = ("The run is still on and a job of it is going; its result will wake you. Nobody will write to you: if "
+             "something else would move the goal meanwhile, do it.")
+NO_ROOM = "The person's spend limit has no room for another paid step; work that costs nothing can go on."
 TIMED = ("The person gave this run {limit}, counted from its start, to be used in full. OpenTrain stops it when that "
          "is up and keeps the best result you saved; you get no countdown. When one direction is used up or the goal "
          "is met, go on with what would improve or confirm the result most. `plan end` ends the run early only when "
          "the person asked you to stop (`person_asked`).")
 TIMED_END = ("Recorded, and the run goes on: the person gave it a time limit, and only they or that limit end it. Do "
              "the next thing that would move the goal most.")
+TIMED_HELD = "Recorded. The run is held as the person asked: it goes on when they write or turn the mode on again."
 REPORT = ("Your time is up, so OpenTrain stopped the work{stopped}. Tools are off. Write the final report from what "
           "you already have, as exactly these six lines and nothing before them:\n"
           "**Best:** the best result, how much it improved on the start, and where it is\n"

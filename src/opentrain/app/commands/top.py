@@ -118,7 +118,8 @@ def cmd_run(a: argparse.Namespace) -> int:
                         began, follow["busy_at"] = follow.get("busy_at"), None
                         # a job that ended while the turn ran wakes the agent in a new turn, even when it ended
                         # before that turn was idle (a fast eval): keep following for the turn it wakes
-                        if a.detach or not (_active_jobs(c, sid) or _ended_since(c, sid, began)):
+                        working = _active_jobs(c, sid) or _ended_since(c, sid, began)
+                        if a.detach or not (working or _run_on(c, sid)):
                             done.set()
                             return
                         # the agent started work that outlives its turn: the server wakes it when the
@@ -126,7 +127,8 @@ def cmd_run(a: argparse.Namespace) -> int:
                         busy_seen = False
                         follow["idle_since"] = time.time()
                         if not a.json:
-                            print("\n  … waiting for the job; the agent continues when it ends "
+                            print(("\n  … waiting for the job; the agent continues when it ends " if working else
+                                   "\n  … the run has time left; the agent is woken again after a pause ")
                                   + ("(ctrl+c ends the autonomous run and its jobs)" if a.autonomous
                                      else "(ctrl+c to leave it running)"), file=sys.stderr)
         except Exception as exc:  # noqa: BLE001 - the stream dropped: fall back to waiting
@@ -149,13 +151,14 @@ def cmd_run(a: argparse.Namespace) -> int:
                 break
             if since and now - since > 30 and now - follow.get("checked", 0) > 15:
                 follow["checked"] = now
-                quiet = not _active_jobs(c, sid) and c.get(f"/api/session/{sid}").get("status") == "idle"
+                quiet = not _active_jobs(c, sid) and not _run_on(c, sid) and c.get(f"/api/session/{sid}").get("status") == "idle"
                 follow["quiet"] = follow.get("quiet", 0) + 1 if quiet else 0
                 if follow["quiet"] >= 2:  # twice in a row: the jobs ended and nothing woke the agent
                     break
             if not th.is_alive():
                 c.post(f"/api/session/{sid}/wait", {"timeout": 24 * 3600})
-                break
+                if not _run_on(c, sid):
+                    break
     except KeyboardInterrupt:
         # the person stopped it: an autonomous run lives in the server and would carry on, so it ends there too
         stopped = c.post(f"/api/session/{sid}/interrupt", {"stop_subagents": True, "end_autonomous_run": True})
@@ -171,6 +174,13 @@ def cmd_run(a: argparse.Namespace) -> int:
         s = c.get(f"/api/session/{sid}")
         print(f"\n[{sid} · {s.get('agent')} · {spent_line(s)}]", file=sys.stderr)
     return 1 if (last and last.get("error") and last.get("finish") != "interrupted") else 0
+
+
+def _run_on(c: Any, sid: str) -> bool:
+    """A run with a time limit that is still on: the server wakes its agent again, until the limit turns the mode off
+    or the person stops it."""
+    meta = c.get(f"/api/session/{sid}").get("metadata") or {}
+    return bool(meta.get("autonomous") and meta.get("auto_minutes") and not meta.get("auto_held"))
 
 
 def spent_line(s: dict[str, Any]) -> str:

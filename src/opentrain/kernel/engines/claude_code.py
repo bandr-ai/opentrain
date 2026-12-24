@@ -67,12 +67,14 @@ class ClaudeCodeProvider:
         return str(path)
 
     def _prompt(self, runner: Runner, sid: str, seen: set[str]) -> tuple[str, list[str]]:
-        parts, ids = [], []
+        new, ids = [], []
         for m in runner.project.messages(sid):
             if m["role"] in ("user", "synthetic") and m["id"] not in seen and not m.get("answered_in_turn"):
                 text = "\n".join(p.get("text", "") for p in m["parts"] if p["type"] == "text")
-                parts.append(f"<system-reminder>\n{text}\n</system-reminder>" if m["role"] == "synthetic" else text)
+                new.append(f"<system-reminder>\n{text}\n</system-reminder>" if m["role"] == "synthetic" else text)
                 ids.append(m["id"])
+        # the same reminder again and again, from turns that failed before it was read, is said once
+        parts = [t for i, t in enumerate(new) if not (t.startswith("<system-reminder>") and t in new[i + 1:])]
         return "\n\n".join(parts) or "Continue.", ids
 
     async def run_turn(self, runner: Runner, turn: Turn, agent: Any, ref: str) -> None:
