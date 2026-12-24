@@ -35,6 +35,15 @@ INIT_NOTE = ("Your tools are served by OpenTrain over MCP (names start with mcp_
              "everything: there is no other shell or file access.")
 
 
+ARG_MAX = 100_000
+"""Bytes of a prompt passed as an argument; a longer one goes through stdin. Linux refuses to start a program with one
+argument over 128 KiB, and a long message with the instructions before it can pass that."""
+
+
+EARLIER = ("This session has not seen the chat so far. The person's messages follow, oldest first, without the replies "
+           "they got: check `status` and `jobs` for what was done before doing any of it again.")
+
+
 USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens",
               "cacheCreationEphemeral5mInputTokens", "cacheCreationEphemeral1hInputTokens")
 """What a Claude Code result's ``modelUsage`` says per model, kept on the turn's message."""
@@ -67,12 +76,16 @@ class ClaudeCodeProvider:
         return str(path)
 
     def _prompt(self, runner: Runner, sid: str, seen: set[str]) -> tuple[str, list[str]]:
-        parts, ids = [], []
+        parts, ids, answered = [], [], False
         for m in runner.project.messages(sid):
+            if m["role"] == "assistant" and m.get("agent") != "system" and m["parts"]:
+                answered = True
             if m["role"] in ("user", "synthetic") and m["id"] not in seen and not m.get("answered_in_turn"):
                 text = "\n".join(p.get("text", "") for p in m["parts"] if p["type"] == "text")
                 parts.append(f"<system-reminder>\n{text}\n</system-reminder>" if m["role"] == "synthetic" else text)
                 ids.append(m["id"])
+        if answered and not seen and len(parts) > 1:  # an engine new to the chat, or a new thread for a lost one
+            parts.insert(0, f"<system-reminder>\n{EARLIER}\n</system-reminder>")
         return "\n\n".join(parts) or "Continue.", ids
 
     async def run_turn(self, runner: Runner, turn: Turn, agent: Any, ref: str) -> None:
@@ -89,7 +102,8 @@ class ClaudeCodeProvider:
         prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
         tools = runner.tools_for(agent)  # every tool the agent may use; the bridge lists what is visible now
         allowed = ",".join(f"mcp__{SERVER_NAME}__{t.name}" for t in tools)
-        argv = [shutil.which("claude") or "claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
+        piped = len(prompt.encode()) > ARG_MAX
+        argv = [shutil.which("claude") or "claude", "-p", *([] if piped else [prompt]), "--output-format", "stream-json", "--verbose",
                 "--include-partial-messages", "--tools", "", "--mcp-config", self._mcp_config(runner, sid, agent),
                 "--strict-mcp-config", "--setting-sources", "",
                 "--system-prompt", system_prompt(runner.project, agent, [INIT_NOTE], sid)]
@@ -110,7 +124,7 @@ class ClaudeCodeProvider:
         turn.message_id = msg["id"]
         env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000), "MCP_TIMEOUT": "60000"}
         proc = await asyncio.create_subprocess_exec(*argv, cwd=str(runner.project.directory), env=env,
-                                                    stdin=asyncio.subprocess.DEVNULL,
+                                                    stdin=asyncio.subprocess.PIPE if piped else asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                     limit=64 * 1024 * 1024)
         turn.process = proc
@@ -122,6 +136,9 @@ class ClaudeCodeProvider:
         by_model: dict[str, dict[str, int]] = {}
         context, window = 0, None  # what the latest model call read, and the model's window
         try:
+            if piped and proc.stdin is not None:
+                proc.stdin.write(prompt.encode())
+                proc.stdin.close()
             assert proc.stdout is not None
             async for raw in proc.stdout:
                 try:

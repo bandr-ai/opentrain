@@ -54,7 +54,7 @@ import json, sys, time
 def say(**ev): print(json.dumps(ev), flush=True)
 a = sys.argv
 flag = "--resume" if "--resume" in a else "--session-id"
-open({str(log)!r}, "a").write(json.dumps({{"flag": flag, "id": a[a.index(flag) + 1], "prompt": a[a.index("-p") + 1]}}) + "\\n")
+open({str(log)!r}, "a").write(json.dumps({{"flag": flag, "id": a[a.index(flag) + 1], "prompt": a[a.index("-p") + 1] if not a[a.index("-p") + 1].startswith("--") else sys.stdin.read()}}) + "\\n")
 say(type="system", subtype="init", session_id=a[a.index(flag) + 1])
 mode = open({str(mode)!r}).read()
 if mode == "hang": time.sleep(60)
@@ -90,3 +90,9 @@ say(type="result", subtype="success", usage={{}}, total_cost_usd=0.1, result="Th
     healed = json.loads(log.read_text().splitlines()[-1])
     assert healed["flag"] == "--session-id" and "use the small model" in healed["prompt"]
     assert "train a router" in healed["prompt"]  # the new session has read none of the chat
+    from opentrain.kernel.engines.claude_code import EARLIER
+
+    assert EARLIER in healed["prompt"] and EARLIER not in again["prompt"] and EARLIER not in after["prompt"]
+    c.post(f"/api/session/{sid}/prompt", {"text": "long " * 40_000})  # over what Linux takes as one argument
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    assert json.loads(log.read_text().splitlines()[-1])["prompt"].count("long ") == 40_000

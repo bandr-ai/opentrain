@@ -21,17 +21,12 @@ import shutil
 from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
-from opentrain.kernel.engines.claude_code import INIT_NOTE, ClaudeCodeProvider, runner_now
+from opentrain.kernel.engines.claude_code import ARG_MAX, INIT_NOTE, ClaudeCodeProvider, runner_now
 from opentrain.kernel.engines.standing import opened
 from opentrain.kernel.turn_state import turn_state
 
 if TYPE_CHECKING:
     from opentrain.kernel.loop import Runner, Turn
-
-
-ARG_MAX = 100_000
-"""Bytes of a prompt passed as an argument; a longer one goes through stdin. Linux refuses to start a program with one
-argument over 128 KiB, and a long message with the instructions before it can pass that."""
 
 
 def codex_path() -> str | None:
