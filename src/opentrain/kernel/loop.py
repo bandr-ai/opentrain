@@ -325,6 +325,14 @@ class Runner:
                 self.store.create("inbox", {"session_id": sid, "text": self.restarted(sid), "delivery": "queue",
                                             "status": "pending", "synthetic": True, "files": [],
                                             "time": {"created": _now()}})
+        for s in self.store.find("session"):  # a timed run the restart caught at its end
+            meta = s.get("metadata") or {}
+            if meta.get("autonomous") and meta.get("auto_cut"):  # half stopped: the watch does the whole stop again
+                self.store.update("session", s["id"], {"metadata": {"auto_cut": None, "auto_reporting": None}})
+            elif meta.get("auto_reporting") and not self._pending(s["id"]):  # its report was asked for, never written
+                self.store.create("inbox", {"session_id": s["id"], "text": autonomy.REPORT_AGAIN, "delivery": "queue",
+                                            "status": "pending", "synthetic": True, "hidden": True, "files": [],
+                                            "time": {"created": _now()}})
         woken = {i["session_id"] for i in self.store.find("inbox") if i.get("status") == "pending" and i.get("session_id")}
         for sid in woken:
             try:
