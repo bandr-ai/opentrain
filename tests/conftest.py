@@ -60,7 +60,6 @@ def _opentrain_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("OPENTRAIN_HOME", str(tmp_path_factory.mktemp("opentrain-home")))
     monkeypatch.setenv("OPENTRAIN_SEARXNG", "off")  # no test starts a Docker container
     monkeypatch.setenv("OPENTRAIN_CLAUDE_WEB", "off")  # nor runs Claude Code's web search
-    monkeypatch.setenv("OPENTRAIN_EXPLORE", "off")
     monkeypatch.setenv("OPENTRAIN_RESEARCH", "off")  # `recipe design` goes straight to the recipe agent unless a test maps
 
 
@@ -108,6 +107,16 @@ def _offline_model_hub(_opentrain_home, monkeypatch):
         return real(req, *a, **kw)
 
     monkeypatch.setattr(urllib.request, "urlopen", no_hub)
+    from opentrain.recipes import research
+
+    reads = research._PUBLIC.open  # the page reader's own opener
+
+    def no_hub_page(req, *a, **kw):
+        if req.full_url.startswith("https://huggingface.co/"):
+            raise OSError("offline in tests")
+        return reads(req, *a, **kw)
+
+    monkeypatch.setattr(research._PUBLIC, "open", no_hub_page)
 
 
 @pytest.fixture(autouse=True)

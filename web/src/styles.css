@@ -812,18 +812,6 @@ body.resizing iframe { pointer-events: none; }
 .agent-head { padding-top: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .agent-title-t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; font-size: var(--fs-s); }
 .chat-panes { display: none; }
-/* the chat's tabs (Live, Plan, Data, Metrics, Runs, then pages): one strip, 44 px, the selected tab underlined */
-.ptabs { display: flex; gap: 0; padding: 0 var(--sp-3); border-bottom: 1px solid var(--line); background: var(--raised); overflow-x: auto; flex: none; scrollbar-width: none; }
-.ptabs button { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
-  border-radius: 0; background: none; color: var(--muted); padding: 0 14px; font: inherit; font-size: 13px; font-weight: 400; cursor: pointer;
-  white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
-.ptabs button:hover { color: var(--text); }
-.ptabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 500; }
-.ptabs button:focus-visible { outline-offset: -2px; }
-.ptabs .n { font-family: var(--mono); font-size: 10.5px; color: var(--faint); border: 1px solid var(--line-strong); padding: 0 4px; line-height: 16px; }
-.ptabs button.on .n { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.ptabs-sep { flex: none; width: 1px; margin: 12px 6px; background: var(--line-strong); }
-.ptab-k { color: var(--faint); font-weight: 400; font-size: var(--fs-xs); }
 .panel-body { flex: 1; overflow-y: auto; min-height: 0; }
 .panel-body .artifact { padding: 14px 24px 40px; }
 .panel-body .now { padding: 18px 24px 40px; }
@@ -960,18 +948,13 @@ body { background: var(--bg); }
 .job-log > details { flex: 1; min-width: 0; }
 .job-log > a { flex: none; line-height: 1.6; }
 
-/* ---------------------------------------------------------------- pixel glyphs and the monkey */
+/* ---------------------------------------------------------------- pixel glyphs and the mark */
 
-:root { --fur: #6b3f26; --face: #e9c49b; --eye: #202630; }
-:root[data-theme="dark"] { --fur: #a8653d; --face: #edcfa9; --eye: #0d0e10; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --fur: #a8653d; --face: #edcfa9; --eye: #0d0e10; } }
 svg.px { width: 12px; height: 12px; flex: none; }
-.monkey { flex: none; image-rendering: pixelated; }
-/* Keep the mascot multicolored even when a theme recolors SVG icons. */
-svg.monkey > rect { fill: var(--pixel) !important; }
-.monkey.monkey-working { animation: bob 0.7s steps(2) infinite; }
-@keyframes bob { 50% { transform: translateY(-2px); } }
-@media (prefers-reduced-motion: reduce) { .monkey.monkey-working { animation: none; } }
+.ot-mark { flex: none; overflow: visible; }
+.ot-mark-working .ot-mark-bar { animation: ot-lift 1.4s ease-in-out infinite; }
+@keyframes ot-lift { 50% { transform: translateY(-7px); } }
+@media (prefers-reduced-motion: reduce) { .ot-mark-working .ot-mark-bar { animation: none; } }
 
 /* ---------------------------------------------------------------- the chat's tabs: 01 Live, 02 Data, 03 Metrics, 04 Runs, then pages */
 
@@ -1088,7 +1071,7 @@ svg.monkey > rect { fill: var(--pixel) !important; }
 .table.fixed td.clip { max-width: none; }
 
 /* ---------------------------------------------------------------- calm pass
-   Nothing blinks: state is said in words and a still dot (the monkey moves while work runs, nothing else).
+   Nothing blinks: state is said in words and a still dot (the mark's bar lifts while work runs, nothing else).
    Labels are sentence case in the reading face; mono stays for code, ids and bandr's main action. */
 .label, .card-head h3, .stat span, .field > span, .next-k, .side-k, .now-card > h2, .now-needs > h2, .home-sec h2,
 .chart figcaption .label, .task-detail .label, .run .label {
@@ -1214,8 +1197,8 @@ body { letter-spacing: -0.005em; }
 
 .usage-ring circle { fill: none; stroke: var(--line-strong); stroke-width: 2.5; }
 .usage-ring .on { stroke: var(--teal, var(--accent)); stroke-linecap: round; }
-.ptabs-row { position: relative; display: flex; align-items: center; flex: none; border-bottom: 1px solid var(--line); background: var(--bg); }
-.ptabs-row .ptabs { flex: 1; min-width: 0; border-bottom: 0; }
+.live-top { position: relative; display: flex; align-items: center; justify-content: space-between; flex: none; min-height: 44px; padding-left: var(--sp-6); border-bottom: 1px solid var(--line); background: var(--bg); }
+.live-top h2 { margin: 0; font: 600 13px/1.4 var(--sans); }
 .usage-wrap { flex: none; padding-right: 10px; }
 .usage-pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--text); font-size: 12.5px; font-weight: 500; font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; }
 .usage-pill:hover, .usage-pill[aria-expanded="true"] { background: var(--raised); }
@@ -1537,8 +1520,8 @@ body { letter-spacing: -0.005em; }
 .msg-ai > .msg-meta { margin: 0; padding: 0; }
 /* ---------------------------------------------------------------- top bar: brand / project
    The project reads as a path after the brand ("opentrain / bandr-platform"), so the two names never look
-   like the same word said twice. The monkey keeps its own size and never takes a container's styles. */
-.brand .monkey { width: 22px; height: auto; padding: 0; border: 0; background: none; }
+   like the same word said twice. The mark keeps its own size and never takes a container's styles. */
+.brand .ot-mark { width: 20px; height: 20px; padding: 0; border: 0; background: none; }
 .top .proj { display: block; color: var(--text); font-weight: 500; }
 .top .proj::before { content: "/"; margin-right: 10px; color: var(--line-strong); font-weight: 400; }
 
@@ -1698,6 +1681,9 @@ header.plan-card .plan-top:first-child { display: grid; gap: 10px; padding: 18px
 .live-results { display: grid; gap: var(--sp-1); }
 .live-results > .live-k { margin-bottom: var(--sp-1); }
 .live-result .live-rel.warn { color: var(--warn); }
+.live-older > summary { padding: var(--sp-2) 4px; cursor: pointer; font: var(--t-label); color: var(--muted); border-radius: 8px; }
+.live-older > summary:hover { background: var(--hover); }
+.live-behind { margin: 0; font: var(--t-label); color: var(--warn); }
 .live-result .live-err { color: var(--bad); white-space: normal; overflow-wrap: anywhere; }
 .live-empty { margin: 0; font: var(--t-body); color: var(--muted); max-width: 52ch; }
 
@@ -1734,27 +1720,43 @@ header.plan-card .plan-top:first-child { display: grid; gap: 10px; padding: 18px
 .live-status-what { min-width: 0; overflow-wrap: anywhere; }
 .live-status-what b { color: var(--text); font-weight: 600; }
 
-/* The plan map on Live follows the current work. Sizes respond to the panel, including a dragged split. */
 .work-map { display: grid; min-width: 0; gap: 10px; }
 .work-caption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: var(--muted); font: var(--t-label); font-variant-numeric: tabular-nums; }
-.work-path { display: grid; justify-items: center; min-width: 0; }
-.work-branches { width: 100%; display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; }
-.work-node { flex: 1 1 180px; max-width: 330px; min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
-.work-node.st-running { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.work-node.st-done { border-color: color-mix(in srgb, var(--good) 45%, var(--line)); }
-.work-node.st-done small { color: var(--good); }
-.work-node.st-failed { border-color: var(--bad); }
-.work-node.st-failed small { color: var(--bad); }
-.work-node.st-running small { color: var(--accent); }
-.work-node.st-skipped { border-style: dashed; background: transparent; opacity: .7; }
-.work-node button { display: grid; width: 100%; padding: 12px 16px; gap: 3px; text-align: center; cursor: pointer;
-  border: 0; background: transparent; color: var(--text); font: inherit; overflow-wrap: anywhere; }
-.work-node button:hover { text-decoration: underline; }
-.work-node small, .branch-label, .plan-parallel { display: block; font: 500 12px/17px var(--sans); color: var(--muted); }
-.work-node strong { font: 600 15px/21px var(--sans); }
-.work-arrow { display: block; width: 1px; height: 18px; margin: 4px auto 6px; background: var(--line-strong); position: relative; }
-.work-arrow::after { content: ""; position: absolute; left: -3.5px; bottom: -1px; border: 4px solid transparent; border-top: 5px solid var(--line-strong); border-bottom: 0; }
-.branch-label { margin: 0 0 6px; }
+/* the plan as a whiteboard: boxes and arrows that follow the work; it wraps with the panel */
+.plan-board { display: grid; gap: var(--sp-2); min-width: 0; }
+.board { display: flex; flex-wrap: wrap; align-items: stretch; gap: 12px 28px; margin: 0; padding: 14px 32px 14px 14px; list-style: none; border: 1px solid var(--line); border-radius: 12px;
+  background: radial-gradient(var(--line) 1px, transparent 1px) 0 0 / 16px 16px var(--bg); }
+.board > li { position: relative; flex: 1 1 130px; min-width: 0; max-width: 240px; display: grid; align-content: center; gap: 8px; }
+.board > li:not(:last-child)::before { content: ""; position: absolute; top: 50%; right: -24px; width: 17px; height: 1px; background: var(--muted); }
+.board > li:not(:last-child)::after { content: ""; position: absolute; top: calc(50% - 3.5px); right: -26px; border: 4px solid transparent; border-left: 6px solid var(--muted); border-right: 0; }
+.board-box { display: grid; gap: 2px; align-content: start; width: 100%; height: 100%; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised);
+  color: var(--text); text-align: left; cursor: pointer; }
+.board-box:hover { background: var(--hover); }
+.board-box strong { font: 600 13.5px/18px var(--sans); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.board-box small, .branch-label { font: 500 12px/17px var(--sans); color: var(--muted); }
+.board-box.st-running { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.board-box.st-running small { color: var(--accent); }
+.board-box.st-done { border-color: color-mix(in srgb, var(--good) 45%, var(--line)); }
+.board-box.st-done small { color: var(--good); }
+.board-box.st-failed { border-color: var(--bad); }
+.board-box.st-failed small { color: var(--bad); }
+.board-others { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
+.board-others .board-box { width: auto; height: auto; max-width: 100%; border-style: dashed; box-shadow: none; }
+.board-others .board-box:hover { background: var(--raised); }
+.board-others .board-box small.muted { color: var(--muted); }
+.board-box.st-stopped { border-color: var(--muted); }
+.board-box.st-skipped { border-style: dashed; opacity: .7; }
+.board-step { display: grid; gap: var(--sp-1); }
+.board-step p { margin: 0; }
+/* a finished part of the work, folded to its line or open in place */
+.live-section > summary .live-preview { -webkit-line-clamp: 1; }
+.live-section-body { min-width: 0; padding: 0 var(--sp-4) var(--sp-4); }
+.panel-body .live-section-body .now, .panel-body .live-section-body .artifact { padding: 0; }
+.live-section-body .now-head h1, .live-section-body .now-head:not(:has(> :not(h1))) { display: none; }
+.live-section-body .now-card.tab-page { padding: 0; border: 0; background: none; box-shadow: none; }
+.live-section + .live-section { margin-top: calc(var(--sp-2) - var(--sp-6)); }
+.live-result-item { min-width: 0; }
+button.live-result { width: 100%; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
 .activity-steps details + details { border-top: 1px solid var(--line); }
 .activity-steps summary { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 12px; gap: 8px; align-items: baseline;
   padding: 9px 0; color: var(--text); font: 500 14px/20px var(--sans); cursor: pointer; overflow-wrap: anywhere; }

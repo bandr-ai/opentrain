@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
     from opentrain.kernel.project import Project
 
 MAX_OUTPUT = 30_000
+ENGINE_TOKENS = 40_000
+"""What Claude Code and Codex are told a tool's result may hold. Results are cut here, where the rest is saved to a
+file; an engine's own smaller cap (Codex 10,000 tokens, Claude Code 25,000) would cut them again, unsaid."""
 
 
 class ToolError(Exception):
@@ -77,6 +81,7 @@ class Tool:
     actions: dict[str, Tool] | None = None  # a verb (``opentrain.ot``): its actions, each an internal tool
     verbatim: bool = False  # its result is mostly someone else's words (files, rows, traces, a page): never `speak`-ed
     changes_state: bool = False  # a completed call is progress (files, the plan, data, versions; not reads or jobs)
+    max_output: int | None = None  # characters of its result shown before the middle is saved to a file (MAX_OUTPUT)
     binds: bool = False  # takes ``item``: the work item or plan step its job is for (``kernel.worklist``)
 
     def spec(self) -> dict[str, Any]:
@@ -280,7 +285,26 @@ async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any],
     finally:
         call.ended = True
         plan.CALL.reset(token)
-    return _normalize(result, ctx)
+    return _filed(_normalize(result, ctx, tool.max_output), ctx, call)
+
+
+def _filed(result: ToolResult, ctx: ToolContext, call: Any) -> ToolResult:
+    """Every call that started a job says which plan step the job went on, or asks for it, whatever tool it was."""
+    job_id = (result.metadata or {}).get("job_id")
+    if not job_id or getattr(ctx, "project", None) is None:
+        return result
+    try:
+        from opentrain.kernel import plan
+
+        job = ctx.project.store.get("job", job_id) or {}
+        if float((job.get("time") or {}).get("created") or 0) < call.began:
+            return result  # it only looked at a job
+        line = plan.filed(ctx.project, ctx.session_id, job_id, bool(ctx.for_item))
+        if line and line not in result.output:
+            result.output += "\n" + line
+    except Exception:  # noqa: BLE001 - a line about the job, never a reason its call fails
+        logging.getLogger("opentrain").warning("could not say where job %s was filed", job_id, exc_info=True)
+    return result
 
 
 class Registry:

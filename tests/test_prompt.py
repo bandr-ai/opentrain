@@ -203,3 +203,18 @@ def test_agents_and_skills_read_as_much_as_needed_and_carry_no_run_examples():
             assert gone not in body, (where, gone)
     assert "as much of a source as your question needs" in text["recipe.md"]
     assert "as much of it as your question needs" in text["researcher.md"]
+
+
+def test_shared_data_is_explained_before_it_is_judged():
+    """On 2026-12-23 a person who asked "check it out" about their files got an audit (leakage, label errors) and
+    three pages of charts before anyone said what a row was. Asking what data is has a playbook of its own, and the
+    order holds even when the skill is not loaded."""
+    from opentrain.kernel.skills import Skills
+
+    text = " ".join(prompt.DEFAULT.split())
+    assert "`data/explain`, before you open or chart it" in text
+    assert "one real row in plain words before any problems" in text and "which meanings are guesses" in text
+    assert "one Data page that shows it" in text  # a person who shares data sees it without asking for charts
+    skills = Skills().all()
+    assert "without naming a training job" in skills["data/explain"].description
+    assert "data/explain" in skills["data/tasks"].description  # the neighbour says where understanding goes

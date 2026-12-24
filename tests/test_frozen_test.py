@@ -134,6 +134,19 @@ def test_the_final_is_claimed_once_on_the_pick(tmp_path):
         frozen.claim_final(state, "t", "v4", ["base-model"])
 
 
+def test_a_final_that_died_after_scoring_a_pick_can_be_finished_but_not_moved_to_another(tmp_path):
+    """The job saves each score as it comes and marks the final scored at its end: a server that died in between left
+    a scored pick that another claim would drop."""
+    state, _ = _test(tmp_path)
+    frozen.freeze(state, tmp_path, "t")
+    frozen.claim_final(state, "t", "v2", ["base-model"], picks=["v3"])
+    frozen.note_final(state, "t", job="job_dead", evals={"base-model": "eval_b", "v2": "eval_p"})
+    with pytest.raises(frozen.FrozenError, match="already scored on v2"):
+        frozen.claim_final(state, "t", "v4", ["base-model"], lambda j: False)
+    again = frozen.claim_final(state, "t", "v2", ["base-model"], lambda j: False, ["v3"])
+    assert again["evals"] == {"base-model": "eval_b", "v2": "eval_p"}  # only v3 is still to be scored
+
+
 def test_the_base_screen_and_the_report_line_come_from_the_record(tmp_path):
     state, _ = _test(tmp_path)
     assert frozen.report_line(state).startswith("UNVERIFIED: no frozen test")
@@ -208,6 +221,26 @@ def test_the_eval_tool_runs_practice_then_the_final_once(live):
     assert r["is_error"] and "scored on scripted/ftm" in r["output"]
     _, shown = _call(c, "tests_show", name="ft")
     assert shown["final"]["scored"] and shown["practice"] and "final" not in str(shown.get("practice"))
+
+
+def test_a_final_whose_job_died_can_be_scored_again(live):
+    """Round 10 tool-agent: the server died while it scored the final slice. The claim kept the dead job's id, and
+    every later final was refused as "being scored now"."""
+    c = live.client(live.proj)
+    content = "".join(json.dumps({"question": f"q{i}", "answer": f"a{i}"}) + "\n" for i in range(12))
+    c.post("/api/dataset/fd/upload", {"filename": "fd.jsonl", "content": content})
+    c.patch("/api/dataset/fd", {"grader": {"type": "exact"}})
+    r, _ = _call(c, "test_freeze", name="fd")
+    assert not r["is_error"], r["output"]
+    ScriptedProvider.register("fdm", [])
+    ScriptedProvider.register("fdb", [])
+    r, _ = _call(c, "dataset_eval", name="fd", model="scripted/fdb")
+    ended = _wait(c, r)
+    assert ended["state"] == "succeeded"
+    frozen.note_final(state_dir(live.proj), "fd", job=ended["id"])
+    r, _ = _call(c, "dataset_eval", name="fd", model="scripted/fdm", split="final")
+    assert not r["is_error"], r["output"]
+    assert set(_wait(c, r)["result"]["final"]) == {"scripted/fdb", "scripted/fdm"}
 
 
 def test_an_empty_reference_does_not_make_the_setup_check_contradict_itself(tmp_path):

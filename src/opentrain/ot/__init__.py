@@ -31,15 +31,15 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
     "plan": ("This chat's plan: one step per paid or long job, each with its estimate; approved "
              "once by the person, then every approved step runs without asking again",
              {"set": "plan_set", "show": "plan_show", "approve": "plan_approve", "limit": "plan_limit",
-              "item": "plan_item", "end": "plan_end"}),
+              "item": "plan_item", "file": "plan_file", "end": "plan_end"}),
     "artifact": ("Pages beside the chat that lead the work (load skill artifact-design before your first make)",
                  {"make": "artifact_make", "list": "artifacts", "show": "artifact_show"}),
     # ---------------------------------------------------------------- the post-training loop
     "status": ("Where this project and chat stand, its Trainfile and goal, and problems with OpenTrain itself",
                {"show": "status", "init": "init", "goal": "goal_set", "report": "problem_report"}),
-    "research": ("Search papers and practice, read a paper or a page, price a scale, and what web search uses. For "
-                 "a recipe with its sources, `recipe design`",
-                 {"search": "research_search", "paper": "paper_read", "page": "page_read",
+    "research": ("Search papers and practice, read a paper or a page, map how others do something (`map`), price a "
+                 "scale, and what web search uses. For a recipe with its sources, `recipe design`",
+                 {"search": "research_search", "map": "field_map", "paper": "paper_read", "page": "page_read",
                   "engine": "web_search_engine", "price": "research_price", "plan": "research_plan",
                   "review": "research_review", "findings": "findings_file"}),
     "data": ("Datasets: find the best public data for a use case, bring it in, read and shape it, say how answers "
@@ -104,7 +104,7 @@ COSTLY: frozenset[str] = frozenset({
     "job_command", "dataset_eval", "versions_pick", "general_check", "data_check", "test_freeze", "eval_request", "model_try", "personal_eval", "dataset_label", "dataset_generate",
     "dataset_grade",
     "traces_score", "tasks_mine", "tasks_from_history", "tasks_generate", "tasks_prove", "tasks_teach",
-    "recipe_design", "framework_design", "subagent",
+    "recipe_design", "framework_design", "field_map", "subagent",
     # add, import or delete data
     "dataset_import", "coding_data_import", "dataset_add", "dataset_edit", "traces_import", "tasks_import",
     "task_add", "tasks_rewrite",
@@ -130,7 +130,7 @@ shows is one of these: a verb that also writes (``data`` shows and labels) is li
 CHEAP_WRITES: frozenset[str] = frozenset({
     "artifact_make", "data_card", "eval_comparison", "framework_file", "goal_set", "init", "job_charts", "job_watch",
     "key_request",
-    "plan_set", "plan_limit", "plan_item", "plan_end", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
+    "plan_set", "plan_limit", "plan_item", "plan_file", "plan_end", "propose", "question", "recipe_export", "recipe_file", "recipe_fit", "recipe_set", "repo_env",
     "review_file", "run_doctor", "tasks_lint", "tasks_pick", "themes_choose", "themes_set", "traces_profile", "traces_scan",
     "trainer_set", "web_search_engine", "research_plan", "research_review", "findings_file", "explore_file",
     "request_lock",

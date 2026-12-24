@@ -12,7 +12,7 @@ import "./data.css";
 // candidate on matched held-out tasks (losses first, every denominator named, provisional while an eval runs),
 // then practice numbers (training tasks, curves) kept apart from it, then spend as billed or estimated.
 
-type Metrics = {
+export type Metrics = {
   scores: { name: string; pass_rate: number | null; tasks: number | null; passed: number | null; ungraded: number; median_seconds: number | null; mean_tokens: number | null }[];
   attempts: { model: string; tries: number; passed: number; pass_rate: number | null; graded: number; ungraded: number; tasks: number; solved: number; mean_tokens_out: number;
     mean_tool_calls: number; mean_seconds: number; ends: Record<string, number> }[];
@@ -103,7 +103,7 @@ export function ChatMetrics({ sid }: { sid: string }) {
 }
 
 /** The headline sentence: what the paired comparison supports, and no more. */
-function answer(c: Comparison | undefined): string {
+export function answer(c: Comparison | undefined): string {
   if (!c || !c.candidate) return c?.provisional ? "Evaluation running…" : "No scores yet.";
   const cand = name(c.candidate.name);
   if (!c.available || !c.baseline) return `Only ${cand} has scores. A baseline is needed for comparison.`;
