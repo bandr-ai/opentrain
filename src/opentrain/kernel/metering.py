@@ -170,6 +170,12 @@ class Meter:
         self._rows = rows or container_rows
         self._info = info or app_info
         self._lock = threading.Lock()
+        self.looked = False  # Modal answered at least one look for these apps
+
+    def none_up(self) -> bool:
+        """Modal was asked about these apps, and no container of theirs was seen running."""
+        with self._lock:
+            return self.looked and not self.containers
 
     def add(self, app_id: str) -> None:
         with self._lock:
@@ -198,6 +204,7 @@ class Meter:
         if rows is None:
             return False
         with self._lock:
+            self.looked = True
             for r in rows:
                 aid, cid = r.get("app_id"), r.get("id")
                 if aid not in self.apps or not cid or r.get("started") is None:

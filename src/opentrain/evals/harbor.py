@@ -99,6 +99,7 @@ class Trial:
         return atif_example(json.loads(p.read_text()), scaffold)
 
 
+SETUP_RETRIES = "OPENTRAIN_SETUP_RETRIES"  # read by harbor_bridge, in Harbor's own Python
 MODEL_OWN = {"AgentTimeoutError": "timed_out", "ContextLengthExceededError": "out_of_tokens",
              "ContextWindowExceededError": "out_of_tokens", "AgentSafetyRefusalError": "refused"}
 """Harbor errors that are the model's own failure: the attempt is graded on what its tests say it left."""
@@ -527,8 +528,12 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
         attempts: int = 1, concurrent: int = 4, timeout: float | None = None,
         agent_kwargs: dict[str, str] | None = None, say=None, sealed: bool = False, per_trial: float | None = None,
         instructions: str | None = None, secrets_env: dict[str, str] | None = None,
-        load_url: str | None = None) -> Run:
+        load_url: str | None = None, setup_retries: int = 1) -> Run:
     """Run ``agent`` on every task in ``folders`` in ``env``; ``attempts`` tries per task.
+
+    ``setup_retries``: how often an attempt whose box failed before the agent started is set up again
+    whatever it cost (``harbor_bridge.never_started``); one that failed quickly, like a dropped download, gets a few
+    more (``harbor_bridge.set_up_again``). 0: never. Nothing was measured yet, so no attempt the model made is ever repeated.
 
     ``load_url``: the model server's address as this machine reaches it (``base_url`` is the one the boxes use).
     While the attempts run, its own load numbers (``serve.load``) go to the job as ``server`` events.
@@ -567,10 +572,10 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     args = ["run", "-p", str(tasks_root), "-a", agent, "-e", env, "-o", str(work / job), "--job-name", "trials",
             "-k", str(attempts), "-n", str(concurrent), "-q"]
     if env != "docker":
-        # a cloud sandbox can lose an exec's stream or start too slowly (12 Dec, Modal: 11 of 64 attempts):
-        # that trial starts over once. Never a model's own timeout or a test failure.
-        args += ["--max-retries", "1", "--retry-include", "ConflictError", "--retry-include",
-                 "EnvironmentStartTimeoutError"]
+        # a cloud sandbox can lose an exec's stream (12 Dec, Modal: 11 of 64 attempts): that trial starts over once.
+        # Never a model's own timeout or a test failure. A box that never came up is tried again everywhere
+        # (``setup_retries``).
+        args += ["--max-retries", "1", "--retry-include", "ConflictError"]
     if model:
         args += ["-m", model]
     if base_url:
@@ -605,7 +610,8 @@ def run(folders: list[Path], *, agent: str = "pi", env: str = "docker", work: Pa
     try:
         with watch:
             code, log = _execute(_harbor(*args, env=env), work, limit, sealed=sealed, say=say, trials_dir=work / job / "trials",
-                                 extra_secret=os.environ.get(api_key_env or "", ""), secrets_env=secrets_env,
+                                 extra_secret=os.environ.get(api_key_env or "", ""),
+                                 secrets_env={**(secrets_env or {}), SETUP_RETRIES: str(max(0, setup_retries))},
                                  per_trial=per_trial + OVERDUE_GRACE if env == "docker" else None,
                                  agent_seconds=agent_cap if env == "docker" and agent == "pi" else None,
                                  on_event=watch.saw)
@@ -830,7 +836,7 @@ class AgentWatch:
             return
         state = self.live.setdefault(name, {"id": record.get("id"), "task": record.get("task"), "offset": 0, "steps": 0, "last": None})
         state["stage"] = record.get("event")
-        if record.get("event") in ("end", "cancel"):
+        if record.get("event") in ("end", "cancel", "setup-again"):
             self.live.pop(name, None)
 
     def poll(self, secrets_: list[str] = ()) -> list[dict[str, Any]]:

@@ -46,6 +46,9 @@ of the same input after it (Modal running it again) returns without running the 
 lost the job's local client reads how it ended from it."""
 STARTS_FILE = "opentrain_starts.json"
 """When each container of the job started its entry: more than one means Modal ran the input again."""
+STARTED = "OpenTrain: the job's container is up"
+"""The first line the job's container prints, with when by its own clock (``up_at``): before it nothing of the job ran,
+and its GPU time counts from it, however late the line is read."""
 KERNELS_FILE = "opentrain_kernels.json"
 """Written to the job's output folder on the volume before its entry runs: what kernel packages were installed."""
 LAUNCH_FILE = "launch.json"
@@ -205,6 +208,19 @@ BUILD_CUDA = os.environ.get("OT_KERNEL_BUILD_CUDA")  # set only for the kernel b
 BUILD_TOOLS = ["setuptools", "wheel", "ninja", "packaging", "pip"]  # fastpath.BUILD_TOOLS
 
 
+PYTHON = ("RUN command -v python >/dev/null 2>&1 || ln -s \\"$(command -v python3)\\" /usr/local/bin/python "
+          "2>/dev/null || true")
+
+
+def _own(tag):
+    """An image that was not made for Modal, made to run this job. Its ENTRYPOINT (a server, a wrapper) would be
+    given Modal's own start command as arguments, so it is cleared: the job runs its command, not the image's. Modal
+    looks for ``python``; an image that has only ``python3`` gets the name."""
+    if S["python"]:
+        return modal.Image.from_registry(tag, add_python=S["python"]).entrypoint([])
+    return modal.Image.from_registry(tag, setup_dockerfile_commands=[PYTHON]).entrypoint([])
+
+
 def _common(image):
     image = image.env(S["env"])
     if K.get("fastpath_py"):
@@ -220,7 +236,7 @@ if BUILD_CUDA:  # the job's packages on the CUDA compiler image, on a CPU contai
     image = _common(image.pip_install(*S["pip"], *BUILD_TOOLS))
     app = modal.App(S["app"] + "-kernels")
 else:
-    image = (modal.Image.from_registry(S["image"], add_python=S["python"]) if S["image"]
+    image = (_own(S["image"]) if S["image"]
              else modal.Image.debian_slim(python_version=S["python"] or "3.12"))
     if S["apt"]:
         image = image.apt_install(*S["apt"])
@@ -317,6 +333,8 @@ else:
 
     @app.function(image=image, gpu=S["gpu"], timeout=S["timeout"], secrets=_secrets(), volumes=VOLUMES)
     def run(install: list = ()):
+        up = time.time()
+        print(f"{S['started_line']} ({up:.0f})", flush=True)  # before this line nothing of the job ran
         kern = {}
         out = S["remote_out"]
         os.makedirs(out, exist_ok=True)
@@ -339,7 +357,7 @@ else:
                 starts = json.load(f)
         except (OSError, ValueError):
             starts = []
-        starts.append(time.time())
+        starts.append(up)
         with open(starts_file, "w") as f:
             json.dump(starts, f)
         try:
@@ -485,7 +503,7 @@ def modal_spec(key: str, entry: str, cwd: Path, local_out: Path, *, gpu: str | N
             "parent": parent, "secrets": sorted({"HF_TOKEN", *(secrets or [])}), "timeout": timeout, "env": env,
             "small": SMALL, "small_total": SMALL_TOTAL, "small_suffixes": list(SMALL_SUFFIXES),
             "kernels": kernels or {"mode": "none"},
-            "exit_file": EXIT_FILE, "starts_file": STARTS_FILE, "kernels_file": KERNELS_FILE,
+            "exit_file": EXIT_FILE, "starts_file": STARTS_FILE, "started_line": STARTED, "kernels_file": KERNELS_FILE,
             "launch_file": LAUNCH_FILE}
 
 
@@ -678,9 +696,39 @@ def left_on_volume(key: str) -> dict[str, Any]:
             try:
                 value = json.loads(_vol_read(f"{root}/{name}"))
                 facts[field] = len(value) if field == "starts" and isinstance(value, list) else value
+                if field == "starts" and isinstance(value, list) and value:
+                    facts["started_at"] = float(value[0])
             except Exception:  # noqa: BLE001 - listed, not read: said by its absence
                 pass
     return facts
+
+
+def up_at(line: str) -> float | None:
+    """When the job's container came up, from its first line (``STARTED``); None for any other line."""
+    m = re.match(re.escape(STARTED) + r" \((\d+)\)$", line.strip())
+    return float(m.group(1)) if m else None
+
+
+LOOK_SECONDS = 20.0
+"""How long the end of a job waits for the volume to say whether it ran: past it, it is not known."""
+
+
+def ran(key: str) -> tuple[bool, float | None, float | None]:
+    """Whether the job's container ever came up, from what it left on the volume, with when and when its entry ended
+    where that is recorded. False only when Modal answered and nothing was left: only the container writes there. True
+    when it is not known (Modal cannot be reached, a file cannot be read): its time counts, never $0 on a guess."""
+    import threading
+
+    got: list[dict[str, Any]] = []
+    look = threading.Thread(target=lambda: got.append(left_on_volume(key)), daemon=True)  # the SDK sets no limit
+    look.start()
+    look.join(LOOK_SECONDS)
+    facts = got[0] if got else {"error": "no answer"}
+    if err := facts.get("error"):
+        return not err.startswith(("NotFound", "FileNotFound")), None, None  # no folder: nothing ever wrote one
+    ended = facts["exit"].get("ended") if isinstance(facts.get("exit"), dict) else None
+    return (any(facts.get(k) for k in ("files", "starts", "exit")), facts.get("started_at"),
+            float(ended) if isinstance(ended, (int, float)) else None)
 
 
 def left_line(facts: dict[str, Any] | None) -> str:
