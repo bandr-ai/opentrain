@@ -1103,7 +1103,8 @@ def _final(ctx: ToolContext, name: str, pick: str, test: dict[str, Any], base: l
         return {"test": test["id"], "dataset": name, "pick": pick, "picks": chosen,
                 "final": {t: {"eval": r["id"], **{k: r["summary"].get(k) for k in keys if k in r["summary"]},
                               **facts.get(t, {})} for t, r in recs.items()},
-                "compared": compared, **({"skipped": skipped} if skipped else {})}
+                "compared": compared, **({"skipped": skipped} if skipped else {}),
+                **({"scored_earlier": sorted(claim["evals"])} if claim["evals"] else {})}
 
     def summary(r: Any) -> str:
         def one(t: str, s: dict[str, Any]) -> str:
@@ -1120,6 +1121,9 @@ def _final(ctx: ToolContext, name: str, pick: str, test: dict[str, Any], base: l
         said = "; ".join(one(t, s) for t, s in r["final"].items())
         left = (f" Not scored as a base: {', '.join(r['skipped'])} (no command predicts for it; pass "
                 "commands={name: command} next time)." if r.get("skipped") else "")
+        if r.get("scored_earlier"):
+            left += (f" Scored by the earlier job that died, and kept: {', '.join(r['scored_earlier'])}; a command given "
+                     "now was not run for them.")
         return f"Final slice of {r['test']} ({r['dataset']}), scored once: {said}. " + " ".join(r["compared"]) + left
 
     job = jobs.start_local(ctx.session_id, "eval", f"final slice of {name}: {', '.join(chosen)}", work,
