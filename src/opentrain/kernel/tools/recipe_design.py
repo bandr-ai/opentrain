@@ -915,7 +915,8 @@ def explore_file(ctx, approaches: Any = None, unsettled: str = "", only_one: str
     if getattr(getattr(ctx, "agent", None), "name", "") != EXPLORE_AGENT:
         raise ToolError("only the explorer files a map")
     chat = _chat(ctx)
-    rows = [a for a in approaches or [] if isinstance(a, dict)]
+    rows = [{**a, "evidence": [a["evidence"]] if isinstance(a.get("evidence"), str) else a.get("evidence")}
+            for a in approaches or [] if isinstance(a, dict)]
     opened = set(seen_by(ctx).get("opened") or [])
     problems: list[str] = []
     if not rows:
@@ -963,8 +964,9 @@ def _map_lines(m: dict[str, Any]) -> list[str]:
     """The chat's map of the field, for a brief."""
     if not m.get("approaches"):
         return []
-    out = [f"How others do this, as mapped earlier in this chat for \u201c{m.get('question')}\u201d (each link was "
-           "opened, and may be cited; the map may be about something else than this recipe):"]
+    about = f" for \u201c{m['question']}\u201d" if m.get("question") else ""
+    out = [f"How others do this, as mapped earlier in this chat{about} (each link was opened, and may be cited; the map "
+           "may be about something else than this recipe):"]
     for a in m["approaches"]:
         out.append(f"- {a['approach']}: {a['how']}" + (f" Model: {a['model']}." if a.get("model") else "") + (f" Measured: {a['measured']}." if a.get("measured") else "")
                    + (f" Fit: {a['fit']}." if a.get("fit") else "") + " Evidence: " + ", ".join(a["evidence"]))
@@ -1032,7 +1034,8 @@ async def map_field(ctx, question: str = "") -> ToolResult:
     if m.get("at", 0) < started:
         return ToolResult(res.output + "\n\nNo map was filed: these are notes; tell the person so.",
                           title="map: none filed", metadata=res.metadata)
-    write_meta(ctx.project, chat, {"recipe_map": {**m, "question": question or " ".join(words)}}, keys=("recipe_map",))
+    if question:
+        write_meta(ctx.project, chat, {"recipe_map": {**m, "question": question}}, keys=("recipe_map",))
     return ToolResult(_map_table(m) + "\n\nThe person has not seen this table. A `recipe design` in this chat "
                       "starts from it.", title=f"map: {len(m['approaches'])} approaches", metadata=res.metadata)
 

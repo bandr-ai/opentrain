@@ -1056,7 +1056,7 @@ def test_a_map_holds_only_what_was_opened_and_a_later_design_starts_from_it(tmp_
     _said(ctx, "how are people building a small fast invoice tagger")
     a = {"approach": "invoice tagger", "model": "a 2B model, LoRA on 40k invoices", "how": "scores each option in one pass",
          "evidence": ["https://huggingface.co/org/d1"], "measured": "matched tagging | APIs"}
-    b = {"approach": "generative selector", "how": "SFT to write the ids", "evidence": ["https://arxiv.org/abs/2501.00001"]}
+    b = {"approach": "generative selector", "how": "SFT to write the ids", "evidence": "https://arxiv.org/abs/2501.00001"}
     briefs, asked = [], []
 
     async def first(ctx, words, terms, search=None):
@@ -1093,6 +1093,10 @@ def test_a_map_holds_only_what_was_opened_and_a_later_design_starts_from_it(tmp_
     assert who == "recipe" and "- invoice tagger: scores each option in one pass Model: a 2B model" in brief
     assert "Unsettled: latency on a laptop" in brief
     assert "for \u201cwho trained a small invoice tagger\u201d" in brief  # what it was about is said, not guessed
+    _said(ctx, "here is my log. " + "error at step nine. " * 9000)
+    asyncio.run(RD.map_field(ctx))  # no question: what they pasted is not copied into every later brief
+    lines = RD._map_lines(RD._meta(ctx, ctx.session_id)["recipe_map"])
+    assert len("".join(lines)) < 2000 and "None" not in lines[0]
 
 
 def test_a_map_of_nothing_is_not_started(tmp_path):
