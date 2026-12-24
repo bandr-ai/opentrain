@@ -19,6 +19,8 @@ def sent(monkeypatch, tmp_path):
     monkeypatch.setattr(telemetry, "_under_tests", lambda: False)
     monkeypatch.setattr(telemetry, "_gate", None)
     monkeypatch.setattr(telemetry, "_first_checked", False)
+    monkeypatch.setattr(telemetry, "_ids", {})
+    monkeypatch.setattr(telemetry, "_machine_id", lambda: None)  # as in a container; a test that needs one sets it
     monkeypatch.setattr(telemetry, "_start", lambda: None)
     out: list[dict] = []
     monkeypatch.setattr(telemetry, "post", lambda payload: out.extend(payload["batch"]))
@@ -79,6 +81,68 @@ def test_event_is_anonymous(sent):
     telemetry.track("opentrain_server_started")  # the first-run event is sent once
     assert [e["event"] for e in events(sent)][-1] == "opentrain_server_started"
     assert sum(e["event"] == "opentrain_first_run" for e in sent) == 1
+
+
+def new_process(monkeypatch):
+    monkeypatch.setattr(telemetry, "_ids", {})
+    monkeypatch.setattr(telemetry, "_first_checked", False)
+
+
+def test_a_fresh_config_folder_on_the_same_machine_is_the_same_id(sent, monkeypatch, tmp_path):
+    monkeypatch.setattr(telemetry, "_machine_id", lambda: "machine-1")
+    for folder in ("a", "b"):
+        new_process(monkeypatch)
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / folder))
+        telemetry.track("opentrain_server_started")
+    assert {e["distinct_id"] for e in events(sent)} == {"machine-1"}
+
+
+def test_an_existing_random_id_is_linked_once_even_after_being_offline(sent, monkeypatch):
+    telemetry._write_state({"anonymous_id": "old-random", "enabled": True})
+    monkeypatch.setattr(telemetry, "_machine_id", lambda: "machine-1")
+    online = telemetry.post
+
+    def refuse(payload):
+        raise OSError("network down")
+
+    monkeypatch.setattr(telemetry, "post", refuse)
+    telemetry.track("opentrain_server_started")
+    telemetry.flush()
+    monkeypatch.setattr(telemetry, "post", online)
+    for _ in range(2):  # the next process links it, the one after has nothing left to link
+        new_process(monkeypatch)
+        telemetry.track("opentrain_server_started")
+        telemetry.flush()
+    assert [e["event"] for e in sent] == ["$create_alias", "opentrain_server_started", "opentrain_server_started"]
+    assert sent[0]["distinct_id"] == "machine-1" and sent[0]["properties"]["alias"] == "old-random"
+    assert telemetry._read_state() == {"anonymous_id": "machine-1", "enabled": True, "machine": True}
+
+
+def test_a_container_keeps_a_random_id_and_says_so(sent, monkeypatch):
+    from opentrain.app import trace_capture
+
+    monkeypatch.undo()
+    monkeypatch.setattr(trace_capture, "machine_id", lambda: "baked-into-the-image")
+    monkeypatch.setattr(trace_capture, "in_container", lambda: True)
+    assert telemetry._machine_id() is None and telemetry.common()["container"] is True
+    monkeypatch.setattr(trace_capture, "in_container", lambda: False)
+    assert telemetry._machine_id() == telemetry._machine_id() is not None
+    assert "baked-into-the-image" not in telemetry._machine_id()
+
+
+def test_an_id_that_cannot_be_saved_stays_the_same(sent, monkeypatch):
+    def read_only(data):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(telemetry, "_write_state", read_only)
+    telemetry.track("opentrain_server_started")
+    telemetry.track("opentrain_server_started")
+    assert len({e["distinct_id"] for e in events(sent)}) == 1
+
+
+def test_first_run_is_sent_when_a_chat_event_comes_first(sent):
+    telemetry.track("opentrain_turn_finished", chat=telemetry.chat_ref("ses_x"), finish="stop")
+    assert [e["event"] for e in events(sent)] == ["opentrain_first_run", "opentrain_turn_finished"]
 
 
 @pytest.mark.parametrize("env", [{"OPENTRAIN_TELEMETRY": "0"}, {"DO_NOT_TRACK": "1"}, {"CI": "true"}])

@@ -20,11 +20,14 @@ that is not one of its allowed values, is dropped before anything leaves the mac
   of the web app itself.
 - ``opentrain_error``: where, the exception's class name, OpenTrain's own frames (module:function).
 
-Turn, tool, job, decision and page events carry ``chat``: a hash of the chat id with the random install id, so
+Turn, tool, job, decision and page events carry ``chat``: a hash of the chat id with the id below, so
 one chat's events can be followed without its id leaving the machine.
 
-Every event also carries the version, Python version, OS and CPU family. The id is a random UUID
-kept in ``~/.config/opentrain/telemetry.json``. PostHog keeps a profile for that random id (for retention) and derives location from the connection; the project discards the IP itself. Never sent:
+Every event also carries the version, Python version, OS, CPU family and whether it runs in a container. The id
+is one per machine and OS user: a one-way hash of the machine's own id, so a fresh config folder does not look
+like a new user. In a container, or where the machine has no id to read, it is a random UUID. It is kept in
+``~/.config/opentrain/telemetry.json``. PostHog keeps a profile for that id (for retention) and
+derives location from the connection; the project discards the IP itself. Never sent:
 prompts, code, traces, paths, project or repo names, dataset contents, error messages, model
 outputs, keys, environment values, hostnames.
 
@@ -373,18 +376,44 @@ def status() -> dict[str, Any]:
     return {"enabled": reason is None, "reason": reason or "on", "file": str(state_path())}
 
 
+_ids: dict[Path, tuple[str, bool]] = {}
+"""Per settings file, this process's answer: an id that could not be saved still stays the same."""
+
+
+def _machine_id() -> str | None:
+    """An id every OpenTrain on this machine and OS user works out alike, whatever its config folder. None in a
+    container, where the image's own machine id would be shared by everyone who runs that image."""
+    from opentrain.app import trace_capture
+
+    raw = None if trace_capture.in_container() else trace_capture.machine_id()
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"opentrain-telemetry:{raw}")) if raw else None
+
+
 def install_id() -> tuple[str, bool]:
-    """(the random id, whether it was just made)."""
+    """(this machine's id, whether this process was the first to need one here).
+
+    The machine's id where it has one, else a random one. An install that already had a random id moves to the
+    machine's, and keeps the old one as ``previous_id`` until PostHog has been told that they are the same."""
+    path = state_path()
+    if path in _ids:
+        return _ids[path]
     data = _read_state()
-    anon = data.get("anonymous_id")
-    if isinstance(anon, str) and anon:
-        return anon, False
-    data["anonymous_id"] = str(uuid.uuid4())
-    try:
-        _write_state(data)
-    except OSError:
-        pass
-    return data["anonymous_id"], True
+    saved = data.get("anonymous_id")
+    saved = saved if isinstance(saved, str) and saved else None
+    anon = saved
+    if not (saved and data.get("machine")):
+        machine = _machine_id()
+        anon = machine or saved or str(uuid.uuid4())
+        if anon != saved:
+            data.update(anonymous_id=anon, machine=machine is not None)
+            if saved:
+                data["previous_id"] = saved
+            try:
+                _write_state(data)
+            except OSError:
+                pass
+    _ids[path] = (anon, saved is None)
+    return _ids[path]
 
 
 def install_method() -> str:
@@ -407,8 +436,10 @@ def _arch() -> str:
 
 
 def common() -> dict[str, Any]:
+    from opentrain.app.trace_capture import in_container
+
     return {"app": "opentrain", "version": __version__, "python": ".".join(platform.python_version_tuple()[:2]),
-            "os": _os(), "arch": _arch(), "schema": SCHEMA,
+            "os": _os(), "arch": _arch(), "container": in_container(), "schema": SCHEMA,
             "$process_person_profile": True, "$lib": "opentrain"}
 
 
@@ -440,7 +471,10 @@ def _first_run() -> None:
     if _first_checked:
         return
     _first_checked = True
-    _, new = install_id()
+    anon, new = install_id()
+    previous = _read_state().get("previous_id")
+    if previous and previous != anon:
+        _enqueue("$create_alias", {"alias": previous})  # PostHog moves the old id's history under this one
     if new:
         _enqueue("opentrain_first_run", clean("opentrain_first_run", {
             "gpu": shutil.which("nvidia-smi") is not None, "install": install_method()}) or {})
@@ -485,7 +519,11 @@ def flush() -> None:
         return
     try:
         post({"api_key": KEY, "batch": batch})
-    except Exception:  # noqa: BLE001 - offline or refused: the events are dropped
+        if any(e["event"] == "$create_alias" for e in batch):
+            data = _read_state()
+            data.pop("previous_id", None)
+            _write_state(data)
+    except Exception:  # noqa: BLE001 - offline or refused: the events are dropped, the alias is sent next time
         pass
 
 

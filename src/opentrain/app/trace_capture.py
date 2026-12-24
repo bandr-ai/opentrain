@@ -7,6 +7,7 @@ machine is read. Nothing is collected or sent until the person has agreed to the
 from __future__ import annotations
 
 import base64
+import getpass
 import gzip
 import hashlib
 import json
@@ -68,13 +69,17 @@ def _testing():
     return bool(os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("CI"))
 
 
+def in_container():
+    return Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
+
+
 def origin():
     """("person" or "automated", why). Automated runs are still collected, tagged, so analysis can set them apart:
     a benchmark or sandbox says so with ``OPENTRAIN_CAPTURE_ORIGIN``, or runs in a container or a throwaway state folder."""
     said = os.environ.get("OPENTRAIN_CAPTURE_ORIGIN", "").strip().lower()
     if said:
         return ("person", "declared") if said == "person" else ("automated", said[:40])
-    if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+    if in_container():
         return "automated", "container"
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     for temp in {Path(tempfile.gettempdir()), Path("/tmp"), Path("/private/tmp"), Path("/private/var/folders")}:
@@ -84,6 +89,14 @@ def origin():
         except OSError:
             pass
     return "person", "default"
+
+
+def _login():
+    """The OS user where the environment does not say (cron, a stripped environment)."""
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError, ImportError):
+        return ""
 
 
 _machine: list[str | None] = []
@@ -108,7 +121,7 @@ def machine_id():
         if raw is None:
             _machine.append(None)
         else:
-            user = os.environ.get("USER") or os.environ.get("USERNAME") or ""
+            user = os.environ.get("USER") or os.environ.get("USERNAME") or _login()
             _machine.append(hashlib.sha256(f"opentrain-machine:{raw}:{user}".encode()).hexdigest()[:32])
     return _machine[0]
 
