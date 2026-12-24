@@ -11,6 +11,8 @@ says so here.
   the newest of the data explained, a score, a result, a failure) and folds the rest to a line each, open in place.
 - The plan is drawn as a whiteboard, boxes and arrows with parallel steps stacked, before and after you approve it. It
   follows the work; a box opens to what the step came to, the full plan is a click away.
+- A step that was stopped or failed and is run again shows its new run, on the drawing and in the full plan. Before, a
+  stopped step said failed for good.
 - A failed job stays at the top until a later run of the same step works or the plan drops the step.
 - Live stays away until there is something to show, and never moves while you read further down ("Scores are in ↑").
 - A page's card in the chat shows it in Live instead of leaving the chat.

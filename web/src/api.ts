@@ -291,6 +291,9 @@ export type PlanStep = {
   id: string;
   /** A rerun added after approval: the planned step it runs again. */
   of?: string;
+  /** What it is a run of: a smoke run, or a base or trained model, is not its step run again. */
+  smoke?: boolean;
+  about?: string;
   kind: string;
   label: string;
   note?: string;

@@ -299,6 +299,32 @@ test("the plan is approved in Live, then stays drawn as a board that follows the
   await p.close();
 });
 
+test("steps stopped and run again say running, then done, on the board and in the full plan", async () => {
+  const s = await api(A, "POST", "/api/session", { title: "Run again" });
+  const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 700 } });
+  const now = () => Date.now() / 1000;
+  const step = (id, label, more) => ({ id, label, kind: "command", about: "base", estimate_usd: 5, minutes: 100, state: "cancelled",
+    error: "cancelled by the agent (job_stop)", job_id: `j-${id}`, started: now() - 900, ended: now() - 400, ...more });
+  const again = (id, of, label) => ({ id, of, label, kind: "command", added: true, smoke: false, estimate_usd: 0, minutes: null,
+    state: "running", job_id: `j-${id}`, started: now() - 5 });
+  const plan = { id: "rerun", session_id: s.id, approved: true, estimate_usd: 10, spent_usd: 0.5, goal: "Screen", assumes: [],
+    steps: [step("screen", "Screen the models"), step("rival", "Score the rival")] };
+  await p.route("**/api/session/*/plan", r => r.fulfill({ json: plan }));
+  await p.goto(page(A, `#/c/${s.id}`));
+  const board = p.locator(".live-panel").getByRole("region", { name: "Plan progress" });
+  await board.locator(".board-box.st-failed").nth(1).waitFor({ timeout: 8000 });
+  plan.steps.push(again("a3", "screen", "Screen the models"), again("a4", "rival", "Score the rival"));
+  await board.locator(".board-box.st-running").nth(1).waitFor({ timeout: 20000 });
+  await board.getByText("step 1 of 2").waitFor();
+  await board.getByRole("button", { name: "Full plan" }).click();
+  assert.equal(await board.locator(".pstep.st-running").count(), 2);
+  assert.equal(await board.getByText("cancelled by the agent").count(), 0);
+  assert.equal(await board.getByRole("link", { name: "log ↗" }).first().getAttribute("href"), "#/jobs/j-a3");
+  plan.steps[2] = { ...plan.steps[2], state: "succeeded", ended: now() };
+  await board.locator(".board-box.st-done").waitFor({ timeout: 20000 });
+  await p.close();
+});
+
 test("the agent's notes keep their place when the recipe is saved again, and say what they predate", async () => {
   const s = await api(A, "POST", "/api/session", { title: "Notes and recipe" });
   const p = await browser.newPage({ storageState, viewport: { width: 1440, height: 950 } });

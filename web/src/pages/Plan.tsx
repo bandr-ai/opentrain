@@ -4,6 +4,7 @@ import { useApp } from "../App";
 import { dur, money, toast, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { fillComposer } from "./Composer";
+import { standing } from "./liveOrder";
 
 // The chat's plan, live: the recipe's steps in order, what each costs (estimated, or as billed), how far it got.
 // Before approval each step can be dropped and one button runs the rest; after it, each step follows its job.
@@ -265,7 +266,11 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
   group: StepGroup; n: number; now: number; pending: boolean; kept: boolean; onToggle: () => void; disabled: boolean;
   needs?: Need[];
 }) {
-  const s = group.step;
+  // the step as planned, with the state, times and outcome of the run it stands at
+  const at = standing(group.step, group.runs);
+  const s = { ...group.step, state: at.state, job_id: at.job_id, started: at.started, ended: at.ended, error: at.error,
+    result: at.result, cost_usd: at.cost_usd, cost_source: at.cost_source };
+  const others = [group.step, ...group.runs].filter((r) => r !== at && r.job_id);
   const state = pending && !kept ? "skipped" : s.state;
   const st = state === "skipped" ? "skipped" : stationOf(s);
   const running = ACTIVE.has(state);
@@ -296,16 +301,16 @@ function StepRow({ group, n, now, pending, kept, onToggle, disabled, needs, para
         </span>
         <span className={`pstep-nums${over ? " over" : ""}`} title={costText(s, running, finished)}>{[cost, time].filter(Boolean).join(" · ") || STATE_LABEL[state]}</span>
       </div>
-      {(out || shown.length > 0 || group.runs.length > 0 || s.job_id || s.note || s.review || (s.then?.length ?? 0) > 0) && (
+      {(out || shown.length > 0 || others.length > 0 || s.job_id || s.note || s.review || (s.then?.length ?? 0) > 0) && (
         <div className="pstep-sub">
           {out && <p className={failed ? "err" : ""}>{out.slice(0, 220)}</p>}
           {s.review && <Review r={s.review} />}
           {!finished && shown.length > 0 && <p>{shown.map((x) => `${x.name}: ${NEED_LABEL[x.state]}`).join(" · ")}</p>}
           <div className="pstep-links">
-            {group.runs.length > 0 && <span className="plan-runs" aria-label={`${group.runs.length} more runs`}>
-              {group.runs.map((r) => <a key={r.id} href={r.job_id ? `#/jobs/${encodeURIComponent(r.job_id)}` : undefined}
+            {others.length > 0 && <span className="plan-runs" aria-label={`${others.length} more runs`}>
+              {others.map((r) => <a key={r.id} href={r.job_id ? `#/jobs/${encodeURIComponent(r.job_id)}` : undefined}
                 className={`plan-run st-${stationOf(r)}`} title={`${STATE_LABEL[r.state] || r.state}${r.result ? `: ${r.result}` : ""}`} />)}
-              <span>+{group.runs.length} run{group.runs.length > 1 ? "s" : ""}</span>
+              <span>+{others.length} run{others.length > 1 ? "s" : ""}</span>
             </span>}
             {s.job_id && <a href={`#/jobs/${encodeURIComponent(s.job_id)}`}>log ↗</a>}
             {(s.note || (s.then?.length ?? 0) > 0) && <details className="pstep-more"><summary>details</summary>

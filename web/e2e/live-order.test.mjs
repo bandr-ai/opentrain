@@ -49,6 +49,24 @@ test("a failure stays until its own step works, or the plan drops the step", () 
   assert.deepEqual(live.openFailures([...jobs, job("z", "sample", "succeeded", 5, 6, "a")], rerun), []);
 });
 
+test("a step run again stands where its new run does, not where the stopped one ended", () => {
+  const run = (id, state, more) => ({ id, kind: "command", state, job_id: `j-${id}`, ...more });
+  const stopped = run("screen", "cancelled", { about: "base" });
+  const at = (step, ...runs) => live.standing(step, runs).id;
+  assert.equal(at(stopped), "screen");
+  assert.equal(at(stopped, run("a3", "running")), "a3");
+  assert.equal(at(stopped, run("a3", "succeeded")), "a3");
+  assert.equal(at(run("screen", "failed"), run("a3", "cancelled"), run("a4", "succeeded")), "a4");
+  assert.equal(at(stopped, run("a3", "running"), run("a4", "failed")), "a3", "one still running says so");
+  assert.equal(at(stopped, run("a3", "ready", { job_id: null })), "screen", "a rerun that never started changes nothing");
+  assert.equal(at({ ...stopped, skipped: true }, run("a3", "running")), "screen", "a dropped step stays dropped");
+  const planned = { id: "train", kind: "train", state: "ready" };
+  const smoke = (state) => run("a3", state, { kind: "train", smoke: true });
+  assert.equal(at(planned, smoke("running")), "a3");
+  assert.equal(at(planned, smoke("succeeded")), "train", "a smoke run ending is not the step done");
+  assert.equal(at(run("train", "failed", { kind: "train" }), run("a3", "succeeded", { kind: "eval" })), "train");
+});
+
 test("subagents and stopped jobs never take the screen as failures", () => {
   const jobs = [job("r", "subagent", "failed", 1, 9), job("c", "sample", "cancelled", 1, 3)];
   assert.deepEqual(live.openFailures(jobs), []);

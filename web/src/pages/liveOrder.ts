@@ -1,4 +1,4 @@
-import type { Job, Plan } from "../api";
+import type { Job, Plan, PlanStep } from "../api";
 import type { Artifact } from "./Artifacts";
 
 // What Live shows, worked out from the records alone. No model is asked and nothing is remembered between calls: the
@@ -12,6 +12,16 @@ const startedAt = (j: Job) => j.time?.started || j.time?.created || 0;
 export const written = (a: { created: string }) => Date.parse(a.created) / 1000 || 0;
 /** A subagent's own job (a review, a search) is part of the agent's work, not a step of the project. */
 export const isWork = (j: Job) => j.kind !== "subagent";
+
+/** The run that says where a planned step stands: one running now, else the latest time the step itself ran. Its first
+ *  run ending badly does not hold the step there once it is run again. A smoke run or a check filed under the step
+ *  shows while it runs, but its end is not the step's. */
+export function standing(step: PlanStep, runs: PlanStep[]): PlanStep {
+  if (step.skipped) return step;
+  const all = [step, ...runs].filter((r) => r.job_id).reverse();
+  const same = (r: PlanStep) => r.kind === step.kind && !r.smoke === !step.smoke && (!r.about || !step.about || r.about === step.about);
+  return all.find((r) => r.state === "running") ?? all.find(same) ?? step;
+}
 
 /** Failed jobs nothing has put right: no later run of the same step worked, and the step is still in the plan. A
  *  job outside the plan is behind once later work succeeded. The agent saying it is fixed does not count. */

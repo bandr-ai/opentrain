@@ -11,7 +11,7 @@ import { ChatData, ChatDataRows } from "./ChatData";
 import { answer, ChatMetrics, Metrics } from "./ChatMetrics";
 import { ChatRuns } from "./ChatRuns";
 import { JobDetail } from "./Jobs";
-import { ended, isWork, openFailures, Spot, spotOf, written } from "./liveOrder";
+import { ended, isWork, openFailures, Spot, spotOf, standing, written } from "./liveOrder";
 import { groupSteps, planPending, PlanView, Station, stationOf, usePlan } from "./Plan";
 import { ThisRun } from "./Recipes";
 import { RecipeDesignLive } from "./RecipeLive";
@@ -282,8 +282,7 @@ const jobEnded = (e: ServerEvent) => e.type === "job.updated" && !!e.data?.state
 function PlanBoard({ sid, plan, jobs, full, setFull }: { sid: string; plan: Plan; jobs: Job[]; full: boolean; setFull: (on: boolean) => void }) {
   const [pick, setPick] = useState<string | null>(null);
   const steps = groupSteps(plan.steps).map(({ step, runs }) => ({ step, jobs: jobs.filter((j) => [step, ...runs].some((s) => s.job_id === j.id)),
-    // a step run again stands where its latest run does
-    state: step.state === "cancelled" ? "failed" as const : stationOf(runs.length ? runs[runs.length - 1] : step) }));
+    state: standing(step, runs).state === "cancelled" ? "failed" as const : stationOf(standing(step, runs)) }));
   const columns: (typeof steps)[] = [];
   for (const s of steps) {
     const last = columns[columns.length - 1];
