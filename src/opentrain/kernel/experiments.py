@@ -166,21 +166,29 @@ def finish(experiment: dict[str, Any], cancelled: bool = False) -> None:
     experiment.update(ended=now, revision=experiment["revision"] + 1)
 
 
+def _count(value: Any) -> int | None:
+    """A count, or None for anything that is not one (absent, empty, a rate, a word)."""
+    return value if type(value) is int else None
+
+
 def outcome(job: dict[str, Any]) -> dict[str, Any] | None:
-    """Process success never substitutes for a model's measured result."""
+    """Passes and failures, when the job counted them; None when it did not (a measured value, such as a rate, has
+    no passes). Process success never substitutes for a model's measured result."""
     exp = job.get("experiment")
     if exp:
         c = counts(exp)
         return {**c, "graded": c["passed"] + c["failed"], "expected": exp["expected"]}
     result = job.get("result") or {}
-    if job.get("kind") in ("sample", "eval") and isinstance(result, dict) and "passed" in result:
+    if job.get("kind") not in ("sample", "eval") or not isinstance(result, dict):
+        return None
+    n = {k: _count(result.get(k)) for k in ("passed", "graded", "ungraded", "errors", "tasks", "attempts", "rows")}
+    if n["passed"] is not None:
         # an eval's "tasks" are its graded tasks; a dataset eval's "errors" are its rows with no verdict
-        ungraded = result.get("ungraded", result.get("errors", 0)) or 0
-        graded = result.get("graded", result.get("tasks") if job["kind"] == "eval" else
-                            result.get("attempts", 0) - ungraded) or 0
-        return {"passed": result["passed"], "failed": max(0, graded - result["passed"]),
-                "graded": graded, "ungraded": ungraded,
-                "expected": result.get("attempts") or result.get("rows") or graded + ungraded}
+        ungraded = (n["ungraded"] if "ungraded" in result else n["errors"]) or 0
+        graded = (n["graded"] if "graded" in result else n["tasks"] if job["kind"] == "eval" else
+                  (n["attempts"] or 0) - ungraded) or 0
+        return {"passed": n["passed"], "failed": max(0, graded - n["passed"]), "graded": graded, "ungraded": ungraded,
+                "expected": n["attempts"] or n["rows"] or graded + ungraded}
     return None
 
 

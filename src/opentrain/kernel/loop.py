@@ -271,6 +271,10 @@ class Runner:
         def named(rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
             return [r for r in rows if r.get(key) in mine]
 
+        jobs = self.project.services.get("jobs")
+        for r in named(rep.get("failed") or [], "job"):  # said here, so not told a second time
+            if hasattr(jobs, "told"):
+                jobs.told(r["job"])
         said = []
         if f := named(rep.get("followed") or [], "job"):
             said.append("followed again: " + "; ".join(f"job {r['job']} ({r.get('title')}): {r['how']}" for r in f)
@@ -584,12 +588,18 @@ class Runner:
 
     async def _watch_deadlines(self) -> None:
         """Cut off every timed autonomous run whose time is up, also one whose deadline passed while the server
-        was down."""
+        was down, and tell every chat the end of a job it has not heard of (``Jobs.tell_owed``)."""
         while True:
             try:
                 await self.sweep_deadlines()
             except Exception:  # noqa: BLE001 - the watch never dies; the next round tries again
                 log.exception("deadline watch failed")
+            try:  # a job that ended without its chat hearing of it would leave the agent asleep for good
+                jobs = self.project.services.get("jobs")
+                if jobs is not None and (self.resumed is None or self.resumed.done()):
+                    await asyncio.to_thread(jobs.tell_owed)
+            except Exception:  # noqa: BLE001
+                log.exception("telling chats about ended jobs failed")
             await asyncio.sleep(self.DEADLINE_EVERY)
 
     async def sweep_deadlines(self) -> list[str]:
