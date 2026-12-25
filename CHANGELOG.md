@@ -21,9 +21,9 @@ says so here.
 - Loss and reward curves keep the whole run. They kept the newest 200 readings, so a long run lost its beginning.
 - A finished or failed job keeps its graphs in Live and on its own page.
 - A graph can open the files its rows are about (`open`): click a point, a bar or a table row to play the clip, watch the
-  video, see the image or read the text, also while the job still runs on Modal. A clip shows its frequencies over
-  time and its loudness, with a playhead to drag; clips opened together share one time scale, so two models can be compared
-  by eye and by ear. Only a file a row names, inside the job's
+  video, see the image or read the text, also while the job still runs on Modal. A clip shows its
+  loudness, filled in as it plays; clips opened together share one scale of time and loudness, so two models can be
+  compared by eye and by ear. Only a file a row names, inside the job's
   own folders, opens. The agent is told when a path it printed cannot be opened.
 
 ### One Live view, no tabs
