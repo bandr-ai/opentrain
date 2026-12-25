@@ -16,10 +16,14 @@ import re
 import subprocess
 import sys
 
-FIELDS = "number,title,state,baseRefName,headRefOid,files,statusCheckRollup"
+FIELDS = "number,title,state,isDraft,url,baseRefName,headRefOid,statusCheckRollup"
 BAD = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 MODAL = re.compile(r"""^[+-].*(\bmodal\.\w|import modal\b|["']modal["']|modal_account|call_state|app_logs)""", re.MULTILINE)
 LIVE = "OPENTRAIN_LIVE_MODAL=1 uv run --extra dev --extra modal pytest -q tests/live/test_modal_contract.py"
+
+
+REF = "refs/pr-ready/"
+"""Where the bases are fetched to: refs of its own, so no branch of the clone moves."""
 
 
 def run(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
@@ -38,7 +42,8 @@ def clash(ours: str, theirs: str) -> list[str]:
 def checks(rollup: list[dict]) -> tuple[list[str], list[str]]:
     """The names of the checks that failed and of those still running, by the latest run of each."""
     failed, running = [], []
-    latest = {c.get("name") or c.get("context") or "?": c for c in sorted(rollup, key=lambda c: c.get("startedAt") or "")}
+    order = sorted(rollup, key=lambda c: (not (c.get("conclusion") or c.get("state")), c.get("startedAt") or ""))
+    latest = {c.get("name") or c.get("context") or "?": c for c in order}  # one with no result yet is the newest
     for name, c in latest.items():
         result = (c.get("conclusion") or c.get("state") or "").upper()
         if result in BAD:
@@ -53,19 +58,19 @@ def report(pr: dict, others: list[dict], base_merged: bool, diff: str) -> tuple[
     if pr["baseRefName"] != "main" and base_merged:
         fix.append(f"its base {pr['baseRefName']} is already merged: point it at main (gh pr edit --base main)")
     base = "main" if base_merged else pr["baseRefName"]
-    if files := clash(f"origin/{base}", head):
+    if files := clash(REF + base, head):
         fix.append(f"it conflicts with {base} in {', '.join(files)}")
     failed, running = checks(pr["statusCheckRollup"])
     if failed:
         fix.append(f"CI failed: {', '.join(failed)}")
     if not pr["statusCheckRollup"]:
         running = ["no check has started"]
-    mine = {f["path"] for f in pr["files"]}
     for o in others:
-        if o["number"] != pr["number"] and mine & {f["path"] for f in o["files"]} \
-                and (files := [f for f in clash(head, o["headRefOid"]) if f != "CHANGELOG.md"]):
+        if o["number"] != pr["number"] and (files := [f for f in clash(head, o["headRefOid"]) if f != "CHANGELOG.md"]):
             lines.append(f"clashes with #{o['number']} ({o['title']}) in {', '.join(files)}: read it, say so in both, "
                          "and agree which merges first")
+    if pr.get("isDraft"):
+        lines.append("it is a draft")
     if MODAL.search(diff):
         lines.append(f"touches Modal calls, which CI only fakes: run `{LIVE}` (CPU only, a few cents) and put the "
                      "result in the description")
@@ -83,13 +88,15 @@ def main(argv: list[str]) -> int:
         print(f"#{pr['number']} is {pr['state'].lower()}: new work needs a new pull request")
         return 1
     others = json.loads(run("gh", "pr", "list", "--state", "open", "--limit", "100", "--json",
-                            "number,title,headRefOid,files").stdout)
+                            "number,title,headRefName,headRefOid").stdout)
     base = pr["baseRefName"]
-    merged = base != "main" and run("gh", "pr", "list", "--state", "merged", "--head", base, "--json", "number",
+    merged = base != "main" and all(o["headRefName"] != base for o in others) and run("gh", "pr", "list", "--state", "merged", "--head", base, "--json", "number",
                                     "--jq", "length").stdout.strip() != "0"
-    run("git", "fetch", "-q", "origin", "main", *([] if merged or base == "main" else [base]),
-        *(f"refs/pull/{o['number']}/head" for o in others))
-    diff = run("git", "diff", f"origin/{'main' if merged else base}...{pr['headRefOid']}", "--", "src").stdout
+    bases = ["main"] if merged or base == "main" else ["main", base]
+    # from the pull request's own repository: in a clone of a fork, origin is another one
+    run("git", "fetch", "-q", pr["url"].rsplit("/pull/", 1)[0], *(f"+refs/heads/{b}:{REF}{b}" for b in bases),
+        *(f"refs/pull/{n}/head" for n in {pr["number"], *(o["number"] for o in others)}))
+    diff = run("git", "diff", f"{REF}{'main' if merged else base}...{pr['headRefOid']}", "--", "src").stdout
     code, lines = report(pr, others, merged, diff)
     print(f"#{pr['number']} {pr['title']}: {('ready', 'not ready', 'not ready yet')[code]}", *lines, sep="\n")
     return code
