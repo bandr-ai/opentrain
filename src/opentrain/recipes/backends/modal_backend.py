@@ -541,8 +541,13 @@ class ModalBackend:
                 pass
         fw = framework_of(spec, "modal")
         how = "" if fw == "own" else f"{fw} (default) " if chosen_by_default(spec) else fw + " "
-        job = self.store.new(self.name, spec, detail=f"starting {how}on Modal ({gpus[0]})", gpu=gpus, framework=fw)
-        self.store.spawn("opentrain.recipes.backends.modal_backend", job["job_id"])
+        from opentrain.serve.modal_account import active
+
+        account = active()  # the worker, and each modal command it runs, stays with it through a later switch
+        job = self.store.new(self.name, spec, detail=f"starting {how}on Modal ({gpus[0]})", gpu=gpus, framework=fw,
+                             modal_profile=account)
+        self.store.spawn("opentrain.recipes.backends.modal_backend", job["job_id"],
+                         env={"MODAL_PROFILE": account} if account else None)
         return job["job_id"]
 
     def status(self, job_id: str) -> JobStatus:
@@ -566,7 +571,10 @@ class ModalBackend:
 
     def stop_early(self, job_id: str) -> bool:
         """End at the next step and keep the adapter (the person asked it to stop); False if it could not ask."""
-        return request_stop(job_id)
+        from opentrain.serve.modal_account import using
+
+        with using(self.store.load(job_id).get("modal_profile")):
+            return request_stop(job_id)
 
 
 def job_gpus(spec: TrainSpec, jobs: list[dict[str, Any]] | None = None) -> list[str]:
@@ -678,9 +686,11 @@ def startup_crashes(log: str) -> tuple[int, str]:
 
 
 def _app_log(app_id: str) -> str:
+    from opentrain.serve.modal_account import cli_env
+
     try:
         return subprocess.run([sys.executable, "-m", "modal", "app", "logs", app_id, "--show-container-id",
-                               "-n", "400"], capture_output=True, text=True, timeout=60).stdout
+                               "-n", "400"], capture_output=True, text=True, timeout=60, env=cli_env()).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
 
@@ -1048,12 +1058,13 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0, launch:
         return True
 
     from opentrain.serve.gpus import release_record, remember
+    from opentrain.serve.modal_account import sdk
 
     # Every way out of here stops the app: the stream ending, an error, a cancel, the worker being told to
     # stop (SIGTERM). Only a lost stream hands over to _follow, and the app is stopped when that ends too.
     try:
         try:
-            with modal.enable_output(), mod.app.run(detach=True):
+            with modal.enable_output(), mod.app.run(detach=True, **sdk()):
                 st["app"] = mod.app.app_id
                 remember("modal", "training", st["app"], name="opentrain-train", job_id=jid,
                          state_dir=str(store.root.parent), usd_per_hour=round(st["per_s"] * 3600, 2))
@@ -1219,7 +1230,9 @@ def _follow(store: JobStore, jid: str, st: dict[str, Any], handle, cancelled, ca
     Modal's words."""
     import modal
 
-    d = modal.Dict.from_name("opentrain-events", create_if_missing=True)
+    from opentrain.serve.modal_account import sdk
+
+    d = modal.Dict.from_name("opentrain-events", create_if_missing=True, **sdk())
     last_new, wait, base = time.time(), 5, 5
 
     def drain() -> bool:
@@ -1274,8 +1287,10 @@ def request_stop(job_id: str) -> bool:
     """Ask a running Modal job to end at its next step and save its adapter (see ``EventLog``)."""
     import modal
 
+    from opentrain.serve.modal_account import sdk
+
     try:
-        modal.Dict.from_name("opentrain-events", create_if_missing=True)[f"{job_id}/stop"] = True
+        modal.Dict.from_name("opentrain-events", create_if_missing=True, **sdk())[f"{job_id}/stop"] = True
         return True
     except Exception:  # noqa: BLE001 - offline: the caller falls back to cancelling
         return False
@@ -1523,10 +1538,11 @@ def deploy(base: str, adapters: dict[str, int] | None = None, gpu: str | list[st
            "OPENTRAIN_SERVE_KEY": serving_key(),
            "OT_SERVE_CMD_B64": base64.b64encode(json.dumps(modal_serve_command(base, adapters, gpus)).encode()).decode()}
     from opentrain.kernel.progress import say
+    from opentrain.serve.modal_account import cli_env, sdk
 
     fit = "" if gpu else f" ({serve_fit(base)['note']})"
     say(f"deploying the {base} server on Modal ({' or '.join(gpus)}){fit}; the first time builds its image")
-    p = subprocess.run([sys.executable, "-m", "modal", "deploy", str(APP_FILE)], env=env, capture_output=True,
+    p = subprocess.run([sys.executable, "-m", "modal", "deploy", str(APP_FILE)], env=cli_env(env), capture_output=True,
                        text=True, timeout=1800)
     if p.returncode != 0:
         say(f"modal deploy failed: {(p.stderr or p.stdout).strip()[-300:]}")
@@ -1536,7 +1552,7 @@ def deploy(base: str, adapters: dict[str, int] | None = None, gpu: str | list[st
 
     name = app_name(base)
     try:
-        return modal.Function.from_name(name, "serve").get_web_url().rstrip("/")
+        return modal.Function.from_name(name, "serve", **sdk()).get_web_url().rstrip("/")
     except Exception as exc:  # noqa: BLE001 - the SDK raises several types here
         raise ModalError(f"deployed {name}, but could not read its URL: {exc}") from None
 
@@ -1567,8 +1583,10 @@ def _live_url(base: str) -> str | None:
         from modal.exception import NotFoundError
     except ImportError:
         return "unknown"
+    from opentrain.serve.modal_account import sdk
+
     try:
-        url: str | None = modal.Function.from_name(app_name(base), "serve").get_web_url().rstrip("/")
+        url: str | None = modal.Function.from_name(app_name(base), "serve", **sdk()).get_web_url().rstrip("/")
     except NotFoundError:
         url = None
     except Exception:  # noqa: BLE001 - a network problem is not proof the app is gone
@@ -1598,19 +1616,19 @@ def _retire_containers(base: str, say, *, graceful: bool = True) -> int:
     made. ``graceful``: each finishes the requests it is answering first. Returns how many were asked to stop;
     0 when there were none or Modal could not be asked (the wait then notices a server that answers without
     the new model)."""
+    from opentrain.serve.gpus import _modal
+
     app = app_name(base)
     try:
-        p = subprocess.run([sys.executable, "-m", "modal", "container", "list", "--json"], capture_output=True,
-                           text=True, timeout=60, stdin=subprocess.DEVNULL)
+        p = _modal(["container", "list", "--json"], None, 60)
         rows = json.loads(p.stdout or "[]") if p.returncode == 0 else []
     except (OSError, subprocess.TimeoutExpired, ValueError):
         rows = []
     ids = [r.get("container_id") for r in rows if isinstance(r, dict) and r.get("app_name") == app]
     stopped = 0
     for cid in filter(None, ids):
-        cmd = [sys.executable, "-m", "modal", "container", "stop", "-y", cid] + (["--graceful"] if graceful else [])
         try:
-            q = subprocess.run(cmd, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            q = _modal(["container", "stop", "-y", cid, *(["--graceful"] if graceful else [])], None, 60)
         except (OSError, subprocess.TimeoutExpired):
             continue
         stopped += q.returncode == 0
@@ -1810,12 +1828,14 @@ class ServerLog:
                      "package, so Modal's own state and bills cannot be read either. Install it there "
                      "(pip install modal) and restart the server.")
             return
+        from opentrain.serve.modal_account import cli_env
+
         while not self._stop.is_set():
             try:
                 self._proc = subprocess.Popen([sys.executable, "-u", "-m", "modal", "app", "logs", "-f", "--timestamps",
                                                self.app],
                                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                              env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                                              env=cli_env({**os.environ, "PYTHONUNBUFFERED": "1"}))
             except OSError as exc:
                 self.say(f"cannot read the server's log ({exc}); waiting without it")
                 return
@@ -2060,13 +2080,14 @@ def batch_generate(spec: dict[str, Any], conversations: list[list[dict[str, str]
     if not ok:
         raise ModalError(f"Modal is not set up: {why}")
     from opentrain.serve.gpus import forget, remember
+    from opentrain.serve.modal_account import sdk
 
     gpus = eval_gpus(spec["base"], len(conversations), int(spec.get("max_tokens") or 2048), spec.get("gpus"))
     if gpu_count(gpus) > 1:  # loaded as the server would be: split over the GPUs it needs
         spec = {**spec, "tensor_parallel": gpu_count(gpus)}
     limit = min(24 * 3600, -(-int(timeout_s) // 1800) * 1800)  # whole half hours: the image carries it, keep few
     mod = load_app(OT_MODAL_MODE="eval", OT_EVAL_GPU=json.dumps(gpus), OT_EVAL_TIMEOUT_S=str(limit))
-    with mod.app.run():
+    with mod.app.run(**sdk()):
         app_id = mod.app.app_id
         remember("modal", "eval", app_id, name="opentrain-eval", usd_per_hour=round(rate(gpus) * 3600, 2))
         try:
@@ -2084,8 +2105,10 @@ def average_adapters(jobs: list[str], name: str) -> dict[str, Any]:
     ok, why = configured()
     if not ok:
         raise ModalError(f"Modal is not set up: {why}")
+    from opentrain.serve.modal_account import sdk
+
     mod = load_app(OT_MODAL_MODE="train")
-    with mod.app.run():
+    with mod.app.run(**sdk()):
         return mod.average_adapters.remote(jobs, name, RUNTIME_MAX_RANK)
 
 
@@ -2093,8 +2116,10 @@ def volume_file(path: str) -> bytes | None:
     """A file on the ``opentrain`` volume (``adapters/x/adapter_config.json``), or None when it is not there."""
     import modal
 
+    from opentrain.serve.modal_account import sdk
+
     try:
-        return b"".join(modal.Volume.from_name("opentrain").read_file(path.lstrip("/")))
+        return b"".join(modal.Volume.from_name("opentrain", **sdk()).read_file(path.lstrip("/")))
     except Exception as exc:  # noqa: BLE001 - the SDK raises several types for a missing file
         if "not found" in str(exc).lower() or "no such" in str(exc).lower() or type(exc).__name__ == "NotFoundError":
             return None
