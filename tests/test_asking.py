@@ -247,7 +247,7 @@ def test_a_message_sent_during_a_long_tool_call_reaches_the_agent_now(live, monk
     c.post(f"/api/session/{s['id']}/prompt", {"text": "what is happening?"})
     res = _until(lambda: _SlowTool.seen)[0]
     assert time.time() - t0 < 5  # not after the 30 s call
-    assert "set aside" in res.output.lower() and "what is happening?" in res.output
+    assert "still running" in res.output.lower() and "what is happening?" in res.output
     users = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "user"]
     assert users[-1]["parts"][0]["text"] == "what is happening?"  # shown in the chat, and handed over only once
     assert users[-1].get("answered_in_turn")
