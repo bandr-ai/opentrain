@@ -17,7 +17,11 @@ from opentrain.kernel import autonomy, worklist
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setattr("opentrain.kernel.loop.Runner.DEADLINE_EVERY", 3600.0)  # the watch runs when a test says so
+
+    async def no_watch(runner):
+        """The watch runs when a test says so: its first round, at the server's start, could land inside a test."""
+
+    monkeypatch.setattr("opentrain.kernel.loop.Runner._watch_deadlines", no_watch)
 
 
 RECIPE = {"id": "r", "training": {"method": "sft"}, "options": [{"choice": "data", "values": ["a", "b"]}]}
