@@ -60,6 +60,10 @@ says so here.
   for no step, and the agent stops being asked.
 - A subagent's jobs show in the chat that started it, and a step that failed several times shows its latest failure.
 
+### Research and brainstorming show in Live
+- After reading sources or comparing directions, the agent keeps one Live page with what it found, the options side by
+  side, what is still open and its sources. Before, it did so only when asked, and Live stayed away.
+
 ### Live is right even when the agent writes nothing
 - What Live says about the work (what runs, what failed, how each job ended) comes from OpenTrain's own records, in
   an order the app decides. Before, any page saved to Live took the main place: filing the recipe again hid the notes.
