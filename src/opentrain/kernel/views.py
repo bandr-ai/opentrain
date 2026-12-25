@@ -9,6 +9,8 @@ joins points that do not follow each other: a line breaks where the job, the sta
 
 from __future__ import annotations
 
+import bisect
+import logging
 import math
 import re
 import time
@@ -20,9 +22,10 @@ from opentrain.kernel.tool import ToolError
 
 KINDS = ("line", "area", "points", "bars", "spread", "histogram", "table")
 AGGS = ("mean", "median", "sum", "min", "max", "count", "last")
-BUILT_IN = ("t", "at", "n", "start", "job")
 VIEWS_MAX, LAYERS_MAX, SERIES_MAX, PANELS_MAX = 12, 8, 24, 12
+PIECES_MAX = 300  # stretches of broken line drawn on one panel
 POINTS_MAX = 3000  # drawn per graph; every row stays in the job's rows
+COLOURS_MAX = 7  # series told apart by a colour of their own; later ones are grey unless the agent gives one
 TABLE_MAX = 200
 CATS_MAX = 60
 
@@ -119,6 +122,10 @@ def check(views: Any, known: Any = None) -> list[dict[str, Any]]:
             r = view.get(k)
             if r is not None and not (len(r) == 2 and r[0] < r[1]):
                 raise ToolError(f"{at}: {k} is [low, high]")
+            if r is not None and view.get(k.replace("range", "log")) and r[0] <= 0:
+                raise ToolError(f"{at}: {k} starts at {r[0]:g}, which has no place on a log scale")
+        if view.get("stack") and (view.get("y_log") or not kinds & {"bars"}):
+            raise ToolError(f"{at}: stack puts bars on top of each other, on a scale that is not log")
         for name, colour in (view.get("colors") or {}).items():
             if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(colour)):
                 raise ToolError(f"{at}: colors.{name} is \"#rrggbb\"")
@@ -138,17 +145,25 @@ def fields_in(view: dict[str, Any]) -> list[str]:
 
 # ------------------------------------------------------------------------------------------------ the rows
 
-def rows_for(project: Any, job: dict[str, Any], others: list[str] | None = None) -> list[dict[str, Any]]:
-    """The job's rows as flat fields, after those of the ``others`` it is drawn with, oldest job first. The fields
-    OpenTrain adds never replace one the script printed."""
-    jobs = [j for o in dict.fromkeys(others or []) if o != job["id"] and (j := project.store.get("job", o))]
+def _joined(project: Any, job: dict[str, Any], others: list[str]) -> dict[str, tuple[str, dict[str, Any]]]:
+    """The jobs a graph draws, oldest first and the job itself last, each with its own name: reruns often keep their
+    title."""
+    jobs = [j for o in dict.fromkeys(others) if o != job["id"] and (j := project.store.get("job", o))]
     jobs.sort(key=lambda j: (j.get("time") or {}).get("created") or 0)
-    out = []
+    out: dict[str, tuple[str, dict[str, Any]]] = {}
     titles: dict[str, int] = {}
     for j in [*jobs, job]:
         title = str(j.get("title") or j["id"])
         titles[title] = titles.get(title, 0) + 1
-        name = title if titles[title] == 1 else f"{title} ({titles[title]})"  # reruns often keep their title
+        out[j["id"]] = (title if titles[title] == 1 else f"{title} ({titles[title]})", j)
+    return out
+
+
+def rows_for(project: Any, jobs: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """The rows of the jobs (name, job) as flat fields. The fields OpenTrain adds never replace one the script
+    printed."""
+    out = []
+    for name, j in jobs:
         for n, r in enumerate(rowlog.of_job(Path(project.state) / "jobs", j), 1):
             f = r["f"]
             out.append({"t": r.get("t"), "at": r.get("at"), "n": n, "start": r.get("start", 1), "job": name, **f,
@@ -156,7 +171,9 @@ def rows_for(project: Any, job: dict[str, Any], others: list[str] | None = None)
     return out
 
 
-_LEAD = re.compile(r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(?:%|[A-Za-z/]{1,8})$")
+_LEAD = re.compile(r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(%|[A-Za-z/]{1,8})?$")
+_NO_NUMBER = {"", "nan", "inf", "+inf", "-inf", "infinity", "-infinity", "none", "null"}
+"""How a script prints a number it did not have."""
 
 
 def number(v: Any) -> float | None:
@@ -170,7 +187,7 @@ def number(v: Any) -> float | None:
 
 
 def say(v: Any) -> str:
-    return f"{v:g}" if isinstance(v, float) else str(v)
+    return f"{v:.15g}" if isinstance(v, float) else rowlog.say_bool(v) if isinstance(v, bool) else str(v)
 
 
 def _keep(row: dict[str, Any], where: dict[str, Any] | None) -> bool:
@@ -229,7 +246,8 @@ def ticks(lo: float, hi: float, n: int = 5) -> list[float]:
     f = raw / mag
     step = (1 if f < 1.5 else 2 if f < 3 else 5 if f < 7 else 10) * mag
     first, last = math.floor(lo / step + 1e-9), math.ceil(hi / step - 1e-9)
-    return [round(i * step, 12) for i in range(first, max(last, first + 1) + 1)]
+    places = max(0, 2 - math.floor(math.log10(step)))
+    return [round(i * step, places) for i in range(first, max(last, first + 1) + 1)]
 
 
 class _Panel:
@@ -240,6 +258,7 @@ class _Panel:
         self.facts: list[str] = []
         self.series: list[dict[str, Any]] = []
         self.used: dict[int, dict[str, Any]] = {}
+        self.coloured: set[str] = set()  # the names in `colors` a series goes by
 
     def place(self, row: dict[str, Any], field: str | None) -> float | None:
         if self.x is None:
@@ -262,7 +281,10 @@ class _Panel:
             for g, got in groups.items():
                 label = la.get("label") or ""
                 name = " · ".join(x for x in (label, g, (y or "count") if len(ys) > 1 or not (g or label) else "") if x)
-                s = {"name": name, "group": (g if len(ys) == 1 else "") or name, "kind": la["kind"],
+                given = self.view.get("colors") or {}
+                hue = next((given[k] for k in (name, g, label, y) if k in given), None)
+                self.coloured |= {k for k in (name, g, label, y) if k in given}
+                s = {"name": name, "group": (g if len(ys) == 1 else "") or name, "kind": la["kind"], "hue": hue,
                      "layer": li, "y": y or "count", "axis": la.get("axis") or "left"}
                 getattr(self, "_" + ("line" if la["kind"] in ("line", "area", "points") else la["kind"]))(s, la, y, got)
 
@@ -331,9 +353,8 @@ class _Panel:
         boxes = []
         for x, got in sorted(at.items()):
             vs = sorted(v for v, _ in got)
-            step = max(1, len(got) // 150)
             boxes.append({"x": x, "n": len(vs), "lo": vs[0], "q1": _q(vs, 0.25), "mid": _q(vs, 0.5),
-                          "q3": _q(vs, 0.75), "hi": vs[-1], "pts": [[v, self.ref(r)] for v, r in got[::step]]})
+                          "q3": _q(vs, 0.75), "hi": vs[-1], "pts": [[v, self.ref(r)] for v, r in got]})
         self.series.append({**s, "n": sum(b["n"] for b in boxes), "boxes": boxes})
 
     def _histogram(self, s: dict[str, Any], la: dict[str, Any], y: str, rows: list[dict[str, Any]]) -> None:
@@ -354,47 +375,77 @@ class _Panel:
             if bins and "values" in s:
                 counts = [0] * (len(bins) - 1)
                 for y in s.pop("values"):
-                    i = min(len(counts) - 1, max(0, int((y - bins[0]) / (bins[1] - bins[0]))))
-                    counts[i] += 1
+                    counts[min(len(counts) - 1, max(0, bisect.bisect_right(bins, y) - 1))] += 1
                 s["bins"] = [[bins[i], bins[i + 1], c] for i, c in enumerate(counts)]
         if len(self.series) > SERIES_MAX:
             self.facts.append(f"{SERIES_MAX} of its {len(self.series)} series are drawn")
             self.series = self.series[:SERIES_MAX]
-        room = max(40, POINTS_MAX // max(1, sum(len(s.get("segs") or []) for s in self.series)))
-        for s in self.series:
+        boxes = [b for s in self.series for b in s.get("boxes") or []]
+        for b in boxes:  # its box and whiskers are of every row; the dots over them of an even part
+            b["pts"] = b["pts"][::max(1, math.ceil(len(b["pts"]) / max(1, min(150, POINTS_MAX // len(boxes)))))]
+        lines = [s for s in self.series if "segs" in s]
+        pieces = sum(len(s["segs"]) for s in lines)
+        if pieces > PIECES_MAX:
+            self.facts.append(f"the lines are broken into {pieces} pieces; {PIECES_MAX} are drawn")
+            every = pieces / PIECES_MAX
+            for s in lines:
+                spots = sorted({int(i * every) for i in range(math.ceil(len(s["segs"]) / every))})
+                for k in ("segs", "raw"):
+                    if k in s:
+                        s[k] = [s[k][i] for i in spots]
+        room = max(4, POINTS_MAX // max(1, sum(len(s["segs"]) for s in lines)))
+        for s in lines:
+            had = sum(map(len, s["segs"]))
             for k in ("segs", "raw"):
                 if k in s:
-                    s[k] = [seg[::max(1, math.ceil(len(seg) / room))] if s["kind"] == "points" else _thin(seg, room)
-                            for seg in s[k]]
+                    s[k] = [_thin(seg, room) for seg in s[k]]
+            if s["kind"] == "points" and (left := sum(map(len, s["segs"]))) < had:
+                self.facts.append(f"\"{s['name']}\": {left} of {had} points are drawn, the highest and lowest kept")
         return {"title": v.get("title") or "", "series": self.series}
 
 
 def _text_x(view: dict[str, Any], layers: list[dict[str, Any]], sources: list[list[dict[str, Any]]],
             facts: list[str]) -> list[str] | None:
     """The places of a text x, in order; None when x is a scale of numbers. Bars and spreads stand on places
-    whatever their x is; lines and points only when one of its values is no number."""
+    whatever their x is; lines and points only when one of its values is text (a number the script did not have,
+    ``nan``, is no text: that row has no place)."""
     vals: list[Any] = []
-    totals: dict[str, float] = {}
+    tall: dict[str, dict[str, list[float]]] = {}  # what stands on each place, by colour
     placed = any(la["kind"] in ("bars", "spread") for la in layers)
     for la, rows in zip(layers, sources):
         for r in rows:
             v = r.get(la["x"]) if la.get("x") else ""
-            if v is None:
+            if v is None or (isinstance(v, str) and la.get("x") and v.strip().lower() in _NO_NUMBER):
                 continue
             vals.append(v)
             y = names(la.get("y"))
-            totals[say(v)] = totals.get(say(v), 0.0) + ((number(r.get(y[0])) or 0.0) if y else 1.0)
-    numeric = all(isinstance(v, (int, float)) for v in vals)
+            if la is layers[0] and (at := number(r.get(y[0])) if y else 1.0) is not None:
+                tall.setdefault(say(v), {}).setdefault(say(r.get(la.get("color_by"))), []).append(at)
+    text = [v for v in vals if isinstance(v, str)]
+    numeric = not text
     if not vals or (numeric and not placed):
         return None
+    if text and not placed and len(text) < len(vals):
+        facts.append(f"`{layers[0].get('x')}` is text on {len(text)} of {len(vals)} rows (\"{text[0][:40]}\"), so its "
+                     "values stand side by side and not on a scale")
     cats = list(dict.fromkeys(say(v) for v in (sorted(vals) if numeric else vals)))
     if view.get("sort") == "name":
         cats.sort()
     elif view.get("sort") == "value":
-        cats.sort(key=lambda c: -totals[c])
+        how = layers[0].get("agg") or ("count" if not names(layers[0].get("y")) else
+                                       "median" if layers[0]["kind"] == "spread" else "mean")
+
+        def height(c: str) -> float:
+            by = tall.get(c) or {}
+            if view.get("stack"):
+                return sum(_agg(how, vs) for vs in by.values())
+            return _agg(how, [v for vs in by.values() for v in vs]) if by else -math.inf
+
+        cats.sort(key=lambda c: -height(c))
     if len(cats) > CATS_MAX:
-        facts.append(f"x has {len(cats)} different values; the first {CATS_MAX} are drawn")
-        cats = cats[:CATS_MAX]
+        newest = numeric and view.get("sort") is None  # a count that goes on: its newest end is what is watched
+        facts.append(f"x has {len(cats)} different values; the {'last' if newest else 'first'} {CATS_MAX} are drawn")
+        cats = cats[-CATS_MAX:] if newest else cats[:CATS_MAX]
     return cats
 
 
@@ -413,6 +464,10 @@ def _field_facts(view: dict[str, Any], rows: list[dict[str, Any]], printed: list
             if len(nums) < len(have):
                 bad = next(v for v in have if number(v) is None)
                 out.append(f"`{f}` is not a number on {len(have) - len(nums)} of {len(have)} rows (\"{str(bad)[:40]}\")")
+            units = {m.group(2) or "" for v in have if isinstance(v, str) and (m := _LEAD.match(v))}
+            if len(units | {"" for v in have if not isinstance(v, str)}) > 1:
+                out.append(f"`{f}` is printed in different units ({', '.join(sorted(u or 'none' for u in units))}): "
+                           "its numbers are drawn as printed, not converted")
             if len(nums) > 1 and len(set(nums)) == 1:
                 out.append(f"all {len(nums)} values of `{f}` are {nums[0]:g}")
     return out
@@ -429,7 +484,8 @@ def _range(view: dict[str, Any], panels: list[dict[str, Any]], axis: str) -> lis
                 continue
             zero = zero or s["kind"] in ("bars", "area", "histogram")
             vals += [q[1] for k in ("segs", "raw") for seg in s.get(k) or [] for q in seg]
-            vals += [v for b in s.get("boxes") or [] for v in (b["lo"], b["hi"])]
+            vals += [v for b in s.get("boxes") or [] for v in (b["lo"], b["q1"], b["mid"], b["q3"], b["hi"],
+                                                              *(q[0] for q in b["pts"]))]
             for x, v in [(b[0], b[1]) for b in s.get("bars") or []] + [(b[0], b[2]) for b in s.get("bins") or []]:
                 tops[(x, v < 0)] = tops.get((x, v < 0), 0.0) + v if view.get("stack") else v
                 vals.append(tops[(x, v < 0)])
@@ -442,7 +498,12 @@ def _range(view: dict[str, Any], panels: list[dict[str, Any]], axis: str) -> lis
     lo, hi = min(vals), max(vals)
     if view.get("y_log") and axis == "left":
         vals = [v for v in vals if v > 0]
-        return [min(vals), max(vals) if max(vals) > min(vals) else min(vals) * 10] if vals else None
+        if not vals:
+            return None
+        lo, hi = min(vals), max(vals)
+        if zero or lo == hi:  # a bar stands on the power of ten below the lowest
+            lo = 10 ** (math.ceil(math.log10(lo)) - 1)
+        return [lo, hi]
     if zero:
         lo, hi = min(0.0, lo), max(0.0, hi)
     pad = (hi - lo or abs(hi) or 1) * 0.06
@@ -451,11 +512,18 @@ def _range(view: dict[str, Any], panels: list[dict[str, Any]], axis: str) -> lis
 
 def draw(project: Any, job: dict[str, Any], view: dict[str, Any], printed: list[str]) -> dict[str, Any]:
     """One graph on the rows there are now: its panels, axes, the rows its marks stand for, and its facts."""
-    head = {k: view[k] for k in ("title", "note", "wide", "open", "colors", "stack") if view.get(k) is not None}
+    head = {k: view[k] for k in ("title", "note", "wide", "open", "stack") if view.get(k) is not None}
     if view.get("kind") == "none":
         return {**head, "kind": "none", "panels": [], "facts": []}
     layers = layers_of(view)
-    per_layer = [rows_for(project, job, la.get("jobs")) for la in layers]
+    joined = _joined(project, job, [o for la in layers for o in la.get("jobs") or []])
+    per_layer = [rows_for(project, [joined[o] for o in joined if o == job["id"] or o in (la.get("jobs") or [])])
+                 for la in layers]
+    wheres = [la.get("where") or {} for la in layers]
+    for la in layers:  # two layers of the same number on different rows: each is named by its rows
+        if not la.get("label") and la.get("where") and any(w != la["where"] for w in wheres):
+            la["label"] = ", ".join(f"{k} {'/'.join(say(x) for x in (v if isinstance(v, list) else [v]))}"
+                                    for k, v in la["where"].items())
     sources = [[r for r in rows if _keep(r, la.get("where"))] for la, rows in zip(layers, per_layer)]
     everything = max(per_layer, key=len)
     facts = _field_facts(view, everything, printed) if everything else ["no row has been printed yet"]
@@ -496,6 +564,9 @@ def draw(project: Any, job: dict[str, Any], view: dict[str, Any], printed: list[
         panels.append({**p.finish(bins), "title": part or ""})
         facts += [f"{part}: {f}" if part else f for f in p.facts]
         used.update(p.used)
+    if unused := [k for k in view.get("colors") or {} if not any(k in p.coloured for _, p in made)]:
+        facts.append(f"colors: no series is called {', '.join(unused)} (series: "
+                     + ", ".join(list(dict.fromkeys(s["name"] for p in panels for s in p["series"]))[:8]) + ")")
     order = {k: i for i, k in enumerate(dict.fromkeys(s["group"] for p in panels for s in p["series"]))}
     refs: dict[int, int] = {}
     kept: list[dict[str, Any]] = []
@@ -503,12 +574,15 @@ def draw(project: Any, job: dict[str, Any], view: dict[str, Any], printed: list[
     def ref(key: int) -> int:
         if key not in refs:
             refs[key] = len(kept)
-            kept.append({k: v for k, v in used[key].items() if not k.startswith("_") and k != "at"})
+            kept.append({k: v[:160] if isinstance(v, str) else v for k, v in list(used[key].items())[:24]
+                         if not k.startswith("_") and k != "at"})
         return refs[key]
 
+    grey = False
     for p in panels:
         for s in p["series"]:
             s["color"] = order[s.pop("group")]
+            grey |= s["color"] >= COLOURS_MAX and not s["hue"]
             s["segs"] = [[[*q[:2], *([ref(q[2])] if len(q) > 2 else [])] for q in seg] for seg in s["segs"]] \
                 if "segs" in s else None
             s["raw"] = [[q[:2] for q in seg] for seg in s["raw"]] if "raw" in s else None
@@ -517,16 +591,24 @@ def draw(project: Any, job: dict[str, Any], view: dict[str, Any], printed: list[
             for box in s.get("boxes") or []:
                 box["pts"] = [[v, ref(k)] for v, k in box["pts"]]
         p["series"] = [{k: v for k, v in s.items() if v is not None} for s in p["series"]]
-    if view.get("y_log") and any(q[1] <= 0 for p in panels for s in p["series"] for seg in s.get("segs") or []
-                                 for q in seg):
+    if grey:
+        facts.append(f"the series after the first {COLOURS_MAX} are all grey: colors or split_by tells them apart")
+    drawn = [s for p in panels for s in p["series"]]
+    points = [q for s in drawn for seg in s.get("segs") or [] for q in seg]
+    x_log = bool(view.get("x_log")) and cats is None and not bins
+    xs = [q[0] for q in points if q[0] > 0 or not x_log]
+    if view.get("y_log") and any(v <= 0 for v in [*(q[1] for q in points), *(b[1] for s in drawn for b in s.get("bars") or []),
+                                                  *(b["lo"] for s in drawn for b in s.get("boxes") or [])]):
         facts.append("values at or below 0 have no place on a log scale and are left out")
-    xs = [q[0] for p in panels for s in p["series"] for seg in s.get("segs") or [] for q in seg]
+    if x_log and len(xs) < len(points):
+        facts.append(f"`{layers[0]['x']}` at or below 0 has no place on a log scale: {len(points) - len(xs)} points "
+                     "are left out")
     span = [bins[0], bins[-1]] if bins else [min(xs), max(xs)] if xs else None
     fx, fy = names(layers[0].get("x")), names(layers[0].get("y"))
     left = list(dict.fromkeys(y for la in layers if la.get("axis") != "right" for y in names(la.get("y"))))
     right = list(dict.fromkeys(y for la in layers if la.get("axis") == "right" for y in names(la.get("y"))))
     x = {"label": view.get("x_label") or (", ".join(fy) if bins else fx[0] if fx else ""),
-         "cats": cats, "range": view.get("x_range") or span, "log": bool(view.get("x_log")) and cats is None}
+         "cats": cats, "range": view.get("x_range") or span, "log": x_log}
     y_ax = {"label": view.get("y_label") or ("rows" if bins or not left else ", ".join(left)),
             "range": _range(view, panels, "left"), "log": bool(view.get("y_log"))}
     y2 = {"label": view.get("y2_label") or ", ".join(right), "range": _range(view, panels, "right"), "log": False}
@@ -541,18 +623,27 @@ def draw(project: Any, job: dict[str, Any], view: dict[str, Any], printed: list[
 
 def resolve(project: Any, job: dict[str, Any], views: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Every graph of the job, drawn on its rows as they are now."""
-    rows = rows_for(project, job)
-    printed = list(dict.fromkeys(k for r in rows for k in r if k not in BUILT_IN and k != "_from"))
-    views = views if views is not None else job.get("views") or []
-    return {"rows": len(rows), "start": max((r["start"] for r in rows if isinstance(r["start"], int)), default=1),
-            "graphs": [draw(project, job, v, printed) for v in views]}
+    rows = rowlog.of_job(Path(project.state) / "jobs", job)
+    printed = list(dict.fromkeys(k for r in rows for k in r["f"]))
+    out = []
+    for v in views if views is not None else job.get("views") or []:
+        try:
+            out.append(draw(project, job, v, printed))
+        except Exception as exc:  # noqa: BLE001 - one graph that cannot be worked out never takes the others along
+            logging.getLogger("opentrain").warning("could not work out a graph of %s", job["id"], exc_info=True)
+            said = f"this graph could not be worked out from its rows ({type(exc).__name__}: {str(exc)[:160]})"
+            axis = {"label": "", "range": None, "log": False}
+            out.append({"title": v.get("title"), "note": said[0].upper() + said[1:], "kind": "graph", "facts": [said],
+                        "panels": [{"title": "", "series": []}], "x": {**axis, "cats": None}, "y": axis, "y2": None,
+                        "marks": [], "rows": [], "n": len(rows)})
+    return {"rows": len(rows), "start": max((r.get("start", 1) for r in rows), default=1), "graphs": out}
 
 
 def fields(project: Any, job: dict[str, Any]) -> dict[str, str]:
     """Each field the job printed, in a few words: how many rows have it, and its values or its range."""
-    rows = rows_for(project, job)
+    rows = [r["f"] for r in rowlog.of_job(Path(project.state) / "jobs", job)]
     out: dict[str, str] = {}
-    for f in dict.fromkeys(k for r in rows for k in r if k not in BUILT_IN and k != "_from"):
+    for f in dict.fromkeys(k for r in rows for k in r):
         have = [r[f] for r in rows if r.get(f) is not None]
         if all(isinstance(v, (int, float)) for v in have):
             what = f"{min(have):g} to {max(have):g}, latest {have[-1]:g}"
@@ -624,8 +715,6 @@ class Looks:
         try:
             self._tick(now)
         except Exception:  # noqa: BLE001 - the agent sees its graph at the job's end either way
-            import logging
-
             logging.getLogger("opentrain").warning("could not show job %s's graphs", self.job.job_id, exc_info=True)
 
     def _tick(self, now: float) -> None:

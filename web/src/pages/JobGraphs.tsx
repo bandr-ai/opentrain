@@ -9,20 +9,20 @@ import { niceTicks } from "./charts";
 
 type XY = [number, number, number?];
 type Box = { x: number; n: number; lo: number; q1: number; mid: number; q3: number; hi: number; pts: [number, number][] };
-type Series = { name: string; kind: "line" | "area" | "points" | "bars" | "spread" | "histogram"; axis: "left" | "right"; color: number; n: number;
+type Series = { name: string; kind: "line" | "area" | "points" | "bars" | "spread" | "histogram"; axis: "left" | "right"; color: number; hue?: string; n: number;
   last?: number; segs?: XY[][]; raw?: XY[][]; bars?: [number, number, number, number?][]; bins?: [number, number, number][]; boxes?: Box[] };
 type Panel = { title: string; series: Series[] };
 type AxisSpec = { label: string; range: [number, number] | null; log: boolean };
 type Cell = string | number | null;
 export type Graph = {
-  kind: "graph" | "table" | "none"; title?: string; note?: string; wide?: boolean; open?: string; stack?: boolean; colors?: Record<string, string>;
+  kind: "graph" | "table" | "none"; title?: string; note?: string; wide?: boolean; open?: string; stack?: boolean;
   panels: Panel[]; facts: string[]; x: AxisSpec & { cats: string[] | null }; y: AxisSpec; y2: AxisSpec | null;
   marks: { x?: number; y?: number; label?: string }[]; rows: Record<string, Cell>[]; columns?: string[]; cells?: Cell[][];
 };
 type Drawn = { rows: number; start: number; graphs: Graph[] };
 
 const HUES = 7;
-const hue = (g: Graph, s: Series) => g.colors?.[s.name] || (s.color < HUES ? `var(--s${s.color + 1})` : "var(--faint)");
+const hue = (s: Series) => s.hue || (s.color < HUES ? `var(--s${s.color + 1})` : "var(--faint)");
 
 /** A number as an axis or a readout says it. `t` is seconds into the job and `at` the clock. */
 function say(v: Cell | undefined, field = ""): string {
@@ -67,7 +67,7 @@ export function GraphView({ g }: { g: Graph }) {
           {names.map((s) => (
             <button key={s.name} type="button" className={dim(s) ? "off" : ""} aria-pressed={picked === s.name}
               onClick={() => setOnly(picked === s.name ? null : s.name)}>
-              <i style={{ background: hue(g, s) }} />{s.name}{s.last !== undefined && s.kind === "line" && <b>{say(s.last)}</b>}
+              <i style={{ background: hue(s) }} />{s.name}{s.last !== undefined && s.kind === "line" && <b>{say(s.last)}</b>}
             </button>
           ))}
         </div>
@@ -149,7 +149,7 @@ function PanelView({ g, p, dim }: { g: Graph; p: Panel; dim: (s: Series) => bool
       .slice(0, 12).map(([k, v]) => [k, say(v, k)]));
   const path = (pts: [number, number][]) => pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("");
   if (w > 0 && !empty) for (const [si, s] of p.series.entries()) {
-    const color = hue(g, s), Y = Yof(s), off = dim(s), key = `${si}`;
+    const color = hue(s), Y = Yof(s), off = dim(s), key = `${si}`;
     const place = (q: XY) => { const x = X(q[0]), y = Y(q[1]); return x === null || y === null ? null : [x, y] as [number, number]; };
     const add = (h: Hit) => { if (!off) hits.push(h); };
     const out: ReactNode[] = [];

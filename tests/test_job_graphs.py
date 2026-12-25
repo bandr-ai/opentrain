@@ -186,6 +186,114 @@ def test_a_trainers_own_log_lines_are_rows_once(env):
         {"step": 1, "loss": 0.9}, {"step": 2, "loss": 0.8}, {"step": 3, "loss": 0.7}, {"metric": "dev_acc", "value": 0.7}]
 
 
+def _metric(*rows_):
+    return ["OPENTRAIN_METRIC " + " ".join(f"{k}={v}" for k, v in r.items()) for r in rows_]
+
+
+def test_an_odd_value_costs_its_row_at_most_and_a_key_is_never_kept(env):
+    key = "hf_" + "a1B2" * 9
+    jid, _ = _printed(env, ['OPENTRAIN_METRIC {"step": 1, "out": "\\ud83d"}', 'OPENTRAIN_METRIC {"a": ' + "9" * 400 + "}",
+                            f"OPENTRAIN_METRIC step=2 said={key} v=2", "OPENTRAIN_METRIC loss=0.4,step=3,lr=1e-4"])
+    got = [r["f"] for r in rows.read(env.jobs.dir, jid)]
+    assert got[0] == {"step": 1, "out": "?"} and len(got) == 4
+    assert got[3] == {"loss": 0.4, "step": 3, "lr": 1e-4}
+    assert key not in json.dumps(env.jobs.get(jid)) and key not in json.dumps(got)
+
+
+def test_a_graph_that_cannot_be_worked_out_says_so_and_leaves_the_others(env, monkeypatch):
+    jid, _ = _printed(env, _metric({"a": 1, "b": 2}))
+    draw = views.draw
+    monkeypatch.setattr(views, "draw", lambda p, j, v, f: 1 / 0 if v.get("title") == "bad" else draw(p, j, v, f))
+    bad, good = _drawn(env, jid, {"kind": "points", "x": "a", "y": "b", "title": "bad"}, {"kind": "points", "x": "a", "y": "b"})
+    assert "could not be worked out" in bad["note"] and good["panels"][0]["series"]
+    assert views.picture(env.project, env.jobs.get(jid), {"graphs": [bad, good]})
+
+
+def test_a_number_the_script_did_not_have_leaves_the_scale_a_scale(env):
+    jid, _ = _printed(env, _metric(*({"step": i or "nan", "y": i} for i in range(200))))
+    g = _drawn(env, jid, {"kind": "line", "x": "step", "y": "y"})[0]
+    assert g["x"]["cats"] is None and g["panels"][0]["series"][0]["n"] == 199
+
+
+def test_a_histogram_counts_a_value_on_an_edge_in_the_bin_that_starts_there(env):
+    jid, _ = _printed(env, _metric(*({"v": i / 10} for i in range(11) for _ in range(10)), {"v": 2}))
+    bins = _drawn(env, jid, {"kind": "histogram", "y": "v"})[0]["panels"][0]["series"][0]["bins"]
+    assert [n for a, _, n in bins if a <= 1] == [10] * 11
+    tiny, _ = _printed(env, _metric(*({"v": i * 1e-14} for i in range(1, 9))))
+    assert sum(b[2] for b in _drawn(env, tiny, {"kind": "histogram", "y": "v"})[0]["panels"][0]["series"][0]["bins"]) == 8
+
+
+def test_a_log_scale_says_what_it_leaves_out_and_shows_the_rest(env):
+    jid, _ = _printed(env, _metric(*({"m": "a", "step": i, "y": v} for i, v in enumerate((0, 1, 5, 9)))))
+    line = _drawn(env, jid, {"kind": "line", "x": "step", "y": "y", "x_log": True})[0]
+    assert line["x"]["range"] == [1, 3] and any("1 points are left out" in f for f in line["facts"])
+    box, bars = _drawn(env, jid, {"kind": "spread", "x": "m", "y": "y", "y_log": True},
+                       {"kind": "bars", "x": "step", "y": "y", "y_log": True})
+    assert box["y"]["range"][0] <= 1 and bars["y"]["range"][0] < 1
+    assert all(any("left out" in f for f in g["facts"]) for g in (box, bars))
+
+
+def test_bars_sort_by_what_they_show_and_the_newest_steps_stay(env):
+    jid, _ = _printed(env, _metric(*({"m": "a", "v": 0.1} for _ in range(10)), {"m": "b", "v": 0.9}))
+    assert _drawn(env, jid, {"kind": "bars", "x": "m", "y": "v", "agg": "mean", "sort": "value"})[0]["x"]["cats"] == ["b", "a"]
+    jid, _ = _printed(env, _metric(*({"step": i, "v": i} for i in range(100))))
+    assert _drawn(env, jid, {"kind": "bars", "x": "step", "y": "v"})[0]["x"]["cats"][-1] == "99"
+
+
+def test_two_layers_of_one_number_on_other_rows_are_two_series_and_colours_go_by_value(env):
+    jid, _ = _printed(env, _metric(*({"step": i, "wer": i, "cer": 1, "model": m} for m in "xy" for i in range(3))))
+    a, b = _drawn(env, jid, {"kind": "line", "x": "step", "y": "wer",
+                             "layers": [{"where": {"model": "x"}}, {"where": {"model": "y"}}]},
+                  {"kind": "line", "x": "step", "y": ["wer", "cer"], "color_by": "model", "colors": {"x": "#112233", "z": "#112233"}})
+    assert {(s["name"], s["color"]) for s in a["panels"][0]["series"]} == {("model x", 0), ("model y", 1)}
+    assert sum(s.get("hue") == "#112233" for s in b["panels"][0]["series"]) == 2 and any("called z" in f for f in b["facts"])
+
+
+def test_different_units_are_said(env):
+    jid, _ = _printed(env, _metric({"i": 1, "s": "900ms"}, {"i": 2, "s": "1.2s"}))
+    assert any("different units (ms, s)" in f for f in _drawn(env, jid, {"kind": "points", "x": "i", "y": "s"})[0]["facts"])
+
+
+def test_what_goes_to_the_browser_stays_small(env):
+    jid, _ = _printed(env, [])
+    for i in range(12000):
+        rows.append(env.jobs.dir, jid, {"x": (i * 7919) % 12000, "y": i, "b": i % 60, "m": i % 24, "t": "z" * 300})
+    line, spread, points = _drawn(env, jid, {"kind": "line", "x": "x", "y": "y"},
+                                  {"kind": "spread", "x": "b", "y": "y", "color_by": "m"}, {"kind": "points", "x": "x", "y": "y"})
+    assert all(len(json.dumps(g)) < 2_500_000 for g in (line, spread, points))
+    assert any("pieces" in f for f in line["facts"]) and any("of 12000 points" in f for f in points["facts"])
+
+
+def test_a_line_read_twice_is_one_row(env):
+    """`| tee` with that file as log_path, and a server that reads again a little of what the last one had read."""
+    lines = _metric(*({"step": i} for i in range(6)))
+    jid, prog = _printed(env, lines[:2])
+    env.jobs.store.update("job", jid, prog.reached(10))
+    for text in lines[2:4]:
+        prog.line(text)
+    again = _Progress(JobContext(env.jobs, jid), Path(env.project.directory), None, None, None).follow()
+    again.rows.reread()
+    for text in lines[2:]:
+        again.line(text)
+    assert [r["f"]["step"] for r in rows.read(env.jobs.dir, jid)] == [0, 1, 2, 3, 4, 5]
+    other, prog = _printed(env, [])
+    prog.has_log = True
+    for at, text in enumerate(lines):
+        prog.line(text, from_log=at % 2 == 0)
+        prog.line(text, from_log=at % 2 == 1)
+    assert [r["f"]["step"] for r in rows.read(env.jobs.dir, other)] == [0, 1, 2, 3, 4, 5]
+
+
+def test_a_phase_that_comes_back_goes_on_or_starts_a_new_count(env):
+    def run(phase, steps, total):
+        return [f"OPENTRAIN_METRIC phase={phase} step={i} total={total}" for i in steps]
+
+    jid, _ = _printed(env, [*run("train", range(1, 4), 5), *run("eval", (1, 2), 2), *run("train", (4,), 5)])
+    assert env.jobs.get(jid)["progress"] == 0.8
+    jid, _ = _printed(env, [*run("train", range(1, 6), 5), *run("eval", (1, 2), 2), *run("train", range(1, 6), 5)])
+    assert env.jobs.get(jid).get("progress") is None and "count 2" in env.jobs.get(jid)["detail"]
+
+
 def test_a_launch_says_what_the_person_sees_and_its_end_shows_it(env):
     view = [{"kind": "bars", "title": "Which model is faster?", "x": "model", "y": "secs"}]
     jid = job_command(env.ctx, title="bench", view=view,

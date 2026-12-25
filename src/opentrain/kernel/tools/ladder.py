@@ -80,7 +80,7 @@ def _train_settings(s: dict[str, Any] | None) -> dict[str, Any]:
 ON_NO_GAIN = ("stop", "continue")
 CUSTOM = "custom"
 COMMAND_ARGS = ("workdir", "cost_usd", "usd_per_hour", "cost_source", "expected_minutes", "timeout_minutes",
-                "progress_regex", "progress_files", "total", "log_path", "cancel_command", "cost_command", "method")
+                "progress_regex", "progress_files", "total", "log_path", "cancel_command", "cost_command", "method", "view")
 """What ``settings.custom`` passes on to the command job (``run command``) besides its command."""
 
 
@@ -93,6 +93,7 @@ def _custom_settings(ctx: ToolContext, s: dict[str, Any] | None, how: str) -> di
     """The custom rung's ``{command, weights, ...}``: what runs the design's ``how``, and where its weights land;
     checked whole, as its command job and its registration will check them."""
     from opentrain.evals.registry import RegistryError, check_outside
+    from opentrain.kernel import views
     from opentrain.kernel.tools.command import command_checks, paid_launch
 
     s = dict(s or {})
@@ -111,6 +112,8 @@ def _custom_settings(ctx: ToolContext, s: dict[str, Any] | None, how: str) -> di
     try:  # all the command job and the registration would refuse, said now, before any rung spends
         command_checks(ctx, s["command"], **{k: s.get(k) for k in COMMAND_CHECKED})
         check_outside(s["weights"], s.get("kind") or "auto")
+        if s.get("view") is not None:
+            views.check(s["view"], lambda j: ctx.project.store.get("job", j) is not None)
     except (ToolError, RegistryError) as exc:
         raise ToolError(f"settings.custom: {exc}") from None
     return s

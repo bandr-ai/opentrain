@@ -27,7 +27,7 @@ MORE = {"sft": [], "rl": ["signal", "kl", "length"], "rejection": ["reward", "ke
         "prompt": [], "gepa": []}
 """Charts worth having in Live's scores for that method."""
 
-CURVE_MAX = 400
+CURVE_MAX = 200
 """Readings a job's record keeps per curve, spread over the whole run (``keep``)."""
 
 AXIS_KEYS = ("step", "epoch", "round", "candidate")

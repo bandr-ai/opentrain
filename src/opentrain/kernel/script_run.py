@@ -198,6 +198,7 @@ class ScriptRun:
         self.bar_step = 0
         self.series_losses = 0  # losses read while the current step series ran
         self.counts = int((rec.get("steps_seen") or {}).get("counts") or 1)  # times its phase counted from the start
+        self.phases = dict((rec.get("steps_seen") or {}).get("phases") or {})  # {phase left: [its last step, counts]}
         self.phase: str | None = rec.get("step_phase")  # the phase declared progress names (prep, train, ...)
 
     def _record(self) -> dict[str, Any]:
@@ -268,13 +269,17 @@ class ScriptRun:
     def declared(self, step: int, total: int | None, phase: str | None, now: float | None = None) -> None:
         """Progress the job declared itself (an ``OPENTRAIN_METRIC step=… total=… phase=…`` line): over any step
         read from its text. A new phase starts a new count, and so does a step back at or before the one its count
-        began with (the same loop run again for the next model): one loop's 120/120 is not the job done."""
+        began with (the same loop run again for the next model): one loop's 120/120 is not the job done. A phase that
+        comes back (train, eval, train) goes on with its count when its step does, and starts another when it does not."""
         try:
             with self.lock:
                 back = self.first is not None and self.step is not None and step <= self.first[1] < self.step
                 if self.source == DECLARED and (phase != self.phase or back):
+                    if phase != self.phase and self.step is not None:
+                        self.phases[self.phase or ""] = [self.step, self.counts]
+                    was, n = (0, self.counts) if phase == self.phase else self.phases.get(phase or "", (0, 0))
+                    self.counts = n if step > was > 0 else n + 1
                     self._restart(DECLARED)
-                    self.counts = self.counts + 1 if phase == self.phase else 1
                 self.phase = phase
                 self._take({"step": step, **({"total": total} if total else {}), "source": DECLARED},
                            time.time() if now is None else now)
@@ -389,7 +394,7 @@ class ScriptRun:
                 patch["step_source"] = self.source
             if self.last and self.source == DECLARED:
                 patch["steps_seen"]["declared"] = True
-                patch["steps_seen"]["counts"] = self.counts
+                patch["steps_seen"].update(counts=self.counts, phases=dict(self.phases))
                 if self.phase:
                     patch["steps_seen"]["phase"] = patch["step_phase"] = self.phase
             step, total, declared, phase = self.step, self.total, self.source == DECLARED, self.phase
