@@ -178,11 +178,11 @@ test("each chat says where it stands, folded projects say the most pressing, and
   const other = groupOf(p, b);
   assert.match(await other.locator(".side-group-t").innerText(), /elsewhere/);
   await other.locator(".side-group-t").click();
+  await p.mouse.move(900, 500);  // under the pointer the count makes way for the +
   assert.equal(await other.locator(".side-count .stand.fail").count(), 1);
   assert.match(await other.locator(".side-count").innerText(), /9/);
   await p.unroute(/\/api\/projects(\?|$)/);
-  await other.locator(".side-group-h").hover();
-  await other.getByRole("button", { name: /^Move or hide/ }).click();
+  await other.locator(".side-group-t").click({ button: "right" });
   await p.getByRole("menuitem", { name: "Hide from the list" }).click();
   await until(async () => (await groupOf(p, b).count()) === 0);
   await until(async () => (await api(A, "GET", "/api/projects")).projects.find((x) => x.root === b).hidden);

@@ -12,6 +12,7 @@
 
 .side-row { display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; padding: 6px 9px; border-radius: 8px; color: var(--text); }
 .side-row:hover, .side-row[aria-current] { background: var(--hover); }
+.side-in { margin-left: auto; min-width: 0; color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side-row kbd { margin-left: auto; color: var(--faint); font: 400 11.5px/1 var(--sans); }
 .side-icon { flex: none; width: 18px; color: var(--muted); }
 .side-row[aria-current] .side-icon { color: var(--text); }
@@ -30,8 +31,7 @@
 
 /* a project: its mark and name, then its chats */
 .side-group { margin-bottom: 8px; border-radius: 8px; }
-.side-group.dragging { opacity: .45; }
-.side-group.over { box-shadow: inset 0 0 0 1.5px var(--line-strong); }
+.side-group.dragging { opacity: .45; outline: 1.5px dashed var(--line-strong); outline-offset: -1.5px; }  /* where it will land */
 .side-group-h { position: sticky; top: -10px; z-index: 1; display: flex; align-items: center; padding-right: 4px;
   border-radius: 8px; background: var(--panel); }
 .side-group-h:hover, .side-group-h:focus-within { background: var(--hover); }
@@ -41,15 +41,16 @@
 .side-group-n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side-where { flex: 0 1 auto; min-width: 24px; color: var(--faint); font-size: 12px; font-weight: 400; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; }
-.side-count { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; padding-right: 6px; color: var(--faint);
+.side-count { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; padding-right: 8px; color: var(--faint);
   font-size: 12px; font-weight: 400; }
 .side-mark { flex: none; box-sizing: border-box; width: 18px; height: 18px; padding: 3px; border-radius: 4px;
   background: var(--bg); color: var(--text); }
-.side-menu { position: relative; flex: none; }
-.side-menu > .side-act, .side-group-h > .side-act { opacity: 0; }
-.side-group-h:hover .side-act, .side-group-h:focus-within .side-act { opacity: 1; }
-@media (hover: none) { .side-menu > .side-act, .side-group-h > .side-act { opacity: 1; } }
-.side-pop { position: absolute; right: 0; top: 28px; z-index: 5; display: grid; min-width: 160px; padding: 4px;
+/* the count sits at the far right; under the pointer the + takes its place */
+.side-group-h > .side-act { position: absolute; right: 4px; opacity: 0; }
+.side-group-h:hover .side-count, .side-group-h:has(.side-act:focus-visible) .side-count { visibility: hidden; }
+.side-group-h:hover .side-act, .side-group-h .side-act:focus-visible { opacity: 1; }
+@media (hover: none) { .side-group-h > .side-act { position: static; opacity: 1; } .side-group-h .side-count { visibility: visible; } }
+.side-pop { position: absolute; right: 4px; top: 30px; z-index: 5; display: grid; min-width: 160px; padding: 4px;
   border: 1px solid var(--line); border-radius: 9px; background: var(--raised); box-shadow: var(--shadow); }
 .side .side-pop button { padding: 6px 9px; border-radius: 6px; font-weight: 400; }
 .side .side-pop button:hover, .side .side-pop button:focus-visible { background: var(--hover); }

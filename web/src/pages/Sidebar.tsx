@@ -66,12 +66,13 @@ export default function Sidebar({ side, route, onPick, onSearch }: {
   const [adding, setAdding] = useState(false);
   const [pickNote, setPickNote] = useState<string | null>(null);
   const [showHidden, setShowHidden] = useState(false);
-  const [drag, setDrag] = useState<{ root: string; over: string | null } | null>(null);
+  const [drag, setDrag] = useState<{ root: string; order: string[] } | null>(null);  // the order while one is dragged
   const mac = /Mac|iP(hone|ad)/.test(navigator.platform || navigator.userAgent);
 
-  // the project you are on is always listed
-  const listed = projects.filter((p) => !p.hidden || p === here);
-  const hidden = projects.filter((p) => p.hidden && p !== here);
+  // the project you are on is always listed; while one is dragged the others make room, so you see where it lands
+  const ordered = drag ? [...projects].sort((a, b) => drag.order.indexOf(a.root) - drag.order.indexOf(b.root)) : projects;
+  const listed = ordered.filter((p) => !p.hidden || p === here);
+  const hidden = ordered.filter((p) => p.hidden && p !== here);
 
   const newChat = (root?: string) => {
     if (root) visit(side, root, "#/"); else go("");
@@ -111,11 +112,20 @@ export default function Sidebar({ side, route, onPick, onSearch }: {
       <Group key={p.root} side={side} project={p} onPick={onPick} onNew={() => newChat(p.root)}
         moves={{ up: list[i - 1] && (() => place(p.root, list[i - 1].root)), down: list[i + 1] && (() => place(p.root, list[i + 1].root)) }}
         onHide={p === here && !p.hidden ? undefined : () => hide(p.root, !p.hidden)}
-        dragging={drag?.root === p.root} over={!!drag && drag.over === p.root && drag.root !== p.root}
+        dragging={drag?.root === p.root}
         onDrag={{
-          start: (e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", p.name); setDrag({ root: p.root, over: null }); },
-          over: (e) => { if (!drag) return; e.preventDefault(); if (drag.over !== p.root) setDrag({ ...drag, over: p.root }); },
-          drop: (e) => { if (!drag) return; e.preventDefault(); place(drag.root, p.root); setDrag(null); },
+          start: (e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", p.name); setDrag({ root: p.root, order: projects.map((x) => x.root) }); },
+          over: (e) => {
+            if (!drag) return;
+            e.preventDefault();
+            const from = drag.order.indexOf(drag.root), to = drag.order.indexOf(p.root);
+            const box = e.currentTarget.getBoundingClientRect(), past = e.clientY > box.top + box.height / 2;
+            if (from === to || (from < to) !== past) return;  // it takes the other's place once it is past its middle
+            const order = drag.order.filter((r) => r !== drag.root);
+            order.splice(to, 0, drag.root);
+            setDrag({ ...drag, order });
+          },
+          drop: (e) => { if (!drag) return; e.preventDefault(); side.arrange(ordered); setDrag(null); },
           end: () => setDrag(null),
         }} />
     );
@@ -127,7 +137,8 @@ export default function Sidebar({ side, route, onPick, onSearch }: {
       <div className="side-top">
         <a className="side-row" href="#/" title={here ? `A new chat in ${here.name}` : "A new chat"}
           onClick={(e) => { if (plain(e)) { e.preventDefault(); newChat(); } }}>
-          <PageIcon d="M9 3.5v12 M3 9.5h12" />New chat</a>
+          <PageIcon d="M8.5 3.5H4.5a1.5 1.5 0 0 0-1.5 1.5v9.5A1.5 1.5 0 0 0 4.5 16H14a1.5 1.5 0 0 0 1.5-1.5v-4 M13.5 2.5l2.5 2.5-6 6-3 .5.5-3Z" />New chat
+          {here && <span className="side-in">{here.name}</span>}</a>
         <button className="side-row" onClick={onSearch}>
           <PageIcon d="M2.5 8a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0 M12 12l4.5 4.5" />Search
           <kbd>{mac ? "⌘K" : "Ctrl K"}</kbd></button>
@@ -163,12 +174,14 @@ export default function Sidebar({ side, route, onPick, onSearch }: {
 
 type Drag = Record<"start" | "over" | "drop", (e: DragEvent) => void> & { end: () => void };
 
-function Group({ side, project: p, moves, onHide, onNew, onPick, onDrag, dragging, over }: {
+function Group({ side, project: p, moves, onHide, onNew, onPick, onDrag, dragging }: {
   side: SidebarData; project: SideProject; moves: { up?: () => void; down?: () => void }; onHide?: () => void;
-  onNew: () => void; onPick: () => void; onDrag: Drag; dragging: boolean; over: boolean;
+  onNew: () => void; onPick: () => void; onDrag: Drag; dragging: boolean;
 }) {
   const here = side.here === p, shut = !!side.folded[p.root];
   const [all, setAll] = useState<SideChat[] | null>(null);  // every chat, once asked for
+  const [menu, setMenu] = useState(false);
+  const title = useRef<HTMLButtonElement>(null);
   // the newest say where they stand now; the rest as they were when the list was asked for
   const newest = new Map(p.recent.map((c) => [c.id, c]));
   const rows = all ? [...p.recent, ...all.filter((c) => !newest.has(c.id))] : p.recent;
@@ -195,21 +208,23 @@ function Group({ side, project: p, moves, onHide, onNew, onPick, onDrag, draggin
   };
 
   return (
-    <div className={`side-group ${here ? "here" : ""} ${dragging ? "dragging" : ""} ${over ? "over" : ""}`} data-root={p.root}
+    <div className={`side-group ${here ? "here" : ""} ${dragging ? "dragging" : ""}`} data-root={p.root}
       onDragOver={onDrag.over} onDrop={onDrag.drop}>
-      <div className="side-group-h" draggable onDragStart={onDrag.start} onDragEnd={onDrag.end}>
-        <button className="side-group-t" aria-expanded={!shut} onClick={() => side.fold(p.root)} title={p.root}
+      <div className="side-group-h" draggable onDragStart={onDrag.start} onDragEnd={onDrag.end}
+        onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}>
+        <button ref={title} className="side-group-t" aria-haspopup="menu" aria-expanded={!shut} onClick={() => side.fold(p.root)} title={p.root}
           aria-label={[p.where ? `${p.name} in ${p.where}` : p.name, shut && `${p.chats} chats`, shut && STANDING_TEXT[pressing]].filter(Boolean).join(", ")}>
           <ProjectMark root={p.root} />
           <span className="side-group-n">{p.name}</span>
           {p.where && <span className="side-where">{p.where}</span>}
           {shut && <span className="side-count">{pressing !== "idle" && <StandingMark standing={pressing} />}{p.chats || ""}</span>}
         </button>
-        <Menu name={p.name} items={[
+        {menu && <Menu onClose={() => { setMenu(false); title.current?.focus(); }} items={[
+          { label: `New chat in ${p.name}`, run: onNew },
           ...(moves.up ? [{ label: "Move up", run: moves.up }] : []),
           ...(moves.down ? [{ label: "Move down", run: moves.down }] : []),
           ...(onHide ? [{ label: p.hidden ? "Show in the list" : "Hide from the list", run: onHide }] : []),
-        ]} />
+        ]} />}
         <a className="side-act" href={here ? "#/" : placeHref(p.root)} title={`A new chat in ${p.name}`} aria-label={`A new chat in ${p.name}`}
           onClick={(e) => { if (plain(e)) { e.preventDefault(); onNew(); } }}>+</a>
       </div>
@@ -260,32 +275,26 @@ function Chat({ side, chat: c, root, on, standing: st, onPick, onRemove }: {
   );
 }
 
-function Menu({ name, items }: { name: string; items: { label: string; run: () => void }[] }) {
-  const [open, setOpen] = useState(false);
+/** A project's menu, opened by a right click (or the keyboard's menu key) on its name. */
+function Menu({ items, onClose }: { items: { label: string; run: () => void }[]; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!open) return;
     box.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
-    const away = (e: Event) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const away = (e: Event) => { if (!box.current?.contains(e.target as Node)) onClose(); };
     document.addEventListener("mousedown", away);
     return () => document.removeEventListener("mousedown", away);
-  }, [open]);
-  if (!items.length) return null;
+  }, [onClose]);
   return (
-    <div className="side-menu" ref={box} onKeyDown={(e) => {
-      if (!open) return;
+    <div className="side-pop" role="menu" ref={box} onKeyDown={(e) => {
       const all = [...box.current!.querySelectorAll<HTMLElement>("[role=menuitem]")];
       const at = all.indexOf(document.activeElement as HTMLElement);
-      if (e.key === "Escape") { setOpen(false); box.current?.querySelector("button")?.focus(); }
+      if (e.key === "Escape") onClose();
       else if (e.key === "ArrowDown") all[(at + 1) % all.length].focus();
       else if (e.key === "ArrowUp") all[(at - 1 + all.length) % all.length].focus();
       else return;
       e.preventDefault();
     }}>
-      <button className="side-act" aria-haspopup="menu" aria-expanded={open} title="Move or hide" aria-label={`Move or hide ${name}`}
-        onClick={() => setOpen(!open)}>⋯</button>
-      {open && <div className="side-pop" role="menu">{items.map((i) => (
-        <button key={i.label} role="menuitem" onClick={() => { setOpen(false); i.run(); }}>{i.label}</button>))}</div>}
+      {items.map((i) => <button key={i.label} role="menuitem" onClick={() => { onClose(); i.run(); }}>{i.label}</button>)}
     </div>
   );
 }
