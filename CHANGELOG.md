@@ -6,26 +6,6 @@ says so here.
 
 ## [Unreleased]
 
-### The agent draws the graphs of its jobs
-- `run command` takes `view`, and needs it: the graphs the person watches, designed by the agent. It picks the kind (line,
-  area, points, bars, spread, histogram, table), what goes on each axis (any printed field, text too), the colours, what
-  lies over what (layers, a second scale, another job's rows), one panel per value, reference lines, and how many graphs.
-  OpenTrain chooses none of it. A job with nothing to draw says so and why.
-- Everything a job prints on `OPENTRAIN_METRIC` lines is kept, text and file paths too, not only its numbers.
-- The agent sees its graphs: once the first rows are in, again after the provider runs the job again, and at the end, with
-  a picture and what they show as facts (a field never printed, every value 0, a line whose steps went back).
-- `jobs charts` shows the agent that picture at any time and redraws the graphs, running or ended, from every row already
-  printed. A rerun's graph can take in the failed run's rows. Its old arguments (`live`, `metrics`, `why`, `x`) are gone.
-- A line never joins two loops, two starts or two jobs. A loop that counts again (the next model) no longer leaves the job
-  at 100%: it shows the count it is on, and no percentage, since nobody said how many counts there are.
-- Loss and reward curves keep the whole run. They kept the newest 200 readings, so a long run lost its beginning.
-- A finished or failed job keeps its graphs in Live and on its own page.
-- A graph can open the files its rows are about (`open`): click a point, a bar or a table row to play the clip, watch the
-  video, see the image or read the text, also while the job still runs on Modal. A clip shows its
-  loudness, filled in as it plays; clips opened together share one scale of time and loudness, so two models can be
-  compared by eye and by ear. Only a file a row names, inside the job's
-  own folders, opens. The agent is told when a path it printed cannot be opened.
-
 ### One Live view, no tabs
 - The Plan, Data, Metrics and Runs tabs are gone. Live shows what matters now in full (a plan to approve, what runs, or
   the newest of the data explained, a score, a result, a failure) and folds the rest to a line each, open in place.
@@ -57,6 +37,26 @@ says so here.
 - Jobs, plans, questions and who is working are read again every few seconds, not only on an event, so a missed
   event or a failed request no longer leaves Live showing old work.
 - A job that failed partway says so next to what it had measured. Jobs a subagent started show in its chat's Live.
+### The agent draws the graphs of its jobs
+- `run command` takes `view`, and needs it: the graphs the person watches, designed by the agent. It picks the kind (line,
+  area, points, bars, spread, histogram, table), what goes on each axis (any printed field, text too), the colours, what
+  lies over what (layers, a second scale, another job's rows), one panel per value, reference lines, and how many graphs.
+  OpenTrain chooses none of it. A job with nothing to draw says so and why.
+- Everything a job prints on `OPENTRAIN_METRIC` lines is kept, text and file paths too, not only its numbers.
+- The agent sees its graphs: once the first rows are in, again after the provider runs the job again, and at the end, with
+  a picture and what they show as facts (a field never printed, every value 0, a line whose steps went back).
+- `jobs charts` shows the agent that picture at any time and redraws the graphs, running or ended, from every row already
+  printed. A rerun's graph can take in the failed run's rows. Its old arguments (`live`, `metrics`, `why`, `x`) are gone.
+- A line never joins two loops, two starts or two jobs. A loop that counts again (the next model) no longer leaves the job
+  at 100%: it shows the count it is on, and no percentage, since nobody said how many counts there are.
+- Loss and reward curves keep the whole run. They kept the newest 200 readings, so a long run lost its beginning.
+- A finished or failed job keeps its graphs in Live and on its own page.
+- A graph can open the files its rows are about (`open`): click a point, a bar or a table row to play the clip, watch the
+  video, see the image or read the text, also while the job still runs on Modal. A clip shows its
+  loudness, filled in as it plays; clips opened together share one scale of time and loudness, so two models can be
+  compared by eye and by ear. Only a file a row names, inside the job's
+  own folders, opens. The agent is told when a path it printed cannot be opened.
+
 ### Shared data is explained before it is judged
 - New skill `data/explain`: "check this out" or "what is this data" gets what the data is, one real row in plain
   words, how the files connect and what a model could learn from it, then its problems, with one page in the Data tab. Field meanings are checked
