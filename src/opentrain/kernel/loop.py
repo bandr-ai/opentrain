@@ -653,13 +653,21 @@ class Runner:
         meta = self.project.session(sid).get("metadata") or {}
         if meta.get("auto_held") or self.busy(sid) or self._waiting_on_person(sid):
             return False
-        last = next(iter(self.store.find("message", session_id=sid, newest_first=True, limit=1)), None)
-        if last is None:
+        recent = self.store.find("message", session_id=sid, newest_first=True, limit=50)
+        if not recent:
             return False  # nothing was asked of it yet
+        # the last reply, unless the person wrote after it
+        reply = next((m for m in recent if m["role"] == "user" or (m["role"] == "assistant" and m.get("agent") != "system")), {})
+        ended = float((reply.get("time") or {}).get("completed") or 0)
+        if reply.get("error") == "interrupted by the user" and ended > float(meta.get("auto_on_at") or 0):
+            self.hold(sid)  # they stopped it on a version that did not keep that
+            return False
         rests = int(meta.get("auto_rests") or 0)
-        at = (last.get("time") or {}).get("completed") or (last.get("time") or {}).get("created") or now
+        last = recent[0].get("time") or {}
+        # from the turn's end: news that came during the turn is a newer message than the turn's own
+        at = max(float(last.get("completed") or last.get("created") or now), ended)
         pauses = autonomy.TIMED_PAUSES
-        if now - float(at) < (pauses[-1] if self._working(sid) else pauses[min(rests, len(pauses) - 1)]):
+        if now - at < (pauses[-1] if self._working(sid) else pauses[min(rests, len(pauses) - 1)]):
             return False
         self.store.update("session", sid, {"metadata": {"auto_rests": rests + 1, "idle_turns": 0}})
         if self._pending(sid):  # left in the inbox by a turn that crashed: that is what it wakes to
@@ -1111,11 +1119,18 @@ class Runner:
                                                 "time": {"created": _now()}, "inbox_id": it["id"],
                                                 **({"said": it["said"]} if "said" in it else {}),
                                                 **({"approved": it["approved"]} if it.get("approved") else {}),
-                                                **({"answered_in_turn": True} if answered else {}),
+                                                **(self._answered(it["session_id"]) if answered else {}),
                                                 **({"hidden": True} if it.get("hidden") else {})})
             self.store.create("part", {"session_id": it["session_id"], "message_id": msg["id"], "type": "text",
                                        "text": handed_over(it, _now()), "time": {"created": _now()}})
             self.store.update("inbox", it["id"], {"status": "delivered", "message_id": msg["id"]})
+
+    def _answered(self, sid: str) -> dict[str, Any]:
+        """The mark on a message that reached the agent inside its turn, with the engine that had it (``heard_by``): any
+        other engine the chat goes on with is still to be told."""
+        turn = self.turns.get(sid)
+        ref = str((self.store.get("message", (turn and turn.message_id) or "") or {}).get("model") or "")
+        return {"answered_in_turn": True, **({"heard_by": ref.split("/")[0]} if ref else {})}
 
     def has_news(self, sid: str) -> bool:
         """Whether something waits that the agent should hear now: job news, which its next call's result carries
@@ -1667,7 +1682,7 @@ class Runner:
                 items.append((i["text"], (self.store.get("inbox", i["id"]) or {}).get("message_id")))
         for _, mid in items:
             if mid:
-                self.store.update("message", mid, {"answered_in_turn": True})
+                self.store.update("message", mid, self._answered(sid))
         return " ".join(f'"{t}"' for t, _ in items)
 
     async def external_tool_call(self, sid: str, name: str, args: dict[str, Any], call_id: str,

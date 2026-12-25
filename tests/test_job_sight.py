@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import os
 import subprocess
 import time
 from types import SimpleNamespace
@@ -588,3 +589,32 @@ def test_the_same_call_sent_twice_is_not_a_second_arm(env):
     assert launch(b) not in ("s1", "")
     (env.dir / "t.py").write_text("lr = 2")  # the same command, another script: another arm
     assert launch(a) not in ("s1", "")
+
+
+@pytest.mark.parametrize("given", ["ckpts", "absolute"])
+def test_a_job_that_saves_where_output_dir_says_is_not_told_it_saved_nothing(env, monkeypatch, given):
+    monkeypatch.setattr(failures, "UNSAVED_MINUTES", 0.02)
+    monkeypatch.setattr(command, "WROTE_EVERY", 0.1)
+    env.jobs.watch_every = 0.1
+    folder = env.dir / "ckpts"
+    folder.mkdir()
+    (folder / "old.bin").write_text("of an earlier run")
+    r = job_command(env.ctx, "pilot", f"echo x > {folder}/adapter.bin; sleep 4", cost_usd=1.0, expected_minutes=5,
+                    output_dir=str(folder) if given == "absolute" else given)
+    jid = r.metadata["job_id"]
+    _until(lambda: env.jobs.get(jid)["state"] == "succeeded")
+    seen = env.jobs.get(jid)["outputs_seen"]
+    assert (seen["files"], seen["newest"]) == (1, "adapter.bin")
+    assert not any("is empty" in t for t in env.told)
+
+
+def test_old_files_in_output_dir_do_not_count_as_saved(env, monkeypatch):
+    monkeypatch.setattr(failures, "UNSAVED_MINUTES", 0.02)
+    monkeypatch.setattr(command, "WROTE_EVERY", 0.1)
+    env.jobs.watch_every = 0.1
+    (env.dir / "ckpts").mkdir()
+    old = env.dir / "ckpts" / "old.bin"
+    old.write_text("of an earlier run")
+    os.utime(old, (1.0, 1.0))
+    job_command(env.ctx, "pilot", "sleep 4", cost_usd=1.0, expected_minutes=5, output_dir="ckpts")
+    assert "held 0 files" in told(env, "is empty")

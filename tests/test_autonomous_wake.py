@@ -950,3 +950,54 @@ def test_a_timed_runs_agent_is_never_shown_the_clock(live):
     c2, u = _session(live, "w43", [["x"]], **AUTO)
     assert autonomy.system(p, u["id"]) == autonomy.SYSTEM
     assert " UTC" in turn_state.turn_state(p, u["id"])
+
+
+def test_a_run_stopped_on_a_version_that_did_not_keep_the_stop_stays_stopped(live, monkeypatch):
+    """The record main leaves (seen by stopping a run there and opening it here): an interrupted turn, no hold."""
+    from opentrain.kernel.autonomy import set_mode
+
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    c, s = _session(live, "w60", [["ok"]] * 30, **_timed())
+    p = live.hub.project(live.proj)
+    _run(c, s["id"], "go")
+    reply = [m for m in p.store.find("message", session_id=s["id"]) if m["role"] == "assistant"][-1]
+    p.store.update("message", reply["id"], {"finish": "interrupted", "error": "interrupted by the user"})
+    n = len(_synthetic(c, s["id"]))
+    _sweep(c, p, s["id"])
+    assert len(_synthetic(c, s["id"])) == n and p.session(s["id"])["metadata"]["auto_held"] is True
+    set_mode(p, s["id"], True)  # the person starts it again without writing
+    _sweep(c, p, s["id"])
+    assert len(_synthetic(c, s["id"])) > n
+
+
+@pytest.mark.parametrize("news", [False, True])
+def test_a_rest_counts_from_the_end_of_the_turn_not_from_news_that_came_during_it(live, monkeypatch, news):
+    import asyncio
+
+    turns = []
+
+    async def run_turn(runner, turn, agent, ref):
+        sid = turn.session_id
+        m = runner.store.create("message", {"session_id": sid, "role": "assistant", "agent": "train",
+                                            "time": {"created": time.time()}})
+        turn.message_id = m["id"]
+        turns.append(1)
+        if len(turns) == 1:
+            runner.project.services["jobs"].start_local(sid, "command", "long job", lambda job: time.sleep(15))
+            if news:
+                asyncio.get_running_loop().call_later(0.1, lambda: runner.prompt(
+                    sid, "Job j is quiet", delivery="queue", synthetic=True, in_call=True))
+            await runner.external_tool_call(sid, "shell", {"command": "sleep 0.4"}, "c0")
+            await runner.external_tool_call(sid, "shell", {"command": "sleep 3"}, "c1")
+        runner.store.update("message", m["id"], {"finish": "stop", "time": {"completed": time.time()}})
+
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (2.0,))
+    c, s = _session(live, f"w61{news}", [], **_timed())
+    _agent_engine(monkeypatch, run_turn)
+    p = live.hub.project(live.proj)
+    _run(c, s["id"], "go")
+    _sweep(c, p, s["id"])
+    assert len(turns) == 1
+    time.sleep(2.1)
+    _sweep(c, p, s["id"])
+    assert len(turns) > 1  # rested, it is woken

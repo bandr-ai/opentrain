@@ -500,7 +500,7 @@ def set_mode(project: Any, sid: str, on: bool, minutes: Any = _KEEP) -> dict[str
     meta: dict[str, Any] = {"autonomous": bool(on)}
     if on:
         # the person starts it (again): a cutoff, a hold, an earlier `plan end` or a count of quiet turns is over
-        meta.update({"auto_cut": None, "auto_held": None, "auto_rests": None, "idle_turns": 0,
+        meta.update({"auto_on_at": time.time(), "auto_cut": None, "auto_held": None, "auto_rests": None, "idle_turns": 0,
                      "auto_reporting": None, "auto_report_tries": None})
         worklist.reopen(project, root)
     if minutes is not _KEEP:

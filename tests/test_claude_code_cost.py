@@ -120,3 +120,40 @@ def test_an_engine_new_to_the_chat_is_given_the_news_that_came_with_an_earlier_o
     prompt, ids = engine._prompt(runner, sid, set())
     assert "train a router" in prompt and "Job j1 failed: OOM" in prompt and len(ids) == 2
     assert "OOM" not in engine._prompt(runner, sid, {ids[0]})[0]  # the engine whose call carried it had it
+
+
+def test_an_engine_the_chat_comes_back_to_is_given_the_news_another_one_had(live, monkeypatch):
+    """Claude Code, then Codex, whose call brings a job's result, then Claude Code again: it never heard the result."""
+    import asyncio
+
+    from opentrain.kernel import engines
+    from opentrain.kernel.engines.claude_code import ClaudeCodeProvider
+    from opentrain.kernel.engines.codex import CodexProvider
+
+    class Codex:
+        kind = "agent"
+
+        async def run_turn(self, runner, turn, agent, ref):
+            sid = turn.session_id
+            m = runner.store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name, "model": ref,
+                                                "time": {"created": 2.0}})
+            turn.message_id = m["id"]
+            asyncio.get_running_loop().call_later(0.2, lambda: runner.prompt(
+                sid, "Job j1 succeeded. val 0.91", delivery="queue", synthetic=True, job_news=True, in_call=True))
+            for i, cmd in enumerate(("sleep 0.6", "echo next")):
+                await runner.external_tool_call(sid, "shell", {"command": cmd}, f"c{i}")
+            runner.store.update("message", m["id"], {"finish": "stop", "time": {"completed": 3.0}})
+
+    real = engines.get
+    monkeypatch.setattr(engines, "get", lambda ref: Codex() if ref == "codex/x" else real(ref))
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "codex/x", "agent": "train"})["id"]
+    p = live.hub.project(live.proj)
+    runner = p.services["runner"]
+    first = p.store.create("message", {"session_id": sid, "role": "user", "time": {"created": 1.0}})
+    c.post(f"/api/session/{sid}/prompt", {"text": "carry on"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    back, ids = ClaudeCodeProvider("opus")._prompt(runner, sid, {first["id"]})
+    assert "carry on" in back and back.count("Job j1 succeeded. val 0.91") == 1
+    assert "Job j1" not in ClaudeCodeProvider("opus")._prompt(runner, sid, {first["id"], *ids})[0]  # told once
+    assert "Job j1" not in CodexProvider("x")._prompt(runner, sid, {first["id"]})[0]  # its own call brought it

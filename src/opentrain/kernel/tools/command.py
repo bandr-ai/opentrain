@@ -417,16 +417,29 @@ def _size(path: Path) -> int:
         return 0
 
 
-def _outputs(job: JobContext, key: str | None, local_out: Path | None, log_file: Path | None = None) -> Any:
+def _outputs(job: JobContext, key: str | None, local_out: Path | None, log_file: Path | None = None,
+             output_dir: str | None = None, cwd: Path | None = None, began: float | None = None) -> Any:
     """What looks at a running job's saves (``job_facts.Outputs``): the volume folder of an OpenTrain Modal job
-    (``key``), else its local output folder; None for a process OpenTrain did not start, which was never given one."""
+    (``key``), else its local output folder or the ``output_dir`` it was given (what changed there since it
+    ``began``), whichever changed last; None for a process OpenTrain did not start, which was never given one."""
     from opentrain.kernel import managed_job as mj
     from opentrain.kernel.job_facts import Outputs, folder_now
 
     if key:
         return Outputs(job, lambda: mj.saved_now(key), VOLUME_EVERY, first=VOLUME_EVERY,
                        apart=True)
-    return Outputs(job, (lambda: folder_now(local_out)) if local_out is not None else None, WROTE_EVERY, log_file)
+    if local_out is None:
+        return Outputs(job, None, WROTE_EVERY, log_file)
+
+    def look() -> dict[str, Any]:
+        seen = folder_now(local_out)
+        if output_dir and "://" not in output_dir:
+            told = folder_now(((cwd or Path()) / output_dir).expanduser(), since=began)
+            if told.get("newest_at", 0) > seen.get("newest_at", 0):
+                return told
+        return seen
+
+    return Outputs(job, look, WROTE_EVERY, log_file)
 
 
 def _remote_up(job: JobContext, apps: str, seconds: float, cancel_command: str | None) -> None:
@@ -612,7 +625,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         # with cost_command the biller's own figure is shown instead
         stop_meter = job.meter(_so_far) if (usd_per_hour or watch is not None) and not cost_command \
             else (lambda: None)
-        outputs = _outputs(job, key if managed else None, local_out if command else None, log_file)
+        outputs = _outputs(job, key if managed else None, local_out if command else None, log_file,
+                           output_dir, cwd, t0)
 
         def _cancel(pid: int, group: bool) -> None:
             try:
@@ -1306,7 +1320,8 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         looked = 0.0  # it may have stopped on the provider while the server was down: the first look says
         from opentrain.kernel.metering import Meter
 
-        outputs = _outputs(job, None, Path(j["outputs"]) if j.get("outputs") and j.get("command") else None, log_file)
+        outputs = _outputs(job, None, Path(j["outputs"]) if j.get("outputs") and j.get("command") else None, log_file,
+                           j.get("output_dir"), workdir, t0)
         meter = Meter(j.get("modal_apps") or [])  # its apps' containers still up, from the start Modal gives each
         stop_meter = _meter_again(job, j, workdir, lambda: meter.reading() if meter.apps else None)
         sampled = 0.0
