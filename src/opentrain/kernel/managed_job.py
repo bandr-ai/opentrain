@@ -204,7 +204,7 @@ import modal
 S = json.loads(__SPEC__)
 K = S.get("kernels") or {}
 FASTPATH = "/vol/fastpath"
-BUILD_CUDA = os.environ.get("OT_KERNEL_BUILD_CUDA")  # set only for the kernel build (``_build``)
+BUILD_CUDA = os.environ.get("OT_KERNEL_BUILD_CUDA")  # set for the kernel build (``_build``), and in its image
 BUILD_TOOLS = ["setuptools", "wheel", "ninja", "packaging", "pip"]  # fastpath.BUILD_TOOLS
 
 
@@ -233,7 +233,9 @@ if BUILD_CUDA:  # the job's packages on the CUDA compiler image, on a CPU contai
                                       add_python=S["python"] or "3.12").entrypoint([])
     if S["apt"]:
         image = image.apt_install(*S["apt"])
-    image = _common(image.pip_install(*S["pip"], *BUILD_TOOLS))
+    # the container imports this file again without the client's environment: the image carries the variable, so
+    # the container takes this branch too and finds ``build`` (before ``_common``: no build step after a local file)
+    image = _common(image.pip_install(*S["pip"], *BUILD_TOOLS).env({"OT_KERNEL_BUILD_CUDA": BUILD_CUDA}))
     app = modal.App(S["app"] + "-kernels")
 else:
     image = (_own(S["image"]) if S["image"]
