@@ -16,6 +16,21 @@ says so here.
 - Drag a project, or use its menu, to move or hide it. Two folders with one name say where they are. "not git" is gone.
 - Fixed: a tab opened on a git worktree got no live updates.
 
+### A job stays with the Modal account it was launched on
+- Switching profiles (`modal profile activate`) while the server runs no longer loses jobs. The server kept looking in
+  the account it started with, so a job that had finished in the new one was marked failed, its files not copied back.
+- A job keeps its profile: it is followed, metered, stopped and its files fetched there, also after another switch.
+  So is the look at its end that says whether it ran at all: asked in the wrong account it booked a paid job at $0.
+- A training run keeps its account too: its worker, its events, a stop, the release of its GPU and the download of its
+  adapter. Before, a switch while it trained sent the stop to an account without that app, and the GPU billed on.
+- A job is billed from the account it ran in. Another account's bill does not list it, which read as a bill of $0. When
+  its profile is gone, it keeps its estimate.
+- When a job's profile is no longer on this machine, Modal is not asked about it: another account answers "no such app",
+  which read as stopped, and as a released GPU. The job says it could not be asked, and stays listed.
+- `opentrain gpus` and the check for leftover GPUs look in every account an app was started in.
+- An agent's own `modal` commands stay with the account their job started on, and connecting Modal in Settings moves the
+  SDK's calls to that account too, without a restart.
+
 ### One Live view, no tabs
 - The Plan, Data, Metrics and Runs tabs are gone. Live shows what matters now in full (a plan to approve, what runs, or
   the newest of the data explained, a score, a result, a failure) and folds the rest to a line each, open in place.
@@ -37,6 +52,10 @@ says so here.
 - Scoring the base never completes the step that scores the trained version. `plan file job=<id> step=none` says a job is
   for no step, and the agent stops being asked.
 - A subagent's jobs show in the chat that started it, and a step that failed several times shows its latest failure.
+
+### Research and brainstorming show in Live
+- After reading sources or comparing directions, the agent keeps one Live page with what it found, the options side by
+  side, what is still open and its sources. Before, it did so only when asked, and Live stayed away.
 
 ### Live is right even when the agent writes nothing
 - What Live says about the work (what runs, what failed, how each job ended) comes from OpenTrain's own records, in

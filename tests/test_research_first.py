@@ -390,6 +390,67 @@ def test_a_map_runs_beside_the_chat_and_a_second_call_returns_the_running_one(li
     assert "No map was filed" in told[0]
 
 
+MAPPED = {"recipe_map": {"at": 1.0, "approaches": [{"approach": "Distil a big model", "how": "its answers", "evidence": ["https://a.example/x"]}]}}
+
+
+@pytest.mark.parametrize("when", ["running", "started after", "stuck", "filed during the research"])
+def test_a_design_uses_the_map_that_was_still_running(live, monkeypatch, when):
+    """A design started beside a map did its own research without it, and the map came too late for the recipe."""
+    import asyncio
+
+    from test_tools import _until
+
+    from opentrain.kernel.tool import ToolResult
+    from opentrain.kernel.tools import recipe_design as RD
+    from opentrain.recipes.recipe import write_meta
+
+    briefs, real = [], RD.brief
+
+    async def map_field(ctx, question=""):
+        await asyncio.sleep(30 if when == "stuck" else 1.5)
+        write_meta(ctx.project, RD._chat(ctx), MAPPED, keys=("recipe_map",))
+        return ToolResult("the table")
+
+    async def research(ctx, chat, *a):
+        write_meta(ctx.project, chat, MAPPED, keys=("recipe_map",))
+        return ["found"], None
+
+    monkeypatch.setattr(RD, "map_field", map_field)
+    monkeypatch.setattr(RD, "brief", lambda *a: briefs.append("\n".join(a[4])) or real(*a))
+    if when == "stuck":
+        monkeypatch.setattr(RD, "MAP_WAIT", 1.0)
+    calls = [[{"tool": "field_map", "input": {"question": "how do people build this"}}]]
+    design = [{"tool": "recipe_design", "input": {"goal": "a support helper"}}]
+    if when == "started after":  # in the agent's next step, while the terms are looked up
+        async def meaning(asked, find=None):
+            await asyncio.sleep(1)
+            return [], {}
+
+        monkeypatch.setattr(RD, "meaning", meaning)
+        calls, design = [design], calls[0]
+    if when == "filed during the research":
+        calls = []
+        monkeypatch.setattr(RD, "_map_running", lambda *a: None)
+        real_design = RD.design
+
+        async def with_an_old_map(ctx, *a):
+            write_meta(ctx.project, RD._chat(ctx), {"recipe_map": {"at": 0.5, "approaches": [
+                {"approach": "An older map", "how": "x", "evidence": ["https://a.example/old"]}]}}, keys=("recipe_map",))
+            return await real_design(ctx, *a)
+
+        monkeypatch.setattr(RD, "design", with_an_old_map)
+        monkeypatch.setattr(RD, "research_on", lambda: True)
+        monkeypatch.setattr(RD, "research", research)
+    c, s, sp, p, jobs, runner = _design_chat(
+        live, "map" + when[:5], [*calls, design, *[["ok"]] * 4], [["done"]])
+    call = _until(lambda: next((t for t in _calls(c, s["id"]) if t["state"] == "completed"), None))
+    assert ("for map job" in call["output"]) == (when in ("running", "stuck"))
+    assert _until(lambda: briefs)
+    assert ("Distil a big model" in briefs[0]) == (when != "stuck")
+    for j in jobs.list(s["id"], active=True):
+        jobs.cancel(j["id"], quiet=True)
+
+
 def test_a_second_design_while_one_runs_returns_the_running_one(live):
     from test_tools import _until
 

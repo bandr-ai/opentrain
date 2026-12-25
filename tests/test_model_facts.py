@@ -202,7 +202,7 @@ def test_training_gpus_hold_the_model_and_nothing_measured_lists_them_by_publish
     assert chosen["gpus"] == ["L40S", "H100"] and "L40S (the GPU chosen)" in chosen["note"]
     # launch starts on the quote's order
     monkeypatch.setattr(mb.ModalBackend, "available", lambda self: (True, "ready"))
-    monkeypatch.setattr(mb.JobStore, "spawn", lambda self, module, jid: None)
+    monkeypatch.setattr(mb.JobStore, "spawn", lambda self, module, jid, **k: None)
     b = mb.ModalBackend(tmp_path / "state")
     jid = b.launch(long)
     assert json.loads(b.store.path(jid).read_text())["gpu"] == q["gpus"]
