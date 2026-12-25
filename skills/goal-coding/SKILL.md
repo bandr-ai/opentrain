@@ -85,8 +85,9 @@ overview never authorizes training.
   tests catch, in their code. This is training volume (keep-what-passes and RL want hundreds of verified
   tasks); SWE-smith and R2E-Gym found such synthetic tasks train about as well as real ones.
   What each level is and which languages need Docker: references/task-levels.md.
-- `tasks prove` is optional: mining already certified every task on this machine. Before scoring in
-  Docker or a cloud environment it drops tasks that only pass on the laptop.
+- A task that works on this machine can fail in a container (a missing tool, a skipped check). `run sample` in
+  Docker or a cloud environment runs each task's own controls there first, once per task, and sets aside the ones
+  that fail, with why. `tasks prove` does the same check ahead of time: worth it before you split or count tasks.
 - While jobs run, read `traces moments` (skill data/diagnose). For each theme, say how many sessions show it
   and its share; which trainable ones go in is your call (`traces themes_choose`, one line). A rule (commit
   trailers, a setting) is usually a one-line fix rather than training.

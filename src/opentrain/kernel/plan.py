@@ -36,6 +36,7 @@ from __future__ import annotations
 import contextvars
 import functools
 import json
+import logging
 import re
 import time
 from typing import Any
@@ -243,6 +244,10 @@ def set_plan(project: Any, sid: str, recipe: str, steps: list[dict[str, Any]], g
                       **({"parallel_group": parallel.strip()} if parallel else {})})
     if not clean:
         raise PlanError("a plan needs at least one step")
+    try:
+        _dated(clean, base_model_of(project, sid))
+    except Exception:  # noqa: BLE001 - a date beside a model is never why a plan cannot be set
+        logging.getLogger("opentrain").warning("could not date the plan's models", exc_info=True)
     from opentrain.kernel.readiness import assess
     from opentrain.kernel.store import lock_for
 
@@ -440,8 +445,16 @@ def _differs(items: Any, why: Any, old: Any) -> dict[str, Any] | None:
 def _designed(i: int, s: dict[str, Any]) -> dict[str, Any]:
     """What a step says it runs of the recipe: a train step's ``method``, a ladder step's ``rungs``, and which
     parts of the filed design a command step runs (``implements``: method, data, eval or a few words) and why it
-    trains with its own script (``script_why``)."""
+    trains with its own script (``script_why``). ``data``: what it learns from or works on, by name. ``models``: the
+    models the agent picked for it (``_models``)."""
     out: dict[str, Any] = {}
+    if s.get("models"):
+        out["models"] = _models(i, s["models"])
+    if s.get("data"):
+        got = [s["data"]] if isinstance(s["data"], str) else s["data"]
+        if not isinstance(got, list):
+            raise PlanError(f"step {i + 1}: data is a list of names (datasets, files, task ids, tasks, traces)")
+        out["data"] = [str(x).strip() for x in got if str(x).strip()]
     if s.get("method") is not None:
         out["method"] = str(s["method"]).strip()[:40]
     if str(s.get("script_why") or "").strip():
@@ -457,6 +470,41 @@ def _designed(i: int, s: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _models(i: int, models: Any) -> list[dict[str, str]]:
+    """The models a step uses that the agent picked: ``[{id, released?, why?}]`` or plain ids. ``why``: the reason it
+    is this one, above all when a newer one was passed over."""
+    models = models if isinstance(models, list) else [models]
+    out = []
+    for m in models:
+        m = {"id": m} if isinstance(m, str) else m
+        if not isinstance(m, dict) or not str(m.get("id") or "").strip():
+            raise PlanError(f"step {i + 1}: models is a list of {{id, released?, why?}}")
+        out.append({k: " ".join(str(m[k]).split()) for k in ("id", "released", "why") if str(m.get(k) or "").strip()})
+    return out
+
+
+def _dated(steps: list[dict[str, Any]], base: str | None) -> None:
+    """Put each picked model's date beside it (rows changed in place): the Hub's own for a model that is there (when
+    its repo was made), else the one the agent gave, else none. A train step's base model counts as picked."""
+    from opentrain.recipes.models import published
+
+    for s in steps:
+        if base and s["kind"] in ("train", "ladder") and all(m["id"] != base for m in s.get("models") or []):
+            s["models"] = [*(s.get("models") or []), {"id": base}]
+    dates = published({m["id"] for s in steps for m in s.get("models") or []})
+    for s in steps:
+        for m in s.get("models") or []:
+            if dates.get(m["id"]):
+                m["released"], m["source"] = dates[m["id"]], "Hugging Face"
+
+
+def models_line(step: dict[str, Any]) -> str:
+    """A step's models with their dates, for the plan's page: an old pick is seen, not looked up."""
+    return "; ".join(f"{m['id']} (" + (("on Hugging Face since " if m.get("source") else "released ") + m["released"]
+                                       if m.get("released") else "release date not known")
+                     + (f"; {m['why']}" if m.get("why") else "") + ")" for m in step.get("models") or [])
+
+
 def _assumes(assumes: Any) -> list[str]:
     if not isinstance(assumes, list) or len(assumes) > 5:
         raise PlanError("assumes is a list of up to 5 short lines")
@@ -464,7 +512,8 @@ def _assumes(assumes: Any) -> list[str]:
 
 
 STEP_FIELDS = ("id", "kind", "label", "title", "note", "estimate_usd", "minutes", "then", "needs", "parallel_group",
-               "about", "priced_after", "approves", "smoke", "method", "rungs", "implements", "script_why")
+               "about", "priced_after", "approves", "smoke", "method", "rungs", "implements", "script_why",
+               "data", "models")
 """What a step given to ``set_plan`` may hold (``title`` is read as ``label``). Anything else is named back in the
 result's ``ignored``, never dropped silently."""
 ABOUT = ("base", "version")
@@ -1193,7 +1242,9 @@ def show(project: Any, sid: str, active: list[dict[str, Any]] | None = None) -> 
         result = (f"{measured['passed']}/{measured['graded']} graded attempts passed; "
                   f"{measured['ungraded']} ungraded" if measured else
                   (job or {}).get("summary") or (job or {}).get("detail"))
-        steps.append({**s, "state": state, "cost_usd": cost, **({"sends": SENDS[s["kind"]]} if s["kind"] in SENDS else {}), "cost_source": (own or {}).get("cost_source") or
+        used = models_line(s)
+        note = " ".join(x for x in (s.get("note"), f"Models: {used}." if used else "") if x)
+        steps.append({**s, "note": note, "state": state, "cost_usd": cost, **({"sends": SENDS[s["kind"]]} if s["kind"] in SENDS else {}), "cost_source": (own or {}).get("cost_source") or
                       ("estimate" if cost else None), "result": result,
                       "error": (job or {}).get("error"), "started": t.get("started"), "ended": t.get("ended"),
                       **({"verified": False, "check": UNVERIFIED} if unverified(job) else {}),

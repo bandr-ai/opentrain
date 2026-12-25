@@ -333,11 +333,11 @@ class Runner:
     def prompt(self, sid: str, text: str, *, delivery: str = "steer", agent: str | None = None,
                model: str | None = None, synthetic: bool = False, files: list[str] | None = None,
                hidden: bool = False, said: str | None = None, approved: list[str] | None = None,
-               job_news: bool = False) -> dict[str, Any]:
+               job_news: bool = False, about_job: str | None = None) -> dict[str, Any]:
         """``said``: what of ``text`` the person typed, when not all of it (a decision's pick and note, a command line; ""
         for a button's own words), kept on the message: only what they typed is ever quoted as theirs. ``approved``:
         the plan steps the person approved with this message, kept on it the same way. ``job_news``: a job ended
-        (or a ladder's rung did): its turn always runs, past the no-progress limit."""
+        (or a ladder's rung did): its turn always runs, past the no-progress limit. ``about_job``: how that running job stands: dropped if the job is over before it is read."""
         self.project.session(sid)
         if delivery not in ("steer", "queue"):
             raise ValueError("delivery must be steer or queue")
@@ -349,7 +349,8 @@ class Runner:
                                            **({"said": said} if said is not None else {}),
                                            **({"approved": approved} if approved else {}),
                                            **({"hidden": True} if hidden and synthetic else {}),
-                                           **({"job_news": True} if job_news else {})})
+                                           **({"job_news": True} if job_news else {}),
+                                           **({"about_job": about_job} if about_job else {})})
         if not synthetic and delivery == "steer" and self._waiting_on_person(sid):
             # The turn is blocked on a proposal, question or permission, so a steering message would
             # sit in the inbox until someone clicks. The message is the answer: show it now and hand
@@ -741,10 +742,10 @@ class Runner:
         return False
 
     def _working(self, sid: str) -> list[dict[str, Any]]:
-        """The chat's jobs that are running, but a data review (``kernel.review``): nothing waits for one, so it
-        never holds back a push to carry on."""
+        """The chat's jobs that are running. A data review (``kernel.review``) counts only while a step is held for its
+        verdict: otherwise nothing waits for it, and it never holds back a push to carry on."""
         jobs = self.project.services.get("jobs")
-        return [j for j in jobs.list(sid, active=True) if not j.get("data_review")] if jobs is not None else []
+        return [j for j in jobs.list(sid, active=True) if not j.get("data_review") or j.get("holding")] if jobs is not None else []
 
     def _plan_unfinished(self, sid: str, after_failure: bool = False,
                          pages: list[dict[str, Any]] | None = None) -> bool:
@@ -951,7 +952,18 @@ class Runner:
 
     def _pending(self, sid: str, delivery: str | None = None) -> list[dict[str, Any]]:
         items = [i for i in self.store.find("inbox", session_id=sid) if i["status"] == "pending"]
-        return [i for i in items if delivery is None or i["delivery"] == delivery]
+        live = []
+        for i in items:
+            if i.get("about_job") and self._job_over(i["about_job"]):  # how a job stood that is over since: its end is
+                self.store.update("inbox", i["id"], {"status": "dropped"})  # its own message, and this would mislead
+            else:
+                live.append(i)
+        return [i for i in live if delivery is None or i["delivery"] == delivery]
+
+    def _job_over(self, job_id: str) -> bool:
+        from opentrain.kernel.jobs import TERMINAL
+
+        return (self.store.get("job", job_id) or {}).get("state") in TERMINAL
 
     def _deliver(self, items: list[dict[str, Any]], answered: bool = False) -> None:
         """Items become messages. ``answered``: the message already reached the agent as the answer to
