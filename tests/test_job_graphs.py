@@ -14,7 +14,7 @@ from opentrain.kernel import rows, views
 from opentrain.kernel.jobs import JobContext, Jobs
 from opentrain.kernel.project import Project
 from opentrain.kernel.tool import ToolError
-from opentrain.kernel.tools.command import _Progress, job_command
+from opentrain.kernel.tools.command import _Progress, _tail_file, job_command, read_new
 from opentrain.kernel.tools.train import job_charts, job_status
 
 BAKE = [f"OPENTRAIN_METRIC phase=generate step={i} total=120 secs={i % 7 + 1} audio_s={(i % 5 + 1) * k} model={m} "
@@ -276,12 +276,47 @@ def test_a_line_read_twice_is_one_row(env):
     for text in lines[2:]:
         again.line(text)
     assert [r["f"]["step"] for r in rows.read(env.jobs.dir, jid)] == [0, 1, 2, 3, 4, 5]
-    other, prog = _printed(env, [])
+
+
+def test_a_trainer_line_read_again_after_a_restart_takes_no_other_row_with_it(env):
+    said = [f"{{'loss': {i / 2}, 'step': {i}}}" for i in range(1, 6)]
+    jid, prog = _printed(env, said[:2])
+    env.jobs.store.update("job", jid, prog.reached(10))
+    prog.line(said[2])
+    prog.tick()
+    prog.run.flush()
+    again = _Progress(JobContext(env.jobs, jid), Path(env.project.directory), None, None, None).follow()
+    again.rows.reread()
+    for text in said[2:]:
+        again.line(text)
+    assert [r["f"]["step"] for r in rows.read(env.jobs.dir, jid)] == [1, 2, 3, 4, 5]
+
+
+@pytest.mark.parametrize("lines", [_metric(*({"step": i, "loss": 1 / i} for i in range(1, 7))),
+                                   [f"{{'loss': {i / 2}, 'step': {i}}}" for i in range(1, 7)],
+                                   [f" {i}%|##| {i}/6\rOPENTRAIN_METRIC step={i} loss={i}" for i in range(1, 7)]])
+def test_a_line_teed_to_the_log_file_is_one_row(env, tmp_path, lines):
+    jid, prog = _printed(env, [])
     prog.has_log = True
-    for at, text in enumerate(lines):
-        prog.line(text, from_log=at % 2 == 0)
-        prog.line(text, from_log=at % 2 == 1)
-    assert [r["f"]["step"] for r in rows.read(env.jobs.dir, other)] == [0, 1, 2, 3, 4, 5]
+    log, out = tmp_path / "log.txt", tmp_path / "out.txt"
+    text, at, seen = ("\n".join(lines) + "\n").encode(), 0, 0
+    for i in range(0, len(text), 17):  # both grow in pieces that end in the middle of a line
+        for p in (log, out):
+            with open(p, "ab") as f:
+                f.write(text[i:i + 17])
+        at = _tail_file(log, at, prog.job, prog)
+        seen = read_new(out, seen, prog.line)
+    assert [r["f"]["step"] for r in rows.read(env.jobs.dir, jid)] == [1, 2, 3, 4, 5, 6]
+    prog.line("OPENTRAIN_METRIC passed=1")  # another number, from the output alone
+    assert rows.read(env.jobs.dir, jid)[-1]["f"] == {"passed": 1}
+
+
+def test_numbers_no_scale_can_hold_never_break_the_page_or_the_picture(env):
+    jid, _ = _printed(env, _metric(*({"x": i, "y": v} for i, v in enumerate(("1e400", "1.7e308", "-1.7e308", 3, 1e-320, 1e20)))))
+    seen = {"graphs": _drawn(env, jid, {"kind": "line", "x": "x", "y": "y"}, {"kind": "histogram", "y": "y", "y_log": True},
+                             {"kind": "bars", "x": "x", "y": "y", "agg": "sum"}, {"kind": "points", "x": "x", "y": "y", "y_log": True})}
+    json.dumps(seen, allow_nan=False)
+    assert views.picture(env.project, env.jobs.get(jid), seen)
 
 
 def test_a_phase_that_comes_back_goes_on_or_starts_a_new_count(env):
@@ -292,6 +327,14 @@ def test_a_phase_that_comes_back_goes_on_or_starts_a_new_count(env):
     assert env.jobs.get(jid)["progress"] == 0.8
     jid, _ = _printed(env, [*run("train", range(1, 6), 5), *run("eval", (1, 2), 2), *run("train", range(1, 6), 5)])
     assert env.jobs.get(jid).get("progress") is None and "count 2" in env.jobs.get(jid)["detail"]
+    jid, prog = _printed(env, [*run("train", range(1, 51), 100), *run("eval", range(1, 10), 9)])
+    prog.line(run("train", (50,), 100)[0])  # read again after a server restart: the same step, the same count
+    prog.tick()
+    assert env.jobs.get(jid)["progress"] == 0.5
+    prog.run.restarted()
+    prog.line(run("train", (1,), 100)[0])
+    prog.tick()
+    assert env.jobs.get(jid)["progress"] == 0.01
 
 
 def test_a_launch_says_what_the_person_sees_and_its_end_shows_it(env):
