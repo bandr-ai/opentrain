@@ -468,7 +468,8 @@ async def models(request: web.Request):
         for m in prov.models:
             rows.append({"ref": m.ref, "name": m.name, "provider": prov.id, "provider_name": prov.name,
                          "connected": prov.connected, "context": m.context,
-                         "input_price": m.input_price, "output_price": m.output_price})
+                         "input_price": m.input_price, "output_price": m.output_price,
+                         "efforts": list(m.efforts), "effort_default": m.effort_default})
     return ok({"models": rows, "default": default_model(), "session": session_model})
 
 

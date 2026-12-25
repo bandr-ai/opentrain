@@ -50,6 +50,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
   const questions = asks.questions.filter((q) => q.session_id === sid);
   const proposals = asks.proposals.filter((p) => p.session_id === sid);
   const [model, setModel] = useState("");
+  const [effort, setEffort] = useState("");
   const commands = useCommands();
   const scroller = useRef<HTMLDivElement>(null);
   // artifacts already in the conversation when it loaded; any made after that open beside the chat
@@ -68,6 +69,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
     if (s && modelOf.current !== s.id) {
       modelOf.current = s.id;
       setModel(typeof s.model === "string" ? s.model : "");
+      setEffort(s.effort || "");
     }
   }, [sessionRes.data]);
 
@@ -172,13 +174,13 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
     const here = apiAt(), still = stillHere();
     if (!id) {
       const s = await here.post<Session>("/api/session", {
-        ...(model ? { model } : {}),
+        ...(model ? { model } : {}), ...(effort ? { effort } : {}),
         ...(autoDefault ? { metadata: { autonomous: true, ...(minutesDefault ? { auto_minutes: minutesDefault } : {}) } } : {}),
       });
       id = s.id;
       if (still()) setSid(id);
-    } else if (model && model !== session?.model) {
-      await here.patch(`/api/session/${id}`, { model });
+    } else if ((model && model !== session?.model) || effort !== (session?.effort || "")) {
+      await here.patch(`/api/session/${id}`, { ...(model ? { model } : {}), effort });
     }
     stick.current = true;
     await send(id, text, commands, files, here);
@@ -223,7 +225,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
         {questions.map((q) => <QuestionAsk key={q.id} q={q} onDone={reloadAsks} />)}
         {isBusy && state !== "waiting" && <Working messages={messages} />}
         {stopped?.sid === sid && !isBusy && <StopNote subagents={stopped.subagents} running={sessionJobs.filter((j) => j.kind !== "subagent")} />}
-        <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} commands={commands}
+        <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} effort={effort} setEffort={setEffort} commands={commands}
           autonomous={autonomous} setAutonomous={setAutonomous}
           autoMinutes={autoMinutes} autoUntil={autoUntil} setAutoMinutes={setAutoMinutes} auto={auto}
           redirect={isBusy && state !== "waiting"} waiting={state === "waiting"}

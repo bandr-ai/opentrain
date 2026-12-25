@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
 from opentrain.kernel.context import system_prompt
+from opentrain.kernel.engines import effort_for
 from opentrain.kernel.tool import ENGINE_TOKENS
 from opentrain.kernel.turn_state import turn_state
 
@@ -98,6 +99,8 @@ class ClaudeCodeProvider:
             argv += ["--allowedTools", allowed]
         if self.model not in ("default", ""):
             argv += ["--model", self.model]
+        if effort := effort_for(session, ref):
+            argv += ["--effort", effort]
         # one turn of the CLI is bounded like one of ours: at most the agent's step limit of model calls
         argv += ["--max-turns", str(agent.steps)]
         if claude_session:

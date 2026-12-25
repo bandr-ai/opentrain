@@ -16,6 +16,16 @@ says so here.
 - Drag a project, or use its menu, to move or hide it. Two folders with one name say where they are. "not git" is gone.
 - Fixed: a tab opened on a git worktree got no live updates.
 
+### Pick how hard a model thinks, and see how much it holds
+- The model picker shows each model's context size (1M, 272k) on its row.
+- A model that takes an effort level (Claude, Claude Code, Codex, reasoning models on OpenAI-style APIs) shows an Effort
+  column in the same popup: pick the model, then the level, one click each. The button then reads "Claude Sonnet 5.6 ·
+  High". A model with no levels closes the popup on the first click, as before. "Default" leaves it to the provider.
+- The level is saved on the chat and sent for real: `--effort` to Claude Code, `model_reasoning_effort` to Codex,
+  `output_config.effort` to the Anthropic API, `reasoning_effort` to OpenAI-style APIs. A level picked for one model
+  is not sent to another that does not take it. Codex's levels and default are read from its own model list.
+- By keyboard: Enter on the model moves to the levels, up and down choose, Enter picks, left goes back.
+
 ### A job stays with the Modal account it was launched on
 - Switching profiles (`modal profile activate`) while the server runs no longer loses jobs. The server kept looking in
   the account it started with, so a job that had finished in the new one was marked failed, its files not copied back.
@@ -83,6 +93,7 @@ says so here.
 - Jobs, plans, questions and who is working are read again every few seconds, not only on an event, so a missed
   event or a failed request no longer leaves Live showing old work.
 - A job that failed partway says so next to what it had measured. Jobs a subagent started show in its chat's Live.
+
 ### The agent draws the graphs of its jobs
 - `run command` takes `view`, and needs it: the graphs the person watches, designed by the agent. It picks the kind (line,
   area, points, bars, spread, histogram, table), what goes on each axis (any printed field, text too), the colours, what

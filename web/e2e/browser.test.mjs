@@ -498,3 +498,46 @@ test("a runs page has its place in Live before any job ran, and a subagent's job
   await p.getByRole("region", { name: "Current work" }).getByText("Helper's run").waitFor({ timeout: 25000 });
   await p.close();
 });
+
+test("the model picker shows what a model holds and sets how hard it thinks in the same popup", async () => {
+  const row = (ref, name, more) => ({ ref, name, provider: ref.split("/")[0], provider_name: "Test", connected: true,
+    input_price: 1, output_price: 1, efforts: [], effort_default: "", ...more });
+  const models = { default: "anthropic/thinks", session: null, models: [
+    row("anthropic/thinks", "Thinks", { context: 1_000_000, efforts: ["low", "medium", "high"] }),
+    row("openrouter/plain", "Plain", { context: 272_000 })] };
+  const p = await browser.newPage({ storageState });
+  await p.route(/\/api\/model(\?|$)/, (r) => r.fulfill({ json: models }));
+  await p.route("**/api/session/*/prompt", (r) => r.fulfill({ status: 202, json: {} })); // no model is called
+  await p.goto(page(A));
+  const trigger = p.locator(".send-actions .mp-trigger").first(), pop = p.locator(".mp-pop");
+  await until(async () => (await trigger.innerText()).includes("Thinks"));
+  await trigger.click();
+  await p.getByPlaceholder("Search models").fill("in"); // one list of both, whatever tab the popup opened on
+  assert.equal(await p.locator(".mp-opt", { hasText: "Thinks" }).locator(".mp-opt-ctx").innerText(), "1M");
+  assert.equal(await p.locator(".mp-opt", { hasText: "Plain" }).locator(".mp-opt-ctx").innerText(), "272k");
+  await p.getByPlaceholder("Search models").fill("thinks"); // by keyboard: Enter on the model, down to the level, Enter
+  await p.keyboard.press("Enter");
+  assert.equal(await pop.count(), 1, "a model with effort levels keeps the popup open for the level");
+  for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "Enter"]) await p.keyboard.press(key);
+  await until(async () => (await pop.count()) === 0);
+  assert.match(await trigger.innerText(), /Thinks\s+High/);
+  const made = p.waitForRequest((r) => r.method() === "POST" && r.url().split("?")[0].endsWith("/api/session"));
+  await p.locator("#composer").fill("hello");
+  await p.keyboard.press("Enter");
+  assert.equal((await made).postDataJSON().effort, "high");
+  await until(async () => (await p.locator(".send-actions .mp-trigger").first().innerText()).includes("High"));
+  const changed = p.waitForRequest((r) => r.method() === "PATCH" && /\/api\/session\//.test(r.url()) && "effort" in (r.postDataJSON() || {}));
+  await p.locator(".send-actions .mp-trigger").first().click();
+  await p.getByPlaceholder("Search models").fill("thinks");
+  await p.locator(".mp-opt", { hasText: "Thinks" }).first().click(); // by mouse: the model, then the level
+  assert.equal(await pop.count(), 1);
+  await p.getByRole("radio", { name: /^Default/ }).click();
+  await p.locator("#composer").fill("again"); // a change is saved with the next message, like a change of model
+  await p.keyboard.press("Enter");
+  assert.equal((await changed).postDataJSON().effort, "");
+  await p.locator(".send-actions .mp-trigger").first().click();
+  await p.getByPlaceholder("Search models").fill("plain");
+  await p.locator(".mp-opt", { hasText: "Plain" }).click();
+  await until(async () => (await pop.count()) === 0); // nothing to pick for it: one click, as before
+  await p.close();
+});

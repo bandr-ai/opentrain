@@ -108,6 +108,8 @@ export type Session = {
   title?: string;
   agent?: string;
   model?: string;
+  /** The effort this chat asks its model for; empty for the provider's own. */
+  effort?: string;
   parent_id?: string;
   /** The folder the chat was started in: the project's main checkout, or one of its worktrees. */
   directory?: string;
@@ -264,6 +266,10 @@ export type ModelRow = {
   context?: number;
   input_price?: number;
   output_price?: number;
+  /** How hard it can be asked to think, least first; empty when it has no such setting. */
+  efforts?: string[];
+  /** The one its provider uses when none is picked, where the provider says. */
+  effort_default?: string;
 };
 
 /** Dollars spent, from the ledger: running work counts at its estimate until it settles. Never a cap. */
