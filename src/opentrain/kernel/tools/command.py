@@ -629,6 +629,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 _late(job, expected_minutes, time.time() - t0, paid)
             if timeout_minutes and time.time() - t0 >= timeout_minutes * 60 and not job.cancel_event.is_set():
                 job.stop(f"stopped at its timeout ({timeout_minutes:g} min) {where(job.jobs.get(job.job_id))}.")
+        client: _Client | None = None
         try:
             if command:
                 from opentrain.kernel import procs
@@ -657,8 +658,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     job.log(text)
                     prog.line(text)
 
-                client = _Client(job, _line)
-                take = client.take if managed else _line
+                if managed:
+                    client = _Client(job, _line, out_file)
+                take = client.take if client is not None else _line
                 # the shell may exit while workers it started still run: follow the whole group
                 while proc.poll() is None or _alive(proc.pid, True):
                     job.follow_point()  # the server going away leaves the process running: the next one follows it
@@ -681,11 +683,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 job.note(out_pos=out_pos)
                 procs.forget_owner(ctx.project.state, job.job_id)
                 code = proc.returncode
-                try:
-                    if managed and not code:  # the client only launched: the work is followed on Modal by its ref
-                        code = _follow_managed(job, key, local_out, cancel_command, cwd, prog, _check)
-                finally:
-                    client.unread()
+                if managed and not code:  # the client only launched: the work is followed on Modal by its ref
+                    code = _follow_managed(job, key, local_out, cancel_command, cwd, prog, _check)
                 if not code and leaves_remote(command) and not managed:  # OpenTrain's app: its client waits for it
                     # `modal deploy` and the like return at once while what they started bills on: the job
                     # stands for it until it stops on the provider, the timeout or a cancel (then
@@ -733,6 +732,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 _tail_file(log_file, pos, job, prog, ctx.project)
             prog.tick()
         finally:
+            if client is not None:
+                client.unread()
             stop_meter()
             _bill(final=True)
             if watch is not None:
@@ -1446,20 +1447,22 @@ def _note_ran(job: JobContext, key: str) -> tuple[bool, float | None]:
 
 
 class _Client:
-    """What the local client of OpenTrain's Modal job prints. Up to its launch line it is the launch (the image build,
-    an error), passed on to ``line``. After it the client shows the app's first seconds until it exits, and the app's
-    log, followed next, sends them again from its first line: they are held, so none is counted twice, and passed on
-    only when that log was never read (``unread``)."""
+    """What the local client of OpenTrain's Modal job prints, to its file ``out``. Up to its launch line it is the launch
+    (the image build, an error), passed on to ``line``. After it the client shows the app's first seconds until it exits,
+    and the app's log, followed next, sends them again from its first line: they stay in the file, so none is counted
+    twice, and are read from it at the end only when that log never was (``unread``)."""
 
-    def __init__(self, job: JobContext, line: Callable[[str], None], launched: bool = False):
-        self.job, self.line, self.launched = job, line, launched
-        self.held: list[str] = []
+    def __init__(self, job: JobContext, line: Callable[[str], None], out: Path):
+        self.job, self.line, self.out = job, line, out
+        self.launched = bool(self._kept().get("client_held"))  # an earlier server read the launch line
+
+    def _kept(self) -> dict[str, Any]:
+        return self.job.jobs.store.get("job", self.job.job_id) or {}
 
     def take(self, text: str) -> None:
         from opentrain.kernel.managed_job import LAUNCHED
 
         if self.launched:
-            self.held.append(text)
             return
         self.line(text)
         if text.startswith(LAUNCHED):
@@ -1467,10 +1470,16 @@ class _Client:
             self.job.note(client_held=True)  # a server that follows it again reads the app's log from its start
 
     def unread(self) -> None:
-        if not (self.job.jobs.store.get("job", self.job.job_id) or {}).get("log_cursor"):
-            for text in self.held:
-                self.line(text)
-        self.held = []
+        """The work is over here, however it ended: what was left in the file is shown if nothing else showed it."""
+        if not self.launched or self._kept().get("log_cursor"):
+            return
+        from opentrain.kernel.managed_job import LAUNCHED
+
+        lines: list[str] = []
+        read_new(self.out, 0, lines.append, final=True)
+        for text in lines[next((n + 1 for n, x in enumerate(lines) if x.startswith(LAUNCHED)), len(lines)):]:
+            self.line(text)
+        self.launched = False  # once
 
 
 def _follow_managed(job: JobContext, key: str, local_out: Path, cancel_command: str | None, cwd: Path,
@@ -1547,18 +1556,19 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
             _late(job, j.get("expected_minutes"), time.time() - t0)
             prog.tick()
 
-        client = _Client(job, line, launched=bool(j.get("client_held")))
+        out = Path(j.get("out_path") or client_log(jobs, j["id"]))
+        client = _Client(job, line, out)
         pid = j.get("pid")
         ref = j.get("provider_ref") if isinstance(j.get("provider_ref"), dict) else None
         if ref is None and isinstance(pid, int) and _alive(pid, True):  # the launch itself is still running
             job.log(f"the server restarted while this job's launch (process {pid}) ran; following it again", own=True)
             job.note(seen={"by": "local process", "at": time.time(), "state": "launching"})
-            out = Path(j.get("out_path") or client_log(jobs, j["id"]))
             pos = int(j.get("out_pos") or 0)
             while _alive(pid, True):
                 job.follow_point()
                 if job.cancel_event.is_set():
                     _stop(pid, True)
+                    client.unread()
                     cancel_remote(j.get("cancel_command"), workdir, job.log)
                     raise JobCancelled()
                 each()
@@ -1586,9 +1596,9 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
                 shown = 0.0 if (jobs.get(j["id"]) or {}).get("client_held") else read_to
                 seen = rm.follow(job, backend, ref, on_line=line, tick=each, poll=REMOTE_POLL, read_to=shown,
                                  on_cancel=lambda: cancel_remote(j.get("cancel_command"), workdir, job.log))
-            client.unread()
             prog.tick()
         finally:
+            client.unread()
             stop_meter()
             # its run time at its rate, to the last moment it was seen alive; the provider's bill replaces it
             to, why = _seen_alive(j, time.time() if live else read_to)

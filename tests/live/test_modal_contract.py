@@ -9,6 +9,7 @@ Each test is one assumption another part of OpenTrain depends on, on CPU contain
   ``modal container list --json`` (container_id, app_id, app_name, start_time) and ``modal app list --json``
   (app_id, description, state);
 - ``remote.call_state``: a call that has not returned reads as running (the app list, its fallback, is off in tests);
+- ``remote.ModalJob.state``: an app stopped from outside (``modal app stop``) reads as stopped;
 - ``remote.LogStream``: ``modal app logs -f`` sends an app's earlier lines again, with the same times and in the same
   order, so a job's log client that died is opened again without losing a line or reading one twice;
 - ``managed_job._wire``: a function's return value made plain data unpickles where the job image's packages do
@@ -28,6 +29,8 @@ import uuid
 from pathlib import Path
 
 import pytest
+
+from opentrain.serve import gpus
 
 pytestmark = pytest.mark.skipif(os.environ.get("OPENTRAIN_LIVE_MODAL") != "1",
                                 reason="live Modal contract: set OPENTRAIN_LIVE_MODAL=1 (CPU only, a few cents)")
@@ -122,6 +125,41 @@ def test_a_return_value_made_plain_unpickles_without_the_images_packages(app_fil
                        env=env, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     assert json.loads(Path(out).read_text()) == {"version": "2.8.0"}
+
+
+REAL_APPS = gpus._modal_apps  # the tests' conftest turns it off
+
+
+def test_an_app_stopped_from_outside_reads_as_stopped(app_file, tmp_path, monkeypatch):
+    """The dashboard, `modal app stop`, `opentrain gpus --stop`: its job must end, though nobody ended its call."""
+    from opentrain.kernel import remote
+
+    monkeypatch.setattr(gpus, "_modal_apps", REAL_APPS)
+    out = tmp_path / "launch.json"
+    env = {**os.environ, "OT_CONTRACT_APP": f"opentrain-contract-{uuid.uuid4().hex[:6]}", "OT_CONTRACT_OUT": str(out)}
+    client = subprocess.Popen([sys.executable, "-m", "modal", "run", "--detach", str(app_file)], env=env,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, start_new_session=True)
+    ref = None
+    try:
+        end = time.time() + 300
+        while not out.exists() and time.time() < end:
+            time.sleep(2)
+        ref = json.loads(out.read_text())
+        time.sleep(20)
+        assert remote.ModalJob("none").state(ref).state == "running"
+        os.killpg(client.pid, signal.SIGKILL)
+        assert _modal("app", "stop", "-y", ref["app_id"]).returncode == 0
+        seen, end = None, time.time() + 120
+        while (seen is None or seen.state != "stopped") and time.time() < end:
+            time.sleep(5)
+            seen = remote.ModalJob("none").state(ref)
+        print("the call alone says:", remote.call_state(ref["function_call_id"]))
+        assert seen.state == "stopped", seen
+    finally:
+        if client.poll() is None:
+            os.killpg(client.pid, signal.SIGKILL)
+        if ref:
+            _modal("app", "stop", "-y", ref["app_id"])
 
 
 TICKS = textwrap.dedent('''
