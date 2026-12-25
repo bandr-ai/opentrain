@@ -533,6 +533,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     found: list[dict[str, Any]] = []
     # the Modal profile the job is launched on, and stays with: its own command's `modal` calls too
     account = None if (env or {}).get("MODAL_TOKEN_ID") else (env or {}).get("MODAL_PROFILE") or active()
+    if not managed and ((env or {}).get("MODAL_CONFIG_PATH")
+                        or re.search(r"\bmodal\s+profile\s+activate\b|\bMODAL_(PROFILE|CONFIG_PATH|TOKEN_ID)=", command or "")):
+        account = None  # it picks its account itself
     if managed:
         if not command or attach_pid:
             raise ToolError("gpu, image, pip and apt run a command (your entry point, e.g. `python train.py`) on "

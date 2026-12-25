@@ -141,6 +141,50 @@ def test_the_gpu_check_looks_in_the_account_an_app_was_started_in(profiles, moda
         assert modal_cli == set() and "ap-1" not in gpus.registry() and "stopped a leftover" in lines[0]
 
 
+def test_two_profiles_of_one_workspace_list_an_app_once(profiles, modal_cli, monkeypatch):
+    from opentrain.serve import gpus
+
+    gpus.remember("modal", "training", "ap-1", name="opentrain-train", job_id="j1", usd_per_hour=2.0)
+    profiles("new")
+    monkeypatch.setattr(gpus, "_modal_apps", lambda *a: [
+        {"app_id": "ap-1", "description": "opentrain-train", "state": "ephemeral", "tasks": "1"}])
+    assert [i.id for i in gpus.inventory(providers=("modal",))[0]] == ["ap-1"]
+
+
+def test_another_account_s_server_is_not_taken_for_this_one_s(profiles, modal_cli, monkeypatch):
+    """Both accounts serve one model under one name: a stop of the other's would mark this one's as stopped."""
+    from opentrain.recipes.backends import modal_backend as mb
+    from opentrain.serve import gpus
+
+    base = "Qwen/Qwen3-4B"
+    gpus.remember("modal", "training", "ap-1", name="opentrain-train", job_id="j1")
+    profiles("new")
+    monkeypatch.setattr(mb, "_deployments", lambda: {base: {}})
+    monkeypatch.setattr(gpus, "_modal_apps", lambda *a: [
+        {"app_id": f"ap-serve-{acc.current()}", "description": mb.app_name(base), "state": "deployed", "tasks": "0"}])
+    assert [i.id for i in gpus.inventory(providers=("modal",))[0]] == ["ap-serve-new"]
+
+
+def test_a_place_that_cannot_be_asked_holds_back_only_its_own_entries(profiles, modal_cli, monkeypatch):
+    from opentrain.serve import gpus
+
+    gpus.remember("modal", "training", "ap-1", name="opentrain-train", job_id="j1")
+    _switch("removed", profiles, monkeypatch)
+    gpus.remember("modal", "training", "ap-2", name="opentrain-train", job_id="j2")  # in "new", which lists nothing
+    with gpus.locked(gpus._path()):
+        gpus._write({k: {**e, "since": 0} for k, e in gpus.registry().items()})
+    gpus.reconcile()
+    assert set(gpus.registry()) == {"ap-1"}
+
+
+def test_a_command_that_picks_its_account_keeps_its_choice(live, profiles):  # noqa: F811
+    c = live.client(live.proj)
+    for own in ("true modal profile activate new", "export MODAL_CONFIG_PATH=/x.toml"):
+        jid = _job_id(_call(c, "job_command", title=own, command=f"{own}; echo profile=$MODAL_PROFILE."))
+        _wait(c, jid)
+        assert "profile=." in _call(c, "job_logs", job_id=jid)["output"]
+
+
 def test_an_agent_s_own_command_stays_with_its_account(live, profiles, monkeypatch):  # noqa: F811
     """The profile is switched while it runs: its `modal` calls, and what is asked of Modal for it, are not."""
     from opentrain.kernel.tools import command

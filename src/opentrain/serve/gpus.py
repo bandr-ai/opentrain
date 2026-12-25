@@ -799,12 +799,14 @@ def inventory(*, providers: tuple[str, ...] = ("modal", "runpod", "local")) -> t
                                       usd_per_hour=e.get("usd_per_hour"), job_id=e.get("job_id"), tracked=True,
                                       detail=f"started by OpenTrain in Modal {where}, which "
                                              "could not be asked just now", extra={"environment": env})
-                              for rid, e in reg.items() if e.get("provider") == "modal" and place(e) == at]
+                              for rid, e in reg.items() if e.get("provider") == "modal" and place(e) == at
+                              and rid not in {i.id for i in items}]
                     continue
+                known = {i.id for i in items}  # two profiles, or a profile and a token, can be one workspace
                 for it in _modal_items(more, reg):
                     it.extra["environment"] = env
-                    if it.tracked or account == here[0]:  # in another account, only what OpenTrain started here
-                        items.append(it)
+                    if it.id not in known and (it.id in reg or account == here[0]):  # elsewhere, only what was started
+                        items.append(it)                                             # here: its entry says where
     if "runpod" in providers:
         pods = _runpod_pods()
         if pods is None:
@@ -852,7 +854,7 @@ def reconcile(*, stop_orphans: bool = True, log: Callable[[str], None] = lambda 
         if float(entry.get("since") or 0) >= listed_at:
             continue  # started while the providers were being listed: not in that listing, not gone
         if entry.get("provider") in ("modal", "runpod") and rid not in seen and not any(
-                n.startswith(entry["provider"]) for n in notes):
+                n.startswith(f"{entry['provider']}:") for n in notes):  # one place not asked: its entries are in seen
             forget(rid)  # the provider says it is gone
             _record_on_job(entry, release_record("released", f"{entry['provider']} no longer lists {rid} as running"))
     for it in items:
