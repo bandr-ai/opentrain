@@ -536,6 +536,8 @@ def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -
     already released is not stopped twice."""
     if (job.get("release") or {}).get("state") == "released":
         return job["release"]
+    from opentrain.serve.modal_account import using
+
     lines, ok_all, confirmed_all, held = [], True, True, False
     targets = []
     if job.get("modal_app"):
@@ -544,10 +546,11 @@ def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -
         targets.append((job["pod"], runpod_terminate))
     for rid, stop_fn in targets:
         held = True
-        ok, msg = stop_fn(rid)
-        confirmed = ok
-        if ok and stop_fn is modal_stop:
-            ok, msg, confirmed = confirm_modal_stopped(rid, msg)
+        with using(job.get("modal_profile")):  # another account has no such app, and the GPU would bill on
+            ok, msg = stop_fn(rid)
+            confirmed = ok
+            if ok and stop_fn is modal_stop:
+                ok, msg, confirmed = confirm_modal_stopped(rid, msg)
         lines.append(msg)
         ok_all &= ok
         confirmed_all &= confirmed

@@ -19,6 +19,7 @@ jobs keep OpenTrain's figure, marked as an estimate.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import logging
 import time
 from typing import Any
@@ -40,13 +41,35 @@ def _hour(ts: float) -> dt.datetime:
     return t.replace(minute=0, second=0, microsecond=0)
 
 
+def _modal_report(account: str | None, **kw: Any) -> Any:
+    """Modal's billing report of one account (a profile; None: the one active now)."""
+    from modal.billing import workspace_billing_report
+
+    from opentrain.serve.modal_account import reachable, sdk, using
+
+    if not reachable(account):
+        raise RuntimeError(f"the Modal profile {account} cannot be used now")  # another account's bill has no such app
+    with using(account):
+        return workspace_billing_report(**kw, **sdk())
+
+
+def _listed(account: str | None) -> list[dict[str, Any]] | None:
+    """The apps of one Modal account, or None when it cannot be asked."""
+    from opentrain.serve.gpus import _modal_apps
+    from opentrain.serve.modal_account import reachable, using
+
+    if not reachable(account):
+        return None
+    with using(account):
+        return _modal_apps()
+
+
 def _rows(start: float, end: float, report=None) -> list[dict[str, Any]] | None:
     """Modal's hourly billing rows covering [start, end], or None when they cannot be read."""
     import warnings
 
+    report = report or functools.partial(_modal_report, None)
     try:
-        if report is None:
-            from modal.billing import workspace_billing_report as report
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             rows = report(start=_hour(start), end=_hour(end) + dt.timedelta(hours=1), resolution="h")
@@ -236,13 +259,24 @@ def _match_apps(project: Any, j: dict[str, Any], jobs: list[dict[str, Any]], lis
 
 def reconcile(project: Any, now: float | None = None, report=None, apps: Any = ...) -> int:
     """Replace finished jobs' estimates with what Modal billed. Returns how many jobs were updated. ``apps``:
-    Modal's app list (read once, only when a job's command started apps)."""
+    Modal's app list (else read once per account, only when a job's command started apps). Each job is looked up in
+    the Modal account it ran in (``modal_profile``): any other has no bill for it, which would read as $0."""
     now = now or time.time()
     jobs = project.store.find("job")
     done = 0
     tail = _idle_after()
+    listed: dict[str | None, Any] = {}
+
+    def listing(account: str | None) -> list[dict[str, Any]] | None:
+        if apps is not ...:
+            return apps
+        if account not in listed:
+            listed[account] = _listed(account)
+        return listed[account]
+
     for j in jobs:
-        source = j.get("cost_source")
+        source, account = j.get("cost_source"), j.get("modal_profile")
+        bill = report or functools.partial(_modal_report, account)
         if j.get("state") not in ("succeeded", "failed", "cancelled") or (
                 source not in OPEN and not (source == "measured" and served(j))):
             continue  # a job that used a model server books its answers as measured: the server's bill replaces it
@@ -255,18 +289,10 @@ def reconcile(project: Any, now: float | None = None, report=None, apps: Any = .
             if now - end > GIVE_UP_AFTER:  # no bill was ever found for it: it stays at its estimate, said as one
                 _give_up(project, j)
                 continue
-            if apps is ...:
-                from opentrain.serve.gpus import _modal_apps
-
-                apps = _modal_apps()
-            if found := _match_apps(project, j, jobs, apps, now):
+            if found := _match_apps(project, j, jobs, listing(account), now):
                 j = {**j, "modal_apps": found}
         if j.get("modal_apps"):  # Modal apps the job's own command started (gpus.ModalWatch): each billed to it
-            if apps is ...:      # from the job's start until that app stops, however long it outlives the job
-                from opentrain.serve.gpus import _modal_apps
-
-                apps = _modal_apps()
-            stops = _stops(j, apps, now)
+            stops = _stops(j, listing(account), now)  # from the job's start until that app stops, however long after
             if stops is None:
                 continue
             stopped = {a: s for a, s in stops.items() if s}
@@ -276,7 +302,7 @@ def reconcile(project: Any, now: float | None = None, report=None, apps: Any = .
             if None not in stops.values() and now - last > GIVE_UP_AFTER:
                 continue
             final = None not in stops.values()
-            costs = [modal_cost(start=start, end=stops[a] or now, app_id=a, report=report,
+            costs = [modal_cost(start=start, end=stops[a] or now, app_id=a, report=bill,
                                 complete_by=last + LAG_ACCEPT if final else None, now=now) for a in j["modal_apps"]]
             if None in costs:
                 continue
@@ -294,7 +320,7 @@ def reconcile(project: Any, now: float | None = None, report=None, apps: Any = .
             for name in servers:
                 others = [((o.get("time") or {}).get("started") or 0, ((o.get("time") or {}).get("ended") or now) + tail)
                           for o in jobs if o["id"] != j["id"] and name in served(o)]
-                costs.append(modal_cost(start=start, end=end, app_name=name, others=others, report=report,
+                costs.append(modal_cost(start=start, end=end, app_name=name, others=others, report=bill,
                                         complete_by=end + LAG_ACCEPT, now=now, tail=tail))
             if None not in costs:
                 done += _try_correct(project, j, round(sum(c or 0.0 for c in costs), 4), "modal")
@@ -308,6 +334,8 @@ def reconcile(project: Any, now: float | None = None, report=None, apps: Any = .
                 backend_rec = JobStore(project.state).load(j["backend_job"])
             except Exception:  # noqa: BLE001 - its record is gone: keep the estimate
                 backend_rec = {}
+        if backend_rec.get("modal_profile"):  # a training run keeps its account on its own record
+            bill = report or functools.partial(_modal_report, backend_rec["modal_profile"])
         if j.get("backend") == "runpod" and backend_rec.get("pod"):  # a training run on its own pod
             usd = runpod_cost(pod_id=backend_rec["pod"], start=start, end=end)
             if usd is not None:
@@ -319,7 +347,7 @@ def reconcile(project: Any, now: float | None = None, report=None, apps: Any = .
             continue
         others = [((o.get("time") or {}).get("started") or 0, (o.get("time") or {}).get("ended") or now)
                   for o in jobs if o["id"] != j["id"] and app_name and o.get("serving_app") == app_name]
-        usd = modal_cost(start=start, end=end, app_name=app_name, app_id=app_id, others=others, report=report,
+        usd = modal_cost(start=start, end=end, app_name=app_name, app_id=app_id, others=others, report=bill,
                          complete_by=end + LAG_ACCEPT, now=now)
         if usd is None:
             continue

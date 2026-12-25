@@ -580,7 +580,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         # Modal apps the command starts, whatever their name: listed in `gpus`, billed to this job when its own
         # output names them (or no other job ran when they appeared)
         watch = ModalWatch(job.job_id, str(ctx.project.state), usd_per_hour, job.log,
-                           on_claim=lambda apps: job.note(modal_apps=apps)).start() if command else None
+                           on_claim=lambda apps: job.note(modal_apps=apps, modal_profile=account or active())).start() if command else None
         prog = _Progress(job, cwd, progress_regex, progress_files, total, watch.line if watch is not None else None) \
             .follow(own_progress=bool(progress_regex or progress_files), usd_per_hour=usd_per_hour)
         billed: list[float] = []  # the latest real cost cost_command reported

@@ -11,6 +11,10 @@ says so here.
   the account it started with, so a job that had finished in the new one was marked failed, its files not copied back.
 - A job keeps its profile: it is followed, metered, stopped and its files fetched there, also after another switch.
   So is the look at its end that says whether it ran at all: asked in the wrong account it booked a paid job at $0.
+- A training run keeps its account too: its worker, its events, a stop, the release of its GPU and the download of its
+  adapter. Before, a switch while it trained sent the stop to an account without that app, and the GPU billed on.
+- A job is billed from the account it ran in. Another account's bill does not list it, which read as a bill of $0. When
+  its profile is gone, it keeps its estimate.
 
 ### One Live view, no tabs
 - The Plan, Data, Metrics and Runs tabs are gone. Live shows what matters now in full (a plan to approve, what runs, or

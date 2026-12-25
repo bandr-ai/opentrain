@@ -56,6 +56,13 @@ def _pin() -> str | None:
     return name if name and not os.environ.get("MODAL_TOKEN_ID") and name in _profiles() else None
 
 
+def reachable(profile: str | None) -> bool:
+    """Whether calls made ``using(profile)`` go to it. False: it was removed, or a token in the environment decides, so
+    what Modal answers is about another account."""
+    with using(profile):
+        return not profile or _pin() == profile
+
+
 def cli_env(env: dict[str, str] | None = None) -> dict[str, str] | None:
     """``env`` (None: this process's) for a ``modal`` command, naming the profile in ``using``."""
     name = _pin()

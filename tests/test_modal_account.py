@@ -1,11 +1,15 @@
 """A job stays with the Modal account it was launched on, whichever profile is active later."""
 
+import ast
+import datetime as dt
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from test_managed_job import PREDICT, _call, _job_id, _status, _wait, fake_modal  # noqa: F401
 
+import opentrain
 from opentrain.kernel import managed_job as mj
 from opentrain.serve import modal_account as acc
 
@@ -117,3 +121,117 @@ def test_a_job_s_logs_are_read_in_its_account(profiles, monkeypatch):
         mb._app_log("ap-1")
     assert [env["MODAL_PROFILE"] for _, env in ran] == ["old", "old"]
     assert "-f" in ran[0][0] and "-u" in ran[0][0], "followed, and not held in a buffer"
+
+
+def test_every_call_to_modal_says_which_account():
+    """A Modal call that names no account goes to the one the SDK read at import, or to the one active now, and is wrong
+    after a switch. New calls get ``**sdk()`` (the SDK) or ``env=cli_env(...)`` (the CLI)."""
+    def uses(node, name):
+        return any(isinstance(n, ast.Call) and getattr(n.func, "id", "") == name for n in ast.walk(node))
+
+    root, bare, seen = Path(opentrain.__file__).parent, [], 0
+    for path in sorted(root.rglob("*.py")):
+        if path.name == "opentrain_modal.py":  # the app itself: it runs in the container, or in a worker of one account
+            continue
+        told = set()
+        tree = ast.parse(path.read_text())
+        for n in ast.walk(tree):
+            if not isinstance(n, ast.Call):
+                continue
+            called = ast.unparse(n.func)
+            if (called.startswith("modal.") and called.endswith((".from_name", ".from_id", ".lookup"))) \
+                    or called.endswith("workspace_billing_report"):
+                seen += 1
+                if not any(k.arg is None and uses(k.value, "sdk") for k in n.keywords):
+                    bare.append(f"{path.relative_to(root)}:{n.lineno} {called}")
+            if any(k.arg == "env" and uses(k.value, "cli_env") for k in n.keywords):
+                told |= {id(a) for a in n.args}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.List):
+                words = [getattr(e, "value", None) for e in n.elts]
+                if ("-m", "modal") in zip(words, words[1:], strict=False):
+                    seen += 1
+                    if id(n) not in told:
+                        bare.append(f"{path.relative_to(root)}:{n.lineno} python -m modal")
+    assert not bare, "these Modal calls name no account:\n" + "\n".join(bare)
+    assert seen >= 14, "the calls are still found"
+
+
+H13 = dt.datetime(2026, 12, 1, 13, tzinfo=dt.UTC).timestamp()
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_job_is_billed_from_its_account(profiles, tmp_path, monkeypatch, gone):
+    """The other account's bill has hours but no such app: read there, the job's cost became $0."""
+    from opentrain.kernel import billing
+    from opentrain.kernel.store import Store
+    from opentrain.serve import gpus
+
+    def report(**kw):
+        old = acc._pin() == "old"
+        return [{"object_id": "ap-1" if old else "ap-other", "description": "x", "cost": "2.5",
+                 "interval_start": "2026-12-01T13:00:00"}]
+
+    monkeypatch.setitem(sys.modules, "modal", SimpleNamespace(
+        billing=SimpleNamespace(workspace_billing_report=report), config=SimpleNamespace(config={"token_id": "id-old"}),
+        Client=SimpleNamespace(from_credentials=lambda tid, secret: tid)))
+    monkeypatch.setitem(sys.modules, "modal.billing", sys.modules["modal"].billing)
+    monkeypatch.setattr(gpus, "_modal_apps", lambda *a: [{"app_id": "ap-1", "state": "stopped",
+                                                          "stopped_at": "2026-12-01T14:00:00+00:00"}]
+                        if acc._pin() == "old" else [])
+    project = SimpleNamespace(store=Store(tmp_path / "s"), state=tmp_path / "s", directory=tmp_path)
+    j = project.store.create("job", {"kind": "command", "state": "succeeded", "cost_usd": 3.0,
+                                     "cost_source": "estimate", "modal_apps": ["ap-1"], "modal_profile": "old",
+                                     "time": {"started": H13, "ended": H13 + 3600}})
+    profiles("new")
+    if gone:
+        path = Path(acc.os.environ["MODAL_CONFIG_PATH"])
+        path.write_text(path.read_text().split("[new]")[1].join(["[new]", ""]))
+    billing.reconcile(project, now=H13 + 3 * 3600)
+    got = project.store.get("job", j["id"])
+    assert (got["cost_usd"], got["cost_source"]) == ((3.0, "estimate") if gone else (2.5, "modal"))
+
+
+def test_a_training_run_keeps_its_account(profiles, tmp_path, monkeypatch):
+    """Its worker starts on the account it was launched in; a stop and the GPU's release go there from anywhere."""
+    from opentrain.recipes.backends import JobStore
+    from opentrain.recipes.backends import modal_backend as mb
+    from opentrain.serve import gpus
+
+    started, asked = [], []
+    monkeypatch.setattr(mb, "check", lambda *a: None)
+    monkeypatch.setattr(mb, "job_gpus", lambda *a: ["L4"])
+    monkeypatch.setattr(mb.ModalBackend, "available", lambda self: (True, "ready"))
+    monkeypatch.setattr(JobStore, "spawn", lambda self, module, jid, **k: started.append(k["env"]))
+    (tmp_path / "d.jsonl").write_text("{}\n")
+    monkeypatch.setattr(mb, "named", lambda spec: True)
+    monkeypatch.setattr(mb, "ranked", lambda spec: False)
+    from opentrain.recipes.backends import TrainSpec
+
+    backend = mb.ModalBackend(tmp_path / "s")
+    jid = backend.launch(TrainSpec(method="sft", base_model="Qwen/Qwen3-0.6B", data=tmp_path / "d.jsonl"))
+    assert started == [{"MODAL_PROFILE": "old"}] and backend.store.load(jid)["modal_profile"] == "old"
+    profiles("new")
+    monkeypatch.setattr(mb, "request_stop", lambda job_id: asked.append(("stop", acc._pin())) or True)
+    monkeypatch.setattr(gpus, "modal_stop", lambda app: (asked.append(("release", acc._pin())), (True, "ok"))[1])
+    monkeypatch.setattr(gpus, "confirm_modal_stopped", lambda app, msg: (True, msg, True))
+    assert backend.stop_early(jid)
+    gpus.release_job(backend.store.update(jid, modal_app="ap-1"))
+    assert asked == [("stop", "old"), ("release", "old")]
+
+
+def test_an_adapter_is_exported_from_the_account_it_was_trained_in(profiles, tmp_path, monkeypatch):
+    from opentrain.data import export
+    from opentrain.evals.registry import Registry
+    from opentrain.recipes.backends import JobStore
+
+    asked, state = [], tmp_path / "s"
+    store = JobStore(state)
+    store.save({"job_id": "j9", "modal_profile": "old", "created_at": "", "updated_at": ""})
+    v = Registry(state).add(run_id=None, base_model="Qwen/Qwen3-4B", backend="modal", checkpoint="modal://j9",
+                            serving={"lora_rank": 16})
+    monkeypatch.setattr(export, "_from_modal", lambda jid, dest: asked.append((jid, acc._pin()))
+                        or ["adapter_config.json"])
+    profiles("new")
+    export.export_weights(state, v.version, tmp_path / "out")
+    assert asked == [("j9", "old")]
