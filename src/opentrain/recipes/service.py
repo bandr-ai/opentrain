@@ -300,6 +300,7 @@ class RunService:
         run each task's own controls there first, once per task, and set aside those that fail
         (``sample.tasks_that_work``); ``on_checked`` is called when that is done and the model is next."""
         from opentrain.evals.evaluator import eval_workers
+        from opentrain.evals.harbor import attempt_context
         from opentrain.evals.runners import parse_provider, teacher_runner
         from opentrain.evals.sample import filter_tasks, sample
         from opentrain.recipes.data.behavior import changed_files
@@ -374,12 +375,14 @@ class RunService:
         gpu = charged[0]
         fr = filter_tasks(atts)
         changed = [changed_files(a) for a in atts]
+        context = Counter(attempt_context(a)[0] for a in atts)
         return {"teacher": who, "attempts": len(atts), "passed": sum(a.passed is True for a in atts),
                 "ungraded": sum(not a.graded for a in atts),
                 "ended": dict(Counter(a.end_reason or "?" for a in atts)),
                 "model_errors": sorted({(a.error or "")[:200] for a in atts if a.end_reason == "model_error"})[:3],
                 "no_edits": changed.count(False), "no_record": changed.count(None),
-                **({"summarised": cut} if (cut := sum(bool(a.windows) for a in atts)) else {}),
+                **{name: context[state] for name, state in (("summarised", "split"), ("unplaced", "unplaced"),
+                                                            ("context_unrecorded", "unrecorded")) if context[state]},
                 "where": where, **({"set_aside": aside} if aside else {}),
                 "gpu_cost_usd": gpu,
                 "never_passed": fr.none_passed, "always_passed": fr.all_passed, "mixed": fr.mixed, "rates": fr.rates}

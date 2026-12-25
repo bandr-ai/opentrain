@@ -63,16 +63,11 @@ def transcripts(att: Any) -> list[list[dict[str, Any]]]:
     """The conversations to train an attempt on, exactly as the model was sent them: its transcript, or one per
     context window when the agent summarised its context on the way (``harbor.context_windows``). [] when nothing was
     recorded, or when the context was summarised and the record does not say where."""
-    if att.windows:
-        return att.windows
-    trial = (att.settings or {}).get("trial")
-    if trial:  # an attempt that stopped mid-step, or one saved before windows were kept
-        from opentrain.evals.harbor import compactions, context_windows
+    from opentrain.evals.harbor import attempt_context
 
-        if got := context_windows(Path(trial)):
-            return got
-        if compactions(Path(trial)):
-            return []
+    state, windows = attempt_context(att)
+    if windows or state == "unplaced":
+        return windows
     msgs = transcript(att)
     return [msgs] if msgs else []
 
@@ -150,11 +145,17 @@ def advantages(attempts: list[Any], *, efficiency: float = 0.0, timeouts: Any = 
                summarised: str = "train") -> tuple[list[tuple[Any, float]], dict[str, int]]:
     """``[(attempt, advantage)]`` for the attempts that carry signal, and counts of what was left out
     (``timed_out``: the attempts that ran out of time and were left out, ``timeouts="skip"``; ``summarised``: those
-    left out because their context was summarised, ``summarised="skip"``)."""
+    left out because their context was summarised, ``summarised="skip"``; ``unplaced``: those left out either way,
+    because the record does not say what the model was sent after the summary). All are left out before a task's
+    attempts are compared, so the rest of the task still trains, on its own mean."""
+    from opentrain.evals.harbor import attempt_context
+
     if summarised not in SUMMARISED:
         raise ValueError(f"summarised must be {' or '.join(SUMMARISED)}, not {summarised!r}")
-    cut = [a for a in attempts if summarised == "skip" and len(transcripts(a)) != 1]
-    attempts = [a for a in attempts if not any(a is c for c in cut)]
+    context = [attempt_context(a)[0] for a in attempts]
+    unplaced = context.count("unplaced")
+    cut = context.count("split") if summarised == "skip" else 0
+    attempts = [a for a, c in zip(attempts, context) if c != "unplaced" and not (c == "split" and summarised == "skip")]
     groups: dict[str, list[Any]] = defaultdict(list)
     masked = left_out = 0
     for a in attempts:
@@ -172,15 +173,16 @@ def advantages(attempts: list[Any], *, efficiency: float = 0.0, timeouts: Any = 
             continue
         mean = sum(r) / len(r)
         out += [(a, g - mean) for a, g in zip(group, r)]
-    return out, {"masked": masked + len(cut), "timed_out": left_out, "flat_tasks": flat, "tasks": len(groups),
-                 **({"summarised": len(cut)} if cut else {})}
+    return out, {"masked": masked + cut + unplaced, "timed_out": left_out, "flat_tasks": flat, "tasks": len(groups),
+                 **({"summarised": cut} if cut else {}), **({"unplaced": unplaced} if unplaced else {})}
 
 
 def masked_note(counts: dict[str, int]) -> str:
     """How many attempts were left out of the update, and why, in words."""
-    other = counts["masked"] - counts.get("timed_out", 0) - counts.get("summarised", 0)
+    other = counts["masked"] - counts.get("timed_out", 0) - counts.get("summarised", 0) - counts.get("unplaced", 0)
     parts = ([f"{counts['timed_out']} ran out of time"] if counts.get("timed_out") else []) + \
         ([f"{counts['summarised']} had their context summarised"] if counts.get("summarised") else []) + \
+        ([f"{counts['unplaced']} had it summarised with no record of where"] if counts.get("unplaced") else []) + \
         ([f"{other} errored or went ungraded"] if other else [])
     return f"{counts['masked']} masked" + (f" ({', '.join(parts)}; not counted as fails)" if parts else "")
 

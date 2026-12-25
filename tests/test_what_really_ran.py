@@ -136,6 +136,66 @@ def test_a_record_that_does_not_say_where_is_never_guessed(tmp_path):
     assert harbor_rl.transcripts(att) == []
 
 
+def _attempt(passed=True, **settings):
+    said = [{"role": "user", "content": "q"}, _call("bash", command="x"), {"role": "assistant", "content": "a"}]
+    return Attempt("t", "m", passed, 1.0, messages=said, tokens_out=5, settings={"scaffold": "pi", **settings})
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_an_attempt_cut_nobody_knows_where_trains_nothing_and_stops_nobody(tmp_path, kept):
+    """Kept with the attempt too: its trial folder may be gone when the training set is built."""
+    from opentrain.recipes.data.sft import examples
+
+    lost = _attempt(context="unplaced", trial="gone") if kept else _attempt(trial=str(_trial(tmp_path, broken=True)))
+    made, why = examples(lost, "tidy")
+    assert made == [] and "does not say where" in why
+    scored, counts = harbor_rl.advantages([lost, _attempt(), _attempt(False)])
+    assert counts["unplaced"] == 1 and "no record of where" in harbor_rl.masked_note(counts)
+    assert sorted(a for _, a in scored) == [-0.5, 0.5]  # the rest of the task, on its own mean
+    assert len(harbor_rl.rows_for(scored)) == 2
+
+
+def test_no_log_of_the_context_is_unknown_and_not_never(tmp_path):
+    trial = _trial(tmp_path)
+    assert harbor.context_record(trial)[0] == "split"
+    (trial / "agent" / "pi" / "sessions" / "s.jsonl").write_text('{"type": "message", "id": "e0"}\n')
+    assert harbor.context_record(trial) == ("whole", [])
+    (trial / "agent" / "pi" / "sessions" / "s.jsonl").unlink()
+    assert harbor.context_record(trial) == ("unrecorded", [])
+    assert len(harbor_rl.transcripts(_attempt(trial=str(trial)))) == 1  # still trained on, and counted as unknown
+
+
+def test_another_agent_is_read_by_its_own_definition(tmp_path, monkeypatch):
+    """Where the log is, how it reads and what the tools are called come from the scaffold, not from the code."""
+    import dataclasses
+
+    from opentrain.recipes import scaffolds
+    from opentrain.recipes.data.behavior import edited
+
+    pi, get = scaffolds.get("pi"), scaffolds.get
+    how = {"log": "notes/*.log", "type": "squeeze", "summary": "gist", "kept": "from", "sent": "So far: {summary}"}
+
+    class Other(scaffolds.Scaffold):
+        def call(self, kind, args):
+            return f"my_{kind}", args
+
+    other = Other("other", pi.system_template, pi.tools, {**pi.profile, "context": how})
+    silent = dataclasses.replace(pi, profile={k: v for k, v in pi.profile.items() if k != "context"})
+    monkeypatch.setattr(scaffolds, "get", lambda name="pi": {"other": other, "silent": silent}.get(name) or get(name))
+    trial = _trial(tmp_path)
+    log = (trial / "agent" / "pi" / "sessions" / "s.jsonl").read_text()
+    for a, b in (("compaction", "squeeze"), ('"summary":', '"gist":'), ("firstKeptEntryId", "from")):
+        log = log.replace(a, b)
+    (trial / "agent" / "notes").mkdir()
+    (trial / "agent" / "notes" / "a.log").write_text(log)
+    state, windows = harbor.context_record(trial, "other")
+    assert state == "split" and "So far: summary 4" in str(windows[1][1])
+    assert harbor.context_record(trial, "silent")[0] == "unrecorded"
+    assert edited([_call("my_edit")], recorded=False, scaffold="other") is True
+    assert edited([_call("my_read")], recorded=False, scaffold="other") is False
+    assert edited([_call("edit")], recorded=False, scaffold="other") is None  # a tool it does not have: unknown
+
+
 def test_an_update_and_an_sft_set_use_the_windows(tmp_path):
     from opentrain.recipes.data.sft import examples
 
@@ -338,10 +398,9 @@ def test_a_model_id_is_dated_whatever_stands_around_it(monkeypatch):
 # ------------------------------------------------------------------ when the agent hears
 
 
-def test_job_news_comes_with_the_next_result_and_stale_updates_do_not(tmp_path):
+def test_an_update_about_a_job_that_is_over_is_not_read(tmp_path):
     from opentrain.kernel.loop import Runner
     from opentrain.kernel.project import Project
-    from opentrain.kernel.tool import ToolResult
 
     p = Project(tmp_path)
     sid = p.store.create("session", {"title": "run"})["id"]
@@ -352,7 +411,4 @@ def test_job_news_comes_with_the_next_result_and_stale_updates_do_not(tmp_path):
     r.prompt(sid, "one minute left", delivery="queue", synthetic=True, about_job=over)
     r.prompt(sid, "ten minutes left", delivery="queue", synthetic=True, about_job=live)
     r.prompt(sid, "Job x failed", delivery="queue", synthetic=True, job_news=True)
-    out = r._with_news(sid, ToolResult("listing", metadata={"k": 1}))
-    assert out.output.startswith("listing\n") and "Job x failed" in out.output and "minute" not in out.output
-    assert out.metadata == {"k": 1} and r._with_news(sid, ToolResult("again")).output == "again"  # said once
-    assert [i["text"] for i in r._pending(sid)] == ["ten minutes left"]
+    assert [i["text"] for i in r._pending(sid)] == ["ten minutes left", "Job x failed"]

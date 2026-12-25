@@ -68,11 +68,16 @@ def example(attempt: Attempt, instruction: str) -> tuple[dict[str, Any] | None, 
 def examples(attempt: Attempt, instruction: str) -> tuple[list[dict[str, Any]], str | None]:
     """The training examples for one attempt: one, or one per context window when the agent summarised its context on
     the way, so each is a conversation the model was really sent; or none, and the reason."""
-    if not attempt.windows:
+    from opentrain.evals.harbor import attempt_context
+
+    state, windows = attempt_context(attempt)
+    if state == "unplaced":
+        return [], "the agent summarised its context and the record does not say where"
+    if not windows:
         ex, why = example(attempt, instruction)
         return ([ex] if ex else []), why
     out = []
-    for n, window in enumerate(attempt.windows):
+    for n, window in enumerate(windows):
         ex, why = _pi_example(window, instruction if n == 0 else None)
         if ex is None and not any(m.get("tool_calls") for m in window):
             continue  # a window with only words in it

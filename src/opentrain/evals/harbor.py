@@ -107,10 +107,9 @@ class Trial:
         except OSError:
             return None
 
-    def windows(self, scaffold: str = "pi") -> list[list[dict[str, Any]]]:
-        """What the model was really sent, when the agent summarised its context on the way: ``context_windows``.
-        [] when it never did (then ``example`` is what it saw)."""
-        return context_windows(self.trial_dir, scaffold) if self.trial_dir else []
+    def context(self, scaffold: str = "pi") -> tuple[str, list[list[dict[str, Any]]]]:
+        """Whether the agent summarised its context on the way, and what the model was then sent (``context_record``)."""
+        return context_record(self.trial_dir, scaffold) if self.trial_dir else ("unrecorded", [])
 
 
 SETUP_RETRIES = "OPENTRAIN_SETUP_RETRIES"  # read by harbor_bridge, in Harbor's own Python
@@ -141,21 +140,23 @@ class Run:
         return out
 
 
-SUMMARY = ("The conversation history before this point was compacted into the following summary:\n\n<summary>\n",
-           "\n</summary>")
-"""What pi puts around a summary of its own context when it sends it back to the model, as a user message."""
+def compactions(trial_dir: Path, scaffold: str = "pi") -> list[dict[str, Any]] | None:
+    """Each time the agent summarised its context, from its own session log (where that is and how it reads:
+    the scaffold's ``context``): when (``at``), the summary, and when the first turn it kept word for word was made
+    (``kept``). [] when it never did; None when there is no log to say."""
+    from opentrain.recipes.scaffolds import get
 
-
-def compactions(trial_dir: Path) -> list[dict[str, Any]]:
-    """Each time the agent summarised its context, from its own session record: when (``at``), the summary, and
-    when the first turn it kept word for word was made (``kept``). [] when it never did, or left no record."""
+    how = get(scaffold).profile.get("context")
+    logs = sorted((trial_dir / "agent").glob(how["log"])) if how else []
     out: list[dict[str, Any]] = []
-    for path in sorted((trial_dir / "agent" / "pi" / "sessions").glob("*.jsonl")):
+    read = False
+    for path in logs:
         made: dict[str, str] = {}
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
+        read = True
         for line in lines:
             try:
                 e = json.loads(line)
@@ -165,10 +166,34 @@ def compactions(trial_dir: Path) -> list[dict[str, Any]]:
                 continue
             if e.get("id"):
                 made[e["id"]] = e.get("timestamp") or ""
-            if e.get("type") == "compaction":
-                out.append({"at": e.get("timestamp") or "", "summary": e.get("summary") or "",
-                            "kept": made.get(e.get("firstKeptEntryId") or "", "")})
-    return out
+            if e.get("type") == how["type"]:
+                out.append({"at": e.get("timestamp") or "", "summary": e.get(how["summary"]) or "",
+                            "kept": made.get(e.get(how["kept"]) or "", "")})
+    return out if read else None
+
+
+def context_record(trial_dir: Path, scaffold: str = "pi") -> tuple[str, list[list[dict[str, Any]]]]:
+    """Whether a trial's agent summarised its context, and the conversations the model was then sent: ``whole`` (it
+    never did), ``split`` (it did: the windows), ``unplaced`` (it did, but the record does not say where, so what the
+    model was sent is not known) or ``unrecorded`` (no log says whether it did)."""
+    cuts = compactions(trial_dir, scaffold)
+    if not cuts:
+        return ("unrecorded" if cuts is None else "whole"), []
+    windows = context_windows(trial_dir, scaffold)
+    return ("split" if windows else "unplaced"), windows
+
+
+def attempt_context(att: Any) -> tuple[str, list[list[dict[str, Any]]]]:
+    """``context_record`` of a saved attempt: as kept with it, else read from its trial. An attempt made without a
+    container has no trial: its messages are what was sent (``whole``)."""
+    settings = att.settings or {}
+    if att.windows:
+        return "split", att.windows
+    if settings.get("context") in ("whole", "unplaced", "unrecorded"):
+        return settings["context"], []
+    if not settings.get("trial"):
+        return "whole", []
+    return context_record(Path(settings["trial"]), settings.get("scaffold") or "pi")
 
 
 def context_windows(trial_dir: Path, scaffold: str = "pi") -> list[list[dict[str, Any]]]:
@@ -177,8 +202,10 @@ def context_windows(trial_dir: Path, scaffold: str = "pi") -> list[list[dict[str
     is there as context only (``train: false``), so every turn is learned from once, in the context it was written
     in. The summaries themselves are context too: what the model was sent to write them is not recorded. [] when
     the context was never summarised, or the record does not say where (never a guess)."""
+    from opentrain.recipes.scaffolds import get
+
     path = trial_dir / "agent" / "trajectory.json"
-    cuts = compactions(trial_dir)
+    cuts = compactions(trial_dir, scaffold)
     if not cuts or not path.exists():
         return []
     steps = json.loads(path.read_text()).get("steps") or []
@@ -190,13 +217,14 @@ def context_windows(trial_dir: Path, scaffold: str = "pi") -> list[list[dict[str
     asked = next((s for s in steps if s.get("source") == "user"), None)
     if asked is None:
         return []
+    sent = get(scaffold).profile["context"]["sent"]
     out = []
     for n, end in enumerate([*(at for at, _, _ in marks), len(steps)]):
         at, kept, text = marks[n - 1] if n else (-1, 0, "")
         body = [i for i in range(kept, end) if i not in summaries]
         if not any(i > at and steps[i].get("source") == "agent" for i in body):
             continue  # the model wrote nothing in this window
-        head = [{"source": "user", "message": SUMMARY[0] + text + SUMMARY[1], "wrapped": True}] if n else []
+        head = [{"source": "user", "message": sent.replace("{summary}", text), "wrapped": True}] if n else []
         out.append(_messages([*head, *(steps[i] for i in body)], scaffold,
                              context={len(head) + k for k, i in enumerate(body) if i < at}))
     return [_ending_on_the_model(w) for w in out]

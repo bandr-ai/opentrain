@@ -135,5 +135,12 @@
   "edit": "Successfully replaced {n} block(s) in {path}.",
   "write": "Successfully wrote to {path}"
  },
- "user_content": "parts"
+ "user_content": "parts",
+ "context": {
+  "log": "pi/sessions/*.jsonl",
+  "type": "compaction",
+  "summary": "summary",
+  "kept": "firstKeptEntryId",
+  "sent": "The conversation history before this point was compacted into the following summary:\n\n<summary>\n{summary}\n</summary>"
+ }
 }

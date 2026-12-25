@@ -188,7 +188,8 @@ class Attempt:
     """The full transcript in OpenAI chat format, for training on (never for held-out tasks)."""
     windows: list[list[dict[str, Any]]] = field(default_factory=list)
     """When the agent summarised its own context on the way: the conversations the model was really sent, in order
-    (``harbor.context_windows``), which is what training on this attempt uses. Empty: ``messages`` is what it saw."""
+    (``harbor.context_windows``), which is what training on this attempt uses. Empty: ``messages`` is what it saw,
+    unless the record cannot say (``harbor.attempt_context``)."""
     error: str | None = None
     end_reason: str = ""
     """How the attempt ended: finished (called finish), stopped (answered without a tool call),

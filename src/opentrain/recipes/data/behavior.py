@@ -16,42 +16,42 @@ def pytest_credit(output: str) -> float | None:
     return counts.get("passed", 0) / total if total else None
 
 
-EDIT_TOOLS = {"write", "edit", "write_file", "edit_file"}
-SHELL_TOOLS = {"bash", "shell"}
-"""What the scaffolds name the tools that change files, and the one that can run anything."""
+def edited(messages, patch="", recorded=True, scaffold=None):
+    """Whether an attempt changed files: its diff decides, however the files were changed. With no diff recorded, a
+    call to a tool that writes says yes, and any other tool that is not known to only read could have done anything
+    (None: unknown), never "no". What a tool does is the scaffold's to say (``scaffolds.tool_kinds``)."""
+    from opentrain.recipes.scaffolds import tool_kinds
 
-
-def edited(messages, patch="", recorded=True):
-    """Whether an attempt changed files: its diff decides, however the files were changed. With no diff recorded, an
-    edit call says yes and a shell call could have done anything (None: unknown), never "no"."""
     if (patch or "").strip():
         return True
     if recorded:
         return False
-    names = {c.get("function", {}).get("name") for m in messages or [] for c in m.get("tool_calls") or []}
-    if names & EDIT_TOOLS:
+    if not messages:
+        return None
+    kinds = tool_kinds(scaffold)
+    used = {kinds.get(c.get("function", {}).get("name")) for m in messages for c in m.get("tool_calls") or []}
+    if used & {"write", "edit"}:
         return True
-    return None if names & SHELL_TOOLS or not messages else False
+    return False if used <= {"read", "finish"} else None
 
 
 def changed_files(att):
     """``edited`` for a saved attempt. The local box always keeps an attempt's diff; a container attempt says whether
     its diff was recorded (older ones never were)."""
     settings = att.settings or {}
-    if settings.get("patch_recorded"):
-        return edited(att.messages, att.patch, True)
-    got = edited(att.messages, att.patch, False)
-    return False if got is None and not (settings.get("trial") or settings.get("where")) else got
+    boxed = bool(settings.get("trial") or settings.get("where"))
+    got = edited(att.messages, att.patch, bool(settings.get("patch_recorded")), settings.get("scaffold"))
+    return False if got is None and not boxed else got
 
 
-def metrics(messages, patch="", recorded=False):
+def metrics(messages, patch="", recorded=False, scaffold=None):
     """``recorded``: whether ``patch`` is the attempt's whole diff, so that an empty one means it changed nothing."""
     assistants = [m for m in messages if m.get("role") == "assistant"]
     tools = [c for m in assistants for c in m.get("tool_calls", [])]
     last = assistants[-1].get("content") if assistants else ""
     done = isinstance(last, str) and last.strip().lower().rstrip(".! ") == "done"
     return {"tool_calls": len(tools), "assistant_turns": len(assistants),
-            "edited": edited(messages, patch, recorded), "ended_done": done}
+            "edited": edited(messages, patch, recorded, scaffold), "ended_done": done}
 
 
 def summary(scores):

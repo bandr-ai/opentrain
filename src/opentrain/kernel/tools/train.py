@@ -1334,6 +1334,11 @@ def sample_run(ctx: ToolContext, task_ids: list[str] | None = None, n: int = 4, 
         if r.get("summarised"):
             unknown += (f"; in {r['summarised']} the agent ran out of context and summarised it on the way (training "
                         "uses each window as the model was sent it)")
+        if r.get("unplaced"):
+            unknown += (f"; in {r['unplaced']} it did, but its record does not say where, so they are left out of "
+                        "training")
+        if r.get("context_unrecorded"):
+            unknown += f"; {r['context_unrecorded']} left no record of whether the agent summarised its context"
         if aside := r.get("set_aside"):
             from opentrain.evals.sample import with_reasons
 
@@ -1541,8 +1546,8 @@ def rl_inputs(state: Path, sample: str, atts: list[Any], scored: list[Any], coun
     from collections import Counter
 
     from opentrain.data.tasks import Store
+    from opentrain.evals.harbor import attempt_context
     from opentrain.evals.sample import control_reason, task_proof
-    from opentrain.recipes.backends.harbor_rl import transcripts
     from opentrain.recipes.data.behavior import changed_files
 
     by: dict[str, list[Any]] = {}
@@ -1550,6 +1555,7 @@ def rl_inputs(state: Path, sample: str, atts: list[Any], scored: list[Any], coun
         by.setdefault(a.task_id, []).append(a)
     passed = sorted(a.tokens_out for a in atts if a.passed and a.tokens_out)
     unchanged = sum(1 for a in atts if a.passed and changed_files(a) is False)
+    context = Counter(attempt_context(a)[0] for a in atts)
     store, checks = Store(state), Counter()
     where = next((w for a in atts if (w := (a.settings or {}).get("where"))), "local")
     for tid in by:
@@ -1561,7 +1567,9 @@ def rl_inputs(state: Path, sample: str, atts: list[Any], scored: list[Any], coun
              f"tasks both passed and failed: {mixed}; where only length differs, length is all the update can teach",
              "how attempts ended: " + ", ".join(f"{v} {k}" for k, v in
                                                 Counter(a.end_reason or "?" for a in atts).most_common()),
-             f"attempts whose context the agent summarised on the way: {sum(len(transcripts(a)) > 1 for a in atts)}",
+             f"attempts whose context the agent summarised on the way: {context['split'] + context['unplaced']} "
+             f"({context['unplaced']} with no record of where, left out; {context['unrecorded']} more left no record of "
+             "whether it did)",
              f"passes that changed no file: {unchanged}",
              f"the tasks' own controls in {where}: " + ", ".join(f"{v} {k}" for k, v in checks.most_common())]
     if passed:

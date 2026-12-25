@@ -337,8 +337,7 @@ class Runner:
         """``said``: what of ``text`` the person typed, when not all of it (a decision's pick and note, a command line; ""
         for a button's own words), kept on the message: only what they typed is ever quoted as theirs. ``approved``:
         the plan steps the person approved with this message, kept on it the same way. ``job_news``: a job ended
-        (or a ladder's rung did): its turn always runs, past the no-progress limit, and a turn already running gets
-        it between two steps. ``about_job``: how that running job stands: dropped if the job is over before it is read."""
+        (or a ladder's rung did): its turn always runs, past the no-progress limit. ``about_job``: how that running job stands: dropped if the job is over before it is read."""
         self.project.session(sid)
         if delivery not in ("steer", "queue"):
             raise ValueError("delivery must be steer or queue")
@@ -966,11 +965,6 @@ class Runner:
 
         return (self.store.get("job", job_id) or {}).get("state") in TERMINAL
 
-    def _news(self, sid: str) -> list[dict[str, Any]]:
-        """Jobs that ended while this turn runs, not yet told: a result that changes the next step is worth most
-        before that step, and a turn can run for many minutes."""
-        return [i for i in self._pending(sid) if i.get("job_news")]
-
     def _deliver(self, items: list[dict[str, Any]], answered: bool = False) -> None:
         """Items become messages. ``answered``: the message already reached the agent as the answer to
         what it was waiting on (an agent provider must not get it again as a new prompt)."""
@@ -1155,7 +1149,7 @@ class Runner:
             tools = self.tools_for(agent, sid)
             steps += 1
             if steps > 1:
-                steer = [i for i in self._pending(sid) if i["delivery"] == "steer" or i.get("job_news")]
+                steer = self._pending(sid, "steer")
                 if steer:
                     self._deliver(steer)
             reporting = bool((self.project.session(sid).get("metadata") or {}).get("auto_reporting"))
@@ -1458,7 +1452,7 @@ class Runner:
         try:
             done, _ = await asyncio.wait({task, heard}, return_when=asyncio.FIRST_COMPLETED)
             if task in done:
-                return self._with_news(sid, task.result())
+                return task.result()
             said = self._hand_over(sid)
             turn.withdrawn.add(task)
             task.cancel()
@@ -1478,16 +1472,6 @@ class Runner:
             return ToolResult(msg, metadata={"error": True})
         finally:
             heard.cancel()
-
-    def _with_news(self, sid: str, result: ToolResult) -> ToolResult:
-        """A tool result with the jobs that ended meanwhile after it: an agent provider's process takes no other
-        input until its turn ends."""
-        news = self._news(sid)
-        if not news:
-            return result
-        text = "\n\n".join(handed_over(i, _now()) for i in news)
-        self._deliver(news, answered=True)
-        return dataclasses.replace(result, output=f"{result.output}\n\n[While you worked, not part of this result]\n{text}")
 
     async def outside_call(self, name: str, args: dict[str, Any], repeat_id: str | None = None) -> ToolResult:
         """A tool call from an agent outside OpenTrain (``opentrain mcp``), recorded as one message in

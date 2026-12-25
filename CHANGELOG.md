@@ -11,15 +11,15 @@ says so here.
   is known: an attempt that edited through the shell was reported as one that changed nothing.
 - An attempt whose agent ran out of context and summarised it is trained on as the conversations the model was really
   sent, one per context window, each turn once. It was one long conversation the model never saw. `rl_update
-  summarised=skip` leaves such attempts out.
+  summarised=skip` leaves such attempts out. One whose record does not say where it was cut trains nothing, and no
+  longer stops the update for the rest of its task; attempts with no record of it at all are counted and said.
 - Checking tasks is no longer reported as a model's score ("0/40 passed" when doing nothing was meant to fail).
 - `sample_run` in a container first runs each task's own controls there, once per task, and sets aside the ones that
   fail, with why. `check_tasks=false` skips it.
 - The data review looks at what a step uses: an RL update's own attempts and settings, every round, or the `data` a
   plan step names, instead of everything in the project. A training step is held back once so the verdict can come
   first; the same call again goes ahead. A review is still never a refusal.
-- The agent hears that a job ended between two steps, not only when its turn is over, and an update about a job that
-  has ended since is dropped.
+- An update about a running job is dropped when the job has ended before the agent reads it.
 - For a model it picks itself, the agent searches what is out now and defaults to the newest that fits; the plan shows
   each model's release date (`models` on a step).
 ### One Live view, no tabs

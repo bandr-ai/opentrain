@@ -379,16 +379,17 @@ def trial_attempt(tr: Any, model: str, where: str) -> Attempt:
     if not tr.graded and end not in ("model_error", "crashed", "environment"):
         end = "environment"  # missing/invalid verdict is never a graded model failure
     patch = tr.patch()
+    context, windows = tr.context("pi")
     calls = sum(len(m.get("tool_calls") or []) for m in ex["messages"]) if ex else 0
     # Harbor's result says how long the agent ran, not how much of that was spent waiting on the model, and
     # may not say how many tokens came back: both stay unknown (None), never a measured 0
     return Attempt(task_id=tr.task_id, model=model, passed=tr.passed if tr.graded else None,
                    seconds=tr.seconds or 0.0, model_seconds=None,
                    tokens_in=tr.tokens_in or 0, tokens_out=tr.tokens_out, cost_usd=tr.cost_usd or 0.0,
-                   tool_calls=calls, patch=patch or "", windows=tr.windows("pi"),
+                   tool_calls=calls, patch=patch or "", windows=windows,
                    messages=ex["messages"] if ex else [], error=tr.error, end_reason=end,
                    settings={"scaffold": "pi", "where": where, "trial": str(tr.trial_dir or ""),
-                             "patch_recorded": patch is not None})
+                             "patch_recorded": patch is not None, "context": context})
 
 
 def _run_all(one, jobs, workers: int):
