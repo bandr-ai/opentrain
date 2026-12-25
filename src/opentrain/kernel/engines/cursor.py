@@ -169,7 +169,11 @@ class CursorProvider(ClaudeCodeProvider):
                     if text:
                         runner._text(turn, text + "\n")
                         runner._flush(turn)
+                elif t == "tool_call" and ev.get("subtype") == "started":
+                    if not any("mcp" in name.lower() for name in ev.get("tool_call") or {}):
+                        turn.own_calls.add(ev.get("call_id"))
                 elif t == "tool_call" and ev.get("subtype") == "completed":
+                    turn.own_calls.discard(ev.get("call_id"))
                     # Cursor's own shell and editor (inside OpenTrain's sandbox): shown, so nothing is hidden
                     for name, body in (ev.get("tool_call") or {}).items():
                         if "mcp" in name.lower() or not isinstance(body, dict):

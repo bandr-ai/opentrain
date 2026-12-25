@@ -2,7 +2,8 @@
 
 A prompt is an inbox item. ``steer`` items (the default) are delivered at the next step boundary,
 so the user can redirect a turn while it runs; ``queue`` items wait until the turn ends. One drain
-task per busy session; prompts arriving while it runs only add to the inbox.
+task per busy session; prompts arriving while it runs only add to the inbox. What the person writes while a
+tool call runs reaches the agent at once, as that call's answer, and the call goes on (``_leave_running``).
 
 A turn is steps until the model stops calling tools:
 
@@ -86,7 +87,8 @@ class Turn:
     idle: int = 0  # a timed autonomous run: reminders in a row answered with no tool call
     too_long: bool = False  # compaction could not bring the history under the limit this turn
     process: Any = None  # an agent provider's subprocess
-    calls: set = field(default_factory=set)  # tool calls from an agent provider, still running
+    calls: set = field(default_factory=set)  # OpenTrain's tool calls, still running
+    own_calls: set = field(default_factory=set)  # ids of the calls to an agent provider's own shell, still running
     withdrawn: set = field(default_factory=set)  # those cancelled because the turn ended
     interjected: Any = None  # an asyncio.Event set when the person writes while a tool call runs
     walls: set = field(default_factory=set)  # kinds of wall (``walls.wall``) whose routes this turn was given
@@ -181,14 +183,21 @@ class Repeats:
                                       "calling again.", metadata={"error": True}))
             raise
         fut.set_result(res)  # first: a call waiting on this one never hangs on the store below
-        if res.metadata.get("error"):
+        if not res.metadata.get("left_running"):  # else it ends later (``Runner._left_ended``)
+            self.end(key, res)
+        return res
+
+    def end(self, key: str | None, res: ToolResult | None) -> None:
+        """The call ended, with ``res`` (None: it was stopped)."""
+        if key is None:
+            return
+        if res is None or res.metadata.get("error"):
             self._forget(key)
         else:
             self.running.pop(key, None)
             self.begun.discard(key)
             self.store.update("repeat", key, {"ended": _now(), "output": res.output, "title": res.title,
                                               "metadata": res.metadata})
-        return res
 
     def begin(self, key: str | None) -> None:
         """The call's tool starts running: from here a shutdown may have cut off work it started."""
@@ -247,6 +256,8 @@ class Runner:
         self.tasks: dict[str, asyncio.Task] = {}
         self.turns: dict[str, Turn] = {}
         self.heard: dict[str, list[tuple[str, str | None]]] = {}  # written during a turn, not yet handed over
+        self.left: dict[str, dict[asyncio.Task, dict[str, Any]]] = {}  # calls the person wrote over, still running: their parts
+        self.woken: dict[str, asyncio.Event] = {}  # chats that wait only for such a call: set when something else comes
         self.repeats = Repeats(self.store, stopping=self._server_stopping)
         cut = self._settle_crashed()
         self.resumed: Any = None  # the restart's leftovers being taken up (a concurrent future)
@@ -360,10 +371,10 @@ class Runner:
             return self.store.get("inbox", item["id"]) or item
         turn = self.turns.get(sid)
         if not synthetic and delivery == "steer" and turn is not None and (turn.process is not None or turn.calls):
-            # An agent provider's turn is running (a CLI thinking, a long tool call). Its process only takes new
-            # input when the turn ends, maybe many minutes away. The message shows in the chat now and reaches
-            # the agent at its next tool call (or the one running), as that call's result; if the turn ends
-            # first, the next turn takes it.
+            # A tool call runs, or an agent provider's CLI, whose process only takes new input when the turn ends,
+            # maybe many minutes away. The message shows in the chat now and reaches the agent as the result of the
+            # call that runs (it goes on, ``_leave_running``) or of its next one; if the turn ends first, the next
+            # turn takes it.
             self._deliver([item])
             msg_id = (self.store.get("inbox", item["id"]) or {}).get("message_id")
             self.heard.setdefault(sid, []).append((text, msg_id))
@@ -404,6 +415,8 @@ class Runner:
         sid = turn.session_id
         from opentrain.kernel import autonomy
 
+        if self.left.get(sid):  # a call of its own still runs: its result brings the agent back
+            return False
         if self._data_unshown(sid):
             self.store.update("session", sid, {"metadata": {"data_page_asked": True}})
             return self._remind(turn, self.DATA_NUDGE, hidden=True)
@@ -844,6 +857,8 @@ class Runner:
     def _start(self, sid: str) -> None:
         t = self.tasks.get(sid)
         if t and not t.done():
+            if sid in self.woken:
+                self.woken[sid].set()
             return
         self.tasks[sid] = asyncio.get_running_loop().create_task(self._drain(sid), name=f"drain {sid}")
 
@@ -856,10 +871,26 @@ class Runner:
         self.store.publish("session.status", {"session_id": sid, "status": "busy" if self.busy(sid) else "idle"},
                            durable=False)
 
-    async def interrupt(self, sid: str) -> bool:
+    def calling(self, sid: str) -> bool:
+        """A tool call runs in this chat's turn, one in an agent CLI's own shell included."""
+        turn = self.turns.get(sid)
+        return turn is not None and bool(turn.calls or (turn.process is not None and turn.own_calls))
+
+    async def make_way(self, sid: str, how: bool | str | None) -> None:
+        """Before a message of the person is delivered. ``how``: False or None stops nothing; True replaces the
+        reply being written, and never stops a tool call or takes back an open question (the message answers it);
+        "force" stops the turn and every call it runs."""
+        if how == "force":
+            await self.interrupt(sid)
+        elif how is True and not self._waiting_on_person(sid) and not self.calling(sid):
+            await self.interrupt(sid, keep_left=True)
+
+    async def interrupt(self, sid: str, keep_left: bool = False) -> bool:
+        """Stop the turn and the calls it runs. ``keep_left``: not those left running by an earlier message."""
+        ended = False if keep_left else await self._end_left(sid)
         t = self.tasks.get(sid)
         if not t or t.done():
-            return False
+            return ended
         turn = self.turns.get(sid)
         if turn and turn.process is not None:
             try:
@@ -871,6 +902,44 @@ class Runner:
             await t
         except (asyncio.CancelledError, Exception):  # noqa: BLE001 - cleanup of a cancelled turn: nothing left to report
             pass
+        return True
+
+    def _leave_running(self, turn: Turn, task: asyncio.Task, part: dict[str, Any], key: str | None = None,
+                       said: str = "") -> ToolResult:
+        """The person wrote while this call ran: the call goes on without the turn, and its result reaches the agent
+        as a message when it ends. Returns what the agent is told now (kept on the part as ``told``, since the
+        part's own output becomes the call's)."""
+        sid, name = turn.session_id, part["tool"]["name"]
+        turn.calls.discard(task)  # the turn's end does not cancel it (``_end_calls``)
+        self.left.setdefault(sid, {})[task] = part
+        task.add_done_callback(lambda t: self._left_ended(sid, name, key, t))
+        told = (f"Still running, not stopped: while this {name} call runs, the person wrote to you"
+                f"{f': {said}' if said else ''}. Answer them now. Do not make this call again: its result reaches you "
+                "as a message when it ends.")
+        self.store.update("part", part["id"], {"tool": {"told": told}})
+        return ToolResult(told, metadata={"left_running": True})
+
+    def _left_ended(self, sid: str, name: str, key: str | None, task: asyncio.Task) -> None:
+        res = None if task.cancelled() or task.exception() else task.result()
+        self.repeats.end(key, res)
+        if self.left.get(sid, {}).pop(task, None) is not None and res is not None:  # not stopped (``_end_left``)
+            self.prompt(sid, f"The {name} call that was running when the person wrote has ended. Its result:\n"
+                             f"{res.output}", synthetic=True, job_news=True)
+
+    async def _end_left(self, sid: str) -> bool:
+        """Stop the calls left running. The agent was told their results would come: its next turn reads that none
+        will."""
+        left = self.left.pop(sid, None)
+        if not left:
+            return False
+        for t in left:
+            t.cancel()
+        await asyncio.gather(*left, return_exceptions=True)
+        names = ", ".join(p["tool"]["name"] for p in left.values())
+        self._deliver([self.store.create("inbox", {
+            "session_id": sid, "text": f"Stopped: the call left running when the person wrote ({names}). No result "
+                                       "will come from it.",
+            "delivery": "queue", "status": "pending", "synthetic": True, "files": [], "time": {"created": _now()}})])
         return True
 
     async def stop(self, sid: str, end_autonomous_run: bool = False) -> dict[str, Any]:
@@ -991,7 +1060,10 @@ class Runner:
                 items = self._pending(sid)
                 left = self.heard.pop(sid, None)  # written during the last turn, not handed over: the next takes it
                 if not items and not left:
-                    break
+                    if not self.left.get(sid):
+                        break
+                    await self._until_news(sid)
+                    continue
                 if items:
                     self._deliver(items)
                 await self._turn(sid, person=bool(left) or any(not i.get("synthetic") for i in items),
@@ -1022,13 +1094,26 @@ class Runner:
             self._status(sid, "idle")
             self._title(sid)
 
+    async def _until_news(self, sid: str) -> None:
+        """The turn is over and a call it left running is not: the chat stays at work (its Stop ends the call)
+        until the call ends or a message comes."""
+        self.turns.pop(sid, None)  # a message now starts a turn of its own
+        self.woken[sid] = asyncio.Event()
+        woken = asyncio.get_running_loop().create_task(self.woken[sid].wait())
+        try:
+            await asyncio.wait({woken, *self.left[sid]}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            woken.cancel()
+            del self.woken[sid]
+
     def _close_turn(self, sid: str, finish: str, error: str | None) -> None:
         turn = self.turns.get(sid)
         if turn is None:
             return
         self._flush(turn)
+        left = {p["id"] for p in self.left.get(sid, {}).values()}
         for p in self.store.find("part", session_id=sid):
-            if p.get("type") == "tool" and p["tool"].get("state") in ("pending", "running"):
+            if p.get("type") == "tool" and p["tool"].get("state") in ("pending", "running") and p["id"] not in left:
                 self.store.update("part", p["id"], {"tool": {"state": "error", "error": error or finish,
                                                              "time": {"end": _now()}}})
         if turn.message_id:
@@ -1152,6 +1237,7 @@ class Runner:
                 steer = self._pending(sid, "steer")
                 if steer:
                     self._deliver(steer)
+                self.heard.pop(sid, None)  # written while the calls ran: in the history already
             reporting = bool((self.project.session(sid).get("metadata") or {}).get("auto_reporting"))
             last = steps >= agent.steps or reporting  # the final report of a timed run: no tools
             extra = [MAX_STEPS_NOTE] if last and not reporting else []
@@ -1292,8 +1378,34 @@ class Runner:
     async def _run_calls(self, turn: Turn, agent: Any, calls: list[llm.ToolCall]) -> None:
         resolved = [self._resolve(c.name, c.input) for c in calls]
         parts = [self._tool_part(turn, n, a, c.id, called) for c, (n, a, called, _) in zip(calls, resolved)]
-        await asyncio.gather(*(self._execute(turn, agent, n, a, c.id, p, error=err)
+        await asyncio.gather(*(self._attend(turn, p, self._execute(turn, agent, n, a, c.id, p, error=err))
                                for c, (n, a, _, err), p in zip(calls, resolved, parts)))
+
+    async def _attend(self, turn: Turn, part: dict[str, Any], call: Any) -> None:
+        """Run one call of the turn until it ends, or until the person writes while it runs."""
+        task = asyncio.get_running_loop().create_task(call)
+        try:
+            if await self._written_over(turn, task):
+                self._leave_running(turn, task, part)
+        except asyncio.CancelledError:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+
+    @staticmethod
+    async def _written_over(turn: Turn, task: asyncio.Task) -> bool:
+        """Wait for a call. True when the person wrote first: it still runs."""
+        turn.calls.add(task)
+        task.add_done_callback(turn.calls.discard)
+        if turn.interjected is None:
+            turn.interjected = asyncio.Event()
+        turn.interjected.clear()
+        heard = asyncio.get_running_loop().create_task(turn.interjected.wait())
+        try:
+            done, _ = await asyncio.wait({task, heard}, return_when=asyncio.FIRST_COMPLETED)
+            return task not in done
+        finally:
+            heard.cancel()
 
     def _resolve(self, name: str, args: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any] | None,
                                                                    str | None]:
@@ -1341,6 +1453,16 @@ class Runner:
         if refused:
             self.store.update("part", part["id"], {"tool": {"state": "error", "error": refused, "time": {"end": _now()}}})
             return ToolResult(refused, metadata={"error": True})
+        title = None
+
+        def completed(result: ToolResult) -> None:
+            self.store.update("part", part["id"], {"tool": {"state": "completed", "output": result.output, "error": None,
+                                                            "title": result.title or title,
+                                                            "metadata": result.metadata, "time": {"end": _now()}}})
+
+        def late(result: ToolResult) -> None:  # stopped, but what it was doing was not: the record says it was done
+            completed(ToolResult(speak(result.output), title=result.title, metadata=result.metadata))
+
         try:
             tool = self.project.services["tools"].get(name)
             perms = self.project.services.get("permissions")
@@ -1349,7 +1471,7 @@ class Runner:
             title = tool.title(args) if tool.title else None
             if title:
                 self.store.update("part", part["id"], {"tool": {"title": title}})
-            result = await run(tool, ctx, args, begin)
+            result = await run(tool, ctx, args, begin, late)
             if not tool.verbatim:  # its own words name operations: say them as verbs
                 result = ToolResult(speak(result.output), title=result.title, metadata=result.metadata)
             md = result.metadata
@@ -1366,9 +1488,7 @@ class Runner:
                         note = "\n\n".join(x for x in (note, walls.hint(result.output)) if x)
             if note:  # a cycle, a failure streak or a wall: the reminder rides on its result, in the chat too
                 result = ToolResult(f"{result.output}\n\n{note}", title=result.title, metadata=result.metadata)
-            self.store.update("part", part["id"], {"tool": {"state": "completed", "output": result.output,
-                                                            "title": result.title or title,
-                                                            "metadata": result.metadata, "time": {"end": _now()}}})
+            completed(result)
         except asyncio.CancelledError:
             self.store.update("part", part["id"], {"tool": {"state": "error", "error": "interrupted",
                                                             "time": {"end": _now()}}})
@@ -1443,35 +1563,19 @@ class Runner:
             return ToolResult(msg, metadata={"error": True})
         task = asyncio.get_running_loop().create_task(self._execute(turn, agent, name, args, call_id, part,
                                                                     error=error, begin=lambda: self.repeats.begin(key)))
-        turn.calls.add(task)
-        task.add_done_callback(turn.calls.discard)
-        if turn.interjected is None:
-            turn.interjected = asyncio.Event()
-        turn.interjected.clear()
-        heard = asyncio.get_running_loop().create_task(turn.interjected.wait())
         try:
-            done, _ = await asyncio.wait({task, heard}, return_when=asyncio.FIRST_COMPLETED)
-            if task in done:
-                return task.result()
-            said = self._hand_over(sid)
-            turn.withdrawn.add(task)
-            task.cancel()
-            msg = (f"Set aside so you can answer: while this {name} call was running, the person wrote to you: {said}. "
-                   "Answer them now. Nothing this call started on the server was stopped (jobs keep running); "
-                   "call it again if it is still needed.")
-            self.store.update("part", part["id"], {"tool": {"state": "error", "error": "set aside: you wrote while it ran",
-                                                            "time": {"end": _now()}}})
-            return ToolResult(msg, metadata={"error": True})
+            if await self._written_over(turn, task):
+                return self._leave_running(turn, task, part, key, self._hand_over(sid))
+            return task.result()
         except asyncio.CancelledError:
             task.cancel()
             if task not in turn.withdrawn:  # our caller was cancelled: pass it on
                 raise
             msg = "the turn ended before this finished"
             # the task may have been cancelled before it ran, so its own cleanup never closed the part
-            self.store.update("part", part["id"], {"tool": {"state": "error", "error": msg, "time": {"end": _now()}}})
+            if ((self.store.get("part", part["id"]) or {}).get("tool") or {}).get("state") != "completed":
+                self.store.update("part", part["id"], {"tool": {"state": "error", "error": msg, "time": {"end": _now()}}})
             return ToolResult(msg, metadata={"error": True})
-        finally:
-            heard.cancel()
 
     async def outside_call(self, name: str, args: dict[str, Any], repeat_id: str | None = None) -> ToolResult:
         """A tool call from an agent outside OpenTrain (``opentrain mcp``), recorded as one message in
@@ -1690,8 +1794,8 @@ def neutral(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     asked = t.get("called") or t  # a verb call: the model sees the call it made
                     content.append({"type": "tool_call", "id": t["call_id"], "name": asked["name"],
                                     "input": asked["input"]})
-                    state = t.get("state")
-                    output = t.get("output") if state == "completed" else f"Error: {t.get('error') or state}"
+                    state = "completed" if t.get("told") else t.get("state")  # left running: its result came later
+                    output = t.get("told") or t.get("output") if state == "completed" else f"Error: {t.get('error') or state}"
                     image = ((t.get("metadata") or {}).get("image") or {}).get("path") if state == "completed" else None
                     results.append({"type": "tool_result", "id": t["call_id"], "output": output or "",
                                     "is_error": state != "completed", **({"image": image} if image else {})})

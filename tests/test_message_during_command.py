@@ -152,7 +152,7 @@ def test_a_command_left_running_can_still_be_ended(cli, tmp_path, end):
 
 
 def test_an_unknown_way_to_interrupt_is_refused(live):
-    with pytest.raises(ClientError, match="interrupt"):
+    with pytest.raises(ClientError, match="interrupt must be"):
         _Chat(live, "scripted/none").say("hi", interrupt="now")
 
 
@@ -193,3 +193,48 @@ def test_a_message_and_the_shell_codex_runs_itself(live, tmp_path, monkeypatch, 
     _until(lambda: len(prompts()) == 2)
     assert "is it cooking?" in prompts()[1]["prompt"]
     assert ("built 42" in json.dumps(chat.c.get(f"/api/session/{chat.sid}/message"))) is not killed
+
+
+def test_a_message_and_the_shell_cursor_runs_itself(live, monkeypatch):
+    """The same for Cursor's own shell (its ``tool_call`` events as cursor-agent 2026.12.15 writes them)."""
+    import sys
+
+    from opentrain.kernel.engines import cursor
+
+    script = ("import json, time\n"
+              "def say(sub): print(json.dumps({'type': 'tool_call', 'subtype': sub, 'call_id': 'c1',"
+              " 'tool_call': {'shellToolCall': {'args': {'command': 'echo built 42'}}}}), flush=True)\n"
+              "say('started'); time.sleep(1.5); say('completed')\n"
+              "print(json.dumps({'type': 'result', 'subtype': 'success'}))\n")
+    monkeypatch.setattr(cursor.CursorProvider, "argv", lambda *a, **k: [sys.executable, "-c", script])
+    chat = _Chat(live, "cursor/x")
+    chat.say("go")
+    runner = live.hub.project(live.proj).services["runner"]
+    _until(lambda: (t := runner.turns.get(chat.sid)) and t.own_calls)
+    chat.say("is it cooking?", interrupt=True)
+    _until(lambda: "built 42" in json.dumps(chat.c.get(f"/api/session/{chat.sid}/message")))
+
+
+def test_a_costly_call_left_running_still_runs_once(tmp_path):
+    """The same call sent again while it runs is not a second launch, and after it ends it gets the real result."""
+    import asyncio
+
+    from opentrain.kernel.loop import Repeats
+    from opentrain.kernel.store import Store
+    from opentrain.kernel.tool import ToolResult
+
+    ran = []
+
+    async def call():
+        ran.append(1)
+        return ToolResult("Still running", metadata={"left_running": True})
+
+    async def go():
+        r = Repeats(Store(tmp_path))
+        await r.once("k", call)
+        assert "Still running" in (await r.once("k", call)).output
+        r.end("k", ToolResult("launched job 7"))
+        assert "launched job 7" in (await r.once("k", call)).output
+
+    asyncio.run(go())
+    assert ran == [1]

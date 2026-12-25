@@ -6,6 +6,12 @@ says so here.
 
 ## [Unreleased]
 
+### A message no longer kills the command the agent is running
+- Send leaves a running command running. The agent hears you at once, and gets the command's result when it ends. Every
+  message used to kill the command and drop its output. A reply that is only being written is still replaced.
+- "Stop & send" (Cmd or Ctrl + Enter), shown while the agent works, stops the command first. Stop works as before.
+- A file edit that finished as its turn was stopped is recorded as done. It was stored as failed, with the file changed.
+
 ### A job stays with the Modal account it was launched on
 - Switching profiles (`modal profile activate`) while the server runs no longer loses jobs. The server kept looking in
   the account it started with, so a job that had finished in the new one was marked failed, its files not copied back.

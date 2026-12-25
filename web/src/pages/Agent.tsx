@@ -166,7 +166,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
     postAuto({ on: true, minutes: m });
   };
 
-  const onSend = async (text: string, files: SentFile[] = []) => {
+  const onSend = async (text: string, files: SentFile[] = [], force = false) => {
     let id = sid;
     if (!id) {
       const s = await api.post<Session>("/api/session", {
@@ -179,7 +179,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
       await api.patch(`/api/session/${id}`, { model });
     }
     stick.current = true;
-    await send(id, text, commands, files);
+    await send(id, text, commands, files, force);
     reloadSessions();
   };
 

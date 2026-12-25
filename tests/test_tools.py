@@ -191,7 +191,7 @@ def test_subagents_started_in_one_reply_run_side_by_side(live):
 
 def test_a_message_sent_while_it_works_leaves_its_subagent_working(live):
     """2026-12-16 08:14: a message sent with interrupt stopped the parent's turn and killed the subagent with
-    it, 4 min of its work lost. Only the parent stops now; the subagent reports when it ends."""
+    it, 4 min of its work lost. The subagent goes on, and reports when it ends."""
     c = live.client(live.proj)
     sp = _split("subw", [[{"tool": "subagent", "input": {"agent": "data", "prompt": "slow", "description": "slow",
                                                          "wait": True}}], ["answered the message"],
@@ -206,7 +206,7 @@ def test_a_message_sent_while_it_works_leaves_its_subagent_working(live):
     _until(lambda: "still here, done." in " ".join(p.get("text", "") for p in _parts(c, kid["id"])))
     def texts():
         return " ".join(p.get("text", "") for p in _parts(c, s["id"]) if p["type"] == "text")
-    _until(lambda: "Its report" in texts() and "still here, done." in texts())
+    _until(lambda: "has ended. Its result" in texts() and "still here, done." in texts())
 
 
 def _waits_for_stop(job):

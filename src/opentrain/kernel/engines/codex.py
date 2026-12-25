@@ -138,7 +138,10 @@ class CodexProvider(ClaudeCodeProvider):
                     runner._flush(turn)
                 elif t == "item.completed" and item.get("type") == "reasoning" and item.get("text"):
                     runner._reason(turn, item["text"])
+                elif t == "item.started" and item.get("type") == "command_execution":
+                    turn.own_calls.add(item.get("id"))
                 elif t == "item.completed" and item.get("type") == "command_execution":
+                    turn.own_calls.discard(item.get("id"))
                     # Codex's own shell (inside OpenTrain's sandbox): shown, so nothing it does is hidden
                     runner._reason(turn, f"ran `{str(item.get('command', ''))[:300]}` "
                                          f"(exit {item.get('exit_code')})")

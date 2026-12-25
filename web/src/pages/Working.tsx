@@ -26,7 +26,8 @@ export function Working({ messages }: { messages: Message[] }) {
   const turn = [...messages].reverse().find((m) => m.role === "assistant" && !m.finish);
   const parts = turn?.parts || [];
   const last = parts[parts.length - 1];
-  const runningTool = [...parts].reverse().find((p) => p.tool && (p.tool.state === "running" || p.tool.state === "pending"));
+  // with the turn over, a command it left running (a message came while it ran) is what the chat still works on
+  const runningTool = (turn ? [...parts] : messages.flatMap((m) => m.parts)).reverse().find((p) => p.tool && (p.tool.state === "running" || p.tool.state === "pending"));
   let line = "Thinking";
   if (runningTool?.tool) line = doing(runningTool.tool);
   else if (last?.type === "text" && last.text) line = "Writing";
