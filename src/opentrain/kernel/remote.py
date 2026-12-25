@@ -159,8 +159,10 @@ def call_state(function_call_id: str) -> Seen:
 
     try:
         value = modal.FunctionCall.from_id(function_call_id).get(timeout=0)
-    except me.TimeoutError as exc:
-        if type(exc) is me.TimeoutError:  # not done yet (FunctionTimeoutError, a subclass, is the call's own)
+    except (TimeoutError, me.TimeoutError) as exc:
+        # not done yet: Modal raises Python's own TimeoutError, of which its own is no kind; a kind of its own
+        # (FunctionTimeoutError, OutputExpiredError) is the call's end
+        if type(exc) in (TimeoutError, me.TimeoutError):
             return Seen("running", said=f"call {function_call_id} has not returned")
         return Seen("stopped", said=f"{type(exc).__name__}: {str(exc)[:300]}")
     except Exception as exc:  # noqa: BLE001 - the SDK raises several types; Modal's words are kept

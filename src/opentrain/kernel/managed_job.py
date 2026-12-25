@@ -49,6 +49,9 @@ STARTS_FILE = "opentrain_starts.json"
 STARTED = "OpenTrain: the job's container is up"
 """The first line the job's container prints, with when by its own clock (``up_at``): before it nothing of the job ran,
 and its GPU time counts from it, however late the line is read."""
+LAUNCHED = "OpenTrain: launched on Modal ("
+"""What the job's local client prints once Modal holds the work: what it prints after it is the app's own output, which
+the app's log sends again from its first line (``command._Client``)."""
 KERNELS_FILE = "opentrain_kernels.json"
 """Written to the job's output folder on the volume before its entry runs: what kernel packages were installed."""
 LAUNCH_FILE = "launch.json"
