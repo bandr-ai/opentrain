@@ -206,6 +206,8 @@ def test_a_message_and_the_shell_cursor_runs_itself(live, monkeypatch):
               " 'tool_call': {'shellToolCall': {'args': {'command': 'echo built 42'}}}}), flush=True)\n"
               "say('started'); time.sleep(1.5); say('completed')\n"
               "print(json.dumps({'type': 'result', 'subtype': 'success'}))\n")
+    monkeypatch.setattr(cursor, "cursor_path", lambda: sys.executable)  # not installed on CI
+    monkeypatch.setenv("CURSOR_API_KEY", "x")  # so it is not asked how it is signed in
     monkeypatch.setattr(cursor.CursorProvider, "argv", lambda *a, **k: [sys.executable, "-c", script])
     chat = _Chat(live, "cursor/x")
     chat.say("go")
