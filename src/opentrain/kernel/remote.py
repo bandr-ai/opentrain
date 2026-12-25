@@ -97,11 +97,20 @@ class ModalJob:
     def state(self, ref: dict[str, Any]) -> Seen:
         if ref.get("function_call_id"):
             seen = call_state(str(ref["function_call_id"]))
-            if seen.state == "stopped":
+            if seen.state == "running" and self._app_ended(ref):
+                return Seen("stopped", said=f"app {ref.get('app_id')} was stopped before its call returned")
+            if seen.state != "unknown":
                 return seen
-            app = self._app_state(ref)  # an app stopped from outside may never give its call an end
-            return seen if app.state == "unknown" else app
         return self._app_state(ref)
+
+    def _app_ended(self, ref: dict[str, Any]) -> bool:
+        """Modal lists the app, and as stopped: from outside (the dashboard), its call may never get an end. One it does
+        not list says nothing: the list is of one environment, and can be late."""
+        from opentrain.kernel import managed_job as mj
+        from opentrain.serve.gpus import modal_stopped
+
+        apps = mj.apps_of(self.key, [a for a in [ref.get("app_id")] if a])
+        return bool(apps) and modal_stopped(str(apps[0].get("state") or "").lower())
 
     def _app_state(self, ref: dict[str, Any]) -> Seen:
         from opentrain.kernel import managed_job as mj
