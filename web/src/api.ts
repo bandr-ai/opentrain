@@ -469,32 +469,35 @@ class EventHub {
   private connListeners = new Set<(c: boolean) => void>();
 
   private lastSeen = 0;
+  private retry: number | undefined;
 
   start() {
     if (this.source) return;
+    // one stream at a time: a retry still waiting, or a stream still open, never outlives the one opened now
     const open = () => {
+      clearTimeout(this.retry);
+      this.source?.close();
       const es = new EventSource(withDir("/api/event?others=1"), { withCredentials: true });
       this.source = es;
       this.lastSeen = Date.now();
       es.onopen = () => { this.lastSeen = Date.now(); this.setConnected(true); };
       es.onerror = () => {
+        if (es !== this.source) return;
         this.setConnected(false);
         if (es.readyState === EventSource.CLOSED) {
           this.source = null;
-          setTimeout(open, 2000);
+          this.retry = window.setTimeout(open, 2000);
         }
       };
-      es.onmessage = (m) => this.dispatch(m.data);
       // the server names each event; EventSource needs a listener per name, so catch them all
-      const forward = (m: MessageEvent) => this.dispatch(m.data);
+      const forward = (m: MessageEvent) => { if (es === this.source) this.dispatch(m.data); };
+      es.onmessage = forward;
       for (const t of KNOWN_TYPES) es.addEventListener(t, forward as EventListener);
     };
     // A connection can die without closing (a network drop, a laptop asleep): the server sends a heartbeat
     // every 15 s, so 40 s of silence, or the browser coming back online, means open a fresh stream. Going
     // disconnected then connected makes every view reload what it shows.
     const reopen = () => {
-      this.source?.close();
-      this.source = null;
       this.setConnected(false);
       open();
     };

@@ -118,6 +118,36 @@ test("what happens in another project shows without going there, and search find
   await p.close();
 });
 
+test("search never opens the last search's answer, and the whole list of a project stays true", async () => {
+  const { a, b } = await bothListed();
+  await api(B, "POST", "/api/session", { title: "walrus one" });
+  await api(B, "POST", "/api/session", { title: "heron two" });
+  for (let i = 0; i < 7; i++) await api(A, "POST", "/api/session", { title: `earlier ${i}` });
+  const p = await browser.newPage({ storageState });
+  await p.goto(page(A));
+  await groupOf(p, b).waitFor();
+  await p.keyboard.press("ControlOrMeta+k");
+  await p.keyboard.type("walrus");
+  await p.locator(".search-row", { hasText: "walrus one" }).waitFor();
+  await p.route("**/api/chats?q=*", async (r) => { await new Promise((w) => setTimeout(w, 700)); await r.continue(); });
+  for (let i = 0; i < 6; i++) await p.keyboard.press("Backspace");
+  await p.keyboard.type("heron");
+  await p.keyboard.press("Enter");  // before the answer for "heron" is in: nothing to open yet
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await p.locator(".search").count(), 1);
+  await p.locator(".search-row", { hasText: "heron two" }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.unroute("**/api/chats?q=*");
+
+  const here = groupOf(p, a);
+  const n = (await api(A, "GET", "/api/projects")).projects.find((x) => x.current).chats;
+  await here.getByRole("button", { name: /\d+ more/ }).click();
+  await until(async () => (await here.locator(".side-chat").count()) === n);
+  for (let i = 0; i < 7; i++) await api(A, "POST", "/api/session", { title: `later ${i}` });
+  await until(async () => (await here.locator(".side-chat").count()) === n + 7, 15000);
+  await p.close();
+});
+
 test("each chat says where it stands, folded projects say the most pressing, and a hidden one steps aside", async () => {
   const { a, b } = await bothListed();
   const now = Date.now() / 1000;
@@ -125,7 +155,7 @@ test("each chat says where it stands, folded projects say the most pressing, and
   const seen = { since: now - 60, chats: { "read already": now } };
   const p = await browser.newPage({ storageState });
   await p.addInitScript((s) => { if (!localStorage.getItem("ot.seen")) localStorage.setItem("ot.seen", s); }, JSON.stringify(seen));
-  await p.route("**/api/projects", (r) => r.fulfill({ json: { projects: [
+  await p.route(/\/api\/projects(\?|$)/, (r) => r.fulfill({ json: { projects: [
     { name: "a", root: a, current: true, chats: 5, hidden: false, recent: [
       chat("plan to approve", { waiting: true, job: { kind: "train", title: "t", progress: 0.4 } }),
       chat("on it", { working: true, failed: true, replied: now - 5 }),
@@ -150,7 +180,7 @@ test("each chat says where it stands, folded projects say the most pressing, and
   await other.locator(".side-group-t").click();
   assert.equal(await other.locator(".side-count .stand.fail").count(), 1);
   assert.match(await other.locator(".side-count").innerText(), /9/);
-  await p.unroute("**/api/projects");
+  await p.unroute(/\/api\/projects(\?|$)/);
   await other.locator(".side-group-h").hover();
   await other.getByRole("button", { name: /^Move or hide/ }).click();
   await p.getByRole("menuitem", { name: "Hide from the list" }).click();

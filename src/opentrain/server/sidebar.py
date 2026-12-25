@@ -45,11 +45,14 @@ def _file() -> Path:
     return home.home() / "sidebar.json"
 
 
-def _read() -> dict[str, Any]:
+def _read() -> dict[str, Any] | None:
+    """What the person saved; empty when they saved nothing yet, None when it is there but cannot be read."""
     try:
         got = json.loads(_file().read_text())
-    except (OSError, ValueError):
+    except FileNotFoundError:
         got = {}
+    except (OSError, ValueError):
+        return None
     got = got if isinstance(got, dict) else {}
     order, hidden = got.get("order"), got.get("hidden")
     return {"order": [r for r in order if isinstance(r, str)] if isinstance(order, list) else [],
@@ -74,10 +77,13 @@ def arrange(listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The projects in the person's order, which opening one never changes. One not placed yet goes on top and is
     remembered there, so it stays where it was first seen."""
     with _GUARD:
-        saved = _read()
+        read = _read()
+        saved = read or {"order": [], "hidden": {}}
         place = {r: i for i, r in enumerate(saved["order"])}
         new = [p["root"] for p in listed if p["root"] not in place]
-        if new:
+        if new and read is None:  # what was saved could not be read: shown in this order, the file left as it is
+            place = {r: i for i, r in enumerate(new)}
+        elif new:
             saved["order"] = [*new, *saved["order"]]
             place = {r: i for i, r in enumerate(saved["order"])}
             try:
@@ -217,7 +223,7 @@ async def projects_arrange(request: web.Request):
 
     def save() -> None:
         with _GUARD:
-            saved = _read()
+            saved = _read() or {"order": [], "hidden": {}}
             if order is not None:  # folders the page did not name (another tab just added one) keep their place after
                 saved["order"] = [*dict.fromkeys(order), *(r for r in saved["order"] if r not in set(order))]
             saved["hidden"].update(hidden or {})

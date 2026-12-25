@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, events } from "./api";
 import { type SideChat, type Seen } from "./chatStanding";
 import { settle, usePlace } from "./place";
@@ -45,19 +45,21 @@ const LOADED = Date.now() / 1000;
 
 export function useSidebar() {
   const { directory, route, visit } = usePlace();
-  const { data, reload, mutate } = useResource<{ projects: SideProject[] }>("/api/projects", { poll: 20_000 });
-  const projects = data?.projects;
+  // asked again for each project the tab moves to; until that answer is in, the last one stays on screen
+  const { data, reload, mutate } = useResource<{ projects: SideProject[] }>(`/api/projects?visit=${visit}`, { poll: 20_000 });
+  const [last, setLast] = useState({ data, visit });
+  if (data && data !== last.data) setLast({ data, visit });
+  const projects = (data ?? last.data)?.projects;
 
   useEffect(() => {
     const soon = throttle(reload, 600);
     return events.onAny((e) => { if (KINDS.test(e.type)) soon(); });
   }, [reload]);
-  const visits = useRef(visit);
-  useEffect(() => { if (visits.current !== visit) { visits.current = visit; reload(); } }, [visit, reload]);
 
   // the project this tab is on: by its folder, else the one the server says it opened (a worktree of it, or a tab
-  // whose address names none)
-  const here = projects?.find((p) => p.root === directory) ?? projects?.find((p) => p.current);
+  // whose address names none). An answer from before the tab moved does not say: until the new one is in, a folder
+  // not in the list is no project yet, and nothing is taken to be "here".
+  const here = projects?.find((p) => p.root === directory) ?? (data ? projects?.find((p) => p.current) : undefined);
   const root = here?.root;
   useEffect(() => { if (root) settle(root); }, [root]);
 

@@ -184,3 +184,25 @@ def test_a_tab_opened_on_a_worktree_hears_its_project(live, tmp_path):
     got = _stream(live, tree)
     live.client(tree).post("/api/session", {"title": "from the worktree"})
     _until(lambda: any(e["type"] == "session.created" for e in got))
+
+
+def test_a_page_that_cannot_be_read_does_not_take_the_list_down(live, tmp_path):
+    p = _project(tmp_path / "work" / "a")
+    p.create_session(title="hi")
+    bad = p.state / "artifacts" / "bad"
+    bad.mkdir(parents=True)
+    (bad / "v1.json").write_text('{"id": "bad", "kind": "pa')
+    p.store.close()
+    c = live.client(live.proj)
+    assert _listed(c)[str(p.directory)]["chats"] == 1
+    assert _query(c, "/api/chats", q="hi")["chats"]
+
+
+def test_an_order_that_cannot_be_read_is_not_written_over(live, tmp_path):
+    c = live.client(live.proj)
+    c.post("/api/session", {"title": "here"})
+    _listed(c)
+    f = sidebar._file()
+    f.write_text('{"order": ["/x"], "hidden": {"/y": tr')
+    assert _listed(c)
+    assert f.read_text() == '{"order": ["/x"], "hidden": {"/y": tr'

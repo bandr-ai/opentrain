@@ -35,7 +35,7 @@ export default function Search({ side, onClose }: { side: SidebarData; onClose: 
 
   const projects = side.projects ?? [];
   const has = (s: string) => s.toLowerCase().includes(q.toLowerCase());
-  const chats: Found[] = q ? found?.chats ?? [] : projects.filter((p) => !p.hidden)
+  const chats: Found[] = q ? (found?.q === q ? found.chats : []) : projects.filter((p) => !p.hidden)
     .flatMap((p) => p.recent.map((c) => ({ ...c, root: p.root, project: p.name })))
     .sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 8);
   const rows: Row[] = [
@@ -49,7 +49,7 @@ export default function Search({ side, onClose }: { side: SidebarData; onClose: 
   const pickRow = (r: Row) => { onClose(); r.run(); };
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") onClose();
-    else if (e.key === "ArrowDown") setAt((i) => Math.min(i + 1, rows.length - 1));
+    else if (e.key === "ArrowDown") setAt((i) => Math.max(0, Math.min(i + 1, rows.length - 1)));
     else if (e.key === "ArrowUp") setAt((i) => Math.max(i - 1, 0));
     else if (e.key === "Enter" && !e.nativeEvent.isComposing) { if (rows[at]) pickRow(rows[at]); }
     else if (e.key !== "Tab") return;

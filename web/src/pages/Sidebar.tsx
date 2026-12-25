@@ -1,7 +1,7 @@
 import { type DragEvent, type MouseEvent, useEffect, useRef, useState } from "react";
 import { api, apiAt, ApiError } from "../api";
-import { mostPressing, type SideChat, standing, standingWord } from "../chatStanding";
-import { go, openProject, placeHref, type Route } from "../place";
+import { mostPressing, type SideChat, standing, STANDING_TEXT, standingWord } from "../chatStanding";
+import { go, openProject, placeHref, type Route, stillHere } from "../place";
 import type { SidebarData, SideProject } from "../sidebarData";
 import { ago, toastError } from "../ui";
 import { ProjectMark, StandingMark } from "./Mark";
@@ -175,12 +175,20 @@ function Group({ side, project: p, moves, onHide, onNew, onPick, onDrag, draggin
   const seen = side.open && here ? { ...side.seen, chats: { ...side.seen.chats, [side.open]: Infinity } } : side.seen;
   const pressing = mostPressing(p.recent.map((c) => standing(c, seen)));
 
-  const more = () => apiAt(p.root).get<{ chats: SideChat[] }>(`/api/chats?root=${encodeURIComponent(p.root)}`)
-    .then((r) => setAll(r.chats)).catch(toastError);
+  // the whole list is read again whenever the newest chats change, so it never shows what no longer holds
+  const whole = all !== null;
+  useEffect(() => {
+    if (!whole) return;
+    let on = true;
+    apiAt(p.root).get<{ chats: SideChat[] }>(`/api/chats?root=${encodeURIComponent(p.root)}`)
+      .then((r) => { if (on) setAll(r.chats); }).catch(toastError);
+    return () => { on = false; };
+  }, [whole, p.root, p.recent]);
   const remove = async (id: string) => {
+    const still = stillHere(), hash = `#/c/${encodeURIComponent(id)}`;
     try {
       await apiAt(p.root).del(`/api/session/${id}`);
-      if (here && side.open === id) go("");
+      if (here && still() && window.location.hash === hash) go("");
       setAll((cur) => cur && cur.filter((c) => c.id !== id));
       side.reload();
     } catch (e) { toastError(e); }
@@ -190,7 +198,8 @@ function Group({ side, project: p, moves, onHide, onNew, onPick, onDrag, draggin
     <div className={`side-group ${here ? "here" : ""} ${dragging ? "dragging" : ""} ${over ? "over" : ""}`} data-root={p.root}
       onDragOver={onDrag.over} onDrop={onDrag.drop}>
       <div className="side-group-h" draggable onDragStart={onDrag.start} onDragEnd={onDrag.end}>
-        <button className="side-group-t" aria-expanded={!shut} onClick={() => side.fold(p.root)} title={p.root} aria-label={p.where ? `${p.name} in ${p.where}` : p.name}>
+        <button className="side-group-t" aria-expanded={!shut} onClick={() => side.fold(p.root)} title={p.root}
+          aria-label={[p.where ? `${p.name} in ${p.where}` : p.name, shut && `${p.chats} chats`, shut && STANDING_TEXT[pressing]].filter(Boolean).join(", ")}>
           <ProjectMark root={p.root} />
           <span className="side-group-n">{p.name}</span>
           {p.where && <span className="side-where">{p.where}</span>}
@@ -210,7 +219,7 @@ function Group({ side, project: p, moves, onHide, onNew, onPick, onDrag, draggin
           {rows.map((c) => <Chat key={c.id} side={side} chat={c} root={p.root} on={here && side.open === c.id}
             standing={standing(c, seen)} onPick={onPick} onRemove={() => remove(c.id)} />)}
           {all ? p.chats > p.recent.length && <button className="side-more" onClick={() => setAll(null)}>Show fewer</button>
-            : p.chats > p.recent.length && <button className="side-more" onClick={() => void more()}>{p.chats - p.recent.length} more</button>}
+            : p.chats > p.recent.length && <button className="side-more" onClick={() => setAll([])}>{p.chats - p.recent.length} more</button>}
         </nav>
       )}
     </div>
