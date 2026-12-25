@@ -246,7 +246,7 @@ function PanelView({ g, p, dim, files }: { g: Graph; p: Panel; dim: (s: Series) 
         {empty ? <p className="jg-none">Nothing to draw yet.</p> : w > 0 && (
           <svg width={w} height={H} onPointerMove={(e) => setHit(near(e))} onPointerLeave={() => setHit(null)}
             onClick={(e) => { const h = near(e), f = fileOf(h); if (h && f) files.open(openedFrom(h, f)); }} style={fileOf(hit) ? { cursor: "pointer" } : undefined}
-            tabIndex={hits.some(fileOf) ? 0 : undefined} onKeyDown={keys} onBlur={() => setHit(null)} role={hits.some(fileOf) ? "application" : "img"}
+            tabIndex={hits.some(fileOf) ? 0 : undefined} onMouseDown={(e) => e.preventDefault()} onKeyDown={keys} onBlur={() => setHit(null)} role={hits.some(fileOf) ? "application" : "img"}
             aria-label={`${g.title || g.y.label}${p.title ? `, ${p.title}` : ""}: ${p.series.map((s) => `${s.name}, ${s.n} values`).join("; ")}`}>
             <defs><clipPath id={clip}><rect x={L - 5} y={T - 5} width={iw + 10} height={ih + 6} /></clipPath></defs>
             <text x={0} y={10} className="axis-t">{g.y.label.replace(/_/g, " ")}</text>
