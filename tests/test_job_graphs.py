@@ -264,32 +264,102 @@ def test_what_goes_to_the_browser_stays_small(env):
     assert any("pieces" in f for f in line["facts"]) and any("of 12000 points" in f for f in points["facts"])
 
 
-def test_a_line_read_twice_is_one_row(env):
-    """`| tee` with that file as log_path, and a server that reads again a little of what the last one had read."""
-    lines = _metric(*({"step": i} for i in range(6)))
-    jid, prog = _printed(env, lines[:2])
-    env.jobs.store.update("job", jid, prog.reached(10))
-    for text in lines[2:4]:
-        prog.line(text)
-    again = _Progress(JobContext(env.jobs, jid), Path(env.project.directory), None, None, None).follow()
-    again.rows.reread()
-    for text in lines[2:]:
-        again.line(text)
-    assert [r["f"]["step"] for r in rows.read(env.jobs.dir, jid)] == [0, 1, 2, 3, 4, 5]
+class _Files:
+    """A job whose output and log file are read by one server, then by the next."""
+
+    def __init__(self, env, tmp_path, log=False):
+        self.env, self.out, self.log = env, tmp_path / "out.txt", tmp_path / "log.txt" if log else None
+        self.out.write_text("")
+        self.jid, self.prog = _printed(env, [])
+        self.prog.has_log, self.at = log, (0, 0)
+        if log:
+            self.log.write_text("")
+
+    def write(self, *lines, to="out"):
+        with open(getattr(self, to), "a") as f:
+            f.writelines(x + "\n" for x in lines)
+
+    def read(self, save=False):
+        if self.log:
+            self.at = self.at[0], _tail_file(self.log, self.at[1], self.prog.job, self.prog)
+        self.at = read_new(self.out, self.at[0], self.prog.line, prog=self.prog), self.at[1]
+        if save:
+            self.prog.job.note(out_pos=self.at[0], log_pos=self.at[1])
+        self.prog.tick()
+
+    def next_server(self):
+        self.prog.run.flush()
+        self.prog = _Progress(JobContext(self.env.jobs, self.jid), Path(self.env.project.directory), None, None, None).follow()
+        self.at = self.prog.take_over(self.env.jobs.get(self.jid), self.out, self.log)
+
+    def rows(self):
+        return [r["f"] for r in rows.read(self.env.jobs.dir, self.jid)]
 
 
-def test_a_trainer_line_read_again_after_a_restart_takes_no_other_row_with_it(env):
-    said = [f"{{'loss': {i / 2}, 'step': {i}}}" for i in range(1, 6)]
-    jid, prog = _printed(env, said[:2])
-    env.jobs.store.update("job", jid, prog.reached(10))
-    prog.line(said[2])
-    prog.tick()
-    prog.run.flush()
-    again = _Progress(JobContext(env.jobs, jid), Path(env.project.directory), None, None, None).follow()
-    again.rows.reread()
-    for text in said[2:]:
-        again.line(text)
-    assert [r["f"]["step"] for r in rows.read(env.jobs.dir, jid)] == [1, 2, 3, 4, 5]
+@pytest.mark.parametrize("said", [_metric(*({"step": i} for i in range(1, 7))),
+                                  [f"{{'loss': {i / 2}, 'step': {i}}}" for i in range(1, 7)],
+                                  [f"OPENTRAIN_METRIC step={i} loss=nan" for i in range(1, 7)]])
+@pytest.mark.parametrize("log", [False, True])
+def test_the_next_server_reads_on_from_the_last_row(env, tmp_path, said, log):
+    """The position is saved every few seconds: rows kept after it are not read again, and none is lost."""
+    f = _Files(env, tmp_path, log)
+    to = ("out", "log") if log else ("out",)
+    for lines, save in ((said[:2], True), (said[2:5], False)):
+        for t in to:
+            f.write(*lines, to=t)
+        f.read(save)
+    for t in to:  # while no server runs
+        f.write(said[5], to=t)
+    f.next_server()
+    f.read()
+    assert [r["step"] for r in f.rows()] == [1, 2, 3, 4, 5, 6]
+
+
+def test_the_next_server_knows_which_lines_the_log_file_gave_first(env, tmp_path):
+    """The output of `| tee` can come late, in blocks: what the log gave is not read again from it, the rest is."""
+    f, said = _Files(env, tmp_path, log=True), _metric(*({"step": i} for i in range(1, 7)))
+    f.write(*said[:3], to="log")
+    f.read(save=True)
+    f.write(*said[3:], to="log")
+    f.next_server()
+    f.write(*said)
+    f.read()
+    assert [r["step"] for r in f.rows()] == [1, 2, 3, 4, 5, 6]
+
+
+def test_a_restart_across_two_phases_counts_neither_again(env, tmp_path):
+    f = _Files(env, tmp_path)
+    f.write(*(f"OPENTRAIN_METRIC phase=train step={i} total=10" for i in range(1, 6)))
+    f.read(save=True)
+    f.write(*(f"OPENTRAIN_METRIC phase=eval step={i} total=3" for i in range(1, 4)))
+    f.read()
+    f.next_server()
+    f.read()
+    f.prog.run.flush()
+    assert f.prog.run.counts == 1 and env.jobs.get(f.jid)["progress"] == 1.0 and len(f.rows()) == 8
+
+
+def test_two_programs_that_print_the_same_fields_keep_all_their_rows(env, tmp_path):
+    """`python a.py & python b.py > b.log`: only a line that both files hold is one line."""
+    f = _Files(env, tmp_path, log=True)
+    for to in ("out", "log"):
+        f.write(*(f"OPENTRAIN_METRIC model={to} step={i} loss={i}" for i in range(3)), to=to)
+        f.write('{"metric": "acc", "value": 0.5}', to=to)
+    f.read()
+    assert sorted(r["model"] for r in f.rows() if "model" in r) == ["log"] * 3 + ["out"] * 3 and len(f.rows()) == 7
+
+
+def test_a_bar_redrawn_past_a_megabyte_does_not_hold_up_what_follows(env, tmp_path):
+    f = _Files(env, tmp_path)
+    f.write("\r".join(f" {i}/100000 [00:00]" for i in range(80_000)) + "\r", "OPENTRAIN_METRIC step=1 loss=2")
+    f.read()
+    assert f.rows() == [{"step": 1, "loss": 2}]
+
+
+def test_commas_between_fields_separate_them():
+    assert rows.fields_of("step=1,train/loss=0.3,eval/loss=0.4") == {"step": 1, "train/loss": 0.3, "eval/loss": 0.4}
+    assert rows.fields_of("step=1,file=out/a.wav,loss=0.3") == {"step": 1, "file": "out/a.wav", "loss": 0.3}
+    assert rows.fields_of('file="out/t=1,p=2.wav" loss=3') == {"file": "out/t=1,p=2.wav", "loss": 3}
 
 
 @pytest.mark.parametrize("lines", [_metric(*({"step": i, "loss": 1 / i} for i in range(1, 7))),
@@ -327,8 +397,10 @@ def test_a_phase_that_comes_back_goes_on_or_starts_a_new_count(env):
     assert env.jobs.get(jid)["progress"] == 0.8
     jid, _ = _printed(env, [*run("train", range(1, 6), 5), *run("eval", (1, 2), 2), *run("train", range(1, 6), 5)])
     assert env.jobs.get(jid).get("progress") is None and "count 2" in env.jobs.get(jid)["detail"]
+    jid, _ = _printed(env, [*run("train", range(1, 4), 3), *run("eval", (1,), 1)] * 2)
+    assert env.jobs.get(jid).get("progress") is None and "count 2" in env.jobs.get(jid)["detail"]
     jid, prog = _printed(env, [*run("train", range(1, 51), 100), *run("eval", range(1, 10), 9)])
-    prog.line(run("train", (50,), 100)[0])  # read again after a server restart: the same step, the same count
+    prog.line(run("train", (50,), 100)[0])  # the last step said once more: the same count
     prog.tick()
     assert env.jobs.get(jid)["progress"] == 0.5
     prog.run.restarted()

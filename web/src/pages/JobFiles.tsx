@@ -43,6 +43,8 @@ function FileView({ o, scale, heard, close }: { o: Opened; scale: Scale; heard: 
   const at = `/api/job/${encodeURIComponent(job)}/file?path=${encodeURIComponent(path)}`;
   const { data, error, reload } = useResource<FileAbout>(`${at}&about=1`);
   const src = withDir(at);
+  const video = useRef<HTMLVideoElement>(null);
+  useEffect(() => { again(video.current); }, [o.turn, data]);
   const head = (
     <>
       <b>{o.color && <i style={{ background: o.color }} />}{o.name}</b>
@@ -63,7 +65,7 @@ function FileView({ o, scale, heard, close }: { o: Opened; scale: Scale; heard: 
       <div className="jf-h">{head}<span className="jf-end">{tail}</span></div>
       {error ? <p className="lr-pulse warn">{error.message}. <button type="button" className="link-ish" onClick={reload}>Try again</button></p>
         : !data ? <p className="jf-wait">Getting the file…</p>
-          : data.kind === "video" ? <video controls autoPlay onPlay={alone} src={src} />
+          : data.kind === "video" ? <video controls ref={video} onPlay={alone} src={src} />
             : data.kind === "image" ? <img src={src} alt={path} />
               : data.kind === "text" ? <TextOf src={src} bytes={data.bytes} />
                 : <p className="jf-wait">This kind of file does not show here; download it to open it.</p>}
@@ -83,6 +85,9 @@ function TextOf({ src, bytes }: { src: string; bytes: number }) {
 
 const TALL = 48, DRAWN_S = 600; // a longer sound plays on a plain line: drawing it would hold all of it in memory
 
+/** Play from the start. */
+const again = (m: HTMLMediaElement | null) => { if (m) { m.currentTime = 0; void m.play().catch(() => {}); } };
+
 /** One sound at a time: starting this one pauses the others. */
 const alone = (e: SyntheticEvent<HTMLMediaElement>) => document.querySelectorAll<HTMLMediaElement>(".jf audio, .jf video")
   .forEach((m) => m !== e.currentTarget && m.pause());
@@ -97,10 +102,11 @@ function Clip({ src, turn, scale, heard, color, head, tail, name }: {
   const [now, setNow] = useState(0);
   const [over, setOver] = useState<number | null>(null); // the time under the pointer
   const [playing, setPlaying] = useState(false);
+  const [bad, setBad] = useState(false); // the browser cannot read it as sound
   const [w, setW] = useState(0);
   const tell = useRef(heard);
   useEffect(() => { tell.current = heard; });
-  useEffect(() => { void audio.current?.play().catch(() => {}); }, [turn]);
+  useEffect(() => { again(audio.current); }, [turn]);
   useEffect(() => {
     if (!seconds) return;
     const c = new AbortController();
@@ -145,7 +151,8 @@ function Clip({ src, turn, scale, heard, color, head, tail, name }: {
         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden>{playing ? <path d="M2.5 1.5h2.4v9H2.5zM7.1 1.5h2.4v9H7.1z" /> : <path d="M2.8 1.2v9.6L10.6 6z" />}</svg>
       </button>
       <div className="jf-who">{head}</div>
-      <div className={`jf-view${sound ? "" : " wait"}`} ref={view}>
+      <div className={`jf-view${sound || bad ? "" : " wait"}`} style={bad ? { background: "none" } : undefined} ref={view}>
+        {bad && <p className="jf-wait">The browser cannot play this file as sound; download it to open it.</p>}
         {sound && (
           <div className="jf-sound" style={{ width: wide }} role="slider" tabIndex={0} aria-label={`Position in ${name}`} aria-valuemin={0}
             aria-valuemax={seconds} aria-valuenow={now} aria-valuetext={clock(now)} onPointerDown={drag} onPointerMove={drag}
@@ -163,7 +170,7 @@ function Clip({ src, turn, scale, heard, color, head, tail, name }: {
       </div>
       <span className="jf-end"><span className="jf-time">{over !== null ? <b>{clock(over)}</b> : (playing || now > 0) && <b>{clock(now)}</b>}{seconds > 0 && <i>{clock(seconds)}</i>}</span>{tail}</span>
       <audio ref={audio} src={src} preload="auto" onLoadedMetadata={(e) => { if (Number.isFinite(e.currentTarget.duration)) setSeconds(e.currentTarget.duration); }}
-        onPause={() => setPlaying(false)} onEnded={() => setNow(0)}
+        onError={() => setBad(true)} onPause={() => setPlaying(false)} onEnded={() => setNow(0)}
         onPlay={(e) => { setPlaying(true); alone(e); }} />
     </div>
   );

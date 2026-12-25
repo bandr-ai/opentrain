@@ -73,11 +73,16 @@ def find(project: Any, job: dict[str, Any], said: str, fresh: bool = True) -> Pa
     if not said or not named(project, job, said):
         raise NoFile("No row of this job names that file")
     rel = _place(job, said)
+    out = Path(job["outputs"]) if job.get("outputs") else None
     if _on_modal(job):
         if rel is None:
             raise NoFile(f"{said} is not in the job's output folder ($OT_OUT), so it stayed in its container")
-        return _from_volume(project, job, rel, said, fresh)
-    out = Path(job["outputs"]) if job.get("outputs") else None
+        try:
+            return _from_volume(project, job, rel, said, fresh)
+        except NoFile:  # off the volume, or Modal does not answer: what the job brought here at its end
+            if out and (got := _inside(out, out / rel)) and not secret(got):
+                return got
+            raise
     if out and (got := _inside(out, out / rel if rel else Path(said))) and not secret(got):
         return got
     for root in (job.get("workdir"), job.get("output_dir")):
@@ -95,7 +100,7 @@ def trouble(project: Any, job: dict[str, Any], said: str, ask: bool = False) -> 
             find(project, job, said)
         elif (rel := _place(job, said)) is None:
             return f"{said} is outside $OT_OUT ({mj.REMOTE_ROOT}/{job['run_key']}/), so it stays in the container"
-        elif ask and mj.vol_file(f"jobs/{job['run_key']}/{rel}") is None:
+        elif ask and mj.vol_file(f"jobs/{job['run_key']}/{rel}") is None and not _here(project, job, rel):
             return (f"{said} is not in $OT_OUT on the Modal volume (looked up as {rel})"
                     + ("; it is saved there every few seconds" if job.get("state") == "running" else ""))
     except NoFile as exc:
@@ -109,19 +114,33 @@ _LOCKS: dict[str, threading.Lock] = {}
 _GUARD = threading.Lock()
 
 
+def _here(project: Any, job: dict[str, Any], rel: str) -> bool:
+    out = Path(job["outputs"]) if job.get("outputs") else None
+    return _copy(project, job, rel).is_file() or bool(out and _inside(out, out / rel))
+
+
+def _copy(project: Any, job: dict[str, Any], rel: str) -> Path:
+    return Path(project.state) / "jobs" / f"{job['id']}.files" / rel
+
+
 def _from_volume(project: Any, job: dict[str, Any], rel: str, said: str, fresh: bool) -> Path:
     """The file at ``rel`` in the job's folder on the volume, kept beside the job's log and dated as it is there: a
     copy with that date and size is the same file."""
-    dest = Path(project.state) / "jobs" / f"{job['id']}.files" / rel
+    dest = _copy(project, job, rel)
     with _GUARD:
         lock = _LOCKS.setdefault(str(dest), threading.Lock())
     with lock:
-        have = dest.is_file()
+        try:
+            have = dest.is_file()
+        except OSError as exc:  # no name a file can have
+            raise NoFile(f"{said[:200]} is not a file's name") from exc
         if have and not fresh:
             return dest
         path = f"jobs/{job['run_key']}/{rel}"
         try:
             there = mj.vol_file(path)
+            if there is None and have:
+                return dest
             if there is None:
                 running = job.get("state") == "running"
                 raise NoFile(f"{said} is not on the Modal volume" + (

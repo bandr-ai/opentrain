@@ -198,7 +198,7 @@ class ScriptRun:
         self.bar_step = 0
         self.series_losses = 0  # losses read while the current step series ran
         self.counts = int((rec.get("steps_seen") or {}).get("counts") or 1)  # times its phase counted from the start
-        self.phases = dict((rec.get("steps_seen") or {}).get("phases") or {})  # {phase left: [its last step, counts]}
+        self.phases = dict((rec.get("steps_seen") or {}).get("phases") or {})  # {phase left: [its last step, its counts, its first step]}
         self.phase: str | None = rec.get("step_phase")  # the phase declared progress names (prep, train, ...)
 
     def _record(self) -> dict[str, Any]:
@@ -276,9 +276,9 @@ class ScriptRun:
                 back = self.first is not None and self.step is not None and step <= self.first[1] < self.step
                 if self.source == DECLARED and (phase != self.phase or back):
                     if phase != self.phase and self.step is not None:
-                        self.phases[self.phase or ""] = [self.step, self.counts]
-                    was, n = (0, self.counts) if phase == self.phase else self.phases.get(phase or "", (0, 0))
-                    self.counts = n if step >= was > 0 else n + 1
+                        self.phases[self.phase or ""] = [self.step, self.counts, self.first[1] if self.first else self.step]
+                    was, n, began = (0, self.counts, 0) if phase == self.phase else self.phases.get(phase or "", (0, 0, 0))
+                    self.counts = n if was and (step > was or step == was > began) else n + 1
                     self._restart(DECLARED)
                 self.phase = phase
                 self._take({"step": step, **({"total": total} if total else {}), "source": DECLARED},

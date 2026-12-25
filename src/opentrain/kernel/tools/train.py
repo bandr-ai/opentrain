@@ -2921,7 +2921,7 @@ def tools() -> list[Tool]:
           "Several jobs run at once; each one's end reaches you. Name its inputs and parent so the result traces "
           "back to its data and code. `view` is the graph the person watches: you design it, and nothing is drawn that "
           "you did not ask for. Decide what they should be able to see, have the script print those fields on "
-          "OPENTRAIN_METRIC lines (text and file paths too, quotes around text with spaces: `model=a words=22 secs=9.1 file=out/a_07.flac`), and "
+          "OPENTRAIN_METRIC lines (text and file paths too, quotes around text with spaces or commas: `model=a words=22 secs=9.1 file=out/a_07.flac`), and "
           "draw them here.",
           S({"title": {"type": "string", "description": "a few words, shown in Live and Runs"},
              "view": {**VIEW, "description": "the graphs, in order: one or several, each with its own axes, marks and "

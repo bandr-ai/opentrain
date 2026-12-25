@@ -230,7 +230,7 @@ function PanelView({ g, p, dim, files }: { g: Graph; p: Panel; dim: (s: Series) 
   const fileOf = (h: Hit | null) => (h?.row === undefined ? undefined : g.rows[h.row]?._file) as FileOf | undefined;
   // with the keyboard: the arrows go from mark to mark, Enter opens its file
   const keys = (e: KeyboardEvent) => {
-    const marks = hits.filter(fileOf).sort((a, b) => a.x - b.x || a.y - b.y), at = marks.findIndex((h) => hit && h.x === hit.x && h.y === hit.y);
+    const marks = hits.filter(fileOf).sort((a, b) => a.x - b.x || a.y - b.y), at = marks.findIndex((h) => hit && h.x === hit.x && h.y === hit.y && h.row === hit.row && h.head === hit.head);
     const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key], f = fileOf(hit);
     if (step && marks.length) setHit(marks[at < 0 ? 0 : (at + step + marks.length) % marks.length]);
     else if (e.key === "Enter" && hit && f) files.open(openedFrom(hit, f));

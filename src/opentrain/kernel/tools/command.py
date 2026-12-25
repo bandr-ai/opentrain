@@ -61,6 +61,8 @@ def _stop(pid: int, group: bool) -> None:
             time.sleep(0.25)
 
 
+AHEAD_MAX = 200_000
+"""Lines remembered while only one of a job's output and its log file has given them."""
 METRIC = re.compile(r"\bOPENTRAIN_METRIC\s+(.*)")
 """A log line ``OPENTRAIN_METRIC model=a loss=0.42 file=out/a1.flac`` is one row of the job, every field kept
 (``kernel.rows``): what its graphs are drawn from. Its numbers also go on the job's record as series. With ``step=``
@@ -98,6 +100,8 @@ class _Progress:
             raise ToolError(f"progress_regex does not compile: {exc}") from None
         self.last, self.kept = 0.0, 0
         self.has_log = False  # a log file is read beside the output
+        self.ahead: dict[str, int] = {}  # {a line that gives numbers: times the log file is ahead with it; below 0: the output}
+        self.end: int | None = None  # where the line being read ends in its file (``read_new``)
         self.run: Any = None  # a ScriptRun: steps, loss and memory read from the output (kernel/script_run.py)
         self.scored: list[str] = []  # metric lines the script printed itself (``frozen.metric_of``): self-scored
         self.facts: Any = None  # kernel fallbacks and metric events kept on the job (kernel/job_facts.py)
@@ -188,23 +192,43 @@ class _Progress:
             self.job.progress(nums[0] if nums[0] <= 1 else nums[0] / 100)
 
     def _twice(self, text: str, from_log: bool) -> bool:
-        """Whether a line that gives numbers is the output's copy of a log file's line, or the other way round."""
-        if not self.has_log or self.job is None:
+        """Whether a line that gives numbers is the output's copy of a line the log file gave, or the other way round
+        (``| tee`` writes each line to both): the first of the two is read. A line only one of them has is its own."""
+        if not self.has_log:
             return False
-        from opentrain.kernel.rows import fields_of
         from opentrain.kernel.script_run import parse
 
         m = METRIC.search(text)
-        names = fields_of(m.group(1)) if m else ["trainer"] if "loss" in (parse(text) or {}) else ()
-        return bool(names) and self.rows.other_gives(names, from_log)
+        if not m and '"metric"' not in text and not parse(text):
+            return False
+        key, by = (m.group(1) if m else text).strip(), 1 if from_log else -1
+        had = self.ahead.pop(key, 0)
+        if had + by:
+            self.ahead[key] = had + by
+            if len(self.ahead) > AHEAD_MAX:
+                self.ahead.pop(next(iter(self.ahead)))
+        return had * by < 0
 
-    def reached(self, out_pos: int) -> dict[str, int]:
-        """Where reading the job's output stands: the position, and the rows that came before it."""
-        return {"out_pos": out_pos, "rows_read": self.rows.read}
+    def take_over(self, j: dict[str, Any], out_file: Path | None, log_file: Path | None = None) -> tuple[int, int]:
+        """Where a server that takes over job ``j`` reads its output and its log file on from: where the last one said
+        it was, or past the last row it kept when that is later. Which lines the two hold both is counted again."""
+        out = max(int(j.get("out_pos") or 0), self.rows.ends(False))
+        log = 0
+        if log_file is not None:
+            self.has_log = True
+            log = _size(log_file) if j.get("log_pos") is None else max(int(j["log_pos"]), self.rows.ends(True))
+            for path, upto, from_log in ((out_file, out, False), (log_file, log, True)):
+                try:
+                    with open(path or os.devnull, "rb") as f:
+                        for raw in f.read(upto).split(b"\n"):
+                            self._twice(raw.decode(errors="replace"), from_log)
+                except OSError:
+                    continue
+        return out, log
 
     def _row(self, fields: dict[str, Any], from_log: bool) -> None:
         try:
-            self.rows.add(fields, from_log)
+            self.rows.add(fields, from_log, self.end)
         except Exception:  # noqa: BLE001 - a full disk or an odd value loses the row, never the job
             logging.getLogger("opentrain").warning("could not keep a row of %s", self.job.job_id, exc_info=True)
 
@@ -243,7 +267,7 @@ def _tail_file(path: Path, pos: int, job: JobContext, prog: _Progress, project: 
             return pos
     except OSError:
         return pos
-    return read_new(real, pos, line, final)
+    return read_new(real, pos, line, final, prog)
 
 
 def client_log(jobs: Any, job_id: str) -> Path:
@@ -274,10 +298,12 @@ def kept_exit(out_path: str | None) -> tuple[int, float] | None:
         return None
 
 
-def read_new(path: Path, pos: int, line: Callable[[str], None], final: bool = False) -> int:
+def read_new(path: Path, pos: int, line: Callable[[str], None], final: bool = False,
+             prog: _Progress | None = None) -> int:
     """The lines written to ``path`` past ``pos`` (whole lines only, at most 1 MB a read), each to ``line``;
     ``final``: the writer has ended, so everything left, a last line with no newline too. Returns the new position:
-    the job keeps it (``out_pos``) so a server that follows it again starts there."""
+    the job keeps it (``out_pos``) so a server that follows it again starts there. ``prog`` is told where each line
+    ends, which its rows keep."""
     while True:
         try:
             with open(path, "rb") as f:
@@ -292,11 +318,19 @@ def read_new(path: Path, pos: int, line: Callable[[str], None], final: bool = Fa
             chunk, step = (data[:-1] if data.endswith(b"\n") else data), len(data)
         else:
             end = data.rfind(b"\n")
-            if end < 0:
+            if end < 0 and not more:
                 return pos
+            if end < 0:  # 1 MB with no newline, a progress bar redrawn in place: read up to a redraw
+                end = data.rfind(b"\r") if b"\r" in data else len(data) - 1
             chunk, step = data[:end], end + 1
+        at = pos
         for raw in chunk.split(b"\n"):
+            at += len(raw) + 1
+            if prog is not None:
+                prog.end = min(at, pos + step)
             line(raw.decode(errors="replace"))
+        if prog is not None:
+            prog.end = None
         pos += step
         if not more:
             return pos
@@ -700,7 +734,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                                             stdin=subprocess.DEVNULL, start_new_session=True,
                                             env={**SAFE_ENV, **os.environ, "OPENTRAIN_AGENT": ctx.agent.name,
                                                  "OPENTRAIN_JOB": job.job_id, **(env or {})})
-                job.note(pid=proc.pid, out_path=str(out_file), out_pos=0, keeps_exit=True)
+                job.note(pid=proc.pid, out_path=str(out_file), out_pos=0, log_pos=0, keeps_exit=True)
                 procs.record(ctx.project.state, proc.pid, owner=job.job_id, what=f"job {job.job_id}: {command}",
                              log_path=str(out_file), resumable=True)
                 out_pos, out_saved, out_seen = 0, time.time(), 0
@@ -716,19 +750,19 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                         _cancel(proc.pid, True)
                         raise JobCancelled()
                     _check()
-                    out_pos = read_new(out_file, out_pos, _line)
+                    out_pos = read_new(out_file, out_pos, _line, prog=prog)
                     if (size := _size(out_file)) > out_seen:  # any output is the job moving, also a progress
                         out_seen = size                       # bar redrawn in place that gives no whole line
                         job.touch()
                     if time.time() - out_saved >= 5:
                         out_saved = time.time()
-                        job.note(**prog.reached(out_pos))
+                        job.note(out_pos=out_pos, log_pos=pos)
                     if log_file:
                         pos = _tail_file(log_file, pos, job, prog, ctx.project)
                     prog.tick()
                     time.sleep(1)
-                out_pos = read_new(out_file, out_pos, _line, final=True)
-                job.note(**prog.reached(out_pos))
+                out_pos = read_new(out_file, out_pos, _line, final=True, prog=prog)
+                job.note(out_pos=out_pos, log_pos=pos)
                 procs.forget_owner(ctx.project.state, job.job_id)
                 code = proc.returncode
                 if managed and not code:  # the client only launched: the work is followed on Modal by its ref
@@ -766,6 +800,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 except ProcessLookupError:
                     raise RuntimeError(f"no process {attach_pid} is running") from None
                 job.log(f"following process {attach_pid}{' and its group' if group else ''}", own=True)
+                saved = 0.0
                 while _alive(attach_pid, group):
                     job.follow_point()
                     if job.cancel_event.is_set():
@@ -774,6 +809,9 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     _check()
                     if log_file:
                         pos = _tail_file(log_file, pos, job, prog, ctx.project)
+                    if time.time() - saved >= 5:
+                        saved = time.time()
+                        job.note(log_pos=pos)
                     prog.tick()
                     time.sleep(2)
             if log_file:
@@ -1325,15 +1363,12 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
             kept = None if holding else kept_exit(j.get("out_path"))
             return kept[1] if kept else time.time()
 
-        prog.has_log = log_file is not None
-        out_pos, out_saved = int(j.get("out_pos") or 0), time.time()
-        prog.rows.reread()
+        (out_pos, pos), out_saved = prog.take_over(j, out_file, log_file), time.time()
 
         def _line(text: str) -> None:
             job.log(text)
             prog.line(text)
 
-        pos = log_file.stat().st_size if log_file and log_file.exists() else 0  # lines before are in the log
         remote: tuple[str, str] | None = None
         looked = 0.0  # it may have stopped on the provider while the server was down: the first look says
         from opentrain.kernel.metering import Meter
@@ -1344,10 +1379,10 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
         try:
             while up() or holding:
                 job.follow_point()
-                out_pos = read_new(out_file, out_pos, _line) if out_file else out_pos
-                if out_file and time.time() - out_saved >= 5:
+                out_pos = read_new(out_file, out_pos, _line, prog=prog) if out_file else out_pos
+                if time.time() - out_saved >= 5:
                     out_saved = time.time()
-                    job.note(**prog.reached(out_pos))
+                    job.note(out_pos=out_pos, log_pos=pos)
                 if meter.apps and time.time() - sampled >= ModalWatch.EVERY:
                     sampled = time.time()
                     meter.sample()
@@ -1379,10 +1414,10 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                 prog.tick()
                 time.sleep(2)
             if log_file:
-                _tail_file(log_file, pos, job, prog, project, final=True)
+                pos = _tail_file(log_file, pos, job, prog, project, final=True)
             if out_file:
-                out_pos = read_new(out_file, out_pos, _line, final=True)
-                job.note(**prog.reached(out_pos))
+                out_pos = read_new(out_file, out_pos, _line, final=True, prog=prog)
+                job.note(out_pos=out_pos, log_pos=pos)
             procs.forget_owner(project.state, j["id"])
             prog.tick()
         finally:
@@ -1557,8 +1592,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
             job.log(f"the server restarted while this job's launch (process {pid}) ran; following it again", own=True)
             job.note(seen={"by": "local process", "at": time.time(), "state": "launching"})
             out = Path(j.get("out_path") or client_log(jobs, j["id"]))
-            pos = int(j.get("out_pos") or 0)
-            prog.rows.reread()
+            pos, _ = prog.take_over(j, out)
             while _alive(pid, True):
                 job.follow_point()
                 if job.cancel_event.is_set():
@@ -1566,11 +1600,11 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
                     cancel_remote(j.get("cancel_command"), workdir, job.log)
                     raise JobCancelled()
                 each()
-                pos = read_new(out, pos, line)
-                job.note(**prog.reached(pos))
+                pos = read_new(out, pos, line, prog=prog)
+                job.note(out_pos=pos)
                 time.sleep(1)
-            pos = read_new(out, pos, line, final=True)
-            job.note(**prog.reached(pos))
+            pos = read_new(out, pos, line, final=True, prog=prog)
+            job.note(out_pos=pos)
             procs.forget_owner(project.state, j["id"])
         if ref is None and (ref := backend.launched(local_out)) is not None:
             rm.keep_ref(job, ref)

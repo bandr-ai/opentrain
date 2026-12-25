@@ -98,6 +98,25 @@ def test_a_modal_jobs_file_is_fetched_when_it_is_saved_and_again_when_it_changed
         job_files.find(project, job, "/tmp/b.flac")
 
 
+def test_a_modal_jobs_file_that_is_already_here_opens_without_modal(project, volume, monkeypatch):
+    out = _local(project, "s.txt", b"mine")
+    job = _job(project, "s.txt", "z" * 300 + ".wav", "gone.wav", run_key="k1", entry="x", state="succeeded", outputs=str(out))
+    assert job_files.find(project, job, "s.txt").read_bytes() == b"mine" and not job_files.trouble(project, job, "s.txt", ask=True)
+    volume.held["jobs/k1/s.txt"] = (b"there", 3)
+    assert job_files.find(project, job, "s.txt").read_bytes() == b"there"
+    volume.held.clear()  # the volume was cleaned: the copy fetched before
+    assert job_files.find(project, job, "s.txt").read_bytes() == b"there"
+
+    def offline(path):
+        raise OSError("no network")
+
+    for said in ("z" * 300 + ".wav", "gone.wav"):
+        with pytest.raises(job_files.NoFile):
+            job_files.find(project, job, said)
+    monkeypatch.setattr(mj, "vol_file", offline)
+    assert job_files.find(project, job, "s.txt").read_bytes() == b"there"
+
+
 def test_the_agent_hears_that_a_file_never_reached_the_output_folder(project, volume):
     job = _job(project, "clips/a.wav", run_key="k1", entry="x", state="succeeded")
     assert "not in $OT_OUT on the Modal volume" in views.look(project, job, "Its graphs at the end:")

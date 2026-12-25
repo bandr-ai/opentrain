@@ -2,7 +2,8 @@
 text ones and the file paths too) and one per reading of the built-in trainer.
 
 A row is ``{"t", "at", "start", "f"}``: seconds since the job started, the clock, which start of the work printed it
-(1, then 2 after the provider ran it again), and the fields. Rows go to ``jobs/<job id>.rows.jsonl`` beside the job's
+(1, then 2 after the provider ran it again), and the fields; ``end``: where its line ends in the file it was read
+from, so a server that takes over reads on from there. Rows go to ``jobs/<job id>.rows.jsonl`` beside the job's
 log and are never dropped or thinned: what is thinned is only what a graph draws (``kernel.views``).
 """
 
@@ -16,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-_FIELD = re.compile(r"""([A-Za-z_][\w./-]{0,60})=("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s/,]+(?=,\s*[A-Za-z_][\w.-]*=)|\S+)""")
+_FIELD = re.compile(r"""([A-Za-z_][\w./-]{0,60})=("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:(?!,\s*[A-Za-z_][\w./-]*=)\S)+)""")
 _NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$")
 TEXT_MAX = 500
 FIELDS_MAX = 60
@@ -77,13 +78,13 @@ def path_of(folder: Path, job_id: str) -> Path:
 
 
 def append(folder: Path, job_id: str, fields: dict[str, Any], *, began: float | None = None, start: int = 1,
-           at: float | None = None, from_log: bool = False) -> None:
+           at: float | None = None, from_log: bool = False, end: int | None = None) -> None:
     """Keep one row. A later reader never sees half of it: one write, one line."""
     if not fields:
         return
     at = time.time() if at is None else at
     row = {"t": round(at - began, 2) if began else 0.0, "at": round(at, 2), "start": start,
-           **({"log": True} if from_log else {}), "f": fields}
+           **({"log": True} if from_log else {}), **({"end": end} if end is not None else {}), "f": fields}
     folder.mkdir(parents=True, exist_ok=True)
     with open(path_of(folder, job_id), "a") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -164,44 +165,30 @@ class Log:
         self.start = int(rec.get("row_start") or 1)
         self.count = int(rec.get("rows_n") or 0)
         self.in_start = 0 if not self.count else int(rec.get("rows_in_start") or 0)
-        self.read = int(rec.get("rows_read") or 0)
-        self.kept: list[dict[str, Any]] = []  # rows a server that went away had kept past where it said it was
-        self.given_by: dict[str, bool] = dict(rec.get("rows_from") or {})  # {field names: whether the log gives them}
 
     def _folder(self) -> Path | None:
         return getattr(getattr(self.job, "jobs", None), "dir", None)  # a stand-in job (tests) may keep none
 
-    def reread(self) -> None:
-        """The job's output is read again from where a server that went away last said it was (``out_pos``), a little
-        back: the rows it had already kept past there are not kept twice."""
-        if (folder := self._folder()) is not None:
-            self.kept = [r["f"] for r in read(folder, self.job.job_id) if not r.get("log")][self.read:]
-
-    def other_gives(self, names: Any, from_log: bool) -> bool:
-        """Whether rows with these fields already come from the other of the job's output and its log file
-        (``| tee`` writes each line to both): the first to give them is the one read for them."""
-        return self.given_by.setdefault(" ".join(sorted(names)), from_log) != from_log
+    def ends(self, from_log: bool) -> int:
+        """Where the last row kept from the job's output, or from its log file, ends in it."""
+        folder = self._folder()
+        return max((r.get("end", 0) for r in read(folder, self.job.job_id) if bool(r.get("log")) == from_log),
+                   default=0) if folder is not None else 0
 
     def restarted(self) -> None:
         self.again = bool(self.count)
 
-    def add(self, fields: dict[str, Any], from_log: bool = False) -> None:
+    def add(self, fields: dict[str, Any], from_log: bool = False, end: int | None = None) -> None:
         """Keep a row the job printed, or (``from_log``) one from a log file it writes beside its output."""
         folder = self._folder()
         if folder is None or not fields:
             return
-        if not from_log:
-            self.read += 1
-            if fields in self.kept:
-                del self.kept[:self.kept.index(fields) + 1]
-                return
-            self.kept = []
         if self.again:
             self.again, self.start, self.in_start = False, self.start + 1, 0
-        append(folder, self.job.job_id, fields, began=self.began, start=self.start, from_log=from_log)
+        append(folder, self.job.job_id, fields, began=self.began, start=self.start, from_log=from_log,
+               end=end)
         self.count += 1
         self.in_start += 1
 
-    def record(self) -> dict[str, Any]:
-        return {"rows_n": self.count, "row_start": self.start, "rows_in_start": self.in_start,
-                **({"rows_from": dict(self.given_by)} if self.given_by else {})}
+    def record(self) -> dict[str, int]:
+        return {"rows_n": self.count, "row_start": self.start, "rows_in_start": self.in_start}
