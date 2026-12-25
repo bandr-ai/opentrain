@@ -40,7 +40,7 @@ def test_the_projects_route_lists_every_project_and_marks_this_one(live, tmp_pat
     c.post("/api/session", {"title": "here"})
     got = {p["name"]: p for p in c.get("/api/projects")["projects"]}
     assert got[live.proj.name]["current"] and got[live.proj.name]["chats"] == 1
-    assert got["notes"]["chats"] == 1 and not got["notes"]["current"] and got["notes"]["git"] is False
+    assert got["notes"]["chats"] == 1 and not got["notes"]["current"]
     assert got["notes"]["recent"][0]["title"] == "a note"
     assert "looked-at" not in got
     assert got["set-up"]["chats"] == 0 and not got["set-up"]["current"]

@@ -27,7 +27,7 @@ async function until(fn, ms = 10000) {
     await new Promise((r) => setTimeout(r, 200));
   }
 }
-const sidebarHas = (p, title) => p.locator(".side-chats").getByText(title, { exact: false }).count().then((n) => n > 0);
+const sidebarHas = (p, title) => p.locator(".side-group.here .side-chats").getByText(title, { exact: false }).count().then((n) => n > 0);
 
 let client;
 before(async () => {
@@ -64,11 +64,138 @@ test("two tabs on two projects never mix their chats", async () => {
   await pa.close(); await pb.close();
 });
 
+/** Both test projects as the sidebar lists them (a temporary folder starts out hidden). */
+async function bothListed() {
+  const root = async (dir) => (await api(dir, "GET", "/api/projects")).projects.find((x) => x.current).root;
+  const roots = { a: await root(A), b: await root(B) };
+  await api(A, "POST", "/api/projects/arrange", { order: [roots.a, roots.b], hidden: { [roots.a]: false, [roots.b]: false } });
+  return roots;
+}
+const groupOf = (p, root) => p.locator(`.side-group[data-root="${root}"]`);
+const listedRoots = (p) => p.locator(".side-group").evaluateAll((all) => all.map((g) => g.dataset.root));
+
+test("opening a chat of another project loads nothing again and moves nothing in the sidebar", async () => {
+  const one = await api(A, "POST", "/api/session", { title: "stay in A" });
+  await api(B, "POST", "/api/session", { title: "go to B" });
+  const { a, b } = await bothListed();
+  const p = await browser.newPage({ storageState });
+  await p.goto(page(A, `#/c/${one.id}`));
+  await groupOf(p, b).getByText("go to B").waitFor();
+  await p.getByRole("button", { name: "Library" }).click();  // folded, and it stays folded
+  const title = async (t) => (await p.locator(".agent-title-t").textContent())?.includes(t);
+  await until(() => title("stay in A"));
+  await p.evaluate(() => { window.sameLoad = true; });
+  const before = await listedRoots(p);
+  await groupOf(p, b).getByText("go to B").click();
+  await until(() => title("go to B"));
+  assert.equal(await p.evaluate(() => window.sameLoad), true, "the app was loaded again");
+  await until(async () => (await p.locator(".side-group.here").getAttribute("data-root")) === b);
+  assert.deepEqual(await listedRoots(p), before);
+  assert.equal(await p.getByRole("button", { name: "Library" }).getAttribute("aria-expanded"), "false");
+  await groupOf(p, a).getByText("stay in A").waitFor();  // the project you left is still open in the list
+  await p.goBack();
+  await until(() => title("stay in A"));
+  assert.equal(await p.evaluate(() => window.sameLoad), true);
+  await p.close();
+});
+
+test("what happens in another project shows without going there, and search finds its chats", async () => {
+  const { b } = await bothListed();
+  const p = await browser.newPage({ storageState });
+  await p.goto(page(A));
+  await groupOf(p, b).waitFor();
+  await p.evaluate(() => { window.sameLoad = true; });
+  await new Promise((r) => setTimeout(r, 1500));  // the first reads are over: what shows next came from an event
+  await api(B, "POST", "/api/session", { title: "zebra stripes" });
+  await groupOf(p, b).getByText("zebra stripes").waitFor({ timeout: 8000 });  // sooner than the 20 s it is read anyway
+  await p.keyboard.press("ControlOrMeta+k");
+  await p.keyboard.type("zebra");
+  await p.locator(".search-row", { hasText: "zebra stripes" }).waitFor();
+  await p.keyboard.press("Enter");
+  await until(async () => (await p.locator(".agent-title-t").textContent())?.includes("zebra stripes"));
+  assert.equal(await p.locator(".search").count(), 0);
+  assert.equal(await p.evaluate(() => window.sameLoad), true);
+  await p.close();
+});
+
+test("search never opens the last search's answer, and the whole list of a project stays true", async () => {
+  const { a, b } = await bothListed();
+  await api(B, "POST", "/api/session", { title: "walrus one" });
+  await api(B, "POST", "/api/session", { title: "heron two" });
+  for (let i = 0; i < 7; i++) await api(A, "POST", "/api/session", { title: `earlier ${i}` });
+  const p = await browser.newPage({ storageState });
+  await p.goto(page(A));
+  await groupOf(p, b).waitFor();
+  await p.keyboard.press("ControlOrMeta+k");
+  await p.keyboard.type("walrus");
+  await p.locator(".search-row", { hasText: "walrus one" }).waitFor();
+  await p.route("**/api/chats?q=*", async (r) => { await new Promise((w) => setTimeout(w, 700)); await r.continue(); });
+  for (let i = 0; i < 6; i++) await p.keyboard.press("Backspace");
+  await p.keyboard.type("heron");
+  await p.keyboard.press("Enter");  // before the answer for "heron" is in: nothing to open yet
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await p.locator(".search").count(), 1);
+  await p.locator(".search-row", { hasText: "heron two" }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.unroute("**/api/chats?q=*");
+
+  const here = groupOf(p, a);
+  const n = (await api(A, "GET", "/api/projects")).projects.find((x) => x.current).chats;
+  await here.getByRole("button", { name: /\d+ more/ }).click();
+  await until(async () => (await here.locator(".side-chat").count()) === n);
+  for (let i = 0; i < 7; i++) await api(A, "POST", "/api/session", { title: `later ${i}` });
+  await until(async () => (await here.locator(".side-chat").count()) === n + 7, 15000);
+  await p.close();
+});
+
+test("each chat says where it stands, folded projects say the most pressing, and a hidden one steps aside", async () => {
+  const { a, b } = await bothListed();
+  const now = Date.now() / 1000;
+  const chat = (id, more) => ({ id, title: id, updated: now, waiting: false, working: false, failed: false, replied: null, job: null, ...more });
+  const seen = { since: now - 60, chats: { "read already": now } };
+  const p = await browser.newPage({ storageState });
+  await p.addInitScript((s) => { if (!localStorage.getItem("ot.seen")) localStorage.setItem("ot.seen", s); }, JSON.stringify(seen));
+  await p.route(/\/api\/projects(\?|$)/, (r) => r.fulfill({ json: { projects: [
+    { name: "a", root: a, current: true, chats: 5, hidden: false, recent: [
+      chat("plan to approve", { waiting: true, job: { kind: "train", title: "t", progress: 0.4 } }),
+      chat("on it", { working: true, failed: true, replied: now - 5 }),
+      chat("broke", { failed: true, replied: now - 5 }),
+      chat("on a GPU", { job: { kind: "train", title: "t", progress: 0.42 }, replied: now - 5 }),
+      chat("new reply", { replied: now - 5 }),
+      chat("read already", { replied: now - 5 }),
+      chat("broke long ago", { failed: true, replied: now - 900 })] },
+    { name: "a", root: b, where: "elsewhere", current: false, chats: 9, hidden: false, recent: [chat("x"), chat("y", { failed: true, replied: now - 5 })] }] } }));
+  await p.goto(page(A));
+  const row = (t) => groupOf(p, a).locator(".side-chat", { has: p.getByText(t, { exact: true }) });
+  await row("on it").waitFor();
+  const says = {};
+  for (const t of ["plan to approve", "on it", "broke", "on a GPU", "new reply", "read already", "broke long ago"]) {
+    says[t] = [(await row(t).locator(".stand").getAttribute("class")).replace("stand ", ""), await row(t).locator(".side-when").textContent()];
+  }
+  const time = says["new reply"][1];
+  assert.deepEqual(says, { "plan to approve": ["need", "needs you"], "on it": ["work", ""], "broke": ["fail", "stopped"],
+    "on a GPU": ["job", "training 42%"], "new reply": ["unread", time], "read already": ["idle", time], "broke long ago": ["idle", time] });
+  const other = groupOf(p, b);
+  assert.match(await other.locator(".side-group-t").innerText(), /elsewhere/);
+  await other.locator(".side-group-t").click();
+  await p.mouse.move(900, 500);  // under the pointer the count makes way for the +
+  assert.equal(await other.locator(".side-count .stand.fail").count(), 1);
+  assert.match(await other.locator(".side-count").innerText(), /9/);
+  await p.unroute(/\/api\/projects(\?|$)/);
+  await other.locator(".side-group-t").click({ button: "right" });
+  await p.getByRole("menuitem", { name: "Hide from the list" }).click();
+  await until(async () => (await groupOf(p, b).count()) === 0);
+  await until(async () => (await api(A, "GET", "/api/projects")).projects.find((x) => x.root === b).hidden);
+  await p.getByRole("button", { name: /Show \d+ hidden project/ }).click();
+  await groupOf(p, b).waitFor();
+  await p.close();
+});
+
 test("after a reconnect the app catches up on what it missed", async () => {
   const ctx = await browser.newContext({ storageState });
   const p = await ctx.newPage();
   await p.goto(page(A));
-  await until(() => p.locator(".side-chats").isVisible());
+  await until(() => p.locator(".side-group.here .side-chats").isVisible());
   await ctx.setOffline(true);
   await api(A, "POST", "/api/session", { title: "made while offline" });
   await new Promise((r) => setTimeout(r, 1500));

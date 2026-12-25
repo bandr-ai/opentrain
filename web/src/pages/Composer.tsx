@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, withDir } from "../api";
+import { api, Api, apiAt, withDir } from "../api";
 import { store, stored, useApp } from "../App";
 import { toastError } from "../ui";
 import { Cite, setCiteTarget, withCites } from "./Cite";
@@ -21,7 +21,7 @@ export function useCommands() {
 /** A file attached to a message: its path on the server and the person's own name for it. */
 export type SentFile = { path: string; name: string };
 
-export async function send(sid: string, text: string, commands: Command[], files: SentFile[] = []) {
+export async function send(sid: string, text: string, commands: Command[], files: SentFile[] = [], api: Api = apiAt()) {
   const m = text.match(/^\/(\S+)\s*([\s\S]*)$/);
   if (files.length) {
     await api.post(`/api/session/${sid}/prompt`, { text, files, interrupt: true });
@@ -321,8 +321,9 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
       if (pic && f.size > MAX_IMAGE) { toastError(new Error(`${name} is larger than 5 MB, the most an image can be`)); continue; }
       if (f.size > MAX_FILE) { toastError(new Error(`${name} is larger than 30 MB: put it in the project folder and name its path instead`)); continue; }
       setAttached((cur) => [...cur, { key, name, size: f.size, preview: pic ? URL.createObjectURL(f) : undefined }]);
+      const here = apiAt();
       asBase64(f)
-        .then((data) => api.post<{ path: string }>("/api/attachment", { data, name }))
+        .then((data) => here.post<{ path: string }>("/api/attachment", { data, name }))
         .then((r) => setAttached((cur) => cur.map((i) => i.key === key ? { ...i, path: r.path } : i)))
         .catch((e) => setAttached((cur) => cur.map((i) => i.key === key ? { ...i, error: e instanceof Error ? e.message : String(e) } : i)));
     }

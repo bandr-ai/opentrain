@@ -6,6 +6,16 @@ says so here.
 
 ## [Unreleased]
 
+### A sidebar that stays put
+- Opening a chat of another project no longer loads the app again. The projects keep their order, what you folded stays
+  folded, and Back works across projects.
+- Every chat of every project says where it stands: needs you, stopped, working, a job with how far it is, a new reply.
+  A folded project shows the most pressing of its chats. It is live for all projects, not only the one you are on.
+- Search (⌘K or Ctrl K) finds any chat of any project by its title or by what was said in it.
+- Models, Datasets, Experiments, Tasks, Recipes, Jobs and Artifacts are one section, Library, that folds away.
+- Drag a project, or use its menu, to move or hide it. Two folders with one name say where they are. "not git" is gone.
+- Fixed: a tab opened on a git worktree got no live updates.
+
 ### A job stays with the Modal account it was launched on
 - Switching profiles (`modal profile activate`) while the server runs no longer loses jobs. The server kept looking in
   the account it started with, so a job that had finished in the new one was marked failed, its files not copied back.

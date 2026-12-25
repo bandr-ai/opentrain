@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, DataReview, Need, Plan, PlanStep, Readiness, ServerEvent } from "../api";
+import { apiAt, DataReview, Need, Plan, PlanStep, Readiness, ServerEvent } from "../api";
 import { useApp } from "../App";
 import { dur, money, toast, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
@@ -87,10 +87,11 @@ export function PlanView({ sid }: { sid: string }) {
     setBusy(true);
     try {
       const skip = plan.steps.filter((s) => dropped.has(s.id)).map((s) => s.id);
-      const p = await api.post<Plan>(`/api/session/${encodeURIComponent(sid)}/plan/approve`, { skip });
+      const here = apiAt();
+      const p = await here.post<Plan>(`/api/session/${encodeURIComponent(sid)}/plan/approve`, { skip });
       set(p);
       const labels = p.steps.filter((s) => s.skipped).map((s) => s.label);
-      await api.post(`/api/session/${encodeURIComponent(sid)}/prompt`, {
+      await here.post(`/api/session/${encodeURIComponent(sid)}/prompt`, {
         text: `Plan approved. Dropped: ${labels.length ? labels.join("; ") : "none"}. Run the approved steps.`, decided: true,
         said: "", approved: p.steps.filter((s) => !s.skipped).map((s) => s.label),
       }).catch(() => toast("Plan approved; the agent will see it next time it looks."));
