@@ -97,8 +97,10 @@ class ModalJob:
     def state(self, ref: dict[str, Any]) -> Seen:
         if ref.get("function_call_id"):
             seen = call_state(str(ref["function_call_id"]))
-            if seen.state != "unknown":
+            if seen.state == "stopped":
                 return seen
+            app = self._app_state(ref)  # an app stopped from outside may never give its call an end
+            return seen if app.state == "unknown" else app
         return self._app_state(ref)
 
     def _app_state(self, ref: dict[str, Any]) -> Seen:

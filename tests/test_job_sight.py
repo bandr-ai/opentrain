@@ -173,6 +173,46 @@ def test_the_first_lines_of_an_app_its_launch_client_showed_too_are_counted_once
     assert job["work_began"] == 1300.0
 
 
+@pytest.mark.parametrize("how", ["cancelled", "the next server finds it ended"])
+def test_the_app_s_first_lines_are_kept_when_its_log_was_never_read(env, monkeypatch, how):
+    """The job ends before its app's log is opened: what the client showed of it is all there is to say why."""
+    died = "ModuleNotFoundError: No module named 'trl'"
+    launch = f"echo building; echo '{mj.LAUNCHED}app ap-1, call fc-1)'; echo \"{died}\"; sleep 60"
+    monkeypatch.setattr(remote.ModalJob, "state", lambda self, ref: remote.Seen("stopped", said="app ap-1 is stopped"))
+    monkeypatch.setattr(command, "_managed", lambda *a, **k: (launch, None, None))
+    monkeypatch.setattr(command, "cancel_remote", lambda *a: None)
+    monkeypatch.setattr(mj, "ran", lambda key: (True, None, None))
+    monkeypatch.setattr(mj, "left_on_volume", lambda key: {"path": "/vol/jobs/k1", "files": 0})
+    monkeypatch.setattr(mj, "fetch_small", lambda key, out, facts=None: 0)
+    if how == "cancelled":
+        jid = job_command(env.ctx, title="s", command="python train.py", pip=["x"], kernels="off").metadata["job_id"]
+        _until(lambda: env.jobs.get(jid).get("client_held"))
+        time.sleep(1.5)
+        env.jobs.cancel(jid)
+    else:
+        out = env.dir / "client.out"
+        out.write_text(f"building\n{mj.LAUNCHED}app ap-1, call fc-1)\n{died}\n")
+        j = env.project.store.create("job", {  # the server that is gone had read all of it, and held the last line
+            "session_id": env.sid, "kind": "command", "title": "t", "state": "running", "pid": 2**22 + 7,
+            "workdir": str(env.dir), "entry": "python train.py", "run_key": "k1", "outputs": str(env.dir / "out"),
+            "command": launch, "out_path": str(out), "out_pos": out.stat().st_size, "client_held": True,
+            "provider_ref": {"provider": "modal", "app_id": "ap-1", "function_call_id": "fc-1"},
+            "began": time.time(), "time": {"created": time.time()}})
+        (env.dir / "out").mkdir()
+        assert command.resume(env.jobs, j)
+        jid = j["id"]
+    _until(lambda: env.jobs.get(jid)["state"] != "running")
+    assert env.jobs.logs(jid).count(died) == 1, env.jobs.logs(jid)
+
+
+@pytest.mark.parametrize("app,state", [("stopped", "stopped"), ("ephemeral (detached)", "running"), (None, "running")])
+def test_an_app_stopped_from_outside_ends_its_job(monkeypatch, app, state):
+    """Its call may read "not returned" for good: Modal's app list then says so (None: it could not be asked)."""
+    monkeypatch.setattr(remote, "call_state", lambda fc: remote.Seen("running", said="not returned"))
+    monkeypatch.setattr(mj, "apps_of", lambda key, ids: app and [{"app_id": "ap-1", "state": app}])
+    assert remote.ModalJob("k1").state({"app_id": "ap-1", "function_call_id": "fc-1"}).state == state
+
+
 def test_the_launch_line_is_the_one_the_client_prints():
     assert mj.LAUNCHED in mj.MODAL_APP
 
