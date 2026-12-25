@@ -119,6 +119,20 @@ class ModalJob:
         except OSError:
             return None
 
+    def cannot_start(self, ref: dict[str, Any]) -> str | None:
+        """Why the job's container cannot start, once several ended before the job's own first line; None while that
+        is not known. Modal starts such a container again without end and never tells the caller."""
+        from opentrain.kernel.managed_job import STARTED
+        from opentrain.recipes.backends import modal_backend as mb
+
+        if not ref.get("app_id"):
+            return None
+        log = mb._app_log(str(ref["app_id"]))
+        n, why = mb.startup_crashes(log)
+        if n < mb.STARTUP_CRASHES or STARTED in log:
+            return None
+        return f"{n} containers ended before the job's command ran, each at startup. The last one said: {why}"
+
     def stop(self, ref: dict[str, Any]) -> tuple[bool, str]:
         from opentrain.kernel import managed_job as mj
 
@@ -218,11 +232,16 @@ def follow(job: JobContext, remote: Remote, ref: dict[str, Any], *, on_line: Cal
     """Follow the provider's work until it stops: its state every ``poll`` seconds (the first look at once), kept
     on the job as ``seen`` (by the provider, when); its log stream into ``on_line``; ``tick`` each second (spend,
     late notes, a timeout's ``job.stop``). A cancel (or a timeout) runs ``on_cancel`` (default: the provider's own
-    stop) and ends the job cancelled. The server shutting down parks here (``JobContext.park``): the work runs on.
+    stop) and ends the job cancelled. Until the job's own first line shows (``work_began``), a provider that can tell
+    (``cannot_start``) is asked whether its container starts at all: one that cannot is stopped and the job fails with
+    what the container said. A long image build or a queue for a GPU ends no container, so it waits as before. The server shutting down parks here (``JobContext.park``): the work runs on.
     Returns the look that saw it stopped."""
+    from opentrain.recipes.backends.modal_backend import STARTUP_LOOK
+
     logs: subprocess.Popen | None = None
-    looked = 0.0
+    looked, start_looked = 0.0, time.time()
     seen = Seen("unknown")
+    cannot_start = getattr(remote, "cannot_start", None)
 
     def pump(proc: subprocess.Popen) -> None:
         assert proc.stdout is not None
@@ -262,6 +281,15 @@ def follow(job: JobContext, remote: Remote, ref: dict[str, Any], *, on_line: Cal
                     logs = remote.logs(ref)
                     if logs is not None:
                         threading.Thread(target=pump, args=(logs,), daemon=True).start()
+            if cannot_start is not None and time.time() - start_looked >= STARTUP_LOOK and seen.state == "running":
+                start_looked = time.time()
+                if (job.jobs.store.get("job", job.job_id) or {}).get("work_began"):
+                    cannot_start = None
+                elif why := cannot_start(ref):
+                    ok, said = remote.stop(ref)
+                    job.log(f"stopped on {remote.provider}: {said}" if ok else
+                            f"the stop on {remote.provider} did not confirm ({said})", own=True)
+                    raise RuntimeError(f"the container cannot start: {why}")
             time.sleep(sleep)
     finally:
         if logs is not None and logs.poll() is None:

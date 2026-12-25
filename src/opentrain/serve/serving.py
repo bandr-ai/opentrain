@@ -585,6 +585,10 @@ class _Handler(BaseHTTPRequestHandler):
                         data = json.dumps(_rename_model(obj, rename)).encode()
                 except json.JSONDecodeError:
                     pass
+                # on record before it is sent: a client that has its whole answer may ask again at once (and be logged
+                # first), or hang up (and not be logged at all)
+                self.proxy.record({**entry, "status": resp.status, "usage": usage,
+                                   "latency_s": round(time.monotonic() - t0, 4)})
                 self.send_response(resp.status)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
@@ -592,6 +596,7 @@ class _Handler(BaseHTTPRequestHandler):
                     self.send_header(k, v)
                 self.end_headers()
                 self.wfile.write(data)
+                return
         self.proxy.record({**entry, "status": resp.status, "usage": usage,
                            "latency_s": round(time.monotonic() - t0, 4)})
 

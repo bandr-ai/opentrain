@@ -48,7 +48,11 @@ Beta users: start with [docs/BETA.md](./BETA.md) (what you need, what to try, wh
    each trained version: pass rate, time and cost per task. The gate ships a version only when it
    wins by more than chance, its regressions weighed against its fixes ("The gate's bar" below).
 
-**"Here is my data."** Drop a file or name one. The agent reads it in batches until it can say how
+**"What is this data?"** Share a file and ask. The agent works out what it means (`data/explain`): what
+one row stands for, one real row in plain words, how the files connect, what a model could learn from it,
+then what to watch for. A page in Live shows the row decoded, the files and a few charts. Meanings it could not confirm from the rows are marked as guesses.
+
+**"Here is my data, train on it."** Drop a file or name one. The agent reads it in batches until it can say how
 good it is (`data/triage`: what share of rows are right, the top problems with examples) and
 decides: train on it, filter it, relabel it with a strong teacher, or keep only the prompts. Raw
 material (documents, tables, tickets) is turned into tasks that fit what the model must do
@@ -162,10 +166,11 @@ not enough, so the agent can never approve its own request. For a browser on ano
 ```
 
 - **Home**: say what the model should get better at, or pick a starter; recent chats; what runs now.
-- **A chat** has its own link (`#/c/<id>`): the conversation on the left, the live panel and the
-  agent's pages (plan, data card, before/after) as tabs on the right.
-- **Live panel**: where the run stands (data, baseline, train, prove, ship), what waits on you with
-  its buttons, every running job with its newest log lines and loss or reward curve.
+- **A chat** has its own link (`#/c/<id>`): the conversation, and Live beside it once there is
+  something to show.
+- **Live**: the one view of the work, with no tabs. In full: a plan waiting for your approval, else what is running,
+  else the newest thing (your data explained, a score, a result, a failure). The rest is a line each: open any. The
+  plan stays drawn at the top, boxes and arrows that follow the work. What shows comes from OpenTrain's records, not from the agent.
 - **Nothing stops to ask.** The agent's tools are allowed; what stays closed stays closed without a
   prompt: the sealed tasks, and the plan page as the one go-ahead for a paid run.
 

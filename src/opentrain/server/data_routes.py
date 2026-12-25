@@ -434,7 +434,7 @@ async def make_data_card(request: web.Request):
 
 @routes.get("/api/traces/examples")
 async def trace_examples_route(request: web.Request):
-    """Every imported trace example with its quality score and evidence, and whether it trains (the Data tab)."""
+    """Every imported trace example with its quality score and evidence, and whether it trains (Live's data)."""
     from opentrain.app import views
 
     ms = request.query.get("min_score")

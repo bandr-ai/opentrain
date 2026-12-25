@@ -46,6 +46,8 @@ BLOCKS = {
     "chart": ("series",),
     "flow": ("steps",),
     "funnel": ("items",),
+    "split": ("items",),
+    "matrix": ("rows", "columns", "values"),
     "table": ("columns", "rows"),
     "samples": ("items",),
     "list": ("items",),
@@ -53,7 +55,7 @@ BLOCKS = {
     "html": ("html",),
 }
 LISTS = {"stats": "items", "bars": "items", "table": "rows", "samples": "items", "list": "items", "chart": "series",
-         "flow": "steps", "funnel": "items"}
+         "flow": "steps", "funnel": "items", "split": "items", "matrix": "values"}
 
 MAX_HTML = 200_000
 BUILTIN = ("data_card", "eval_comparison")
@@ -143,6 +145,11 @@ def check_blocks(blocks: Any) -> list[dict[str, Any]]:
                 pts = s.get("points") if isinstance(s, dict) else None
                 if not isinstance(pts, list) or not pts or not all(isinstance(p, list) and len(p) == 2 for p in pts):
                     raise ArtifactError(f"block {i} (chart): each series needs points: [[x, y], ...]")
+        if b["type"] == "matrix":
+            if not isinstance(b["rows"], list) or not isinstance(b["columns"], list) \
+                    or len(b["values"]) != len(b["rows"]) \
+                    or not all(isinstance(r, list) and len(r) == len(b["columns"]) for r in b["values"]):
+                raise ArtifactError(f"block {i} (matrix): values has one list per row, one number per column")
         if b["type"] == "html":
             if not isinstance(b["html"], str) or len(b["html"]) > MAX_HTML:
                 raise ArtifactError(f"block {i} (html): a string of static HTML and CSS, at most 200 KB")
@@ -471,7 +478,7 @@ def data_card(state: Path, *, id: str | None = None, session_id: str | None = No
         blocks.append({"type": "bars", "title": "What went wrong (sessions)", "items": [
             {"label": t.get("name", ""), "value": t.get("sessions", t.get("count", 0)) or 0,
              "tone": "info" if t.get("trainable", True) else "warn",
-             "note": "" if t.get("trainable", True) else " (a setting fixes it)"} for t in themes]})
+             "note": "" if t.get("trainable", True) else "a setting fixes it"} for t in themes]})
     elif mom:
         blocks.append({"type": "bars", "title": "Worth a closer look",
                        "items": [{"label": MOMENTS.get(k, k), "value": n, "max": max(mom.values())} for k, n in mom.most_common(5)]})

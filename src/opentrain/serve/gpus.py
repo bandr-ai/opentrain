@@ -476,7 +476,7 @@ def stopped_state(ok: bool, confirmed: bool) -> str:
 
 
 def release_record(state: str, evidence: str) -> dict[str, Any]:
-    """What a training job's file says about the GPU it held: ``{state, at, evidence}``, shown on the Runs tab.
+    """What a training job's file says about the GPU it held: ``{state, at, evidence}``, shown in Live's runs.
 
     ``pending``: the job holds it now. ``released``: the provider said it is stopped or gone. ``failed``: the
     stop was refused or could not be confirmed, so it may still bill; its registry entry is kept, so the next

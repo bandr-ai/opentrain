@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -265,15 +266,28 @@ async def proposals(request: web.Request):
     return ok(project_of(request).services["proposals"].pending(request.query.get("session")))
 
 
+def _chat_of(p: Any, sid: Any) -> Any:
+    """The chat a session's work shows in: itself, or the chat that started this subagent."""
+    from opentrain.kernel.plan import root_session
+
+    try:
+        return root_session(p, sid) if sid else sid
+    except KeyError:
+        return sid
+
+
 @routes.get("/api/job")
 async def jobs(request: web.Request):
     from opentrain.kernel.jobs import with_release
     from opentrain.web.api import job_evidence
 
     p = project_of(request)
-    found = p.services["jobs"].list(request.query.get("session"), active=request.query.get("active") == "1")
+    svc = p.services["jobs"]
+    found = svc.list(request.query.get("session"), active=request.query.get("active") == "1")
     found = [with_release(p, j) for j in found]  # the backend's own record: a release lands after the job ends
-    return ok([{**j, **job_evidence(j)} for j in found])
+    chat = {sid: _chat_of(p, sid) for sid in {j.get("session_id") for j in found}}
+    return ok([{**j, **job_evidence(j), "active_at": svc.active_at(j),
+                "chat_id": chat[j.get("session_id")]} for j in found])
 
 
 @routes.get("/api/experiments")
@@ -289,8 +303,9 @@ async def job(request: web.Request):
     from opentrain.web.api import job_evidence
 
     p = project_of(request)
-    j = with_release(p, p.services["jobs"].get(request.match_info["jid"]))
-    return ok({**j, **job_evidence(j)})
+    svc = p.services["jobs"]
+    j = with_release(p, svc.get(request.match_info["jid"]))
+    return ok({**j, **job_evidence(j), "active_at": svc.active_at(j)})
 
 
 @routes.get("/api/job/{jid}/logs")
@@ -603,13 +618,22 @@ async def session_autonomous(request: web.Request):
 @routes.get("/api/plan")
 async def plans(request: web.Request):
     """Every chat's plan, live, keyed by chat: what waits on the person shows wherever they are."""
-    from opentrain.kernel.plan import show
+    from opentrain.kernel.plan import active_jobs, show
 
     p = project_of(request)
-    return ok({rec["session_id"]: show(p, rec["session_id"]) for rec in p.store.find("plan")})
+
+    def read() -> dict[str, Any]:
+        active = active_jobs(p)
+        out = {}
+        for rec in p.store.find("plan"):
+            with contextlib.suppress(KeyError):  # its chat was deleted meanwhile
+                out[rec["session_id"]] = show(p, rec["session_id"], active)
+        return out
+
+    return ok(await asyncio.to_thread(read))
 
 
-# ------------------------------------------------------------------ a chat's Data, Metrics and Runs tabs
+# ------------------------------------------------------------------ a chat's data, scores and runs
 
 
 @routes.get("/api/session/{sid}/data")
@@ -620,7 +644,7 @@ async def chat_data(request: web.Request):
 
 
 def _chat_data(p: Any, sid: str) -> dict[str, Any]:
-    """The Data tab: what views.data reads, plus the training set's manifest in full (``web.api.chat_manifest``)."""
+    """Live's data: what views.data reads, plus the training set's manifest in full (``web.api.chat_manifest``)."""
     from opentrain.app import views
     from opentrain.web import api
 
@@ -679,7 +703,7 @@ async def chat_metrics(request: web.Request):
 
 
 def _chat_metrics(p: Any, sid: str, a: str | None, b: str | None) -> dict[str, Any]:
-    """The Metrics tab: every score and attempt this chat measured, plus the paired comparison of its baseline
+    """Live's scores: every score and attempt this chat measured, plus the paired comparison of its baseline
     and candidate (``web.api.chat_comparison``; ``a``/``b`` pick other score names of this chat)."""
     from opentrain.app import views
     from opentrain.web import api
@@ -695,7 +719,7 @@ async def chat_runs(request: web.Request):
 
 
 def _chat_runs(p: Any, sid: str) -> list[dict[str, Any]]:
-    """The Runs tab: each job's compute, plus its resource release and cost settlement as recorded
+    """Live's runs: each job's compute, plus its resource release and cost settlement as recorded
     (``web.api.job_evidence``: ``unknown`` where nothing recorded them)."""
     from opentrain.app import views
     from opentrain.kernel.jobs import with_release

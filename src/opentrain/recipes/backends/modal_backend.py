@@ -658,9 +658,11 @@ _EXC = re.compile(r"^(?:[\w.]+\.)?\w*(?:Error|Exception|Exit|Interrupt)\b:?.*")
 
 
 def startup_crashes(log: str) -> tuple[int, str]:
-    """From ``modal app logs --show-container-id``: how many containers crashed, and the last one's exception."""
+    """From ``modal app logs --show-container-id``: how many containers crashed, and the last one's exception, else
+    the last line it printed (what refused to start may be no Python at all)."""
     crashed: dict[str, str] = {}
     last: dict[str, str] = {}
+    said: dict[str, str] = {}
     for line in log.splitlines():
         cid, _, text = line.partition(" ")
         if not cid.startswith("ta-"):
@@ -669,14 +671,18 @@ def startup_crashes(log: str) -> tuple[int, str]:
         if _EXC.match(text):
             last[cid] = text
         elif text.startswith("Runner failed with exit code"):
-            crashed[cid] = last.get(cid) or text
+            crashed[cid] = last.get(cid) or (f"{said[cid]} ({text})" if cid in said else text)
+        elif text:
+            said[cid] = text[:300]
     return len(crashed), (list(crashed.values())[-1] if crashed else "")
 
 
 def _app_log(app_id: str) -> str:
+    from opentrain.serve.modal_account import cli_env
+
     try:
         return subprocess.run([sys.executable, "-m", "modal", "app", "logs", app_id, "--show-container-id",
-                               "-n", "400"], capture_output=True, text=True, timeout=60).stdout
+                               "-n", "400"], capture_output=True, text=True, timeout=60, env=cli_env()).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
 

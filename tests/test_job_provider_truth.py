@@ -320,6 +320,22 @@ def test_a_restart_after_the_app_stopped_records_what_it_saved_so_the_agent_can_
     assert got["left_on_volume"]["checkpoints"][-1]["step"] == 250
 
 
+@pytest.mark.parametrize("ended", [True, False])
+def test_a_job_that_ran_while_the_server_was_down_is_never_booked_at_zero(env, monkeypatch, ended):
+    """Its container came up after the last line this machine has, so the end is read from what it left, else is now."""
+    now = time.time()
+    monkeypatch.setattr(remote.ModalJob, "_app_state", lambda self, ref: remote.Seen("stopped", said="stopped"))
+    monkeypatch.setattr(command, "_seen_alive", lambda j, mtime: (now - 3500, "to its log's last line"))
+    monkeypatch.setattr(mj, "left_on_volume", lambda key: {
+        "path": "/vol/jobs/k1", "files": 3, "starts": 1, "started_at": now - 1800,
+        **({"exit": {"code": 0, "ended": now - 900}} if ended else {})})
+    monkeypatch.setattr(mj, "fetch_small", lambda key, out, facts=None: 0)
+    j = _managed_record(env, began=now - 3600, usd_per_hour=40.0)
+    assert command.resume(env.jobs, j)
+    got = _wait(env, j["id"])
+    assert got["cost_usd"] == pytest.approx(10.0 if ended else 20.0, abs=0.3)
+
+
 def test_a_restart_cancel_of_a_followed_job_stops_it_on_modal(env, monkeypatch):
     stops = env.dir / "stopped"
     monkeypatch.setattr(remote.ModalJob, "_app_state", lambda self, ref: (

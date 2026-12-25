@@ -121,6 +121,37 @@ def test_no_reminder_when_the_reply_asks_the_person(live):
     assert len(ScriptedProvider.named("n3").requests) == 1
 
 
+def test_data_explained_with_no_page_is_asked_for_once(live):
+    from opentrain.app import artifacts
+
+    c = live.client(live.proj)
+    p, _ = _tools(live, live.proj)
+    ScriptedProvider.register("d1", [["It is shop visits."], ["Done."], ["Another answer."], ["unused"]])
+    s = c.post("/api/session", {"model": "scripted/d1"})
+    msg = p.store.create("message", {"role": "assistant", "session_id": s["id"], "finish": "stop"})
+    p.store.create("part", {"type": "tool", "message_id": msg["id"], "session_id": s["id"],
+                            "tool": {"name": "skill", "call_id": "k1", "state": "completed", "output": "",
+                                     "input": {"name": "data/explain"}}})
+
+    def asked():
+        return [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"]
+
+    _run(c, s["id"], "what is this?")
+    assert len(asked()) == 1 and "no page that shows the data" in asked()[0]["parts"][0]["text"]
+    _run(c, s["id"], "and this?")
+    assert len(asked()) == 1  # once a chat, whatever it answered
+
+    ScriptedProvider.register("d2", [["It is shop visits."], ["unused"]])
+    s = c.post("/api/session", {"model": "scripted/d2"})
+    msg = p.store.create("message", {"role": "assistant", "session_id": s["id"], "finish": "stop"})
+    p.store.create("part", {"type": "tool", "message_id": msg["id"], "session_id": s["id"],
+                            "tool": {"name": "skill", "call_id": "k1", "state": "completed", "output": "",
+                                     "input": {"name": "data/explain"}}})
+    artifacts.save(p.state, session_id=s["id"], kind="data_explained", title="Shop visits", blocks=[{"type": "text", "text": "x"}])
+    _run(c, s["id"], "what is this?")
+    assert not asked()
+
+
 def test_no_reminder_without_an_approved_plan(live):
     c = live.client(live.proj)
     _tools(live, live.proj)

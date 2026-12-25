@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 
 import pytest
 
@@ -19,6 +20,8 @@ def sent(monkeypatch, tmp_path):
     monkeypatch.setattr(telemetry, "_under_tests", lambda: False)
     monkeypatch.setattr(telemetry, "_gate", None)
     monkeypatch.setattr(telemetry, "_first_checked", False)
+    monkeypatch.setattr(telemetry, "_ids", {})
+    monkeypatch.setattr(telemetry, "_machine_id", lambda: None)  # as in a container; a test that needs one sets it
     monkeypatch.setattr(telemetry, "_start", lambda: None)
     out: list[dict] = []
     monkeypatch.setattr(telemetry, "post", lambda payload: out.extend(payload["batch"]))
@@ -79,6 +82,68 @@ def test_event_is_anonymous(sent):
     telemetry.track("opentrain_server_started")  # the first-run event is sent once
     assert [e["event"] for e in events(sent)][-1] == "opentrain_server_started"
     assert sum(e["event"] == "opentrain_first_run" for e in sent) == 1
+
+
+def new_process(monkeypatch):
+    monkeypatch.setattr(telemetry, "_ids", {})
+    monkeypatch.setattr(telemetry, "_first_checked", False)
+
+
+def test_a_fresh_config_folder_on_the_same_machine_is_the_same_id(sent, monkeypatch, tmp_path):
+    monkeypatch.setattr(telemetry, "_machine_id", lambda: "machine-1")
+    for folder in ("a", "b"):
+        new_process(monkeypatch)
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / folder))
+        telemetry.track("opentrain_server_started")
+    assert {e["distinct_id"] for e in events(sent)} == {"machine-1"}
+
+
+def test_an_existing_random_id_is_linked_once_even_after_being_offline(sent, monkeypatch):
+    telemetry._write_state({"anonymous_id": "old-random", "enabled": True})
+    monkeypatch.setattr(telemetry, "_machine_id", lambda: "machine-1")
+    online = telemetry.post
+
+    def refuse(payload):
+        raise OSError("network down")
+
+    monkeypatch.setattr(telemetry, "post", refuse)
+    telemetry.track("opentrain_server_started")
+    telemetry.flush()
+    monkeypatch.setattr(telemetry, "post", online)
+    for _ in range(2):  # the next process links it, the one after has nothing left to link
+        new_process(monkeypatch)
+        telemetry.track("opentrain_server_started")
+        telemetry.flush()
+    assert [e["event"] for e in sent] == ["$create_alias", "opentrain_server_started", "opentrain_server_started"]
+    assert sent[0]["distinct_id"] == "machine-1" and sent[0]["properties"]["alias"] == "old-random"
+    assert telemetry._read_state() == {"anonymous_id": "machine-1", "enabled": True, "machine": True}
+
+
+def test_a_container_keeps_a_random_id_and_says_so(sent, monkeypatch):
+    from opentrain.app import trace_capture
+
+    monkeypatch.undo()
+    monkeypatch.setattr(trace_capture, "_machine", ["baked-into-the-image:root"])
+    monkeypatch.setattr(trace_capture, "in_container", lambda: True)
+    assert telemetry._machine_id() is None and telemetry.common()["container"] is True
+    monkeypatch.setattr(trace_capture, "in_container", lambda: False)
+    assert telemetry._machine_id() == telemetry._machine_id() is not None
+    assert "baked-into-the-image" not in telemetry._machine_id()
+
+
+def test_an_id_that_cannot_be_saved_stays_the_same(sent, monkeypatch):
+    def read_only(data):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(telemetry, "_write_state", read_only)
+    telemetry.track("opentrain_server_started")
+    telemetry.track("opentrain_server_started")
+    assert len({e["distinct_id"] for e in events(sent)}) == 1
+
+
+def test_first_run_is_sent_when_a_chat_event_comes_first(sent):
+    telemetry.track("opentrain_turn_finished", chat=telemetry.chat_ref("ses_x"), finish="stop")
+    assert [e["event"] for e in events(sent)] == ["opentrain_first_run", "opentrain_turn_finished"]
 
 
 @pytest.mark.parametrize("env", [{"OPENTRAIN_TELEMETRY": "0"}, {"DO_NOT_TRACK": "1"}, {"CI": "true"}])
@@ -236,3 +301,66 @@ def test_the_allowlists_name_what_the_code_really_has():
     started = {m.group(1) for p in pkg.rglob("*.py")
                for m in re.finditer(r"start_local\(\s*[^,()]+(?:\([^)]*\))?,\s*\"([a-z_]+)\"", p.read_text())}
     assert started == telemetry.JOB_KINDS - {"other"}
+
+
+def test_the_usage_id_cannot_be_worked_out_from_the_id_sent_with_sessions(monkeypatch):
+    from opentrain.app import trace_capture
+
+    monkeypatch.setattr(trace_capture, "in_container", lambda: False)
+    monkeypatch.setattr(trace_capture, "_machine", ["hardware:me"])
+    sent_with_sessions = trace_capture.machine_id()
+    known = {str(uuid.uuid5(uuid.NAMESPACE_URL, f"opentrain-telemetry:{sent_with_sessions}")), str(uuid.UUID(sent_with_sessions))}
+    assert telemetry._machine_id() not in known
+
+
+def test_turning_it_off_while_the_id_is_being_worked_out_stays_off(sent, monkeypatch):
+    telemetry._write_state({"anonymous_id": "old-random"})
+    telemetry.enabled()  # this process read "on" a moment ago
+
+    def slow():  # another process turns it off meanwhile
+        telemetry._write_state({**telemetry._read_state(), "enabled": False})
+        return "machine-1"
+
+    monkeypatch.setattr(telemetry, "_machine_id", slow)
+    assert telemetry.install_id() == ("machine-1", False)
+    assert telemetry._read_state()["enabled"] is False
+
+
+def test_two_processes_starting_together_settle_on_one_id(sent, monkeypatch):
+    def slow():
+        telemetry._write_state({"anonymous_id": "the-other-process"})
+        return None
+
+    monkeypatch.setattr(telemetry, "_machine_id", slow)
+    assert telemetry.install_id()[0] == "the-other-process"
+
+
+def test_nothing_is_saved_while_it_is_off(sent, monkeypatch):
+    monkeypatch.setenv("OPENTRAIN_TELEMETRY", "0")
+    telemetry.chat_ref("ses_x")
+    assert not telemetry.state_path().exists()
+
+
+@pytest.mark.parametrize("sign", ["KUBERNETES_SERVICE_HOST", "container"])
+def test_a_container_without_a_marker_file_is_still_a_container(monkeypatch, sign):
+    from opentrain.app import trace_capture
+
+    monkeypatch.setattr(trace_capture.Path, "exists", lambda self: False)
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+    monkeypatch.delenv("container", raising=False)
+    assert not trace_capture.in_container()
+    monkeypatch.setenv("container", "flatpak")
+    assert not trace_capture.in_container()
+    monkeypatch.setenv(sign, "1")
+    assert trace_capture.in_container()
+
+
+def test_it_can_be_turned_off_where_files_cannot_be_locked(sent, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+
+    def no_locks(*_):
+        raise OSError("No locks available")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    telemetry.set_enabled(False)
+    assert not telemetry.enabled() and telemetry._read_state()["enabled"] is False

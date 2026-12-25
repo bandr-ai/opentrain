@@ -87,3 +87,33 @@ def test_a_finished_job_is_read_from_its_own_account_after_a_switch(live, fake_m
     assert _wait(c, jid)["state"] == "succeeded", _call(c, "job_logs", job_id=jid)["output"]
     assert acc.active() == "old" and set(listed) == {"new"}
     assert _status(c, jid)["predictions"]["ok"]
+
+
+def test_what_a_job_left_is_asked_in_its_account_though_in_a_thread_of_its_own(profiles, monkeypatch):
+    asked = []
+
+    def left(key):  # the folder is in the old account only: "not found" anywhere else, which books $0
+        asked.append(acc._pin())
+        return {"files": 1, "starts": 1, "started_at": 5.0} if asked[-1] == "old" else {"error": "NotFoundError: no"}
+
+    monkeypatch.setattr(mj, "left_on_volume", left)
+    profiles("new")
+    with acc.using("old"):
+        assert mj.ran("k") == (True, 5.0, None)
+    assert asked == ["old"]
+
+
+def test_a_job_s_logs_are_read_in_its_account(profiles, monkeypatch):
+    from opentrain.kernel.tools import command
+    from opentrain.recipes.backends import modal_backend as mb
+
+    ran = []
+    monkeypatch.setattr(command.subprocess, "Popen", lambda argv, **k: ran.append((argv, k["env"])))
+    monkeypatch.setattr(mb.subprocess, "run", lambda argv, **k: (ran.append((argv, k["env"])),
+                                                                SimpleNamespace(stdout=""))[1])
+    profiles("new")
+    with acc.using("old"):
+        command.app_logs("ap-1")
+        mb._app_log("ap-1")
+    assert [env["MODAL_PROFILE"] for _, env in ran] == ["old", "old"]
+    assert "-f" in ran[0][0] and "-u" in ran[0][0], "followed, and not held in a buffer"
