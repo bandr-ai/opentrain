@@ -44,6 +44,16 @@ def test_a_running_job_says_when_it_last_moved_and_a_finished_one_does_not(live)
     assert not [a for a in artifacts.list_all(project.state) if a.get("tab") == "live"]  # the agent made nothing
 
 
+def test_a_subagents_job_shows_in_the_chat_that_started_it(live):
+    project = live.hub.project(live.proj)
+    client = live.client(live.proj)
+    sid = client.post("/api/session", {"title": "main"})["id"]
+    child = project.create_session(title="helper", parent_id=sid)["id"]
+    ids = {s: project.services["jobs"].start_local(s, "command", "a run", lambda ctx: None)["id"] for s in (sid, child)}
+    rows = {j["id"]: j for j in client.get("/api/job")}
+    assert rows[ids[child]]["session_id"] == child and rows[ids[child]]["chat_id"] == rows[ids[sid]]["chat_id"] == sid
+
+
 def test_active_at_reads_what_each_kind_of_job_leaves_behind(tmp_path):
     jobs = Jobs(Project(tmp_path))
     base = {"id": "job_x", "state": "running"}

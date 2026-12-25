@@ -1,6 +1,11 @@
 <div align="center">
 
-# OpenTrain
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/logo-light.svg" alt="OpenTrain" height="72">
+  </picture>
+</h1>
 
 ### The agent that post-trains open models
 
@@ -17,7 +22,7 @@ On OpenTrain Bench Lite it beat Claude Code on all five tasks in our [write-up](
 
 </div>
 
-![OpenTrain turning a goal into a researched, priced plan](https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/demo.gif)
+![OpenTrain planning, training and testing a small model on a Mac: 16 of 68 support emails right before, 68 of 68 after](https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/demo.gif)
 
 Post-training is the work that turns an open model into *your* model: finding the data, building a check,
 choosing between a better prompt, SFT, distillation and RL, tuning the run, and proving the new version

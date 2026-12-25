@@ -286,10 +286,11 @@ def test_research_lead_and_researchers_read_the_task_files_goal_and_observations
     assert "project:BRIEF.md" in text and "single, multiple, parallel" in text
 
 
-def test_the_recipe_steers_to_measured_numbers_and_the_shipped_model_trains_on_its_own_dev_rows():
+def test_the_recipe_steers_to_measured_numbers_and_no_rule_drops_data_or_forces_a_retrain():
     """Unmeasured beliefs cut data (a finding's 50-100 hours cut to fit a budget nobody priced; 100K+ public rows
-    dismissed as too slow), and a measurement split was shipped untrained: the skills say to measure and to train
-    the shipped model on what the run held out only to choose."""
+    dismissed as too slow). Two rules then decided what a measurement should have: a licence dropped a dataset from
+    training and eval (round 10 search-picks lost its web half, 0.854 to 0.789, unseen), and a full retrain on the
+    dev rows ran whatever it cost (dictation: $5, 70 min). Both are options with a price."""
     from pathlib import Path
 
     import opentrain
@@ -298,17 +299,18 @@ def test_the_recipe_steers_to_measured_numbers_and_the_shipped_model_trains_on_i
     recipe = " ".join((agents / "recipe.md").read_text().split())
     lead = " ".join((agents / "lead.md").read_text().split())
     for rule in ("never call it free", "a subset fits any time limit", "as many as it takes to tell the formats apart",
-                 "Do not state which token ends a training target", "goes back into training for the model it ships",
+                 "Do not state which token ends a training target", "not for its size, its licence,",
+                 "Put it in `options` with its price and the rows it adds",
                  "(`heldout=1` datasets, sealed rows) never trains", "keep the finding's amount as an option"):
         assert rule in recipe, rule
     assert "price` before cutting scope for cost" in lead and "Scope first" in lead
 
 
-def test_promote_says_the_shipped_version_trains_on_the_runs_own_dev_rows():
+def test_promote_orders_no_retrain_and_says_what_never_trains():
     from opentrain.kernel.tools.data import tools
 
     promote = next(t for t in tools() if t.name == "dataset_promote")
-    assert "trained on everything you held out only to choose the recipe" in promote.description
+    assert "sealed rows never train" in promote.description and "The version you ship is trained" not in promote.description
 
 
 # ------------------------------------------------------------------ research runs beside the work, never before it
@@ -363,6 +365,29 @@ def test_recipe_design_returns_at_once_and_its_result_wakes_the_chat(live):
     told = _until(lambda: [pt["text"] for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"
                            for pt in m["parts"] if job["id"] in (pt.get("text") or "")])
     assert "No recipe was filed" in told[0]
+
+
+def test_a_map_runs_beside_the_chat_and_a_second_call_returns_the_running_one(live, monkeypatch):
+    from test_tools import _until
+
+    from opentrain.kernel.tools import recipe_design as RD
+
+    async def no_search(*a, **k):  # the first search asks the web
+        return []
+
+    monkeypatch.setattr(RD, "first_search", no_search)
+    c, s, sp, p, jobs, runner = _design_chat(
+        live, "mapbg", [[{"tool": "field_map", "input": {"question": "how do people build this"}}],
+                        [{"tool": "field_map", "input": {}}], ["answering meanwhile"], ["noted"]],
+        [["one", "two", "three"]], child_delay=1.0)
+    job = _until(lambda: next((j for j in jobs.list(s["id"]) if j.get("field_map")), None))
+    done = lambda: [t for t in _calls(c, s["id"], "field_map") if t["state"] == "completed"]  # noqa: E731
+    first, second = _until(lambda: done() if len(done()) == 2 else None)
+    assert f"The map started as job {job['id']}" in first["output"] and f"already running for this chat as job {job['id']}" in second["output"]
+    assert _until(lambda: jobs.get(job["id"])["state"] == "succeeded")
+    told = _until(lambda: [pt["text"] for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "synthetic"
+                           for pt in m["parts"] if job["id"] in (pt.get("text") or "")])
+    assert "No map was filed" in told[0]
 
 
 def test_a_second_design_while_one_runs_returns_the_running_one(live):

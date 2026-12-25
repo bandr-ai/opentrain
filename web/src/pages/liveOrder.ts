@@ -1,4 +1,4 @@
-import type { Job, Plan } from "../api";
+import type { Job, Plan, PlanStep } from "../api";
 import type { Artifact } from "./Artifacts";
 
 // What Live shows, worked out from the records alone. No model is asked and nothing is remembered between calls: the
@@ -13,23 +13,28 @@ export const written = (a: { created: string }) => Date.parse(a.created) / 1000 
 /** A subagent's own job (a review, a search) is part of the agent's work, not a step of the project. */
 export const isWork = (j: Job) => j.kind !== "subagent";
 
-/** Failed jobs nothing has put right: no later run of the same step worked, and the step is still in the plan. A
- *  job outside the plan is behind once later work succeeded. The agent saying it is fixed does not count. */
+/** Failed jobs nothing has put right. A step's failures are behind once the step is done or dropped (the server says
+ *  so), or a later run of it worked; while it runs again they step aside, and come back if that run ends badly. A job
+ *  on no step is behind once later work succeeded. The agent saying it is fixed does not count. A step that
+ *  failed five times is one failure, its latest: the others are under Runs. */
 export function openFailures(jobs: Job[], plan?: Plan | null): Job[] {
-  const steps = plan?.steps || [];
-  const stepOf = (j: Job) => {
-    const s = steps.find((x) => x.job_id === j.id) ?? steps.find((x) => x.id === j.plan_step_id);
-    return s ? s.of || s.id : null;
-  };
-  const planned = (j: Job) => !!j.plan_step_id;
+  const steps = (plan?.steps || []).filter((s) => !s.of && !s.unfiled);
+  const runsOf = (s: PlanStep) => s.all_runs?.map((r) => r.job_id) ?? (s.job_id ? [s.job_id] : []);
+  const stepOf = (j: Job) => steps.find((s) => runsOf(s).includes(j.id));
+  const loose = new Set((plan?.steps || []).filter((s) => s.unfiled).map((s) => s.job_id));
+  const told = new Set<PlanStep>();
   return jobs.filter((j) => {
     if (j.state !== "failed" || !isWork(j)) return false;
     const step = stepOf(j);
-    if (planned(j) && steps.length && !step) return false; // the plan moved on without this step
-    if (step && steps.some((s) => s.id === step && s.skipped)) return false;
+    if (!step && j.plan_step_id && steps.length && !loose.has(j.id)) return false; // the plan moved on without it
+    if (step && (step.state === "running" || step.state === "succeeded" || step.state === "skipped" || step.skipped)) return false;
     return !jobs.some((k) => k.state === "succeeded" && startedAt(k) >= startedAt(j) && k.id !== j.id
       && (step ? stepOf(k) === step : isWork(k)));
-  }).sort((a, b) => endedAt(b) - endedAt(a));
+  }).sort((a, b) => endedAt(b) - endedAt(a)).filter((j) => {
+    const step = stepOf(j);
+    if (!step) return true;
+    return !told.has(step) && !!told.add(step);
+  });
 }
 
 /** The one thing to show in full: what needs the person, then what runs, then whatever is newest. */

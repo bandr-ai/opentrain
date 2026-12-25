@@ -125,3 +125,21 @@ def test_an_end_with_no_work_list_still_ends_and_lists_nothing(tmp_path):
     p = _project(tmp_path)
     assert "not_tried" not in what_is_left(p, "ses_a")
     assert worklist.end(p, "ses_a", "the base already meets their bar")["reason"]
+
+
+def test_the_long_list_of_leads_goes_to_the_lead_and_not_to_every_researcher(tmp_path, monkeypatch):
+    from opentrain.kernel.tools import general
+    from opentrain.kernel.tools import recipe_design as RD
+
+    ctx = _filing(tmp_path)
+    fake, seen = _fake_team(ctx, [{"follow_ups": [], "summary": "done"}])
+
+    async def found(*a, **k):
+        return ["What a first search found:", "- First (https://a.example/1)", RD.MORE_LEADS, "- github: a clone"]
+
+    monkeypatch.setattr(general, "_subagent", fake)
+    monkeypatch.setattr(RD, "first_search", found)
+    asyncio.run(RD.research(ctx, ctx.session_id, [], {}, ["Improve the model."]))
+    text = {d: t for _, d, t in seen}
+    assert "- github: a clone" in text["recipe: research plan"]
+    assert "https://a.example/1" in text["recipe: research 1.1"] and "a clone" not in text["recipe: research 1.1"]

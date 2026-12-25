@@ -71,17 +71,64 @@ def test_six_comments_from_one_thread_leave_room_for_a_later_relevant_result():
     assert "https://github.com/huggingface/trl" in urls and "https://blog.example/packing" in urls
     hns = [x for x in r["practice"] if x["source"] == "hn"]
     assert len(hns) == 1 and hns[0]["more_in_thread"] == 11  # one row per thread; the rest counted, not shown
-    assert r["practice_dropped"]["same_thread"] == 12  # and the web page both queries returned
+    assert r["practice_repeats"] == 12  # and the web page both queries returned
     assert r["providers"]["hn"] == {"status": "ok", "returned": 12, "kept": 1}
     assert r["providers"]["github"]["status"] == "ok" and r["providers"]["github"]["kept"] == 1
     assert "thread" not in hns[0]
 
 
-def test_leads_past_the_limit_are_counted_by_source():
+def test_leads_past_the_limit_are_each_listed_in_a_line():
+    """Skydive chat, 2026-12-24: two searches found 210 and 156 links and showed 10 each. Skyfall's repo, the post
+    on Kinglet and a 42,000-star clone were among the ones only counted."""
     rows = lambda s: lambda q, n: [{"title": f"{s} {q} {i}", "url": f"https://{s}.example/{q}/{i}"} for i in range(5)]  # noqa: E731
     r = R.search(["a", "b"], sources=["github", "web"], fetch={"github": rows("github"), "web": rows("web")}, limit=6)
     assert [x["source"] for x in r["practice"]] == ["github", "web"] * 3
-    assert r["practice_dropped"]["over_limit"] == {"github": 7, "web": 7}
+    assert {s: len(x) for s, x in r["more_leads"].items()} == {"github": 7, "web": 7}
+    shown = {x["url"] for x in r["practice"]} | {x.split()[-1] for xs in r["more_leads"].values() for x in xs}
+    assert shown == {f"https://{s}.example/{q}/{i}" for s in ("github", "web") for q in "ab" for i in range(5)}
+    assert r["providers"]["github"]["kept"] == 10  # both ways of showing it count
+    assert R.link_key("https://web.example/b/4") in R.links_in(r)  # so a recipe may cite it
+
+
+def test_a_leads_line_says_what_it_is_its_stars_and_its_link():
+    repo = {"title": "PycKamil/skyfall", "url": "https://github.com/PycKamil/skyfall", "stars": 2351,
+            "snippet": "Local computer use on the Neural Engine", "updated": "2026-12-24"}
+    assert R._lead_line(repo) == ("Local computer use on the Neural Engine (2351 stars, 2026-12-24) "
+                                  "https://github.com/PycKamil/skyfall")
+    post = {"title": "@a: a 2B model\ndoes it", "url": "https://x.com/a/status/1", "snippet": "longer text"}
+    assert R._lead_line(post) == "@a: a 2B model does it https://x.com/a/status/1"
+
+
+def test_a_full_search_reaches_the_agent_whole():
+    """Every lead of four queries is longer than what a tool result shows by default, and its middle was cut out."""
+    import asyncio
+
+    from opentrain.kernel import tool as K
+    from opentrain.kernel.tools.research import tools
+
+    search = next(t for t in tools() if t.name == "research_search")
+    rows = lambda s: lambda q, n: [{"title": f"{s} {q} {'w' * 80} {i}", "url": f"https://{s}.example/{q}/{i}"}  # noqa: E731
+                                   for i in range(10)]
+    out = R.search(list("abcd"), sources=list(R.PRACTICE), limit=10, fetch={s: rows(s) for s in R.PRACTICE})
+    fake = K.Tool("t", "", K.schema(), lambda ctx: out, permission=lambda a: [], max_output=search.max_output)
+    text = asyncio.run(K.run(fake, types.SimpleNamespace(loop=None), {})).output
+    assert len(text) > K.MAX_OUTPUT and json.loads(text)["more_leads"] == out["more_leads"]
+
+
+def test_models_on_the_hub_are_searched_by_card_and_by_id():
+    card = [{"id": "sahilmahendrakar/Kinglet-2B", "url": "https://huggingface.co/sahilmahendrakar/Kinglet-2B",
+             "base_model": ["LiquidAI/d1-2B"], "tags": ["computer-use"], "card": "Runs Mac commands", "likes": 9}]
+    ids = [{"id": "sahilmahendrakar/Kinglet-2B"}, {"id": "a/computer-use-2b", "likes": 3, "tags": ["mlx", "region:us"]}]
+    rows = R._models("computer use agent", 5, get=lambda url: ids, cards=lambda q, limit: card)
+    assert [r["title"] for r in rows] == ["sahilmahendrakar/Kinglet-2B", "a/computer-use-2b"]
+    assert rows[0]["snippet"] == "on LiquidAI/d1-2B; computer-use; Runs Mac commands" and rows[1]["snippet"] == "mlx"
+
+    def down(q, limit):
+        raise OSError("HTTP 503")
+
+    one = R._models("computer use agent", 5, get=lambda url: ids, cards=down)
+    assert len(one) == 2 and one.notes == ["HTTP 503"]
+    assert "models" in R.DEFAULT
 
 
 # ---------------------------------------------------------------- empty, refused and discarded say so
@@ -244,8 +291,8 @@ def test_cloudflares_check_page_is_still_a_bot_check_and_said_so_when_the_reader
           "</div></body></html>")
     assert R.challenge(cf) == "Cloudflare's browser check"
     text, via = R.read_page("https://example.org/post", get=_no_reader(cf))
-    assert via == "direct" and text.startswith("[Read directly: the page looked like a bot check (the site showed "
-                                               "Cloudflare's browser check) and Jina Reader failed (HTTP 429).]")
+    assert via == "bot-check" and text.startswith("[Read directly: the page looked like a bot check (the site showed "
+                                                  "Cloudflare's browser check) and Jina Reader failed (HTTP 429).]")
     assert "Verify you are human" in text
 
 
@@ -299,7 +346,7 @@ def test_a_non_ascii_path_is_fetched_percent_encoded(monkeypatch):
         def read(self, n):
             return b"ok"
 
-    monkeypatch.setattr(R.urllib.request, "urlopen", lambda req, timeout: seen.append(req.full_url) or Answer())
+    monkeypatch.setattr(R._PUBLIC, "open", lambda req, timeout: seen.append(req.full_url) or Answer())
     assert R._get("https://zh.wikipedia.org/wiki/机器学习?a=b%20c") == b"ok"
     assert seen == ["https://zh.wikipedia.org/wiki/%E6%9C%BA%E5%99%A8%E5%AD%A6%E4%B9%A0?a=b%20c"]
 
@@ -510,3 +557,134 @@ def test_a_role_main_section_ends_at_its_own_closing_tag_so_the_footer_stays_out
             '<footer>Copyright 2026 Built with Sphinx</footer></div></body></html>')
     text = R.page_text(html)
     assert "packs sequences" in text and "Sphinx" not in text and "Home Docs" not in text
+
+
+# ---------------------------------------------------------------- one page reader
+
+def _general(name):
+    from opentrain.kernel.tools import general
+
+    return next(t for t in general.tools() if t.name == name)
+
+
+def _ctx():
+    return types.SimpleNamespace(session_id=None, agent=None, project=types.SimpleNamespace(state=Path("/nonexistent")))
+
+
+def test_webfetch_reads_a_post_the_way_research_page_does(monkeypatch):
+    """Skydive chat, 2026-12-24: four X posts opened with `webfetch` came back as "JavaScript is not available",
+    while `research page` reads each of them."""
+    monkeypatch.setattr(R, "_tweet", lambda user, status, get=None: f"@{user}: the best use cases")
+    out = _general("webfetch").execute(_ctx(), url="https://x.com/g/status/2135019374993940492")
+    assert out["text"] == "@g: the best use cases" and out["via"] == "fxtwitter"
+
+
+def test_an_article_comes_whole_and_a_long_page_never_loses_its_middle(monkeypatch):
+    """OpenAI's Skydive post is 9,016 characters: 6,000 came back and the rest was never asked for. A 39,719-character
+    README lost 9,719 characters out of its middle."""
+    from opentrain.kernel import tool as K
+    from opentrain.kernel.tools.research import page_read
+
+    pages = {"https://a.example/post": "word " * 1803, "https://a.example/long": 'a "quoted" line\n' * 2500,
+             "https://a.example/zh": "机器学习" * 6000}
+    monkeypatch.setattr(R, "read_page", lambda url: (pages[url], "direct"))
+    post = page_read(_ctx(), "https://a.example/post")
+    assert post["text"] == pages["https://a.example/post"] and not post["clipped"]
+    for url in ("https://a.example/long", "https://a.example/zh"):
+        got, at = "", 0
+        while at is not None:
+            part = page_read(_ctx(), url, offset=at)
+            assert len(json.dumps(part, indent=1)) <= K.MAX_OUTPUT  # shown whole
+            got, at = got + part["text"], part.get("next_offset")
+        assert got == pages[url]
+
+
+def test_an_address_on_this_machine_is_read_by_webfetch_only_and_no_outside_reader_sees_it(monkeypatch):
+    monkeypatch.setattr(R, "_jina", lambda *a, **k: pytest.fail("sent to an outside reader"))
+    monkeypatch.setattr(R, "_get_local", lambda url: "ok")
+    for url in ("http://localhost:8000/health", "http://127.0.0.1:8000/", "http://10.0.0.4/x", "http://[::1]/", "http://box/"):
+        assert _general("webfetch").execute(_ctx(), url=url)["text"] == "ok"
+        with pytest.raises(RuntimeError, match="on this machine"):
+            R.read_page(url)
+    assert not R._on_this_network("https://8.8.8.8/") and not R._on_this_network("https://openai.com/index")
+
+
+def test_a_private_address_is_known_by_where_it_leads_not_by_how_it_is_written(monkeypatch):
+    """A name that resolves to a private address had its whole link, token and all, sent to Jina Reader."""
+    names = {"wiki.corp.example.com": "10.1.2.3", "blog.example.com": "93.184.215.14", "vpn.example.com": "198.18.0.9"}
+    v6 = {"vpn.example.com": "fdfe:dcba:9876::5", "home.example.com": "fdfe:dcba:9876::6"}
+
+    def resolve(host, port, *a, **kw):
+        found = [names.get(host) or {"127.1": "127.0.0.1", "0x7f.0.0.1": "127.0.0.1"}.get(host), v6.get(host)]
+        return [(2, 1, 6, "", (a, 0)) for a in found if a]
+
+    monkeypatch.setattr(R.socket, "getaddrinfo", resolve)
+    sent = []
+    for host in ("127.1", "0x7f.0.0.1", "localhost.", "wiki.corp.example.com"):
+        with pytest.raises(RuntimeError, match="not a public page"):
+            R.read_page(f"http://{host}/x?token=abc", get=lambda url, timeout=20: sent.append(url) or b"")
+    assert not sent
+    assert not R._on_this_network("https://blog.example.com/") and not R._on_this_network("https://vpn.example.com/")
+    assert R._on_this_network("https://home.example.com/")
+
+
+def test_a_public_page_cannot_send_the_reader_to_this_machine():
+    req = R.urllib.request.Request("https://blog.example.com/")
+    with pytest.raises(RuntimeError, match="private address"):
+        R._PublicRedirects().redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1:7477/api")
+
+
+def test_a_public_page_over_plain_http_is_read(monkeypatch):
+    import http.server
+    import threading
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"plain")
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert R._get(f"http://127.0.0.1:{srv.server_port}/") == b"plain"
+    finally:
+        srv.shutdown()
+
+
+def test_two_threads_of_one_site_are_two_links():
+    """The query names the page on many sites: four Hacker News threads were merged into one lead, and opening one
+    counted as opening the others."""
+    from opentrain.kernel.tools.recipe_design import was_opened
+
+    hn = [f"https://news.ycombinator.com/item?id={i}" for i in (111, 222, 333)]
+    kept, more, repeats = R._practice({("web", 0): [{"source": "web", "title": u, "url": u} for u in hn]}, ["web"], 1)
+    assert len(kept) == 1 and len(more["web"]) == 2 and repeats == 0
+    assert was_opened(hn[0] + "&utm_source=x", {R.link_key(hn[0])}) and not was_opened(hn[1], {R.link_key(hn[0])})
+    post = "https://www.reddit.com/r/LocalLLaMA/comments/1abc2/a_title/"
+    assert was_opened("https://old.reddit.com/r/LocalLLaMA/comments/1abc2", {R.link_key(post)})
+    assert not was_opened("https://www.reddit.com/r/LocalLLaMA/", {R.link_key(post)})
+    paper = R.links_in({}, {"paper": "openreview:695uEGvktv"})
+    assert was_opened("https://openreview.net/forum?id=695uEGvktv&noteId=x", paper)
+    assert was_opened("https://openreview.net/pdf?id=695uEGvktv", paper) and not was_opened("https://openreview.net/forum?id=B", paper)
+    assert R.link_key("https://twitter.com/a/status/12") == R.link_key("https://x.com/a/status/12?s=20")
+    assert was_opened("https://github.com/o/r?tab=readme-ov-file", {R.link_key("https://github.com/o/r/blob/main/a.md")})
+
+
+def test_a_bot_check_is_not_an_opened_page(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.tools import research as T
+
+    project = Project(tmp_path)
+    sid = project.store.create("session", {"title": "r"})["id"]
+    ctx = SimpleNamespace(project=project, session_id=sid, agent=SimpleNamespace(name="explore"))
+    monkeypatch.setattr(R, "read_page", lambda url, **kw: ("Just a moment", "bot-check") if "wall" in url
+                        else ("The post. " * 40, "direct"))
+    T.page_read(ctx, "https://wall.example/a")
+    T.page_read(ctx, "https://blog.example/b")
+    assert T.seen_by(ctx)["opened"] == ["blog.example/b"]

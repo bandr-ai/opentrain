@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
 from opentrain.kernel.context import system_prompt
+from opentrain.kernel.tool import ENGINE_TOKENS
 from opentrain.kernel.turn_state import turn_state
 
 if TYPE_CHECKING:
@@ -108,7 +109,8 @@ class ClaudeCodeProvider:
                                        "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
                                        "cost": 0.0})
         turn.message_id = msg["id"]
-        env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000), "MCP_TIMEOUT": "60000"}
+        env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000), "MCP_TIMEOUT": "60000",
+               "MAX_MCP_OUTPUT_TOKENS": str(ENGINE_TOKENS)}
         proc = await asyncio.create_subprocess_exec(*argv, cwd=str(runner.project.directory), env=env,
                                                     stdin=asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,

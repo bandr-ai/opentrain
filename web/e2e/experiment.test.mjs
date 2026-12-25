@@ -92,12 +92,7 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     // the job's own page: the same outcome, as the experiment's "graded passed" figure
     await page.getByRole("group", { name: outcome(0, 2) }).or(page.getByText(outcome(0, 2))).first().waitFor();
     await page.goto(process.env.OT_HISTORY_URL);
-    const avatar = page.locator(".msg-avatar .monkey").first();
-    await avatar.waitFor();
-    const theme = await page.addStyleTag({ content: "svg rect { fill: currentColor !important }" });
-    const colors = await avatar.locator("rect").evaluateAll(rs => new Set(rs.map(r => getComputedStyle(r).fill)).size);
-    assert.equal(colors, 4, "avatar keeps distinct fur, face, eyes and highlights");
-    await theme.evaluate(el => el.remove());
+    await page.locator(".msg-avatar .ot-mark").first().waitFor();
     await planMap.getByText("In parallel").waitFor();
     const first = await planMap.getByText("Train candidate").boundingBox();
     const base = await planMap.getByText("Evaluate base").boundingBox();
@@ -107,7 +102,7 @@ test("approval becomes live evidence and outcomes agree across artifacts and rel
     await panel.getByText("Planned in parallel · compare").first().waitFor();
     // A project trace can be eligible without belonging to a built training set.
     await page.route("**/api/session/*/data", route => route.fulfill({ json: {
-      chat: {started:true}, tasks:{training:1, sealed:0, items:[], repos:[]},
+      chat: {started:true}, tasks:{training:0, sealed:0, items:[], repos:[]},
       datasets:[], training_set:null, traces:{imported:2},
     }}));
     await page.route("**/api/traces/examples", route => route.fulfill({ json: {

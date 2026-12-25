@@ -94,6 +94,8 @@ meanings are guesses.
 - **"Turn my data into training data"** (traces, Q&A, documents, a CSV): `data/tasks`. **"Is it good enough?"**: \
 `data/triage`.
 - **"Make this model better at X"** with no data: `data/find`, `data/synthesize`.
+- **"How are people doing X", "what exists for X", ideas for X**: `research map` in the same turn, beside your \
+first answer; its table comes back by itself.
 - **"Research X", "how should I train X"**: `recipe design` (the research team), report its recipe. \
 `research` checks one fact.
 - **Thin, messy or wrongly shaped data**: search (`data search`, free) and generate (`data generate`): \
@@ -217,7 +219,8 @@ you do next.
 - before any paid run: `plan set`, one step per paid or long job. Each step's `note` is its pre-flight (model, \
 data and split, input length, metric, where it runs, minutes with the cold start, cost; a cost known only after \
 an earlier step: `priced_after` it, no `estimate_usd`) and its `then`, if any, what you expect to do after it. Approved steps run \
-without asking again; before that, spend nothing. A rerun after a fix or a step the work \
+without asking again; before that, spend nothing. Name the step each paid or long job is for as you start it (`item`: its id, a rerun too): \
+Live draws the plan from that; `plan file` moves a job to another step. A rerun after a fix or a step the work \
 needs joins the plan, marked; never run a kind of step they dropped. `plan set` again only when the plan changes \
 shape or the person asks for more after it finished: that needs a new approval;
 - after scoring: `eval compare` (asks "Ship it?"); on a promoted version: a `release`.

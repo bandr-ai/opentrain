@@ -5,7 +5,8 @@ The record keeps, each as it becomes known:
 * ``quote``: the estimate approved before the job started. Never spent: a job that started is booked at what it
   accrued, metered or was billed.
 * ``accrued``: its run time at its rate (the ``usd_per_hour`` given, else the rate its quote implies over its
-  expected minutes), from its start ``from`` to ``to``, the last moment the provider or its log showed it alive.
+  expected minutes), from its start ``from`` (``work_began``, when its container came up on a provider, where that is
+  known: an image build and a queue for a GPU are not GPU time) to ``to``, the last moment the provider or its log showed it alive.
 * ``metered``: what Modal's containers of its apps cost at list price (``kernel.metering``); ``complete`` when every
   app was metered.
 * ``billed``: what the provider billed (``billing.reconcile``), with whose bill it is.
@@ -36,12 +37,17 @@ def rate(j: dict[str, Any]) -> tuple[float | None, str]:
     return None, ""
 
 
-def accrued(j: dict[str, Any], to: float, why: str) -> dict[str, Any] | None:
-    """What the job accrued from its start to ``to`` at its rate (``why``: how ``to`` is known); None with no rate."""
+def accrued(j: dict[str, Any], to: float, why: str, up: bool = True) -> dict[str, Any] | None:
+    """What the job accrued from its start to ``to`` at its rate (``why``: how ``to`` is known); None with no rate.
+    ``up``: False when the provider was asked and no container of the job has come up: no GPU time to count yet."""
     per_h, how = rate(j)
-    start = j.get("began") or (j.get("time") or {}).get("started")
+    start = j.get("work_began") or j.get("began") or (j.get("time") or {}).get("started")
     if per_h is None or not start:
         return None
+    if not up and not j.get("work_began"):
+        return {"usd": 0.0, "rate": round(per_h, 4), "from": float(start), "to": float(to),
+                "basis": f"no container of it came up {why}, so no GPU time is counted (what the provider charges for "
+                         "the image build or a failed start comes with its bill)"}
     secs = max(0.0, float(to) - float(start))
     return {"usd": round(per_h * secs / 3600, 4), "rate": round(per_h, 4), "from": float(start), "to": float(to),
             "basis": f"{secs / 60:.1f} min at {how}, {why}"}

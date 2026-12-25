@@ -71,6 +71,10 @@ overview never authorizes training.
 - `tasks from_history` and `tasks mine` (`include_repairable` true), as jobs, one after the other. The
   tests decide every task (reference passes, doing nothing fails; skip reasons: skill data/mine). Do not
   pass `rewrite` unless they agreed to send commit diffs to Claude.
+- Controls show that a task's tests work, not that its description says what they check: a commit message can leave
+  out the value or behaviour a test wants, and then every model fails it by guessing. With their agreement to send
+  diffs, `tasks rewrite` with `mode=check` lists what is missing and `mode=complete` adds it, sealed tasks included.
+  Before the baseline: a changed description is a new task to score.
 - One line: the personal eval's state (sealed items per track, the interval a score carries). How wide
   the interval is, and so what gain a track can show, depends on its N (post-train references/eval.md has
   the table); whether that is enough for the gain you expect is your call. To get more, the `rejections` say

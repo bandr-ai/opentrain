@@ -712,7 +712,7 @@ class Runner:
             if not plan or not plan.get("approved") or not plan.get("steps"):
                 return False
             if any(s.get("state") in ("ready", "planned", "running") or s.get("verified") is False
-                   for s in plan["steps"] if not s.get("skipped")):
+                   for s in plan["steps"] if not s.get("skipped") and not s.get("of")):
                 return False
             return not self._working(sid)
         except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
@@ -1612,7 +1612,7 @@ class Runner:
                 if plan.get("goal") and plan["goal"] != goal:
                     lines.append(f"The plan's goal: {plan['goal']}")
                 steps = "; ".join(f"{s['label']} ({'dropped' if s.get('skipped') else s.get('state')})"
-                                  for s in plan["steps"])
+                                  for s in plan["steps"] if not s.get("of"))
                 lines.append(f"The plan ({'approved' if plan.get('approved') else 'not approved yet'}): {steps}")
         except Exception:  # noqa: BLE001 - the summary still stands without it
             pass

@@ -34,15 +34,18 @@ changes what they could do with the data.
 Data someone shares gets **one page and a short reply**, without being asked for either. A narrow question
 (what one field means, a count) gets its answer and nothing more.
 
-**The page** (`artifact make`, `tab` data; read skill `artifact/design` first), one for the whole set:
+**The page** (`artifact make`, kind `data_explain`, `tab` data; read skill `artifact/design` first), one for the
+whole set:
 
 1. **One real record, decoded** (`samples`): the record as it is in the file on the left, the same thing in plain
    words on the right. For training rows use two pairs: what the model sees, and what it must answer. Pick a short
    record, copy it exactly, and leave nothing awkward out of the plain side.
-2. **How the pieces connect** (`flow`): which file is made from which, and what each is for. With one file, how a
-   row is laid out.
+2. **How the pieces connect** (`flow`, with no `state`: these are parts, not steps of work): which file is made
+   from which, and what each is for. With one file, how a row is laid out.
 3. **A few charts**, each answering a question they would ask about the data itself (who or what is in it,
-   what a row asks, how it spreads over time), with a `note` that says what it means for them.
+   what a row asks, how it spreads over time), with a `note` that says what it means for them. Pick each one
+   by its question (`artifact/design`, "Pick the picture"), and draw the most important finding as a
+   comparison, not only the counts around it.
 4. **What the fields mean** (`table`): field, meaning, how you know (documented, backed by the rows, a guess).
 5. **What to watch for** (`callout`), only when a problem changes what they can do.
 
