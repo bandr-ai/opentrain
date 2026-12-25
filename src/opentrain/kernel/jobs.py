@@ -321,9 +321,15 @@ class Jobs:
         self.watch_every = WATCH
         # what this start found and did, as facts: the restart reminder is built from it (``restart_report``)
         self.restart_report: dict[str, Any] = {"at": _now(), "followed": [], "stopped": [], "failed": []}
+        # ended jobs whose chat has not been told yet: told by whoever ended them, else by ``tell_owed``
+        self._owed: set[str] = set()
+        self._ending: set[str] = set()  # being ended now, by a thread that tells the chat itself
+        self._telling = threading.Lock()
         adopted: set[int] = set()
         for j in self.store.find("job"):  # resume: local jobs died with the process; backend jobs go on
             if j["state"] in TERMINAL:
+                if (j.get("news") or {}).get("told") is False:
+                    self._owed.add(j["id"])
                 continue
             # what the record says is from before the restart until someone looks again (the provider, the process)
             self.store.update("job", j["id"], {"seen": self._seen_before(j)})
@@ -347,7 +353,11 @@ class Jobs:
                 note = (self.store.get("job", j["id"]) or {}).get("restart_note")  # what the provider said of it
                 self.store.update("job", j["id"], {"state": "failed", "error": "the server restarted during the job"
                                                    + (f"; {note}" if note else ""),
-                                                   "time": {"ended": _now()}, **self._settle_holds(j)})
+                                                   "time": {"ended": _now()}, **self._settle_holds(j),
+                                                   # a cut subagent's chat is told below, with where its work is
+                                                   "news": {"told": j.get("kind") == "subagent"}})
+                if j.get("kind") != "subagent":
+                    self._owed.add(j["id"])
                 self.restart_report["failed"].append({"job": j["id"], "title": j.get("title"), "why": (
                     note or "its work ran inside the server process, which a restart ends")})
                 if j.get("kind") == "subagent":
@@ -651,19 +661,29 @@ class Jobs:
             except Exception:  # noqa: BLE001
                 log.exception("what job %s showed at its end could not be read in full", job["id"])
             cost = result.get("cost_usd") if isinstance(result, dict) else None
-            self.store.update("job", job["id"], {"state": state, "result": _jsonable(result), "error": err,
-                                                 "progress": 1.0 if state == "succeeded" else None,
-                                                 **({"cost_usd": cost} if isinstance(cost, (int, float)) else {}),
-                                                 **({"failure": failure} if failure else {}),
-                                                 "time": {"ended": _now()}})
-            summary = None
-            if summarize and state == "succeeded":
-                try:
-                    summary = summarize(result)
-                except Exception:  # noqa: BLE001 - the chat is told it ended, without the summary
-                    log.exception("the summary of job %s failed", job["id"])
+            end = {"state": state, "error": err, "news": {"told": ctx.quiet},
+                   "progress": 1.0 if state == "succeeded" else None,
+                   **({"cost_usd": cost} if isinstance(cost, (int, float)) else {}),
+                   **({"failure": failure} if failure else {}), "time": {"ended": _now()}}
+            self._ending.add(job["id"])
             if not ctx.quiet:
-                self._notify(job["id"], summary)
+                self._owed.add(job["id"])
+            try:
+                try:
+                    self.store.update("job", job["id"], {**end, "result": _jsonable(result)})
+                except Exception:  # noqa: BLE001 - a result that cannot be stored never leaves its job running
+                    log.exception("the result of job %s could not be stored", job["id"])
+                    self.store.update("job", job["id"], end)
+                summary = None
+                if summarize and state == "succeeded":
+                    try:
+                        summary = summarize(result)
+                    except Exception:  # noqa: BLE001 - the chat is told it ended, without the summary
+                        log.exception("the summary of job %s failed", job["id"])
+                if not ctx.quiet:
+                    self._tell_end(job["id"], summary)
+            finally:
+                self._ending.discard(job["id"])
 
         threading.Thread(target=work, name=f"job {job['id']}", daemon=True).start()
         threading.Thread(target=watch, name=f"watch {job['id']}", daemon=True).start()
@@ -800,33 +820,43 @@ class Jobs:
 
                     if j["framework"] in specs.names():
                         specs.passed_smoke(j["framework"], job_id, str(j.get("title") or ""))
-        self.store.update("job", job_id, patch)
-        if st["state"] in TERMINAL and j.get("kind") == "train":  # what this model's pace was, for the next quote
+        if st["state"] not in TERMINAL:
+            self.store.update("job", job_id, patch)
+            return False
+        self._ending.add(job_id)
+        self._owed.add(job_id)
+        try:
+            self.store.update("job", job_id, {**patch, "news": {"told": False}})
+            self._backend_ended(job_id, j, patch, st)
+        finally:  # whatever failed on the way, ``tell_owed`` tells the chat if this did not
+            self._ending.discard(job_id)
+        return True
+
+    def _backend_ended(self, job_id: str, j: dict[str, Any], patch: dict[str, Any], st: dict[str, Any]) -> None:
+        """What follows a backend job's recorded end: its pace is kept, its version noted, its chat told."""
+        if j.get("kind") == "train":  # what this model's pace was, for the next quote
             try:
                 from opentrain.recipes import measured
 
                 measured.record({**j, **patch})
             except (OSError, ValueError, TypeError) as exc:
                 log.warning("could not keep %s's measurement: %s", job_id, exc)
-        if st["state"] in TERMINAL:
-            v = st.get("version")
-            if j.get("smoke"):  # a smoke run is a check, not a version to score
-                self._notify(job_id, smoke_note(patch["smoke_result"]))
-                return True
-            if v and j.get("dataset"):
-                from opentrain.evals.registry import Registry
+        v = st.get("version")
+        if j.get("smoke"):  # a smoke run is a check, not a version to score
+            self._tell_end(job_id, smoke_note(patch["smoke_result"]))
+            return
+        if v and j.get("dataset"):
+            from opentrain.evals.registry import Registry
 
-                try:
-                    Registry(self.project.state).update(
-                        v, dataset=j["dataset"], **({"recipe_hash": j["recipe_hash"]} if j.get("recipe_hash") else {}))
-                except Exception:  # noqa: BLE001 - the job's end is recorded and is told once: here
-                    log.exception("could not note what %s was trained on", v)
-                note = (f"Checkpoint registered as {v} (not live), trained on dataset {j['dataset']}.")
-            else:
-                note = f"Checkpoint registered as {v} (not live)."
-            self._notify(job_id, note if v else None)
-            return True
-        return False
+            try:
+                Registry(self.project.state).update(
+                    v, dataset=j["dataset"], **({"recipe_hash": j["recipe_hash"]} if j.get("recipe_hash") else {}))
+            except Exception:  # noqa: BLE001 - the job's end is recorded and is told once: here
+                log.exception("could not note what %s was trained on", v)
+            note = (f"Checkpoint registered as {v} (not live), trained on dataset {j['dataset']}.")
+        else:
+            note = f"Checkpoint registered as {v} (not live)."
+        self._tell_end(job_id, note if v else None)
 
     def _warn(self, job_id: str, j: dict[str, Any], status: dict[str, Any], now: float) -> None:
         """A running job going wrong without failing: once per kind, a ``job.warning`` event and a log line."""
@@ -929,51 +959,63 @@ class Jobs:
         """Wake the chat with news from a job that is still running (a ladder's rung that ended)."""
         self._notify(job_id, text)
 
-    def _notify(self, job_id: str, summary: str | None) -> None:
+    # A chat sleeps until its job's end is told to it, so that news is a debt kept on the job itself: recorded with
+    # the end (``news.told`` false), cleared only once the chat has it. Whatever goes wrong in between (a bug in the
+    # wording, a store error, a crash, a restart), ``tell_owed`` finds the debt and pays it.
+
+    def told(self, job_id: str) -> None:
+        """The chat has this job's end."""
+        self.store.update("job", job_id, {"news": {"told": True}})
+        self._owed.discard(job_id)
+
+    def _tell_end(self, job_id: str, summary: str | None) -> None:
+        """Tell the chat its job ended, once. Never raises: what could not be told stays owed."""
+        try:
+            if summary:
+                self.store.update("job", job_id, {"news": {"summary": summary}})
+            with self._telling:
+                if (self.get(job_id).get("news") or {}).get("told") is False and self._notify(job_id, summary):
+                    self.told(job_id)
+        except Exception:  # noqa: BLE001 - tried again by ``tell_owed``
+            log.exception("could not tell job %s's chat that it ended; trying again", job_id)
+
+    def tell_owed(self) -> list[str]:
+        """Tell every chat still waiting for the end of a job. Returns the jobs told."""
+        done = []
+        for job_id in [i for i in list(self._owed) if i not in self._ending]:
+            j = self.store.get("job", job_id)
+            if j is None:
+                self._owed.discard(job_id)
+                continue
+            self._tell_end(job_id, (j.get("news") or {}).get("summary"))
+            if job_id not in self._owed:
+                done.append(job_id)
+        return done
+
+    def _notify(self, job_id: str, summary: str | None) -> bool:
+        """Give the chat a job's news. False when it could not be handed over (worth another try)."""
         j = self.get(job_id)
         sid = j.get("session_id")
         if not sid or self.store.get("session", sid) is None:
-            return
+            return True  # nobody to tell
         under = self.store.get("job", j["under"]) if j.get("under") else None
         if under and under.get("state") not in TERMINAL:
-            return  # a ladder's rung: the ladder reports it with the others, once per rung
-        lines = [f"Job {job_id} ({j['kind']}: {j['title']}) {j['state']}."]
-        # what happened and what to do first; the log lines an error carries come after
-        head, _, rest = (j.get("error") or "").partition("\n")
-        if head and j["state"] != "succeeded":
-            lines.append(f"Error: {head}")
-        if j["state"] == "failed" and (n := failure_note(j.get("failure"), head)):
-            lines.append(n)
-        if j["state"] == "failed":
-            lines += self._wall_notes(j)
-        if rest.strip() and j["state"] != "succeeded":
-            lines.append(rest)
-        from opentrain.kernel.experiments import outcome
-
-        measured = outcome(j)
-        if measured and not measured["graded"]:
-            lines.append(f"Measured outcome: nothing was graded ({measured['ungraded']} ungraded): nothing about the "
-                         "model was measured.")
-        elif measured:
-            lines.append(f"Measured outcome: {measured['passed']}/{measured['graded']} graded attempts passed; "
-                         f"{measured['ungraded']} ungraded. Only graded attempts say how the model did, not the job's state.")
-        if summary:
-            lines.append(summary)
-        if j["state"] == "succeeded" and (where := weights_line(self.project.state, j.get("result"), j.get("version"))):
-            lines.append(where)
-        if j.get("cost_usd"):
-            from opentrain.kernel import cost
-
-            rec = cost.record(j)
-            kind = cost.booked(rec)[1]
-            lines.append(f"Cost: ${j['cost_usd']:.2f}" + (f" ({kind}: {cost.how(rec, kind)})" if j.get("cost") else ""))
-        lines += self._cost_lines(j)
+            return True  # a ladder's rung: the ladder reports it with the others, once per rung
+        # that it ended is the news; every other part is a help, and one that cannot be written is left out
+        lines = [f"Job {job_id} ({j.get('kind')}: {j.get('title')}) {j['state']}."]
+        for part in (self._error_lines, self._measured_lines, lambda _: [summary] if summary else [],
+                     self._weights_lines, self._spent_lines, self._cost_lines):
+            try:
+                lines += part(j)
+            except Exception:  # noqa: BLE001
+                log.exception("part of job %s's news could not be written", job_id)
+                lines.append(f"(Part of this report could not be written; `jobs` shows job {job_id} in full.)")
         if (self.store.get("session", sid).get("metadata") or {}).get("outside"):
             # an outside agent (opentrain mcp) waits with job_wait; record the result, wake no model
             msg = self.store.create("message", {"session_id": sid, "role": "synthetic", "time": {"created": time.time()}})
             self.store.create("part", {"session_id": sid, "message_id": msg["id"], "type": "text",
                                        "text": "\n".join(lines), "time": {"created": time.time()}})
-            return
+            return True
         try:
             from opentrain.ot import speak
 
@@ -981,6 +1023,47 @@ class Jobs:
                                                    job_news=True)
         except Exception as exc:  # noqa: BLE001 - the job result is recorded either way
             log.warning("could not notify session %s: %s", sid, exc)
+            return False
+        return True
+
+    def _error_lines(self, j: dict[str, Any]) -> list[str]:
+        """What happened and what to do first; the log lines an error carries come after."""
+        head, _, rest = (j.get("error") or "").partition("\n")
+        lines = [f"Error: {head}"] if head and j["state"] != "succeeded" else []
+        if j["state"] == "failed":
+            if n := failure_note(j.get("failure"), head):
+                lines.append(n)
+            lines += self._wall_notes(j)
+        if rest.strip() and j["state"] != "succeeded":
+            lines.append(rest)
+        return lines
+
+    @staticmethod
+    def _measured_lines(j: dict[str, Any]) -> list[str]:
+        from opentrain.kernel.experiments import outcome
+
+        measured = outcome(j)
+        if not measured:
+            return []
+        if not measured["graded"]:
+            return [f"Measured outcome: nothing was graded ({measured['ungraded']} ungraded): nothing about the "
+                    "model was measured."]
+        return [f"Measured outcome: {measured['passed']}/{measured['graded']} graded attempts passed; "
+                f"{measured['ungraded']} ungraded. Only graded attempts say how the model did, not the job's state."]
+
+    def _weights_lines(self, j: dict[str, Any]) -> list[str]:
+        where = weights_line(self.project.state, j.get("result"), j.get("version")) if j["state"] == "succeeded" else None
+        return [where] if where else []
+
+    @staticmethod
+    def _spent_lines(j: dict[str, Any]) -> list[str]:
+        if not j.get("cost_usd"):
+            return []
+        from opentrain.kernel import cost
+
+        rec = cost.record(j)
+        kind = cost.booked(rec)[1]
+        return [f"Cost: ${j['cost_usd']:.2f}" + (f" ({kind}: {cost.how(rec, kind)})" if j.get("cost") else "")]
 
     def _cost_lines(self, j: dict[str, Any]) -> list[str]:
         """What the work measured to cost and what is left buys (``costs.job_lines``), at most once among the job
