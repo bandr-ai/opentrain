@@ -6,6 +6,15 @@ says so here.
 
 ## [Unreleased]
 
+### Pick how hard a model thinks, and see how much it holds
+- The model picker shows each model's context size (1M, 272k) on its row.
+- A model that takes an effort level (Claude, Claude Code, Codex, reasoning models on OpenAI-style APIs) shows an Effort
+  column in the same popup: pick the model, then the level, one click each. The button then reads "Claude Sonnet 5.6 ·
+  High". A model with no levels closes the popup on the first click, as before. "Default" leaves it to the provider.
+- The level is saved on the chat and sent for real: `--effort` to Claude Code, `model_reasoning_effort` to Codex,
+  `output_config.effort` to the Anthropic API, `reasoning_effort` to OpenAI-style APIs. A level picked for one model
+  is not sent to another that does not take it. Codex's levels and default are read from its own model list.
+
 ### One Live view, no tabs
 - The Plan, Data, Metrics and Runs tabs are gone. Live shows what matters now in full (a plan to approve, what runs, or
   the newest of the data explained, a score, a result, a failure) and folds the rest to a line each, open in place.

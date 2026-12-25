@@ -80,8 +80,10 @@ def _params(req: Request) -> dict[str, Any]:
     kwargs: dict[str, Any] = {"model": req.model, "max_tokens": max(req.max_tokens, 16_000),
                               "system": system,
                               "messages": _messages(req)}
-    if not req.reasoning:  # a request that asks for little thinking (a chat's summary) is sent without it
+    if req.reasoning != "minimal":  # a request that asks for little thinking (a chat's summary) is sent without it
         kwargs["thinking"] = {"type": "adaptive", "display": "summarized"}
+        if req.reasoning:
+            kwargs["output_config"] = {"effort": req.reasoning}
     if tools:
         kwargs["tools"] = tools
         if req.tool_choice == "none":

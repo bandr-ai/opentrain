@@ -7,9 +7,10 @@ from types import SimpleNamespace
 from opentrain.kernel.engines import codex
 
 
-def _runner(tmp_path):
+def _runner(tmp_path, session=None):
     hub = SimpleNamespace(url="http://127.0.0.1:1", password="p")
-    project = SimpleNamespace(services={"hub": hub}, state=tmp_path / ".opentrain", directory=tmp_path)
+    project = SimpleNamespace(services={"hub": hub}, state=tmp_path / ".opentrain", directory=tmp_path,
+                              session=lambda sid: session or {})
     return SimpleNamespace(project=project)
 
 
@@ -35,6 +36,20 @@ def test_codex_resumes_the_same_thread_and_passes_the_model(tmp_path, monkeypatc
     argv = codex.CodexProvider("gpt-x").argv(_runner(tmp_path), "ses_1", SimpleNamespace(name="train"), "-go", "th_9")
     assert argv[:4] == ["/bin/codex", "exec", "resume", "th_9"] and argv[argv.index("-m") + 1] == "gpt-x"
     assert argv[-1] == " -go"  # a prompt starting with "-" is not read as a flag
+
+
+def test_codex_is_asked_for_the_effort_the_chat_picked_and_for_nothing_it_cannot_do(tmp_path, monkeypatch):
+    monkeypatch.setattr(codex, "codex_path", lambda: "/bin/codex")
+    monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
+    monkeypatch.setattr("opentrain.kernel.engines.model_info", lambda ref: SimpleNamespace(efforts=("low", "high")))
+
+    def argv(effort):
+        return codex.CodexProvider("gpt-x").argv(_runner(tmp_path, {"effort": effort}), "ses_1",
+                                                 SimpleNamespace(name="train"), "hi", None)
+
+    assert 'model_reasoning_effort="high"' in argv("high")
+    for effort in ("", "max"):  # nothing picked, or a level picked for another model: Codex keeps its own default
+        assert not any("model_reasoning_effort" in a for a in argv(effort))
 
 
 def test_signed_in_reads_only_the_login_mode(tmp_path, monkeypatch):

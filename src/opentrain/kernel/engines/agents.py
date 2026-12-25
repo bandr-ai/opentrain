@@ -102,8 +102,11 @@ def parse_codex_catalog(data: Any, provider: str = "codex") -> list[Model]:
         slug = m.get("slug")
         if not slug or m.get("visibility", "list") != "list":
             continue
+        levels = tuple(x.get("effort") if isinstance(x, dict) else x for x in m.get("supported_reasoning_levels") or [])
         out.append(Model(provider, slug, f"Codex · {m.get('display_name') or slug} (your login)",
-                         int(m.get("context_window") or 272_000), 128_000))
+                         int(m.get("context_window") or 272_000), 128_000,
+                         efforts=tuple(x for x in levels if isinstance(x, str)),
+                         effort_default=m.get("default_reasoning_level") or ""))
     return out
 
 

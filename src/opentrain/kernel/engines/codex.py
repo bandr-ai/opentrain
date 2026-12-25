@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
 from opentrain.kernel.context import system_prompt, system_tail
+from opentrain.kernel.engines import effort_for
 from opentrain.kernel.engines.claude_code import INIT_NOTE, ClaudeCodeProvider, runner_now
 from opentrain.kernel.turn_state import turn_state
 
@@ -83,6 +84,8 @@ class CodexProvider(ClaudeCodeProvider):
             argv += ["-C", str(runner.project.directory)]
         if self.model not in ("default", ""):
             argv += ["-m", self.model]
+        if effort := effort_for(runner.project.session(sid), f"{self.id}/{self.model}"):
+            argv += ["-c", f'model_reasoning_effort="{effort}"']
         argv.append(prompt if not prompt.startswith("-") else " " + prompt)
         return wrap(argv)
 

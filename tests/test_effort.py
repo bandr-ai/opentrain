@@ -1,0 +1,79 @@
+"""The effort a chat asks its model for: which models take one, and that each engine sends the chat's pick."""
+
+from __future__ import annotations
+
+import json
+import os
+
+import pytest
+
+from opentrain.kernel import llm
+from opentrain.kernel.engines import CLAUDE_EFFORTS, effort_for, model_info
+from opentrain.kernel.engines.agents import parse_codex_catalog
+from opentrain.kernel.engines.anthropic import _params
+from opentrain.kernel.engines.openai_compat import OpenAICompatProvider
+
+
+def _req(reasoning: str) -> llm.Request:
+    return llm.Request(model="m", system="s", reasoning=reasoning,
+                       messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+
+
+def test_which_models_take_an_effort():
+    assert model_info("anthropic/claude-opus-5-6").efforts == CLAUDE_EFFORTS
+    assert model_info("claude-code/opus").efforts == CLAUDE_EFFORTS
+    assert model_info("openai/gpt-6.1").efforts == ("low", "medium", "high")
+    assert model_info("openrouter/qwen/qwen3-coder").efforts == ()  # it does not reason: nothing to pick
+    assert model_info("cursor/default").efforts == ()  # Cursor's efforts are models of their own
+    codex = parse_codex_catalog({"models": [{"slug": "gpt-x", "default_reasoning_level": "low",
+                                             "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"}]}]})
+    assert (codex[0].efforts, codex[0].effort_default) == (("low", "ultra"), "low")
+
+
+def test_a_chat_keeps_its_pick_only_for_a_model_that_takes_it():
+    assert effort_for({"effort": "xhigh"}, "anthropic/claude-opus-5-6") == "xhigh"
+    assert effort_for({"effort": "xhigh"}, "openai/gpt-6.1") == ""  # picked for another model: this one's own default
+    assert effort_for({}, "anthropic/claude-opus-5-6") == ""
+
+
+def test_the_api_engines_send_the_pick_and_a_summary_still_asks_for_little():
+    picked, plain, summary = (_params(_req(r)) for r in ("high", "", "minimal"))
+    assert picked["output_config"] == {"effort": "high"} and picked["thinking"]["type"] == "adaptive"
+    assert "output_config" not in plain and plain["thinking"]["type"] == "adaptive"
+    assert "thinking" not in summary and "output_config" not in summary
+    p = OpenAICompatProvider("openai", "http://x", None)
+    assert [p.request(_req(r))[0].get("reasoning_effort") for r in ("high", "", "minimal")] == ["high", None, "low"]
+
+
+@pytest.mark.parametrize("effort, sent", [("high", True), ("", False)])
+def test_a_chat_stores_its_pick_and_can_go_back_to_the_default(live, effort, sent):
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"title": "t", "model": "anthropic/claude-opus-5-6", "effort": "low"})
+    assert s["effort"] == "low"
+    c.patch(f"/api/session/{s['id']}", {"effort": effort})
+    assert (c.get(f"/api/session/{s['id']}").get("effort") or "") == effort
+    rows = {m["ref"]: m for m in c.get("/api/model")["models"]}
+    assert rows["anthropic/claude-opus-5-6"]["efforts"] == list(CLAUDE_EFFORTS)
+
+
+def test_claude_code_is_started_with_the_effort_the_chat_picked(live, tmp_path, monkeypatch):
+    seen = tmp_path / "argv"
+    script = tmp_path / "bin" / "claude"
+    script.parent.mkdir()
+    script.write_text(f"""#!/usr/bin/env python3
+import json, sys
+open({str(seen)!r}, "a").write(json.dumps(sys.argv) + "\\n")
+sid = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else sys.argv[sys.argv.index("--session-id") + 1]
+print(json.dumps({{"type": "system", "subtype": "init", "session_id": sid, "apiKeySource": "ANTHROPIC_API_KEY"}}))
+print(json.dumps({{"type": "result", "subtype": "success", "usage": {{"input_tokens": 1, "output_tokens": 1}}, "total_cost_usd": 0}}))
+""")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{script.parent}{os.pathsep}{os.environ['PATH']}")
+    c = live.client(live.proj)
+    s = c.post("/api/session", {"model": "claude-code/opus", "agent": "train", "effort": "low"})
+    for effort in ("low", ""):  # the pick, then back to Claude Code's own default
+        c.patch(f"/api/session/{s['id']}", {"effort": effort})
+        c.post(f"/api/session/{s['id']}/prompt", {"text": "hi"})
+        c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    first, second = (json.loads(line) for line in seen.read_text().splitlines())
+    assert first[first.index("--effort") + 1] == "low" and "--effort" not in second

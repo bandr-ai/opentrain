@@ -87,7 +87,7 @@ class OpenAICompatProvider:
                                                                "parameters": t.schema}} for t in req.tools]
             body["tool_choice"] = "none" if req.tool_choice == "none" else "auto"
         if req.reasoning and req.model not in self.no_effort:
-            body["reasoning_effort"] = req.reasoning
+            body["reasoning_effort"] = "low" if req.reasoning == "minimal" else req.reasoning
         headers = dict(self.headers)
         if req.session:
             body["user"] = req.session

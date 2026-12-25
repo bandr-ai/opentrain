@@ -273,9 +273,10 @@ function AutoPill({ state, setOn, setMinutes }: {
 
 // ------------------------------------------------------------------ composer
 
-export function Composer({ onSend, model, setModel, redirect, waiting, onStop, placeholder, commands, autonomous,
+export function Composer({ onSend, model, setModel, effort, setEffort, redirect, waiting, onStop, placeholder, commands, autonomous,
   setAutonomous, autoMinutes, autoUntil, setAutoMinutes, auto }: {
   onSend: (t: string, files: SentFile[]) => Promise<void> | void; model: string; setModel: (m: string) => void;
+  effort?: string; setEffort?: (e: string) => void;
   /** Autonomous mode for this chat (or the next one): shown as a switch when `setAutonomous` is given. */
   autonomous?: boolean; setAutonomous?: (on: boolean) => void;
   /** How long autonomous mode works (minutes; null: until done), and when a running one ends (epoch seconds). */
@@ -476,7 +477,8 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
             setOn={setAutonomous} setMinutes={setAutoMinutes} />}
           <span className="grow" />
           <div className="send-actions">
-          <ModelPicker variant="quiet" named value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on" />
+          <ModelPicker variant="quiet" named value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on"
+            effort={effort} onEffort={setEffort} />
           {onStop && <button type="button" className="btn sm ghost" onClick={onStop} title="Stop the current turn">Stop</button>}
           <button type="button" className="btn primary sm" onClick={() => submitText(text)} disabled={(!text.trim() && !ready.length && !ncites) || sending || uploading}
             title={redirect ? "Stop the current turn and send this instead" : waiting ? "Send your answer" : "Send"}>

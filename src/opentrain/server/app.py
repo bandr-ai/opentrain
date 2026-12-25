@@ -618,7 +618,7 @@ async def create_session(request: web.Request):
     if approvals_in(b.get("metadata")) or allows_gated(perms or []):
         approver_only(request)
     s = p.create_session(title=b.get("title"), agent=agent, model=b.get("model"), parent_id=b.get("parent_id"),
-                         metadata=b.get("metadata"), folder=_directory(request))
+                         metadata=b.get("metadata"), folder=_directory(request), effort=_effort(b))
     if perms:
         s = p.store.update("session", s["id"], {"permissions": perms})
     return ok(s, 201)
@@ -634,12 +634,23 @@ async def get_session(request: web.Request):
     return ok({**p.session(sid), "spend": chat_summary(p, sid)})
 
 
+def _effort(b: dict[str, Any]) -> str:
+    """The effort a chat asks its model for: a short word, or "" for the provider's own. Whether the chat's model
+    takes it is settled when a turn runs, since the model can change."""
+    e = b.get("effort") or ""
+    if not isinstance(e, str) or len(e) > 20:
+        raise ApiError(400, "effort is a word such as low, medium or high")
+    return e
+
+
 @routes.patch("/api/session/{sid}")
 async def patch_session(request: web.Request):
     b = await body_of(request)
     p = project_of(request)
     p.session(request.match_info["sid"])
     allowed = {k: b[k] for k in ("title", "agent", "model", "metadata") if k in b}
+    if "effort" in b:
+        allowed["effort"] = _effort(b)  # "" goes back to the provider's own
     if approvals_in(allowed.get("metadata")):  # autonomous mode and --yes are the person's to turn on
         approver_only(request)
     return ok(p.store.update("session", request.match_info["sid"], allowed))

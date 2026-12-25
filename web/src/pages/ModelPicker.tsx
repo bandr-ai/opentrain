@@ -7,7 +7,10 @@ import { type Logo, maker, modelLogo, providerLogo } from "./providerLogos";
 // The model menu: a rail of where models run (Favourites, Claude Code, Codex, Cursor…) and that place's models,
 // each with its maker's logo and its full name; search runs across all of them.
 
-type ModelChoice = { value: string; label: string; provider?: string; context?: number; inp?: number; out?: number };
+type ModelChoice = {
+  value: string; label: string; provider?: string; context?: number; inp?: number; out?: number;
+  efforts?: string[]; effortDefault?: string;
+};
 export type ModelGroup = { id: string; label: string; options: ModelChoice[] };
 
 const ORDER = ["claude-code", "codex", "cursor", "anthropic", "openai", "fireworks", "openrouter", "together", "groq", "ollama", "lmstudio", "vllm"];
@@ -47,7 +50,8 @@ function modelGroups(models: ModelRow[], keep: string[], extra: ModelGroup[] = [
   const fromModels = ids.map((id) => ({
     id,
     label: providerLabel(id, by.get(id)![0].provider_name),
-    options: by.get(id)!.map((m) => ({ value: m.ref, label: prettyName(m), provider: m.provider, context: m.context, inp: m.input_price, out: m.output_price })),
+    options: by.get(id)!.map((m) => ({ value: m.ref, label: prettyName(m), provider: m.provider, context: m.context, inp: m.input_price, out: m.output_price,
+      efforts: m.efforts, effortDefault: m.effort_default })),
   }));
   return [...extra.filter((g) => g.options.length), ...fromModels];
 }
@@ -114,7 +118,8 @@ const SearchIcon = () => (
   <svg viewBox="0 0 16 16" aria-hidden="true" className="mp-search-icon"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
 );
 
-export function ModelPicker({ value, onChange, models, fallback = "", extra, variant = "field", customLabel, title, className, named }: {
+export function ModelPicker({ value, onChange, models, fallback = "", extra, variant = "field", customLabel, title, className, named,
+  effort, onEffort }: {
   value: string; onChange: (ref: string) => void; models: ModelRow[];
   /** The ref shown, and marked, while value is empty. */
   fallback?: string; extra?: ModelGroup[];
@@ -123,6 +128,9 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
   customLabel?: string; title?: string; className?: string;
   /** Named models only: no "…/default" rows, and a Favourites tab with a star on every row. */
   named?: boolean;
+  /** How hard the chosen model thinks ("" is its provider's own), picked in the same menu. Shown for a model that
+   *  has the setting; a level picked for another model counts as the default here. */
+  effort?: string; onEffort?: (e: string) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const pop = useRef<HTMLDivElement>(null);
@@ -145,11 +153,12 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
     return fav.length ? [{ id: "__fav", label: "★ Favourites", options: fav }, ...plain] : plain;
   }, [models, value, fallback, extra, named, favs]);
 
-  const place = () => {
+  const wide = !!onEffort;  // room for the effort column
+  const place = (wide: boolean) => {
     const el = trigger.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    const width = Math.min(460, window.innerWidth - 16);
+    const width = Math.min(wide ? 600 : 460, window.innerWidth - 16);
     // a trigger on the right half opens the menu toward the left, its right edge under the trigger's
     const start = r.left + r.width / 2 > window.innerWidth / 2 ? r.right - width : r.left;
     const left = Math.min(Math.max(8, start), window.innerWidth - width - 8);
@@ -163,12 +172,12 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
 
   useLayoutEffect(() => {
     if (!open) return;
-    place();
-    const on = () => place();
+    place(wide);
+    const on = () => place(wide);
     window.addEventListener("resize", on);
     window.addEventListener("scroll", on, true);
     return () => { window.removeEventListener("resize", on); window.removeEventListener("scroll", on, true); };
-  }, [open]);
+  }, [open, wide]);
 
   useEffect(() => {
     if (!open) return;
@@ -207,7 +216,12 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
   const hiClamped = count ? Math.min(hi, count - 1) : 0;
 
   const pickGroup = (id: string) => { setActive(id); setQuery(""); setHi(0); search.current?.focus(); };
-  const choose = (ref: string) => { onChange(ref); setOpen(false); trigger.current?.focus(); };
+  const close = () => { setOpen(false); trigger.current?.focus(); };
+  // a model with effort levels keeps the menu open, so its level is one more click in the same place
+  const choose = (ref: string) => {
+    onChange(ref);
+    if (!(onEffort && groups.some((g) => g.options.some((o) => o.value === ref && o.efforts?.length)))) close();
+  };
   const openMenu = () => {
     const g = groups.find((x) => x.options.some((o) => o.value === shown)) || groups[0];
     setActive(g?.id || "");
@@ -250,6 +264,8 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
   const current = groups.filter((g) => g.id !== "__fav").flatMap((g) => g.options.map((o) => ({ ...o, who: g.label }))).find((o) => o.value === shown);
   const triggerName = value === "__custom" && customLabel ? customLabel : current?.label || (value || "Choose a model");
   const triggerWho = value === "__custom" ? "" : current?.who || "";
+  const efforts = (onEffort && current?.efforts) || [];
+  const picked = efforts.includes(effort || "") ? effort! : "";
   const quiet = variant === "quiet";
   const shownProvider = models.find((m) => m.ref === shown)?.provider || "";
   const isFav = (ref: string) => favs.includes(ref);
@@ -263,6 +279,7 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
           {quiet && shownProvider && <Mark logo={modelLogo(triggerName, shownProvider)} letter={triggerWho || triggerName} />}
           {!quiet && triggerWho && <span className="mp-who">{triggerWho}</span>}
           <span className="mp-name">{triggerName}</span>
+          {picked && <span className="mp-effort-on">{effortName(picked)}</span>}
         </span>
         {variant === "field" && !value && fallback && current && <span className="mp-default">default</span>}
         <Chevron />
@@ -306,6 +323,7 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
                       <span className="mp-opt-name">{o.label}</span>
                       {o.who && <span className="mp-opt-who">{o.who}</span>}
                       <span className="mp-opt-end">
+                        {!!o.context && <span className="mp-opt-ctx" title={`Holds ${o.context.toLocaleString()} tokens`}>{contextSize(o.context)}</span>}
                         {named && <span role="button" tabIndex={-1} className={`mp-star${isFav(o.value) ? " on" : ""}`}
                           title={isFav(o.value) ? "Remove from favourites" : "Add to favourites"}
                           onClick={(e) => { e.stopPropagation(); toggleFav(o.value); }}><StarIcon on={isFav(o.value)} /></span>}
@@ -327,9 +345,30 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
             </div>
             <div className="mp-foot"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>↵</kbd> pick {named && <><StarIcon on={false} /> favourite</>}<span className="grow" /><kbd>esc</kbd></div>
           </div>
+          {efforts.length > 0 && (
+            <div className="mp-efforts" role="radiogroup" aria-label={`How hard ${triggerName} thinks`}>
+              <div className="mp-sec">Effort</div>
+              {["", ...efforts].map((e) => (
+                <button key={e} type="button" role="radio" aria-checked={e === picked} className={`mp-opt${e === picked ? " on" : ""}`}
+                  onClick={() => { onEffort!(e); close(); }}>
+                  <span className="mp-opt-name">{e ? effortName(e) : "Default"}</span>
+                  {!e && current?.effortDefault && <span className="mp-opt-who">{effortName(current.effortDefault)}</span>}
+                  <span className="mp-opt-end">{e === picked ? <Check /> : <span className="mp-check" />}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>,
         document.body,
       )}
     </div>
   );
 }
+
+/** How much a model holds, as people say it: 1M, 272k. */
+function contextSize(tokens: number): string {
+  return tokens >= 1_000_000 ? `${+(tokens / 1_000_000).toFixed(1)}M` : `${Math.round(tokens / 1000)}k`;
+}
+
+const EFFORT_NAMES: Record<string, string> = { xhigh: "Extra high" };
+const effortName = (e: string) => EFFORT_NAMES[e] || e.charAt(0).toUpperCase() + e.slice(1);
