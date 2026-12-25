@@ -126,7 +126,7 @@ def test_container_attempts_leave_model_time_and_tokens_unknown():
 
     tr = SimpleNamespace(task_id="t1", error="timed out", graded=True, passed=False, seconds=900.0, tokens_in=None,
                          tokens_out=None, cost_usd=None, trial_dir=None, example=lambda _: None,
-                         end_reason=lambda: "timed_out")
+                         end_reason=lambda: "timed_out", patch=lambda: None, context=lambda _: ("whole", []))
     a = trial_attempt(tr, "m", "docker")
     assert a.model_seconds is None and a.tokens_out is None and a.end_reason == "timed_out"
     tr.tokens_out = 0

@@ -98,8 +98,11 @@ def _calls(att: Attempt) -> list[tuple[str, Any, bool]]:
 
 
 def edited(att: Attempt) -> bool:
-    """It changed a file: a diff in the box, or (attempts made in a container keep no diff) an edit or write call."""
-    return bool((att.patch or "").strip()) or any(n in EDIT_TOOLS for n, _, _ in _calls(att))
+    """It changed a file, or may have (no diff was recorded and it ran shell commands): only an attempt known to have
+    changed nothing is not counted (``behavior.changed_files``)."""
+    from opentrain.recipes.data.behavior import changed_files
+
+    return changed_files(att) is not False
 
 
 def scaffold_tools(att: Attempt) -> set[str]:

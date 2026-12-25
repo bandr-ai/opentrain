@@ -38,6 +38,23 @@ says so here.
 - An agent's own `modal` commands stay with the account their job started on, and connecting Modal in Settings moves the
   SDK's calls to that account too, without a restart.
 
+### What really happened, and checks on what really runs
+- A container attempt keeps the diff it left, however the files were changed. "Made no edits" is only said when that
+  is known: an attempt that edited through the shell was reported as one that changed nothing.
+- An attempt whose agent ran out of context and summarised it is trained on as the conversations the model was really
+  sent, one per context window, each turn once. It was one long conversation the model never saw. `rl_update
+  summarised=skip` leaves such attempts out. One whose record does not say where it was cut trains nothing, and no
+  longer stops the update for the rest of its task; attempts with no record of it at all are counted and said.
+- Checking tasks is no longer reported as a model's score ("0/40 passed" when doing nothing was meant to fail).
+- `sample_run` in a container first runs each task's own controls there, once per task, and sets aside the ones that
+  fail, with why. `check_tasks=false` skips it.
+- The data review looks at what a step uses: an RL update's own attempts and settings, every round, or the `data` a
+  plan step names, instead of everything in the project. A training step is held back once so the verdict can come
+  first; the same call again goes ahead. A review is still never a refusal.
+- An update about a running job is dropped when the job has ended before the agent reads it.
+- For a model it picks itself, the agent searches what is out now and defaults to the newest that fits; the plan shows
+  each model's release date (`models` on a step).
+
 ### One Live view, no tabs
 - The Plan, Data, Metrics and Runs tabs are gone. Live shows what matters now in full (a plan to approve, what runs, or
   the newest of the data explained, a score, a result, a failure) and folds the rest to a line each, open in place.

@@ -52,11 +52,12 @@ def test_a_warning_wakes_the_chat_once(monkeypatch):
 
 
 def test_an_attempt_with_no_record_is_not_a_no_edit():
-    from opentrain.recipes.service import _edited, _known
+    from opentrain.recipes.data.behavior import changed_files
 
-    lost = types.SimpleNamespace(patch="", messages=[])
-    idle = types.SimpleNamespace(patch="", messages=[{"role": "assistant", "content": "done"}])
-    assert not _known(lost) and _known(idle) and not _edited(idle)
+    box = {"trial": "t", "where": "docker"}
+    lost = types.SimpleNamespace(patch="", messages=[], settings=box)
+    idle = types.SimpleNamespace(patch="", messages=[{"role": "assistant", "content": "done"}], settings=box)
+    assert changed_files(lost) is None and changed_files(idle) is False
 
 
 def test_a_model_name_no_request_can_reach_is_refused_before_a_job_starts(tmp_path):

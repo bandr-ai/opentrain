@@ -147,6 +147,12 @@ def ladder(live, monkeypatch):
     return SimpleNamespace(c=c, project=project, sid=sid, plan=plan)
 
 
+@pytest.fixture(autouse=True)
+def no_reviews(monkeypatch):
+    """The climb is under test here, not the data review that would hold its first call back (test_data_review)."""
+    monkeypatch.setattr("opentrain.kernel.review.minutes", lambda project: 0.0)
+
+
 def _call(c, tool, **inp):
     r = c.post("/api/outside/call", {"name": tool, "input": inp})
     assert not r["is_error"], r["output"]

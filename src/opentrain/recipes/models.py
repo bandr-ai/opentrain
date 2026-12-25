@@ -713,6 +713,16 @@ def _repo(model_id: str, timeout: float) -> dict[str, Any]:
     return out
 
 
+def published(ids: Any, timeout: float = 5) -> dict[str, str]:
+    """When each model's repo was made on the Hub (``YYYY-MM-DD``), for the ids the Hub knows, with any provider in
+    front of the id (``modal/org/name``) or tag after it dropped. Asked once per model, then cached."""
+    if _NO_HUB.get():
+        return {}
+    hub = {i: "/".join(str(i).split(":")[0].strip("/").split("/")[-2:]) for i in ids}
+    got = _each(lambda h: _repo(h, timeout)["created"][:10], {h for h in hub.values() if h.count("/") == 1}, timeout)
+    return {i: got[h] for i, h in hub.items() if got.get(h)}
+
+
 def _trace(rows: list[dict[str, Any]], built: set[tuple[str, str]], timeout: float = 5) -> None:
     """What a row's own tags leave out, read from the repos behind it (rows changed in place). A repo holding every
     one of an earlier repo's safetensors files (one that changed some layers shares the rest), an earlier repo of its
