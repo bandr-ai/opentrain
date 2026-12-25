@@ -81,7 +81,8 @@ class ClaudeCodeProvider:
         for m in runner.project.messages(sid):
             if m["role"] == "assistant" and m.get("agent") != "system" and m["parts"]:
                 answered = True
-            if m["role"] in ("user", "synthetic") and m["id"] not in seen and not m.get("answered_in_turn"):
+            # what came with a call's result was read by the engine that made the call: only a new one is told it
+            if m["role"] in ("user", "synthetic") and m["id"] not in seen and not (seen and m.get("answered_in_turn")):
                 text = "\n".join(p.get("text", "") for p in m["parts"] if p["type"] == "text")
                 new.append(f"<system-reminder>\n{text}\n</system-reminder>" if m["role"] == "synthetic" else text)
                 ids.append(m["id"])

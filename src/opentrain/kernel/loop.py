@@ -483,6 +483,8 @@ class Runner:
             return False
         if self._timed_root(sid):
             return self._timed_nudge(turn)
+        if self._held(sid):
+            return False  # a subagent of a run the person stopped
         autonomy.settle_waiting(self.project, sid)  # anything it is still waiting on is decided now
         if self._shipped(sid) or self._plan_done(sid):
             # the plan's steps are done: the run goes on while improvement work is open and there is room
@@ -591,6 +593,13 @@ class Runner:
             return root_session(self.project, sid) == sid and autonomy.deadline(self.project, sid) is not None
         except Exception:  # noqa: BLE001 - a reminder is a help, never a reason to fail a turn
             return False
+
+    def _held(self, sid: str) -> bool:
+        """The person stopped the timed run this chat belongs to: its own chat, or a subagent of it."""
+        from opentrain.kernel.plan import root_session
+
+        root = root_session(self.project, sid)
+        return bool((self.project.session(root).get("metadata") or {}).get("auto_held")) and self._timed_root(root)
 
     def _timed_nudge(self, turn: Turn) -> bool:
         """Autonomous mode with a time limit: until it is up, push the agent on even past finished work (check it,
@@ -1291,7 +1300,7 @@ class Runner:
             if not self._timed_root(sid):  # a timed run waits for nobody: the watch wakes it after a pause
                 self._note_once(sid, idle_limit.stalled_note(idle))
             return
-        elif not job_news and self._timed_root(sid) and (self.project.session(sid).get("metadata") or {}).get("auto_held"):
+        elif not job_news and self._held(sid):
             return  # the person stopped the run: a warning or a reminder is kept for the next turn, and starts none
         before = self._progress_mark(sid)
         try:
@@ -1652,6 +1661,10 @@ class Runner:
         """What the person wrote during this turn and the agent has not had yet, as one quoted line; those
         messages are marked as handed over (an agent provider must not get them again as a new prompt)."""
         items = self.heard.pop(sid, None) or []
+        for i in self._pending(sid, "steer"):  # written while the engine was still starting, with no call to hear it
+            if not i.get("synthetic"):
+                self._deliver([i])
+                items.append((i["text"], (self.store.get("inbox", i["id"]) or {}).get("message_id")))
         for _, mid in items:
             if mid:
                 self.store.update("message", mid, {"answered_in_turn": True})

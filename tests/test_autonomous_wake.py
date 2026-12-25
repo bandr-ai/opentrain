@@ -747,6 +747,37 @@ def test_a_warning_after_the_persons_stop_starts_no_turn(live, monkeypatch):
     assert len(said) == n and _synthetic(c, sid)[-1] == "The GPU is idle."  # read with the next turn
 
 
+def test_the_persons_stop_holds_the_runs_subagents_too(live, monkeypatch):
+    """A job a subagent started reports to the subagent's chat: after Stop its warning started a turn there, and its
+    result a turn that was then pushed to carry on with the plan's paid steps."""
+    said = []
+
+    async def run_turn(runner, turn, agent, ref):
+        said.append(turn.session_id)
+        m = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "agent": "train",
+                                            "finish": "stop", "time": {"created": time.time()}})
+        turn.message_id = m["id"]
+        runner.store.create("part", {"session_id": turn.session_id, "message_id": m["id"], "type": "text",
+                                     "text": "Should I start the paid run?", "time": {"created": time.time()}})
+
+    c, s = _session(live, "w75", [], **_timed())
+    _agent_engine(monkeypatch, run_turn)
+    p = live.hub.project(live.proj)
+    runner = p.services["runner"]
+    sub = p.store.create("session", {"parent_id": s["id"], "agent": "train", "model": s["model"], "metadata": {}})["id"]
+
+    def tell(text, **k):
+        n = len(said)
+        runner.prompt(sub, text, delivery="queue", synthetic=True, **k)
+        c.post(f"/api/session/{sub}/wait", {"timeout": 20})
+        return said[n:]
+
+    assert len(tell("Job a succeeded.", job_news=True)) > 1  # the run goes on: its subagent is pushed as well
+    c.post(f"/api/session/{s['id']}/interrupt", {"stop_subagents": True})
+    assert tell("The GPU is idle.") == []
+    assert tell("Job b succeeded.", job_news=True) == [sub]  # handed over in one turn, and no push after it
+
+
 def test_a_restart_during_the_final_report_asks_for_it_again(live, monkeypatch):
     """The request was already handed over and the mode already off, so nothing woke the chat after the restart."""
     c, s = _session(live, "w61", [], **_timed())

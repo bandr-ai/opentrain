@@ -481,6 +481,28 @@ def test_a_caller_that_hung_up_before_its_result_did_not_have_the_news(live, mon
                     and not i.get("unread") and not i.get("in_call")], 2)
 
 
+def test_what_the_person_wrote_while_the_engine_was_starting_comes_with_its_first_call(live, monkeypatch):
+    """It waited for the turn's end, yet counted as news: every `jobs wait` of that turn returned at once for it."""
+    from opentrain.kernel import engines
+
+    real = engines.get
+    monkeypatch.setattr(engines, "get", lambda ref: _Holds() if ref == "fake/holds" else real(ref))
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "fake/holds", "agent": "train"})["id"]
+    runner = live.hub.project(live.proj).services["runner"]
+    c.post(f"/api/session/{sid}/prompt", {"text": "go"})
+    _until(lambda: (t := runner.turns.get(sid)) and t.message_id)
+    c.post(f"/api/session/{sid}/prompt", {"text": "use the small model"})  # no process and no call yet
+    assert runner.has_news(sid)
+    call = {"name": "shell", "input": {"command": "echo hi"}}
+    first = c.post(f"/api/session/{sid}/tool-call", {**call, "call_id": "c1"})
+    assert "use the small model" in json.dumps(first) and not runner.has_news(sid)
+    assert "use the small model" not in json.dumps(c.post(f"/api/session/{sid}/tool-call", {**call, "call_id": "c2"}))
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    wrote = [m for m in c.get(f"/api/session/{sid}/message") if m["role"] == "user"]
+    assert len(wrote) == 2 and wrote[1]["answered_in_turn"]
+
+
 def test_waiting_on_a_job_ends_when_the_chat_has_news(env):
     from opentrain.kernel.tools.train import job_wait
 

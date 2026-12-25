@@ -103,3 +103,20 @@ say(type="result", subtype="success", usage={{}}, total_cost_usd=0.1, result="Th
         c.post(f"/api/session/{sid}/wait", {"timeout": 20})
     said = [json.loads(x)["prompt"] for x in log.read_text().splitlines()][-2:]
     assert said[0].startswith("- use the small model") and said[1].startswith("well?")
+
+
+def test_an_engine_new_to_the_chat_is_given_the_news_that_came_with_an_earlier_ones_call(live):
+    """News handed over inside a call is in no message an engine is given: a new thread never heard the job failed."""
+    from opentrain.kernel.engines.claude_code import ClaudeCodeProvider
+
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "scripted/x", "agent": "train"})["id"]
+    p = live.hub.project(live.proj)
+    runner = p.services["runner"]
+    for role, text, more in (("user", "train a router", {}), ("synthetic", "Job j1 failed: OOM", {"answered_in_turn": True})):
+        m = p.store.create("message", {"session_id": sid, "role": role, "time": {"created": 1.0}, **more})
+        p.store.create("part", {"session_id": sid, "message_id": m["id"], "type": "text", "text": text})
+    engine = ClaudeCodeProvider("opus")
+    prompt, ids = engine._prompt(runner, sid, set())
+    assert "train a router" in prompt and "Job j1 failed: OOM" in prompt and len(ids) == 2
+    assert "OOM" not in engine._prompt(runner, sid, {ids[0]})[0]  # the engine whose call carried it had it
