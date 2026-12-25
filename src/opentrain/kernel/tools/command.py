@@ -32,7 +32,7 @@ from opentrain.kernel.jobs import JobCancelled, JobContext
 from opentrain.kernel.tool import ToolContext, ToolError, ToolResult
 from opentrain.serve.gpus import MODAL_APP_REF as _MODAL_APP
 from opentrain.serve.gpus import ModalWatch
-from opentrain.serve.modal_account import active, using
+from opentrain.serve.modal_account import active, shell_env, using
 
 TAIL = 15  # log lines handed to the agent when the job ends
 REMOTE_POLL = 60.0  # seconds between looks at what a detached launch left running on the provider
@@ -294,7 +294,7 @@ def cancel_remote(cancel_command: str | None, cwd: Path, log: Callable[[str], No
 
     try:
         r = subprocess.run(wrap(["bash", "-lc", cancel_command]), cwd=str(cwd), timeout=120, capture_output=True,
-                           text=True)
+                           text=True, env=shell_env())
         if r.returncode != 0:
             log(f"cancel_command exited {r.returncode}: {(r.stdout + r.stderr).strip()[-300:]}; the provider's "
                 "resources may still be running")
@@ -313,7 +313,8 @@ def read_cost(command: str, cwd: Path) -> float | None:
     from opentrain.kernel.sandbox import wrap
 
     try:
-        r = subprocess.run(wrap(["bash", "-lc", command]), cwd=str(cwd), capture_output=True, text=True, timeout=60)
+        r = subprocess.run(wrap(["bash", "-lc", command]), cwd=str(cwd), capture_output=True, text=True, timeout=60,
+                           env=shell_env())
     except (OSError, subprocess.SubprocessError):
         return None
     nums = _DOLLARS.findall((r.stdout or "").replace(",", "").replace("$", ""))
@@ -530,7 +531,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     kspec: dict[str, Any] | None = None
     entry = command
     found: list[dict[str, Any]] = []
-    account: str | None = None  # the Modal profile the job is launched on, and stays with
+    # the Modal profile the job is launched on, and stays with: its own command's `modal` calls too
+    account = None if (env or {}).get("MODAL_TOKEN_ID") else (env or {}).get("MODAL_PROFILE") or active()
     if managed:
         if not command or attach_pid:
             raise ToolError("gpu, image, pip and apt run a command (your entry point, e.g. `python train.py`) on "
@@ -543,8 +545,6 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                                                    parent, secrets, usd_per_hour, cost_usd, expected_minutes,
                                                    timeout_minutes, kspec)
         output_dir = output_dir or f"{mj.REMOTE_ROOT}/{key}"  # a path in the container, on the volume
-        if not (env or {}).get("MODAL_TOKEN_ID"):
-            account = (env or {}).get("MODAL_PROFILE") or active()
         cancel_command = cancel_command or mj.stop_command(key, account)  # the detached app is stopped on Modal by name
     cwd, log_file = command_checks(ctx, command, workdir, cost_usd, usd_per_hour, progress_regex, log_path,
                                    cancel_command, cost_command, expected_minutes, attach_pid)
@@ -580,7 +580,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         # Modal apps the command starts, whatever their name: listed in `gpus`, billed to this job when its own
         # output names them (or no other job ran when they appeared)
         watch = ModalWatch(job.job_id, str(ctx.project.state), usd_per_hour, job.log,
-                           on_claim=lambda apps: job.note(modal_apps=apps, modal_profile=account or active())).start() if command else None
+                           on_claim=lambda apps: job.note(modal_apps=apps)).start() if command else None
         prog = _Progress(job, cwd, progress_regex, progress_files, total, watch.line if watch is not None else None) \
             .follow(own_progress=bool(progress_regex or progress_files), usd_per_hour=usd_per_hour)
         billed: list[float] = []  # the latest real cost cost_command reported
@@ -1256,7 +1256,8 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
     holding = leaves_remote(j.get("command")) and bool(j.get("cancel_command"))
     if not alive and not holding and kept_exit(j.get("out_path")) is None:  # it ended while the server was down: booked when it is marked failed
         try:  # what the provider says of the apps its output named: a fact on the failed job
-            st = remote_state(j.get("command"), jobs.logs(j["id"], 400), j.get("modal_apps") or ())
+            with using(j.get("modal_profile")):
+                st = remote_state(j.get("command"), jobs.logs(j["id"], 400), j.get("modal_apps") or ())
         except Exception:  # noqa: BLE001 - the job is marked failed either way
             st = None
         if st:
@@ -1375,7 +1376,8 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
 
     out_dir = Path(j["outputs"]) if j.get("outputs") else workdir / ".no-outputs"
     jobs.start_local(j.get("session_id"), "command", j.get("title") or "command",
-                     _keeps_written(work, project, out_dir, j.get("output_dir"), workdir, in_workdir=True),
+                     _keeps_written(_on_account(work, j.get("modal_profile")), project, out_dir, j.get("output_dir"),
+                                    workdir, in_workdir=True),
                      summarize=summary, job_id=j["id"])
     return True
 

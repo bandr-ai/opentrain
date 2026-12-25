@@ -15,6 +15,11 @@ says so here.
   adapter. Before, a switch while it trained sent the stop to an account without that app, and the GPU billed on.
 - A job is billed from the account it ran in. Another account's bill does not list it, which read as a bill of $0. When
   its profile is gone, it keeps its estimate.
+- When a job's profile is no longer on this machine, Modal is not asked about it: another account answers "no such app",
+  which read as stopped, and as a released GPU. The job says it could not be asked, and stays listed.
+- `opentrain gpus` and the check for leftover GPUs look in every account an app was started in.
+- An agent's own `modal` commands stay with the account their job started on, and connecting Modal in Settings moves the
+  SDK's calls to that account too, without a restart.
 
 ### One Live view, no tabs
 - The Plan, Data, Metrics and Runs tabs are gone. Live shows what matters now in full (a plan to approve, what runs, or

@@ -1058,12 +1058,13 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0, launch:
         return True
 
     from opentrain.serve.gpus import release_record, remember
+    from opentrain.serve.modal_account import sdk
 
     # Every way out of here stops the app: the stream ending, an error, a cancel, the worker being told to
     # stop (SIGTERM). Only a lost stream hands over to _follow, and the app is stopped when that ends too.
     try:
         try:
-            with modal.enable_output(), mod.app.run(detach=True):
+            with modal.enable_output(), mod.app.run(detach=True, **sdk()):
                 st["app"] = mod.app.app_id
                 remember("modal", "training", st["app"], name="opentrain-train", job_id=jid,
                          state_dir=str(store.root.parent), usd_per_hour=round(st["per_s"] * 3600, 2))
@@ -2079,13 +2080,14 @@ def batch_generate(spec: dict[str, Any], conversations: list[list[dict[str, str]
     if not ok:
         raise ModalError(f"Modal is not set up: {why}")
     from opentrain.serve.gpus import forget, remember
+    from opentrain.serve.modal_account import sdk
 
     gpus = eval_gpus(spec["base"], len(conversations), int(spec.get("max_tokens") or 2048), spec.get("gpus"))
     if gpu_count(gpus) > 1:  # loaded as the server would be: split over the GPUs it needs
         spec = {**spec, "tensor_parallel": gpu_count(gpus)}
     limit = min(24 * 3600, -(-int(timeout_s) // 1800) * 1800)  # whole half hours: the image carries it, keep few
     mod = load_app(OT_MODAL_MODE="eval", OT_EVAL_GPU=json.dumps(gpus), OT_EVAL_TIMEOUT_S=str(limit))
-    with mod.app.run():
+    with mod.app.run(**sdk()):
         app_id = mod.app.app_id
         remember("modal", "eval", app_id, name="opentrain-eval", usd_per_hour=round(rate(gpus) * 3600, 2))
         try:
@@ -2103,8 +2105,10 @@ def average_adapters(jobs: list[str], name: str) -> dict[str, Any]:
     ok, why = configured()
     if not ok:
         raise ModalError(f"Modal is not set up: {why}")
+    from opentrain.serve.modal_account import sdk
+
     mod = load_app(OT_MODAL_MODE="train")
-    with mod.app.run():
+    with mod.app.run(**sdk()):
         return mod.average_adapters.remote(jobs, name, RUNTIME_MAX_RANK)
 
 

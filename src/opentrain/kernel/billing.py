@@ -45,10 +45,8 @@ def _modal_report(account: str | None, **kw: Any) -> Any:
     """Modal's billing report of one account (a profile; None: the one active now)."""
     from modal.billing import workspace_billing_report
 
-    from opentrain.serve.modal_account import reachable, sdk, using
+    from opentrain.serve.modal_account import sdk, using
 
-    if not reachable(account):
-        raise RuntimeError(f"the Modal profile {account} cannot be used now")  # another account's bill has no such app
     with using(account):
         return workspace_billing_report(**kw, **sdk())
 
@@ -56,10 +54,8 @@ def _modal_report(account: str | None, **kw: Any) -> Any:
 def _listed(account: str | None) -> list[dict[str, Any]] | None:
     """The apps of one Modal account, or None when it cannot be asked."""
     from opentrain.serve.gpus import _modal_apps
-    from opentrain.serve.modal_account import reachable, using
+    from opentrain.serve.modal_account import using
 
-    if not reachable(account):
-        return None
     with using(account):
         return _modal_apps()
 
