@@ -593,7 +593,10 @@ class Jobs:
                     return
                 used.add(app)
                 j = self.store.get("job", job["id"]) or {}
+                from opentrain.serve.modal_account import active
+
                 self.store.update("job", job["id"], {"serving_apps": sorted(used),
+                                                     **({} if j.get("modal_profile") else {"modal_profile": active()}),
                                                      **({} if j.get("serving_app") else {"serving_app": app})})
 
         def work() -> None:

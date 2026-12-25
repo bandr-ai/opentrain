@@ -136,11 +136,14 @@ def modal_env() -> str:
 
 def remember(provider: str, kind: str, rid: str, **info: Any) -> None:
     """Record that OpenTrain started ``rid`` (before anything can go wrong with it). A Modal app keeps the
-    environment it was started in: a server running with another one must still list and stop it there."""
+    environment and the profile it was started in: a server running with others must still list and stop it there."""
     if not rid:
         return
     if provider == "modal":
+        from opentrain.serve.modal_account import current
+
         info.setdefault("environment", modal_env())
+        info.setdefault("modal_profile", current())
     with locked(_path()):
         d = registry()
         d[rid] = {"provider": provider, "kind": kind, "since": time.time(), **info}
@@ -151,6 +154,14 @@ def _env_of(app: str) -> str | None:
     """The Modal environment an app was started in, from its registry entry (None: not recorded)."""
     entry = registry().get(app) or {}
     return entry.get("environment") if entry.get("provider") == "modal" else None
+
+
+def _in_account_of(app: str) -> contextlib.AbstractContextManager[None]:
+    """Modal calls about an app go to the account it was started in: the caller's (``using``), else its registry
+    entry's. Another account has no such app, which reads as stopped."""
+    from opentrain.serve.modal_account import pinned, using
+
+    return using(pinned() or (registry().get(app) or {}).get("modal_profile"))
 
 
 def _modal(args: list[str], environment: str | None, timeout: float) -> subprocess.CompletedProcess:
@@ -339,7 +350,8 @@ def modal_stop(app_id: str, *, environment: str | None = None, retries: int = 2)
     last = ""
     for attempt in range(retries + 1):
         try:
-            p = _modal(["app", "stop", "-y", app_id], env, 120)
+            with _in_account_of(app_id):
+                p = _modal(["app", "stop", "-y", app_id], env, 120)
         except (OSError, subprocess.TimeoutExpired) as exc:
             last = f"{type(exc).__name__}: {exc}"
         else:
@@ -415,7 +427,8 @@ def modal_gone(app_id: str, timeout: float = 30.0, environment: str | None = Non
     env = environment if environment is not None else _env_of(app_id)
     deadline = time.time() + timeout
     while True:
-        apps = _modal_apps(env) if env not in (None, modal_env()) else _modal_apps()
+        with _in_account_of(app_id):
+            apps = _modal_apps(env) if env not in (None, modal_env()) else _modal_apps()
         if apps is None:
             return None
         app = next((a for a in apps if a.get("app_id") == app_id or a.get("description") == app_id), None)
@@ -536,6 +549,8 @@ def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -
     already released is not stopped twice."""
     if (job.get("release") or {}).get("state") == "released":
         return job["release"]
+    from opentrain.serve.modal_account import using
+
     lines, ok_all, confirmed_all, held = [], True, True, False
     targets = []
     if job.get("modal_app"):
@@ -544,10 +559,11 @@ def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -
         targets.append((job["pod"], runpod_terminate))
     for rid, stop_fn in targets:
         held = True
-        ok, msg = stop_fn(rid)
-        confirmed = ok
-        if ok and stop_fn is modal_stop:
-            ok, msg, confirmed = confirm_modal_stopped(rid, msg)
+        with using(job.get("modal_profile")):  # another account has no such app, and the GPU would bill on
+            ok, msg = stop_fn(rid)
+            confirmed = ok
+            if ok and stop_fn is modal_stop:
+                ok, msg, confirmed = confirm_modal_stopped(rid, msg)
         lines.append(msg)
         ok_all &= ok
         confirmed_all &= confirmed
@@ -751,6 +767,8 @@ def _local_items(procs: list[tuple[int, str]]) -> list[Running]:
 
 def inventory(*, providers: tuple[str, ...] = ("modal", "runpod", "local")) -> tuple[list[Running], list[str]]:
     """What is running now, and a note per provider that could not be asked (offline, not connected)."""
+    from opentrain.serve.modal_account import active, using
+
     reg = registry()
     items: list[Running] = []
     notes: list[str] = []
@@ -762,23 +780,31 @@ def inventory(*, providers: tuple[str, ...] = ("modal", "runpod", "local")) -> t
             unasked.add("modal")
         else:
             items += _modal_items(apps, reg)
-            # apps started in another Modal environment (the server ran with another MODAL_ENVIRONMENT then) are
-            # listed there: missing from this one's listing is no sign they stopped
-            here = modal_env()
-            for env in sorted({e.get("environment") for e in reg.values() if e.get("provider") == "modal"
-                               and e.get("environment") not in (None, here)}):
-                more = _modal_apps(env)
+            # apps started in another Modal environment or account (the server ran with another MODAL_ENVIRONMENT, the
+            # profile was switched) are listed there: missing from this one's listing is no sign they stopped
+            here = (active(), modal_env())
+
+            def place(e: dict[str, Any]) -> tuple[str | None, str]:
+                env = e.get("environment")
+                return e.get("modal_profile") or here[0], here[1] if env is None else env
+
+            for at in sorted({place(e) for e in reg.values() if e.get("provider") == "modal"} - {here}, key=str):
+                account, env = at
+                with using(account):
+                    more = _modal_apps(env)
+                where = f"environment {env or 'default'}" + (f", profile {account}" if account != here[0] else "")
                 if more is None:  # the note keeps reconcile from forgetting them; they show as unknown
-                    notes.append(f"modal (environment {env or 'default'}): the listing failed")
+                    notes.append(f"modal ({where}): the listing failed")
                     items += [Running("modal", e.get("kind", "?"), rid, e.get("name", rid), "unknown",
                                       usd_per_hour=e.get("usd_per_hour"), job_id=e.get("job_id"), tracked=True,
-                                      detail=f"started by OpenTrain in Modal environment {env or 'default'}, which "
+                                      detail=f"started by OpenTrain in Modal {where}, which "
                                              "could not be asked just now", extra={"environment": env})
-                              for rid, e in reg.items() if e.get("provider") == "modal" and e.get("environment") == env]
+                              for rid, e in reg.items() if e.get("provider") == "modal" and place(e) == at]
                     continue
                 for it in _modal_items(more, reg):
                     it.extra["environment"] = env
-                    items.append(it)
+                    if it.tracked or account == here[0]:  # in another account, only what OpenTrain started here
+                        items.append(it)
     if "runpod" in providers:
         pods = _runpod_pods()
         if pods is None:

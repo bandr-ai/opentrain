@@ -34,10 +34,12 @@ def _profiles() -> dict[str, dict[str, Any]]:
 
 def active() -> str | None:
     """The profile a Modal command started now would use; None when a token in the environment decides (Modal puts it
-    before any profile) or no profile is active."""
+    before any profile) or there is no profile."""
     if os.environ.get("MODAL_TOKEN_ID"):
         return None
-    return os.environ.get("MODAL_PROFILE") or next((k for k, v in _profiles().items() if v.get("active") is True), None)
+    known = _profiles()
+    return os.environ.get("MODAL_PROFILE") or next((k for k, v in known.items() if v.get("active") is True),
+                                                   "default" if "default" in known else None)
 
 
 @contextmanager
@@ -50,29 +52,60 @@ def using(profile: str | None) -> Iterator[None]:
         _pinned.reset(token)
 
 
+def pinned() -> str | None:
+    """The profile in ``using``, None outside it."""
+    return _pinned.get()
+
+
+def current() -> str | None:
+    """The profile a call made here goes to: the one in ``using``, else the active one."""
+    return _pinned.get() or active()
+
+
+class AccountGone(OSError):
+    """The profile in ``using`` is no longer on this machine. Modal is not asked at all: another account answers "no such
+    app", which would read as stopped, released or free. An ``OSError``, as when Modal cannot be reached."""
+
+
 def _pin() -> str | None:
-    """The profile in ``using``, while it can still be used: not one removed since, nor one a token overrides."""
+    """The profile in ``using``; a token put in the environment later does not replace it."""
     name = _pinned.get()
-    return name if name and not os.environ.get("MODAL_TOKEN_ID") and name in _profiles() else None
+    if name and name not in _profiles():
+        raise AccountGone(f"the Modal profile {name}, which this ran on, is not in ~/.modal.toml any more")
+    return name
 
 
 def cli_env(env: dict[str, str] | None = None) -> dict[str, str] | None:
     """``env`` (None: this process's) for a ``modal`` command, naming the profile in ``using``."""
     name = _pin()
-    return {**(os.environ if env is None else env), "MODAL_PROFILE": name} if name else env
+    if not name:
+        return env
+    kept = {k: v for k, v in (os.environ if env is None else env).items()
+            if k not in ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")}  # Modal puts them before the profile
+    return {**kept, "MODAL_PROFILE": name}
+
+
+def shell_env() -> dict[str, str] | None:
+    """``cli_env`` for a command of the agent's, which may call ``modal`` or another provider: it still runs when the
+    profile is gone."""
+    try:
+        return cli_env()
+    except AccountGone:
+        return None
 
 
 def sdk() -> dict[str, Any]:
-    """``client=...`` for a Modal SDK lookup, when the account wanted is not the one the SDK read when it was imported;
-    else nothing, and the SDK's own client serves."""
+    """``client=...`` for a Modal SDK call, signed in to the account it is for. Named each time: the SDK's own client
+    keeps the account of its first call. Nothing when no token is found here, and the SDK says so itself."""
     import modal
 
-    want = _profiles().get(_pin() or active() or "") or {}
-    tid, secret = want.get("token_id"), want.get("token_secret")
-    try:
-        if not tid or not secret or modal.config.config.get("token_id") == tid:
-            return {}
-    except AttributeError:
+    name = _pin()
+    if not name and os.environ.get("MODAL_TOKEN_ID"):
+        tid, secret = os.environ["MODAL_TOKEN_ID"], os.environ.get("MODAL_TOKEN_SECRET")
+    else:
+        found = _profiles().get(name or active() or "") or {}
+        tid, secret = found.get("token_id"), found.get("token_secret")
+    if not tid or not secret or not hasattr(modal, "Client"):
         return {}
     with _lock:
         if (tid, secret) not in _clients:
