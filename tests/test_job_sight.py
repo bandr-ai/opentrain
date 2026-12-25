@@ -205,11 +205,14 @@ def test_the_app_s_first_lines_are_kept_when_its_log_was_never_read(env, monkeyp
     assert env.jobs.logs(jid).count(died) == 1, env.jobs.logs(jid)
 
 
-@pytest.mark.parametrize("app,state", [("stopped", "stopped"), ("ephemeral (detached)", "running"), (None, "running")])
+@pytest.mark.parametrize("app,state", [("stopped", "stopped"), ("ephemeral (detached)", "running"), (None, "running"),
+                                       ("not listed", "running")])
 def test_an_app_stopped_from_outside_ends_its_job(monkeypatch, app, state):
-    """Its call may read "not returned" for good: Modal's app list then says so (None: it could not be asked)."""
+    """Its call may read "not returned" for good: Modal's app list then says so. None: the list could not be asked. An app
+    it does not hold may run in another environment: its GPU bills, so its job is not ended."""
     monkeypatch.setattr(remote, "call_state", lambda fc: remote.Seen("running", said="not returned"))
-    monkeypatch.setattr(mj, "apps_of", lambda key, ids: app and [{"app_id": "ap-1", "state": app}])
+    monkeypatch.setattr(mj, "apps_of", lambda key, ids: app and [
+        {"app_id": "ap-1", "state": app}][:app != "not listed"])
     assert remote.ModalJob("k1").state({"app_id": "ap-1", "function_call_id": "fc-1"}).state == state
 
 
