@@ -1,6 +1,8 @@
 // The OpenTrain server's HTTP API and its live event stream. The browser is signed in by a
 // one-time pairing link (`opentrain web`), which sets a cookie; every call is same-origin.
 
+import { currentDirectory, onMove } from "./place";
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -9,30 +11,14 @@ export class ApiError extends Error {
   }
 }
 
-// ------------------------------------------------------------------ which project this tab is on
-//
-// `opentrain web` opens `/?directory=<project>`. The tab keeps that project for its whole life and names it
-// on every call, so two tabs on two projects never cross (the server's cookie only remembers the last one).
-
-function readDirectory(): string | null {
-  const fromUrl = new URLSearchParams(window.location.search).get("directory");
-  try {
-    if (fromUrl) sessionStorage.setItem("ot.directory", fromUrl);
-    return fromUrl || sessionStorage.getItem("ot.directory");
-  } catch {
-    return fromUrl;
-  }
-}
-
-export const directory = readDirectory();
-
 /** A server URL for this tab's project: for links, frames and the event stream, which cannot send headers. */
 export function withDir(url: string): string {
+  const directory = currentDirectory();
   if (!directory) return url;
   return `${url}${url.includes("?") ? "&" : "?"}directory=${encodeURIComponent(directory)}`;
 }
 
-async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function call<T>(directory: string | null, method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = body === undefined ? {} : { "Content-Type": "application/json" };
   // URL-encoded: a header must be ASCII, and a project path may not be (the server decodes it)
   if (directory) headers["X-OpenTrain-Directory"] = encodeURIComponent(directory);
@@ -57,12 +43,23 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   return data as T;
 }
 
-export const api = {
-  get: <T,>(p: string, opts?: { signal?: AbortSignal }) => call<T>("GET", p, undefined, opts?.signal),
-  post: <T,>(p: string, b: unknown = {}) => call<T>("POST", p, b),
-  patch: <T,>(p: string, b: unknown) => call<T>("PATCH", p, b),
-  del: <T,>(p: string) => call<T>("DELETE", p),
-};
+const client = (directory: () => string | null) => ({
+  get: <T,>(p: string, opts?: { signal?: AbortSignal }) => call<T>(directory(), "GET", p, undefined, opts?.signal),
+  post: <T,>(p: string, b: unknown = {}) => call<T>(directory(), "POST", p, b),
+  patch: <T,>(p: string, b: unknown) => call<T>(directory(), "PATCH", p, b),
+  del: <T,>(p: string) => call<T>(directory(), "DELETE", p),
+});
+export type Api = ReturnType<typeof client>;
+
+/** Calls on the project this tab is on. */
+export const api = client(currentDirectory);
+
+/** Calls on one project, whichever the tab is on by the time they are made. Anything that makes a call, waits and
+ *  makes another starts with `apiAt()`: the person may open another project meanwhile, and the second call still
+ *  belongs to the first one's project. */
+export function apiAt(directory = currentDirectory()): Api {
+  return client(() => directory);
+}
 
 // ------------------------------------------------------------------ types
 
@@ -460,11 +457,13 @@ type GridCell = { passed: boolean; score: number; error?: string | null; answer?
 type GridRow = { id: string; cells: Record<string, GridCell>; disagree: boolean; prompt?: string; reference?: string | null };
 export type Grid = { dataset: string; columns: ScoreRow[]; rows: GridRow[]; revealed: boolean };
 
-export type ServerEvent = { type: string; data: any; time: number; seq?: number };
+/** `elsewhere`: something changed in a project this tab is not on (only that it did, never what). */
+export type ServerEvent = { type: string; data: any; time: number; seq?: number; elsewhere?: boolean };
 type Listener = (e: ServerEvent) => void;
 
 class EventHub {
   private listeners = new Set<Listener>();
+  private everywhere = new Set<Listener>();
   private source: EventSource | null = null;
   connected = false;
   private connListeners = new Set<(c: boolean) => void>();
@@ -474,7 +473,7 @@ class EventHub {
   start() {
     if (this.source) return;
     const open = () => {
-      const es = new EventSource(withDir("/api/event"), { withCredentials: true });
+      const es = new EventSource(withDir("/api/event?others=1"), { withCredentials: true });
       this.source = es;
       this.lastSeen = Date.now();
       es.onopen = () => { this.lastSeen = Date.now(); this.setConnected(true); };
@@ -501,6 +500,7 @@ class EventHub {
     };
     setInterval(() => { if (this.source && Date.now() - this.lastSeen > 40000) reopen(); }, 5000);
     window.addEventListener("online", () => reopen());
+    onMove(reopen);
     open();
   }
 
@@ -514,15 +514,23 @@ class EventHub {
     this.lastSeen = Date.now();
     try {
       const e = JSON.parse(raw) as ServerEvent;
-      this.listeners.forEach((l) => l(e));
+      this.everywhere.forEach((l) => l(e));
+      if (!e.elsewhere) this.listeners.forEach((l) => l(e));
     } catch {
       /* heartbeat or junk */
     }
   }
 
+  /** This project's events. */
   on(l: Listener) {
     this.listeners.add(l);
     return () => void this.listeners.delete(l);
+  }
+
+  /** Every project's: the other ones' only say that something changed there (`elsewhere`). */
+  onAny(l: Listener) {
+    this.everywhere.add(l);
+    return () => void this.everywhere.delete(l);
   }
 
   onConnection(l: (c: boolean) => void) {

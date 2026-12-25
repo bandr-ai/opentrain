@@ -1,7 +1,8 @@
 import { displayTitle } from "./names";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, events, Job, Message, Session } from "../api";
-import { go, useApp } from "../App";
+import { api, apiAt, ApiError, events, Job, Message, Session } from "../api";
+import { useApp } from "../App";
+import { go, stillHere } from "../place";
 import { toastError } from "../ui";
 import { useResource } from "../useResource";
 import { artifactIdOf, PendingDecision } from "./Artifacts";
@@ -168,18 +169,19 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
 
   const onSend = async (text: string, files: SentFile[] = []) => {
     let id = sid;
+    const here = apiAt(), still = stillHere();
     if (!id) {
-      const s = await api.post<Session>("/api/session", {
+      const s = await here.post<Session>("/api/session", {
         ...(model ? { model } : {}),
         ...(autoDefault ? { metadata: { autonomous: true, ...(minutesDefault ? { auto_minutes: minutesDefault } : {}) } } : {}),
       });
       id = s.id;
-      setSid(id);
+      if (still()) setSid(id);
     } else if (model && model !== session?.model) {
-      await api.patch(`/api/session/${id}`, { model });
+      await here.patch(`/api/session/${id}`, { model });
     }
     stick.current = true;
-    await send(id, text, commands, files);
+    await send(id, text, commands, files, here);
     reloadSessions();
   };
 

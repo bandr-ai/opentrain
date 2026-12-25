@@ -6,6 +6,16 @@ says so here.
 
 ## [Unreleased]
 
+### A sidebar that stays put
+- Opening a chat of another project no longer loads the app again. The projects keep their order, what you folded stays
+  folded, and Back works across projects.
+- Every chat of every project says where it stands: needs you, stopped, working, a job with how far it is, a new reply.
+  A folded project shows the most pressing of its chats. It is live for all projects, not only the one you are on.
+- Search (⌘K or Ctrl K) finds any chat of any project by its title or by what was said in it.
+- Models, Datasets, Experiments, Tasks, Recipes, Jobs and Artifacts are one section, Library, that folds away.
+- Drag a project, or use its menu, to move or hide it. Two folders with one name say where they are. "not git" is gone.
+- Fixed: a tab opened on a git worktree got no live updates.
+
 ### One Live view, no tabs
 - The Plan, Data, Metrics and Runs tabs are gone. Live shows what matters now in full (a plan to approve, what runs, or
   the newest of the data explained, a score, a result, a failure) and folds the rest to a line each, open in place.

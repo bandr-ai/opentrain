@@ -501,33 +501,6 @@ async def project_info(request: web.Request):
     return ok({**project_of(request).info(), "folder": folder_of(request)})
 
 
-@routes.get("/api/projects")
-async def projects_list(request: web.Request):
-    """Every project in the OpenTrain home, last opened first, each with its chat count and newest chats
-    (read only: listing a project does not open it). ``current`` is the one this request is for."""
-    from opentrain.kernel.home import project_state, projects, recent_chats
-
-    def build() -> dict[str, Any]:
-        here = project_of(request)
-        cur = str(here.state)
-        out = []
-        for pj in projects():
-            if pj["state"] != cur and not Path(pj.get("root") or "/nonexistent").is_dir():
-                continue  # its folder is gone (deleted, moved, a test's temporary folder): nothing to open there
-            n, recent = recent_chats(Path(pj["state"]))
-            if not n and pj["state"] != cur and not (Path(pj.get("root") or "/nonexistent") / "Trainfile").is_file():
-                continue  # a folder that was only looked at, never chatted in (one `opentrain web` set up stays)
-            out.append({"name": pj.get("name"), "root": pj.get("root"), "opened": pj.get("opened"),
-                        "git": (Path(pj.get("root") or "") / ".git").exists(), "chats": n, "recent": recent,
-                        "current": pj["state"] == cur})
-        if not any(x["current"] for x in out):  # opened just now: project.json may not be listed yet
-            out.insert(0, {"name": here.name, "root": str(here.directory), "opened": None, "chats": 0, "recent": [],
-                           "git": (here.directory / ".git").exists(), "current": True})
-        return {"projects": out, "home": str(project_state(here.directory).parent.parent)}
-
-    return ok(await asyncio.to_thread(build))
-
-
 @routes.get("/api/folders")
 async def folder_suggestions(request: web.Request):
     """Folders that start with what was typed, so a path can be picked without the system's dialog."""
@@ -551,10 +524,13 @@ async def pick_folder(request: web.Request):
 
 @routes.get("/api/event")
 async def events(request: web.Request):
+    from opentrain.server.sidebar import glimpse
+
     hub: Hub = request.app[HUB]
     only = set(filter(None, request.query.get("types", "").split(",")))
-    directory = _directory(request)
-    location = str(Path(directory).expanduser().resolve()) if directory else None
+    # events are tagged with the project's main checkout, whichever worktree or subfolder this tab was opened from
+    others = request.query.get("others") == "1"  # the web app: its sidebar shows every project, not just this one
+    location = str(project_of(request).directory) if others or _directory(request) else None
     resp = web.StreamResponse(headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache",
                                        "X-Accel-Buffering": "no"})
     await resp.prepare(request)
@@ -578,9 +554,12 @@ async def events(request: web.Request):
                 continue
             if ev is None:  # server shutting down
                 break
-            if (only and ev["type"] not in only) or (location and ev.get("location") not in (None, location)):
+            if only and ev["type"] not in only:
                 continue
-            await send(ev)
+            if location and ev.get("location") not in (None, location):
+                ev = glimpse(ev) if others else None
+            if ev:
+                await send(ev)
     except (ConnectionResetError, asyncio.CancelledError):
         pass
     finally:

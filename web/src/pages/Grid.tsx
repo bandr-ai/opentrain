@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, Grid } from "../api";
-import { go, stored, useApp } from "../App";
+import { stored, useApp } from "../App";
+import { go } from "../place";
 import { Empty, pct } from "../ui";
 import { SEALED_NOTE } from "../useResource";
 
