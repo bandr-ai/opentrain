@@ -68,6 +68,23 @@ CATALOGUE: list[Model] = [
     Model("fireworks", "accounts/fireworks/models/kimi-k3", "Kimi K3", 1_048_576, 32_000, 3.0, 15.0, True, 1.5, 0.0),
 ]
 
+# How hard a model can be asked to think. Claude takes these through the API (``output_config.effort``) and through
+# Claude Code (``--effort``); an OpenAI-compatible model that reasons takes ``reasoning_effort``. Codex lists its
+# own per model, and Cursor's are separate models already, so neither is set here.
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+for _m in CATALOGUE:
+    if _m.provider in ("anthropic", "claude-code"):
+        _m.efforts = CLAUDE_EFFORTS
+    elif _m.reasoning and _m.provider in OPENAI_COMPATIBLE:
+        _m.efforts = ("low", "medium", "high")
+
+
+def effort_for(session: dict[str, Any], ref: str) -> str:
+    """The effort the person picked for this chat, when the chat's model takes it; "" leaves the provider's own."""
+    picked = session.get("effort") or ""
+    return picked if picked in model_info(ref).efforts else ""
+
+
 # Cheap tool-calling model: the one a Fireworks key uses when nothing else is connected.
 FIREWORKS_AGENT = "fireworks/accounts/fireworks/models/deepseek-v4p1-flash-1214"
 
@@ -87,7 +104,8 @@ class ProviderInfo:
         return {"id": self.id, "name": self.name, "kind": self.kind, "base_url": self.base_url, "env": self.env,
                 "connected": self.connected, "how": self.how,
                 "models": [{"id": m.id, "ref": m.ref, "name": m.name, "context": m.context,
-                            "input_price": m.input_price, "output_price": m.output_price} for m in self.models]}
+                            "input_price": m.input_price, "output_price": m.output_price,
+                            "efforts": list(m.efforts), "effort_default": m.effort_default} for m in self.models]}
 
 
 def _credential(provider: str) -> tuple[str | None, str]:

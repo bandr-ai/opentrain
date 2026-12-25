@@ -79,17 +79,22 @@ folder by itself, because an older server may still be writing to it.
 
 ## Switching projects in the app
 
-The sidebar groups chats by project. The project the tab is on is open on top with its chats live;
-every other project is folded under its name with a chat count and opens in place. A chat started in
-a worktree carries the worktree's name. Opening another project's chat, or its **+**, moves the tab to
-that project; **New chat** starts one in the project the tab is on. **Add folder** opens any folder,
-git or not: type a path (Tab completes), since a web page cannot read a path from the system's folder
-dialog. The top bar shows the project's name, and the worktree when the tab came from one.
+The sidebar groups chats by project, every project open with its newest chats and where each stands. The
+order is yours: opening a chat, in any project, never moves a project, and the tab goes there without loading
+the app again. Drag a project, or use its ⋯ menu, to move or hide it. A folder in the system's temporary place
+starts out hidden. The order and what is hidden are in `~/.opentrain/sidebar.json`; nothing in a project
+changes. What you folded and which chats you have read are remembered by the browser.
+
+A project's **+** starts a chat in it; **New chat** starts one in the project the tab is on. The **+** beside
+Projects opens any folder, git or not, with the system's folder dialog, or a typed path where there is none
+(Tab completes). The top bar shows the project's name, and the worktree when the tab came from one.
+
+Two different folders with one name (a repository and a copy of it elsewhere) are two projects: the later one
+says which folder it is in. Worktrees of one repository are one project.
 
 A tab that names no folder opens the folder the server was started in, unless that is the home
 folder or `/`: the background service starts in the home folder, and neither is a project, so such a
-tab opens the project used last instead. Add folder refuses the home folder itself; any folder in it
-is fine.
+tab opens the project used last instead. The home folder itself cannot be added; any folder in it is fine.
 
 The list is read from each project's event log read-only (`GET /api/projects`), so listing a project
 never opens it or resumes its jobs. A folder only looked at, never chatted in, is not listed.

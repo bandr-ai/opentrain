@@ -10,6 +10,8 @@ import threading
 import time
 from types import SimpleNamespace
 
+from harness import NO_GRAPH
+
 from opentrain.evals import candidates
 from opentrain.kernel.state import state_dir
 
@@ -32,7 +34,7 @@ def _wait(c, jid, timeout=30):
 
 def test_a_job_that_saved_weights_then_failed_lists_the_folder_with_its_end(live):
     c = live.client(live.proj)
-    jid = _job_id(_call(c, "job_command", title="train then crash", command=f"{SAVE} && echo boom && exit 3"))
+    jid = _job_id(_call(c, "job_command", view=NO_GRAPH, title="train then crash", command=f"{SAVE} && echo boom && exit 3"))
     assert _wait(c, jid)["state"] == "failed"
     (cand,) = candidates.listed(state_dir(live.proj))
     assert cand["where"] == "models/m" and cand["kind"] == "full model"
@@ -44,7 +46,7 @@ def test_a_job_that_saved_weights_then_failed_lists_the_folder_with_its_end(live
 
 def test_a_job_stopped_at_its_timeout_after_a_save_lists_the_folder_as_timed_out(live):
     c = live.client(live.proj)
-    jid = _job_id(_call(c, "job_command", title="slow", command=f"{SAVE} && sleep 60", timeout_minutes=0.03))
+    jid = _job_id(_call(c, "job_command", view=NO_GRAPH, title="slow", command=f"{SAVE} && sleep 60", timeout_minutes=0.03))
     assert _wait(c, jid)["state"] == "failed"
     (cand,) = candidates.listed(state_dir(live.proj))
     assert cand["used_by"][0]["job_state"] == "timed_out"
@@ -52,7 +54,7 @@ def test_a_job_stopped_at_its_timeout_after_a_save_lists_the_folder_as_timed_out
 
 def test_a_job_that_succeeded_lists_its_folder_once_as_succeeded(live):
     c = live.client(live.proj)
-    jid = _job_id(_call(c, "job_command", title="train", command=SAVE))
+    jid = _job_id(_call(c, "job_command", view=NO_GRAPH, title="train", command=SAVE))
     assert _wait(c, jid)["state"] == "succeeded"
     (cand,) = candidates.listed(state_dir(live.proj))
     assert [u["job_state"] for u in cand["used_by"]] == ["succeeded"]

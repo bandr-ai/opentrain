@@ -1,6 +1,6 @@
 import { ModelPicker } from "./ModelPicker";
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../api";
+import { api, apiAt } from "../api";
 import { useApp } from "../App";
 import { Modal, toast, toastError, useAsync } from "../ui";
 import { loadSettings, preview, saveSettings, type SoundSettings } from "../sounds";
@@ -239,11 +239,12 @@ function Connections() {
     const tab = window.open("about:blank", "_blank");
     try {
       setSigning(true);
-      const start = await api.post<{ request: string; url: string }>("/api/integration/runpod/login");
+      const here = apiAt();
+      const start = await here.post<{ request: string; url: string }>("/api/integration/runpod/login");
       if (tab) tab.location.href = start.url; else window.open(start.url, "_blank");
       for (let i = 0; i < 300; i++) {
         await new Promise((r) => setTimeout(r, 2000));
-        const st = await api.get<{ connected: boolean }>(`/api/integration/runpod/login/${start.request}`);
+        const st = await here.get<{ connected: boolean }>(`/api/integration/runpod/login/${start.request}`);
         if (st.connected) { toast("RunPod connected"); refresh(); return; }
       }
       toast("RunPod sign-in timed out");

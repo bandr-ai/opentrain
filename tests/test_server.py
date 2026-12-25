@@ -4,6 +4,7 @@ import time
 import urllib.request
 
 import pytest
+from harness import NO_GRAPH
 
 from opentrain.app.client import Client, ClientError
 from opentrain.server import service
@@ -121,7 +122,7 @@ def test_a_local_process_without_the_password_cannot_run_commands(live, monkeypa
     """The audit's repro: a candidate model's shell on this machine calling the API with no credential to start a
     command job that echoes a key, then reading it back from the job's log."""
     monkeypatch.setenv("HF_TOKEN", "hf_SECRETVALUE1234567890abcd")
-    body = json.dumps({"name": "job_command", "input": {"title": "x", "command": "echo T=$HF_TOKEN"}}).encode()
+    body = json.dumps({"name": "job_command", "input": {"title": "x", "command": "echo T=$HF_TOKEN", "view": NO_GRAPH}}).encode()
     req = urllib.request.Request(live.url + "/api/outside/call", data=body, method="POST",
                                  headers={"Content-Type": "application/json"})
     with pytest.raises(urllib.error.HTTPError) as e:

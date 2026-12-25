@@ -8,6 +8,8 @@ import json
 import time
 from pathlib import Path
 
+from harness import NO_GRAPH
+
 from opentrain.kernel.failures import smoke_note, smoke_result, warnings
 from opentrain.kernel.jobs import JobContext
 from opentrain.kernel.project import Project
@@ -272,7 +274,8 @@ def test_report_of_a_command_that_trains_nothing_is_empty(tmp_path):
 def test_a_failed_script_job_carries_its_report(live):
     c = live.client(live.proj)
     script = "for i in 1 2 3; do echo \"OPENTRAIN_METRIC phase=train step=$i total=10 loss=1.$i\"; done; exit 2"
-    r = c.post("/api/outside/call", {"name": "job_command", "input": {"title": "my sft", "command": script}})
+    r = c.post("/api/outside/call", {"name": "job_command", "input": {"title": "my sft", "command": script,
+                                                                          "view": NO_GRAPH}})
     assert not r["is_error"], r["output"]
     jid = r["output"].split("job ")[1].split(" ")[0]
     job = json.loads(c.post("/api/outside/call", {"name": "job_wait", "input": {"job_id": jid, "timeout": 30}})["output"])

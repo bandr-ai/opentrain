@@ -664,6 +664,21 @@ def _vol_list(path: str) -> list[tuple[str, int, bool]]:
     return out
 
 
+def vol_file(path: str) -> tuple[int, int] | None:
+    """The size and date of one file on the job volume; None when it is not there."""
+    import modal
+
+    from opentrain.serve.modal_account import sdk
+
+    try:
+        for e in modal.Volume.from_name(VOLUME, **sdk()).listdir(path):
+            if str(e.path).strip("/") == path and "dir" not in str(getattr(e, "type", "")).lower():
+                return int(e.size or 0), int(e.mtime or 0)
+    except (modal.exception.NotFoundError, FileNotFoundError):
+        pass
+    return None
+
+
 def _vol_read(path: str) -> bytes:
     import modal
 

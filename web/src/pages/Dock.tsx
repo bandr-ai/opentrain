@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type ModelCard, type Session } from "../api";
-import { go, useApp } from "../App";
+import { apiAt, type ModelCard, type Session } from "../api";
+import { useApp } from "../App";
+import { go, stillHere } from "../place";
 import { Composer, fillComposer, send, SentFile, useAutoMinutesDefault, useAutonomousDefault, useCommands } from "./Composer";
 
 // The chat bar, pinned to the bottom of the Models, Tasks and Recipes pages. A chat started here can be about
@@ -12,17 +13,19 @@ export function Dock({ models, about, setAbout, placeholder }: {
   const { reloadSessions } = useApp();
   const commands = useCommands();
   const [model, setModel] = useState("");
+  const [effort, setEffort] = useState("");
   const [autonomous, setAutonomous] = useAutonomousDefault();
   const [autoMinutes, setAutoMinutes] = useAutoMinutesDefault();
 
   const start = async (text: string, files: SentFile[] = []) => {
     const metadata = { ...(about ? { about } : {}), ...(autonomous ? { autonomous: true, ...(autoMinutes ? { auto_minutes: autoMinutes } : {}) } : {}) };
-    const s = await api.post<Session>("/api/session", {
-      ...(model ? { model } : {}), ...(Object.keys(metadata).length ? { metadata } : {}),
+    const here = apiAt(), still = stillHere();
+    const s = await here.post<Session>("/api/session", {
+      ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(Object.keys(metadata).length ? { metadata } : {}),
     });
-    await send(s.id, text, commands, files);
+    await send(s.id, text, commands, files, here);
     reloadSessions();
-    go("c", s.id);
+    if (still()) go("c", s.id);
   };
 
   // only real models: sealed tasks nothing is scored on yet are not one
@@ -37,7 +40,7 @@ export function Dock({ models, about, setAbout, placeholder }: {
               extra={{ name: "+ A new model", run: () => fillComposer("Help me define a new model. Ask me what it should do and what data I have.") }} />
           </div>
         ) : null}
-        <Composer onSend={start} model={model} setModel={setModel} commands={commands}
+        <Composer onSend={start} model={model} setModel={setModel} effort={effort} setEffort={setEffort} commands={commands}
           autonomous={autonomous} setAutonomous={setAutonomous} autoMinutes={autoMinutes} setAutoMinutes={setAutoMinutes}
           placeholder={placeholder || "Tell the agent what to train, compare or explain"} />
       </div>

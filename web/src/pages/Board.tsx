@@ -1,7 +1,8 @@
 import { LineChart } from "./charts";
 import { useEffect, useState } from "react";
-import { api, Board as BoardT, ScoreRow, StageKey, TrainRun } from "../api";
-import { go, useApp } from "../App";
+import { api, apiAt, Board as BoardT, ScoreRow, StageKey, TrainRun } from "../api";
+import { useApp } from "../App";
+import { go } from "../place";
 import { ago, dur, Empty, Icon, money, pct, toast, toastError } from "../ui";
 import { attachToComposer, fillComposer, IMAGE_TYPES, isImage } from "./Composer";
 import { DatasetView, GraderModal, NewDataset } from "./Data";
@@ -60,12 +61,13 @@ function GoalStage({ board }: { board: BoardT }) {
   const [text, setText] = useState(board.goal);
   const save = async () => {
     try {
-      const pol = await api.get<{ text: string }>("/api/policy");
+      const here = apiAt();
+      const pol = await here.get<{ text: string }>("/api/policy");
       const lines = pol.text.split("\n");
       const i = lines.findIndex((l) => /^goal\s/.test(l.trim()) || l.trim() === "goal");
       const line = `goal         ${text.trim().replace(/\s+/g, " ")}`;
       if (i >= 0) lines[i] = line; else lines.unshift(line);
-      await api.post("/api/policy", { text: lines.join("\n") });
+      await here.post("/api/policy", { text: lines.join("\n") });
       setEditing(false);
       toast("goal saved");
     } catch (e) { toastError(e); }

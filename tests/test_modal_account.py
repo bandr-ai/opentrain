@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from harness import NO_GRAPH
 from test_managed_job import PREDICT, _call, _job_id, _status, _wait, fake_modal  # noqa: F401
 
 import opentrain
@@ -180,7 +181,7 @@ def test_a_place_that_cannot_be_asked_holds_back_only_its_own_entries(profiles, 
 def test_a_command_that_picks_its_account_keeps_its_choice(live, profiles):  # noqa: F811
     c = live.client(live.proj)
     for own in ("true modal profile activate new", "export MODAL_CONFIG_PATH=/x.toml"):
-        jid = _job_id(_call(c, "job_command", title=own, command=f"{own}; echo profile=$MODAL_PROFILE."))
+        jid = _job_id(_call(c, "job_command", view=NO_GRAPH, title=own, command=f"{own}; echo profile=$MODAL_PROFILE."))
         _wait(c, jid)
         assert "profile=." in _call(c, "job_logs", job_id=jid)["output"]
 
@@ -192,7 +193,7 @@ def test_an_agent_s_own_command_stays_with_its_account(live, profiles, monkeypat
     asked = []
     monkeypatch.setattr(command.ModalWatch, "check", lambda self, force=False: asked.append(acc.pinned()) or [])
     c = live.client(live.proj)
-    jid = _job_id(_call(c, "job_command", title="own", command="echo profile=$MODAL_PROFILE; sleep 2"))
+    jid = _job_id(_call(c, "job_command", view=NO_GRAPH, title="own", command="echo profile=$MODAL_PROFILE; sleep 2"))
     profiles("new")
     assert _wait(c, jid)["state"] == "succeeded"
     assert "profile=old" in _call(c, "job_logs", job_id=jid)["output"]
@@ -231,11 +232,25 @@ def test_a_finished_job_is_read_from_its_own_account_after_a_switch(live, fake_m
     (live.proj / "ce").mkdir()
     (live.proj / "ce" / "predict.py").write_text(PREDICT)
     (live.proj.parent / "pairs.jsonl").write_text('{"q": "a"}\n')
-    jid = _job_id(_call(c, "job_command", title="pilot", command="python3 predict.py", workdir="ce", gpu="L40S",
+    jid = _job_id(_call(c, "job_command", view=NO_GRAPH, title="pilot", command="python3 predict.py", workdir="ce", gpu="L40S",
                         expected_minutes=10, inputs=[str(live.proj.parent / "pairs.jsonl")]))
     assert _wait(c, jid)["state"] == "succeeded", _call(c, "job_logs", job_id=jid)["output"]
     assert acc.active() == "old" and set(listed) == {"new"}
     assert _status(c, jid)["predictions"]["ok"]
+
+
+def test_a_job_s_files_are_fetched_from_its_account(tmp_path, profiles, monkeypatch):
+    from opentrain.kernel import job_files, rows
+    from opentrain.kernel.project import Project
+
+    p = Project(tmp_path / "w", state=tmp_path / "state")
+    job = p.store.create("job", {"kind": "command", "state": "running", "entry": "x", "run_key": "k", "modal_profile": "old"})
+    rows.append(Path(p.state) / "jobs", job["id"], {"file": "a.wav"})
+    monkeypatch.setattr(mj, "vol_file", lambda path: (4, 5) if acc._pin() == "old" else None)
+    monkeypatch.setattr(mj, "_vol_read", lambda path: acc._pin().encode())
+    profiles("new")
+    assert not job_files.trouble(p, job, "a.wav", ask=True)
+    assert job_files.find(p, job, "a.wav").read_bytes() == b"old"
 
 
 def test_what_a_job_left_is_asked_in_its_account_though_in_a_thread_of_its_own(profiles, monkeypatch):

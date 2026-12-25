@@ -1,7 +1,8 @@
 import { displayTitle } from "./names";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, events, Job, Message, Session } from "../api";
-import { go, useApp } from "../App";
+import { api, apiAt, ApiError, events, Job, Message, Session } from "../api";
+import { useApp } from "../App";
+import { go, stillHere } from "../place";
 import { toastError } from "../ui";
 import { useResource } from "../useResource";
 import { artifactIdOf, PendingDecision } from "./Artifacts";
@@ -49,6 +50,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
   const questions = asks.questions.filter((q) => q.session_id === sid);
   const proposals = asks.proposals.filter((p) => p.session_id === sid);
   const [model, setModel] = useState("");
+  const [effort, setEffort] = useState("");
   const commands = useCommands();
   const scroller = useRef<HTMLDivElement>(null);
   // artifacts already in the conversation when it loaded; any made after that open beside the chat
@@ -67,6 +69,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
     if (s && modelOf.current !== s.id) {
       modelOf.current = s.id;
       setModel(typeof s.model === "string" ? s.model : "");
+      setEffort(s.effort || "");
     }
   }, [sessionRes.data]);
 
@@ -168,18 +171,19 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
 
   const onSend = async (text: string, files: SentFile[] = []) => {
     let id = sid;
+    const here = apiAt(), still = stillHere();
     if (!id) {
-      const s = await api.post<Session>("/api/session", {
-        ...(model ? { model } : {}),
+      const s = await here.post<Session>("/api/session", {
+        ...(model ? { model } : {}), ...(effort ? { effort } : {}),
         ...(autoDefault ? { metadata: { autonomous: true, ...(minutesDefault ? { auto_minutes: minutesDefault } : {}) } } : {}),
       });
       id = s.id;
-      setSid(id);
-    } else if (model && model !== session?.model) {
-      await api.patch(`/api/session/${id}`, { model });
+      if (still()) setSid(id);
+    } else if ((model && model !== session?.model) || effort !== (session?.effort || "")) {
+      await here.patch(`/api/session/${id}`, { ...(model ? { model } : {}), effort });
     }
     stick.current = true;
-    await send(id, text, commands, files);
+    await send(id, text, commands, files, here);
     reloadSessions();
   };
 
@@ -221,7 +225,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
         {questions.map((q) => <QuestionAsk key={q.id} q={q} onDone={reloadAsks} />)}
         {isBusy && state !== "waiting" && <Working messages={messages} />}
         {stopped?.sid === sid && !isBusy && <StopNote subagents={stopped.subagents} running={sessionJobs.filter((j) => j.kind !== "subagent")} />}
-        <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} commands={commands}
+        <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} effort={effort} setEffort={setEffort} commands={commands}
           autonomous={autonomous} setAutonomous={setAutonomous}
           autoMinutes={autoMinutes} autoUntil={autoUntil} setAutoMinutes={setAutoMinutes} auto={auto}
           redirect={isBusy && state !== "waiting"} waiting={state === "waiting"}
