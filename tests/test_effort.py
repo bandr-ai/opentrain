@@ -28,6 +28,28 @@ def test_which_models_take_an_effort():
     codex = parse_codex_catalog({"models": [{"slug": "gpt-x", "default_reasoning_level": "low",
                                              "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"}]}]})
     assert (codex[0].efforts, codex[0].effort_default) == (("low", "ultra"), "low")
+    for levels, default in (("high", {"x": 1}), (5, None), (None, 3)):  # not the shape Codex prints: no levels, no crash
+        odd = parse_codex_catalog([{"slug": "m", "supported_reasoning_levels": levels, "default_reasoning_level": default}])
+        assert (odd[0].efforts, odd[0].effort_default) == ((), "")
+
+
+def test_a_listing_that_fails_keeps_what_the_last_one_said():
+    from opentrain.kernel.engines import agents
+
+    agents._live.clear()
+    answers = [[llm.Model("x", "m1", "M1", efforts=("low",))], RuntimeError("no")]
+
+    def lister(exe):
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    spec = agents.AgentSpec("x", "X", lambda: "/bin/x", lambda m: None, lambda: [], list_models=lister)
+    agents.models_for(spec)
+    agents.models_for(spec, refresh=True)
+    assert agents.cached_model("x", "m1").efforts == ("low",)
+    agents._live.clear()
 
 
 def test_a_chat_keeps_its_pick_only_for_a_model_that_takes_it():
@@ -52,6 +74,9 @@ def test_a_chat_stores_its_pick_and_can_go_back_to_the_default(live, effort, sen
     assert s["effort"] == "low"
     c.patch(f"/api/session/{s['id']}", {"effort": effort})
     assert (c.get(f"/api/session/{s['id']}").get("effort") or "") == effort
+    assert c.patch(f"/api/session/{s['id']}", {"effort": " High "})["effort"] == "high"
+    with pytest.raises(Exception, match="effort is a word"):
+        c.patch(f"/api/session/{s['id']}", {"effort": 5})
     rows = {m["ref"]: m for m in c.get("/api/model")["models"]}
     assert rows["anthropic/claude-opus-5-6"]["efforts"] == list(CLAUDE_EFFORTS)
 

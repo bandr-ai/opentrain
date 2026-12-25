@@ -136,6 +136,8 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
   const pop = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const levels = useRef<HTMLDivElement>(null);
+  const [toLevels, setToLevels] = useState(0); // counts the picks that go on to the effort column
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState("");
@@ -220,7 +222,20 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
   // a model with effort levels keeps the menu open, so its level is one more click in the same place
   const choose = (ref: string) => {
     onChange(ref);
-    if (!(onEffort && groups.some((g) => g.options.some((o) => o.value === ref && o.efforts?.length)))) close();
+    if (onEffort && groups.some((g) => g.options.some((o) => o.value === ref && o.efforts?.length))) setToLevels((n) => n + 1);
+    else close();
+  };
+  // the keys follow the pick into the column: up and down move, Enter picks, left goes back to the models
+  useEffect(() => {
+    if (toLevels) levels.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+  }, [toLevels]);
+  const onLevelKey = (e: ReactKey<HTMLDivElement>) => {
+    const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]')];
+    const at = all.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      all[(at + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
+    } else if (e.key === "ArrowLeft") { e.preventDefault(); search.current?.focus(); }
   };
   const openMenu = () => {
     const g = groups.find((x) => x.options.some((o) => o.value === shown)) || groups[0];
@@ -346,7 +361,7 @@ export function ModelPicker({ value, onChange, models, fallback = "", extra, var
             <div className="mp-foot"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>↵</kbd> pick {named && <><StarIcon on={false} /> favourite</>}<span className="grow" /><kbd>esc</kbd></div>
           </div>
           {efforts.length > 0 && (
-            <div className="mp-efforts" role="radiogroup" aria-label={`How hard ${triggerName} thinks`}>
+            <div ref={levels} className="mp-efforts" role="radiogroup" onKeyDown={onLevelKey} aria-label={`How hard ${triggerName} thinks`}>
               <div className="mp-sec">Effort</div>
               {["", ...efforts].map((e) => (
                 <button key={e} type="button" role="radio" aria-checked={e === picked} className={`mp-opt${e === picked ? " on" : ""}`}

@@ -93,6 +93,27 @@ say(type="turn.completed", usage={{"input_tokens": 1, "output_tokens": 1}})
     return (lambda: [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []), mode.write_text
 
 
+def test_a_codex_chat_with_an_effort_reads_codexs_model_list_when_nothing_has_yet(live, tmp_path, monkeypatch):
+    """After a restart nothing has listed Codex's models, so which levels a model takes is not known and the pick
+    would be dropped without a word. The turn reads the list first."""
+    import dataclasses
+
+    from opentrain.kernel.engines import agents
+    from opentrain.kernel.llm import Model
+
+    _fake_codex(tmp_path, monkeypatch)
+    agents._live.clear()
+    listed = dataclasses.replace(agents.AGENTS["codex"], binary=lambda: "/bin/codex",
+                                 list_models=lambda exe: [Model("codex", "gpt-x", "X", efforts=("low", "high"))])
+    monkeypatch.setitem(agents.AGENTS, "codex", listed)
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "codex/gpt-x", "agent": "train", "effort": "high"})["id"]
+    c.post(f"/api/session/{sid}/prompt", {"text": "hi"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    assert agents.cached_model("codex", "gpt-x").efforts == ("low", "high")
+    agents._live.clear()
+
+
 class _Chat:
     def __init__(self, live):
         self.c = live.client(live.proj)

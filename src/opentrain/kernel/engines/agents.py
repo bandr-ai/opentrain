@@ -72,7 +72,7 @@ def models_for(spec: AgentSpec, *, refresh: bool = False) -> list[Model]:
             live = spec.list_models(exe)
             _live[spec.id] = (now + (LIVE_TTL if live else FAILED_TTL), live)
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):  # no listing is not an error: the static list stands
-            live = []
+            live = hit[1] if hit else []  # and the last listing that worked is kept, with what it said of each model
             _live[spec.id] = (now + FAILED_TTL, live)
     have = {m.id for m in static}
     return static + [m for m in live if m.id not in have]
@@ -102,11 +102,13 @@ def parse_codex_catalog(data: Any, provider: str = "codex") -> list[Model]:
         slug = m.get("slug")
         if not slug or m.get("visibility", "list") != "list":
             continue
-        levels = tuple(x.get("effort") if isinstance(x, dict) else x for x in m.get("supported_reasoning_levels") or [])
+        levels = m.get("supported_reasoning_levels")
+        levels = [x.get("effort") if isinstance(x, dict) else x for x in levels] if isinstance(levels, list) else []
+        default = m.get("default_reasoning_level")
         out.append(Model(provider, slug, f"Codex · {m.get('display_name') or slug} (your login)",
                          int(m.get("context_window") or 272_000), 128_000,
                          efforts=tuple(x for x in levels if isinstance(x, str)),
-                         effort_default=m.get("default_reasoning_level") or ""))
+                         effort_default=default if isinstance(default, str) else ""))
     return out
 
 

@@ -637,10 +637,12 @@ async def get_session(request: web.Request):
 def _effort(b: dict[str, Any]) -> str:
     """The effort a chat asks its model for: a short word, or "" for the provider's own. Whether the chat's model
     takes it is settled when a turn runs, since the model can change."""
-    e = b.get("effort") or ""
+    e = b.get("effort")
+    if e is None:
+        return ""
     if not isinstance(e, str) or len(e) > 20:
         raise ApiError(400, "effort is a word such as low, medium or high")
-    return e
+    return e.strip().lower()
 
 
 @routes.patch("/api/session/{sid}")

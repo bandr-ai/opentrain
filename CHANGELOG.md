@@ -14,6 +14,7 @@ says so here.
 - The level is saved on the chat and sent for real: `--effort` to Claude Code, `model_reasoning_effort` to Codex,
   `output_config.effort` to the Anthropic API, `reasoning_effort` to OpenAI-style APIs. A level picked for one model
   is not sent to another that does not take it. Codex's levels and default are read from its own model list.
+- By keyboard: Enter on the model moves to the levels, up and down choose, Enter picks, left goes back.
 
 ### One Live view, no tabs
 - The Plan, Data, Metrics and Runs tabs are gone. Live shows what matters now in full (a plan to approve, what runs, or
