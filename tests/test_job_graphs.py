@@ -451,6 +451,36 @@ def test_a_phase_that_comes_back_goes_on_or_starts_a_new_count(env):
     assert env.jobs.get(jid)["progress"] == 0.01
 
 
+def test_rows_after_the_provider_ran_the_job_again_are_the_new_starts_though_the_server_restarted_first(tmp_path):
+    """The provider's line is read once. The new container then loads its model for minutes: a server that restarted
+    before its first row filed every row of it under the old start, and a line joined the two runs."""
+    rec = {"id": "j1", "time": {"started": 1.0}}
+
+    class Job:
+        job_id = "j1"
+        jobs = SimpleNamespace(dir=tmp_path, store=SimpleNamespace(get=lambda kind, jid: rec))
+
+        def note(self, **k):
+            rec.update(k)
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    def server():
+        return _Progress(Job(), tmp_path, None, None, None)
+
+    prog = server()
+    prog.line("OPENTRAIN_METRIC step=1 loss=2")
+    rec.update(prog.rows.record())
+    prog.line("OpenTrain: container start 2 for this job")
+    prog = server()
+    prog.line("OPENTRAIN_METRIC step=1 loss=3")
+    rec.update(prog.rows.record())
+    prog = server()  # and the start it is on is counted once
+    prog.line("OPENTRAIN_METRIC step=2 loss=1")
+    assert [r["start"] for r in rows.read(tmp_path, "j1")] == [1, 2, 2]
+
+
 def test_a_launch_says_what_the_person_sees_and_its_end_shows_it(env):
     view = [{"kind": "bars", "title": "Which model is faster?", "x": "model", "y": "secs"}]
     jid = job_command(env.ctx, title="bench", view=view,

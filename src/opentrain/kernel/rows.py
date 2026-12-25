@@ -156,12 +156,13 @@ class Log:
     with the first row after the provider ran the work again, however many lines the provider prints about it."""
 
     def __init__(self, job: Any):
-        self.job, self.again = job, False
+        self.job = job
         try:
             rec = job.jobs.store.get("job", job.job_id) or {}
         except Exception:  # noqa: BLE001 - a stand-in job (tests) may have no store
             rec = {}
         self.began = (rec.get("time") or {}).get("started")
+        self.again = bool(rec.get("row_again"))  # the provider ran it again, and no row has come since
         self.start = int(rec.get("row_start") or 1)
         self.count = int(rec.get("rows_n") or 0)
         self.in_start = 0 if not self.count else int(rec.get("rows_in_start") or 0)
@@ -177,6 +178,8 @@ class Log:
 
     def restarted(self) -> None:
         self.again = bool(self.count)
+        if self.again:  # its line is read once: a server that restarts before the next row still knows
+            self.job.note(row_again=True)
 
     def add(self, fields: dict[str, Any], from_log: bool = False, end: int | None = None) -> None:
         """Keep a row the job printed, or (``from_log``) one from a log file it writes beside its output."""
@@ -191,4 +194,4 @@ class Log:
         self.in_start += 1
 
     def record(self) -> dict[str, int]:
-        return {"rows_n": self.count, "row_start": self.start, "rows_in_start": self.in_start}
+        return {"rows_n": self.count, "row_start": self.start, "rows_in_start": self.in_start, "row_again": self.again}
