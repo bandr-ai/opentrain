@@ -61,6 +61,7 @@ class _Remote:
 def _job(rec):
     store = SimpleNamespace(get=lambda kind, i: rec)
     return SimpleNamespace(job_id="j", jobs=SimpleNamespace(store=store), cancel_event=SimpleNamespace(is_set=lambda: False),
+                           detach_event=SimpleNamespace(is_set=lambda: False),
                            follow_point=lambda: None, note=lambda **k: rec.update(k), log=lambda *a, **k: None)
 
 

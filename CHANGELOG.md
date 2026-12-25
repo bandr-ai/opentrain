@@ -6,6 +6,23 @@ says so here.
 
 ## [Unreleased]
 
+### The agent sees what its jobs print, save and report while it can still act on it
+- A Modal job's log is followed for as long as the job runs. Before, it was read once, seconds after the start, so
+  metrics, progress and errors of a long job never showed until it ended. A stream that drops is opened again, no line
+  is read twice, and the last lines (how it ended) are read before the log is closed. The first seconds, which the
+  launch shows too, are counted once.
+- A Modal call that has not returned reads as running. Modal says so with Python's own `TimeoutError`, which was read as
+  "unknown", so only the app list kept a running job from looking lost.
+- News of a job (it ended, runs late, costs more, went quiet) comes with the result of the agent's next call instead of
+  waiting for its turn to end. Nothing running is cut short. `jobs wait` works inside a turn and returns as soon as
+  there is news or you write; a sleeping shell held both back.
+- `jobs status` and every such alert say what the job has saved so far: files in its output folder, their size and when
+  they last changed (read from the volume for a job on Modal). A paid job with nothing there after 20 minutes is said
+  once, to you and the agent; it is never stopped for it. An attached `modal run` says at launch that its app ends, and
+  what it has not saved is lost, when this machine's connection drops.
+- One plan step can hold several jobs at once: naming a step whose job still runs adds another beside it instead of
+  being refused, and their cost counts together against the step. The same call sent twice still starts one job.
+
 ### A job stays with the Modal account it was launched on
 - Switching profiles (`modal profile activate`) while the server runs no longer loses jobs. The server kept looking in
   the account it started with, so a job that had finished in the new one was marked failed, its files not copied back.

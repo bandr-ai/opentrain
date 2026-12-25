@@ -473,15 +473,18 @@ def test_a_file_the_job_writes_counts_as_moving(tmp_path, monkeypatch):
     from opentrain.kernel.tools import command
 
     monkeypatch.setattr(command, "WROTE_EVERY", 0.0)
-    seen: dict = {}
+    touched, noted = [], {}
+    job = SimpleNamespace(touch=lambda: touched.append(1), note=lambda **f: noted.update(f))
     out = tmp_path / "out"
     out.mkdir()
-    assert not command._wrote(out, None, seen)  # the first look only sets where it stands
+    looks = command._outputs(job, None, out)
+    looks.check()  # the first look only sets where it stands
+    assert not touched and noted["outputs_seen"]["files"] == 0
     (out / "ckpt").mkdir()
-    time.sleep(0.01)
     (out / "ckpt" / "adapter.bin").write_bytes(b"x")
-    assert command._wrote(out, None, seen)
-    assert not command._wrote(out, None, seen)
+    looks.check()
+    looks.check()
+    assert len(touched) == 1 and noted["outputs_seen"]["newest"] == "ckpt/adapter.bin"
 
 
 @pytest.mark.parametrize("breaks", ["classify", "summarize"])

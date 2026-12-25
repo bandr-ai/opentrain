@@ -412,3 +412,20 @@ def test_an_update_about_a_job_that_is_over_is_not_read(tmp_path):
     r.prompt(sid, "ten minutes left", delivery="queue", synthetic=True, about_job=live)
     r.prompt(sid, "Job x failed", delivery="queue", synthetic=True, job_news=True)
     assert [i["text"] for i in r._pending(sid)] == ["ten minutes left", "Job x failed"]
+
+
+def test_an_update_about_a_job_that_is_over_is_not_handed_over_with_a_call(tmp_path):
+    from opentrain.kernel.jobs import Jobs
+    from opentrain.kernel.loop import Runner
+    from opentrain.kernel.project import Project
+
+    p = Project(tmp_path)
+    sid = p.store.create("session", {"title": "run"})["id"]
+    r = p.services["runner"] = Runner(p)
+    r.wake = lambda sid: None
+    jobs = Jobs(p)
+    job = p.store.create("job", {"state": "running", "session_id": sid})
+    jobs._tell(job, "one minute left")  # a busy agent gets it with its next call's result
+    assert r.has_news(sid)
+    p.store.update("job", job["id"], {"state": "succeeded"})
+    assert not r.has_news(sid)

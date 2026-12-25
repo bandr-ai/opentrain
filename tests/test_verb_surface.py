@@ -109,8 +109,8 @@ def test_help_and_the_verb_show_only_what_the_agent_may_call(tmp_path):
     ctx = SimpleNamespace(project=SimpleNamespace(services={"permissions": perms}), agent=recipe)
     out = asyncio.run(v.actions["help"].execute(ctx))
     assert "## research search" in out and "## research engine" not in out
-    jobs = ot.view(reg.tools["jobs"], agents["train"], perms)  # the train agent is denied job_wait
-    assert "wait" not in jobs.actions and "wait" not in jobs.description
+    jobs = ot.view(reg.tools["jobs"], agents["train"], perms)  # waiting inside a turn: never a shell that sleeps
+    assert "wait" in jobs.actions
 
 
 def test_rows_and_logs_reach_the_model_word_for_word(live):

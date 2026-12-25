@@ -135,6 +135,13 @@ class LoopGuard:
         notes = [n for n in (self._streak(name, output, failed), self._record(name, args, output, failed)) if n]
         return "\n\n".join(notes) or None
 
+    def waited(self) -> None:
+        """A call that let time pass on a running job (``job_wait``): a look after it is a new look, not a repeat of
+        the one before, so the calls so far make no cycle with what follows."""
+        self.calls.clear()
+        self.outcomes.clear()
+        self.reminded_at = None
+
     def _streak(self, name: str, output: str, failed: bool) -> str | None:
         from opentrain.kernel import walls
 

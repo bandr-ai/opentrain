@@ -29,7 +29,7 @@ class World:
     def __init__(self, tmp_path, rng):
         self.rng, self.clock, self.n = rng, 1000.0, 0
         store = Store(tmp_path / ".opentrain")
-        self.p = SimpleNamespace(state=tmp_path / ".opentrain", store=store, services={},
+        self.p = SimpleNamespace(state=tmp_path / ".opentrain", directory=tmp_path, store=store, services={},
                                  session=lambda sid: store.get("session", sid))
         store.create("session", {"id": "ses", "title": "chat"})
         store.create("session", {"id": "sub", "title": "helper", "parent_id": "ses"})
@@ -75,7 +75,7 @@ class World:
         named = self.rng.random() < 0.6
         kind = step["kind"] if self.rng.random() < 0.9 else self.rng.choice(KINDS)
         smoke = self.rng.random() < 0.15
-        call = plan.Call("t", {})
+        call = plan.Call("t", {"n": len(self.log)})  # two arms differ in something
         token = plan.CALL.set(call)
         sid = self.rng.choice(("ses", "ses", "sub"))
         try:

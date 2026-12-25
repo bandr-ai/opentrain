@@ -675,6 +675,20 @@ class Call:
         self.ended = False
         self.began = time.time()
         self.tool, self.args = tool, dict(args or {})
+        self._mark: str | None = None
+
+    def mark(self, project: Any) -> str:
+        """What it runs on (``jobs.call_fingerprint``: its arguments and the files they name), read once, as it starts:
+        the same call sent twice has the same mark, and an edited script another."""
+        if self._mark is None:
+            from opentrain.kernel.jobs import call_fingerprint
+
+            token = CALL.set(self)
+            try:
+                self._mark = call_fingerprint(project) or ""
+            finally:
+                CALL.reset(token)
+        return self._mark
 
     def done(self) -> bool:
         return self.ended
@@ -778,10 +792,12 @@ def _open(s: dict[str, Any], root: str) -> bool:
 def _named_step(project: Any, rec: dict[str, Any], kind: str, smoke: bool, about: str | None, root: str,
                 prefer: str) -> str:
     """The job a call launched for plan step ``prefer`` (named by its id) is bound to that step: an open step of
-    this kind is taken; one whose job ended (it failed, was cancelled, or ran) is run again, as a rerun of it
-    (``of``). A job of another kind, smoke flag or subject than the step (a smoke run for a full-run step, an eval
-    for a train step) is added as a child step under it (``of``). Refused only: a step that does not exist, one
-    the person removed, or one taken by a job still running; the job is never moved to another step."""
+    this kind is taken; one whose job ended (it failed, was cancelled, or ran) is run again, and one whose job still
+    runs or is starting gets another job beside it (a step may need several: arms to compare, shards), each as a
+    child step of it (``of``). A job of another kind, smoke flag or subject than the step (a smoke run for a full-run step, an eval
+    for a train step) is added as a child step under it (``of``). Refused only: a step that does not exist or one
+    the person removed; the same call as one whose job still runs or is starting (it was sent twice); the job is
+    never moved to another step."""
     steps = rec["steps"]
     of_kind = [s for s in steps if s["kind"] == kind and not s.get("skipped")]
     free = [s for s in of_kind if _open(s, root) and _is_smoke(s) == smoke
@@ -794,6 +810,17 @@ def _named_step(project: Any, rec: dict[str, Any], kind: str, smoke: bool, about
     if step.get("skipped"):
         raise PlanError(f"Not run (plan step): the person removed {prefer} ({step['label']}) from the plan. Open "
                         f"{kind} steps: {open_ids}")
+    if (call := CALL.get()) is not None:
+        mine = call.mark(project)
+        for s in (s for s in steps if _root(steps, s["id"]) == _root(steps, step["id"])):
+            held = _holds.get(f"{root}:{s['id']}") if _held(root, s["id"]) else None
+            running = project.store.get("job", s["job_id"]) if s.get("job_id") else None
+            if held and held[0].mark(project) == mine:
+                raise PlanError(f"Not run (plan step): this same call is already starting its job for {s['id']}. "
+                                "Another arm beside it needs something that differs")
+            if running and running.get("plan_call") == mine and running.get("state") not in ("succeeded", "failed", "cancelled"):
+                raise PlanError(f"Not run (plan step): this same call already runs as job {running['id']} "
+                                f"({s['id']}). Another arm beside it needs something that differs")
     if step["kind"] != kind or _is_smoke(step) != smoke or (about is not None
                                                             and _is_base(step, steps) != (about == "base")):
         # a step is a unit of work, not one job: a smoke run, an eval or a base look done for it is added under
@@ -808,12 +835,11 @@ def _named_step(project: Any, rec: dict[str, Any], kind: str, smoke: bool, about
     if _open(step, root):
         return step["id"]
     job = project.store.get("job", step["job_id"]) if step.get("job_id") else None
-    if job is None or job.get("state") not in ("succeeded", "failed", "cancelled"):
-        held = f"job {job['id']}, {job.get('state') or 'starting'}" if job else "a call starting its job"
-        raise PlanError(f"Not run (plan step): {prefer} ({step['label']}) is taken by {held}. Open {kind} steps: "
-                        f"{open_ids}")
-    return _add_row(project, rec, root, kind, step["label"], f"run again after {step['id']}'s job {job['id']} {job['state']}",
-                    smoke, about, of=_root(steps, step["id"]))
+    note = (f"beside {step['id']}, whose job is starting" if job is None else
+            f"run again after {step['id']}'s job {job['id']} {job['state']}"
+            if job.get("state") in ("succeeded", "failed", "cancelled") else
+            f"beside {step['id']}'s job {job['id']}, {job.get('state') or 'starting'}")
+    return _add_row(project, rec, root, kind, step["label"], note, smoke, about, of=_root(steps, step["id"]))
 
 
 def _require(project: Any, sid: str, kind: str, smoke: bool, about: str | None, root: str,
@@ -1067,6 +1093,29 @@ def _runs(project: Any, steps: list[dict[str, Any]], root: str) -> list[dict[str
     return [j for j in (project.store.get("job", i) for i in ids) if j]
 
 
+def step_spend(project: Any, steps: list[dict[str, Any]], root: str, job_id: str) -> dict[str, Any]:
+    """What the other jobs of a planned step have cost by now, and how many jobs it has with this one."""
+    others = [j for j in _runs(project, steps, root) if j["id"] != job_id]
+    return {"plan_runs": len(others) + 1,
+            "plan_prior_usd": round(sum(float(j.get("cost_usd") or 0.0) for j in others), 4)}
+
+
+def spend_now(project: Any, job: dict[str, Any]) -> dict[str, Any]:
+    """For a job that shares its planned step, the step's first job included: what was approved for the step,
+    ``step_spend`` read again (the other jobs may still run and cost more than when this one joined), and which of the
+    step's cost alerts another of its jobs gave already (``plan_step_said``). {} for a job alone in its step."""
+    rec = project.store.get("plan", job["plan_id"]) if job.get("plan_id") and job.get("plan_step_id") else None
+    if rec is None:
+        return {}
+    steps, root = rec["steps"], _root(rec["steps"], job["plan_step_id"])
+    others = [j for j in _runs(project, steps, root) if j["id"] != job.get("id")]
+    if not others:
+        return {}
+    return {"plan_estimate_usd": next((s.get("estimate_usd") for s in steps if s["id"] == root), None),
+            **step_spend(project, steps, root, job.get("id") or ""),
+            "plan_step_said": sorted({k for j in others for k in j.get("warned") or [] if k.startswith("plan_step_over")})}
+
+
 def link(project: Any, sid: str, step_id: str, job_id: str) -> None:
     from opentrain.kernel.store import lock_for
 
@@ -1076,6 +1125,9 @@ def link(project: Any, sid: str, step_id: str, job_id: str) -> None:
         rec = _record(project, sid)
         if rec is None:
             return
+        call = CALL.get()
+        if call is not None:  # on the job, so it holds when the plan is revised or the job is moved
+            project.store.update("job", job_id, {"plan_call": call.mark(project)})
         steps = [{**s, "job_id": job_id} if s["id"] == step_id else s for s in rec["steps"]]
         project.store.update("plan", rec["id"], {"steps": steps})
         _on_job(project, rec, steps, step_id, job_id, held[2] if held else None)
@@ -1090,11 +1142,9 @@ def _on_job(project: Any, rec: dict[str, Any], steps: list[dict[str, Any]], step
         about = about or ((project.store.get("job", job_id) or {}).get("plan_work") or {}).get("about")
         fields["plan_work"] = {"kind": row["kind"], "smoke": _is_smoke(row), **({"about": about} if about else {})}
     of = _root(steps, step_id)
-    if of != step_id:  # a rerun: its alerts count what the step's earlier runs cost, against what was approved
+    if of != step_id:  # another job of a planned step: its alerts count the step's other jobs, against what was approved
         est = next((s.get("estimate_usd") for s in steps if s["id"] == of), None)
-        earlier = [j for j in _runs(project, steps, of) if j["id"] != job_id]
-        fields.update(plan_estimate_usd=est, plan_runs=len(earlier) + 1,
-                      plan_prior_usd=round(sum(float(j.get("cost_usd") or 0.0) for j in earlier), 4))
+        fields.update(plan_estimate_usd=est, **step_spend(project, steps, of, job_id))
     project.store.update("job", job_id, fields)
 
 

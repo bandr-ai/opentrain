@@ -73,8 +73,10 @@ def cmd_run(a: argparse.Namespace) -> int:
     parts: dict[str, dict[str, Any]] = {}
     shown_jobs: dict[str, str] = {}
     follow: dict[str, Any] = {"idle_since": None}
+    chat: dict[str, Any] = {"metadata": c.get(f"/api/session/{sid}").get("metadata") or {}}  # kept by its events
 
     def listen() -> None:
+        nonlocal chat
         busy_seen = False
         try:
             for ev in c.events():
@@ -90,6 +92,8 @@ def cmd_run(a: argparse.Namespace) -> int:
                 if t == "part.delta" and not a.json:
                     sys.stdout.write(d.get("delta", ""))
                     sys.stdout.flush()
+                if t == "session.updated" and d.get("metadata"):
+                    chat = merge(chat, {"metadata": d["metadata"]})
                 if t in ("part.created", "part.updated"):
                     parts[d["id"]] = merge(parts.get(d["id"], {}), d)
                 if t == "part.updated" and (d.get("tool") or {}).get("state") in ("completed", "error") and not a.json:
@@ -105,7 +109,7 @@ def cmd_run(a: argparse.Namespace) -> int:
                     _show_proposal(c, sid, d, interactive)
                 elif t == "proposal.updated" and not a.json and d.get("status") in ("approved", "skipped", "changed"):
                     print(f"  → {d['status']}" + (f": {d['message']}" if d.get("message") else ""), file=sys.stderr)
-                elif t == "message.updated" and d.get("error"):
+                elif t == "message.updated" and d.get("error") and d.get("finish") != "interrupted":
                     errors.append(str(d["error"]))
                 elif t in ("job.created", "job.updated") and not a.json:
                     _show_job(d, shown_jobs)
@@ -118,7 +122,8 @@ def cmd_run(a: argparse.Namespace) -> int:
                         began, follow["busy_at"] = follow.get("busy_at"), None
                         # a job that ended while the turn ran wakes the agent in a new turn, even when it ended
                         # before that turn was idle (a fast eval): keep following for the turn it wakes
-                        if a.detach or not (_active_jobs(c, sid) or _ended_since(c, sid, began)):
+                        working, on = _active_jobs(c, sid) or _ended_since(c, sid, began), _run_on(chat)
+                        if a.detach or not (working or on):
                             done.set()
                             return
                         # the agent started work that outlives its turn: the server wakes it when the
@@ -126,9 +131,15 @@ def cmd_run(a: argparse.Namespace) -> int:
                         busy_seen = False
                         follow["idle_since"] = time.time()
                         if not a.json:
-                            print("\n  … waiting for the job; the agent continues when it ends "
-                                  + ("(ctrl+c ends the autonomous run and its jobs)" if a.autonomous
+                            if errors:  # an engine that is down (a wrong key, a usage limit): theirs to fix
+                                print(f"\n  {errors[-1]}", file=sys.stderr)
+                            print(("\n  … waiting for the job; the agent continues when it ends " if working else
+                                   "\n  … the time is up; waiting for the final report "
+                                   if (chat.get("metadata") or {}).get("auto_reporting") else
+                                   "\n  … the run has time left; the agent is woken again after a pause ")
+                                  + ("(ctrl+c ends the autonomous run and its jobs)" if a.autonomous or on
                                      else "(ctrl+c to leave it running)"), file=sys.stderr)
+                        errors.clear()
         except Exception as exc:  # noqa: BLE001 - the stream dropped: fall back to waiting
             errors.append(f"event stream: {exc}")
             connected.set()
@@ -149,13 +160,14 @@ def cmd_run(a: argparse.Namespace) -> int:
                 break
             if since and now - since > 30 and now - follow.get("checked", 0) > 15:
                 follow["checked"] = now
-                quiet = not _active_jobs(c, sid) and c.get(f"/api/session/{sid}").get("status") == "idle"
+                quiet = not _active_jobs(c, sid) and not _run_on(chat) and c.get(f"/api/session/{sid}").get("status") == "idle"
                 follow["quiet"] = follow.get("quiet", 0) + 1 if quiet else 0
                 if follow["quiet"] >= 2:  # twice in a row: the jobs ended and nothing woke the agent
                     break
             if not th.is_alive():
                 c.post(f"/api/session/{sid}/wait", {"timeout": 24 * 3600})
-                break
+                if not _run_on(c.get(f"/api/session/{sid}")):
+                    break
     except KeyboardInterrupt:
         # the person stopped it: an autonomous run lives in the server and would carry on, so it ends there too
         stopped = c.post(f"/api/session/{sid}/interrupt", {"stop_subagents": True, "end_autonomous_run": True})
@@ -170,7 +182,18 @@ def cmd_run(a: argparse.Namespace) -> int:
     if not a.json:
         s = c.get(f"/api/session/{sid}")
         print(f"\n[{sid} · {s.get('agent')} · {spent_line(s)}]", file=sys.stderr)
-    return 1 if (last and last.get("error") and last.get("finish") != "interrupted") else 0
+    if last and last.get("error") and last.get("finish") != "interrupted":
+        print(f"opentrain run: {last['error']}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _run_on(chat: dict[str, Any]) -> bool:
+    """A run with a time limit that is still on: the server wakes its agent again, until the limit turns the mode off
+    (its final report is then still being written) or the person stops it."""
+    meta = chat.get("metadata") or {}
+    return bool(meta.get("auto_reporting")
+                or (meta.get("autonomous") and meta.get("auto_minutes") and not meta.get("auto_held")))
 
 
 def spent_line(s: dict[str, Any]) -> str:

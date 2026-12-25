@@ -249,3 +249,11 @@ def stop_server(server) -> None:
     t.start()
     t.join(2)
     server.server_close()
+
+
+@pytest.fixture(autouse=True)
+def _short_log_drain(monkeypatch):
+    """A fake log client that never ends is waited for a moment, not the ten seconds a real one gets."""
+    from opentrain.kernel import remote
+
+    monkeypatch.setattr(remote, "DRAIN", 1.0)

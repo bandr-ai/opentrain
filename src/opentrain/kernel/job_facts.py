@@ -8,6 +8,8 @@ script's work as it sees the built-in trainer's.
   (``{"metric": ..., "value": ...}``, ``evals.frozen.metric_of``) is a job event (``metric_events``) that
   ``job_status`` returns. The agent chooses at launch which metric names wake it (``wake_on_metrics``); by default
   none do.
+- **What it has saved so far** (``Outputs``): while it runs, the files in its output folder and when they last changed
+  (``outputs_seen``), said beside every alert about the job (``saved_line``).
 - **What it wrote** (``wrote``): when the job ends, the files created or changed under its output folders since it
   began, their sizes, and the row counts of its jsonl/csv/tsv files where counting is cheap. No verdict: "0 files"
   and "0 rows" are said as they are.
@@ -17,6 +19,7 @@ Nothing here changes what a job does or how it ends.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
@@ -157,7 +160,8 @@ def metric_values(text: str, metric_line: re.Pattern[str]) -> dict[str, float]:
 
 # ------------------------------------------------------------------------------------------------ what it wrote
 
-OURS = {"modal_job.py", "remote_files.json", "kernels.json", "launch.json", "opentrain_kernels.json"}
+OURS = {"modal_job.py", "remote_files.json", "kernels.json", "launch.json", "opentrain_kernels.json",
+        "opentrain_exit.json", "opentrain_starts.json"}
 """Files OpenTrain itself writes in a job's output folder: not the job's own output."""
 TABULAR = (".jsonl", ".csv", ".tsv")
 SKIPPED = {"node_modules", "__pycache__", "venv", "site-packages"}
@@ -166,6 +170,131 @@ COUNT_MAX = 500 << 20
 """Largest file whose rows are counted (reading it costs about a second per few hundred MB)."""
 FILES_MAX = 20000
 LISTED = 12
+
+
+class Outputs:
+    """What a running job has in its output folder, looked at every ``every`` seconds and kept on its record as
+    ``outputs_seen``: ``{folder, files, bytes, at}``, with ``changed_at`` once it was seen to change (and ``newest``,
+    the last file changed, where that is known). ``look`` returns the first three (and ``newest``), or raises when the
+    folder could not be read: then no count is kept, since unread is not empty. A change is a sign the job moves,
+    with or without output (``JobContext.touch``); so is one of ``log_file``, which is not a save. ``apart``: the look
+    asks a provider, so it runs in its own thread and a slow answer never holds up the follower (a cancel, a timeout)."""
+
+    def __init__(self, job: Any, look: Any, every: float, log_file: Path | None = None, first: float = 0.0,
+                 apart: bool = False):
+        self.apart, self.thread = apart, None
+        self.job, self.look, self.every, self.log_file = job, look, every, log_file
+        self.next = time.time() + first
+        self.was: tuple[Any, ...] | None = None
+        self.logged: float | None = None
+        self.changed_at: float | None = None
+
+    def check(self) -> None:
+        now = time.time()
+        if now < self.next:
+            return
+        self.next = now + self.every
+        if self.log_file is not None:
+            try:
+                logged = self.log_file.stat().st_mtime
+            except OSError:
+                logged = None
+            if logged is not None and self.logged is not None and logged > self.logged:
+                self.job.touch()
+            self.logged = logged if logged is not None else self.logged
+        if self.look is None:
+            return
+        if not self.apart:
+            self._look(now)
+        elif self.thread is None or not self.thread.is_alive():
+            self.thread = threading.Thread(target=contextvars.copy_context().run,  # the job's own Modal account
+                                           args=(self._look, now), daemon=True)
+            self.thread.start()
+
+    def _keep(self, **seen: Any) -> None:
+        """The whole record each time: the store merges, so what a look did not find is taken off by name."""
+        fields = ("folder", "files", "bytes", "newest", "changed_at", "cut", "error", "at")
+        self.job.note(outputs_seen={k: seen.get(k) for k in fields})
+
+    def _look(self, now: float) -> None:
+        try:
+            seen = dict(self.look())
+        except Exception as exc:  # noqa: BLE001 - a folder that cannot be read (a volume, the network): said as that
+            self._keep(error=f"{type(exc).__name__}: {str(exc)[:200]}", at=now)
+            return
+        stamp = seen.pop("newest_at", None)
+        state = (seen.get("files"), seen.get("bytes"), stamp)
+        if state != self.was:
+            if self.was is not None:
+                self.job.touch()
+            self.changed_at = stamp  # the files' own time, never the time of the look
+        self.was = state
+        self._keep(**seen, at=now, changed_at=self.changed_at)
+
+
+def folder_now(root: Path, since: float | None = None, skip: Path | None = None, limit: int = 20000,
+               hidden: bool = True) -> dict[str, Any]:
+    """The files under ``root`` as they stand (``cut``: there are more than the ``limit`` looked at): how many, their bytes, and the newest one and its
+    time. ``since``: only those changed after it. ``skip``: a folder not looked in. ``hidden``: hidden folders and
+    environments are looked in too (a job's own output folder; not a project)."""
+    files, size, newest, newest_at, n = 0, 0, "", 0.0, 0
+    for dirpath, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if (hidden or not (d.startswith(".") or d in SKIPPED))
+                   and (skip is None or Path(dirpath, d).resolve() != skip)]
+        for name in names:
+            p = Path(dirpath, name)
+            if p.parent == root and name in OURS:
+                continue
+            n += 1
+            if n > limit:
+                break
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if since is not None and st.st_mtime <= since:
+                continue
+            files, size = files + 1, size + st.st_size
+            if st.st_mtime > newest_at:
+                newest, newest_at = str(p.relative_to(root)), st.st_mtime
+        if n > limit:
+            break
+    return {"folder": str(root), "files": files, "bytes": size,
+            **({"newest": newest, "newest_at": newest_at} if newest else {}), **({"cut": True} if n > limit else {})}
+
+
+def _clock(at: float, now: float) -> str:
+    return f"{time.strftime('%H:%M', time.localtime(at))} ({max(0, now - at) / 60:.0f} min ago)"
+
+
+def saved_line(j: dict[str, Any], state: Path | None = None, now: float | None = None) -> str:
+    """What a running job has saved so far, as facts ("" when nothing looked): its output folder, and for a command
+    that runs here the last file changed in its working folder, since a script may save where it was not told to."""
+    now = now or time.time()
+    seen = j.get("outputs_seen") or {}
+    if not seen:
+        return ""
+    if seen.get("error"):
+        return f"Its output folder could not be read ({seen['error']}), so what it has saved is not known."
+    n = seen.get("files") or 0
+    out = f"Its output folder ({seen.get('folder')}) held {'at least ' if seen.get('cut') else ''}{n} file{'' if n == 1 else 's'}"
+    out += f", {_size(seen.get('bytes') or 0)}" if n else ""
+    if n and seen.get("changed_at"):
+        out += f", last changed {_clock(seen['changed_at'], now)}" + (f": {seen['newest']}" if seen.get("newest") else "")
+    out += f", at {time.strftime('%H:%M', time.localtime(seen['at']))}." if seen.get("at") else "."
+    if j.get("workdir") and not j.get("entry"):
+        try:
+            root = Path(j["workdir"])
+            here = folder_now(root, since=float(j.get("began") or now), limit=FILES_MAX, hidden=False,
+                              skip=Path(state).resolve() if state is not None else None)
+        except (OSError, ValueError, TypeError):
+            return out
+        out += (f" In its working folder the last file changed since it began is {here['newest']}, "
+                f"{_clock(here['newest_at'], now)} (edits and other jobs change files there too)." if here.get("newest")
+                else " The files looked at in its working folder have not changed since it began"
+                     + (f" (the first {FILES_MAX} only)" if here.get("cut") else "")
+                     + "; hidden folders and environments were not looked in.")
+    return out
 
 
 def _rows(path: Path) -> int | None:

@@ -285,14 +285,17 @@ def work_item(ctx: ToolContext, id: str, status: str, reason: str = "", evidence
     return {"item": item, "open": w.get("open"), "next_to_try": w.get("next_to_try")}
 
 
-def work_end(ctx: ToolContext, reason: str) -> Any:
-    from opentrain.kernel import worklist
+def work_end(ctx: ToolContext, reason: str, person_asked: bool = False) -> Any:
+    from opentrain.kernel import autonomy, worklist
 
     try:
-        out = worklist.end(ctx.project, ctx.session_id, reason)
+        out = worklist.end(ctx.project, ctx.session_id, reason, person_asked=bool(person_asked))
     except worklist.WorkError as exc:
         raise ToolError(str(exc)) from None
     left = what_is_left(ctx.project, ctx.session_id)
+    if autonomy.timed(ctx.project, ctx.session_id):  # the person's to end, not the agent's
+        return {"recorded": out, **({"left": left} if left else {}),
+                "note": autonomy.TIMED_HELD if person_asked else autonomy.TIMED_END}
     return {"ended": out, **({"left": left} if left else {}),
             "note": "Recorded. No more wake-ups for this run unless a new job starts."
                     + (" `left` is what the run leaves behind, as facts: whether any of it is worth running is "
@@ -2253,6 +2256,8 @@ def _job_view(ctx: ToolContext, job_id: str) -> dict[str, Any]:
 
     if line := seen_line(j):  # who last saw it in this state, and when: a record from before a restart says so
         out["seen"] = line
+    if j.get("outputs_seen") and j["state"] not in ("succeeded", "failed", "cancelled"):
+        out["outputs_seen"] = {k: v for k, v in j["outputs_seen"].items() if v is not None}  # what it has saved so far; once it ended, ``wrote`` says
     out.update({k: j[k] for k in ("outputs", "predictions", "lineage", "wrote", "kernels", "kernel_fallbacks",
                                   "wake_on_metrics") if j.get(k)})  # what it wrote, from what, on which kernels
     from opentrain.kernel.experiments import summary
@@ -2300,13 +2305,30 @@ def job_charts(ctx: ToolContext, job_id: str, live: list[str], metrics: list[str
 
 
 async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
-    """Block until a job ends or ``timeout`` seconds pass (at most 15 minutes), then report it.
-    For agents outside OpenTrain, which get no reminder when a job ends."""
+    """Block until a job ends, the chat has something to hear (news of any of its jobs, which comes with this result,
+    ``Runner._news``; a message of the person), or ``timeout`` seconds pass (at most 15 minutes), then report the job. An agent outside OpenTrain gets no news, only
+    the end or the timeout."""
+    import json
+
     end = time.time() + max(5, min(int(timeout), 900))
+    news = getattr(ctx.project.services.get("runner"), "has_news", lambda sid: False)
+    first = True
     while True:
         j = await asyncio.to_thread(_job_view, ctx, job_id)
-        if j["state"] in ("succeeded", "failed", "cancelled") or time.time() >= end or ctx.abort.is_set():
-            return {**j, "waited": "finished" if j["state"] != "running" else "the wait ended with the job still running"}
+        over = j["state"] in ("succeeded", "failed", "cancelled")
+        told = news(ctx.session_id)
+        for _ in range(10):  # it ended while this waited: its report is written a moment later and belongs here
+            if first or not over or told or j.get("kind") is None:
+                break
+            await asyncio.sleep(0.2)
+            told = news(ctx.session_id)
+        first = False
+        if over or told or time.time() >= end or ctx.abort.is_set():
+            waited = ("finished" if j["state"] != "running" else
+                      "there is news for you; the job is still running" if told else
+                      "the wait ended with the job still running")
+            return ToolResult(json.dumps({**j, "waited": waited}, indent=1, default=str),
+                              metadata={} if over else {"waited": True})
         await asyncio.sleep(3)
 
 
@@ -2856,8 +2878,9 @@ def tools() -> list[Tool]:
             ["job", "step"]), plan_file, changes_state=True),
         T("plan_end", "End this run yourself, with `reason`: what you judged from the evidence (in your own words). "
           "OpenTrain stops waking you after the plan is done; a job you start later reopens the run. A reply in words "
-          "does not end the run, so when the person asks you to stop, this is what stops it.",
-          S({"reason": {"type": "string"}}, ["reason"]), work_end, changes_state=True),
+          "does not end the run, so when the person asks you to stop, this is what stops it, with `person_asked` true "
+          "(only when they did). A run they gave a time limit goes on to it unless they asked.",
+          S({"reason": {"type": "string"}, "person_asked": {"type": "boolean"}}, ["reason"]), work_end, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
           "whether it is approved, and the totals. A step's state is what all its runs come to (`all_runs`); `others`: what runs "
           "outside the steps. States: planned, skipped, ready, running, succeeded, failed, cancelled.", S(), plan_show),
@@ -2983,8 +3006,8 @@ def tools() -> list[Tool]:
              "x": {"type": "string", "enum": ["progress", "step", "epoch", "round", "candidate", "time"],
                    "description": "x axis for these charts, one of job_status charts.x_axes; left out: the recommended one"}},
             ["job_id", "live"]), job_charts),
-        T("job_wait", "Block until a job ends or `timeout` seconds pass (default 600, at most 900), then return what "
-          "job_status returns for it.", S({"job_id": {"type": "string"}, "timeout": {"type": "integer"}},
+        T("job_wait", "Wait for a job: until it ends, there is news of any of this chat's jobs or a message from the "
+          "person, or `timeout` seconds pass. Then returns what job_status returns for it (default 600, at most 900).", S({"job_id": {"type": "string"}, "timeout": {"type": "integer"}},
                                               ["job_id"]), job_wait),
         T("job_logs", "The last lines of a job's log.", S({"job_id": {"type": "string"}, "tail": {"type": "integer"}},
                                                          ["job_id"]), job_logs, verbatim=True),

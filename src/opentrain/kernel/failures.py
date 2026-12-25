@@ -31,6 +31,10 @@ SMOKE_STEPS = 5
 QUIET_MINUTES = 15
 """A running job with no new step, loss or progress for this long gets a warning."""
 
+UNSAVED_MINUTES = 20
+"""A paid command whose output folder is still empty after this long: the agent and the person are told once. What
+to do about it is theirs; the job goes on."""
+
 OWN = "[opentrain] "
 """The start of every line OpenTrain itself writes into a job's log (its warnings, forecasts, notes on the
 servers it used): what OpenTrain said about the job, never evidence of why the job failed (``classify`` skips
@@ -415,6 +419,20 @@ def seconds_per_step(clock: dict[str, Any] | None) -> float | None:
     return round((t1 - t0) / (s1 - s0), 2) if s1 > s0 else None
 
 
+def unsaved(job: dict[str, Any], now: float) -> list[dict[str, str]]:
+    """The notice for a paid command that has run ``UNSAVED_MINUTES`` with nothing in its output folder
+    (``job_facts.Outputs``): what it computed so far is only in its process. Not when the folder could not be read,
+    and not once the command finished."""
+    started = (job.get("time") or {}).get("started")
+    seen = job.get("outputs_seen") or {}
+    if (seen.get("error") or seen.get("files") != 0 or job.get("command_done_at") or started is None
+            or not (job.get("estimate_usd") or job.get("usd_per_hour")) or now - started < UNSAVED_MINUTES * 60):
+        return []
+    return [{"kind": "nothing_saved", "text": f"it has run {(now - started) / 60:.0f} min and its output folder "
+                                              "($OT_OUT) is empty: if it stops now, only what it saved somewhere else "
+                                              "is left"}]
+
+
 def smoke_result(job: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
     """What a finished smoke run says: speed (the worker's own clock when it reports one), memory when the trainer
     reports it, and whether every loss is a finite number (no ratio of losses: zero and negative losses are normal
@@ -455,6 +473,7 @@ def warnings(job: dict[str, Any], status: dict[str, Any], now: float | None = No
     # a command that finished is not quiet: what it left up on the provider is said apart (``remote_up``)
     if now - moved > QUIET_MINUTES * 60 and not job.get("command_done_at"):
         out.append({"kind": "quiet", "text": f"no new step, loss or progress for {int((now - moved) // 60)} min"})
+    out += unsaved(job, now)
     loss = status.get("loss")
     if isinstance(loss, (int, float)) and not math.isfinite(loss):
         out.append({"kind": "loss_nan", "text": f"loss is {loss}"})
@@ -724,24 +743,25 @@ def over_estimate(est: Any, cost: Any, stops_at: Any = None) -> list[dict[str, s
 
 
 def over_plan_step(job: dict[str, Any], cost: Any, stops_at: Any = None) -> list[dict[str, str]]:
-    """A rerun of a planned step, against what the person approved for that step: what all its runs have cost
-    together (``plan_prior_usd``: the earlier runs, set when the rerun joined the plan)."""
+    """Another job of a planned step, against what the person approved for that step: what all its jobs have cost
+    together (``plan_prior_usd``: the others, ``plan.spend_now``)."""
     est, prior = job.get("plan_estimate_usd"), float(job.get("plan_prior_usd") or 0.0)
     if not (isinstance(est, (int, float)) and est > 0 and isinstance(cost, (int, float))):
         return []
     total = prior + float(cost)
     m = _passed(OVER, total / est)
-    if m is None:
+    if m is None or f"plan_step_over_{m:g}x" in (job.get("plan_step_said") or ()):  # one of its other jobs said it
         return []
     runs = int(job.get("plan_runs") or 1)
     return [{"kind": f"plan_step_over_{m:g}x",
              "text": f"this planned step has now cost ${total:.2f} over {runs} runs, more than {m:g}x the "
                      f"${est:.2f} the person approved for it, and this run keeps going{_until(stops_at)}. Tell the "
-                     "person, with why it was run again and whether it is improving, so they can decide"}]
+                     "person, with why it took several runs and whether it is improving, so they can decide"}]
 
 
 def overruns(job: dict[str, Any], cost: Any, stops_at: Any = None) -> list[dict[str, str]]:
-    """Every money alert a job's cost has reached: against its own estimate, and for a rerun, its step's.
+    """Every money alert a job's cost has reached: against its own estimate, and when its planned
+    step has several jobs, the step's.
     ``stops_at``: the spend a run stops itself at under the person's limit (``_until``)."""
     return over_estimate(job.get("estimate_usd"), cost, stops_at) + over_plan_step(job, cost, stops_at)
 
@@ -849,7 +869,7 @@ def _went_on(before: list[str], after: list[str]) -> bool:
 def passed_errors(lines: list[str]) -> list[str]:
     """The exceptions in a log that the work went on from (``_went_on``), each once, in order: a script that skips an
     item it could not do still finished, and what it skipped is worth a look."""
-    rows = _without_harmless([x for x in clean(lines) if x.strip()])
+    rows = _without_harmless([x for x in clean(_theirs(lines)) if x.strip()])
     steps = [i for i, x in enumerate(rows) if _STEP.search(x)]
     if not steps:
         return []
@@ -875,8 +895,9 @@ def crash_in_log(lines: list[str], window: int = 40) -> str | None:
     tail cut short (``| tail -5``) still counts: frames without their header, a lone last exception line, or
     the OOM killer's ``Killed``. A traceback Python printed and ignored ("Exception ignored in: ...", an
     atexit callback's) is not a crash: the run had ended as it would have. Nor is one the work went on from: it
-    declared more progress after it (``passed_errors`` says which those were)."""
-    rows = _without_harmless([x for x in clean(lines) if x.strip()])
+    declared more progress after it (``passed_errors`` says which those were). OpenTrain's own lines (``OWN``) are not
+    the run's: a log client that crashed says nothing of the job it read."""
+    rows = _without_harmless([x for x in clean(_theirs(lines)) if x.strip()])
     tail = rows[-window:]
     starts = [i for i, x in enumerate(tail) if _TRACEBACK.search(x)]
     after = tail[starts[-1]:] if starts else []
@@ -899,7 +920,7 @@ def last_traceback(lines: list[str], window: int = 40) -> list[str]:
     exception..."), from its header to its exception line; [] when there is none near the end (within ``window``
     non-empty lines, as for ``crash_in_log``). A tail cut short (``| tail -5``) still counts from its first frame.
     A traceback Python printed and ignored ("Exception ignored in: ...") is not one."""
-    tail = _without_harmless([x for x in clean(lines) if x.strip()])
+    tail = _without_harmless([x for x in clean(_theirs(lines)) if x.strip()])
     heads = [i for i, x in enumerate(tail) if _TB_HEAD.search(x)]
     if not heads:
         frames = [i for i, x in enumerate(tail) if _FRAME.match(x)]

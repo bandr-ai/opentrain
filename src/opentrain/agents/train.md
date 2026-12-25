@@ -5,5 +5,4 @@ color: green
 steps: 200
 permissions:
   "*": allow
-  "job_wait": deny
 ---

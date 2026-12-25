@@ -36,6 +36,15 @@ INIT_NOTE = ("Your tools are served by OpenTrain over MCP (names start with mcp_
              "everything: there is no other shell or file access.")
 
 
+ARG_MAX = 100_000
+"""Bytes of a prompt passed as an argument; a longer one goes through stdin. Linux refuses to start a program with one
+argument over 128 KiB, and a long message with the instructions before it can pass that."""
+
+
+EARLIER = ("This session has not seen the chat so far. The person's messages follow, oldest first, without the replies "
+           "they got: check `status` and `jobs` for what was done before doing any of it again.")
+
+
 USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens",
               "cacheCreationEphemeral5mInputTokens", "cacheCreationEphemeral1hInputTokens")
 """What a Claude Code result's ``modelUsage`` says per model, kept on the turn's message."""
@@ -68,12 +77,21 @@ class ClaudeCodeProvider:
         return str(path)
 
     def _prompt(self, runner: Runner, sid: str, seen: set[str]) -> tuple[str, list[str]]:
-        parts, ids = [], []
+        new, ids, answered = [], [], False
         for m in runner.project.messages(sid):
-            if m["role"] in ("user", "synthetic") and m["id"] not in seen and not m.get("answered_in_turn"):
+            if m["role"] == "assistant" and m.get("agent") != "system" and m["parts"]:
+                answered = True
+            # what came with a call's result was read by the engine that made the call: a new one, or one the chat
+            # comes back to, is told it
+            had = seen and m.get("answered_in_turn") and m.get("heard_by") in (None, self.id)
+            if m["role"] in ("user", "synthetic") and m["id"] not in seen and not had:
                 text = "\n".join(p.get("text", "") for p in m["parts"] if p["type"] == "text")
-                parts.append(f"<system-reminder>\n{text}\n</system-reminder>" if m["role"] == "synthetic" else text)
+                new.append(f"<system-reminder>\n{text}\n</system-reminder>" if m["role"] == "synthetic" else text)
                 ids.append(m["id"])
+        # the same reminder again and again, from turns that failed before it was read, is said once
+        parts = [t for i, t in enumerate(new) if not (t.startswith("<system-reminder>") and t in new[i + 1:])]
+        if answered and not seen and len(parts) > 1:  # an engine new to the chat, or a new thread for a lost one
+            parts.insert(0, f"<system-reminder>\n{EARLIER}\n</system-reminder>")
         return "\n\n".join(parts) or "Continue.", ids
 
     async def run_turn(self, runner: Runner, turn: Turn, agent: Any, ref: str) -> None:
@@ -90,7 +108,8 @@ class ClaudeCodeProvider:
         prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
         tools = runner.tools_for(agent)  # every tool the agent may use; the bridge lists what is visible now
         allowed = ",".join(f"mcp__{SERVER_NAME}__{t.name}" for t in tools)
-        argv = [shutil.which("claude") or "claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
+        piped = prompt.startswith("-") or len(prompt.encode()) > ARG_MAX  # "- a list" would be read as a flag
+        argv = [shutil.which("claude") or "claude", "-p", *([] if piped else [prompt]), "--output-format", "stream-json", "--verbose",
                 "--include-partial-messages", "--tools", "", "--mcp-config", self._mcp_config(runner, sid, agent),
                 "--strict-mcp-config", "--setting-sources", "",
                 "--system-prompt", system_prompt(runner.project, agent, [INIT_NOTE], sid)]
@@ -112,15 +131,21 @@ class ClaudeCodeProvider:
         env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000), "MCP_TIMEOUT": "60000",
                "MAX_MCP_OUTPUT_TOKENS": str(ENGINE_TOKENS)}
         proc = await asyncio.create_subprocess_exec(*argv, cwd=str(runner.project.directory), env=env,
-                                                    stdin=asyncio.subprocess.DEVNULL,
+                                                    stdin=asyncio.subprocess.PIPE if piped else asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                     limit=64 * 1024 * 1024)
         turn.process = proc
         usage, cost, billing, finish, error = llm.Usage(), 0.0, "api", "stop", None
         reported = False  # a turn stopped before Claude Code's result event reports no total
+        # Claude Code can be stopped before it saved the turn (right after ``init``): the session then does not
+        # exist ("No conversation found") and its messages were never read, so neither is kept
+        read = gone = False
         by_model: dict[str, dict[str, int]] = {}
         context, window = 0, None  # what the latest model call read, and the model's window
         try:
+            if piped and proc.stdin is not None:
+                proc.stdin.write(prompt.encode())
+                proc.stdin.close()
             assert proc.stdout is not None
             async for raw in proc.stdout:
                 try:
@@ -133,6 +158,7 @@ class ClaudeCodeProvider:
                     if ev.get("session_id"):
                         claude_session = ev["session_id"]
                 elif t == "stream_event":
+                    read = True
                     e = ev.get("event", {})
                     if e.get("type") == "content_block_delta":
                         d = e.get("delta", {})
@@ -147,6 +173,8 @@ class ClaudeCodeProvider:
                         context = sum(int(u.get(k) or 0) for k in
                                       ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
                 elif t == "result":
+                    gone = bool(resumed_from and not read and ev.get("is_error")
+                                and "No conversation found" in str(ev.get("errors") or ""))
                     u = ev.get("usage") or {}
                     usage = llm.Usage(input=u.get("input_tokens", 0) or 0, output=u.get("output_tokens", 0) or 0,
                                       cache_read=u.get("cache_read_input_tokens", 0) or 0,
@@ -176,9 +204,12 @@ class ClaudeCodeProvider:
             # (12-09 to 12-14: each turn after an interruption recorded the running total; $125 kept for $48 spent)
             total = cost if reported or not same else before
             cost = (total - before) if same and total >= before else total
-            store.update("session", sid, {"metadata": {"claude_session": claude_session,
-                                                       "claude_seen": sorted(seen | set(ids)),
-                                                       "claude_cost_total": total, "billing": billing}})
+            if gone:  # Claude Code has no such session: a new one starts next, and nothing was read in it
+                store.update("session", sid, {"metadata": {"claude_session": None, "claude_cost_total": None,
+                                                           "claude_seen": None}})
+            given = {"claude_session": claude_session, "claude_seen": sorted(seen | set(ids)),
+                     "claude_cost_total": total} if (read or reported) and not gone else {}
+            store.update("session", sid, {"metadata": {"billing": billing, **given}})
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
                                                        "cache_read": usage.cache_read,

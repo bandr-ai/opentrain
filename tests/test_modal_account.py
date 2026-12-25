@@ -268,6 +268,19 @@ def test_a_job_s_logs_are_read_in_its_account(profiles, monkeypatch):
     assert "-f" in ran[0][0] and "-u" in ran[0][0], "followed, and not held in a buffer"
 
 
+def test_a_running_job_s_saves_are_looked_at_in_its_account(profiles, monkeypatch):
+    from opentrain.kernel import job_facts
+
+    asked, noted = [], []
+    job = SimpleNamespace(note=lambda **k: noted.append(k), touch=lambda: None)
+    look = job_facts.Outputs(job, lambda: asked.append(acc._pin()) or {"files": 0}, 60, apart=True)
+    profiles("new")
+    with acc.using("old"):
+        look.check()
+        look.thread.join(5)
+    assert asked == ["old"] and noted
+
+
 def test_every_call_to_modal_says_which_account():
     """A Modal call that names no account goes to the one the SDK read at import, or to the one active now, and is wrong
     after a switch. New calls get ``**sdk()`` (the SDK) or ``env=cli_env(...)`` (the CLI)."""

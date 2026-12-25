@@ -253,7 +253,7 @@ class JobContext:
 
     def cost(self, usd: float, source: str = "estimate", final: bool = False) -> None:
         """What the job has spent so far, shown with the job, and where the figure comes from. Past its estimate
-        (or, for a rerun, past what its planned step was approved for) the agent and the person are told
+        (or, when its planned step has several jobs, past what the step was approved for) the agent and the person are told
         (``failures.overruns``); the job goes on, unless its chat's work is now at the limit the person set: then it
         stops. ``final``: the job is ending, so no "still running" alert and nothing to stop."""
         self.jobs.store.update("job", self.job_id, {"cost_usd": round(float(usd), 4), "cost_source": source})
@@ -268,7 +268,9 @@ class JobContext:
             self.stop(f"stopped at the ${seen[1]:.2f} spend limit the person set (${seen[0]:.2f} across this chat's "
                       f"work, this job ${float(usd):.2f})")
             return
-        if found := overruns(j, usd):
+        from opentrain.kernel.plan import spend_now
+
+        if found := overruns({**j, **spend_now(self.jobs.project, j)}, usd):
             self.jobs.say_warnings(self.job_id, j, found)
 
     def note(self, **fields: Any) -> None:
@@ -483,7 +485,8 @@ class Jobs:
                             "failed and what you need from them.")
         key = (session_id, kind, title)
         self._refusals[key] = self._refusals.get(key, 0) + 1
-        if self._refusals[key] >= self.REFUSALS_TO_STOP and autonomy.is_on(self.project, session_id):
+        if (self._refusals[key] >= self.REFUSALS_TO_STOP and autonomy.is_on(self.project, session_id)
+                and not autonomy.timed(self.project, session_id)):  # a timed run goes on, with something else
             autonomy.set_mode(self.project, session_id, False)
             raise ToolError(f"Not started, and autonomous mode is now off: \"{title}\" failed "
                             f"{self.REPEAT_FAILURES} times with the same error ({error}) and was asked for "
@@ -833,7 +836,9 @@ class Jobs:
 
     def _warn(self, job_id: str, j: dict[str, Any], status: dict[str, Any], now: float) -> None:
         """A running job going wrong without failing: once per kind, a ``job.warning`` event and a log line."""
-        self.say_warnings(job_id, j, warnings(j, status, now))
+        from opentrain.kernel.plan import spend_now
+
+        self.say_warnings(job_id, j, warnings({**j, **spend_now(self.project, j)}, status, now))
 
     def say_warnings(self, job_id: str, j: dict[str, Any], found: list[dict[str, str]]) -> None:
         said = set(j.get("warned") or [])
@@ -862,21 +867,24 @@ class Jobs:
                               "(job_stop); tell the person if you keep it up, and why.")
                 return
             cost, started = j.get("cost_usd"), (j.get("time") or {}).get("started")
+            from opentrain.kernel.job_facts import saved_line
+
+            saved = "" if measured else saved_line(j, self.project.state)
             rate = (f" It has billed about ${cost / ((time.time() - started) / 60):.3f}/min so far."
                     if isinstance(cost, (int, float)) and cost > 0 and isinstance(started, (int, float))
                     and time.time() - started > 60 else "")
-            advice = (rate + " Letting it run or stopping it (job_stop; keep=true keeps what a trainer has trained) "
-                      "is your call from what it shows; tell the person what it has cost, what you did, and why."
+            acts = ("What to do is your call. A changed script reaches only a new run; job_stop ends this one, and what "
+                    "it has not saved ends with it (keep=true keeps what a trainer has trained). ")
+            advice = (rate.strip() + (" " if rate else "") + acts + "Tell the person what it has cost, what you did, and why."
                       if money else
                       "This is what the run measured, not an instruction: whether it is worth its time, and what to "
                       "change if not, is your call; tell the person what it means for their time and spend."
                       if measured else
                       "An image build or a weights download early on looks quiet too (`jobs logs` shows which). "
-                      "Letting it run or stopping it is your call from what the log shows; tell the person what you "
-                      "saw, what you did, and why.")
+                      + acts + "Tell the person what you saw, what you did, and why.")
             lead = "is running: " if measured else "is still running but: "
             self._tell(j, f"Job {job_id} ({j.get('kind')}: {j.get('title')}) {lead}"
-                          + "; ".join(w["text"] for w in new) + ". " + advice
+                          + "; ".join(w["text"] for w in new) + ". " + (saved + " " if saved else "") + advice
                           + (f" Last log lines:\n{tail}" if tail and not measured else ""))
 
     # ------------------------------------------------------------------ control
@@ -916,7 +924,8 @@ class Jobs:
         return self.get(job_id)
 
     def _tell(self, j: dict[str, Any], text: str) -> None:
-        """Wake the chat's agent with ``text`` (not an outside agent's chat: that one waits with job_wait)."""
+        """Tell the chat's agent ``text``: with the result of its next call, or, when no turn runs, by waking it (not
+        an outside agent's chat: that one waits with job_wait)."""
         sid = j.get("session_id")
         session = self.store.get("session", sid) if sid else None
         if not session or (session.get("metadata") or {}).get("outside"):
@@ -924,7 +933,8 @@ class Jobs:
         try:
             from opentrain.ot import speak
 
-            self.project.services["runner"].prompt(sid, speak(text), delivery="queue", synthetic=True, about_job=j.get("id"))
+            self.project.services["runner"].prompt(sid, speak(text), delivery="queue", synthetic=True, in_call=True,
+                                                   about_job=j.get("id"))
         except Exception as exc:  # noqa: BLE001 - the warning is in the job's log either way
             log.warning("could not tell session %s: %s", sid, exc)
 
@@ -981,7 +991,7 @@ class Jobs:
             from opentrain.ot import speak
 
             self.project.services["runner"].prompt(sid, speak("\n".join(lines)), delivery="queue", synthetic=True,
-                                                   job_news=True)
+                                                   job_news=True, in_call=True)
         except Exception as exc:  # noqa: BLE001 - the job result is recorded either way
             log.warning("could not notify session %s: %s", sid, exc)
 
