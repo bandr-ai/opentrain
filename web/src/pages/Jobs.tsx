@@ -1,3 +1,4 @@
+import { JobGraphs } from "./JobGraphs";
 import { ExperimentCard, Outcome } from "./Experiment";
 import { useEffect, useRef } from "react";
 import { api, Job, ServerEvent } from "../api";
@@ -73,6 +74,7 @@ export function JobDetail({ id, job }: { id: string; job?: Job }) {
         </div>
       </div>
       <div style={{ marginBottom: 16 }}>{["sample", "eval"].includes(j.kind) ? <ExperimentCard job={j} /> : <JobCard job={j} />}</div>
+      {!!j.views?.length && <div style={{ marginBottom: 16 }}><JobGraphs job={j} /></div>}
       {j.result && !["sample", "eval"].includes(j.kind) && <div className="card card-pad" style={{ marginBottom: 16 }}>
         <h3 style={{ marginBottom: 8 }}>Result</h3>
         {j.result.eval && <p style={{ marginTop: 0 }}><a href={`#/evals/${j.result.eval}`}>Open the eval</a></p>}

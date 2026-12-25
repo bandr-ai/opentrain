@@ -1,17 +1,15 @@
 import { ReactNode } from "react";
 import { At, Job, Pt } from "../api";
 import { dur, pct } from "../ui";
+import { JobGraphs } from "./JobGraphs";
 import { LineChart, NOISY, PROGRESS, Second, smoothed, XAxis } from "./charts";
 
-// A training job's charts. Which ones show is not fixed: the server recommends (the method's main chart, plus
-// any chart a warning points at: `charts_auto`), and the agent decides (`charts`, set with its job_charts tool,
-// each with a reason). Any series the job reports can be charted, including a script's own numbers. The x axis
-// is chosen the same way: steps, epochs, rounds, candidates, time or progress, whichever the run reported.
+// The charts a job starts with when the agent has drawn none: a built-in trainer's main one (loss, reward; `charts_auto`
+// from the server) and every other series it reports. The agent's own graphs (`views`) replace them: JobGraphs.tsx.
 
 type Pts = Pt[];
-type Choice = { live: string[]; metrics: string[]; why?: Record<string, string>; by?: string; x?: string };
-type Warning = { chart: string; why: string };
-type JobCharts = { charts?: Choice | null; charts_auto?: (Choice & { warnings?: Warning[] }) | null };
+type Choice = { live: string[]; metrics: string[]; x?: string };
+type JobCharts = { charts_auto?: Choice | null };
 
 const count = (v: number) => String(Math.round(v));
 const toks = (v: number) => `${Math.round(v)} tok`;
@@ -60,15 +58,14 @@ function seriesOf(j: Job): Record<string, Pts> {
 
 const MAIN: Record<string, string> = { sft: "loss", rl: "reward", rejection: "solved", opd: "kl", prompt: "best", gepa: "best" };
 
-/** What shows: the agent's choice, else the server's recommendation, else the method's main chart and the rest. */
-function choiceOf(j: Job & JobCharts, have: Record<string, Pts>): Choice & { warnings: Warning[] } {
-  const auto = j.charts_auto, warnings = auto?.warnings || [];
-  if (j.charts?.live?.length) return { ...j.charts, warnings };
-  if (auto?.live?.length) return { ...auto, warnings };
+/** What shows: the server's recommendation, else the method's main chart and the rest. A series nobody chose is never
+ *  the headline: a script's own numbers wait for the agent's graph. */
+function choiceOf(j: Job & JobCharts, have: Record<string, Pts>): Choice {
+  if (j.charts_auto?.live?.length) return j.charts_auto;
   const names = Object.keys(have).filter((k) => !(k === "val_loss" && have.loss) && !(k === "candidate" && have.best));
   const main = MAIN[methodOf(j)];
-  const first = main && have[main] ? main : names[0];
-  return { live: first ? [first] : [], metrics: first ? [first, ...names.filter((n) => n !== first)] : [], warnings };
+  const first = [main, "loss", "reward"].find((n) => n && have[n]);
+  return { live: first ? [first] : [], metrics: first ? [first, ...names.filter((n) => n !== first)] : names };
 }
 
 type Axis = "progress" | "step" | "epoch" | "round" | "candidate" | "time";
@@ -78,11 +75,11 @@ const X_FIRST: Record<string, Axis[]> = { sft: ["epoch", "step"], rl: ["step"], 
 const whole = (v: number) => String(Math.round(v));
 const clock = (v: number) => (v < 60 ? `${Math.round(v)}s` : v < 3600 ? `${Math.round(v / 60)}m` : `${(v / 3600).toFixed(1)}h`);
 
-/** The x axis for this job: the agent's choice, else the server's, else the method's best one the points have. */
+/** The x axis for this job: the server's choice, else the method's best one the points have. */
 function axisOf(j: Job & JobCharts, have: Record<string, Pts>): Axis {
   const all = Object.values(have).flat();
   const ok = (a: Axis) => a === "progress" || (all.length > 0 && all.every((p) => p[2]?.[AT_KEY[a]!] !== undefined));
-  for (const a of [j.charts?.x, j.charts_auto?.x, ...(X_FIRST[methodOf(j)] || ["step"])] as (Axis | undefined)[])
+  for (const a of [j.charts_auto?.x, ...(X_FIRST[methodOf(j)] || ["step"])] as (Axis | undefined)[])
     if (a && a in AT_KEY && ok(a)) return a;
   return "progress";
 }
@@ -111,8 +108,8 @@ function describeAt(p: Pt, j: Job, x: Axis): string {
   return out.join(" · ");
 }
 
-export type Spec = { key: string; label: string; points: Pts; format?: (v: number) => string; second?: Second; note: string;
-  domain?: [number, number]; why?: string; x: XAxis; describe: (i: number) => string;
+type Spec = { key: string; label: string; points: Pts; format?: (v: number) => string; second?: Second; note: string;
+  domain?: [number, number]; x: XAxis; describe: (i: number) => string;
   readout?: { text: ReactNode; warn?: boolean }; marks?: { x: number; label: string }[] };
 
 const f3 = (v: number) => v.toFixed(3);
@@ -145,7 +142,7 @@ function epochMarks(j: Job, a: Axis): Spec["marks"] {
   return Array.from({ length: n - 1 }, (_, i) => i + 1).flatMap((k) => { const x = at(k); return x == null ? [] : [{ x, label: `epoch ${k + 1}` }]; });
 }
 
-export function chartsFor(j: Job, where: "live" | "metrics" = "metrics"): Spec[] {
+function chartsFor(j: Job, where: "live" | "metrics" = "metrics"): Spec[] {
   const have = seriesOf(j);
   const c = choiceOf(j as Job & JobCharts, have);
   const m = methodOf(j);
@@ -159,35 +156,38 @@ export function chartsFor(j: Job, where: "live" | "metrics" = "metrics"): Spec[]
     const val = n === "loss" && have.val_loss ? onX(have.val_loss) : undefined;
     const second: Second | undefined = val ? { label: "validation", points: val }
       : n === "best" && have.candidate ? { label: "each candidate", points: onX(have.candidate), dots: true } : undefined;
-    const warn = c.warnings.find((w) => w.chart === n)?.why;
     // the SFT note compares the two curves: without a validation curve it talks about training loss alone
     if (n === "loss" && !have.val_loss) l.note = "Training loss: it should fall and level off.";
     const points = onX(have[n]);
-    return { key: n, ...l, points, second, why: c.why?.[n] || warn, x, marks,
+    return { key: n, ...l, points, second, x, marks,
       readout: n === "loss" ? lossReadout(points, val, at) : undefined,
       describe: (i: number) => describeAt(have[n][i], j, a) };
   }).filter((s) => s.points.length > 1 || (s.second?.points.length ?? 0) > 0);
 }
 
+const drawn = (j: Job) => (j.views?.length ? j.views : null);
+
+/** Whether the job has anything to draw. */
+export const hasCharts = (j: Job) => drawn(j)?.some((v) => v.kind !== "none") ?? chartsFor(j).length > 0;
+
 export function TrainCharts({ job, only }: { job: Job; only?: "main" }) {
+  return drawn(job) ? <JobGraphs job={job} /> : <OwnCharts job={job} only={only} />;
+}
+
+function OwnCharts({ job, only }: { job: Job; only?: "main" }) {
   const where = only === "main" ? "live" : "metrics";
   const specs = chartsFor(job, where);
   if (!specs.length) return null;
-  const j = job as Job & JobCharts;
   const live = job.state === "running";
-  const warnings = j.charts_auto?.warnings || [];
   return (
     <div className="train-charts">
-      {warnings.length > 0 && <ul className="chart-warn">{warnings.map((w) => <li key={w.chart + w.why}>{w.why}</li>)}</ul>}
-      {j.charts?.by === "agent" && <p className="chart-by">Charts chosen by the agent for this run</p>}
       <div className="chart-grid">
         {specs.map((c) => (
           <div key={c.key}>
             <LineChart label={c.label} points={c.points} format={c.format} second={c.second} domain={c.domain}
               readout={c.readout} marks={c.marks} full={where !== "live"}
               // on the live card the readout says it; the page of its own has room for the rule as well
-              note={where === "live" && c.readout ? undefined
-                : c.why && j.charts?.why?.[c.key] ? `${c.note} Watching because: ${c.why}` : c.note} live={live}
+              note={where === "live" && c.readout ? undefined : c.note} live={live}
               x={c.x} describe={c.describe} height={where === "live" ? 170 : 240} />
           </div>
         ))}

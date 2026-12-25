@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
+from harness import NO_GRAPH
 
 from opentrain.kernel import managed_job as mj
 
@@ -134,7 +135,7 @@ def test_a_job_writes_to_its_output_folder_and_its_predictions_and_lineage_are_r
     c = live.client(live.proj)
     (live.proj / "predict.py").write_text(PREDICT)
     (live.proj / "rows.jsonl").write_text('{"id": 0}\n')
-    jid = _job_id(_call(c, "job_command", title="classifier", command="python3 predict.py",
+    jid = _job_id(_call(c, "job_command", view=NO_GRAPH, title="classifier", command="python3 predict.py",
                         inputs=["rows.jsonl", "org/some-dataset"], parent="org/base-model"))
     job = _wait(c, jid)
     assert job["state"] == "succeeded", job
@@ -174,9 +175,9 @@ def test_an_eval_is_added_to_a_jobs_lineage(tmp_path):
 
 def test_sealed_inputs_are_refused(live):
     c = live.client(live.proj)
-    r = _call(c, "job_command", title="x", command="true", inputs=[".opentrain/heldout/t1"])
+    r = _call(c, "job_command", view=NO_GRAPH, title="x", command="true", inputs=[".opentrain/heldout/t1"])
     assert r["is_error"] and "sealed" in r["output"]
-    r = _call(c, "job_command", title="x", command="true", inputs=["./missing.jsonl"])
+    r = _call(c, "job_command", view=NO_GRAPH, title="x", command="true", inputs=["./missing.jsonl"])
     assert r["is_error"] and "no such file" in r["output"]
 
 
@@ -220,7 +221,7 @@ def test_an_entry_point_runs_on_modal_in_the_image_it_names_with_its_outputs_bro
     (work / "predict.py").write_text(PREDICT)
     data = live.proj.parent / "pairs.jsonl"  # outside the shipped folder: mounted under /root/inputs
     data.write_text('{"q": "a"}\n')
-    r = _call(c, "job_command", title="cross-encoder pilot", command="python3 predict.py", workdir="ce",
+    r = _call(c, "job_command", view=NO_GRAPH, title="cross-encoder pilot", command="python3 predict.py", workdir="ce",
               gpu="L40S", pip=["sentence-transformers==5.1.0"], expected_minutes=10, inputs=[str(data)])
     jid = _job_id(r)
     assert "$OT_OUT" in r["output"] and "/vol/jobs/" in r["output"]
@@ -248,9 +249,9 @@ def test_an_entry_point_runs_on_modal_in_the_image_it_names_with_its_outputs_bro
 
 def test_a_modal_entry_point_is_refused_for_an_unknown_gpu_or_without_an_entry(live, fake_modal):
     c = live.client(live.proj)
-    r = _call(c, "job_command", title="x", command="python3 x.py", gpu="RTX9090", expected_minutes=5)
+    r = _call(c, "job_command", view=NO_GRAPH, title="x", command="python3 x.py", gpu="RTX9090", expected_minutes=5)
     assert r["is_error"] and "no Modal GPU" in r["output"]
-    r = _call(c, "job_command", title="x", attach_pid=1, gpu="L4")
+    r = _call(c, "job_command", view=NO_GRAPH, title="x", attach_pid=1, gpu="L4")
     assert r["is_error"] and "entry point" in r["output"]
 
 
@@ -269,8 +270,8 @@ def test_two_jobs_run_at_once_and_each_end_is_pushed_to_the_chat(live, monkeypat
     # each ends only once the other has begun: side by side, however slow the machine is
     meet = "touch {0}; for i in $(seq 300); do [ -e {1} ] && exit 0; sleep 0.1; done; exit 1"
     here, there = tmp_path / "a-began", tmp_path / "b-began"
-    a = _job_id(_call(c, "job_command", title="pilot a", command=meet.format(here, there)))
-    b = _job_id(_call(c, "job_command", title="pilot b", command=meet.format(there, here)))
+    a = _job_id(_call(c, "job_command", view=NO_GRAPH, title="pilot a", command=meet.format(here, there)))
+    b = _job_id(_call(c, "job_command", view=NO_GRAPH, title="pilot b", command=meet.format(there, here)))
     assert _wait(c, a)["state"] == "succeeded" and _wait(c, b)["state"] == "succeeded"
     for _ in range(50):
         if {a, b} <= set(told):

@@ -212,7 +212,7 @@ ARTIFACTS = """# Artifacts lead the work
 Each step ends in a page in Live, the one view beside the chat, in the part it belongs to (`tab`: live, data, \
 metrics, runs), kept current rather than made anew. Live opens the newest part and folds the rest. Live already shows the plan, jobs, progress, failures, scores and cost from \
 OpenTrain's own records: a `live` page says what those mean, why you chose this and what you learned, not where \
-things stand. After making one, write at most two lines: the fact that matters most and what \
+things stand. The graphs of a job are yours, not OpenTrain's (`view`). After making one, write at most two lines: the fact that matters most and what \
 you do next.
 
 - after importing data: `data card`;
@@ -252,6 +252,9 @@ For `run command` scripts and anything else the built-in steps do not cover:
 - Every value in what you run is real (no `TODO` or example names): look it up or ask.
 - Progress and the job's forecast come only from lines it prints as \
 `OPENTRAIN_METRIC phase=train step=… total=… tokens_per_s=… peak_memory_gb=…`.
+- You own the graph the person watches. Before launching, decide what it should answer, print the fields it needs \
+(any `name=value`, text and file paths too) and draw it (`view`). When its first rows reach you, look at the picture: \
+if it does not answer the question, or the work failed or started again, redraw it (`jobs charts`).
 - Shorter inputs or a smaller model than asked change what is trained: that is the person's call."""
 
 MODAL_RULES = """- Modal: stop an app with `gpus stop`, never `modal container stop` (Modal replaces the container and the \

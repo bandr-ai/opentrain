@@ -14,6 +14,7 @@ import types
 from pathlib import Path
 
 import pytest
+from harness import NO_GRAPH
 from test_autonomous import STEP, _session, _tools
 from test_engine_loop import _run
 
@@ -240,7 +241,7 @@ def test_a_command_job_records_the_apps_it_started(live, monkeypatch):
     calls: list[int] = []
     monkeypatch.setattr(gpus, "_modal_apps", lambda: [] if not calls.append(1) and len(calls) == 1 else [AGENT_APP])
     c = live.client(live.proj)
-    jid = _job_id(_call(c, "job_command", title="launch", command="echo launched"))
+    jid = _job_id(_call(c, "job_command", view=NO_GRAPH, title="launch", command="echo launched"))
     assert _wait(c, jid)["state"] == "succeeded"
     job = live.hub.project(live.proj).store.get("job", jid)  # job_wait shows only some of the record
     assert job["modal_apps"] == ["ap-agent"] and job["fingerprint"]

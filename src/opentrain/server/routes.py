@@ -308,6 +308,16 @@ async def job(request: web.Request):
     return ok({**j, **job_evidence(j), "active_at": svc.active_at(j)})
 
 
+@routes.get("/api/job/{jid}/graphs")
+async def job_graphs(request: web.Request):
+    """The job's graphs as the agent designed them, drawn on the rows it has printed so far (``kernel.views``)."""
+    from opentrain.kernel import views
+
+    p = project_of(request)
+    j = p.services["jobs"].get(request.match_info["jid"])
+    return ok(await asyncio.to_thread(views.resolve, p, j))
+
+
 @routes.get("/api/job/{jid}/logs")
 async def job_logs(request: web.Request):
     tail = int(request.query.get("tail", 200))

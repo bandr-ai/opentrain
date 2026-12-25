@@ -12,6 +12,7 @@ import types
 from pathlib import Path
 
 import pytest
+from harness import NO_GRAPH
 
 from opentrain.kernel import job_facts as jf
 from opentrain.kernel import managed_job as mj
@@ -51,7 +52,7 @@ def test_a_script_jobs_metrics_fallbacks_and_what_it_wrote_are_facts_on_the_job(
         "out = os.environ['OT_OUT']\n"
         "open(os.path.join(out, 'train.jsonl'), 'w').write('{}\\n{}\\n{}\\n')\n"
         "open(os.path.join(out, 'empty.csv'), 'w').write('a,b\\n')\n")
-    jid = _job_id(_call(c, "job_command", title="prep", command="python3 prep.py"))
+    jid = _job_id(_call(c, "job_command", view=NO_GRAPH, title="prep", command="python3 prep.py"))
     job = _wait(c, jid)
     assert job["state"] == "succeeded", job
     st = _status(c, jid)
@@ -67,7 +68,7 @@ def test_a_script_jobs_metrics_fallbacks_and_what_it_wrote_are_facts_on_the_job(
 
 def test_a_job_that_writes_nothing_says_so(live):
     c = live.client(live.proj)
-    jid = _job_id(_call(c, "job_command", title="noop", command="true"))
+    jid = _job_id(_call(c, "job_command", view=NO_GRAPH, title="noop", command="true"))
     assert _wait(c, jid)["state"] == "succeeded"
     st = _status(c, jid)
     assert st["wrote"]["files"] == 0

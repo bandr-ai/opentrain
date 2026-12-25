@@ -62,8 +62,9 @@ def _stop(pid: int, group: bool) -> None:
 
 
 METRIC = re.compile(r"\bOPENTRAIN_METRIC\s+(.*)")
-"""A log line ``OPENTRAIN_METRIC loss=0.42 reward=0.7`` adds a point to each named series of the job. With
-``step=`` (and ``total=``) it is the job's declared progress, tagged with its ``phase=`` (prep, train, eval...)."""
+"""A log line ``OPENTRAIN_METRIC model=a loss=0.42 file=out/a1.flac`` is one row of the job, every field kept
+(``kernel.rows``): what its graphs are drawn from. Its numbers also go on the job's record as series. With ``step=``
+(and ``total=``) it is the job's declared progress, tagged with its ``phase=`` (prep, train, eval...)."""
 _PHASE = re.compile(r"\bphase=([A-Za-z][\w.-]{0,40})")
 PROVIDER_LINE = re.compile(r"Worker disappeared|in-progress inputs will be re-?scheduled|inputs? (?:was|were|will be) "
                            r"re-?scheduled|\b(?:was|been|being) preempted\b|OpenTrain: container start \d+ for this job",
@@ -95,14 +96,18 @@ class _Progress:
             self.regex = re.compile(regex) if regex else None
         except re.error as exc:
             raise ToolError(f"progress_regex does not compile: {exc}") from None
-        self.last = 0.0
+        self.last, self.kept = 0.0, 0
         self.run: Any = None  # a ScriptRun: steps, loss and memory read from the output (kernel/script_run.py)
         self.scored: list[str] = []  # metric lines the script printed itself (``frozen.metric_of``): self-scored
         self.facts: Any = None  # kernel fallbacks and metric events kept on the job (kernel/job_facts.py)
         if job is not None:
             from opentrain.kernel.job_facts import JobFacts
+            from opentrain.kernel.rows import Log
+            from opentrain.kernel.views import Looks
 
             self.facts = JobFacts(job)
+            self.rows = Log(job)
+            self.looks = Looks(job, self.rows)
         self.provider_seen: set[str] = set()  # provider lines already recorded (a log replayed after a restart)
         try:
             rec = job.jobs.store.get("job", job.job_id) or {} if job is not None else {}
@@ -119,8 +124,10 @@ class _Progress:
     def line(self, text: str) -> None:
         if self.on_line is not None:
             self.on_line(text)
+        heard = None
         if self.run is not None:
             self.run.line(text)
+            heard, self.run.heard = self.run.heard, None
         result = None
         if '"metric"' in text:
             from opentrain.evals.frozen import metric_of
@@ -132,11 +139,19 @@ class _Progress:
             if said not in self.provider_seen:
                 self.provider_seen.add(said)
                 _provider_event(self.job, said)
+                self.rows.restarted()
                 if self.run is not None:
                     self.run.restarted()  # the steps read from here on are the new start's
         m = METRIC.search(text)
         vals: dict[str, float] = {}
-        if m and self.job is not None:  # the script's own numbers, charted by name
+        fields: dict[str, Any] = {}
+        if m and self.job is not None:  # the script's own numbers, by name
+            from opentrain.kernel.rows import fields_of
+
+            fields = fields_of(m.group(1))
+            if "step" in fields:
+                fields.pop("total", None)  # where the count ends is no result
+            self._row(fields)
             vals = {k: float(v) for k, v in re.findall(r"([A-Za-z_][\w.]{0,40})=(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)",
                                                          m.group(1))}
             if vals := {k: v for k, v in vals.items() if not ("step" in vals and k == "total")}:  # a total is no series
@@ -146,8 +161,12 @@ class _Progress:
                 total = re.search(r"\btotal=(\d+)", m.group(1))
                 self.run.declared(int(vals["step"]), int(total.group(1)) if total else None,
                                   phase.group(1) if phase else None)
+        elif result:
+            self._row({"metric": result["metric"], "value": result["value"]})
+        elif heard:  # a trainer's own log line, in its own words
+            self._row(heard)
         if self.facts is not None:  # each metric line a job event; transformers' kernel fallbacks a fact
-            self.facts.line(text, vals or None, result)
+            self.facts.line(text, {**vals, **{k: v for k, v in fields.items() if isinstance(v, str)}} or None, result)
         if not self.regex:
             return
         m = self.regex.search(text)
@@ -164,9 +183,19 @@ class _Progress:
         elif len(nums) == 1:
             self.job.progress(nums[0] if nums[0] <= 1 else nums[0] / 100)
 
+    def _row(self, fields: dict[str, Any]) -> None:
+        try:
+            self.rows.add(fields)
+        except OSError:  # a full disk loses the row, never the job
+            logging.getLogger("opentrain").warning("could not keep a row of %s", self.job.job_id, exc_info=True)
+
     def tick(self) -> None:
         if self.facts is not None:
             self.facts.flush()
+            if self.rows.count != self.kept:
+                self.kept = self.rows.count
+                self.job.note(**self.rows.record())
+            self.looks.tick()
         if self.run is not None:
             self.run.flush()
         if not self.files or time.time() - self.last < 5:
@@ -507,18 +536,22 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 image: str | None = None, pip: list[str] | None = None, apt: list[str] | None = None,
                 python: str | None = None, inputs: list[str] | None = None, parent: str | None = None,
                 secrets: list[str] | None = None, base_model: str | None = None, kernels: str | None = None,
-                wake_on_metrics: list[str] | None = None, method: str | None = None) -> ToolResult:
+                wake_on_metrics: list[str] | None = None, method: str | None = None,
+                view: list[dict[str, Any]] | None = None) -> ToolResult:
     """``env``: more environment for the command (a ladder's custom rung: where its rows are); not an argument the
     agent sees. ``gpu``, ``image``, ``pip`` or ``apt``: the command is an entry point run on Modal in that
     image (``managed_job``); OpenTrain writes the Modal app. Every job gets an output folder (``OT_OUT``), its
     predictions file checked and recorded, and its lineage. ``base_model`` and ``kernels`` (a Modal job): the kernel
     check (``managed_job.kernel_spec``). ``wake_on_metrics``: metric names whose new lines wake the agent
-    (``job_facts``)."""
+    (``job_facts``). ``view``: the graphs the agent designed for it (``kernel.views``); the tool requires it, a
+    ladder's own rung has none."""
     from opentrain.kernel import managed_job as mj
+    from opentrain.kernel import views
     from opentrain.kernel.jobs import fingerprint
     from opentrain.kernel.tools.data import filed_design
     from opentrain.kernel.tools.train import _jobs, _plan_link, _plan_step, _started
 
+    graphs = views.check(view, lambda j: ctx.project.store.get("job", j) is not None) if view is not None else None
     key = mj.new_key()
     managed = bool(gpu or image or pip or apt)
     if kernels and str(kernels).strip().lower() not in mj.KERNEL_MODES:
@@ -564,6 +597,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
 
         job.note(output_dir=output_dir, design_base_model=design_base, design_method=design_method,
                  **({"method": canonical(method)} if method else {}),
+                 **({"views": graphs} if graphs else {}),
                  outputs=str(local_out), run_key=key, lineage=lin, **({"entry": entry} if managed else {}),
                  **({"wake_on_metrics": [str(w) for w in wake_on_metrics]} if wake_on_metrics else {}))
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,

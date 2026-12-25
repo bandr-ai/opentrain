@@ -84,14 +84,14 @@ class JobFacts:
     def _wakes(self, names: list[str]) -> bool:
         return bool(self.wake_on) and ("*" in self.wake_on or bool(self.wake_on & set(names)))
 
-    def line(self, text: str, values: dict[str, float] | None = None, result: dict[str, Any] | None = None) -> None:
-        """One output line; ``values`` its OPENTRAIN_METRIC numbers, ``result`` its metric_of reading."""
+    def line(self, text: str, values: dict[str, Any] | None = None, result: dict[str, Any] | None = None) -> None:
+        """One output line; ``values`` its OPENTRAIN_METRIC fields, ``result`` its metric_of reading."""
         try:
             self._line(text, values, result)
         except Exception:  # noqa: BLE001 - a fact about the job is never why the job fails
             pass
 
-    def _line(self, text: str, values: dict[str, float] | None, result: dict[str, Any] | None) -> None:
+    def _line(self, text: str, values: dict[str, Any] | None, result: dict[str, Any] | None) -> None:
         with self.lock:
             if (f := fallback_of(text)) and f["function"] not in {x["function"] for x in self.fallbacks}:
                 if len(self.fallbacks) < FALLBACKS_KEPT:
@@ -138,7 +138,8 @@ class JobFacts:
 def event_text(ev: dict[str, Any]) -> str:
     if ev.get("kind") == "result":
         return f"{ev['metric']}={ev['value']:g} (result line)"
-    return " ".join(f"{k}={v:g}" for k, v in (ev.get("values") or {}).items())
+    return " ".join(f"{k}={v:g}" if isinstance(v, (int, float)) else f"{k}={v}"
+                    for k, v in (ev.get("values") or {}).items())
 
 
 def wake_text(events: list[dict[str, Any]]) -> str:

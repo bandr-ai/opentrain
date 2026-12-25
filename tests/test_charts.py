@@ -1,4 +1,4 @@
-"""Which charts a training job shows: recommended by method and warnings, chosen by the agent."""
+"""The curves a job keeps on its record, and the chart a built-in trainer's job starts with."""
 
 from types import SimpleNamespace
 
@@ -7,7 +7,6 @@ import pytest
 from opentrain.kernel import charts
 from opentrain.kernel.jobs import JobContext, Jobs
 from opentrain.kernel.project import Project
-from opentrain.kernel.tool import ToolError
 from opentrain.kernel.tools.command import _Progress
 from opentrain.kernel.tools.train import job_charts, job_status
 
@@ -46,18 +45,28 @@ def ctx(tmp_path):
     return SimpleNamespace(project=p, session_id=sid), job["id"]
 
 
-def test_the_agent_sees_every_series_and_chooses_what_shows(ctx):
+def test_the_agent_sees_every_series_and_what_is_shown(ctx):
     c, jid = ctx
     seen = job_status(c, jid)["charts"]
-    assert seen["series"]["signal"]["latest"] == 0.02 and seen["shown"]["chosen_by"] == "recommendation"
-    job_charts(c, jid, live=["signal", "kl"], why={"kl": "grader may be gamed"})
-    shown = c.project.store.get("job", jid)["charts"]
-    assert shown["live"] == ["signal", "kl"] and shown["by"] == "agent" and shown["why"] == {"kl": "grader may be gamed"}
-    assert job_status(c, jid)["charts"]["shown"]["chosen_by"] == "agent"
-    with pytest.raises(ToolError, match="not reported"):
-        job_charts(c, jid, live=["perplexity"])
-    with pytest.raises(ToolError, match="1 to 3"):
-        job_charts(c, jid, live=["reward", "signal", "kl", "loss"])
+    assert seen["series"]["signal"]["latest"] == 0.02 and seen["shown"] == ["reward"]
+    view = [{"kind": "line", "x": "progress", "y": ["signal", "kl"], "title": "Is the grader being gamed?"}]
+    job_charts(c, jid, view=view)
+    assert job_status(c, jid)["charts"]["shown"] == view
+
+
+def test_a_scripts_own_numbers_have_no_headline_chart_until_the_agent_draws_one():
+    """The first number a script happened to print was charted as if it were the point of the run."""
+    job = {"series": {"gen_s": [[0.0, 1.0], [0.1, 2.0]], "audio_s": [[0.0, 1.0], [0.1, 2.0]]}}
+    assert charts.recommend(job)["live"] == []
+
+
+def test_a_curve_keeps_the_whole_run_not_its_last_200_readings():
+    pts: list = []
+    for i in range(1, 5001):
+        pts = charts.keep(pts, [i / 5000, 5.0 if i == 1 else 1.0, {"step": i}])
+    steps = [p[2]["step"] for p in pts]
+    assert len(pts) == charts.CURVE_MAX and steps[0] == 1 and pts[0][1] == 5.0 and steps[-1] == 5000
+    assert max(b - a for a, b in zip(steps, steps[1:])) <= 4 * 5000 / charts.CURVE_MAX
 
 
 def test_a_scripts_own_numbers_become_series(ctx):
@@ -90,17 +99,6 @@ def test_a_scripts_step_line_sets_the_x_axis_rather_than_becoming_a_chart(tmp_pa
     JobContext(p.services["jobs"], job["id"]).metrics({"step": 412, "reward": 0.77})
     j = p.store.get("job", job["id"])
     assert list(j["series"]) == ["reward"] and j["series"]["reward"][0][2]["step"] == 412
-
-
-def test_the_agent_picks_an_x_axis_the_readings_have(ctx):
-    c, jid = ctx
-    at = [[i / 9, 0.3, {"step": i}] for i in range(10)]
-    c.project.store.update("job", jid, {"reward_curve": at, "curve": at, "series": {"signal": at, "kl": at}})
-    assert job_status(c, jid)["charts"]["recommended"]["x"] == "step"
-    job_charts(c, jid, live=["reward"], x="progress")
-    assert c.project.store.get("job", jid)["charts"]["x"] == "progress"
-    with pytest.raises(ToolError, match="not taken by epoch"):
-        job_charts(c, jid, live=["reward"], x="epoch")
 
 
 def test_a_metric_in_pythons_exponent_format_is_read_whole(ctx):

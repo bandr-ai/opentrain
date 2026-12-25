@@ -170,6 +170,8 @@ export type Job = {
   reward_curve?: Pt[];
   /** Other numbers the method reports as it trains (val_loss, kl, signal, length, solved, kept; best/candidate for GEPA). */
   series?: Record<string, Pt[]>;
+  /** The graphs the agent designed for it (kernel/views.py); /api/job/{id}/graphs draws them. */
+  views?: { kind?: string }[];
   method?: string;
   epochs?: number | null;
   steps_seen?: { total?: number } | null;

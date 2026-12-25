@@ -18,6 +18,7 @@ from typing import Any
 
 from opentrain.kernel.jobs import JobContext
 from opentrain.kernel.tool import Tool, ToolContext, ToolError, ToolResult, schema
+from opentrain.kernel.views import SCHEMA as VIEW
 from opentrain.recipes.data.recipe import PRESETS
 
 
@@ -2192,34 +2193,35 @@ def _job_view(ctx: ToolContext, job_id: str) -> dict[str, Any]:
                                                           if rt.get(k)}}
     charts = for_agent(j)
     if charts:
-        out["charts"] = charts  # every series it reported, what is recommended, warnings, and what is shown
+        out["charts"] = charts  # every series on its record with its trend, and what is shown
+    from opentrain.kernel import views
+
+    if printed := views.fields(ctx.project, j):  # everything it printed: what a graph can be drawn from
+        out["fields"] = printed
     return out
 
 
-def job_charts(ctx: ToolContext, job_id: str, live: list[str], metrics: list[str] | None = None,
-               why: dict[str, str] | None = None, x: str | None = None) -> Any:
-    """Choose which of a job's series the person sees: ``live`` in Live (at most 3, first is the main
-    chart), ``metrics`` in Live's scores (default: all). ``why`` says, per chart, why it is worth watching.
-    ``x`` is the x axis for all of them: one of the job's ``x_axes`` (progress, step, epoch, round, candidate,
-    time); left out, the recommended one."""
-    from opentrain.kernel.charts import LIVE_MAX, axes_of, recommend, series_of
+def job_charts(ctx: ToolContext, job_id: str, view: list[dict[str, Any]] | None = None) -> ToolResult:
+    """The job's graphs as the person sees them: a picture, and what they show as facts. ``view`` replaces them."""
+    from opentrain.kernel import views
 
     j = _jobs(ctx).get(job_id)
-    have = series_of(j)
-    names = list(live) + list(metrics or [])
-    unknown = [n for n in names if n not in have]
-    if unknown:
-        raise ToolError(f"{', '.join(unknown)}: not reported by this job. It has: {', '.join(have) or 'nothing yet'}")
-    if not live or len(live) > LIVE_MAX:
-        raise ToolError(f"live takes 1 to {LIVE_MAX} charts, the most important first")
-    rec = recommend(j)
-    if x and x not in axes_of(j):
-        raise ToolError(f"x={x}: this job's readings were not taken by {x}. It has: {', '.join(axes_of(j))}")
-    chosen = {"live": list(dict.fromkeys(live)), "metrics": list(dict.fromkeys(metrics or rec["metrics"])),
-              "x": x or rec["x"],
-              "why": {k: str(v)[:240] for k, v in (why or {}).items() if k in have}, "by": "agent", "at": time.time()}
-    ctx.project.store.update("job", job_id, {"charts": chosen})
-    return {"shown": chosen}
+    if view is not None:
+        graphs = views.check(view, lambda o: ctx.project.store.get("job", o) is not None)
+        ctx.project.store.update("job", job_id, {"views": graphs})
+        j = _jobs(ctx).get(job_id)
+    shown = j.get("views") or []
+    if not shown:
+        return ToolResult(json.dumps({"graphs": [], "note": "you drew none for this job; Live shows a built-in "
+                                      "trainer's loss or reward until you do", "fields": views.fields(ctx.project, j)},
+                                     indent=1), title=f"graphs of {job_id}")
+    seen = views.resolve(ctx.project, j, shown)
+    path = views.picture(ctx.project, j, seen)
+    text = (f"{'Redrawn' if view is not None else 'Shown now'}, from {seen['rows']} rows.\n" + views.facts_text(seen)
+            + "\nFields printed:\n" + "\n".join(f"- {k}: {v}" for k, v in views.fields(ctx.project, j).items())
+            + ("" if view is not None else "\nview: " + json.dumps(shown, ensure_ascii=False)))
+    return ToolResult(text, title=f"graphs of {job_id}",
+                      metadata={"image": {"path": str(path), "mime": "image/png"}} if path else {})
 
 
 async def job_wait(ctx: ToolContext, job_id: str, timeout: int = 600) -> Any:
@@ -2883,18 +2885,14 @@ def tools() -> list[Tool]:
         T("job_watch", "Set what wakes you while a sampling or scoring job's attempts run, from now: first (once the next "
           "wave has finished), a number N (each time another N have finished), or none. Its end wakes you either way.", S({"job_id": {"type": "string"}, "wake_on_attempts": {"type": ["string", "integer"]}},
                                ["job_id", "wake_on_attempts"]), job_watch, changes_state=True),
-        T("job_charts", "Choose which of a training job's charts the person sees, and why. job_status lists every "
-          "series the job reports (loss, reward, val_loss, kl, signal, length, solved, kept, or a script's own "
-          "OPENTRAIN_METRIC lines), what is recommended, and any warning (e.g. no prompts with signal). "
-          "Recommended charts show until you choose; pin what matters for this run, with a one-line reason each, "
-          "and the x axis that reads best (step, epoch, round, candidate, time or progress).",
+        T("job_charts", "Look at the graphs the person sees for a job, as a picture with what they show as facts, and "
+          "redraw them (`view`: all of its graphs, as you want them now). Any job, running or ended, a built-in "
+          "training run too, as often as you like: a redraw uses every row already printed. Redraw when a graph does "
+          "not answer its question, when the work changed, failed or started again (`start` counts the times it was "
+          "run again; `jobs` brings in an earlier run's rows, over this one's or before them), or when a new "
+          "question matters more. job_status `fields` lists what was printed.",
           S({"job_id": {"type": "string"},
-             "live": {"type": "array", "items": {"type": "string"}, "description": "1 to 3 series for Live's running job, the main one first"},
-             "metrics": {"type": "array", "items": {"type": "string"}, "description": "series for Live's scores; left out: all"},
-             "why": {"type": "object", "additionalProperties": {"type": "string"}, "description": "per series: why to watch it, in one line"},
-             "x": {"type": "string", "enum": ["progress", "step", "epoch", "round", "candidate", "time"],
-                   "description": "x axis for these charts, one of job_status charts.x_axes; left out: the recommended one"}},
-            ["job_id", "live"]), job_charts),
+             "view": {**VIEW, "description": "the graphs, in order; left out: only look"}}, ["job_id"]), job_charts),
         T("job_wait", "Block until a job ends or `timeout` seconds pass (default 600, at most 900), then return what "
           "job_status returns for it.", S({"job_id": {"type": "string"}, "timeout": {"type": "integer"}},
                                               ["job_id"]), job_wait),
@@ -2921,8 +2919,14 @@ def tools() -> list[Tool]:
           "small files come back here at the end). Write predictions there as "
           "predictions.jsonl, one {\"id\", \"answer\"} object a line per input item, for OpenTrain to score. "
           "Several jobs run at once; each one's end reaches you. Name its inputs and parent so the result traces "
-          "back to its data and code.",
+          "back to its data and code. `view` is the graph the person watches: you design it, and nothing is drawn that "
+          "you did not ask for. Decide what they should be able to see, have the script print those fields on "
+          "OPENTRAIN_METRIC lines (text and file paths too, quotes around text with spaces: `model=a words=22 secs=9.1 file=out/a_07.flac`), and "
+          "draw them here.",
           S({"title": {"type": "string", "description": "a few words, shown in Live and Runs"},
+             "view": {**VIEW, "description": "the graphs, in order: one or several, each with its own axes, marks and "
+                      "layers. Nothing to draw: [{\"kind\": \"none\", \"note\": why}]. jobs charts redraws them "
+                      "while it runs"},
              "command": {"type": "string"}, "workdir": {"type": "string"},
              "cost_usd": {"type": "number", "description": "what you expect it to cost in all: the estimate the "
                           "person approves. Past it you and the person are told, and the job goes on"},
@@ -2973,7 +2977,7 @@ def tools() -> list[Tool]:
                                  "metric of a {\"metric\": ..., \"value\": ...} result line; \"*\" for all. "
                                  "Default: none wake you. Every such line is a job event either way, in "
                                  "job_status `metric_events`"}},
-            ["title"]), _job_command),
+            ["title", "view"]), _job_command),
         T("job_stop", "Stop a job. A training job ends at its next step and keeps what it trained as a version, where "
           "its trainer can (else it is cancelled); keep: false cancels it outright and leaves no version.",
           S({"job_id": {"type": "string"}, "keep": {"type": "boolean"}}, ["job_id"]), job_stop,

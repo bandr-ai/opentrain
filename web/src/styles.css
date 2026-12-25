@@ -32,6 +32,8 @@
   --busy: #c64b2b;
   --series: #c64b2b;
   --series-2: #2f6fb0;
+  /* a graph's series, in this fixed order: neighbours stay apart for colour-blind readers, in both themes */
+  --s1: #c64b2b; --s2: #2f6fb0; --s3: #f2a600; --s4: #00b894; --s5: #6a4ce2; --s6: #ee7fac; --s7: #008a17;
   --shadow: 0 8px 30px rgba(32, 38, 48, 0.14);
   --serif: "ABC Areal", "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; /* headlines: the same face, set large */
   --sans: "ABC Areal", "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
@@ -76,6 +78,7 @@
     --busy: #e0663f;
     --series: #e0663f;
     --series-2: #86b2e6;
+    --s1: #e0663f; --s2: #338ced; --s3: #d28e05; --s4: #00a888; --s5: #9887ef; --s6: #e24d8b; --s7: #0aac23;
     --shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
     color-scheme: dark;
   }
@@ -105,6 +108,7 @@
   --busy: #e0663f;
   --series: #e0663f;
   --series-2: #86b2e6;
+  --s1: #e0663f; --s2: #338ced; --s3: #d28e05; --s4: #00a888; --s5: #9887ef; --s6: #e24d8b; --s7: #0aac23;
   --shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
   color-scheme: dark;
 }
@@ -1004,15 +1008,35 @@ svg.px { width: 12px; height: 12px; flex: none; }
 .chart-readout b { font-variant-numeric: tabular-nums; font-weight: 600; }
 .chart-readout.warn { padding: 6px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 12%, transparent); }
 .chart-note { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
-.chart-warn { list-style: none; margin: 0 0 8px; padding: 8px 12px; border-radius: 8px; display: grid; gap: 4px;
-  background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--text); font-size: 13px; line-height: 1.45; }
-.chart-warn li::before { content: "Watch: "; font-weight: 600; color: var(--warn); }
-.chart-by { margin: 0 0 4px; font-size: 12px; color: var(--faint); }
 /* Training charts: one per row when the card is narrow, two when it is wide. Charts in a column share a left
    gutter (LineChart), so their x axes line up; charts in a row share a height. */
 .train-charts { container-type: inline-size; }
 .chart-grid { display: grid; grid-template-columns: 1fr; gap: 6px 28px; }
-@container (min-width: 860px) { .chart-grid { grid-template-columns: 1fr 1fr; } }
+@container (min-width: 860px) { .chart-grid:not(.one) { grid-template-columns: 1fr 1fr; } .chart-grid .wide { grid-column: 1 / -1; } }
+/* the agent's own graphs (JobGraphs.tsx) */
+.jg { min-width: 0; }
+.jg .chart-box { overflow: visible; }
+.jg-key { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 2px 0 6px; }
+.jg-key button { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 2px 0; cursor: pointer; color: var(--muted); font: 12.5px var(--sans); }
+.jg-key button:hover { color: var(--text); }
+.jg-key button.off { opacity: .45; }
+.jg-key i, .jg-tip i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; flex: none; }
+.jg-key b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.jg-panels { display: grid; gap: 10px 20px; }
+@container (min-width: 520px) { .jg-panels.n2, .jg-panels.n3 { grid-template-columns: 1fr 1fr; } }
+@container (min-width: 860px) { .jg-panels.n3 { grid-template-columns: 1fr 1fr 1fr; } }
+.jg-panel { min-width: 0; }
+.jg-panel-t { font: 600 12.5px var(--sans); color: var(--text); margin-bottom: 4px; }
+.jg-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.jg-raw { fill: none; stroke-width: 1; opacity: .25; }
+.jg-dot { stroke: var(--raised); stroke-width: 1.2; fill-opacity: .85; }
+.jg-mark { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.jg-none { color: var(--faint); font-size: 13px; margin: 0; padding: 24px 0; text-align: center; }
+.jg-tip { max-width: 320px; }
+.jg-tip i { margin-right: 6px; }
+.jg-tip .jg-kv { overflow: hidden; text-overflow: ellipsis; }
+.jg-kv span { color: var(--faint); margin-right: 8px; }
+.jg-table { max-height: 320px; overflow: auto; }
 .chart .cross { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 3 3; }
 .chart .tip { position: absolute; pointer-events: none; background: var(--raised); border: 1px solid var(--line-strong); font-size: var(--fs-xs); white-space: nowrap; box-shadow: var(--shadow);
   display: grid; gap: 2px; padding: 6px 10px; border-radius: 8px; line-height: 1.4; z-index: 1; }
