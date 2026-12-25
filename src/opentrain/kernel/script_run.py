@@ -278,7 +278,7 @@ class ScriptRun:
                     if phase != self.phase and self.step is not None:
                         self.phases[self.phase or ""] = [self.step, self.counts]
                     was, n = (0, self.counts) if phase == self.phase else self.phases.get(phase or "", (0, 0))
-                    self.counts = n if step > was > 0 else n + 1
+                    self.counts = n if step >= was > 0 else n + 1
                     self._restart(DECLARED)
                 self.phase = phase
                 self._take({"step": step, **({"total": total} if total else {}), "source": DECLARED},
@@ -290,6 +290,7 @@ class ScriptRun:
         """The provider started the work again in a new container: the steps read from here on are that start's."""
         with self.lock:
             self._restart(self.source)
+            self.phases, self.counts = {}, 1
             self.dirty = True
 
     def _restart(self, source: str | None) -> None:

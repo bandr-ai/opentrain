@@ -176,7 +176,11 @@ def png(graphs: list[dict[str, Any]]) -> bytes | None:
     c = Canvas(W, sum(h for _, h, _ in plans) + PAD)
     y = PAD
     for g, h, per_row in plans:
-        _graph(c, g, y, per_row)
+        try:
+            _graph(c, g, y, per_row)
+        except (ArithmeticError, ValueError):  # numbers no scale can hold: the other graphs are still seen
+            c.clip = (0, 0, c.w, c.h)
+            c.text(PAD, y + 30, "this graph's numbers could not be drawn", rgb(FAINT))
         y += h
     return c.png()
 
@@ -274,7 +278,9 @@ def _panel(c: Canvas, g: dict[str, Any], p: dict[str, Any], x0: float, y0: float
             if a is not None and b is not None:
                 c.rect(at, min(a, b), max(1, bw - 2), max(1, abs(a - b)), col)
         for a, b, n in s.get("bins") or []:
-            c.rect(sx(a) + 1, sc(n), max(1, sx(b) - sx(a) - 2), sc(0) - sc(n), col, 0.6 if len(p["series"]) > 1 else 1)
+            if not n:
+                continue
+            c.rect(sx(a) + 1, sc(n), max(1, sx(b) - sx(a) - 2), (bottom if sc.log else sc(0)) - sc(n), col, 0.6 if len(p["series"]) > 1 else 1)
         for b in s.get("boxes") or []:
             at = sx(b["x"]) + (beside.index(s) - len(beside) / 2 + 0.5) * slot
             spots = {k: bottom if (at_y := sc(b[k])) is None else at_y for k in ("lo", "q1", "mid", "q3", "hi")}

@@ -181,10 +181,12 @@ def number(v: Any) -> float | None:
     """A y value as a number: the number itself, or one printed with its unit (``14.4s``, ``45%``)."""
     if isinstance(v, bool) or v is None:
         return None
-    if isinstance(v, (int, float)):
-        return float(v) if math.isfinite(v) else None
-    m = _LEAD.match(str(v))
-    return float(m.group(1)) if m else None
+    if not isinstance(v, (int, float)):
+        m = _LEAD.match(str(v))
+        if not m:
+            return None
+        v = float(m.group(1))
+    return float(v) if abs(v) < 1e300 else None  # past it a sum or a margin is no number any more
 
 
 def say(v: Any) -> str:

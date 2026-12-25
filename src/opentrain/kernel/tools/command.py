@@ -98,7 +98,6 @@ class _Progress:
             raise ToolError(f"progress_regex does not compile: {exc}") from None
         self.last, self.kept = 0.0, 0
         self.has_log = False  # a log file is read beside the output
-        self.given: dict[bool, dict[str, int]] = {False: {}, True: {}}
         self.run: Any = None  # a ScriptRun: steps, loss and memory read from the output (kernel/script_run.py)
         self.scored: list[str] = []  # metric lines the script printed itself (``frozen.metric_of``): self-scored
         self.facts: Any = None  # kernel fallbacks and metric events kept on the job (kernel/job_facts.py)
@@ -125,7 +124,7 @@ class _Progress:
 
     def line(self, text: str, from_log: bool = False) -> None:
         """One line of the job's output, or (``from_log``) of the log file it names (``log_path``)."""
-        if self.both(text, from_log):
+        if self._twice(text, from_log):
             return
         if self.on_line is not None:
             self.on_line(text)
@@ -188,15 +187,16 @@ class _Progress:
         elif len(nums) == 1:
             self.job.progress(nums[0] if nums[0] <= 1 else nums[0] / 100)
 
-    def both(self, text: str, from_log: bool) -> bool:
-        """Whether the other of the output and the log file already gave this metric line (``| tee`` writes to both):
-        one line of the script is one reading."""
-        if not self.has_log or not METRIC.search(text):
+    def _twice(self, text: str, from_log: bool) -> bool:
+        """Whether a line that gives numbers is the output's copy of a log file's line, or the other way round."""
+        if not self.has_log or self.job is None:
             return False
-        text = text.strip()
-        mine = self.given[from_log]
-        mine[text] = mine.get(text, 0) + 1
-        return mine[text] <= self.given[not from_log].get(text, 0)
+        from opentrain.kernel.rows import fields_of
+        from opentrain.kernel.script_run import parse
+
+        m = METRIC.search(text)
+        names = fields_of(m.group(1)) if m else ["trainer"] if "loss" in (parse(text) or {}) else ()
+        return bool(names) and self.rows.other_gives(names, from_log)
 
     def reached(self, out_pos: int) -> dict[str, int]:
         """Where reading the job's output stands: the position, and the rows that came before it."""
@@ -227,23 +227,23 @@ class _Progress:
             self.job.progress(None, f"{n} written")
 
 
-def _tail_file(path: Path, pos: int, job: JobContext, prog: _Progress, project: Any = None) -> int:
-    """New lines of a log file. Resolved again on every read (a symlink may change), never a sealed file,
-    only a regular file, and at most 1 MB per read."""
+def _tail_file(path: Path, pos: int, job: JobContext, prog: _Progress, project: Any = None,
+               final: bool = False) -> int:
+    """New whole lines of a log file (``final``: and a last one with no newline). Resolved again on every read (a
+    symlink may change), never a sealed file, only a regular file."""
     from opentrain.kernel.tools.paths import sealed
+
+    def line(text: str) -> None:
+        job.log(text)
+        prog.line(text, from_log=True)
 
     try:
         real = path.resolve()
         if (project is not None and sealed(project, real)) or not real.is_file():
             return pos
-        with open(real, errors="replace") as f:
-            f.seek(pos)
-            for line in f.readlines(1 << 20):
-                job.log(line.rstrip("\n"))
-                prog.line(line, from_log=True)
-            return f.tell()
     except OSError:
         return pos
+    return read_new(real, pos, line, final)
 
 
 def client_log(jobs: Any, job_id: str) -> Path:
@@ -777,7 +777,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                     prog.tick()
                     time.sleep(2)
             if log_file:
-                _tail_file(log_file, pos, job, prog, ctx.project)
+                _tail_file(log_file, pos, job, prog, ctx.project, final=True)
             prog.tick()
         finally:
             stop_meter()
@@ -1235,7 +1235,7 @@ def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> st
             prog.tick()
             time.sleep(2)
         if log_path:
-            _tail_file(cwd / log_path, pos, job, prog, ctx.project)
+            _tail_file(cwd / log_path, pos, job, prog, ctx.project, final=True)
         prog.tick()
         return {"exit": None, "seconds": round(time.time() - t0, 1)}
 
@@ -1379,7 +1379,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                 prog.tick()
                 time.sleep(2)
             if log_file:
-                _tail_file(log_file, pos, job, prog, project)
+                _tail_file(log_file, pos, job, prog, project, final=True)
             if out_file:
                 out_pos = read_new(out_file, out_pos, _line, final=True)
                 job.note(**prog.reached(out_pos))
