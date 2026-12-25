@@ -1037,13 +1037,37 @@ svg.px { width: 12px; height: 12px; flex: none; }
 .jg-tip .jg-kv { overflow: hidden; text-overflow: ellipsis; }
 .jg-kv span { color: var(--faint); margin-right: 8px; }
 .jg-table { max-height: 320px; overflow: auto; }
-.jg-file { margin-top: 10px; padding: 8px 12px 10px; border: 1px solid var(--line); border-radius: 10px; }
-.jg-file-h { display: flex; align-items: center; gap: 12px; font-size: 12.5px; color: var(--muted); }
-.jg-file-h span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.jg-file-h button { border: 0; background: none; color: inherit; font-size: 18px; line-height: 1; padding: 4px; cursor: pointer; }
-.jg-file audio, .jg-file video, .jg-file img { display: block; width: 100%; margin-top: 6px; }
-.jg-file video, .jg-file img { max-height: 420px; object-fit: contain; }
-.jg-file pre { max-height: 320px; overflow: auto; margin: 6px 0 0; font-size: 12.5px; white-space: pre-wrap; }
+.jg-table th { position: sticky; top: 0; background: var(--bg); z-index: 1; }
+.jg-table td { white-space: nowrap; }
+.jg-table tr.on td { background: var(--hover); }
+.jg-table .num, .jg-table th { text-align: left; }
+.jg-open { border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.jg-open::before { content: ""; display: inline-block; margin-right: 9px; border-left: 8px solid var(--faint); border-block: 4.5px solid transparent; }
+.jg-table tr:hover .jg-open::before, .jg-table tr.on .jg-open::before { border-left-color: var(--accent); }
+.chart .jg-opened { fill: none; stroke: var(--text); stroke-width: 1.5; pointer-events: none; }
+.jf { margin-top: 14px; border-top: 1px solid var(--line); }
+.jf-file { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.jf-h { display: flex; align-items: center; gap: 10px; min-height: 28px; font-size: var(--fs-s); }
+.jf-h b { font-weight: 500; white-space: nowrap; }
+.jf-h b i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 7px; }
+.jf-about { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.jf-end { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.jf-end a, .jf-end button { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 6px; background: none; color: var(--faint); cursor: pointer; }
+.jf-end a:hover, .jf-end button:hover { background: var(--hover); color: var(--text); }
+.jf-end svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.jf-time { margin-right: 6px; color: var(--muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.jf-play { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border: 0; border-radius: 50%; background: var(--text); color: var(--bg); cursor: pointer; }
+.jf-play svg { fill: currentColor; }
+.jf-view { margin-top: 8px; }
+.jf-sound { position: relative; height: 138px; border-radius: 6px; overflow: hidden; cursor: text; touch-action: none; }
+.jf-sound canvas { display: block; }
+.jf-sound.none { display: grid; place-items: center; background: var(--sunken); color: var(--faint); font-size: var(--fs-xs); cursor: default; }
+.jf-now { position: absolute; inset-block: 0; width: 1.5px; background: var(--text); pointer-events: none; }
+.jf-hz { position: absolute; left: 4px; transform: translateY(-50%); padding: 1px 3px; border-radius: 3px; background: color-mix(in srgb, var(--bg) 72%, transparent); color: var(--muted); font: 10px var(--mono); pointer-events: none; }
+.jf-wait { margin: 8px 0 0; color: var(--faint); font-size: var(--fs-s); }
+.jf-file video, .jf-file img { display: block; max-width: 100%; max-height: 460px; margin-top: 8px; border-radius: 6px; }
+.jf-file pre { max-height: 320px; overflow: auto; margin: 8px 0 0; font-size: 12.5px; white-space: pre-wrap; }
+.jf-clear { margin: 8px 0 0; border: 0; background: none; padding: 4px 0; color: var(--muted); font-size: var(--fs-xs); cursor: pointer; }
 .chart .cross { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 3 3; }
 .chart .tip { position: absolute; pointer-events: none; background: var(--raised); border: 1px solid var(--line-strong); font-size: var(--fs-xs); white-space: nowrap; box-shadow: var(--shadow);
   display: grid; gap: 2px; padding: 6px 10px; border-radius: 8px; line-height: 1.4; z-index: 1; }

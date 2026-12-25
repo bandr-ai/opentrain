@@ -97,6 +97,8 @@ class _Progress:
         except re.error as exc:
             raise ToolError(f"progress_regex does not compile: {exc}") from None
         self.last, self.kept = 0.0, 0
+        self.has_log = False  # a log file is read beside the output
+        self.given: dict[bool, dict[str, int]] = {False: {}, True: {}}
         self.run: Any = None  # a ScriptRun: steps, loss and memory read from the output (kernel/script_run.py)
         self.scored: list[str] = []  # metric lines the script printed itself (``frozen.metric_of``): self-scored
         self.facts: Any = None  # kernel fallbacks and metric events kept on the job (kernel/job_facts.py)
@@ -121,7 +123,10 @@ class _Progress:
         self.run = ScriptRun(self.job, own_progress=own_progress, usd_per_hour=usd_per_hour)
         return self
 
-    def line(self, text: str) -> None:
+    def line(self, text: str, from_log: bool = False) -> None:
+        """One line of the job's output, or (``from_log``) of the log file it names (``log_path``)."""
+        if self.both(text, from_log):
+            return
         if self.on_line is not None:
             self.on_line(text)
         heard = None
@@ -151,7 +156,7 @@ class _Progress:
             fields = fields_of(m.group(1))
             if "step" in fields:
                 fields.pop("total", None)  # where the count ends is no result
-            self._row(fields)
+            self._row(fields, from_log)
             vals = {k: float(v) for k, v in re.findall(r"([A-Za-z_][\w.]{0,40})=(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)",
                                                          m.group(1))}
             if vals := {k: v for k, v in vals.items() if not ("step" in vals and k == "total")}:  # a total is no series
@@ -162,9 +167,9 @@ class _Progress:
                 self.run.declared(int(vals["step"]), int(total.group(1)) if total else None,
                                   phase.group(1) if phase else None)
         elif result:
-            self._row({"metric": result["metric"], "value": result["value"]})
+            self._row({"metric": result["metric"], "value": result["value"]}, from_log)
         elif heard:  # a trainer's own log line, in its own words
-            self._row(heard)
+            self._row(heard, from_log)
         if self.facts is not None:  # each metric line a job event; transformers' kernel fallbacks a fact
             self.facts.line(text, {**vals, **{k: v for k, v in fields.items() if isinstance(v, str)}} or None, result)
         if not self.regex:
@@ -183,10 +188,24 @@ class _Progress:
         elif len(nums) == 1:
             self.job.progress(nums[0] if nums[0] <= 1 else nums[0] / 100)
 
-    def _row(self, fields: dict[str, Any]) -> None:
+    def both(self, text: str, from_log: bool) -> bool:
+        """Whether the other of the output and the log file already gave this metric line (``| tee`` writes to both):
+        one line of the script is one reading."""
+        if not self.has_log or not METRIC.search(text):
+            return False
+        text = text.strip()
+        mine = self.given[from_log]
+        mine[text] = mine.get(text, 0) + 1
+        return mine[text] <= self.given[not from_log].get(text, 0)
+
+    def reached(self, out_pos: int) -> dict[str, int]:
+        """Where reading the job's output stands: the position, and the rows that came before it."""
+        return {"out_pos": out_pos, "rows_read": self.rows.read}
+
+    def _row(self, fields: dict[str, Any], from_log: bool) -> None:
         try:
-            self.rows.add(fields)
-        except OSError:  # a full disk loses the row, never the job
+            self.rows.add(fields, from_log)
+        except Exception:  # noqa: BLE001 - a full disk or an odd value loses the row, never the job
             logging.getLogger("opentrain").warning("could not keep a row of %s", self.job.job_id, exc_info=True)
 
     def tick(self) -> None:
@@ -221,7 +240,7 @@ def _tail_file(path: Path, pos: int, job: JobContext, prog: _Progress, project: 
             f.seek(pos)
             for line in f.readlines(1 << 20):
                 job.log(line.rstrip("\n"))
-                prog.line(line)
+                prog.line(line, from_log=True)
             return f.tell()
     except OSError:
         return pos
@@ -611,6 +630,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                            on_claim=lambda apps: job.note(modal_apps=apps)).start() if command else None
         prog = _Progress(job, cwd, progress_regex, progress_files, total, watch.line if watch is not None else None) \
             .follow(own_progress=bool(progress_regex or progress_files), usd_per_hour=usd_per_hour)
+        prog.has_log = log_file is not None
         billed: list[float] = []  # the latest real cost cost_command reported
         checked = [0.0]
 
@@ -702,13 +722,13 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                         job.touch()
                     if time.time() - out_saved >= 5:
                         out_saved = time.time()
-                        job.note(out_pos=out_pos)
+                        job.note(**prog.reached(out_pos))
                     if log_file:
                         pos = _tail_file(log_file, pos, job, prog, ctx.project)
                     prog.tick()
                     time.sleep(1)
                 out_pos = read_new(out_file, out_pos, _line, final=True)
-                job.note(out_pos=out_pos)
+                job.note(**prog.reached(out_pos))
                 procs.forget_owner(ctx.project.state, job.job_id)
                 code = proc.returncode
                 if managed and not code:  # the client only launched: the work is followed on Modal by its ref
@@ -1305,7 +1325,9 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
             kept = None if holding else kept_exit(j.get("out_path"))
             return kept[1] if kept else time.time()
 
+        prog.has_log = log_file is not None
         out_pos, out_saved = int(j.get("out_pos") or 0), time.time()
+        prog.rows.reread()
 
         def _line(text: str) -> None:
             job.log(text)
@@ -1325,7 +1347,7 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
                 out_pos = read_new(out_file, out_pos, _line) if out_file else out_pos
                 if out_file and time.time() - out_saved >= 5:
                     out_saved = time.time()
-                    job.note(out_pos=out_pos)
+                    job.note(**prog.reached(out_pos))
                 if meter.apps and time.time() - sampled >= ModalWatch.EVERY:
                     sampled = time.time()
                     meter.sample()
@@ -1359,7 +1381,8 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
             if log_file:
                 _tail_file(log_file, pos, job, prog, project)
             if out_file:
-                job.note(out_pos=read_new(out_file, out_pos, _line, final=True))
+                out_pos = read_new(out_file, out_pos, _line, final=True)
+                job.note(**prog.reached(out_pos))
             procs.forget_owner(project.state, j["id"])
             prog.tick()
         finally:
@@ -1535,6 +1558,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
             job.note(seen={"by": "local process", "at": time.time(), "state": "launching"})
             out = Path(j.get("out_path") or client_log(jobs, j["id"]))
             pos = int(j.get("out_pos") or 0)
+            prog.rows.reread()
             while _alive(pid, True):
                 job.follow_point()
                 if job.cancel_event.is_set():
@@ -1543,10 +1567,10 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
                     raise JobCancelled()
                 each()
                 pos = read_new(out, pos, line)
-                job.note(out_pos=pos)
+                job.note(**prog.reached(pos))
                 time.sleep(1)
             pos = read_new(out, pos, line, final=True)
-            job.note(out_pos=pos)
+            job.note(**prog.reached(pos))
             procs.forget_owner(project.state, j["id"])
         if ref is None and (ref := backend.launched(local_out)) is not None:
             rm.keep_ref(job, ref)

@@ -163,9 +163,8 @@ class Scale:
         return [v for v in ticks(self.lo, self.hi, n) if self.lo - pad <= v <= self.hi + pad]
 
 
-def colour(g: dict[str, Any], s: dict[str, Any]) -> tuple[int, int, int]:
-    given = (g.get("colors") or {}).get(s["name"])
-    return rgb(given or (COLOURS[s["color"]] if s["color"] < len(COLOURS) else REST))
+def colour(s: dict[str, Any]) -> tuple[int, int, int]:
+    return rgb(s.get("hue") or (COLOURS[s["color"]] if s["color"] < len(COLOURS) else REST))
 
 
 def png(graphs: list[dict[str, Any]]) -> bytes | None:
@@ -212,7 +211,7 @@ def _graph(c: Canvas, g: dict[str, Any], top: int, per_row: int) -> None:
         if x + width(label) + 40 > W - 60:
             c.text(x, top + 26, f"+{len(legend) - n}", faint)
             break
-        c.rect(x, top + 30, 14, 6, colour(g, s))
+        c.rect(x, top + 30, 14, 6, colour(s))
         c.text(x + 20, top + 26, label, faint)
         x += width(label) + 40
     h = PLOT_H if per_row == 1 else 250
@@ -262,7 +261,7 @@ def _panel(c: Canvas, g: dict[str, Any], p: dict[str, Any], x0: float, y0: float
     beside = [s for s in p["series"] if s["kind"] in ("bars", "spread")]
     stacked: dict[tuple[float, bool], float] = {}
     for s in p["series"]:
-        col, sc = colour(g, s), sy2 if s["axis"] == "right" else sy
+        col, sc = colour(s), sy2 if s["axis"] == "right" else sy
         slot = min(band * 0.8 / max(1, len(beside)), 60.0)
         for x, v, *_ in s.get("bars") or []:
             if g.get("stack"):
@@ -278,9 +277,7 @@ def _panel(c: Canvas, g: dict[str, Any], p: dict[str, Any], x0: float, y0: float
             c.rect(sx(a) + 1, sc(n), max(1, sx(b) - sx(a) - 2), sc(0) - sc(n), col, 0.6 if len(p["series"]) > 1 else 1)
         for b in s.get("boxes") or []:
             at = sx(b["x"]) + (beside.index(s) - len(beside) / 2 + 0.5) * slot
-            spots = {k: sc(b[k]) for k in ("lo", "q1", "mid", "q3", "hi")}
-            if None in spots.values():
-                continue
+            spots = {k: bottom if (at_y := sc(b[k])) is None else at_y for k in ("lo", "q1", "mid", "q3", "hi")}
             for i, (v, *_) in enumerate(b["pts"]):
                 if (yy := sc(v)) is not None:
                     c.disc(at + ((i * 7) % 11 - 5) / 11 * slot * 0.6, yy, 2, col, 0.45)
