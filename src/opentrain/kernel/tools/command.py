@@ -34,6 +34,7 @@ from opentrain.kernel.jobs import JobCancelled, JobContext
 from opentrain.kernel.tool import ToolContext, ToolError, ToolResult
 from opentrain.serve.gpus import MODAL_APP_REF as _MODAL_APP
 from opentrain.serve.gpus import ModalWatch
+from opentrain.serve.modal_account import active, shell_env, using
 
 TAIL = 15  # log lines handed to the agent when the job ends
 REMOTE_POLL = 60.0  # seconds between looks at what a detached launch left running on the provider
@@ -391,7 +392,7 @@ def cancel_remote(cancel_command: str | None, cwd: Path, log: Callable[[str], No
 
     try:
         r = subprocess.run(wrap(["bash", "-lc", cancel_command]), cwd=str(cwd), timeout=120, capture_output=True,
-                           text=True)
+                           text=True, env=shell_env())
         if r.returncode != 0:
             log(f"cancel_command exited {r.returncode}: {(r.stdout + r.stderr).strip()[-300:]}; the provider's "
                 "resources may still be running")
@@ -410,7 +411,8 @@ def read_cost(command: str, cwd: Path) -> float | None:
     from opentrain.kernel.sandbox import wrap
 
     try:
-        r = subprocess.run(wrap(["bash", "-lc", command]), cwd=str(cwd), capture_output=True, text=True, timeout=60)
+        r = subprocess.run(wrap(["bash", "-lc", command]), cwd=str(cwd), capture_output=True, text=True, timeout=60,
+                           env=shell_env())
     except (OSError, subprocess.SubprocessError):
         return None
     nums = _DOLLARS.findall((r.stdout or "").replace(",", "").replace("$", ""))
@@ -631,6 +633,11 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     kspec: dict[str, Any] | None = None
     entry = command
     found: list[dict[str, Any]] = []
+    # the Modal profile the job is launched on, and stays with: its own command's `modal` calls too
+    account = None if (env or {}).get("MODAL_TOKEN_ID") else (env or {}).get("MODAL_PROFILE") or active()
+    if not managed and ((env or {}).get("MODAL_CONFIG_PATH")
+                        or re.search(r"\bmodal\s+profile\s+activate\b|\bMODAL_(PROFILE|CONFIG_PATH|TOKEN_ID)=", command or "")):
+        account = None  # it picks its account itself
     if managed:
         if not command or attach_pid:
             raise ToolError("gpu, image, pip and apt run a command (your entry point, e.g. `python train.py`) on "
@@ -643,7 +650,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                                                    parent, secrets, usd_per_hour, cost_usd, expected_minutes,
                                                    timeout_minutes, kspec)
         output_dir = output_dir or f"{mj.REMOTE_ROOT}/{key}"  # a path in the container, on the volume
-        cancel_command = cancel_command or mj.stop_command(key)  # the detached app is stopped on Modal by name
+        cancel_command = cancel_command or mj.stop_command(key, account)  # the detached app is stopped on Modal by name
     cwd, log_file = command_checks(ctx, command, workdir, cost_usd, usd_per_hour, progress_regex, log_path,
                                    cancel_command, cost_command, expected_minutes, attach_pid)
     if not managed:
@@ -654,7 +661,8 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         if managed else None
     if managed:  # the same script in another image or on another GPU is another run
         fp = hashlib.sha256((fp + json.dumps(where_, sort_keys=True)).encode()).hexdigest()[:16]
-    env = {**(env or {}), "OT_OUT": str(local_out), "OT_JOB_KEY": key, **({"OT_PARENT": parent} if parent else {})}
+    env = {**(env or {}), "OT_OUT": str(local_out), "OT_JOB_KEY": key, **({"OT_PARENT": parent} if parent else {}),
+           **({"MODAL_PROFILE": account} if account else {})}
     lin = mj.lineage(cwd, fp, found, parent, where_)
     remote_ckpt = f"{output_dir} on the {mj.VOLUME} Modal volume" if managed else None
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
@@ -668,6 +676,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                  **({"method": canonical(method)} if method else {}),
                  **({"views": graphs} if graphs else {}),
                  outputs=str(local_out), run_key=key, lineage=lin, **({"entry": entry} if managed else {}),
+                 **({"modal_profile": account} if account else {}),
                  **({"wake_on_metrics": [str(w) for w in wake_on_metrics]} if wake_on_metrics else {}))
         job.note(command=command, workdir=str(cwd), pid=attach_pid, log_path=str(log_file) if log_file else None,
                  usd_per_hour=usd_per_hour, provider=cost_source or None,
@@ -888,7 +897,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
                 **({"remote": {"app": remote[0], "state": remote[1], "verified": False}} if remote else {})}
 
     # model folders it wrote, however it ends: candidates the deliverable lists until one is a version
-    work = _keeps_written(run, ctx.project, local_out, None if managed else output_dir, cwd, in_workdir=kspec is None)
+    work = _keeps_written(_on_account(run, account), ctx.project, local_out, None if managed else output_dir, cwd, in_workdir=kspec is None)
 
     def summary(r: Any) -> str:
         tail = _jobs(ctx).logs(job["id"], TAIL)
@@ -1019,6 +1028,16 @@ def _ended_as(job: JobContext, exc: BaseException | None) -> str:
             return "cancelled"
         return "timed_out" if "timeout" in str(job.stopped) else "failed"
     return "failed"
+
+
+def _on_account(work: Callable[[JobContext], Any], profile: str | None) -> Callable[[JobContext], Any]:
+    """``work`` with every call to Modal going to the profile the job was launched on."""
+
+    def run(job: JobContext) -> Any:
+        with using(profile):
+            return work(job)
+
+    return run
 
 
 def _keeps_written(work: Callable[[JobContext], Any], project: Any, local_out: Path, output_dir: str | None,
@@ -1352,7 +1371,8 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
     holding = leaves_remote(j.get("command")) and bool(j.get("cancel_command"))
     if not alive and not holding and kept_exit(j.get("out_path")) is None:  # it ended while the server was down: booked when it is marked failed
         try:  # what the provider says of the apps its output named: a fact on the failed job
-            st = remote_state(j.get("command"), jobs.logs(j["id"], 400), j.get("modal_apps") or ())
+            with using(j.get("modal_profile")):
+                st = remote_state(j.get("command"), jobs.logs(j["id"], 400), j.get("modal_apps") or ())
         except Exception:  # noqa: BLE001 - the job is marked failed either way
             st = None
         if st:
@@ -1471,7 +1491,8 @@ def resume(jobs: Any, j: dict[str, Any]) -> bool:
 
     out_dir = Path(j["outputs"]) if j.get("outputs") else workdir / ".no-outputs"
     jobs.start_local(j.get("session_id"), "command", j.get("title") or "command",
-                     _keeps_written(work, project, out_dir, j.get("output_dir"), workdir, in_workdir=True),
+                     _keeps_written(_on_account(work, j.get("modal_profile")), project, out_dir, j.get("output_dir"),
+                                    workdir, in_workdir=True),
                      summarize=summary, job_id=j["id"])
     return True
 
@@ -1482,9 +1503,11 @@ def app_logs(app_id: str) -> subprocess.Popen:
     exits; without ``-u`` its lines wait in a buffer. Modal sends the app's earlier lines too (``LogCursor``)."""
     import sys
 
+    from opentrain.serve.modal_account import cli_env
+
     return subprocess.Popen([sys.executable, "-u", "-m", "modal", "app", "logs", app_id, "-f", "--timestamps"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                            start_new_session=True)
+                            start_new_session=True, env=cli_env())
 
 
 
@@ -1679,6 +1702,7 @@ def resume_managed(jobs: Any, j: dict[str, Any]) -> bool:
                             + "\n".join(jobs.logs(j["id"], TAIL)), jobs.get(j["id"]), workdir, project)
 
     jobs.start_local(j.get("session_id"), "command", j.get("title") or "command",
-                     _keeps_written(work, project, local_out, None, workdir, in_workdir=False),
+                     _keeps_written(_on_account(work, j.get("modal_profile")), project, local_out, None, workdir,
+                                    in_workdir=False),
                      summarize=summary, job_id=j["id"])
     return True

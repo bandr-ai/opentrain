@@ -13,6 +13,7 @@ from typing import Any
 
 from opentrain.kernel import managed_job as mj
 from opentrain.kernel import rows as rowlog
+from opentrain.serve.modal_account import using
 
 MAX = 64 * 1024 * 1024
 KINDS = {"audio": {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg",
@@ -78,7 +79,8 @@ def find(project: Any, job: dict[str, Any], said: str, fresh: bool = True) -> Pa
         if rel is None:
             raise NoFile(f"{said} is not in the job's output folder ($OT_OUT), so it stayed in its container")
         try:
-            return _from_volume(project, job, rel, said, fresh)
+            with using(job.get("modal_profile")):  # the account it ran in: the active one may be another by now
+                return _from_volume(project, job, rel, said, fresh)
         except NoFile:  # off the volume, or Modal does not answer: what the job brought here at its end
             if out and (got := _inside(out, out / rel)) and not secret(got):
                 return got
@@ -100,7 +102,7 @@ def trouble(project: Any, job: dict[str, Any], said: str, ask: bool = False) -> 
             find(project, job, said)
         elif (rel := _place(job, said)) is None:
             return f"{said} is outside $OT_OUT ({mj.REMOTE_ROOT}/{job['run_key']}/), so it stays in the container"
-        elif ask and mj.vol_file(f"jobs/{job['run_key']}/{rel}") is None and not _here(project, job, rel):
+        elif ask and not _here(project, job, rel) and not _saved(job, rel):
             return (f"{said} is not in $OT_OUT on the Modal volume (looked up as {rel})"
                     + ("; it is saved there every few seconds" if job.get("state") == "running" else ""))
     except NoFile as exc:
@@ -112,6 +114,11 @@ def trouble(project: Any, job: dict[str, Any], said: str, ask: bool = False) -> 
 
 _LOCKS: dict[str, threading.Lock] = {}
 _GUARD = threading.Lock()
+
+
+def _saved(job: dict[str, Any], rel: str) -> bool:
+    with using(job.get("modal_profile")):
+        return mj.vol_file(f"jobs/{job['run_key']}/{rel}") is not None
 
 
 def _here(project: Any, job: dict[str, Any], rel: str) -> bool:

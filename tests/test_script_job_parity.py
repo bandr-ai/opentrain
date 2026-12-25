@@ -252,3 +252,40 @@ def test_wrote_reads_a_modal_jobs_volume_listing(tmp_path):
     assert w["files"] == 2 and w["places"][0]["folder"] == "/vol/jobs/k on the opentrain Modal volume"
     assert {f["path"]: f.get("rows") for f in w["places"][0]["files"]} == {"preds.jsonl": 2, "model/w.bin": None}
     assert Path(w["places"][0]["folder"]).name != "out"
+
+
+
+def test_the_kernel_build_container_finds_its_build_function(tmp_path, monkeypatch):
+    """Modal's container imports the app file again with only the environment its image declares, not the client's;
+    the build half of the file is chosen by OT_KERNEL_BUILD_CUDA, so the build image has to declare it."""
+    from test_managed_job import FAKE_MODAL
+
+    fake = types.ModuleType("modal")
+    exec(FAKE_MODAL, fake.__dict__)
+    declared = {}
+    fake._Image.env = lambda self, d: fake._Image.calls.append("env") or declared.update(d) or self
+    fake._Image.calls = []
+    monkeypatch.setitem(sys.modules, "modal", fake)
+    local = tmp_path / "local"
+    local.mkdir()
+    spec = mj.modal_spec("k1", "echo hi", tmp_path, local, gpu="L4", image=None, pip=["torch"], apt=[], python=None,
+                         mounts=[], parent=None, secrets=None, timeout=60, state=tmp_path / ".ot", env={},
+                         kernels=mj.kernel_spec(tmp_path, None, "m/x", True, None, None, ["torch"], []))
+    path = local / "modal_job.py"
+    path.write_text(mj.modal_app(spec))
+
+    def load():
+        loaded = importlib.util.spec_from_file_location("job_app_k", path)
+        mod = importlib.util.module_from_spec(loaded)
+        loaded.loader.exec_module(mod)
+        return mod
+
+    monkeypatch.setenv("OT_KERNEL_BUILD_CUDA", "13.0")  # the client: ``_build`` runs ``modal run`` with it set
+    assert hasattr(load(), "build")
+    steps = fake._Image.calls
+    local_at = min(i for i, c in enumerate(steps) if c.startswith("add_local"))
+    assert all(c.startswith("add_local") for c in steps[local_at:]), steps  # Modal: no build step after a local file
+    monkeypatch.delenv("OT_KERNEL_BUILD_CUDA")
+    for k, v in declared.items():  # the container: what the image declares, nothing from the client
+        monkeypatch.setenv(k, v)
+    assert hasattr(load(), "build"), "the build container imports the app file without its build function"

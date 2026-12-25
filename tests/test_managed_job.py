@@ -189,7 +189,7 @@ def fake_modal(tmp_path, monkeypatch):
     (pkg / "__main__.py").write_text(FAKE_MAIN)
     monkeypatch.setenv("PYTHONPATH", str(pkg.parent))
     monkeypatch.setenv("FAKE_MODAL_ROOT", str(tmp_path / "container"))
-    from opentrain.kernel.tools import train
+    from opentrain.kernel.tools import data, train  # data keeps its own _plan_step: imported before it is patched
     from opentrain.recipes import backends
     from opentrain.recipes.backends import modal_backend
     from opentrain.serve import gpus
@@ -198,6 +198,7 @@ def fake_modal(tmp_path, monkeypatch):
     monkeypatch.setattr(modal_backend, "configured", lambda: (True, "test"))
     monkeypatch.setattr(gpus, "_modal_apps", lambda *a, **k: None)
     monkeypatch.setattr(train, "_plan_step", lambda *a, **k: "")  # the plan rule has its own tests
+    assert data._plan_step is not train._plan_step
     from opentrain.kernel import remote
 
     # Modal's side, here: the spawned call has returned, and the volume is the stand-in container's folder

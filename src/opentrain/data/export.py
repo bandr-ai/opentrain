@@ -151,7 +151,16 @@ def export_weights(state: Path, version: str, out: Path) -> dict[str, Any]:
     dest.mkdir(parents=True)
     ck = v.checkpoint or ""
     if ck.startswith("modal://"):
-        files = _from_modal(ck.removeprefix("modal://"), dest)
+        from opentrain.recipes.backends import JobStore
+        from opentrain.serve.modal_account import using
+
+        jid = ck.removeprefix("modal://")
+        try:
+            account = JobStore(state).load(jid).get("modal_profile")
+        except (KeyError, OSError, ValueError):
+            account = None  # no record of the job here: the account active now
+        with using(account):
+            files = _from_modal(jid, dest)
     elif Path(ck).is_dir():
         shutil.copytree(ck, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns("checkpoints"))
         files = sorted(str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file())
@@ -170,7 +179,9 @@ def export_weights(state: Path, version: str, out: Path) -> dict[str, Any]:
 def _modal_volume():
     import modal
 
-    return modal.Volume.from_name(MODAL_VOLUME)
+    from opentrain.serve.modal_account import sdk
+
+    return modal.Volume.from_name(MODAL_VOLUME, **sdk())
 
 
 def _from_modal(job_id: str, dest: Path) -> list[str]:
