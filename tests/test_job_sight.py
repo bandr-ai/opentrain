@@ -338,7 +338,7 @@ def test_a_folder_on_the_volume_is_not_a_saved_file(monkeypatch):
     entries = [FileEntry("jobs/k1/checkpoints", FileEntryType.DIRECTORY, 5, 0),
                FileEntry("jobs/k1/a.jsonl", FileEntryType.FILE, 7, 3)]
     monkeypatch.setattr(modal.Volume, "from_name", staticmethod(
-        lambda name: SimpleNamespace(listdir=lambda path, recursive: entries)))
+        lambda name, **k: SimpleNamespace(listdir=lambda path, recursive: entries)))
     assert mj._vol_list("jobs/k1") == [("jobs/k1/checkpoints", 0, True), ("jobs/k1/a.jsonl", 3, False)]
     assert mj.saved_now("k1")["files"] == 1
     entries.pop()
