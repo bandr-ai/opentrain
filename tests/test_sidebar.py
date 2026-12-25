@@ -206,3 +206,14 @@ def test_an_order_that_cannot_be_read_is_not_written_over(live, tmp_path):
     f.write_text('{"order": ["/x"], "hidden": {"/y": tr')
     assert _listed(c)
     assert f.read_text() == '{"order": ["/x"], "hidden": {"/y": tr'
+
+
+def test_search_finds_a_word_in_any_script_whatever_its_case(tmp_path):
+    p = _project(tmp_path / "a")
+    sid = p.create_session()["id"]
+    _reply(p, sid, "Trained on \u00dcn\u00efcode and \u00c9CLAIR voices, 50% off_x")
+    for find in ("\u00e9clair", "\u00c9clair", "\u00fcn\u00cfCODE", "trained", "50%", "off_x"):
+        n, got = home.recent_chats(Path(p.state), find=find)
+        assert [c["id"] for c in got] == [sid] and "voices" in got[0]["said"], find
+    for find in ("offxx", "5%0", "' OR 1=1"):
+        assert home.recent_chats(Path(p.state), find=find)[1] == []

@@ -134,6 +134,15 @@ def test_what_the_numbers_show_is_said_as_facts(env):
     assert none["facts"] == ["no row matches where take=99"]
 
 
+def test_a_total_beside_a_step_is_not_said_to_be_never_printed(env):
+    jid, _ = _printed(env, [f"OPENTRAIN_METRIC step={i} tax=1 total=10.5" for i in range(1, 4)])
+    kept_out, = _drawn(env, jid, {"kind": "line", "x": "step", "y": "total"})
+    assert "never printed" not in " ".join(kept_out["facts"]) and "another name" in kept_out["facts"][0]
+    jid, _ = _printed(env, ["OPENTRAIN_METRIC step=1 tax=1"])
+    never, = _drawn(env, jid, {"kind": "line", "x": "step", "y": "words"})
+    assert never["facts"][0].startswith("`words` was never printed")
+
+
 def test_a_spike_is_never_thinned_away_and_the_rows_stay_whole(env):
     jid, _ = _printed(env, [])
     for i in range(20_000):

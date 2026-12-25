@@ -457,6 +457,10 @@ def _field_facts(view: dict[str, Any], rows: list[dict[str, Any]], printed: list
     drawn = {y for la in layers_of(view) if la["kind"] != "table" for y in names(la.get("y"))}
     for f in fields_in(view):
         have = [r[f] for r in rows if r.get(f) is not None]
+        if not have and f == "total" and "step" in printed:  # ``_Progress.line`` takes it off
+            out.append("`total` beside `step` says where the steps end, so it is not kept as a value: print it under "
+                       "another name to graph it")
+            continue
         if not have:
             out.append(f"`{f}` was never printed (printed: {', '.join(printed) or 'nothing'})")
             continue

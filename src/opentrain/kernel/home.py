@@ -166,13 +166,14 @@ def recent_chats(state: Path, limit: int | None = RECENT, *, find: str = "",
 
 def _said(con: Any, find: str) -> dict[str, str]:
     """The chats where the person or the agent said ``find``: {chat: the newest time, with the words around it}."""
-    like = "%" + re.sub(r"([%_\\])", r"\\\1", find) + "%"
+    # SQLite's own LIKE ignores case for plain ASCII letters only
+    con.create_function("has", 1, lambda text: find.casefold() in str(text or "").casefold(), deterministic=True)
     out = {}
     for sid, text in con.execute(
             "SELECT p.session_id, json_extract(p.data, '$.text') FROM object p JOIN object m ON m.kind='message' "
             "AND m.id=p.parent_id WHERE p.kind='part' AND json_extract(p.data, '$.type')='text' "
-            "AND json_extract(p.data, '$.text') LIKE ? ESCAPE '\\' AND json_extract(m.data, '$.role') IN "
-            "('user', 'assistant') AND NOT coalesce(json_extract(m.data, '$.hidden'), 0) ORDER BY p.created", (like,)):
+            "AND has(json_extract(p.data, '$.text')) AND json_extract(m.data, '$.role') IN "
+            "('user', 'assistant') AND NOT coalesce(json_extract(m.data, '$.hidden'), 0) ORDER BY p.created"):
         at = max(0, text.casefold().find(find.casefold()))
         start = text.rfind(" ", 0, max(0, at - 30)) + 1 if at > 30 else 0
         out[sid] = ("…" if start else "") + " ".join(text[start:start + 160].split())
