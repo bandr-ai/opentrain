@@ -485,7 +485,8 @@ class Jobs:
                             "failed and what you need from them.")
         key = (session_id, kind, title)
         self._refusals[key] = self._refusals.get(key, 0) + 1
-        if self._refusals[key] >= self.REFUSALS_TO_STOP and autonomy.is_on(self.project, session_id):
+        if (self._refusals[key] >= self.REFUSALS_TO_STOP and autonomy.is_on(self.project, session_id)
+                and not autonomy.timed(self.project, session_id)):  # a timed run goes on, with something else
             autonomy.set_mode(self.project, session_id, False)
             raise ToolError(f"Not started, and autonomous mode is now off: \"{title}\" failed "
                             f"{self.REPEAT_FAILURES} times with the same error ({error}) and was asked for "

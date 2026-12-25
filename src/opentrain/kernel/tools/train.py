@@ -280,14 +280,17 @@ def work_item(ctx: ToolContext, id: str, status: str, reason: str = "", evidence
     return {"item": item, "open": w.get("open"), "next_to_try": w.get("next_to_try")}
 
 
-def work_end(ctx: ToolContext, reason: str) -> Any:
-    from opentrain.kernel import worklist
+def work_end(ctx: ToolContext, reason: str, person_asked: bool = False) -> Any:
+    from opentrain.kernel import autonomy, worklist
 
     try:
-        out = worklist.end(ctx.project, ctx.session_id, reason)
+        out = worklist.end(ctx.project, ctx.session_id, reason, person_asked=bool(person_asked))
     except worklist.WorkError as exc:
         raise ToolError(str(exc)) from None
     left = what_is_left(ctx.project, ctx.session_id)
+    if autonomy.timed(ctx.project, ctx.session_id):  # the person's to end, not the agent's
+        return {"recorded": out, **({"left": left} if left else {}),
+                "note": autonomy.TIMED_HELD if person_asked else autonomy.TIMED_END}
     return {"ended": out, **({"left": left} if left else {}),
             "note": "Recorded. No more wake-ups for this run unless a new job starts."
                     + (" `left` is what the run leaves behind, as facts: whether any of it is worth running is "
@@ -2793,8 +2796,9 @@ def tools() -> list[Tool]:
             ["job", "step"]), plan_file, changes_state=True),
         T("plan_end", "End this run yourself, with `reason`: what you judged from the evidence (in your own words). "
           "OpenTrain stops waking you after the plan is done; a job you start later reopens the run. A reply in words "
-          "does not end the run, so when the person asks you to stop, this is what stops it.",
-          S({"reason": {"type": "string"}}, ["reason"]), work_end, changes_state=True),
+          "does not end the run, so when the person asks you to stop, this is what stops it, with `person_asked` true "
+          "(only when they did). A run they gave a time limit goes on to it unless they asked.",
+          S({"reason": {"type": "string"}, "person_asked": {"type": "boolean"}}, ["reason"]), work_end, changes_state=True),
         T("plan_show", "This chat's plan as it stands: each step's state, job, estimate, cost so far and result, "
           "whether it is approved, and the totals. A step's state is what all its runs come to (`all_runs`); `others`: what runs "
           "outside the steps. States: planned, skipped, ready, running, succeeded, failed, cancelled.", S(), plan_show),

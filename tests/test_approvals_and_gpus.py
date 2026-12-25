@@ -117,6 +117,17 @@ def test_an_autonomous_chat_retries_a_changed_input_and_stops_after_unchanged_re
     assert not (project.session(sid)["metadata"]).get("autonomous")  # nothing pushes it on to spin again
 
 
+def test_a_run_with_a_time_limit_is_refused_the_job_and_goes_on(tmp_path):
+    project, sid = _project(tmp_path, autonomous=True, auto_minutes=60, auto_until=4e9)
+    jobs = Jobs(project, loop=None)
+    _failed(project, sid, 1.0, "aaa")
+    _failed(project, sid, 2.0, "aaa")
+    for _ in range(Jobs.REFUSALS_TO_STOP + 1):
+        with pytest.raises(ToolError, match="input has not changed"):
+            jobs._refuse_repeat(sid, "command", "train.py", "aaa")
+    assert project.session(sid)["metadata"]["autonomous"]
+
+
 def test_an_attended_chat_retries_a_changed_input_and_refuses_only_the_unchanged_one(tmp_path):
     project, sid = _project(tmp_path)
     _failed(project, sid, 1.0, "aaa")

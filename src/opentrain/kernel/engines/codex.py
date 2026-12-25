@@ -21,8 +21,8 @@ import shutil
 from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
-from opentrain.kernel.context import system_prompt, system_tail
-from opentrain.kernel.engines.claude_code import INIT_NOTE, SERVER_NAME, ClaudeCodeProvider, runner_now
+from opentrain.kernel.engines.claude_code import ARG_MAX, INIT_NOTE, SERVER_NAME, ClaudeCodeProvider, runner_now
+from opentrain.kernel.engines.standing import opened
 from opentrain.kernel.turn_state import turn_state
 
 if TYPE_CHECKING:
@@ -85,7 +85,7 @@ class CodexProvider(ClaudeCodeProvider):
             argv += ["-C", str(runner.project.directory)]
         if self.model not in ("default", ""):
             argv += ["-m", self.model]
-        argv.append(prompt if not prompt.startswith("-") else " " + prompt)
+        argv.append("-" if len(prompt.encode()) > ARG_MAX else prompt if not prompt.startswith("-") else " " + prompt)
         return wrap(argv)
 
     async def run_turn(self, runner: Runner, turn: Turn, agent: Any, ref: str) -> None:
@@ -96,25 +96,18 @@ class CodexProvider(ClaudeCodeProvider):
         seen = set(meta.get("codex_seen") or [])
         prompt, ids = self._prompt(runner, sid, seen)
         prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
-        tail = system_tail(runner.project, sid)
-        if not thread:  # Codex has no system-prompt flag: the agent's instructions open the first turn
-            prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE], sid)}\n\n---\n\n{prompt}"
-        elif tail != meta.get("codex_tail"):
-            # a resumed thread keeps the instructions it started with, so what was switched since (autonomy and its
-            # time limit, which Claude Code gets in every turn's system prompt) opens this turn. No record means
-            # what the thread was last told is not known: it is told the state as it is now
-            from opentrain.kernel import autonomy
-
-            prompt = f"{tail or autonomy.OFF}\n\n---\n\n{prompt}"
-            store.update("session", sid, {"metadata": {"codex_tail": None}})  # not known until this turn is read
+        prompt, told = opened(runner, sid, agent, "codex", thread, prompt, [INIT_NOTE])
         msg = store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name, "model": ref,
                                        "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
                                        "cost": 0.0})
         turn.message_id = msg["id"]
         env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000)}
-        proc = await asyncio.create_subprocess_exec(*self.argv(runner, sid, agent, prompt, thread),
+        argv = self.argv(runner, sid, agent, prompt, thread)
+        piped = argv[-1] == "-"
+        proc = await asyncio.create_subprocess_exec(*argv,
                                                     cwd=str(runner.project.directory), env=env,
-                                                    stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                                                    stdin=asyncio.subprocess.PIPE if piped else asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.PIPE, limit=64 * 1024 * 1024)
         turn.process = proc
         usage, finish, error = llm.Usage(), "stop", None
@@ -123,6 +116,9 @@ class CodexProvider(ClaudeCodeProvider):
         read = False
         billing = "subscription" if signed_in() == "chatgpt" else "api"
         try:
+            if piped and proc.stdin is not None:
+                proc.stdin.write(prompt.encode())
+                proc.stdin.close()
             assert proc.stdout is not None
             async for raw in proc.stdout:
                 try:
@@ -162,7 +158,10 @@ class CodexProvider(ClaudeCodeProvider):
                 proc.kill()
             runner._flush(turn)
             turn.process = None
-            given = {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)), "codex_tail": tail} if read else {}
+            if not read and "no rollout found" in (error or ""):  # Codex has no such thread (an early Stop, a
+                # deleted log): a new one starts next, and nothing was read in it
+                store.update("session", sid, {"metadata": {"codex_thread": None, "codex_seen": None}})
+            given = {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)), **told} if read else {}
             store.update("session", sid, {"metadata": {"billing": billing, **given}})
         cost = turn_cost(self.model, usage, billing)
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,

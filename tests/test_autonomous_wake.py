@@ -3,6 +3,8 @@ what the wake-up says, when it goes on, and what ends it."""
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from test_autonomous import AUTO, STEP, _session, _synthetic
 from test_autonomous import _tools as _calls
@@ -15,6 +17,7 @@ from opentrain.kernel import autonomy, worklist
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr("opentrain.kernel.loop.Runner.DEADLINE_EVERY", 3600.0)  # the watch runs when a test says so
 
 
 RECIPE = {"id": "r", "training": {"method": "sft"}, "options": [{"choice": "data", "values": ["a", "b"]}]}
@@ -340,26 +343,565 @@ def test_a_target_over_the_base_is_read_against_the_base_on_the_same_final_and_m
     assert autonomy.target_check(p, sid) is None
 
 
-def test_plan_end_in_a_timed_run_is_the_agents_call(live):
-    """The agent decides whether a timed run is worth going on with: `plan end` ends it as in any chat, and the
-    prompt gives it the limit the person set (never a countdown) to judge by."""
-    timed = {"metadata": {"autonomous": True, "auto_minutes": 120}}
-    turns = [[{"tool": "plan_end", "input": {"reason": "nothing more to try"}}], ["done"], ["unused"]]
-    c, s = _session(live, "w40", turns, **timed)
+def _timed(minutes=120):
+    return {"metadata": {"autonomous": True, "auto_minutes": minutes, "auto_until": time.time() + minutes * 60}}
+
+
+def _sweep(c, p, sid):
+    """One round of the watch, and the turn it may start."""
+    import asyncio
+
+    r = p.services["runner"]
+    asyncio.run_coroutine_threadsafe(r.sweep_deadlines(), r.loop).result(20)
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+
+
+def test_plan_end_does_not_end_a_timed_run_before_its_time(live):
+    """2026-12-24, router chat: 6 minutes into a 5-hour run the agent called `plan end` ("further work needs
+    independent supervision") and nothing pushed it again until the person wrote."""
+    turns = [[{"tool": "plan_end", "input": {"reason": "further work needs independent supervision"}}],
+             ["Ended."], [{"tool": "shell", "input": {"command": "echo more"}}], ["ok"], ["ok"], ["ok"], ["ok"], ["unused"]]
+    c, s = _session(live, "w40", turns, **_timed())
     _run(c, s["id"], "go")
-    end = next(t for t in _calls(c, s["id"]) if t["name"] == "plan_end")
-    assert end["state"] == "completed"
+    calls = _calls(c, s["id"])
+    assert calls[0]["name"] == "plan_end" and autonomy.TIMED_END in calls[0]["output"]
+    assert "independent supervision" in calls[0]["output"]  # its reason is kept
+    assert calls[1]["name"] == "shell"  # pushed on after it
     p = live.hub.project(live.proj)
-    assert worklist.ended(p, s["id"])["reason"] == "nothing more to try"
-    assert p.services["runner"]._run_ended(s["id"])
+    assert worklist.ended(p, s["id"]) is None
     assert "The person gave this run 2 hours" in autonomy.system(p, s["id"])
+    # its reminders do not offer the end either
+    assert "plan end" not in autonomy.work_nudge([], "$1 spent", timed=True)
+    assert "plan end" in autonomy.work_nudge([], "$1 spent")
+
+
+def test_an_agent_that_insists_on_the_end_of_a_timed_run_is_given_a_rest(live):
+    from opentrain.kernel.engines.scripted import ScriptedProvider
+
+    turns = [x for i in range(30) for x in ([{"tool": "plan_end", "input": {"reason": f"nothing left ({i})"}}], ["Ended."])]
+    c, s = _session(live, "w50", turns, **_timed())
+    _run(c, s["id"], "go")
+    assert len(_synthetic(c, s["id"])) == autonomy.TIMED_IDLE  # not one reminder after another
+    assert len(ScriptedProvider.named("w50").requests) < 12
+    assert live.hub.project(live.proj).session(s["id"])["metadata"].get("idle_turns", 0) == 0  # the person's own turn
+
+
+def test_plan_end_ends_a_timed_run_when_the_person_asked(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    turns = [[{"tool": "plan_end", "input": {"reason": "they said to hold", "person_asked": True}}], ["Holding."], ["unused"]]
+    c, s = _session(live, "w41", turns, **_timed())
+    _run(c, s["id"], "wait, hold")
+    p = live.hub.project(live.proj)
+    _sweep(c, p, s["id"])
+    assert _synthetic(c, s["id"]) == [] and p.session(s["id"])["metadata"]["auto_held"] is True
+
+
+def test_a_quiet_timed_run_is_woken_after_longer_and_longer_pauses(live, monkeypatch):
+    """2026-12-24: "still holding" three times ended the run with hours left, without a word to the person."""
+    c, s = _session(live, "w44", [["Still holding."]] * 30, **_timed())
+    p = live.hub.project(live.proj)
+    _run(c, s["id"], "go")
+    n = len(_synthetic(c, s["id"]))
+    assert n == autonomy.TIMED_IDLE
+    _sweep(c, p, s["id"])
+    assert len(_synthetic(c, s["id"])) == n  # it rests first
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0, 0.0, 3600.0))
+    for _ in range(2):
+        _sweep(c, p, s["id"])
+    woken = len(_synthetic(c, s["id"]))
+    assert woken == n + 4 and p.session(s["id"])["metadata"]["auto_rests"] == 2  # a wake and one reminder, twice
+    _sweep(c, p, s["id"])
+    assert len(_synthetic(c, s["id"])) == woken  # the third pause is longer
+    _run(c, s["id"], "try the other data")  # the person writing starts the count again
+    assert "auto_rests" not in p.session(s["id"])["metadata"]
+
+
+def test_the_no_progress_limit_does_not_strand_a_timed_run(live, monkeypatch):
+    from opentrain.kernel import idle
+
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    c, s = _session(live, "w45", [["Still holding."]] * 80, **_timed())
+    p = live.hub.project(live.proj)
+    _run(c, s["id"], "go")
+    before = 0
+    for _ in range(idle.IDLE_TURNS + 3):
+        _sweep(c, p, s["id"])
+        now = len(_synthetic(c, s["id"]))
+        assert now > before
+        before = now
+    assert not any("waiting for you" in (m.get("error") or "") for m in c.get(f"/api/session/{s['id']}/message"))
+
+
+def test_the_persons_stop_holds_a_timed_run_until_they_write(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    c, s = _session(live, "w46", [["ok"]] * 30, **_timed())
+    p = live.hub.project(live.proj)
+    _run(c, s["id"], "go")
+    for body in ({"stop_subagents": True}, {}):
+        c.post(f"/api/session/{s['id']}/interrupt", body)
+        n = len(_synthetic(c, s["id"]))
+        _sweep(c, p, s["id"])
+        assert len(_synthetic(c, s["id"])) == n
+        _run(c, s["id"], "go on")
+        n = len(_synthetic(c, s["id"]))
+        _sweep(c, p, s["id"])
+        assert len(_synthetic(c, s["id"])) > n
+
+
+def test_turning_the_mode_on_again_reopens_a_run_the_agent_had_ended(live):
+    """An end made before stayed in force until a new job started: the run got one turn and no push after it."""
+    for listed in (False, True):  # kept on the chat, or on its work list
+        name = f"w47{listed}"
+        c, s = _session(live, name, [["ok"]] * 12)
+        p, _ = _register(live, live.proj)
+        _run(c, s["id"], "hi")
+        if listed:
+            worklist.build(p, s["id"], RECIPE)
+        worklist.end(p, s["id"], "nothing left")
+        c.post(f"/api/session/{s['id']}/autonomous", {"on": True, "minutes": 60})
+        assert worklist.ended(p, s["id"]) is None
+        c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+        assert any(t.startswith(autonomy.KEEP_GOING) for t in _synthetic(c, s["id"]))
+        c.post(f"/api/session/{s['id']}/autonomous", {"on": False})
+        assert worklist.ended(p, s["id"]) is None  # nor does it come back
+
+
+def _agent_engine(monkeypatch, run_turn):
+    """An engine that runs its own loop, as Codex and Claude Code do."""
+    from types import SimpleNamespace
+
+    from opentrain.kernel import engines
+
+    monkeypatch.setattr(engines, "get", lambda ref: SimpleNamespace(kind="agent", run_turn=run_turn))
+
+
+def test_a_turn_the_repetition_guard_stopped_is_not_reminded_but_woken_afresh(live, monkeypatch):
+    """2026-12-24 03:35: the reminders went into the stopped turn, where every call is refused: ten in a minute,
+    then `plan end` ("blocked by repeated tool refusals")."""
+    guards = []
+
+    async def run_turn(runner, turn, agent, ref):
+        m = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "time": {"created": time.time()}})
+        turn.message_id = m["id"]
+        guards.append((id(turn), turn.guard.stop))
+        if len(guards) == 1:
+            turn.guard._halt("the agent kept repeating the same calls")
+
+    c, s = _session(live, "w48", [], **_timed())
+    _agent_engine(monkeypatch, run_turn)
+    p = live.hub.project(live.proj)
+    _run(c, s["id"], "go")
+    assert len(guards) == 1 and _synthetic(c, s["id"]) == []
+    assert "Stopped: the agent kept repeating" in c.get(f"/api/session/{s['id']}/message")[-1]["error"]
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    _sweep(c, p, s["id"])
+    assert len(guards) > 1 and not any(stopped for _, stopped in guards[1:])
+
+
+def test_a_failed_engine_is_tried_once_more_then_again_after_a_pause(live, monkeypatch):
+    """A usage limit lasts hours: no burst of retries, and the run goes on once it is lifted."""
+    ran, down = [], [True]
+
+    async def run_turn(runner, turn, agent, ref):
+        m = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant", "time": {"created": time.time()},
+                                            "finish": "error" if down[0] else "stop",
+                                            "error": "usage limit" if down[0] else None})
+        turn.message_id = m["id"]
+        ran.append(down[0])
+
+    c, s = _session(live, "w49", [], **_timed())
+    _agent_engine(monkeypatch, run_turn)
+    p = live.hub.project(live.proj)
+    _run(c, s["id"], "go")
+    assert ran == [True, True]
+    down[0] = False
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    _sweep(c, p, s["id"])
+    assert ran[2:] and not any(ran[2:])
+
+
+def test_looking_around_before_plan_end_is_not_work(live):
+    """An agent that sees nothing to do looks at something first and words its reason anew each time: reminded at
+    once every time, it made 400 model calls in 6 seconds."""
+    from opentrain.kernel.engines.scripted import ScriptedProvider
+
+    turns = [x for i in range(60) for x in (
+        [{"tool": "shell", "input": {"command": f"echo {i}"}}, {"tool": "plan_end", "input": {"reason": f"nothing left ({i})"}}],
+        ["Nothing left."])]
+    c, s = _session(live, "w51", turns, **_timed())
+    _run(c, s["id"], "go")
+    assert len(_synthetic(c, s["id"])) == autonomy.TIMED_IDLE and len(ScriptedProvider.named("w51").requests) < 12
+
+
+def test_reminders_that_change_nothing_are_bounded_though_the_agent_calls_tools(live, monkeypatch):
+    from opentrain.kernel import idle
+
+    async def run_turn(runner, turn, agent, ref):
+        sid = turn.session_id
+        turn.message_id = runner.store.create("message", {"session_id": sid, "role": "assistant",
+                                                          "time": {"created": time.time()}})["id"]
+        runner.store.create("part", {"session_id": sid, "message_id": turn.message_id, "type": "tool",
+                                     "tool": {"name": "plan_show", "state": "completed"}})
+
+    c, s = _session(live, "w52", [], **_timed())
+    _agent_engine(monkeypatch, run_turn)
+    _run(c, s["id"], "go")
+    assert len(_synthetic(c, s["id"])) == idle.IDLE_TURNS
+
+
+def test_a_jobs_result_after_the_persons_stop_does_not_start_the_run_again(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    c, s = _session(live, "w53", [["ok"]] * 30, **_timed())
+    p = live.hub.project(live.proj)
+    _run(c, s["id"], "go")
+    c.post(f"/api/session/{s['id']}/interrupt", {"stop_subagents": True})
+    n = len(_synthetic(c, s["id"]))
+    p.services["runner"].prompt(s["id"], "Job x succeeded.", delivery="queue", synthetic=True, job_news=True)
+    _sweep(c, p, s["id"])
+    _sweep(c, p, s["id"])
+    assert _synthetic(c, s["id"])[n:] == ["Job x succeeded."]
+    from opentrain.kernel.turn_state import turn_state
+
+    assert "the person stopped this run" in turn_state(p, s["id"])  # what the agent reads with that result
+    _run(c, s["id"], "go on")
+    assert "the person stopped this run" not in turn_state(p, s["id"])
+
+
+def test_what_a_crashed_turn_left_in_the_inbox_is_taken_up(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    c, s = _session(live, "w54", [], **_timed())
+    p, ran = live.hub.project(live.proj), []
+
+    async def run_turn(runner, turn, agent, ref):
+        ran.append(1)
+        if len(ran) == 1:
+            runner.prompt(s["id"], "Job x succeeded.", delivery="queue", synthetic=True, job_news=True)
+            raise ValueError("Separator is not found, and chunk exceed the limit")
+        turn.message_id = runner.store.create("message", {"session_id": s["id"], "role": "assistant",
+                                                          "time": {"created": time.time()}})["id"]
+
+    _agent_engine(monkeypatch, run_turn)
+    _run(c, s["id"], "go")
+    assert len(ran) == 1
+    _sweep(c, p, s["id"])
+    assert len(ran) > 1 and not p.services["runner"]._pending(s["id"])
+
+
+@pytest.mark.parametrize("how", ["stopped", "crashed"])
+def test_a_final_report_that_never_came_leaves_a_normal_chat(live, monkeypatch, how):
+    """The mark that turns tools off for the report stayed on: `opentrain run` waited for it for good."""
+    c, s = _session(live, f"w60{how}", [], **_timed())
+    p, ran = live.hub.project(live.proj), []
+
+    async def run_turn(runner, turn, agent, ref):
+        import asyncio
+
+        ran.append(1)
+        if how == "crashed":
+            raise ValueError("no")
+        await asyncio.sleep(30)
+
+    _agent_engine(monkeypatch, run_turn)
+    p.store.update("session", s["id"], {"metadata": {"auto_until": 1.0}})
+    p.store.create("message", {"session_id": s["id"], "role": "user", "time": {"created": 1}})
+    r = p.services["runner"]
+    import asyncio
+
+    asyncio.run_coroutine_threadsafe(r.sweep_deadlines(), r.loop).result(20)
+    for _ in range(200):
+        if ran:
+            break
+        time.sleep(0.05)
+    c.post(f"/api/session/{s['id']}/interrupt", {"stop_subagents": True})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    assert ran and "auto_reporting" not in p.session(s["id"])["metadata"]
+
+
+def _engine(monkeypatch, live, name, **body):
+    """A chat whose engine answers in words, or fails while ``down[0]``; the replies so far."""
+    c, s = _session(live, name, [], **body)
+    p, down, said = _started(live), [False], []
+
+    async def run_turn(runner, turn, agent, ref):
+        said.append("error" if down[0] else f"reply {len(said)}")
+        turn.message_id = runner.store.create("message", {
+            "session_id": s["id"], "role": "assistant", "time": {"created": time.time()},
+            "finish": "error" if down[0] else "stop", "error": "usage limit" if down[0] else None})["id"]
+        runner.store.create("part", {"session_id": s["id"], "message_id": turn.message_id, "type": "text", "text": said[-1]})
+
+    _agent_engine(monkeypatch, run_turn)
+    return c, p, s["id"], down, said
+
+
+def _cut(c, p, sid):
+    p.store.update("session", sid, {"metadata": {"auto_until": 1.0}})
+    _sweep(c, p, sid)
+
+
+def _cards(p, sid):
+    return [m for m in p.store.find("message", session_id=sid) if m.get("auto_report")]
+
+
+def test_a_final_report_the_engine_failed_is_asked_for_again(live, monkeypatch):
+    """The usage limit's own error was shown as the run's report, and nothing asked again."""
+    c, p, sid, down, said = _engine(monkeypatch, live, "w70", **_timed())
+    _run(c, sid, "go")
+    down[0] = True
+    _cut(c, p, sid)
+    n = len(said)
+    _sweep(c, p, sid)
+    assert len(said) == n and not _cards(p, sid)  # not at once
+    p.services["runner"]._resume([])  # a restart in between keeps it
+    down[0] = False
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,) * 4)
+    for _ in range(3):
+        _sweep(c, p, sid)
+    assert len(said) == n + 1 and [m["finish"] for m in _cards(p, sid)] == ["stop"]
+    assert not {"auto_reporting", "auto_report_tries"} & set(p.session(sid)["metadata"])
+
+
+def test_a_final_report_is_not_asked_for_without_end_nor_before_the_persons_message(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,) * 2)
+    c, p, sid, down, said = _engine(monkeypatch, live, "w71", **_timed())
+    _run(c, sid, "go")
+    down[0], n = True, len(said)
+    _cut(c, p, sid)
+    for _ in range(6):
+        _sweep(c, p, sid)
+    assert len(said) == n + 3 and "auto_reporting" not in p.session(sid)["metadata"]
+
+    c, p, sid, down, said = _engine(monkeypatch, live, "w72", **_timed())
+    _run(c, sid, "go")
+    down[0] = True
+    _cut(c, p, sid)
+    down[0] = False
+    assert p.session(sid)["metadata"]["auto_reporting"]
+    _run(c, sid, "now ship it")  # with its tools, and its reply is no report
+    assert "auto_reporting" not in p.session(sid)["metadata"] and not _cards(p, sid)
+
+
+def test_the_persons_stop_ends_the_wait_for_a_final_report(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,) * 4)
+    for name, body in (("w75", {"stop_subagents": True}), ("w76", {})):
+        c, p, sid, down, said = _engine(monkeypatch, live, name, **_timed())
+        _run(c, sid, "go")
+        down[0] = True
+        _cut(c, p, sid)
+        n = len(said)
+        c.post(f"/api/session/{sid}/interrupt", body)
+        _sweep(c, p, sid)
+        assert len(said) == n and "auto_reporting" not in p.session(sid)["metadata"]
+
+
+def test_stop_on_a_chat_that_is_gone_is_no_error(live):
+    c = live.client(live.proj)
+    for body in ({}, {"stop_subagents": True}):
+        assert not c.post("/api/session/ses_gone/interrupt", body)["interrupted"]
+
+
+def test_a_report_whose_turn_crashed_with_a_jobs_result_waiting_is_still_written(live, monkeypatch):
+    """The result left in the inbox kept the watch from ever asking again, and `opentrain run` from returning."""
+    from types import SimpleNamespace
+
+    from opentrain.kernel import engines
+
+    c, p, sid, _, said = _engine(monkeypatch, live, "w77", **_timed())
+    _run(c, sid, "go")
+    answer, crashed = engines.get("x").run_turn, []
+
+    async def crash_once(runner, turn, agent, ref):
+        if not crashed:
+            crashed.append(runner.prompt(sid, "Job x stopped.", delivery="queue", synthetic=True, job_news=True))
+            raise RuntimeError("the engine died")
+        await answer(runner, turn, agent, ref)
+
+    monkeypatch.setattr(engines, "get", lambda ref: SimpleNamespace(kind="agent", run_turn=crash_once))
+    _cut(c, p, sid)
+    assert crashed and not _cards(p, sid)
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,) * 4)
+    _sweep(c, p, sid)
+    assert len(_cards(p, sid)) == 1 and "auto_reporting" not in p.session(sid)["metadata"]
+    assert _synthetic(c, sid)[-2:] == ["Job x stopped.", autonomy.REPORT_AGAIN]
+
+
+def test_the_final_report_is_the_last_word_though_the_persons_plan_has_steps_left(live, monkeypatch):
+    from opentrain.kernel.plan import approve, set_plan
+
+    c, p, sid, _, said = _engine(monkeypatch, live, "w73")
+    set_plan(p, sid, "sft", [STEP])
+    approve(p, sid, by="person")
+    c.post(f"/api/session/{sid}/autonomous", {"on": True, "minutes": 60})
+    _run(c, sid, "go")
+    n = len(said)
+    _cut(c, p, sid)
+    assert len(said) == n + 1 and len(_cards(p, sid)) == 1
+
+
+def test_a_warning_after_the_persons_stop_starts_no_turn(live, monkeypatch):
+    c, p, sid, _, said = _engine(monkeypatch, live, "w74", **_timed())
+    _run(c, sid, "go")
+    c.post(f"/api/session/{sid}/interrupt", {"stop_subagents": True})
+    n = len(said)
+    p.services["runner"].prompt(sid, "The GPU is idle.", delivery="queue", synthetic=True)
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    assert len(said) == n and _synthetic(c, sid)[-1] == "The GPU is idle."  # read with the next turn
+
+
+def test_a_restart_during_the_final_report_asks_for_it_again(live, monkeypatch):
+    """The request was already handed over and the mode already off, so nothing woke the chat after the restart."""
+    c, s = _session(live, "w61", [], **_timed())
+    p, tools_off = _started(live), []
+
+    async def run_turn(runner, turn, agent, ref):
+        tools_off.append(bool(p.session(s["id"])["metadata"].get("auto_reporting")))
+        turn.message_id = runner.store.create("message", {"session_id": s["id"], "role": "assistant",
+                                                          "time": {"created": time.time()}})["id"]
+
+    _agent_engine(monkeypatch, run_turn)
+    p.store.update("session", s["id"], {"metadata": {"autonomous": False, "auto_cut": True, "auto_reporting": True}})
+    p.services["runner"]._resume([s["id"]])
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    assert tools_off == [True] and "auto_reporting" not in p.session(s["id"])["metadata"]
+    assert any(m.get("auto_report") for m in p.store.find("message", session_id=s["id"]))
+    p.services["runner"]._resume([])  # written now: the next restart asks for nothing
+    assert not p.services["runner"]._pending(s["id"]) and len(tools_off) == 1
+
+
+def _started(live):
+    """The project, once its server's own look at what a restart left is over (it would act on what a test sets up)."""
+    p = live.hub.project(live.proj)
+    p.services["runner"].resumed.result(20)
+    return p
+
+
+def _report_cut(live, name, idle_turns=0):
+    c, s = _session(live, name, [], **_timed())
+    p = _started(live)
+    p.store.update("session", s["id"], {"metadata": {"autonomous": False, "auto_cut": True, "auto_reporting": True,
+                                                     "auto_until": time.time() - 60, "idle_turns": idle_turns}})
+    p.store.create("inbox", {"session_id": s["id"], "text": autonomy.REPORT.split("{")[0], "delivery": "queue",
+                             "status": "delivered", "synthetic": True, "time": {"created": time.time() - 30}})
+    r = p.services["runner"]
+    r.wake = lambda sid: None  # what the restart queued is read, not run
+    return p, s["id"], r
+
+
+def _queued(r, sid):
+    return [i["text"] for i in r._pending(sid)]
+
+
+def test_no_other_message_takes_the_place_of_the_report_after_a_restart(live, monkeypatch):
+    p, sid, r = _report_cut(live, "w63", idle_turns=8)
+    monkeypatch.setattr(r, "_plan_unfinished", lambda *a, **k: True)  # approved by the person, steps left
+    r._resume([sid])
+    assert _queued(r, sid) == [autonomy.REPORT_AGAIN]
+    assert not p.session(sid)["metadata"]["idle_turns"]  # restarts are not turns without progress
+    r._resume([])  # restarted again before that was handed over: asked for once
+    assert _queued(r, sid) == [autonomy.REPORT_AGAIN]
+
+    p, sid, r = _report_cut(live, "w64")
+    r.prompt(sid, "Job x succeeded.", delivery="queue", synthetic=True, job_news=True)
+    r._resume([sid])
+    assert _queued(r, sid) == ["Job x succeeded.", autonomy.REPORT_AGAIN]
+
+
+def test_what_the_person_wrote_before_the_restart_runs_with_its_tools(live):
+    p, sid, r = _report_cut(live, "w65")
+    r.prompt(sid, "now ship it", delivery="queue")
+    r._resume([sid])
+    assert _queued(r, sid) == ["now ship it"] and "auto_reporting" not in p.session(sid)["metadata"]
+
+
+def test_an_old_chat_with_the_report_mark_left_on_is_not_woken(live):
+    p, sid, r = _report_cut(live, "w66")
+    r._resume([])
+    assert not _queued(r, sid) and "auto_reporting" not in p.session(sid)["metadata"]
+
+
+def test_a_restart_while_a_timed_run_was_being_stopped_stops_it_again(live, monkeypatch):
+    """Marked as stopped, but its mode still on: the watch skipped it and it ran on past its time."""
+    c, s = _session(live, "w62", [], **_timed())
+    p, ran = _started(live), []
+
+    async def run_turn(runner, turn, agent, ref):
+        ran.append(1)
+
+    _agent_engine(monkeypatch, run_turn)
+    p.store.update("session", s["id"], {"metadata": {"auto_until": 1.0, "auto_cut": True}})
+    p.services["runner"]._resume([])
+    _sweep(c, p, s["id"])
+    assert ran and p.session(s["id"])["metadata"]["autonomous"] is False
+
+
+def test_writing_resumes_a_run_the_person_had_ended(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    turns = [[{"tool": "plan_end", "input": {"reason": "they said to hold", "person_asked": True}}], ["Holding."]]
+    c, s = _session(live, "w55", turns + [["ok"]] * 20, **_timed())
+    _run(c, s["id"], "hold")
+    assert _synthetic(c, s["id"]) == []
+    _run(c, s["id"], "continue")
+    assert _synthetic(c, s["id"])
+
+
+def test_the_reminder_says_when_no_paid_step_can_run(live, monkeypatch):
+    c, s = _session(live, "w56", [["ok"]], **_timed())
+    runner = live.hub.project(live.proj).services["runner"]
+    _room(monkeypatch, limit=5.0, left=0.0)
+    assert autonomy.NO_ROOM in runner._keep_going(s["id"])
+    _room(monkeypatch, limit=5.0, left=5.0)
+    assert autonomy.NO_ROOM not in runner._keep_going(s["id"])
+    _room(monkeypatch)
+    assert autonomy.NO_ROOM not in runner._keep_going(s["id"])
+
+
+def test_a_chat_switched_off_during_a_round_of_the_watch_is_not_woken_in_it(live, monkeypatch):
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0,))
+    (c, a), (_, b) = _session(live, "w57a", [["ok"]] * 30, **_timed()), _session(live, "w57b", [["ok"]] * 30, **_timed())
+    p = live.hub.project(live.proj)
+    r = p.services["runner"]
+    for x in (a, b):
+        _run(c, x["id"], "go")
+        p.store.update("session", x["id"], {"metadata": {"auto_until": 1.0}})
+    cut = []
+
+    async def cutoff(sid):  # whichever is cut off first, the person turns the other one off meanwhile
+        cut.append(sid)
+        autonomy.set_mode(p, next(x["id"] for x in (a, b) if x["id"] != sid), False)
+
+    monkeypatch.setattr(r, "cutoff", cutoff)
+    _sweep(c, p, a["id"])
+    assert len(cut) == 1
+
+
+def test_a_quiet_run_with_a_job_going_is_woken_only_after_the_longest_pause(live, monkeypatch):
+    c, s = _session(live, "w58", [["Waiting for the job."]] * 20, **_timed())
+    p = live.hub.project(live.proj)
+    runner = p.services["runner"]
+    monkeypatch.setattr(runner, "_working", lambda sid: [{"id": "job_1"}])
+    _run(c, s["id"], "go")
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (0.0, 3600.0))
+    _sweep(c, p, s["id"])
+    assert _synthetic(c, s["id"]) == []
+    monkeypatch.setattr(autonomy, "TIMED_PAUSES", (3600.0, 0.0))
+    _sweep(c, p, s["id"])
+    assert [t.split(".")[0] for t in _synthetic(c, s["id"])] == [autonomy.JOB_GOING.split(".")[0]]
+
+
+def test_the_same_reminder_from_failed_turns_is_said_once(live):
+    from opentrain.kernel.engines.codex import CodexProvider
+
+    c, s = _session(live, "w59", [["ok"]])
+    p = live.hub.project(live.proj)
+    for role, text in (("synthetic", "keep going"), ("user", "yes"), ("synthetic", "keep going"), ("user", "yes")):
+        m = p.store.create("message", {"session_id": s["id"], "role": role, "time": {"created": time.time()}})
+        p.store.create("part", {"session_id": s["id"], "message_id": m["id"], "type": "text", "text": text})
+    prompt, ids = CodexProvider("default")._prompt(p.services["runner"], s["id"], set())
+    assert prompt.count("keep going") == 1 and prompt.count("yes") == 2 and len(ids) == 4
 
 
 def test_a_timed_runs_agent_is_never_shown_the_clock(live):
     """No deadline in the system prompt, no time left in the state line, the reminder or the budget line; the
     untimed run's state line still has the time."""
-    import time
-
     from opentrain.kernel import turn_state, walls
 
     until = time.time() + 3600
