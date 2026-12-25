@@ -1,5 +1,5 @@
-import { PointerEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
-import { Job } from "../api";
+import { MouseEvent, ReactNode, SyntheticEvent, useEffect, useId, useRef, useState } from "react";
+import { Job, withDir } from "../api";
 import { useResource } from "../useResource";
 import { niceTicks } from "./charts";
 
@@ -17,8 +17,12 @@ type Cell = string | number | null;
 export type Graph = {
   kind: "graph" | "table" | "none"; title?: string; note?: string; wide?: boolean; open?: string; stack?: boolean; colors?: Record<string, string>;
   panels: Panel[]; facts: string[]; x: AxisSpec & { cats: string[] | null }; y: AxisSpec; y2: AxisSpec | null;
-  marks: { x?: number; y?: number; label?: string }[]; rows: Record<string, Cell>[]; columns?: string[]; cells?: Cell[][];
+  marks: { x?: number; y?: number; label?: string }[]; rows: Row[]; columns?: string[]; cells?: Cell[][];
+  files?: (FileOf | null)[];
 };
+type Row = { [field: string]: Cell | FileOf };
+/** The file a row is about: the job that made it and its path as the job printed it. */
+type FileOf = [string, string];
 type Drawn = { rows: number; start: number; graphs: Graph[] };
 
 const HUES = 7;
@@ -59,6 +63,9 @@ export function GraphView({ g }: { g: Graph }) {
   const [only, setOnly] = useState<string | null>(null);
   const picked = names.some((s) => s.name === only) ? only : null;
   const dim = (s: Series) => picked !== null && s.name !== picked;
+  const [files, setFiles] = useState<FileOf[]>([]); // opened from this graph, the newest first
+  const close = (f: FileOf) => setFiles((had) => had.filter((x) => x.join() !== f.join()));
+  const open = (f: FileOf) => setFiles((had) => [f, ...had.filter((x) => x.join() !== f.join())].slice(0, 6));
   return (
     <figure className={`chart jg${g.wide || g.panels.length > 1 ? " wide" : ""}`}>
       {g.title && <figcaption><span className="label">{g.title}</span></figcaption>}
@@ -72,22 +79,60 @@ export function GraphView({ g }: { g: Graph }) {
           ))}
         </div>
       )}
-      {g.kind === "table" ? <Rows g={g} /> : (
+      {g.kind === "table" ? <Rows g={g} open={open} /> : (
         <div className={`jg-panels n${Math.min(3, g.panels.length)}`}>
-          {g.panels.map((p) => <PanelView key={p.title} g={g} p={p} dim={dim} />)}
+          {g.panels.map((p) => <PanelView key={p.title} g={g} p={p} dim={dim} open={open} />)}
         </div>
       )}
+      {files.map((f, i) => <FileView key={f.join()} file={f} newest={i === 0} close={() => close(f)} />)}
       {g.note && <p className="chart-note">{g.note}</p>}
     </figure>
   );
 }
 
-function Rows({ g }: { g: Graph }) {
+/** One clip plays at a time: starting one pauses the others that were opened. */
+const alone = (e: SyntheticEvent<HTMLMediaElement>) => document.querySelectorAll<HTMLMediaElement>(".jg-file audio, .jg-file video")
+  .forEach((m) => m !== e.currentTarget && m.pause());
+
+/** A path's last two names: enough to tell files apart, with the whole path on hover. */
+const short = (path: string) => path.split("/").slice(-2).join("/");
+
+type FileAbout = { kind: "audio" | "video" | "image" | "text" | null; name: string; bytes: number };
+
+/** A file opened from a graph: played, shown or read in place, whatever job made it, while that job still runs. */
+function FileView({ file: [job, path], newest, close }: { file: FileOf; newest: boolean; close: () => void }) {
+  const at = `/api/job/${encodeURIComponent(job)}/file?path=${encodeURIComponent(path)}`;
+  const { data, error, reload } = useResource<FileAbout>(`${at}&about=1`);
+  const [text, setText] = useState("");
+  const src = withDir(at), isText = data?.kind === "text";
+  useEffect(() => {
+    if (!isText) return;
+    const c = new AbortController();
+    fetch(src, { signal: c.signal, headers: { Range: "bytes=0-199999" } }).then((r) => r.text()).then(setText, () => {});
+    return () => c.abort();
+  }, [isText, src]);
+  return (
+    <div className="jg-file">
+      <div className="jg-file-h"><span title={path}>{short(path)}</span>
+        {data && <a href={src} download={data.name}>Download</a>}
+        <button type="button" onClick={close} aria-label={`Close ${path}`}>×</button></div>
+      {error ? <p className="lr-pulse warn">{error.message}. <button type="button" className="link-ish" onClick={reload}>Try again</button></p>
+        : !data ? <p className="jg-none">Getting the file…</p>
+          : data.kind === "audio" ? <audio controls onPlay={alone} autoPlay={newest} src={src} />
+            : data.kind === "video" ? <video controls onPlay={alone} autoPlay={newest} src={src} />
+              : data.kind === "image" ? <img src={src} alt={path} />
+                : isText ? <pre>{text}{data.bytes > 200_000 && "\n… the first 200 KB; download it for the rest"}</pre> : null}
+    </div>
+  );
+}
+
+function Rows({ g, open }: { g: Graph; open: (f: FileOf) => void }) {
   if (!g.cells?.length) return <p className="jg-none">No rows yet.</p>;
   return (
     <div className="jg-table"><table className="table">
       <thead><tr>{g.columns!.map((c) => <th key={c}>{c.replace(/_/g, " ")}</th>)}</tr></thead>
-      <tbody>{g.cells.map((row, i) => <tr key={i}>{row.map((v, k) => <td key={k} className={typeof v === "number" ? "num" : ""}>{say(v, g.columns![k])}</td>)}</tr>)}</tbody>
+      <tbody>{g.cells.map((row, i) => <tr key={i}>{row.map((v, k) => <td key={k} className={typeof v === "number" ? "num" : ""}>
+        {g.files?.[i] && k === Math.max(0, g.columns!.indexOf(g.open || "")) ? <button type="button" className="link-ish" title={g.files[i]![1]} onClick={() => open(g.files![i]!)}>{g.columns![k] === g.open ? short(g.files[i]![1]) : say(v, g.columns![k]) || "Open"}</button> : say(v, g.columns![k])}</td>)}</tr>)}</tbody>
     </table></div>
   );
 }
@@ -110,7 +155,7 @@ function scale(range: [number, number], a: number, b: number, log = false) {
 
 type Hit = { x: number; y: number; color: string; head: string; lines: [string, string][]; row?: number };
 
-function PanelView({ g, p, dim }: { g: Graph; p: Panel; dim: (s: Series) => boolean }) {
+function PanelView({ g, p, dim, open }: { g: Graph; p: Panel; dim: (s: Series) => boolean; open: (f: FileOf) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(0);
   const [hit, setHit] = useState<Hit | null>(null);
@@ -146,7 +191,7 @@ function PanelView({ g, p, dim }: { g: Graph; p: Panel; dim: (s: Series) => bool
   const tops = new Map<string, number>();
   const rowLines = (row?: number): [string, string][] => (row === undefined || !g.rows[row] ? []
     : Object.entries(g.rows[row]).filter(([k, v]) => v != null && !(k === "job" || k === "n" || (k === "start" && v === 1)) && !k.startsWith("_"))
-      .slice(0, 12).map(([k, v]) => [k, say(v, k)]));
+      .slice(0, 12).map(([k, v]) => [k, say(v as Cell, k)]));
   const path = (pts: [number, number][]) => pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("");
   if (w > 0 && !empty) for (const [si, s] of p.series.entries()) {
     const color = hue(g, s), Y = Yof(s), off = dim(s), key = `${si}`;
@@ -193,18 +238,20 @@ function PanelView({ g, p, dim }: { g: Graph; p: Panel; dim: (s: Series) => bool
     }
     marks.push(<g key={key} opacity={off ? 0.12 : 1}>{out}</g>);
   }
-  const move = (e: PointerEvent<SVGSVGElement>) => {
+  const near = (e: MouseEvent<SVGSVGElement>) => {
     const r = e.currentTarget.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
     let best: Hit | null = null, d = Infinity;
     for (const h of hits) { const k = (h.x - px) ** 2 + ((h.y - py) * 0.7) ** 2; if (k < d) { d = k; best = h; } }
-    setHit(best && d < 60 ** 2 ? best : null);
+    return best && d < 60 ** 2 ? best : null;
   };
+  const fileOf = (h: Hit | null) => (h?.row === undefined ? undefined : g.rows[h.row]?._file) as FileOf | undefined;
   return (
     <div className="jg-panel">
       {p.title && <div className="jg-panel-t">{p.title}</div>}
       <div ref={box} className="chart-box" style={{ height: H }}>
         {empty ? <p className="jg-none">Nothing to draw yet.</p> : w > 0 && (
-          <svg width={w} height={H} onPointerMove={move} onPointerLeave={() => setHit(null)} role="img"
+          <svg width={w} height={H} onPointerMove={(e) => setHit(near(e))} onPointerLeave={() => setHit(null)}
+            onClick={(e) => { const f = fileOf(near(e)); if (f) open(f); }} style={fileOf(hit) ? { cursor: "pointer" } : undefined} role="img"
             aria-label={`${g.title || g.y.label}${p.title ? `, ${p.title}` : ""}: ${p.series.map((s) => `${s.name}, ${s.n} values`).join("; ")}`}>
             <defs><clipPath id={clip}><rect x={L - 5} y={T - 5} width={iw + 10} height={ih + 6} /></clipPath></defs>
             <text x={0} y={10} className="axis-t">{g.y.label.replace(/_/g, " ")}</text>
@@ -235,6 +282,7 @@ function PanelView({ g, p, dim }: { g: Graph; p: Panel; dim: (s: Series) => bool
           <div className="tip jg-tip" style={{ ...(hit.x > w / 2 ? { right: w - hit.x + 12 } : { left: hit.x + 12 }), top: Math.max(0, Math.min(hit.y - 20, H - 40 - 17 * hit.lines.length)) }}>
             <div><i style={{ background: hit.color }} /><b>{hit.head}</b></div>
             {hit.lines.map(([k, v]) => <div key={k + v} className="jg-kv"><span>{k.replace(/_/g, " ")}</span>{v}</div>)}
+            {fileOf(hit) && <div className="jg-kv">Click to open its file</div>}
           </div>
         )}
       </div>

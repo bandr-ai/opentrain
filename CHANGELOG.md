@@ -20,6 +20,9 @@ says so here.
   at 100%: it shows the count it is on, and no percentage, since nobody said how many counts there are.
 - Loss and reward curves keep the whole run. They kept the newest 200 readings, so a long run lost its beginning.
 - A finished or failed job keeps its graphs in Live and on its own page.
+- A graph can open the files its rows are about (`open`): click a point, a bar or a table row to play the clip, watch the
+  video, see the image or read the text, also while the job still runs on Modal. Only a file a row names, inside the job's
+  own folders, opens. The agent is told when a path it printed cannot be opened.
 
 ### One Live view, no tabs
 - The Plan, Data, Metrics and Runs tabs are gone. Live shows what matters now in full (a plan to approve, what runs, or

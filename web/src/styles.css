@@ -1037,6 +1037,13 @@ svg.px { width: 12px; height: 12px; flex: none; }
 .jg-tip .jg-kv { overflow: hidden; text-overflow: ellipsis; }
 .jg-kv span { color: var(--faint); margin-right: 8px; }
 .jg-table { max-height: 320px; overflow: auto; }
+.jg-file { margin-top: 10px; padding: 8px 12px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.jg-file-h { display: flex; align-items: center; gap: 12px; font-size: 12.5px; color: var(--muted); }
+.jg-file-h span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jg-file-h button { border: 0; background: none; color: inherit; font-size: 18px; line-height: 1; padding: 4px; cursor: pointer; }
+.jg-file audio, .jg-file video, .jg-file img { display: block; width: 100%; margin-top: 6px; }
+.jg-file video, .jg-file img { max-height: 420px; object-fit: contain; }
+.jg-file pre { max-height: 320px; overflow: auto; margin: 6px 0 0; font-size: 12.5px; white-space: pre-wrap; }
 .chart .cross { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 3 3; }
 .chart .tip { position: absolute; pointer-events: none; background: var(--raised); border: 1px solid var(--line-strong); font-size: var(--fs-xs); white-space: nowrap; box-shadow: var(--shadow);
   display: grid; gap: 2px; padding: 6px 10px; border-radius: 8px; line-height: 1.4; z-index: 1; }

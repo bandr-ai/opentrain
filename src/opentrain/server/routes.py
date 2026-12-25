@@ -318,6 +318,28 @@ async def job_graphs(request: web.Request):
     return ok(await asyncio.to_thread(views.resolve, p, j))
 
 
+@routes.get("/api/job/{jid}/file")
+async def job_file(request: web.Request):
+    """A file one of the job's rows names, to play or see from its graph (``kernel.job_files``). With ``about``: what
+    it is, once it is here (a file on the Modal volume is fetched first)."""
+    from opentrain.kernel import job_files
+
+    p = project_of(request)
+    j = p.services["jobs"].get(request.match_info["jid"])
+    try:
+        path = await asyncio.to_thread(job_files.find, p, j, request.query.get("path") or "")
+    except job_files.NoFile as exc:
+        raise ApiError(404, str(exc), "not_found") from None
+    kind, mime = job_files.kind_of(path.name)
+    if "about" in request.query:
+        return ok({"kind": kind, "name": path.name, "bytes": path.stat().st_size, "path": str(path)})
+    headers = {"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff",
+               "Content-Type": mime + ("; charset=utf-8" if kind == "text" else "")}
+    if kind is None:  # never shown in the page
+        headers["Content-Disposition"] = "attachment"
+    return web.FileResponse(path, headers=headers)
+
+
 @routes.get("/api/job/{jid}/logs")
 async def job_logs(request: web.Request):
     tail = int(request.query.get("tail", 200))

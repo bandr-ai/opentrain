@@ -59,7 +59,8 @@ SCHEMA: dict[str, Any] = {
         "x_range": _RANGE, "y_range": _RANGE, "x_log": {"type": "boolean"}, "y_log": {"type": "boolean"},
         "colors": {"type": "object", "description": "{value: \"#rrggbb\"}"},
         "columns": {"type": "array", "items": _STR, "description": "for a table"},
-        "open": {**_STR, "description": "the field holding the path of the file a row is about"},
+        "open": {**_STR, "description": "the field holding the path of the file a row is about, "
+                 "saved under $OT_OUT: clicking the row's mark plays or shows it in Live"},
         "wide": {"type": "boolean", "description": "the full width; else graphs sit side by side when there is room"},
         "note": {**_STR, "description": "a line under it; for kind none, why there is no graph"},
     }}}
@@ -449,6 +450,12 @@ def _range(view: dict[str, Any], panels: list[dict[str, Any]], axis: str) -> lis
     return [lo if zero and lo == 0 else lo - pad, hi if zero and hi == 0 else hi + pad]
 
 
+def _file(view: dict[str, Any], row: dict[str, Any]) -> list[str] | None:
+    """The file a row is about: the job that made it and its path as printed."""
+    said = row.get(view["open"]) if view.get("open") else None
+    return [row["_from"][0], said] if isinstance(said, str) and said else None
+
+
 def draw(project: Any, job: dict[str, Any], view: dict[str, Any], printed: list[str]) -> dict[str, Any]:
     """One graph on the rows there are now: its panels, axes, the rows its marks stand for, and its facts."""
     head = {k: view[k] for k in ("title", "note", "wide", "open", "colors", "stack") if view.get(k) is not None}
@@ -462,6 +469,11 @@ def draw(project: Any, job: dict[str, Any], view: dict[str, Any], printed: list[
     for la, got in zip(layers, sources):
         if everything and la.get("where") and not got:
             facts.append("no row matches where " + ", ".join(f"{k}={v}" for k, v in la["where"].items()))
+    if view.get("open") and (named := [f for r in everything if (f := _file(view, r)) and f[0] == job["id"]]):
+        from opentrain.kernel.job_files import trouble
+
+        if why := trouble(project, job, named[-1][1]):
+            facts.append(f"`{view['open']}`: {named[-1][1]} {why}: it cannot be opened from Live")
     if layers[0]["kind"] == "table":
         cols = names(view.get("columns")) or list(dict.fromkeys(k for r in sources[0] for k in r
                                                                  if k in printed))
@@ -469,7 +481,8 @@ def draw(project: Any, job: dict[str, Any], view: dict[str, Any], printed: list[
         if len(shown) < len(sources[0]):
             facts.append(f"the newest {TABLE_MAX} of {len(sources[0])} rows are shown")
         return {**head, "kind": "table", "columns": cols, "facts": facts, "panels": [],
-                "cells": [[r.get(c) for c in cols] for r in shown], "n": len(sources[0])}
+                "cells": [[r.get(c) for c in cols] for r in shown], "n": len(sources[0]),
+                **({"files": [_file(view, r) for r in shown]} if view.get("open") else {})}
     cats = None if layers[0]["kind"] == "histogram" else _text_x(view, layers, sources, facts)
     places = {c: float(i) for i, c in enumerate(cats)} if cats is not None else None
     by = view.get("split_by")
@@ -503,7 +516,8 @@ def draw(project: Any, job: dict[str, Any], view: dict[str, Any], printed: list[
     def ref(key: int) -> int:
         if key not in refs:
             refs[key] = len(kept)
-            kept.append({k: v for k, v in used[key].items() if not k.startswith("_") and k != "at"})
+            kept.append({**{k: v for k, v in used[key].items() if not k.startswith("_") and k != "at"},
+                         **({"_file": f} if (f := _file(view, used[key])) else {})})
         return refs[key]
 
     for p in panels:
