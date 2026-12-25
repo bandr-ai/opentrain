@@ -39,7 +39,7 @@ APP = textwrap.dedent('''
     import json, os, sys, time
     import modal
 
-    app = modal.App(os.environ["OT_CONTRACT_APP"])
+    app = modal.App(os.environ.get("OT_CONTRACT_APP", "contract"))  # the container imports this without the client's env
     image = modal.Image.debian_slim(python_version="3.12").pip_install("packaging")
 
 
