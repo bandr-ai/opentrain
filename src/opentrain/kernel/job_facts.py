@@ -19,6 +19,7 @@ Nothing here changes what a job does or how it ends.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
@@ -206,7 +207,8 @@ class Outputs:
         if not self.apart:
             self._look(now)
         elif self.thread is None or not self.thread.is_alive():
-            self.thread = threading.Thread(target=self._look, args=(now,), daemon=True)
+            self.thread = threading.Thread(target=contextvars.copy_context().run,  # the job's own Modal account
+                                           args=(self._look, now), daemon=True)
             self.thread.start()
 
     def _keep(self, **seen: Any) -> None:

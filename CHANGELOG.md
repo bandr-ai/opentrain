@@ -19,6 +19,13 @@ says so here.
   what it has not saved is lost, when this machine's connection drops.
 - One plan step can hold several jobs at once: naming a step whose job still runs adds another beside it instead of
   being refused, and their cost counts together against the step. The same call sent twice still starts one job.
+
+### A job stays with the Modal account it was launched on
+- Switching profiles (`modal profile activate`) while the server runs no longer loses jobs. The server kept looking in
+  the account it started with, so a job that had finished in the new one was marked failed, its files not copied back.
+- A job keeps its profile: it is followed, metered, stopped and its files fetched there, also after another switch.
+  So is the look at its end that says whether it ran at all: asked in the wrong account it booked a paid job at $0.
+
 ### One Live view, no tabs
 - The Plan, Data, Metrics and Runs tabs are gone. Live shows what matters now in full (a plan to approve, what runs, or
   the newest of the data explained, a score, a result, a failure) and folds the rest to a line each, open in place.

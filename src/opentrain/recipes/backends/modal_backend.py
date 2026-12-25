@@ -678,9 +678,11 @@ def startup_crashes(log: str) -> tuple[int, str]:
 
 
 def _app_log(app_id: str) -> str:
+    from opentrain.serve.modal_account import cli_env
+
     try:
         return subprocess.run([sys.executable, "-m", "modal", "app", "logs", app_id, "--show-container-id",
-                               "-n", "400"], capture_output=True, text=True, timeout=60).stdout
+                               "-n", "400"], capture_output=True, text=True, timeout=60, env=cli_env()).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
 
@@ -1274,8 +1276,10 @@ def request_stop(job_id: str) -> bool:
     """Ask a running Modal job to end at its next step and save its adapter (see ``EventLog``)."""
     import modal
 
+    from opentrain.serve.modal_account import sdk
+
     try:
-        modal.Dict.from_name("opentrain-events", create_if_missing=True)[f"{job_id}/stop"] = True
+        modal.Dict.from_name("opentrain-events", create_if_missing=True, **sdk())[f"{job_id}/stop"] = True
         return True
     except Exception:  # noqa: BLE001 - offline: the caller falls back to cancelling
         return False
@@ -1536,7 +1540,9 @@ def deploy(base: str, adapters: dict[str, int] | None = None, gpu: str | list[st
 
     name = app_name(base)
     try:
-        return modal.Function.from_name(name, "serve").get_web_url().rstrip("/")
+        from opentrain.serve.modal_account import sdk
+
+        return modal.Function.from_name(name, "serve", **sdk()).get_web_url().rstrip("/")
     except Exception as exc:  # noqa: BLE001 - the SDK raises several types here
         raise ModalError(f"deployed {name}, but could not read its URL: {exc}") from None
 
@@ -1567,8 +1573,10 @@ def _live_url(base: str) -> str | None:
         from modal.exception import NotFoundError
     except ImportError:
         return "unknown"
+    from opentrain.serve.modal_account import sdk
+
     try:
-        url: str | None = modal.Function.from_name(app_name(base), "serve").get_web_url().rstrip("/")
+        url: str | None = modal.Function.from_name(app_name(base), "serve", **sdk()).get_web_url().rstrip("/")
     except NotFoundError:
         url = None
     except Exception:  # noqa: BLE001 - a network problem is not proof the app is gone
@@ -2093,8 +2101,10 @@ def volume_file(path: str) -> bytes | None:
     """A file on the ``opentrain`` volume (``adapters/x/adapter_config.json``), or None when it is not there."""
     import modal
 
+    from opentrain.serve.modal_account import sdk
+
     try:
-        return b"".join(modal.Volume.from_name("opentrain").read_file(path.lstrip("/")))
+        return b"".join(modal.Volume.from_name("opentrain", **sdk()).read_file(path.lstrip("/")))
     except Exception as exc:  # noqa: BLE001 - the SDK raises several types for a missing file
         if "not found" in str(exc).lower() or "no such" in str(exc).lower() or type(exc).__name__ == "NotFoundError":
             return None

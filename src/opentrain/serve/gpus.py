@@ -155,14 +155,16 @@ def _env_of(app: str) -> str | None:
 
 def _modal(args: list[str], environment: str | None, timeout: float) -> subprocess.CompletedProcess:
     """``python -m modal <args>`` in ``environment``: None, this process's; "", the workspace's default (the
-    CLI is run without MODAL_ENVIRONMENT); else that one."""
+    CLI is run without MODAL_ENVIRONMENT); else that one. In the account of the job it is for (``modal_account``)."""
+    from opentrain.serve.modal_account import cli_env
+
     env = None
     if environment:
         args = [*args, "-e", environment]
     elif environment == "" and "MODAL_ENVIRONMENT" in os.environ:
         env = {k: v for k, v in os.environ.items() if k != "MODAL_ENVIRONMENT"}
     return subprocess.run([sys.executable, "-m", "modal", *args], capture_output=True, text=True, timeout=timeout,
-                          stdin=subprocess.DEVNULL, env=env)
+                          stdin=subprocess.DEVNULL, env=cli_env(env))
 
 
 def forget(rid: str | None) -> None:
