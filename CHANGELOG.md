@@ -9,7 +9,10 @@ says so here.
 ### The agent sees what its jobs print, save and report while it can still act on it
 - A Modal job's log is followed for as long as the job runs. Before, it was read once, seconds after the start, so
   metrics, progress and errors of a long job never showed until it ended. A stream that drops is opened again, no line
-  is read twice, and the last lines (how it ended) are read before the log is closed.
+  is read twice, and the last lines (how it ended) are read before the log is closed. The first seconds, which the
+  launch shows too, are counted once.
+- A Modal call that has not returned reads as running. Modal says so with Python's own `TimeoutError`, which was read as
+  "unknown", so only the app list kept a running job from looking lost.
 - News of a job (it ended, runs late, costs more, went quiet) comes with the result of the agent's next call instead of
   waiting for its turn to end. Nothing running is cut short. `jobs wait` works inside a turn and returns as soon as
   there is news or you write; a sleeping shell held both back.

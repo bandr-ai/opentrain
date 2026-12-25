@@ -115,6 +115,68 @@ def test_the_last_lines_of_work_that_stopped_are_read_before_its_log_client_is_e
     assert got == ["ValueError: the reason it died"]
 
 
+@pytest.mark.parametrize("raised,state", [(TimeoutError(), "running"),  # what Modal 1.6 raises: Python's own
+                                          ("FunctionTimeoutError", "stopped"), ("ConnectionError", "unknown")])
+def test_a_call_that_has_not_returned_is_running(monkeypatch, raised, state):
+    modal = pytest.importorskip("modal")
+    exc = getattr(modal.exception, raised)("x") if isinstance(raised, str) else raised
+
+    def get(timeout=None):
+        raise exc
+
+    monkeypatch.setattr(modal.FunctionCall, "from_id", lambda *a, **k: SimpleNamespace(get=get))
+    assert remote.call_state("fc-1").state == state
+
+
+@pytest.mark.parametrize("log_reads", [True, False])
+@pytest.mark.parametrize("restarted", [True, False])
+def test_the_first_lines_of_an_app_its_launch_client_showed_too_are_counted_once(env, monkeypatch, log_reads, restarted):
+    """Seen on Modal, Dec 25: the client shows the app's first 6 to 8 s, then the log sends them again."""
+    said = ["OpenTrain: the job's container is up (1300)", "OPENTRAIN_METRIC step=1 total=2 loss=0.5"]
+    launch = f"echo building; echo '{mj.LAUNCHED}app ap-1, call fc-1)'; echo \"{said[0]}\"; echo '{said[1]}'; sleep 1.5"
+    looks, t = [], time.time()
+    path = env.dir / "app.log"
+    path.write_text("".join(_stamp(x, t + i) for i, x in enumerate([*said, "OPENTRAIN_METRIC step=2 total=2 loss=0.4"])))
+
+    def state(self, ref):
+        looks.append(1)
+        ref["app_id"] = "ap-1"
+        return remote.Seen("running" if len(looks) < 4 else "stopped", said="as asked")
+
+    monkeypatch.setattr(remote.ModalJob, "state", state)
+    monkeypatch.setattr(remote, "DRAIN", 1.0)
+    monkeypatch.setattr(command, "REMOTE_POLL", 0.3)
+    monkeypatch.setattr(command, "app_logs", lambda app: subprocess.Popen(
+        ["cat", str(path)] if log_reads else ["false"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
+    monkeypatch.setattr(command, "_managed", lambda *a, **k: (launch, None, None))
+    monkeypatch.setattr(mj, "ran", lambda key: (True, None, None))
+    monkeypatch.setattr(mj, "left_on_volume", lambda key: {"path": "/vol/jobs/k1", "files": 1, "exit": {"code": 0}})
+    monkeypatch.setattr(mj, "fetch_small", lambda key, out, facts=None: 0)
+    if restarted:
+        out = env.dir / "client.out"
+        proc = subprocess.Popen(["bash", "-c", launch], stdout=open(out, "wb"), start_new_session=True)
+        j = env.project.store.create("job", {
+            "session_id": env.sid, "kind": "command", "title": "t", "state": "running", "pid": proc.pid,
+            "workdir": str(env.dir), "entry": "python train.py", "run_key": "k1", "outputs": str(env.dir / "out"),
+            "command": launch, "out_path": str(out), "began": t, "time": {"created": t}})
+        (env.dir / "out").mkdir()
+        assert command.resume(env.jobs, j)
+        jid = j["id"]
+        proc.wait()
+    else:
+        jid = job_command(env.ctx, title="s", command="python train.py", pip=["x"], kernels="off").metadata["job_id"]
+    _until(lambda: env.jobs.get(jid)["state"] != "running")
+    job, log = env.jobs.get(jid), env.jobs.logs(jid)
+    assert job["state"] == "succeeded", log
+    assert "building" in log and all(log.count(x) == 1 for x in said), log
+    assert [p[2]["step"] for p in job["series"]["loss"]] == ([1, 2] if log_reads else [1])
+    assert job["work_began"] == 1300.0
+
+
+def test_the_launch_line_is_the_one_the_client_prints():
+    assert mj.LAUNCHED in mj.MODAL_APP
+
+
 def test_modals_log_is_followed_not_printed_once(monkeypatch):
     ran = []
     monkeypatch.setattr(command.subprocess, "Popen", lambda argv, **k: ran.append(argv))

@@ -8,6 +8,9 @@ Each test is one assumption another part of OpenTrain depends on, on CPU contain
 - the spend meter (``kernel.metering``) and the app lookup (``managed_job.apps_of``): the field names of
   ``modal container list --json`` (container_id, app_id, app_name, start_time) and ``modal app list --json``
   (app_id, description, state);
+- ``remote.call_state``: a call that has not returned reads as running (the app list, its fallback, is off in tests);
+- ``remote.LogStream``: ``modal app logs -f`` sends an app's earlier lines again, with the same times and in the same
+  order, so a job's log client that died is opened again without losing a line or reading one twice;
 - ``managed_job._wire``: a function's return value made plain data unpickles where the job image's packages do
   not import.
 """
@@ -119,3 +122,68 @@ def test_a_return_value_made_plain_unpickles_without_the_images_packages(app_fil
                        env=env, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     assert json.loads(Path(out).read_text()) == {"version": "2.8.0"}
+
+
+TICKS = textwrap.dedent('''
+    import sys, time
+
+    for i in range(200):
+        print(f"tick {i}", flush=True)
+        print("same text", flush=True)  # a training log repeats lines: told apart by time and order only
+        print("same text", flush=True)
+        if i % 10 == 0:
+            print(f"err {i}", file=sys.stderr, flush=True)
+        time.sleep(1)
+''')
+
+
+def test_a_job_whose_log_client_dies_twice_misses_no_line_and_repeats_none(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from opentrain.kernel import plan
+    from opentrain.kernel.jobs import Jobs
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.tools import command
+
+    project = Project(tmp_path, state=tmp_path / "state")
+    sid = project.create_session()["id"]
+    project.services["runner"] = SimpleNamespace(prompt=lambda *a, **k: None)
+    jobs = project.services["jobs"] = Jobs(project)
+    plan.set_plan(project, sid, "x", [{"kind": "command", "label": "s", "estimate_usd": 1.0}])
+    plan.approve(project, sid)
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "ticks.py").write_text(TICKS)
+    clients, opened = [], command.app_logs
+    monkeypatch.setattr(command, "app_logs", lambda app: (clients.append(opened(app)), clients[-1])[1])
+    ctx = SimpleNamespace(project=project, session_id=sid, agent=SimpleNamespace(name="train"))
+    out = command.job_command(ctx, "ticks", command="python3 ticks.py", workdir="work", pip=["packaging"],
+                              cost_usd=0.05, expected_minutes=6, timeout_minutes=15).output
+    jid = out.split("job ")[1].split(" ")[0]
+
+    def lines():
+        return jobs.logs(jid, 5000)
+
+    def until(ok, timeout):
+        end = time.time() + timeout
+        while not ok():
+            assert time.time() < end and jobs.get(jid)["state"] == "running", "\n".join(lines()[-30:])
+            time.sleep(1)
+
+    try:
+        for n, at in ((1, 20), (2, 110)):
+            until(lambda n=n, at=at: len(clients) == n and any(ln == f"tick {at}" for ln in lines()), 400)
+            clients[-1].kill()
+        end = time.time() + 400
+        while jobs.get(jid)["state"] == "running" and time.time() < end:
+            time.sleep(1)
+        got = lines()
+        assert jobs.get(jid)["state"] == "succeeded", "\n".join(got[-30:])
+        assert len(clients) >= 3
+        assert [ln for ln in got if ln.startswith("tick ")] == [f"tick {i}" for i in range(200)]
+        assert sorted(ln for ln in got if ln.startswith("err ")) == sorted(f"err {i}" for i in range(0, 200, 10))
+        assert got.count("same text") == 400  # the first ones too, which the launch client shows as well
+    finally:
+        if jobs.get(jid)["state"] == "running":
+            jobs.cancel(jid)
+            time.sleep(20)
+        jobs.close()
