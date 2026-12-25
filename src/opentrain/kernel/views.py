@@ -543,7 +543,7 @@ def draw(project: Any, job: dict[str, Any], view: dict[str, Any], printed: list[
         from opentrain.kernel.job_files import trouble
 
         if why := trouble(project, job, named[-1][1]):
-            facts.append(f"`{view['open']}`: {named[-1][1]} {why}: it cannot be opened from Live")
+            facts.append(f"`{view['open']}` cannot be opened from Live: {why}")
     if layers[0]["kind"] == "table":
         cols = names(view.get("columns")) or list(dict.fromkeys(k for r in sources[0] for k in r
                                                                  if k in printed))
@@ -607,6 +607,8 @@ def draw(project: Any, job: dict[str, Any], view: dict[str, Any], printed: list[
             for box in s.get("boxes") or []:
                 box["pts"] = [[v, ref(k)] for v, k in box["pts"]]
         p["series"] = [{k: v for k, v in s.items() if v is not None} for s in p["series"]]
+    if view.get("open") and any(p["series"] for p in panels) and not any("_file" in r for r in kept):
+        facts.append("no mark here stands for one row with a file, so clicking opens nothing")
     if grey:
         facts.append(f"the series after the first {COLOURS_MAX} are all grey: colors or split_by tells them apart")
     drawn = [s for p in panels for s in p["series"]]
@@ -698,6 +700,19 @@ def facts_text(seen: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
+def _files_missing(project: Any, job: dict[str, Any]) -> str:
+    """What a click on the newest row's file would say, when that is no file; asked of the Modal volume too."""
+    from opentrain.kernel.job_files import trouble
+
+    rows = rowlog.of_job(Path(project.state) / "jobs", job)
+    out = []
+    for f in dict.fromkeys(v["open"] for v in job.get("views") or [] if v.get("open")):
+        said = next((r["f"][f] for r in reversed(rows) if isinstance(r["f"].get(f), str)), None)
+        if said and (why := trouble(project, job, said, ask=True)):
+            out.append(f"\n- `{f}`: {why}")
+    return "".join(out)
+
+
 def look(project: Any, job: dict[str, Any], why: str) -> str | None:
     """The news that shows the agent its own graphs: where the picture is, the facts, and that it can redraw them."""
     if not any(v.get("kind") != "none" for v in job.get("views") or []):
@@ -706,7 +721,7 @@ def look(project: Any, job: dict[str, Any], why: str) -> str | None:
     path = picture(project, job, seen)
     head = f"{why} {seen['rows']} rows so far" + (f", in {seen['start']} starts" if seen["start"] > 1 else "") + "."
     return (head + (f" The graphs as the person sees them: {path} (open it with `read`)." if path else "") + "\n"
-            + facts_text(seen) + "\njobs charts redraws them from the rows already printed.")
+            + facts_text(seen) + _files_missing(project, job) + "\njobs charts redraws them from the rows already printed.")
 
 
 FIRST_ROWS, FIRST_S, SLOW_S, SILENT_S = 5, 20.0, 120.0, 600.0

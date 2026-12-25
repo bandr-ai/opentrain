@@ -327,7 +327,7 @@ async def job_file(request: web.Request):
     p = project_of(request)
     j = p.services["jobs"].get(request.match_info["jid"])
     try:
-        path = await asyncio.to_thread(job_files.find, p, j, request.query.get("path") or "")
+        path = await asyncio.to_thread(job_files.find, p, j, request.query.get("path") or "", "about" in request.query)
     except job_files.NoFile as exc:
         raise ApiError(404, str(exc), "not_found") from None
     kind, mime = job_files.kind_of(path.name)
@@ -337,6 +337,8 @@ async def job_file(request: web.Request):
                "Content-Type": mime + ("; charset=utf-8" if kind == "text" else "")}
     if kind is None:  # never shown in the page
         headers["Content-Disposition"] = "attachment"
+    if any(path.with_name(path.name + end).exists() for end in (".gz", ".br")):  # FileResponse would send that one
+        return web.Response(body=await asyncio.to_thread(path.read_bytes), headers=headers)
     return web.FileResponse(path, headers=headers)
 
 

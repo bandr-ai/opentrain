@@ -1,9 +1,11 @@
 """The files a job's rows name (a clip it made, an image, a sample), so a person can open one from its graph while the
 job runs. A row says where its file is in the script's own words: a path on the Modal volume, one under ``$OT_OUT``, or
-one relative to the folder the script ran in. Only a file that a row of the job names is ever opened."""
+one relative to the folder the script ran in. Only a file that a row of the job names is ever opened, from its output
+folder; from the folder it ran in, which holds more than the job's own work, only sound, images and video."""
 
 from __future__ import annotations
 
+import os
 import posixpath
 import threading
 from pathlib import Path
@@ -39,53 +41,67 @@ def named(project: Any, job: dict[str, Any], said: str) -> bool:
 
 
 def _inside(root: Path, p: Path) -> Path | None:
-    p, root = p.resolve(), root.resolve()
-    return p if p != root and root in p.parents else None
+    try:
+        p, root = p.resolve(), root.resolve()
+        return p if p != root and root in p.parents and p.is_file() else None
+    except (OSError, ValueError):  # no path at all: a sentence, say
+        return None
 
 
-def find(project: Any, job: dict[str, Any], said: str) -> Path:
-    """The file a row of the job calls ``said``, on this machine; fetched from the Modal volume when it is there."""
+def _place(job: dict[str, Any], said: str) -> str | None:
+    """Where in the job's output folder ``said`` is; None for a path that is elsewhere on the machine."""
+    path = said.replace("${OT_OUT}", "$OT_OUT")
+    rel = None if path.startswith("/") else path
+    for head in ("$OT_OUT", f"{mj.REMOTE_ROOT}/{job.get('run_key')}"):
+        if path.startswith(head + "/"):
+            rel = path[len(head):].lstrip("/")
+    rel = posixpath.normpath(rel) if rel else None
+    if rel and (rel in (".", "..") or rel.startswith("../") or "\0" in rel):
+        raise NoFile(f"{said} is outside the job's output folder")
+    return rel
+
+
+def _on_modal(job: dict[str, Any]) -> bool:
+    return bool(job.get("entry") and job.get("run_key"))
+
+
+def find(project: Any, job: dict[str, Any], said: str, fresh: bool = True) -> Path:
+    """The file a row of the job calls ``said``, on this machine. One on the Modal volume is fetched, again when it has
+    changed there; not ``fresh``: the copy fetched before does."""
+    from opentrain.kernel.tools.paths import sealed, secret
+
     if not said or not named(project, job, said):
         raise NoFile("No row of this job names that file")
-    key = str(job.get("run_key") or "")
-    remote = f"{mj.REMOTE_ROOT}/{key}"
-    out = Path(job["outputs"]) if job.get("outputs") else None
-    managed = bool(job.get("entry")) and bool(key)
-    path = said.replace("${OT_OUT}", "$OT_OUT")
-    rel = None  # its place in the output folder
-    for head in ("$OT_OUT", remote):
-        if path == head or path.startswith(head + "/"):
-            rel = path[len(head):].lstrip("/")
-    if rel is None and not path.startswith("/"):
-        rel = path
-    if rel is not None:
-        rel = posixpath.normpath(rel)
-        if rel in (".", "..") or rel.startswith("../"):
-            raise NoFile("That path is outside the job's output folder")
-    if managed:
+    rel = _place(job, said)
+    if _on_modal(job):
         if rel is None:
             raise NoFile(f"{said} is not in the job's output folder ($OT_OUT), so it stayed in its container")
-        return _from_volume(job, key, rel, out or mj.out_dir(project, key), said)
-    tries = [(out, out / rel)] if out and rel is not None else [(out, Path(path))] if out else []
+        return _from_volume(project, job, rel, said, fresh)
+    out = Path(job["outputs"]) if job.get("outputs") else None
+    if out and (got := _inside(out, out / rel if rel else Path(said))) and not secret(got):
+        return got
     for root in (job.get("workdir"), job.get("output_dir")):
-        if root and Path(root).is_absolute():
-            tries.append((Path(root), Path(root) / path))
-    for root, p in tries:
-        if (got := _inside(root, p)) and got.is_file() and not (_inside(Path(project.state), got) and root != out):
+        if root and Path(root).is_absolute() and (got := _inside(Path(root), Path(root) / said)) \
+                and kind_of(got.name)[0] in ("audio", "video", "image") and not secret(got) and not sealed(project, got):
             return got
-    raise NoFile(f"{said} is not in the job's output folder or the folder it ran in")
+    raise NoFile(f"{said} is not in the job's output folder, and not sound, an image or video in the folder it ran in")
 
 
-def trouble(project: Any, job: dict[str, Any], said: str) -> str | None:
-    """Why a person could not open ``said``, as far as its path alone tells; None when nothing is known against it."""
-    if job.get("entry") and job.get("run_key"):
-        root = f"{mj.REMOTE_ROOT}/{job['run_key']}/"
-        return f"is outside $OT_OUT ({root}), so it stays in the container" \
-            if said.startswith("/") and not said.startswith(root) else None
+def trouble(project: Any, job: dict[str, Any], said: str, ask: bool = False) -> str | None:
+    """Why a person could not open ``said``; None when nothing is known against it. ``ask``: also whether it is on the
+    Modal volume now."""
     try:
-        find(project, job, said)
-    except NoFile:
-        return "is not in $OT_OUT or the folder the job ran in"
+        if not _on_modal(job):
+            find(project, job, said)
+        elif (rel := _place(job, said)) is None:
+            return f"{said} is outside $OT_OUT ({mj.REMOTE_ROOT}/{job['run_key']}/), so it stays in the container"
+        elif ask and mj.vol_file(f"jobs/{job['run_key']}/{rel}") is None:
+            return (f"{said} is not in $OT_OUT on the Modal volume (looked up as {rel})"
+                    + ("; it is saved there every few seconds" if job.get("state") == "running" else ""))
+    except NoFile as exc:
+        return str(exc)
+    except Exception:  # noqa: BLE001 - Modal did not answer: nothing is known
+        return None
     return None
 
 
@@ -93,38 +109,37 @@ _LOCKS: dict[str, threading.Lock] = {}
 _GUARD = threading.Lock()
 
 
-def _from_volume(job: dict[str, Any], key: str, rel: str, out: Path, said: str) -> Path:
-    """The file at ``rel`` in the job's folder on the volume, kept in its local output folder. A copy the size the
-    volume says is not fetched again; Modal saves the folder every few seconds, so a file written just now may not be
-    there yet."""
-    dest = _inside(out, out / rel)
-    if dest is None:
-        raise NoFile("That path is outside the job's output folder")
+def _from_volume(project: Any, job: dict[str, Any], rel: str, said: str, fresh: bool) -> Path:
+    """The file at ``rel`` in the job's folder on the volume, kept beside the job's log and dated as it is there: a
+    copy with that date and size is the same file."""
+    dest = Path(project.state) / "jobs" / f"{job['id']}.files" / rel
     with _GUARD:
         lock = _LOCKS.setdefault(str(dest), threading.Lock())
     with lock:
-        if dest.is_file() and job.get("state") != "running":
+        have = dest.is_file()
+        if have and not fresh:
             return dest
-        path = f"jobs/{key}/{rel}"
+        path = f"jobs/{job['run_key']}/{rel}"
         try:
-            size = next((s for p, s, is_dir in mj._vol_list(path) if not is_dir and p.strip("/") == path), None)
-        except Exception as exc:  # noqa: BLE001 - the SDK raises several types; said, not guessed
-            if dest.is_file():
+            there = mj.vol_file(path)
+            if there is None:
+                running = job.get("state") == "running"
+                raise NoFile(f"{said} is not on the Modal volume" + (
+                    " yet: what a running job saves in $OT_OUT gets there every few seconds" if running else ""))
+            size, date = there
+            if size > MAX:
+                raise NoFile(f"{said} is {size / 1e6:.0f} MB; files up to {MAX / 1e6:.0f} MB open here")
+            if have and (dest.stat().st_size, int(dest.stat().st_mtime)) == (size, date):
                 return dest
-            if type(exc).__name__ in ("NotFoundError", "FileNotFoundError"):
-                size = None
-            else:
-                raise NoFile(f"Modal could not be asked for {said} ({type(exc).__name__}: {str(exc)[:160]})") from exc
-        if size is None:
-            raise NoFile(f"{said} is not on the Modal volume" + (
-                " yet: a running job's files are saved there every few seconds" if job.get("state") == "running" else ""))
-        if size > MAX:
-            raise NoFile(f"{said} is {size / 1e6:.0f} MB; files up to {MAX / 1e6:.0f} MB open here")
-        if dest.is_file() and dest.stat().st_size == size:
-            return dest
-        data = mj._vol_read(path)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        part = dest.with_name(dest.name + ".part")
-        part.write_bytes(data)
-        part.replace(dest)
+            data = mj._vol_read(path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            part = dest.with_name(dest.name + ".part")
+            part.write_bytes(data)
+            os.utime(part, (date, date))
+            part.replace(dest)
+        except NoFile:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the SDK raises several types; said, not guessed
+            if not have:
+                raise NoFile(f"{said} could not be fetched from Modal ({type(exc).__name__}: {str(exc)[:160]})") from exc
         return dest

@@ -1,4 +1,4 @@
-import { KeyboardEvent, PointerEvent, ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { KeyboardEvent, PointerEvent, ReactNode, SyntheticEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { withDir } from "../api";
 import { useResource } from "../useResource";
 
@@ -63,7 +63,7 @@ function FileView({ o, scale, heard, close }: { o: Opened; scale: Scale; heard: 
       <div className="jf-h">{head}<span className="jf-end">{tail}</span></div>
       {error ? <p className="lr-pulse warn">{error.message}. <button type="button" className="link-ish" onClick={reload}>Try again</button></p>
         : !data ? <p className="jf-wait">Getting the file…</p>
-          : data.kind === "video" ? <video controls autoPlay src={src} />
+          : data.kind === "video" ? <video controls autoPlay onPlay={alone} src={src} />
             : data.kind === "image" ? <img src={src} alt={path} />
               : data.kind === "text" ? <TextOf src={src} bytes={data.bytes} />
                 : <p className="jf-wait">This kind of file does not show here; download it to open it.</p>}
@@ -81,7 +81,11 @@ function TextOf({ src, bytes }: { src: string; bytes: number }) {
   return <pre>{text}{bytes > 200_000 && "\n… the first 200 KB; download it for the rest"}</pre>;
 }
 
-const TALL = 48, DRAWN_S = 1200; // a longer sound plays on a plain line: drawing it would hold all of it in memory
+const TALL = 48, DRAWN_S = 600; // a longer sound plays on a plain line: drawing it would hold all of it in memory
+
+/** One sound at a time: starting this one pauses the others. */
+const alone = (e: SyntheticEvent<HTMLMediaElement>) => document.querySelectorAll<HTMLMediaElement>(".jf audio, .jf video")
+  .forEach((m) => m !== e.currentTarget && m.pause());
 
 /** One clip: play, and its loudness, filled in up to where the sound is now. */
 function Clip({ src, turn, scale, heard, color, head, tail, name }: {
@@ -99,10 +103,10 @@ function Clip({ src, turn, scale, heard, color, head, tail, name }: {
   useEffect(() => { void audio.current?.play().catch(() => {}); }, [turn]);
   useEffect(() => {
     if (!seconds) return;
-    let alive = true;
-    const done = (s: Sound | "none") => { if (alive) { setSound(s); tell.current({ seconds, most: s === "none" ? 0 : s.most }); } };
-    if (seconds > DRAWN_S) done("none"); else listen(src).then(done, () => done("none"));
-    return () => { alive = false; };
+    const c = new AbortController();
+    const done = (s: Sound | "none") => { if (!c.signal.aborted) { setSound(s); tell.current({ seconds, most: s === "none" ? 0 : s.most }); } };
+    if (seconds > DRAWN_S) done("none"); else listen(src, c.signal).then(done, () => done("none"));
+    return () => c.abort();
   }, [src, seconds]);
   useEffect(() => {
     if (!view.current) return;
@@ -131,7 +135,8 @@ function Clip({ src, turn, scale, heard, color, head, tail, name }: {
     seek(at);
   };
   const keys = (e: KeyboardEvent) => {
-    if (e.key === " ") toggle(); else if (e.key === "ArrowLeft") seek(now - 0.5); else if (e.key === "ArrowRight") seek(now + 0.5); else return;
+    const to = { ArrowLeft: now - 0.5, ArrowDown: now - 0.5, ArrowRight: now + 0.5, ArrowUp: now + 0.5, Home: 0, End: seconds }[e.key];
+    if (e.key === " ") toggle(); else if (to !== undefined) seek(to); else return;
     e.preventDefault();
   };
   return (
@@ -159,10 +164,7 @@ function Clip({ src, turn, scale, heard, color, head, tail, name }: {
       <span className="jf-end"><span className="jf-time">{over !== null ? <b>{clock(over)}</b> : (playing || now > 0) && <b>{clock(now)}</b>}{seconds > 0 && <i>{clock(seconds)}</i>}</span>{tail}</span>
       <audio ref={audio} src={src} preload="auto" onLoadedMetadata={(e) => { if (Number.isFinite(e.currentTarget.duration)) setSeconds(e.currentTarget.duration); }}
         onPause={() => setPlaying(false)} onEnded={() => setNow(0)}
-        onPlay={(e) => {
-          setPlaying(true); // one sound at a time: starting this one pauses the others
-          document.querySelectorAll<HTMLMediaElement>(".jf audio, .jf video").forEach((m) => m !== e.currentTarget && m.pause());
-        }} />
+        onPlay={(e) => { setPlaying(true); alone(e); }} />
     </div>
   );
 }
@@ -170,8 +172,8 @@ function Clip({ src, turn, scale, heard, color, head, tail, name }: {
 const PART_S = 0.01, WINDOW = 5; // loudness is kept per 10 ms; the loudest 50 ms fills the height
 
 /** Fetch a clip and work out how loud it is over time. */
-async function listen(src: string): Promise<Sound> {
-  const r = await fetch(src);
+async function listen(src: string, signal: AbortSignal): Promise<Sound> {
+  const r = await fetch(src, { signal });
   if (!r.ok) throw new Error(String(r.status));
   const buf = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await r.arrayBuffer());
   const n = Math.max(1, Math.ceil(buf.duration / PART_S)), size = buf.length / n;

@@ -1,4 +1,4 @@
-import { MouseEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
+import { KeyboardEvent, MouseEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Job } from "../api";
 import { useResource } from "../useResource";
 import { niceTicks } from "./charts";
@@ -228,6 +228,15 @@ function PanelView({ g, p, dim, files }: { g: Graph; p: Panel; dim: (s: Series) 
     return best && d < 60 ** 2 ? best : null;
   };
   const fileOf = (h: Hit | null) => (h?.row === undefined ? undefined : g.rows[h.row]?._file) as FileOf | undefined;
+  // with the keyboard: the arrows go from mark to mark, Enter opens its file
+  const keys = (e: KeyboardEvent) => {
+    const marks = hits.filter(fileOf).sort((a, b) => a.x - b.x || a.y - b.y), at = marks.findIndex((h) => hit && h.x === hit.x && h.y === hit.y);
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key], f = fileOf(hit);
+    if (step && marks.length) setHit(marks[at < 0 ? 0 : (at + step + marks.length) % marks.length]);
+    else if (e.key === "Enter" && hit && f) files.open(openedFrom(hit, f));
+    else return;
+    e.preventDefault();
+  };
   const openedFrom = (h: Hit, file: FileOf): Omit<Opened, "turn"> => ({ file, name: h.head.slice(0, h.head.lastIndexOf(":")), color: h.color,
     about: h.lines.filter(([k, v]) => k !== g.open && k !== "t" && v !== h.head.slice(0, h.head.lastIndexOf(":"))).slice(0, 5).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(" · ") || short(file[1]) });
   return (
@@ -236,7 +245,8 @@ function PanelView({ g, p, dim, files }: { g: Graph; p: Panel; dim: (s: Series) 
       <div ref={box} className="chart-box" style={{ height: H }}>
         {empty ? <p className="jg-none">Nothing to draw yet.</p> : w > 0 && (
           <svg width={w} height={H} onPointerMove={(e) => setHit(near(e))} onPointerLeave={() => setHit(null)}
-            onClick={(e) => { const h = near(e), f = fileOf(h); if (h && f) files.open(openedFrom(h, f)); }} style={fileOf(hit) ? { cursor: "pointer" } : undefined} role="img"
+            onClick={(e) => { const h = near(e), f = fileOf(h); if (h && f) files.open(openedFrom(h, f)); }} style={fileOf(hit) ? { cursor: "pointer" } : undefined}
+            tabIndex={hits.some(fileOf) ? 0 : undefined} onKeyDown={keys} onBlur={() => setHit(null)} role={hits.some(fileOf) ? "application" : "img"}
             aria-label={`${g.title || g.y.label}${p.title ? `, ${p.title}` : ""}: ${p.series.map((s) => `${s.name}, ${s.n} values`).join("; ")}`}>
             <defs><clipPath id={clip}><rect x={L - 5} y={T - 5} width={iw + 10} height={ih + 6} /></clipPath></defs>
             <text x={0} y={10} className="axis-t">{g.y.label.replace(/_/g, " ")}</text>

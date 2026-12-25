@@ -58,36 +58,51 @@ def test_only_a_file_a_row_names_inside_the_jobs_folders_opens(project, tmp_path
             job_files.find(project, job, str(s))
 
 
+def test_keys_held_out_tasks_and_text_outside_the_output_folder_never_open(project, monkeypatch):
+    work = Path(project.directory)
+    (work / ".opentrain" / "heldout").mkdir(parents=True)
+    for f in ("cookie.key", ".env", "notes.txt", "a.wav", ".opentrain/heldout/t.wav", "key.png"):
+        (work / f).write_text("x")
+    from opentrain.kernel import sandbox
+
+    monkeypatch.setattr(sandbox, "secrets", lambda: [str((work / "key.png").resolve())])
+    said = ["cookie.key", ".env", "notes.txt", ".opentrain/heldout/t.wav", "key.png", "z" * 400, "nul\0", "a.wav"]
+    job = _job(project, *said, outputs=str(_local(project, "b.wav")))
+    for s in said[:-1]:
+        with pytest.raises(job_files.NoFile):
+            job_files.find(project, job, s)
+        assert job_files.trouble(project, job, s)
+    assert job_files.find(project, job, "a.wav")
+
+
 @pytest.fixture
 def volume(monkeypatch):
-    held, reads = {}, []
-
-    class NotFoundError(Exception):
-        pass
-
-    def listing(path):
-        if path not in held:
-            raise NotFoundError("No such file or directory")
-        return [(path, len(held[path]), False)]
-
-    monkeypatch.setattr(mj, "_vol_list", listing)
-    monkeypatch.setattr(mj, "_vol_read", lambda path: reads.append(path) or held[path])
+    held, reads = {}, []  # held: {path: (bytes, date)}
+    monkeypatch.setattr(mj, "vol_file", lambda path: (len(held[path][0]), held[path][1]) if path in held else None)
+    monkeypatch.setattr(mj, "_vol_read", lambda path: reads.append(path) or held[path][0])
     return SimpleNamespace(held=held, reads=reads)
 
 
-def test_a_running_modal_jobs_file_is_fetched_when_it_is_saved_and_again_when_it_grew(project, volume):
+def test_a_modal_jobs_file_is_fetched_when_it_is_saved_and_again_when_it_changed(project, volume):
     said = f"{mj.REMOTE_ROOT}/k1/m/a.flac"
     job = _job(project, said, "/tmp/b.flac", run_key="k1", entry="python gen.py", outputs=str(mj.out_dir(project, "k1")))
     with pytest.raises(job_files.NoFile, match="not on the Modal volume yet"):
         job_files.find(project, job, said)
-    volume.held["jobs/k1/m/a.flac"] = b"half"
-    assert job_files.find(project, job, said).read_bytes() == b"half"
-    volume.held["jobs/k1/m/a.flac"] = b"the whole of it"
-    assert job_files.find(project, job, said).read_bytes() == b"the whole of it"
+    for now, state in (((b"half", 5), "running"), ((b"the whole of it", 7), "succeeded"), ((b"the other of it", 9), "succeeded")):
+        volume.held["jobs/k1/m/a.flac"] = now  # still being written, then whole, then written over at the same size
+        assert job_files.find(project, {**job, "state": state}, said).read_bytes() == now[0]
     job_files.find(project, job, said)
-    assert len(volume.reads) == 2
+    job_files.find(project, job, said, fresh=False)
+    assert len(volume.reads) == 3
     with pytest.raises(job_files.NoFile, match="stayed in its container"):
         job_files.find(project, job, "/tmp/b.flac")
+
+
+def test_the_agent_hears_that_a_file_never_reached_the_output_folder(project, volume):
+    job = _job(project, "clips/a.wav", run_key="k1", entry="x", state="succeeded")
+    assert "not in $OT_OUT on the Modal volume" in views.look(project, job, "Its graphs at the end:")
+    volume.held["jobs/k1/clips/a.wav"] = (b"x", 1)
+    assert "Modal volume" not in views.look(project, job, "Its graphs at the end:")
 
 
 def test_a_graph_says_which_file_each_mark_opens_and_the_agent_hears_when_none_can(project, volume):
