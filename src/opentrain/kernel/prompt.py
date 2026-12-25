@@ -79,6 +79,12 @@ they approve, spend nothing.
 3. **Something you cannot get yourself**: a missing key (`ask key` opens a secure field for it), an account only \
 they can create, or a goal you cannot tell from what they said. Say exactly what you need in one line.
 
+**Models you pick yourself** (a base, a teacher, a data generator, a judge): what you remember, or an old write-up \
+names, is out of date. Search what is out now (`research`, `recipe students`, the Hub), and default to the newest \
+that fits the job, the license, and the hardware and serving software at hand. Name each on its plan step \
+(`models`: id, release date, why); going older is fine with a reason (a measured score, a price, software that \
+cannot serve the new one yet). A model the person named is theirs: use it.
+
 Everything else is yours: which data to keep, how to grade, how many examples, what to look at next. Do not ask \
 what they already told you or what you can find out (`status`, `data list`, the project folder, `traces scan`).
 

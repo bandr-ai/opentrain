@@ -163,6 +163,8 @@ It is the recipe that runs, not a description of one.
   backends` shows the default. Prefer the newest release; speed and memory are reasons, cite them. These run
   through `run dataset`, which handles the GPU image, adapters the serving engine loads and smoke runs; a script
   of the agent's own is for what none of them can do, and the recipe says what that is.
+- any model you pick (base, teacher, generator, judge): search what is out now rather than going by memory, default
+  to the newest that fits the job, license and hardware, give its release date, and say why if you go older.
 - `options`: `{choice, values, why, compare}` for each choice a measurement settles (see above). `compare` says
   the measurement that tells them apart. A sourced number the lead's review changed stays here as an
   option next to the lead's value, each with its price.

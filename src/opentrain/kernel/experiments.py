@@ -19,11 +19,13 @@ def reward_value(value: Any) -> float | None:
 
 
 def snapshot(tasks: list[str], n: int, *, sealed: bool = False, agent_seconds: float | None = None,
-             concurrent: int | None = None) -> dict[str, Any]:
+             concurrent: int | None = None, measures: str | None = None) -> dict[str, Any]:
+    """``measures``: what the attempts say something about when it is not a model (``tasks``: their controls)."""
     now = time.time()
     limits = {k: v for k, v in (("agent_seconds", agent_seconds), ("concurrent", concurrent))
               if type(v) in (int, float) and math.isfinite(v) and v > 0}
     return {"version": 1, "sealed": sealed, "revision": 0, "expected": len(tasks) * n, **limits,
+            **({"measures": measures} if measures else {}),
             "started": now, "last_activity": now, "heartbeat": now,
             "attempts": [{"id": f"queued:{i}:{k}", "task": f"Task {i + 1}" if sealed else task,
                           "attempt": k + 1, "stage": "queued", "since": now, "outcome": "pending"}
@@ -167,8 +169,11 @@ def finish(experiment: dict[str, Any], cancelled: bool = False) -> None:
 
 
 def outcome(job: dict[str, Any]) -> dict[str, Any] | None:
-    """Process success never substitutes for a model's measured result."""
+    """Process success never substitutes for a model's measured result. None when no model was measured: a job
+    whose attempts were the tasks' own controls says what it found in its summary."""
     exp = job.get("experiment")
+    if exp and exp.get("measures", "model") != "model":
+        return None
     if exp:
         c = counts(exp)
         return {**c, "graded": c["passed"] + c["failed"], "expected": exp["expected"]}
@@ -293,7 +298,8 @@ class Observer:
         if kind == "begin":
             self.names = event["tasks"]
             self.data = snapshot(self.names, event["n"], sealed=bool(event.get("sealed")),
-                                 agent_seconds=event.get("agent_seconds"), concurrent=event.get("concurrent"))
+                                 agent_seconds=event.get("agent_seconds"), concurrent=event.get("concurrent"),
+                                 measures=event.get("measures"))
         elif self.data is None:
             return
         elif kind == "server":  # the model server's own load numbers (serve.load.facts): kept as given

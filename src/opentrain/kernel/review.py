@@ -12,10 +12,17 @@ changed since the last review (a teacher or a script built new rows) starts a ne
 
 The verdict is put on the plan, beside each training step, and reaches the builder as a reminder when the
 review ends. A reviewer that ends without filing is asked once more to file; one that still files nothing leaves
-"no verdict" on the plan and with the builder, never silence. It never blocks anything: the plan's approval works
-as it always did, nobody waits for it, and a review that fails or runs out of time leaves "review could not run:
-<why>" on the plan instead. The same data
-is not reviewed twice; when the data changes and the plan is set again, a new review replaces the old verdict.
+"no verdict" on the plan and with the builder, never silence. A review that fails or runs out of time leaves "review
+could not run: <why>" on the plan instead. The same data is not reviewed twice; when the data changes and the plan is
+set again, a new review replaces the old verdict.
+
+What a review looks at is what the step uses: the exact inputs a tool hands over (``on_step``'s ``inputs``: the
+attempts an RL update learns from, so every round is new data), else what the plan's steps say they use (a step's
+``data``), else what the project holds.
+
+It decides nothing. A step that trains is held back once per data (``Held``), so that the verdict can be read before
+the money is spent; the same call made again goes ahead, before the verdict or against it. The plan's approval works
+as it always did.
 
 How long a review may take is ``review.minutes`` in ``opentrain.jsonc`` (0 turns reviews off); how many model
 calls it may make and on which model are the ``review`` agent's ``steps`` and ``model``, overridable like any
@@ -78,6 +85,12 @@ def reviewed_steps(project: Any, root: str, steps: list[dict[str, Any]]) -> list
 # ------------------------------------------------------------------ what data the plan trains on
 
 
+def declared(steps: list[dict[str, Any]]) -> list[str]:
+    """What the training steps say they use (a step's ``data``): dataset names, data files, task ids, or ``tasks`` and
+    ``traces`` for all of those here. [] when none says."""
+    return list(dict.fromkeys(str(d) for s in training_steps(steps) for d in s.get("data") or []))
+
+
 def _file_sig(p: Path) -> list[Any]:
     try:
         st = p.stat()
@@ -89,15 +102,20 @@ def _file_sig(p: Path) -> list[Any]:
 def data_signature(project: Any, root: str, rec: dict[str, Any]) -> dict[str, Any]:
     """What the review looked at, as plain values: the datasets and tasks here (sizes and change times, never
     their content), how answers are graded, the data recipe, the method and its settings, and the base model.
-    Changing any of these changes what a training step would get; a price, a label or a reworded line does not."""
+    Changing any of these changes what a training step would get; a price, a label or a reworded line does not.
+    Steps that say which data they use are reviewed on that data only: another project's dataset lying here is not
+    theirs."""
     from opentrain.data.datasets import Datasets
     from opentrain.data.tasks import HeldoutStore, Store
     from opentrain.recipes.recipe import declared_data, get
 
     state = Path(project.state)
     ds = Datasets(state)
+    said = declared(rec.get("steps") or [])
     sets = {}
     for n in ds.names():
+        if said and n not in said:
+            continue
         try:
             meta = ds.meta(n)
         except Exception:  # noqa: BLE001
@@ -107,7 +125,8 @@ def data_signature(project: Any, root: str, rec: dict[str, Any]) -> dict[str, An
     tasks: dict[str, Any] = {}
     for store in (Store(state), HeldoutStore(state)):
         if store.root.is_dir():
-            tasks[store.subdir] = sorted([i, *_file_sig(store.folder(i) / "controls.json")] for i in store.ids())
+            tasks[store.subdir] = sorted([i, *_file_sig(store.folder(i) / "controls.json")] for i in store.ids()
+                                         if not said or "tasks" in said or i in said)
     try:
         training = get(project, root).get("training") or {}
     except Exception:  # noqa: BLE001
@@ -118,12 +137,15 @@ def data_signature(project: Any, root: str, rec: dict[str, Any]) -> dict[str, An
     return {"datasets": sets, "tasks": tasks, "data_recipe": declared_data(project, root),
             "method": training.get("method"), "settings": training.get("settings") or {},
             "base_model": chat_choice(project, root).get("base_model") or "",
-            "traces": _file_sig(state / "traces" / "examples.jsonl")}
+            "traces": _file_sig(state / "traces" / "examples.jsonl") if not said or "traces" in said else []}
 
 
-def fingerprint(project: Any, root: str, rec: dict[str, Any], files: list[str] | tuple[str, ...] = ()) -> str:
+def fingerprint(project: Any, root: str, rec: dict[str, Any], files: list[str] | tuple[str, ...] = (),
+                inputs: dict[str, Any] | None = None) -> str:
     """The data a review looks at, as one short hash: ``data_signature`` and the size and change time of each data
-    file the steps name (``files``, relative to the project folder)."""
+    file the steps name (``files``, relative to the project folder), or exactly the ``inputs`` a step was handed."""
+    if inputs:
+        return hashlib.sha256(json.dumps(inputs["key"], sort_keys=True, default=str).encode()).hexdigest()[:16]
     base = Path(project.directory)
     sig = json.dumps({**data_signature(project, root, rec),
                       **({"files": {f: _file_sig(base / f) for f in sorted(set(files))}} if files else {})},
@@ -164,7 +186,8 @@ def named_files(project: Any, texts: list[str], cwd: Path | None = None) -> list
 
 def step_files(project: Any, rec: dict[str, Any], steps: list[dict[str, Any]]) -> list[str]:
     """The data files the plan's training steps (their label and note) and its brief's data line name."""
-    texts = [str(s.get(k) or "") for s in steps for k in ("label", "note")]
+    texts = [str(s.get(k) or "") for s in steps for k in ("label", "note")] + [str(d) for s in steps
+                                                                               for d in s.get("data") or []]
     texts.append(str((rec.get("brief") or {}).get("data") or ""))
     return named_files(project, texts)
 
@@ -292,7 +315,7 @@ def line(review: dict[str, Any] | None) -> str:
         return ""
     state = review.get("state")
     if state == "running":
-        return "Data review running: a separate agent is checking the training data. Nothing waits for it."
+        return "Data review running: a separate agent is checking the training data."
     if state == "waiting":
         return ("Data review waits for the training data: none exists yet, so it starts by itself when the first "
                 "training step runs, with the files that step names.")
@@ -313,14 +336,16 @@ def for_builder(review: dict[str, Any] | None) -> str:
     text = line(review)
     if not review or review.get("state") in ("running", "waiting"):
         return text
+    held = review.get("held")
+    again = f" \"{held}\" was held back for this and has not started: run it when you are ready." if held else ""
     if review.get("state") == "failed":
-        return text + " Nothing is blocked: the plan goes on as it is."
+        return text + " Nothing is blocked: the plan goes on as it is." + again
     if review.get("verdict") == "ready":
-        return text + " Nothing to change before training."
+        return text + " Nothing to change before training." + again
     if review.get("verdict") not in VERDICTS:
-        return text + " This blocks nothing and the plan's approval is unchanged."
+        return text + " This blocks nothing and the plan's approval is unchanged." + again
     return (text + " This blocks nothing and the plan's approval is unchanged. If you agree, fix the data and set "
-            "the plan again (a new review follows); if you disagree, say why when you tell the person.")
+            "the plan again (a new review follows); if you disagree, say why when you tell the person." + again)
 
 
 # ------------------------------------------------------------------ starting one
@@ -367,20 +392,53 @@ def _on_plan(project: Any, root: str) -> str | None:
     fp = fingerprint(project, root, rec, step_files(project, rec, reviewed_steps(project, root, rec.get("steps") or [])))
     if old.get("fingerprint") == fp and old.get("state") in ("running", "done"):
         return ("Same data as the last review, so it was not reviewed again. " + for_builder(old))
-    if old.get("state") == "running" and old.get("job_id"):  # the data changed under it: it is replaced
-        try:
-            project.services["jobs"].cancel(old["job_id"], by="a new data review", quiet=True)
-        except Exception:  # noqa: BLE001 - the old review writes nothing once replaced
-            pass
+    if old.get("state") == "running":  # the data changed under it: it is replaced
+        _replace(project, old)
     return start(project, root, rec, fp, limit)
 
 
+def _replace(project: Any, old: dict[str, Any]) -> None:
+    try:
+        project.services["jobs"].cancel(old["job_id"], by="a new data review", quiet=True)
+    except Exception:  # noqa: BLE001 - the old review writes nothing once replaced
+        pass
+
+
+class Held(Exception):
+    """A training step was held back, once, so its data review's verdict can come first."""
+
+
+def trains(step: dict[str, Any]) -> bool:
+    """The step changes a model or a prompt, as far as the plan says (a script says so by its method)."""
+    return step.get("kind") in TRAINING_KINDS or bool(step.get("method")) or "method" in (step.get("implements") or [])
+
+
+def _hold(project: Any, root: str, step: dict[str, Any]) -> None:
+    """Hold ``step`` back for the running review, unless a step was already held for it: then the call was made again
+    knowing that, and goes ahead."""
+    r = (_plan(project, root) or {}).get("review") or {}
+    if r.get("state") != "running" or r.get("held") or not trains(step):
+        return
+    label = str(step.get("label") or step["kind"])
+    _patch(project, root, r["token"], {"held": label}, running=True)
+    if r.get("job_id"):
+        project.store.update("job", r["job_id"], {"holding": label})  # waited for: nobody is pushed to carry on
+    raise Held(f"Not started yet, and nothing was spent: a separate agent is checking the data \"{label}\" would "
+               f"learn from (job {r.get('job_id')}, up to {float(r.get('minutes') or MINUTES):g} min). Its verdict wakes "
+               "you: end your turn, or do other work. Then run this again, or fix the data first. This happens once for "
+               "the same data: making the same call again now starts it without the verdict, if you have a reason to.")
+
+
 def on_step(project: Any, sid: str, step_id: str | None, command: str | None = None,
-            cwd: Path | None = None) -> str | None:
+            cwd: Path | None = None, inputs: Any = None, may_hold: bool = False) -> str | None:
     """A job is starting for plan step ``step_id``. When that step trains on the data or builds it, a review starts now, with the data
     files and the command this step names: when the plan's review waited for data (the plan was set before any
     existed), when there is no review yet, or when the data changed since the last one ended. A running review is
-    left to finish. Returns a line for the job's result, or None. Never raises, never waits."""
+    left to finish. ``inputs``: exactly what the step learns from, when its tool knows (``what`` in words, ``key``:
+    what makes it this data, ``facts``: measured lines, ``look``: what to open), or a function that gives it, called here so that a
+    fact it cannot read never stops the step; it is then the only data reviewed,
+    and a review still running on other data is replaced. Returns a line for the job's result, or None. Never waits;
+    raises only ``Held``, with ``may_hold``."""
     from opentrain.kernel.plan import root_session
     from opentrain.kernel.store import lock_for
 
@@ -397,15 +455,28 @@ def on_step(project: Any, sid: str, step_id: str | None, command: str | None = N
                 of = next((s for s in rec.get("steps") or [] if s["id"] == step_id), {})
                 step = next((s for s in steps if s["id"] == of.get("of")), None)
             limit = minutes(project)
-            if step is None or limit <= 0 or old.get("state") == "running":
+            if step is None or limit <= 0:
                 return None
+            inputs = inputs() if callable(inputs) else inputs
             files = named_files(project, [command or "", str(step.get("label") or ""), str(step.get("note") or "")],
                                 cwd)
-            fp = fingerprint(project, root, rec, [*files, *step_files(project, rec, steps)])
+            fp = fingerprint(project, root, rec, [*files, *step_files(project, rec, steps)], inputs)
+            if old.get("state") == "running":
+                if not inputs or old.get("fingerprint") == fp:
+                    if may_hold:
+                        _hold(project, root, step)
+                    return None
+                _replace(project, old)
             if old.get("state") in ("done", "failed") and old.get("fingerprint") == fp:
                 return None  # this data was reviewed (or its review could not run) and has not changed since
-            at = {"label": step.get("label") or step["kind"], "command": (command or "")[:600], "files": files}
-            return start(project, root, rec, fp, limit, at)
+            at = {"label": step.get("label") or step["kind"], "command": (command or "")[:600], "files": files,
+                  **({"inputs": inputs} if inputs else {})}
+            said = start(project, root, rec, fp, limit, at)
+            if may_hold:
+                _hold(project, root, step)
+            return said
+    except Held:
+        raise
     except Exception as exc:  # noqa: BLE001 - a review is never a reason a job fails
         log.exception("data review did not start at the training step")
         return f"Review could not run: {type(exc).__name__}: {exc}. Nothing is blocked."
@@ -441,8 +512,7 @@ def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float,
     project.store.update("job", job["id"], {"subagent_session": child["id"], "data_review": token})
     _patch(project, root, token, {"job_id": job["id"]})
     return (f"A data review started by itself (job {job['id']}): a separate agent checks the training data with "
-            "free checks. Nothing waits for it; its verdict reaches you as a reminder and shows on the plan beside "
-            "the training step.")
+            "free checks. Its verdict reaches you as a reminder and shows on the plan beside the training step.")
 
 
 NUDGE = ("You ended without filing a verdict, so the builder has none. File it now with `data review_file` "
@@ -526,11 +596,26 @@ def cut_by_restart(project: Any, job: dict[str, Any]) -> None:
     """A review the server restart cut: the plan says it could not run (the builder may set the plan again)."""
     for rec in project.store.find("plan"):
         r = rec.get("review") or {}
-        if r.get("token") == job.get("data_review"):
-            fail(project, rec["session_id"], r["token"], "the server restarted during it")
+        if r.get("token") == job.get("data_review") and fail(project, rec["session_id"], r["token"],
+                                                             "the server restarted during it") and r.get("held"):
+            from opentrain.ot import speak
+
+            # a step was held for its verdict: the chat is told, or it would wait for one that never comes
+            project.store.create("inbox", {
+                "session_id": rec["session_id"], "delivery": "queue", "status": "pending", "synthetic": True, "files": [],
+                "time": {"created": time.time()},
+                "text": speak(for_builder((_plan(project, rec["session_id"]) or {}).get("review")))})
 
 
 # ------------------------------------------------------------------ the brief
+
+
+def running_code() -> str:
+    """Where the code that will run lives: a project folder can hold another copy of it, at another version."""
+    import opentrain
+
+    return (f"The code that runs these steps is OpenTrain {opentrain.__version__} at {Path(opentrain.__file__).parent}. A "
+            "copy of it in the project folder may be another version: do not judge what a step will do from that copy.")
 
 
 def brief(project: Any, root: str, rec: dict[str, Any], at_step: dict[str, Any] | None = None) -> str:
@@ -565,8 +650,23 @@ def brief(project: Any, root: str, rec: dict[str, Any], at_step: dict[str, Any] 
     lines.append(f"Base model: {tf.base_model if tf.chosen else 'not picked yet'}; trainer: {tf.trainer}")
     dr = declared_data(project, root)
     lines.append(f"Data recipe (filters): {json.dumps(dr, default=str) if dr else 'the default clean preset'}")
+    lines.append(running_code())
+    if given := (at_step or {}).get("inputs"):  # the step's own inputs are known: they are the data, nothing else is
+        lines += ["", f"\"{at_step['label']}\" is about to start and learns from exactly this: {given['what']}. Measured "
+                  "from its own record, and the settings it runs with (where the plan above says otherwise, these are "
+                  "the ones in force):", *(f"  - {f}" for f in given.get("facts") or [])]
+        if given.get("look"):
+            lines.append("Open some of it yourself: " + ", ".join(given["look"]))
+        lines += ["Other data in this project is not what this step uses.", "",
+                  "File with `data review_file`, then reply in under 120 words."]
+        return "\n".join(lines)
     ds = Datasets(state)
+    said = declared(rec.get("steps") or [])
+    if said:
+        lines.append("What the steps say they use: " + ", ".join(said) + ". Other data in this project is not theirs.")
     for n in ds.names():
+        if said and n not in said:
+            continue
         try:
             m = ds.meta(n)
         except Exception:  # noqa: BLE001
@@ -576,9 +676,12 @@ def brief(project: Any, root: str, rec: dict[str, Any], at_step: dict[str, Any] 
                      f"answer), {c.get('heldout', '?')} sealed eval rows; grader: "
                      f"{(m.get('grader') or {}).get('type', 'judge')}")
     train, sealed = Store(state), HeldoutStore(state)
-    if train.ids() or sealed.ids():
+    if (train.ids() or sealed.ids()) and (not said or "tasks" in said or any(i in said for i in train.ids())):
         lines.append(f"Coding tasks: {len(train.ids())} training tasks, {len(sealed.ids())} sealed; each is graded "
                      "by its tests")
+    if not said and (ds.names() or train.ids()):
+        lines.append("No step says which of these it uses, and a project keeps data from other work: judge from the goal "
+                     "and the steps which is theirs, and say so if none is.")
     files = list(dict.fromkeys([*(at_step or {}).get("files", []), *step_files(project, rec, steps)]))
     if at_step:
         lines.append(f"The first training step is starting now: {at_step['label']}"

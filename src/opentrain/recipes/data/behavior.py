@@ -16,14 +16,42 @@ def pytest_credit(output: str) -> float | None:
     return counts.get("passed", 0) / total if total else None
 
 
-def metrics(messages, patch=""):
+def edited(messages, patch="", recorded=True, scaffold=None):
+    """Whether an attempt changed files: its diff decides, however the files were changed. With no diff recorded, a
+    call to a tool that writes says yes, and any other tool that is not known to only read could have done anything
+    (None: unknown), never "no". What a tool does is the scaffold's to say (``scaffolds.tool_kinds``)."""
+    from opentrain.recipes.scaffolds import tool_kinds
+
+    if (patch or "").strip():
+        return True
+    if recorded:
+        return False
+    if not messages:
+        return None
+    kinds = tool_kinds(scaffold)
+    used = {kinds.get(c.get("function", {}).get("name")) for m in messages for c in m.get("tool_calls") or []}
+    if used & {"write", "edit"}:
+        return True
+    return False if used <= {"read", "finish"} else None
+
+
+def changed_files(att):
+    """``edited`` for a saved attempt. The local box always keeps an attempt's diff; a container attempt says whether
+    its diff was recorded (older ones never were)."""
+    settings = att.settings or {}
+    boxed = bool(settings.get("trial") or settings.get("where"))
+    got = edited(att.messages, att.patch, bool(settings.get("patch_recorded")), settings.get("scaffold"))
+    return False if got is None and not boxed else got
+
+
+def metrics(messages, patch="", recorded=False, scaffold=None):
+    """``recorded``: whether ``patch`` is the attempt's whole diff, so that an empty one means it changed nothing."""
     assistants = [m for m in messages if m.get("role") == "assistant"]
     tools = [c for m in assistants for c in m.get("tool_calls", [])]
     last = assistants[-1].get("content") if assistants else ""
     done = isinstance(last, str) and last.strip().lower().rstrip(".! ") == "done"
-    edited = bool(patch.strip()) or any(c.get("function", {}).get("name") in
-                                     {"write", "edit", "write_file", "edit_file"} for c in tools)
-    return {"tool_calls": len(tools), "assistant_turns": len(assistants), "edited": edited, "ended_done": done}
+    return {"tool_calls": len(tools), "assistant_turns": len(assistants),
+            "edited": edited(messages, patch, recorded, scaffold), "ended_done": done}
 
 
 def summary(scores):

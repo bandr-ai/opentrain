@@ -3,7 +3,8 @@
 A model trained on one tool format and served in another falls apart quietly, so training examples are
 rendered in the format of the agent the person will use. ``pi.json`` is pi's own request, recorded from
 pi itself against a local endpoint (``capture``): its system prompt, its four tools (read, bash, edit,
-write), how it writes tool calls and how it reports their results. ``opentrain`` is OpenTrain's own
+write), how it writes tool calls and how it reports their results; ``context`` says where its session log records
+that it summarised its context, and how it sends the summary back. ``opentrain`` is OpenTrain's own
 direct runtime (``runtime/direct.py``), kept for attempts made with it.
 """
 
@@ -33,6 +34,13 @@ class Scaffold:
     @property
     def tool_names(self) -> set[str]:
         return {t["function"]["name"] for t in self.tools}
+
+    @property
+    def tool_kinds(self) -> dict[str, str]:
+        """What each of its tools does, by name: ``shell``, ``read``, ``write``, ``edit`` (``call``) or ``finish``."""
+        args = dict.fromkeys(("command", "path", "content", "old", "new"), "")
+        ends = {c["function"]["name"]: "finish" for c in self.finish("", 0).get("tool_calls") or []}
+        return {**{self.call(kind, args)[0]: kind for kind in ("shell", "read", "write", "edit")}, **ends}
 
     # -------------------------------------------------- one canonical step, in this scaffold's words
 
@@ -106,6 +114,16 @@ def get(name: str = DEFAULT) -> Scaffold:
         raise KeyError(f"no scaffold {name!r}; known: pi, opentrain")
     prof = json.loads(path.read_text())
     return Scaffold(name, prof["system"], prof["tools"], prof)
+
+
+def tool_kinds(name: str | None = None) -> dict[str, str]:
+    """``Scaffold.tool_kinds`` of ``name``; of every scaffold there is when an attempt does not say which made it;
+    none for a scaffold not known here."""
+    try:
+        names = [name] if name else ["opentrain", *sorted(p.stem for p in HERE.glob("*.json"))]
+        return {tool: kind for n in names for tool, kind in get(n).tool_kinds.items()}
+    except KeyError:
+        return {}
 
 
 _RUNTIME = {"bash": "shell", "read_file": "read", "write_file": "write", "edit_file": "edit"}

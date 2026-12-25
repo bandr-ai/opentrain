@@ -931,7 +931,7 @@ class Jobs:
         try:
             from opentrain.ot import speak
 
-            self.project.services["runner"].prompt(sid, speak(text), delivery="queue", synthetic=True)
+            self.project.services["runner"].prompt(sid, speak(text), delivery="queue", synthetic=True, about_job=j.get("id"))
         except Exception as exc:  # noqa: BLE001 - the warning is in the job's log either way
             log.warning("could not tell session %s: %s", sid, exc)
 

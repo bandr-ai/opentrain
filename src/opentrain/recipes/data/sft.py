@@ -65,7 +65,30 @@ def example(attempt: Attempt, instruction: str) -> tuple[dict[str, Any] | None, 
     return {"messages": messages, "tools": TOOLS}, None
 
 
-def _pi_example(msgs: list[dict[str, Any]], instruction: str) -> tuple[dict[str, Any] | None, str | None]:
+def examples(attempt: Attempt, instruction: str) -> tuple[list[dict[str, Any]], str | None]:
+    """The training examples for one attempt: one, or one per context window when the agent summarised its context on
+    the way, so each is a conversation the model was really sent; or none, and the reason."""
+    from opentrain.evals.harbor import attempt_context
+
+    state, windows = attempt_context(attempt)
+    if state == "unplaced":
+        return [], "the agent summarised its context and the record does not say where"
+    if not windows:
+        ex, why = example(attempt, instruction)
+        return ([ex] if ex else []), why
+    out = []
+    for n, window in enumerate(windows):
+        ex, why = _pi_example(window, instruction if n == 0 else None)
+        if ex is None and not any(m.get("tool_calls") for m in window):
+            continue  # a window with only words in it
+        if ex is None:
+            return [], why
+        out.append(ex)
+    return out, None if out else "the attempt made no tool calls"
+
+
+def _pi_example(msgs: list[dict[str, Any]], instruction: str | None) -> tuple[dict[str, Any] | None, str | None]:
+    """``instruction`` None: the first user turn is not the task (a summary of what came before) and stays as sent."""
     from opentrain.recipes.scaffolds import get
 
     sc = get("pi")
@@ -77,7 +100,8 @@ def _pi_example(msgs: list[dict[str, Any]], instruction: str) -> tuple[dict[str,
                 return None, f"uses tool {c.get('function', {}).get('name')!r}, which pi does not have"
     first_user = next((i for i, m in enumerate(msgs) if m.get("role") == "user"), None)
     rest = msgs[first_user + 1:] if first_user is not None else msgs
-    return {"messages": [{"role": "system", "content": sc.system()}, sc.user(instruction), *rest],
+    first = sc.user(instruction) if instruction is not None or first_user is None else msgs[first_user]
+    return {"messages": [{"role": "system", "content": sc.system()}, first, *rest],
             "tools": sc.tools, "scaffold": "pi"}, None
 
 
@@ -114,20 +138,22 @@ def build_sft(chosen: dict[str, Attempt] | list[Attempt], state: Path, out: Path
             skipped.append({"task_id": task_id, "reason": "not in the training task store"})
             continue
         task = store.get(task_id)
-        ex, why = example(att, task.instruction)
-        if ex is None:
+        made, why = examples(att, task.instruction)
+        if not made:
             skipped.append({"task_id": task_id, "reason": why or "unusable"})
             continue
         try:
-            ex = convert(ex, target)
+            made = [convert(ex, target) for ex in made]
         except ValueError as exc:
             skipped.append({"task_id": task_id, "reason": str(exc)})
             continue
-        line = json.dumps(ex, sort_keys=True)
-        labelled.append(("attempts", ex))
-        included.append({"task_id": task_id, "task_digest": task.digest(), "example_sha256": _sha(line)[:16],
-                         "model": att.model, "steps": att.steps, "tool_calls": sum(len(m.get("tool_calls") or []) for m in att.messages),
-                         "seconds": att.seconds})
+        for ex in made:
+            labelled.append(("attempts", ex))
+            included.append({"task_id": task_id, "task_digest": task.digest(),
+                             "example_sha256": _sha(json.dumps(ex, sort_keys=True))[:16],
+                             "model": att.model, "steps": att.steps,
+                             "tool_calls": sum(len(m.get("tool_calls") or []) for m in att.messages),
+                             "seconds": att.seconds})
 
     converted = 0
     for ex in extra or []:

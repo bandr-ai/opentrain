@@ -178,7 +178,7 @@ def test_the_base_model_is_called_on_tinker_by_its_name(tmp_path):
 
 def test_one_turn_failure_keeps_negative_weight():
     messages = [{"role": "user", "content": "fix"}, {"role": "assistant", "content": "done"}]
-    attempts = [types.SimpleNamespace(task_id="x", messages=messages, passed=v, error=None)
+    attempts = [types.SimpleNamespace(task_id="x", messages=messages, passed=v, error=None, windows=[], settings={})
                 for v in (True, False, False, False, None)]
     scored, counts = hr.advantages(attempts)
     assert counts["masked"] == 1
@@ -191,7 +191,7 @@ def test_one_turn_failure_keeps_negative_weight():
 def test_how_a_timeout_trains_is_a_setting_per_run_or_per_task():
     """fail (the default, as evals count it): a model that stalls to the cap is penalised. skip: left out and
     counted, for a cap tight for the task. Infrastructure errors are always left out."""
-    attempts = [types.SimpleNamespace(task_id="x", passed=v, error=err, end_reason=end)
+    attempts = [types.SimpleNamespace(task_id="x", passed=v, error=err, end_reason=end, windows=[], settings={})
                 for v, err, end in [(True, None, "finished"), (False, "expired", "timed_out"),
                                     (None, "expired", "timed_out"), (False, "build failed", "environment"),
                                     (False, None, "finished"), (False, "too long", "out_of_tokens")]]
@@ -211,7 +211,7 @@ def test_how_a_timeout_trains_is_a_setting_per_run_or_per_task():
 
 
 def test_efficiency_only_rewards_passes_and_masks_unknown_lengths():
-    attempts = [types.SimpleNamespace(task_id="x", passed=v, tokens_out=n, error=None)
+    attempts = [types.SimpleNamespace(task_id="x", passed=v, tokens_out=n, error=None, windows=[], settings={})
                 for v, n in [(True, 1024), (True, 16384), (True, 0), (False, 5)]]
     assert not hr.advantages(attempts[:2])[0]
     scored, counts = hr.advantages(attempts, efficiency=0.2)
