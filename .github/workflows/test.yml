@@ -109,3 +109,11 @@ jobs:
           cd web
           OT_E2E_URL=http://127.0.0.1:7499 OT_E2E_A=/tmp/ot-e2e/a OT_E2E_B=/tmp/ot-e2e/b \
             CHROME=/usr/bin/google-chrome pnpm run e2e
+
+  passed:
+    # The one check to require on main: which of the jobs above run depends on what a pull request changes.
+    needs: [changes, test, web-bundle, package, web]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}

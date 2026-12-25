@@ -52,6 +52,10 @@ has (most often a new model), not just because a release exists. Run the check l
 
 Small PRs, one concern each, with a description that matches the code and names any behaviour change.
 
+After opening a PR or pushing to one, run `python scripts/pr_ready.py <number>`. It says whether CI passed, whether the
+branch still merges into `main`, which other open PRs edit the same lines, and whether the change needs the live Modal
+test. Coding agents follow [AGENTS.md](AGENTS.md).
+
 ## Environment variables
 
 | Variable | What it does |
