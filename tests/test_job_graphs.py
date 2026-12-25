@@ -14,6 +14,7 @@ from opentrain.kernel import rows, views
 from opentrain.kernel.jobs import JobContext, Jobs
 from opentrain.kernel.project import Project
 from opentrain.kernel.tool import ToolError
+from opentrain.kernel.tools import command
 from opentrain.kernel.tools.command import _Progress, _tail_file, job_command, read_new
 from opentrain.kernel.tools.train import job_charts, job_status
 
@@ -325,6 +326,47 @@ def test_the_next_server_knows_which_lines_the_log_file_gave_first(env, tmp_path
     f.write(*said)
     f.read()
     assert [r["step"] for r in f.rows()] == [1, 2, 3, 4, 5, 6]
+
+
+def test_lines_only_one_file_has_given_yet_never_push_out_their_copies(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(command, "AHEAD_MAX", 10)
+    f, said = _Files(env, tmp_path, log=True), _metric(*({"step": i} for i in range(1, 101)))
+    f.write(*said[:95])
+    f.write(*said[:95], to="log")
+    f.at = f.prog.take_over({"out_pos": f.out.stat().st_size, "log_pos": f.log.stat().st_size}, f.out, f.log)
+    assert not f.prog.ahead
+
+
+def test_a_job_from_before_the_log_position_was_kept_reads_on_from_its_output(env, tmp_path):
+    f, said = _Files(env, tmp_path, log=True), _metric(*({"step": i} for i in range(1, 7)))
+    f.write(*said[:3])
+    f.read()
+    f.prog.job.note(out_pos=f.at[0])
+    for to in ("out", "log"):
+        f.write(*said[3:], to=to)
+    f.next_server()
+    f.read()
+    assert [r["step"] for r in f.rows()] == [1, 2, 3, 4, 5, 6]
+
+
+def test_a_log_file_its_writer_begins_again_is_read_again(env, tmp_path):
+    f = _Files(env, tmp_path, log=True)
+    f.write(*_metric(*({"step": i, "loss": i} for i in range(1, 9))), to="log")
+    f.read(save=True)
+    f.log.write_text("OPENTRAIN_METRIC step=9\n")  # while no server runs
+    f.next_server()
+    f.read()
+    f.log.write_text("OPENTRAIN_METRIC a=1\n")  # while one does
+    f.read()
+    assert f.rows()[-2:] == [{"step": 9}, {"a": 1}] and len(f.rows()) == 10
+
+
+def test_a_trainers_line_with_the_time_before_it_in_the_log_file_is_one_row(env, tmp_path):
+    f = _Files(env, tmp_path, log=True)
+    f.write(*(f"step {i}/9 loss={i / 2}" for i in range(1, 5)))
+    f.write(*(f"2026-12-26 10:00:0{i} INFO step {i}/9 loss={i / 2}" for i in range(1, 5)), to="log")
+    f.read()
+    assert [(r["step"], r["loss"]) for r in f.rows()] == [(1, 0.5), (2, 1.0), (3, 1.5), (4, 2.0)]
 
 
 def test_a_restart_across_two_phases_counts_neither_again(env, tmp_path):

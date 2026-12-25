@@ -21,8 +21,10 @@ import re
 import signal
 import subprocess
 import time
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
 from glob import glob
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -100,7 +102,7 @@ class _Progress:
             raise ToolError(f"progress_regex does not compile: {exc}") from None
         self.last, self.kept = 0.0, 0
         self.has_log = False  # a log file is read beside the output
-        self.ahead: dict[str, int] = {}  # {a line that gives numbers: times the log file is ahead with it; below 0: the output}
+        self.ahead: OrderedDict[str, int] = OrderedDict()  # {a line that gives numbers: times the log file is ahead with it; below 0: the output}
         self.end: int | None = None  # where the line being read ends in its file (``read_new``)
         self.run: Any = None  # a ScriptRun: steps, loss and memory read from the output (kernel/script_run.py)
         self.scored: list[str] = []  # metric lines the script printed itself (``frozen.metric_of``): self-scored
@@ -193,37 +195,49 @@ class _Progress:
 
     def _twice(self, text: str, from_log: bool) -> bool:
         """Whether a line that gives numbers is the output's copy of a line the log file gave, or the other way round
-        (``| tee`` writes each line to both): the first of the two is read. A line only one of them has is its own."""
+        (``| tee`` writes each line to both): the first of the two is read. A line only one of them has is its own. A
+        trainer's line is known by its numbers: a logger may put the time before it in one of the two."""
         if not self.has_log:
             return False
         from opentrain.kernel.script_run import parse
 
         m = METRIC.search(text)
-        if not m and '"metric"' not in text and not parse(text):
+        said = None if m or '"metric"' in text else [r for r in map(parse, text.split("\r")) if r]
+        if said == []:
             return False
-        key, by = (m.group(1) if m else text).strip(), 1 if from_log else -1
+        key = str(said) if said else m.group(1).strip() if m else text[text.find("{"):].strip()
+        by = 1 if from_log else -1
         had = self.ahead.pop(key, 0)
         if had + by:
             self.ahead[key] = had + by
             if len(self.ahead) > AHEAD_MAX:
-                self.ahead.pop(next(iter(self.ahead)))
+                self.ahead.popitem(last=False)
         return had * by < 0
 
     def take_over(self, j: dict[str, Any], out_file: Path | None, log_file: Path | None = None) -> tuple[int, int]:
         """Where a server that takes over job ``j`` reads its output and its log file on from: where the last one said
         it was, or past the last row it kept when that is later. Which lines the two hold both is counted again."""
+
+        def lines(path: Path | None, upto: int) -> Iterator[bytes]:
+            try:
+                with open(path or os.devnull, "rb") as f:
+                    while f.tell() < upto and (raw := f.readline()):
+                        yield raw
+            except OSError:
+                return
+
         out = max(int(j.get("out_pos") or 0), self.rows.ends(False))
         log = 0
         if log_file is not None:
             self.has_log = True
-            log = _size(log_file) if j.get("log_pos") is None else max(int(j["log_pos"]), self.rows.ends(True))
-            for path, upto, from_log in ((out_file, out, False), (log_file, log, True)):
-                try:
-                    with open(path or os.devnull, "rb") as f:
-                        for raw in f.read(upto).split(b"\n"):
-                            self._twice(raw.decode(errors="replace"), from_log)
-                except OSError:
-                    continue
+            known = j.get("log_pos") is not None  # a job from before it was kept: read on from what the file holds now
+            log = max(int(j["log_pos"]), self.rows.ends(True)) if known else _size(log_file)
+            if log > _size(log_file):  # begun again by its writer
+                log = 0
+            for pair in zip_longest(lines(out_file, out), lines(log_file, log if known else 0)):
+                for raw, from_log in zip(pair, (False, True)):
+                    if raw is not None:
+                        self._twice(raw.decode(errors="replace"), from_log)
         return out, log
 
     def _row(self, fields: dict[str, Any], from_log: bool) -> None:
@@ -265,6 +279,8 @@ def _tail_file(path: Path, pos: int, job: JobContext, prog: _Progress, project: 
         real = path.resolve()
         if (project is not None and sealed(project, real)) or not real.is_file():
             return pos
+        if real.stat().st_size < pos:  # its writer began it again
+            pos = 0
     except OSError:
         return pos
     return read_new(real, pos, line, final, prog)
@@ -1259,10 +1275,11 @@ def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> st
         return None
 
     def work(job: JobContext) -> Any:
-        job.note(command=command, workdir=str(cwd), pid=pgid, log_path=log_path)
+        job.note(command=command, workdir=str(cwd), pid=pgid, log_path=str(cwd / log_path) if log_path else None,
+                 log_pos=0)
         job.log(f"following what this command left running in the background: {command[:300]}", own=True)
         prog = _Progress(job, cwd, None, None, None).follow()
-        pos, t0 = 0, time.time()
+        pos, t0, saved = 0, time.time(), time.time()
         while _alive(pgid, True):
             job.follow_point()
             if job.cancel_event.is_set():
@@ -1270,6 +1287,9 @@ def follow_leftovers(ctx: ToolContext, pgid: int, command: str, cwd: Path) -> st
                 raise JobCancelled()
             if log_path:
                 pos = _tail_file(cwd / log_path, pos, job, prog, ctx.project)
+            if time.time() - saved >= 5:
+                saved = time.time()
+                job.note(log_pos=pos)
             prog.tick()
             time.sleep(2)
         if log_path:

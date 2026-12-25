@@ -172,8 +172,8 @@ class Log:
     def ends(self, from_log: bool) -> int:
         """Where the last row kept from the job's output, or from its log file, ends in it."""
         folder = self._folder()
-        return max((r.get("end", 0) for r in read(folder, self.job.job_id) if bool(r.get("log")) == from_log),
-                   default=0) if folder is not None else 0
+        kept = reversed(read(folder, self.job.job_id)) if folder is not None else ()
+        return next((r["end"] for r in kept if "end" in r and bool(r.get("log")) == from_log), 0)
 
     def restarted(self) -> None:
         self.again = bool(self.count)
