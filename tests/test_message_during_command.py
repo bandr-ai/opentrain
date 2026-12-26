@@ -16,7 +16,7 @@ from test_codex_provider import _fake_codex
 
 from opentrain.app.client import ClientError
 from opentrain.kernel.engines.scripted import ScriptedProvider
-from opentrain.kernel.tool import Tool, schema
+from opentrain.kernel.tool import Tool, ToolError, schema
 
 
 class _Cli:
@@ -240,3 +240,85 @@ def test_a_costly_call_left_running_still_runs_once(tmp_path):
 
     asyncio.run(go())
     assert ran == [1]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("end", ["stop", "force"])
+def test_a_left_write_that_could_not_be_stopped_tells_the_agent_what_it_did(live, cli, tmp_path, end, fails):
+    """A tool in a thread goes on through a Stop: the agent is never told that nothing will come of it."""
+    f = tmp_path / "f"
+
+    def slow_write(ctx):
+        time.sleep(2)
+        if fails:
+            raise ToolError("disk full")
+        f.write_text("changed")
+        return "wrote f"
+
+    live.hub.project(live.proj).services["tools"].add(Tool("slow_write", "Writes.", schema(), slow_write))
+    chat, agent = cli("slow_write", {})
+    chat.say("go")
+    chat.running()
+    chat.say("hm", interrupt=True)
+    _until(lambda: agent.got)
+    time.sleep(0.4)
+    chat.stop() if end == "stop" else chat.say("do X", interrupt="force")
+    turns = agent.turns
+    outcome = "disk full" if fails else "wrote f"
+    _until(lambda: any(outcome in t for t in chat.texts("synthetic")))
+    assert f.exists() is not fails and chat.tool()["state"] == ("error" if fails else "completed")
+    assert not any("No result will come" in t for t in chat.texts("synthetic"))
+    time.sleep(0.5)
+    assert chat.status() == "idle" and (end == "force" or agent.turns == turns)  # a Stop stays a Stop
+
+
+@pytest.fixture
+def shell_cli(tmp_path, monkeypatch):
+    """A stand-in for each agent CLI whose first turn runs two commands of its own: one in its process group, one in a
+    group apart (as Codex 2026-12 starts its shell). Its later turns end at once. Returns the files they write."""
+    import sys
+
+    from opentrain.kernel.engines import codex, cursor
+
+    files = [tmp_path / "same", tmp_path / "apart"]
+    for name in ("claude", "codex", "cursor-agent"):
+        exe = tmp_path / "bin" / name
+        exe.parent.mkdir(exist_ok=True)
+        exe.write_text(f"""#!{sys.executable}
+import os, subprocess, time
+if not os.path.exists({str(tmp_path / 'began')!r}):
+    for path, apart in (({str(files[0])!r}, False), ({str(files[1])!r}, True)):
+        subprocess.Popen(["/bin/sh", "-c", f"sleep 2; touch {{path}}"], start_new_session=apart)
+    open({str(tmp_path / 'began')!r}, "w").close()
+    time.sleep(60)
+""")
+        exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"), prepend=":")
+    monkeypatch.setenv("CURSOR_API_KEY", "x")  # so it is not asked how it is signed in
+    (tmp_path / "auth.json").write_text('{"auth_mode": "chatgpt"}')
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(codex, "codex_path", lambda: str(tmp_path / "bin" / "codex"))
+    monkeypatch.setattr(cursor, "cursor_path", lambda: str(tmp_path / "bin" / "cursor-agent"))
+    monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
+    return tmp_path / "began", files
+
+
+@pytest.mark.parametrize("model", ["claude-code/default", "codex/gpt-x", "cursor/x"])
+@pytest.mark.parametrize("end", ["stop", "force"])
+def test_stop_and_force_end_the_commands_an_agent_cli_runs_itself(live, shell_cli, model, end):
+    began, files = shell_cli
+    chat = _Chat(live, model)
+    chat.say("go")
+    _until(began.exists)
+    chat.stop() if end == "stop" else chat.say("stop that", interrupt="force")
+    time.sleep(2.5)
+    assert [f.name for f in files if f.exists()] == []
+
+
+def test_replacing_a_reply_leaves_what_the_cli_started_in_the_background(live, shell_cli):
+    began, files = shell_cli
+    chat = _Chat(live, "codex/gpt-x")
+    chat.say("go")
+    _until(began.exists)
+    chat.say("and another thing", interrupt=True)  # no command is reported as running
+    _until(lambda: all(f.exists() for f in files))
