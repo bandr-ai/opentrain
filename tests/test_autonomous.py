@@ -372,3 +372,40 @@ def test_a_finished_plan_with_research_items_open_gets_encouraged_then_ends_with
     assert all("record why" not in n.lower() for n in nudges)
     notes = [m["parts"][0]["text"] for m in c.get(f"/api/session/{s['id']}/message") if m.get("agent") == "system"]
     assert notes and "w2 Try data: b (instead of a): not done" in notes[-1]
+
+
+def _told(c, sid):
+    from opentrain.kernel import autonomy
+
+    return [t for t in _synthetic(c, sid) if autonomy.TURNED_ON in t]
+
+
+def test_turning_the_mode_on_mid_reply_tells_the_agent_it_is_the_go_ahead(live):
+    """Dec 25: the person said "no GPU runs without approval", then turned the mode on while the agent was replying.
+    Nothing reached it, and it kept asking for a go until they typed "ive turned on autoresearch"."""
+    import time
+
+    from opentrain.kernel import autonomy
+
+    c, s = _session(live, "a-mid", [])
+    ScriptedProvider.register("a-mid", [["I wait for your go."]] + [["Launching."]] * 8, delay=1.0)
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "No additional GPU runs without approval"})
+    time.sleep(0.3)
+    c.post(f"/api/session/{s['id']}/autonomous", {"on": True})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    assert len(_told(c, s["id"])) == 1
+    seen = str(ScriptedProvider.named("a-mid").requests[-1].messages)
+    assert autonomy.TURNED_ON in seen and "also where they earlier asked you to wait for their OK" in seen
+
+
+def test_turning_the_mode_off_before_the_agent_reads_on_drops_it(live):
+    import time
+
+    c, s = _session(live, "a-flip", [])
+    ScriptedProvider.register("a-flip", [["I wait for your go."]] + [["ok"]] * 8, delay=1.0)
+    c.post(f"/api/session/{s['id']}/prompt", {"text": "how is it going"})
+    time.sleep(0.3)
+    c.post(f"/api/session/{s['id']}/autonomous", {"on": True})
+    c.post(f"/api/session/{s['id']}/autonomous", {"on": False})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    assert not _told(c, s["id"])

@@ -6,6 +6,13 @@ says so here.
 
 ## [Unreleased]
 
+### Turning autonomous mode on is the go-ahead, and a busy agent hears it
+- Turning autonomous mode on now tells the agent it is the person's go-ahead for paid steps, also where they earlier
+  asked it to wait for their OK ("no GPU runs without my approval"). Limits they set (a spend cap, how many GPUs at
+  once) still hold. Before, the agent kept to the earlier "ask me first" and asked nobody for a go for hours.
+- An agent in the middle of a reply when the mode is turned on is now told when that reply ends. Before, only an idle
+  agent was told; a busy one never was. Turning the mode off before it reads that drops it.
+
 ### A job stays with the Modal account it was launched on
 - Switching profiles (`modal profile activate`) while the server runs no longer loses jobs. The server kept looking in
   the account it started with, so a job that had finished in the new one was marked failed, its files not copied back.
