@@ -155,7 +155,7 @@ def test_a_message_heard_as_the_answer_of_a_running_call(chat, gap, how):
     chat.say("go")
     _until(lambda: chat.tool() and chat.tool()["state"] == "running", 30)
     time.sleep(0.5)
-    chat.say("ALPHA start", interrupt=True)
+    chat.say('ALPHA start "one"\nrun', interrupt=True)
     _until(lambda: "ALPHA" in _Api.seen[-1], 30)
     time.sleep(gap)
     assert _next(chat, how).count("ALPHA start") == 1

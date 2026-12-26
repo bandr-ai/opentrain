@@ -585,6 +585,8 @@ def test_a_cli_cut_at_its_first_token_gets_a_message_again_only_if_it_had_not_sa
 
 
 def test_a_replaced_claude_code_that_does_not_end_is_stopped_with_the_server(live, tmp_path, monkeypatch):
+    """Nor does the server start the next turn's CLI as it stops: the message waits for the next start."""
+    import asyncio
     import sys
 
     from harness import LiveServer
@@ -610,13 +612,58 @@ while True: time.sleep(1)
 
     threading.Thread(target=say, daemon=True).start()
     time.sleep(0.5)  # told to end, and given time to
+    live.hub.stop_event = asyncio.Event()
+    live.hub.stop_event.set()
     live.stop()
+    live.stop = lambda: None
+    time.sleep(0.5)
+
+    def pids():
+        return log.read_text().split()
+
+    def alive(p):
+        return not subprocess.run(["ps", "-p", p], capture_output=True).returncode
+
+    assert [alive(p) for p in pids()] == [False]
     again = LiveServer(live.proj)
     try:
         again.client(live.proj).get("/api/session")
-        time.sleep(1)
-        assert not [p for p in log.read_text().split()
-                    if not subprocess.run(["ps", "-p", p], capture_output=True).returncode]
+        _until(lambda: len(pids()) == 2)
     finally:
         again.stop()
-        live.stop = lambda: None  # stopped above
+    assert not alive(pids()[1])
+
+
+@pytest.mark.parametrize("ends", ["cut", "completes"])
+def test_stopping_the_server_ends_a_command_left_running(live, cli, tmp_path, ends):
+    """As it ends any other call. One in a thread cannot be cut: the server waits for it, and the next start tells the
+    agent what it did, not that it was cut."""
+    from harness import LiveServer
+
+    done = tmp_path / "done"
+
+    def slow_write(ctx):
+        time.sleep(2)
+        done.write_text("changed")
+        return "wrote it"
+
+    live.hub.project(live.proj).services["tools"].add(Tool("slow_write", "Writes.", schema(), slow_write))
+    chat, agent = cli(*(("shell", {"command": f"sleep 3; touch {done}"}) if ends == "cut" else ("slow_write", {})))
+    chat.say("go")
+    chat.running()
+    chat.say("hm", interrupt=True)
+    _until(lambda: agent.got)
+    time.sleep(0.4)
+    live.stop()
+    live.stop = lambda: None
+    assert done.exists() is (ends == "completes")
+    time.sleep(3)
+    assert done.exists() is (ends == "completes")  # nothing ran on without a server
+    again = LiveServer(live.proj)
+    try:
+        chat.c = again.client(live.proj)
+        told = chat.texts("synthetic")
+    finally:
+        again.stop()
+    assert len(told) == 1 and ("No result will come" in told[0]) is (ends == "cut")
+    assert ("wrote it" in told[0]) is (ends == "completes")
