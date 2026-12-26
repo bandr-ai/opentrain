@@ -113,8 +113,9 @@ class CodexProvider(ClaudeCodeProvider):
         proc = await asyncio.create_subprocess_exec(*self.argv(runner, sid, agent, prompt, thread),
                                                     cwd=str(runner.project.directory), env=env,
                                                     stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.PIPE, limit=64 * 1024 * 1024)
-        turn.process = proc
+                                                    stderr=asyncio.subprocess.PIPE, limit=64 * 1024 * 1024,
+                                                    start_new_session=True)
+        runner.cli_started(turn, proc, self.id)
         usage, finish, error = llm.Usage(), "stop", None
         # Codex saves a turn's prompt in the thread only around the model's first output: a turn stopped before that
         # (``turn.started`` included) leaves nothing there, not even a thread to resume, so what it carried goes out again
@@ -159,10 +160,8 @@ class CodexProvider(ClaudeCodeProvider):
                 err = (await proc.stderr.read()).decode(errors="replace")[-2000:] if proc.stderr else ""
                 finish, error = "error", f"codex exited with {proc.returncode}: {err.strip() or 'no output'}"
         finally:
-            if proc.returncode is None:
-                proc.kill()
+            runner.cli_over(turn)
             runner._flush(turn)
-            turn.process = None
             given = {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)), "codex_tail": tail} if read else {}
             store.update("session", sid, {"metadata": {"billing": billing, **given}})
         cost = turn_cost(self.model, usage, billing)

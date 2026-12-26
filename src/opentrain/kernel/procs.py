@@ -141,6 +141,27 @@ def stop_group(pgid: int) -> bool:
     return not _group_alive(pgid)
 
 
+def kill_tree(pid: int) -> None:
+    """Kill a program started in its own session and every command it runs, at once. The commands are looked up by
+    parent as well: Codex gives each command of its shell a process group of its own, which outlives Codex's."""
+    groups, tree = {pid}, {pid}
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid="], capture_output=True, text=True, timeout=10).stdout
+        rows = [tuple(map(int, line.split())) for line in out.splitlines()]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        rows = []  # its own group still goes
+    found = True
+    while found:
+        found = [r for r in rows if r[1] in tree and r[0] not in tree]
+        tree |= {r[0] for r in found}
+        groups |= {r[2] for r in found}
+    for pgid in groups - {os.getpgrp()}:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def sweep(state: Path, followed: Callable[[dict[str, Any]], bool]) -> dict[str, list[dict[str, Any]]]:
     """On start: every recorded process still running is either followed again by its owner (``followed(rec)``
     says it is: a command job adopted its pid) or stopped, its whole group. Returns what was done, as facts:

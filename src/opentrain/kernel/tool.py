@@ -264,9 +264,9 @@ def _mismatch(value: Any, schema: Any, where: str) -> str | None:
 
 async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any],
               begin: Callable[[], None] | None = None,
-              late: Callable[[ToolResult], None] | None = None) -> ToolResult:
-    """``begin`` is called once the call is allowed, as the tool starts its work. ``late`` is given the result of a
-    call that was cancelled and finished all the same: a tool that runs in a thread cannot be stopped."""
+              late: Callable[[asyncio.Task], None] | None = None) -> ToolResult:
+    """``begin`` is called once the call is allowed, as the tool starts its work. A tool that runs in a thread cannot
+    be stopped: when its call is cancelled, ``late`` is given the task that ends with its result."""
     args = validate(tool, args)
     if tool.binds:
         ctx.for_item = args.pop("item", None) or ctx.for_item
@@ -297,11 +297,11 @@ async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any],
             except asyncio.CancelledError:
                 stopped.set()
 
-                def finished(w: asyncio.Task) -> None:
-                    if late is not None and not w.cancelled() and w.exception() is None:
-                        late(_filed(_normalize(w.result(), ctx, tool.max_output), ctx, call))
+                async def ending() -> ToolResult:
+                    return _filed(_normalize(await work, ctx, tool.max_output), ctx, call)
 
-                work.add_done_callback(finished)
+                if late is not None:
+                    late(ctx.loop.create_task(ending()))
                 raise
     finally:
         call.ended = True

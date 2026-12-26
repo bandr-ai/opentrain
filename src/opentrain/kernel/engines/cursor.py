@@ -141,8 +141,9 @@ class CursorProvider(ClaudeCodeProvider):
         proc = await asyncio.create_subprocess_exec(*self.argv(runner, sid, agent, prompt, chat),
                                                     cwd=str(runner.project.directory), env=env,
                                                     stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.PIPE, limit=64 * 1024 * 1024)
-        turn.process = proc
+                                                    stderr=asyncio.subprocess.PIPE, limit=64 * 1024 * 1024,
+                                                    start_new_session=True)
+        runner.cli_started(turn, proc, self.id)
         usage, finish, error = llm.Usage(), "stop", None
         billing = "subscription" if signed_in() != "api key" else "api"
         thinking: list[str] = []
@@ -193,10 +194,8 @@ class CursorProvider(ClaudeCodeProvider):
                 err = (await proc.stderr.read()).decode(errors="replace")[-2000:] if proc.stderr else ""
                 finish, error = "error", f"cursor-agent exited with {proc.returncode}: {err.strip() or 'no output'}"
         finally:
-            if proc.returncode is None:
-                proc.kill()
+            runner.cli_over(turn)
             runner._flush(turn)
-            turn.process = None
             store.update("session", sid, {"metadata": {"cursor_chat": chat, "cursor_seen": sorted(seen | set(ids)),
                                                        "billing": billing}})
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": 0.0, "billing": billing,

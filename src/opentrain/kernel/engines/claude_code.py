@@ -114,8 +114,8 @@ class ClaudeCodeProvider:
         proc = await asyncio.create_subprocess_exec(*argv, cwd=str(runner.project.directory), env=env,
                                                     stdin=asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                                                    limit=64 * 1024 * 1024)
-        turn.process = proc
+                                                    limit=64 * 1024 * 1024, start_new_session=True)
+        runner.cli_started(turn, proc, self.id)
         usage, cost, billing, finish, error = llm.Usage(), 0.0, "api", "stop", None
         reported = False  # a turn stopped before Claude Code's result event reports no total
         by_model: dict[str, dict[str, int]] = {}
@@ -167,10 +167,8 @@ class ClaudeCodeProvider:
                 err = (await proc.stderr.read()).decode(errors="replace")[-2000:] if proc.stderr else ""
                 finish, error = "error", f"claude exited with {proc.returncode}: {err.strip() or 'no output'}"
         finally:
-            if proc.returncode is None:
-                proc.kill()
+            runner.cli_over(turn)
             runner._flush(turn)
-            turn.process = None
             same = bool(resumed_from) and claude_session == resumed_from
             # a stopped turn has no total: keep the last one, or the next turn records the whole chat again
             # (12-09 to 12-14: each turn after an interruption recorded the running total; $125 kept for $48 spent)
