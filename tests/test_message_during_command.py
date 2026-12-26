@@ -750,3 +750,59 @@ def test_a_message_sent_while_a_stop_is_under_way_does_not_save_the_command(clau
     assert first == "stop" or any('X' in json.loads(r)[2].splitlines() for r in runs())
     time.sleep(4)
     assert not done.exists() and chat.tool()["state"] == "error" and chat.status() == "idle"
+
+
+def _apart(*sends, by):
+    """Run each in a thread of its own, started ``by`` seconds apart, and wait for all."""
+    threads = [threading.Thread(target=f) for f in sends]
+    for t in threads:
+        t.start()
+        time.sleep(by)
+    for t in threads:
+        t.join()
+
+
+@pytest.mark.parametrize("second", ["no field", True, "force", "command"])
+@pytest.mark.parametrize("first", ["no field", True, "force", "command"])
+def test_messages_sent_during_a_stop_keep_their_order(live, claude, first, second):
+    """A slash command, a decision's button and a plan's approval post no ``interrupt``."""
+    start, call, runs = claude
+    folder = live.proj / ".opentrain" / "commands"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "say.md").write_text("---\ndescription: x\n---\n$ARGUMENTS")
+    chat = start(["hang"] + ["end"] * 4, 0.6)
+
+    def send(text, how):
+        if how == "command":
+            chat.c.post(f"/api/session/{chat.sid}/command", {"name": "say", "arguments": text})
+        else:
+            chat.say(text, **({} if how == "no field" else {"interrupt": how}))
+
+    chat.say("go")
+    _until(runs)
+    call(chat, "sleep 20")
+    chat.running()
+    _apart(chat.stop, lambda: send("ONE", first), lambda: send("TWO", second), by=0.1)
+    _until(lambda: any("TWO" in r for r in runs()))
+    assert [t.strip() for t in chat.texts("user")] == ["go", "ONE", "TWO"]
+    assert any("ONE" in r for r in runs())
+
+
+def test_a_stop_ends_its_subagents_together(live, claude, monkeypatch):
+    """Three whose CLI hangs take the time of one."""
+    start, _, runs = claude
+    start(["hang"] * 3, 60)
+    ScriptedProvider.register("hung kids", [
+        [{"tool": "subagent", "input": {"agent": "explore", "prompt": f"look {i}", "wait": True}} for i in range(3)],
+        *[["ok"]] * 3])
+    runner = live.hub.project(live.proj).services["runner"]
+    real = runner.resolve_model
+    monkeypatch.setattr(runner, "resolve_model",
+                        lambda s, a: "claude-code/default" if s.get("parent_id") else real(s, a))
+    chat = _Chat(live, "scripted/hung kids")
+    chat.say("go")
+    _until(lambda: len(runs()) == 3)
+    time.sleep(0.3)
+    began = time.time()
+    chat.stop()
+    assert time.time() - began < 3.5 and chat.status() == "idle"

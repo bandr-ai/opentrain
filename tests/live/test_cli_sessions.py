@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from test_asking import _until
-from test_message_during_command import _Chat
+from test_message_during_command import _apart, _Chat
 
 pytestmark = pytest.mark.skipif(os.environ.get("OPENTRAIN_LIVE_CLIS") != "1",
                                 reason="real CLIs, fake model API: set OPENTRAIN_LIVE_CLIS=1")
@@ -215,3 +215,16 @@ def test_a_message_right_after_a_stop(chat, tmp_path, first, gap):
     chat.say("GAMMA")
     _until(lambda: "GAMMA" in _Api.seen[-1], 30)
     assert _Api.seen[-1].count("BETA") == 1
+
+
+@pytest.mark.parametrize("first", [True, "force"])
+@pytest.mark.parametrize("second", [None, True])
+def test_messages_right_after_a_stop_keep_their_order(chat, first, second):
+    _Api.shell = "sleep 8; echo built 42"
+    chat.say("go")
+    _until(lambda: chat.tool() and chat.tool()["state"] == "running", 30)
+    time.sleep(0.5)
+    _apart(chat.stop, lambda: chat.say("ONE", interrupt=first), lambda: chat.say("TWO", interrupt=second), by=0.008)
+    _until(lambda: "ONE" in _Api.seen[-1] and "TWO" in _Api.seen[-1], 30)
+    assert chat.texts("user") == ["go", "ONE", "TWO"]
+    assert _Api.seen[-1].index("ONE") < _Api.seen[-1].index("TWO")
