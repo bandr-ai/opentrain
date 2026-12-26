@@ -903,13 +903,13 @@ class Runner:
         """Before a message of the person is delivered. ``how``: False or None stops nothing; True replaces the
         reply being written, and never stops a tool call or takes back an open question (the message answers it);
         "force" stops the turn and every call it runs. Whatever it is, a Stop under way ends first: until then the
-        calls it is ending look like calls to leave running."""
+        calls it is ending look like calls to leave running. The lock is taken once, so messages sent meanwhile are
+        delivered in the order they came (the caller delivers as soon as this returns)."""
         async with self._stopping(sid):
-            pass
-        if how == "force":
-            await self.interrupt(sid)
-        elif how is True and not self._waiting_on_person(sid) and not self.calling(sid):
-            await self.interrupt(sid, keep_left=True)
+            if how == "force":
+                await self._interrupt(sid)
+            elif how is True and not self._waiting_on_person(sid) and not self.calling(sid):
+                await self._interrupt(sid, keep_left=True)
 
     def _stopping(self, sid: str) -> asyncio.Lock:
         return self.stops.setdefault(sid, asyncio.Lock())
@@ -1092,8 +1092,7 @@ class Runner:
             left = self.left.pop(sid, None)  # taken over: a subagent's end is no longer news that wakes this chat
             inline = [c["id"] for c in self.store.find("session", parent_id=sid) if self.busy(c["id"])
                       and c["id"] not in {j.get("subagent_session") for j in followed}]
-            for child in inline:
-                await self.interrupt(child)
+            await asyncio.gather(*(self.interrupt(child) for child in inline))
             ended_left = await self._end_left(sid, left)
             interrupted = await self._interrupt(sid) or ended_left
         if followed:  # delivered, not queued: it waits for the next turn and wakes no one
