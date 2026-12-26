@@ -9,7 +9,9 @@ On 24-26 Dec 2026 every chat message killed the running command: 20 tool calls i
 
 import json
 import subprocess
+import threading
 import time
+from contextlib import suppress
 
 import pytest
 from test_asking import _until
@@ -505,3 +507,116 @@ while True: time.sleep(1)
     assert "saved" in lines()
     pid = lines()[0].split()[1]
     _until(lambda: subprocess.run(["ps", "-p", pid], capture_output=True).returncode)
+
+
+# What a CLI's own record of the chat holds is what the model will see again: it is not sent twice, and nothing else counts
+
+_SAVES = """#!{python}
+import json, os, pathlib, signal, sqlite3, sys, time
+name, home, saved = {name!r}, pathlib.Path({home!r}), {saved}
+with open({log!r}, "a") as f: f.write(json.dumps(sys.argv) + "\\n")
+def save(prompt):
+    if name == "cursor":
+        d = home / "chats" / "x" / "s1"; d.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(d / "store.db")
+        db.execute("create table if not exists meta (key text primary key, value text)")
+        meta = json.dumps({{"agentId": "s1", "latestRootBlobId": "r1" if prompt else ""}})
+        db.execute("insert or replace into meta values ('0', ?)", (meta.encode().hex(),)); db.commit()
+        return
+    if name == "claude":
+        sid = sys.argv[sys.argv.index("--session-id") + 1]
+        f = home / "projects" / "p" / (sid + ".jsonl")
+        row = {{"type": "user", "message": {{"role": "user", "content": prompt}}}}
+        other = {{"type": "queue-operation", "operation": "enqueue", "content": sys.argv[2]}}
+    else:
+        f = home / "sessions" / "2026" / "12" / "26" / "rollout-2026-12-26T00-00-00-s1.jsonl"
+        row = {{"type": "response_item", "payload": {{"type": "message", "role": "user",
+                                                   "content": [{{"type": "input_text", "text": prompt}}]}}}}
+        other = {{"type": "event_msg", "payload": {{"type": "task_started"}}}}
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("".join(json.dumps(r) + "\\n" for r in ([other, row] if prompt else [other])))
+def say(**ev): print(json.dumps(ev), flush=True)
+say(type="system", subtype="init", session_id=sys.argv[-1] if "--session-id" in sys.argv else "s1")
+say(type="thread.started", thread_id="s1")
+if "BETA" in str(sys.argv): sys.exit()
+save((sys.argv[2] if name == "claude" else sys.argv[-1]) if saved else None)
+if not saved:  # the model's first output, before the CLI saved the prompt
+    say(type="stream_event", event={{}})
+    say(type="thinking", subtype="delta", text="hm")
+    say(type="item.completed", item={{"type": "reasoning", "text": "hm"}})
+open({log!r} + ".up", "w").close()
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("how", [True, "force"])
+@pytest.mark.parametrize("saved", [True, False])
+@pytest.mark.parametrize("model", ["claude-code/default", "codex/gpt-x", "cursor/x"])
+def test_a_cli_cut_at_its_first_token_gets_a_message_again_only_if_it_had_not_saved_it(
+        live, tmp_path, monkeypatch, model, saved, how):
+    """Seen with the real CLIs and a first token after 3 s: Claude Code and Codex save the prompt before it, so sent
+    again it was there twice. Cursor saves it only some time after its first output: a chat cut there lost it."""
+    import sys
+
+    from opentrain.kernel.engines import codex, cursor
+
+    name = {"claude-code": "claude"}.get(model.split("/")[0], model.split("/")[0])
+    log, home, exe = tmp_path / "prompts", tmp_path / "home", tmp_path / "bin" / name
+    exe.parent.mkdir()
+    home.mkdir()
+    exe.write_text(_SAVES.format(python=sys.executable, name=name, home=str(home), saved=saved, log=str(log)))
+    exe.chmod(0o755)
+    (home / "auth.json").write_text('{"auth_mode": "chatgpt"}')
+    monkeypatch.setenv("PATH", str(exe.parent), prepend=":")
+    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "CURSOR_CONFIG_DIR"):
+        monkeypatch.setenv(var, str(home))
+    monkeypatch.setenv("CURSOR_API_KEY", "x")
+    monkeypatch.setattr(codex, "codex_path", lambda: str(exe))
+    monkeypatch.setattr(cursor, "cursor_path", lambda: str(exe))
+    monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
+    chat = _Chat(live, model)
+    chat.say("ALPHA")
+    _until((tmp_path / "prompts.up").exists)
+    time.sleep(0.3)
+    chat.say("BETA", interrupt=how)
+    _until(lambda: len(log.read_text().splitlines()) == 2)
+    again = log.read_text().splitlines()[1]
+    assert "BETA" in again and ("ALPHA" in again) is not saved
+
+
+def test_a_replaced_claude_code_that_does_not_end_is_stopped_with_the_server(live, tmp_path, monkeypatch):
+    import sys
+
+    from harness import LiveServer
+
+    log, exe = tmp_path / "pids", tmp_path / "bin" / "claude"
+    exe.parent.mkdir()
+    exe.write_text(f"""#!{sys.executable}
+import os, signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+open({str(log)!r}, "a").write(f"{{os.getpid()}}\\n")
+while True: time.sleep(1)
+""")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(exe.parent), prepend=":")
+    chat = _Chat(live, "claude-code/default")
+    chat.say("A")
+    _until(log.exists)
+    time.sleep(0.3)
+
+    def say():
+        with suppress(Exception):  # the server stops under it
+            chat.say("B", interrupt=True)
+
+    threading.Thread(target=say, daemon=True).start()
+    time.sleep(0.5)  # told to end, and given time to
+    live.stop()
+    again = LiveServer(live.proj)
+    try:
+        again.client(live.proj).get("/api/session")
+        time.sleep(1)
+        assert not [p for p in log.read_text().split()
+                    if not subprocess.run(["ps", "-p", p], capture_output=True).returncode]
+    finally:
+        again.stop()
+        live.stop = lambda: None  # stopped above
