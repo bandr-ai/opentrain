@@ -322,3 +322,145 @@ def test_replacing_a_reply_leaves_what_the_cli_started_in_the_background(live, s
     _until(began.exists)
     chat.say("and another thing", interrupt=True)  # no command is reported as running
     _until(lambda: all(f.exists() for f in files))
+
+
+# What becomes of a call left running, whatever ends it
+
+
+class _SlowChild:
+    """A subagent's CLI: it works until it is cut."""
+    kind = "agent"
+
+    async def run_turn(self, runner, turn, agent, ref):
+        import asyncio
+
+        turn.message_id = runner.store.create("message", {
+            "session_id": turn.session_id, "role": "assistant", "agent": agent.name, "model": ref,
+            "time": {"created": time.time()}, "tokens": {"input": 0, "output": 0}, "cost": 0.0})["id"]
+        await asyncio.sleep(20)
+
+
+@pytest.mark.parametrize("n, end", [(1, "force"), (3, "stop")])
+def test_subagents_left_running_go_on_after_a_forced_message_and_end_with_a_stop(live, monkeypatch, n, end):
+    from opentrain.kernel import engines
+
+    model = ScriptedProvider.register(f"kids{n}", [
+        [{"tool": "subagent", "input": {"agent": "explore", "prompt": f"look {i}", "wait": True}} for i in range(n)],
+        *[["ok"]] * 6])
+    runner = live.hub.project(live.proj).services["runner"]
+    real, resolve = engines.get, runner.resolve_model
+    monkeypatch.setattr(runner, "resolve_model", lambda s, a: "fake/child" if s.get("parent_id") else resolve(s, a))
+    monkeypatch.setattr(engines, "get", lambda ref: _SlowChild() if ref == "fake/child" else real(ref))
+    chat = _Chat(live, f"scripted/kids{n}")
+
+    def kids():
+        return [s["id"] for s in runner.store.find("session", parent_id=chat.sid) if runner.busy(s["id"])]
+
+    chat.say("go")
+    _until(lambda: len(kids()) == n)
+    chat.say("hm", interrupt=True)
+    _until(lambda: len(model.requests) == 2)
+    time.sleep(0.5)
+    chat.stop() if end == "stop" else chat.say("X", interrupt="force")
+    time.sleep(1)
+    jobs = [j for j in chat.c.get("/api/job") if j["kind"] == "subagent" and j["state"] == "running"]
+    if end == "force":  # as for any message, the subagent works on: the agent is told where
+        assert len(kids()) == len(jobs) == 1
+        assert any(jobs[0]["id"] in t for t in chat.texts("synthetic"))
+        assert not any("No result will come" in t for t in chat.texts("synthetic"))
+        live.hub.project(live.proj).services["jobs"].cancel(jobs[0]["id"], quiet=True)
+    else:
+        assert (len(model.requests), chat.status(), kids(), jobs) == (2, "idle", [], [])  # nothing woke the chat
+
+
+@pytest.mark.parametrize("how", ["stopped", "killed"])
+def test_a_restart_tells_the_agent_what_became_of_a_command_left_running(live, how):
+    """The agent was told to expect the result, so its next turn reads that none will come."""
+    from harness import LiveServer
+
+    from opentrain.kernel.loop import Runner
+
+    model = ScriptedProvider.register(f"restart {how}", [
+        [{"tool": "shell", "input": {"command": "sleep 20; echo built"}}], ["cooking"], ["on it"]])
+    chat = _Chat(live, f"scripted/restart {how}")
+    chat.say("go")
+    chat.running()
+    chat.say("hm", interrupt=True)
+    _until(lambda: len(model.requests) == 2)
+    time.sleep(0.3)
+    if how == "killed":  # nothing was cleaned up: a new runner finds the store as it was
+        Runner(live.hub.project(live.proj))
+        told = chat.texts("synthetic")
+        chat.stop()
+    else:
+        live.stop()
+        again = LiveServer(live.proj)
+        try:
+            chat.c = again.client(live.proj)
+            chat.say("continue")
+            _until(lambda: len(model.requests) == 3)
+            told = [json.dumps(model.requests[2].messages)]
+        finally:
+            again.stop()
+            live.stop = lambda: None  # stopped above
+    assert sum("server restarted" in t and "No result will come" in t for t in told) == 1
+
+
+@pytest.mark.parametrize("model, answers", [("claude-code/default", "claude"), ("codex/gpt-x", "codex"), ("cursor/x", "cursor")])
+def test_what_a_cli_was_cut_before_reading_is_sent_again(live, tmp_path, monkeypatch, model, answers):
+    """A command's result starts a turn, and a message lands while its CLI is still starting: the CLI is replaced and
+    had not read the result yet."""
+    import sys
+
+    from opentrain.kernel.engines import codex, cursor
+
+    log, exe = tmp_path / "prompts", tmp_path / "bin" / {"cursor": "cursor-agent"}.get(answers, answers)
+    exe.parent.mkdir()
+    exe.write_text(f"""#!{sys.executable}
+import json, sys, time
+print(json.dumps({{"type": "system", "subtype": "init", "session_id": "s1"}}), flush=True)
+with open({str(log)!r}, "a") as f: f.write(json.dumps(sys.argv) + "\\n")
+if "BETA" not in str(sys.argv): time.sleep(60)
+""")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(exe.parent), prepend=":")
+    monkeypatch.setenv("CURSOR_API_KEY", "x")
+    (tmp_path / "auth.json").write_text('{"auth_mode": "chatgpt"}')
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(codex, "codex_path", lambda: str(exe))
+    monkeypatch.setattr(cursor, "cursor_path", lambda: str(exe))
+    monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
+    chat = _Chat(live, model)
+
+    def runs():
+        return log.read_text().splitlines() if log.exists() else []
+
+    chat.say("ALPHA")
+    _until(runs)
+    time.sleep(0.3)
+    chat.say("BETA", interrupt=True)
+    _until(lambda: len(runs()) == 2)
+    assert "ALPHA" in runs()[1] and "BETA" in runs()[1]
+
+
+def test_a_failed_turn_leaves_the_chat_at_work_while_its_command_runs(live, tmp_path, monkeypatch):
+    """The person switches to a model whose CLI is not there: the command left running still has its Stop."""
+    from opentrain.kernel.engines import codex
+
+    done = tmp_path / "done"
+    model = ScriptedProvider.register("switch", [
+        [{"tool": "shell", "input": {"command": f"sleep 4; touch {done}"}}], ["cooking"]])
+    chat = _Chat(live, "scripted/switch")
+    chat.say("go")
+    chat.running()
+    chat.say("one", interrupt=True)
+    _until(lambda: len(model.requests) == 2)
+    time.sleep(0.3)
+    monkeypatch.setattr(codex, "codex_path", lambda: None)
+    chat.c.request("PATCH", f"/api/session/{chat.sid}", {"model": "codex/gpt-x"})
+    chat.say("two", interrupt=True)
+    time.sleep(0.7)
+    assert chat.tool()["state"] == "running" and chat.status() == "busy"
+    chat.stop()
+    time.sleep(4)
+    assert chat.status() == "idle" and not done.exists()
