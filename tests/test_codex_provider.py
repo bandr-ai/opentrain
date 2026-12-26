@@ -46,7 +46,8 @@ def test_signed_in_reads_only_the_login_mode(tmp_path, monkeypatch):
 def _fake_codex(tmp_path, monkeypatch):
     """A stand-in for the Codex CLI: it records the prompt of each turn and answers in words. Returns the prompts so
     far, and a switch for the next turns: "ok", "fail" (a usage limit), "hang" (no output yet: the real CLI has saved
-    nothing in the thread at that point) or "work" (output, then still working)."""
+    nothing in the thread at that point), "shell" (1.5 s in its own shell first) or "work" (output, then still
+    working)."""
     import json
     import sys
 
@@ -62,6 +63,11 @@ say(type="thread.started", thread_id="th_1")
 say(type="item.completed", item={{"type": "error", "message": "a warning of the CLI"}})
 say(type="turn.started")
 if mode == "hang": time.sleep(60)
+if mode == "shell":
+    ran = {{"id": "item_1", "type": "command_execution", "command": "make"}}
+    say(type="item.started", item={{**ran, "exit_code": None, "status": "in_progress"}})
+    time.sleep(1.5)
+    say(type="item.completed", item={{**ran, "command": "echo built 42", "exit_code": 0, "status": "completed"}})
 if mode == "fail":
     say(type="turn.failed", error={{"message": "usage limit"}})
     sys.exit(1)

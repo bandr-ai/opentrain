@@ -166,7 +166,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
     postAuto({ on: true, minutes: m });
   };
 
-  const onSend = async (text: string, files: SentFile[] = []) => {
+  const onSend = async (text: string, files: SentFile[] = [], force = false) => {
     let id = sid;
     if (!id) {
       const s = await api.post<Session>("/api/session", {
@@ -179,7 +179,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
       await api.patch(`/api/session/${id}`, { model });
     }
     stick.current = true;
-    await send(id, text, commands, files);
+    await send(id, text, commands, files, force);
     reloadSessions();
   };
 
@@ -226,7 +226,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
           autoMinutes={autoMinutes} autoUntil={autoUntil} setAutoMinutes={setAutoMinutes} auto={auto}
           redirect={isBusy && state !== "waiting"} waiting={state === "waiting"}
           onStop={sid && isBusy ? () => { void stop(sid); } : undefined}
-          placeholder={state === "waiting" ? "Type your answer…" : isBusy ? "Redirect the current turn…" : sid ? "Reply…" : "what should the model get better at?"} />
+          placeholder={state === "waiting" ? "Type your answer…" : isBusy ? "Message the agent…" : sid ? "Reply…" : "what should the model get better at?"} />
       </div>
     </aside>
   );

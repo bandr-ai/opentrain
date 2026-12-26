@@ -14,6 +14,7 @@ import inspect
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -262,8 +263,10 @@ def _mismatch(value: Any, schema: Any, where: str) -> str | None:
 
 
 async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any],
-              begin: Callable[[], None] | None = None) -> ToolResult:
-    """``begin`` is called once the call is allowed, as the tool starts its work."""
+              begin: Callable[[], None] | None = None,
+              late: Callable[[asyncio.Task], None] | None = None) -> ToolResult:
+    """``begin`` is called once the call is allowed, as the tool starts its work. A tool that runs in a thread cannot
+    be stopped: when its call is cancelled, ``late`` is given the task that ends with its result."""
     args = validate(tool, args)
     if tool.binds:
         ctx.for_item = args.pop("item", None) or ctx.for_item
@@ -281,7 +284,25 @@ async def run(tool: Tool, ctx: ToolContext, args: dict[str, Any],
             result = await tool.execute(ctx, **args)
         else:
             ctx.loop = asyncio.get_running_loop()
-            result = await asyncio.to_thread(tool.execute, ctx, **args)
+            stopped = threading.Event()
+
+            def execute() -> Any:
+                if stopped.is_set():  # it was still waiting for a free thread
+                    raise ToolError("stopped before it ran")
+                return tool.execute(ctx, **args)
+
+            work = ctx.loop.create_task(asyncio.to_thread(execute))
+            try:
+                result = await asyncio.shield(work)
+            except asyncio.CancelledError:
+                stopped.set()
+
+                async def ending() -> ToolResult:
+                    return _filed(_normalize(await work, ctx, tool.max_output), ctx, call)
+
+                if late is not None:
+                    late(ctx.loop.create_task(ending()))
+                raise
     finally:
         call.ended = True
         plan.CALL.reset(token)

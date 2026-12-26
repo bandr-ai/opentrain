@@ -175,14 +175,17 @@ class Hub:
         loop.call_soon_threadsafe(lambda: loop.create_task(when_idle(), name="restart"))
 
     async def end_turns(self, timeout: float = 15.0) -> None:
-        """Cancel every chat turn still running and wait for each to record how it ended: done before the
-        project stores close, or a turn ending during shutdown writes to a closed database."""
+        """Cancel every chat turn still running, then the calls that messages left running, and wait for each to
+        record how it ended: done before the project stores close, or a turn ending during shutdown writes to a
+        closed database."""
         tasks = [t for p in self.by_state.values()
                  for t in getattr(p.services.get("runner"), "tasks", {}).values() if not t.done()]
         for t in tasks:
             t.cancel()
         if tasks:
             await asyncio.wait(tasks, timeout=timeout)
+        await asyncio.gather(*(p.services["runner"].cut_left(timeout) for p in self.by_state.values()
+                               if p.services.get("runner")))
 
     def close(self) -> None:
         for p in self.by_state.values():

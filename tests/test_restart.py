@@ -72,7 +72,8 @@ def test_a_successor_waits_for_the_home(tmp_path, monkeypatch):
 
 
 def _project(hub, tasks):
-    return SimpleNamespace(services={"runner": SimpleNamespace(tasks=tasks), "jobs": SimpleNamespace(contexts={})},
+    runner = SimpleNamespace(tasks=tasks, cut_left=lambda timeout: asyncio.sleep(0))
+    return SimpleNamespace(services={"runner": runner, "jobs": SimpleNamespace(contexts={})},
                            store=SimpleNamespace(get=lambda kind, oid: {}), directory=os.getcwd())
 
 

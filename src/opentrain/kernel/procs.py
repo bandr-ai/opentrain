@@ -141,6 +141,31 @@ def stop_group(pgid: int) -> bool:
     return not _group_alive(pgid)
 
 
+def groups(pid: int) -> set[int]:
+    """The process groups of a program started in its own session and of every command it runs, looked up by parent:
+    Codex gives each command of its shell a group of its own, which outlives Codex's."""
+    own, tree = {pid}, {pid}
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid="], capture_output=True, text=True, timeout=10).stdout
+        rows = [tuple(map(int, line.split())) for line in out.splitlines()]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        rows = []  # its own group still goes
+    found = True
+    while found:
+        found = [r for r in rows if r[1] in tree and r[0] not in tree]
+        tree |= {r[0] for r in found}
+        own |= {r[2] for r in found}
+    return own - {os.getpgrp()}
+
+
+def kill_groups(pgids: set[int]) -> None:
+    for pgid in pgids:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def sweep(state: Path, followed: Callable[[dict[str, Any]], bool]) -> dict[str, list[dict[str, Any]]]:
     """On start: every recorded process still running is either followed again by its owner (``followed(rec)``
     says it is: a command job adopted its pid) or stopped, its whole group. Returns what was done, as facts:
