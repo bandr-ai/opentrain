@@ -147,6 +147,7 @@ class CursorProvider(ClaudeCodeProvider):
         usage, finish, error = llm.Usage(), "stop", None
         billing = "subscription" if signed_in() != "api key" else "api"
         thinking: list[str] = []
+        read = False  # the model answered: until then a stopped turn may have left nothing in the chat
         try:
             assert proc.stdout is not None
             async for raw in proc.stdout:
@@ -155,6 +156,7 @@ class CursorProvider(ClaudeCodeProvider):
                 except ValueError:
                     continue
                 t = ev.get("type")
+                read = read or t in ("thinking", "assistant", "tool_call")
                 if t == "system" and ev.get("subtype") == "init":
                     billing = _billing(ev)
                     chat = ev.get("session_id") or chat
@@ -196,8 +198,8 @@ class CursorProvider(ClaudeCodeProvider):
         finally:
             runner.cli_over(turn)
             runner._flush(turn)
-            store.update("session", sid, {"metadata": {"cursor_chat": chat, "cursor_seen": sorted(seen | set(ids)),
-                                                       "billing": billing}})
+            given = {"cursor_chat": chat, "cursor_seen": sorted(seen | set(ids))} if read else {}
+            store.update("session", sid, {"metadata": {"billing": billing, **given}})
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": 0.0, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
                                                        "cache_read": usage.cache_read,

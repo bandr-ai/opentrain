@@ -492,7 +492,8 @@ async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str 
         if _stopped(ctx.project, child["id"]):
             raise  # the person's Stop stopped it too (``Runner.stop``): there is no report to follow
         try:
-            _follow(ctx, child, agent, description, item)
+            job, _ = _follow(ctx, child, agent, description, item)
+            ctx.progress(job_id=job["id"])
         except Exception:  # noqa: BLE001 - a job that cannot start must not turn the stop into a tool error
             logging.getLogger("opentrain.subagent").exception("could not follow subagent %s", child["id"])
         raise

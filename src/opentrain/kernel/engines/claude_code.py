@@ -115,9 +115,12 @@ class ClaudeCodeProvider:
                                                     stdin=asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                     limit=64 * 1024 * 1024, start_new_session=True)
-        runner.cli_started(turn, proc, self.id)
+        # it writes the turn's prompt to its session about 0.1 s after the model has it, or when told to end (2.1.353)
+        runner.cli_started(turn, proc, self.id, saves=True)
         usage, cost, billing, finish, error = llm.Usage(), 0.0, "api", "stop", None
         reported = False  # a turn stopped before Claude Code's result event reports no total
+        read = False  # the model answered: a turn stopped before that may have left nothing in the session, not even
+        # the session, so what it carried goes out again
         by_model: dict[str, dict[str, int]] = {}
         context, window = 0, None  # what the latest model call read, and the model's window
         try:
@@ -133,6 +136,7 @@ class ClaudeCodeProvider:
                     if ev.get("session_id"):
                         claude_session = ev["session_id"]
                 elif t == "stream_event":
+                    read = True
                     e = ev.get("event", {})
                     if e.get("type") == "content_block_delta":
                         d = e.get("delta", {})
@@ -174,9 +178,9 @@ class ClaudeCodeProvider:
             # (12-09 to 12-14: each turn after an interruption recorded the running total; $125 kept for $48 spent)
             total = cost if reported or not same else before
             cost = (total - before) if same and total >= before else total
-            store.update("session", sid, {"metadata": {"claude_session": claude_session,
-                                                       "claude_seen": sorted(seen | set(ids)),
-                                                       "claude_cost_total": total, "billing": billing}})
+            given = {"claude_session": claude_session, "claude_seen": sorted(seen | set(ids)),
+                     "claude_cost_total": total} if read or reported else {}
+            store.update("session", sid, {"metadata": {"billing": billing, **given}})
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
                                                        "cache_read": usage.cache_read,
