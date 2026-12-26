@@ -667,3 +667,86 @@ def test_stopping_the_server_ends_a_command_left_running(live, cli, tmp_path, en
         again.stop()
     assert len(told) == 1 and ("No result will come" in told[0]) is (ends == "cut")
     assert ("wrote it" in told[0]) is (ends == "completes")
+
+
+@pytest.fixture
+def claude(live, tmp_path, monkeypatch):
+    """A stand-in for Claude Code that keeps a session file. Its runs, in order: ``steps`` of "hear" (waits for the
+    file ``told``, a call's result, saves it and ends), "hang" and "end". It ends ``exit_s`` after a SIGTERM."""
+    import asyncio
+    import sys
+
+    home, exe, log = tmp_path / "cc", tmp_path / "bin" / "claude", tmp_path / "runs"
+
+    def chat(steps, exit_s=0.0):
+        exe.parent.mkdir()
+        exe.write_text(f"""#!{sys.executable}
+import json, os, pathlib, signal, sys, time
+signal.signal(signal.SIGTERM, lambda *_: (time.sleep({exit_s}), os._exit(143)))
+sid = sys.argv[sys.argv.index("--resume" if "--resume" in sys.argv else "--session-id") + 1]
+f = pathlib.Path({str(home)!r}, "projects", "p", sid + ".jsonl"); f.parent.mkdir(parents=True, exist_ok=True)
+def save(content):
+    with f.open("a") as h: h.write(json.dumps({{"type": "user", "message": {{"role": "user", "content": content}}}}) + "\\n")
+save(sys.argv[2])
+with open({str(log)!r}, "a") as h: h.write(json.dumps(sys.argv) + "\\n")
+step = {steps!r}[len(open({str(log)!r}).readlines()) - 1]
+told = pathlib.Path({str(tmp_path / 'told')!r})
+while step == "hang" or (step == "hear" and not told.exists()): time.sleep(0.02)
+if step == "hear": save([{{"type": "tool_result", "content": told.read_text()}}])
+print(json.dumps({{"type": "result", "subtype": "success", "total_cost_usd": 0}}), flush=True)
+""")
+        exe.chmod(0o755)
+        monkeypatch.setenv("PATH", str(exe.parent), prepend=":")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+        return _Chat(live, "claude-code/default")
+
+    def call(chat, command):
+        runner = live.hub.project(live.proj).services["runner"]
+        return asyncio.run_coroutine_threadsafe(
+            runner.external_tool_call(chat.sid, "shell", {"command": command}, "c1"), live.loop)
+
+    return chat, call, lambda: log.read_text().splitlines() if log.exists() else []
+
+
+@pytest.mark.parametrize("how", [True, "force"])
+def test_a_message_heard_before_a_reminder_is_not_sent_again(live, claude, tmp_path, monkeypatch, how):
+    """A reminder to carry on runs the CLI again in the same turn. Cut there, what an earlier run was told stays told."""
+    start, call, runs = claude
+    runner = live.hub.project(live.proj).services["runner"]
+    reminders = [True]
+    monkeypatch.setattr(runner, "_nudge", lambda turn: bool(reminders) and reminders.pop())
+    chat = start(["hear", "hang", "end"])
+    chat.say("go")
+    _until(runs)
+    answer = call(chat, "sleep 20")
+    chat.running()
+    chat.say("ALPHA", interrupt=True)
+    (tmp_path / "told").write_text(answer.result(5).output)
+    _until(lambda: len(runs()) == 2)
+    time.sleep(0.3)
+    chat.say("BETA", interrupt=how)
+    _until(lambda: len(runs()) == 3)
+    chat.stop()
+    assert "BETA" in runs()[2] and "ALPHA" not in runs()[2]
+
+
+@pytest.mark.parametrize("exit_s", [0.4, 60])
+@pytest.mark.parametrize("first", ["stop", "force"])
+def test_a_message_sent_while_a_stop_is_under_way_does_not_save_the_command(claude, tmp_path, first, exit_s):
+    """The CLI takes a moment to end; the command it called still counts as running then."""
+    start, call, runs = claude
+    done = tmp_path / "done"
+    chat = start(["hang", "end", "end", "end"], exit_s)
+    chat.say("go")
+    _until(runs)
+    call(chat, f"sleep 4; touch {done}")
+    chat.running()
+    stop = threading.Thread(target=chat.stop if first == "stop" else lambda: chat.say("X", interrupt="force"))
+    stop.start()
+    time.sleep(0.2)
+    chat.say("BETA", interrupt=True)
+    stop.join()
+    _until(lambda: any("BETA" in r for r in runs()))
+    assert first == "stop" or any('X' in json.loads(r)[2].splitlines() for r in runs())
+    time.sleep(4)
+    assert not done.exists() and chat.tool()["state"] == "error" and chat.status() == "idle"

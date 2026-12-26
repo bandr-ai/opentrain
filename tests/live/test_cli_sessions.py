@@ -173,3 +173,42 @@ def test_a_commands_result(chat, gap, slow, how):
     _until(lambda: RESULT in _Api.seen[-1], 30)
     time.sleep(gap)
     assert _next(chat, how).count(RESULT) == 1
+
+
+@HOW
+@pytest.mark.parametrize("gap", [0.5, 1.5])
+def test_a_message_heard_before_a_reminder(chat, gap, how):
+    """The call ends, OpenTrain reminds the agent to carry on (the same turn, a new CLI run), and that run is cut."""
+    chat.sid = chat.c.post("/api/session", {
+        "model": chat.c.get(f"/api/session/{chat.sid}")["model"], "agent": "train",
+        "metadata": {"autonomous": True, "auto_minutes": 60, "auto_until": time.time() + 3600}})["id"]
+    _Api.shell = "sleep 2; echo built 42"
+    chat.say("go")
+    _until(lambda: chat.tool() and chat.tool()["state"] == "running", 30)
+    time.sleep(0.5)
+    chat.say("ALPHA start", interrupt=True)
+    _until(lambda: "ALPHA" in _Api.seen[-1], 30)
+    n = len(_Api.seen)
+    _until(lambda: len(_Api.seen) > n, 30)
+    time.sleep(gap)
+    said = _next(chat, how)
+    chat.stop()
+    assert said.count("ALPHA start") == 1
+
+
+@pytest.mark.parametrize("gap", [0, 0.02, 0.05, 0.1])
+@pytest.mark.parametrize("first", ["stop", "force"])
+def test_a_message_right_after_a_stop(chat, tmp_path, first, gap):
+    done = tmp_path / "done"
+    _Api.shell = f"sleep 5; touch {done}; echo built 42"
+    chat.say("go")
+    _until(lambda: chat.tool() and chat.tool()["state"] == "running", 30)
+    time.sleep(0.5)
+    stop = threading.Thread(target=chat.stop if first == "stop" else lambda: chat.say("X", interrupt="force"))
+    stop.start()
+    time.sleep(gap)
+    chat.say("BETA", interrupt=True)
+    stop.join()
+    _until(lambda: any("BETA" in s for s in _Api.seen), 5)
+    time.sleep(5)
+    assert not done.exists()
