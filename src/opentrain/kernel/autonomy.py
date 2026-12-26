@@ -44,14 +44,19 @@ NUDGE = ("Autonomous mode is on: nobody will answer or approve, so do not wait f
 SYSTEM = ("# Autonomous mode\n"
           "The person turned on autonomous mode for this chat: they will not approve, answer or click anything. "
           "Your plan is approved when you set it, steps you propose are approved, and questions take your "
-          "recommended answer at once. So decide as they would want: pick the recipe most likely to meet the "
-          "goal, check results, keep to any limit they gave, and carry the work through "
+          "recommended answer at once. Turning it on is their go-ahead for paid steps too, also where they "
+          "earlier asked you to wait for their OK (\"ask me before GPUs\"): that wait is over. Limits they set "
+          "on the work itself (a spend cap, how many GPUs at once, what not to touch) still hold. So decide as "
+          "they would want: pick the recipe most likely to meet the goal, check results, keep to those limits, "
+          "and carry the work through "
           "to the end (shipped, with the result checked) without stopping to ask. Say what you decided as you go.")
 OFF = ("# Autonomous mode\n"
        "Autonomous mode is off for this chat: any autonomous-mode instructions given earlier do not apply. "
        "Plans, steps that spend and questions wait for the person.")
-TURNED_ON = ("Autonomous mode is now on for this chat: the person will not approve or answer anything. Carry on "
-             "with the work, make each call yourself, and finish it.")
+TURNED_ON = ("Autonomous mode is now on for this chat: the person will not approve or answer anything. This is "
+             "their go-ahead for paid steps, also where they earlier asked you to wait for their OK. Limits they set "
+             "(a spend cap, how many GPUs at once, what not to touch) still hold. Carry on with the work, make each call yourself, and "
+             "finish it.")
 
 KEEP_GOING = ("The run goes on until OpenTrain stops it.")
 TIMED = ("The person gave this run {limit}, counted from its start. OpenTrain stops it when that is up and keeps "
