@@ -18,6 +18,7 @@ import asyncio
 import json
 import os
 import shutil
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
@@ -86,6 +87,17 @@ class CodexProvider(ClaudeCodeProvider):
         argv.append(prompt if not prompt.startswith("-") else " " + prompt)
         return wrap(argv)
 
+    def _record(self, session: str) -> Path | None:
+        home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+        return next(Path(home, "sessions").glob(f"*/*/*/rollout-*-{session}.jsonl"), None)
+
+    @staticmethod
+    def _heard(entry: dict[str, Any]) -> Any:
+        p = entry.get("payload") or {}
+        if entry.get("type") != "response_item":
+            return None
+        return p.get("content") if p.get("role") == "user" else p.get("output")
+
     async def run_turn(self, runner: Runner, turn: Turn, agent: Any, ref: str) -> None:
         store, sid = runner.store, turn.session_id
         session = runner.project.session(sid)
@@ -93,7 +105,9 @@ class CodexProvider(ClaudeCodeProvider):
         thread = meta.get("codex_thread")
         seen = set(meta.get("codex_seen") or [])
         prompt, ids = self._prompt(runner, sid, seen)
-        prompt = f"{prompt}\n\n<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
+        ending = f"<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
+        prompt = f"{prompt}\n\n{ending}"
+        since = self._size(thread)
         tail = system_tail(runner.project, sid)
         if not thread:  # Codex has no system-prompt flag: the agent's instructions open the first turn
             prompt = f"{system_prompt(runner.project, agent, [INIT_NOTE], sid)}\n\n---\n\n{prompt}"
@@ -117,9 +131,7 @@ class CodexProvider(ClaudeCodeProvider):
                                                     start_new_session=True)
         runner.cli_started(turn, proc, self.id)
         usage, finish, error = llm.Usage(), "stop", None
-        # Codex saves a turn's prompt in the thread only around the model's first output: a turn stopped before that
-        # (``turn.started`` included) leaves nothing there, not even a thread to resume, so what it carried goes out again
-        read = False
+        read = reported = False  # the model answered; the turn ended by itself
         billing = "subscription" if signed_in() == "chatgpt" else "api"
         try:
             assert proc.stdout is not None
@@ -130,7 +142,8 @@ class CodexProvider(ClaudeCodeProvider):
                     continue
                 t = ev.get("type")
                 item = ev.get("item") or {}
-                if t == "turn.completed" or (item and item.get("type") != "error"):  # an error item is a CLI warning
+                reported = reported or t == "turn.completed"
+                if reported or (item and item.get("type") != "error"):  # an error item is a CLI warning
                     read = True
                 if t == "thread.started" and ev.get("thread_id"):
                     thread = ev["thread_id"]
@@ -160,9 +173,10 @@ class CodexProvider(ClaudeCodeProvider):
                 err = (await proc.stderr.read()).decode(errors="replace")[-2000:] if proc.stderr else ""
                 finish, error = "error", f"codex exited with {proc.returncode}: {err.strip() or 'no output'}"
         finally:
-            runner.cli_over(turn)
+            await runner.cli_over(turn)
             runner._flush(turn)
-            given = {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)), "codex_tail": tail} if read else {}
+            given = {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)), "codex_tail": tail} if \
+                reported or self._delivered(runner, turn, thread, since, ending, read) else {}
             store.update("session", sid, {"metadata": {"billing": billing, **given}})
         cost = turn_cost(self.model, usage, billing)
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,

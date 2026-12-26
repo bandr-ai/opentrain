@@ -20,8 +20,11 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import time
+from contextlib import closing
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
@@ -122,6 +125,27 @@ class CursorProvider(ClaudeCodeProvider):
         argv.append(prompt if not prompt.startswith("-") else " " + prompt)
         return wrap(argv)
 
+    @staticmethod
+    def _root(chat: str | None) -> str | None:
+        """Where the chat stands in Cursor's own store: what it resumes from, which moves on when a step of a turn is
+        saved, its prompt included ("" before the first). Neither its first thinking nor its first text says that it
+        did (seen lost at both). None without the store."""
+        home = os.environ.get("CURSOR_CONFIG_DIR") or (
+            os.path.join(os.environ["XDG_CONFIG_HOME"], "cursor") if os.environ.get("XDG_CONFIG_HOME")
+            else os.path.expanduser("~/.cursor"))
+        f = next(Path(home, "chats").glob(f"*/{chat}/store.db"), None) if chat else None
+        if f is None:
+            return None
+        try:
+            with closing(sqlite3.connect(f"{f.as_uri()}?mode=ro", uri=True, timeout=1)) as db:
+                for (value,) in db.execute("select value from meta"):
+                    meta = json.loads(bytes.fromhex(value))
+                    if "latestRootBlobId" in meta:
+                        return meta["latestRootBlobId"] or ""
+        except (sqlite3.Error, ValueError, TypeError):
+            pass
+        return None
+
     async def run_turn(self, runner: Runner, turn: Turn, agent: Any, ref: str) -> None:
         store, sid = runner.store, turn.session_id
         session = runner.project.session(sid)
@@ -147,7 +171,8 @@ class CursorProvider(ClaudeCodeProvider):
         usage, finish, error = llm.Usage(), "stop", None
         billing = "subscription" if signed_in() != "api key" else "api"
         thinking: list[str] = []
-        read = False  # the model answered: until then a stopped turn may have left nothing in the chat
+        read = reported = False  # the model answered; the turn ended by itself
+        root = self._root(chat)
         try:
             assert proc.stdout is not None
             async for raw in proc.stdout:
@@ -185,6 +210,7 @@ class CursorProvider(ClaudeCodeProvider):
                         what = args.get("command") or args.get("path") or ""
                         runner._reason(turn, f"{name.removesuffix('ToolCall')}: `{str(what)[:300]}`")
                 elif t == "result":
+                    reported = True
                     u = ev.get("usage") or {}
                     usage = llm.Usage(input=u.get("inputTokens", 0) or 0, output=u.get("outputTokens", 0) or 0,
                                       cache_read=u.get("cacheReadTokens", 0) or 0,
@@ -196,9 +222,11 @@ class CursorProvider(ClaudeCodeProvider):
                 err = (await proc.stderr.read()).decode(errors="replace")[-2000:] if proc.stderr else ""
                 finish, error = "error", f"cursor-agent exited with {proc.returncode}: {err.strip() or 'no output'}"
         finally:
-            runner.cli_over(turn)
+            await runner.cli_over(turn)
             runner._flush(turn)
-            given = {"cursor_chat": chat, "cursor_seen": sorted(seen | set(ids))} if read else {}
+            now = None if reported else self._root(chat)
+            kept = reported or (read if now is None else now != (root or ""))
+            given = {"cursor_chat": chat, "cursor_seen": sorted(seen | set(ids))} if kept else {}
             store.update("session", sid, {"metadata": {"billing": billing, **given}})
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": 0.0, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
