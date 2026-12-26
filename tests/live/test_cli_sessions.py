@@ -209,6 +209,9 @@ def test_a_message_right_after_a_stop(chat, tmp_path, first, gap):
     time.sleep(gap)
     chat.say("BETA", interrupt=True)
     stop.join()
-    _until(lambda: any("BETA" in s for s in _Api.seen), 5)
     time.sleep(5)
     assert not done.exists()
+    # at 0 the server may take BETA first, and the Stop then stops it: it goes out with the next message
+    chat.say("GAMMA")
+    _until(lambda: "GAMMA" in _Api.seen[-1], 30)
+    assert _Api.seen[-1].count("BETA") == 1

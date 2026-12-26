@@ -267,6 +267,7 @@ class Runner:
         self.left: dict[str, dict[asyncio.Task, dict[str, Any]]] = {}  # calls the person wrote over, still running: their parts
         self.ending: dict[str, asyncio.Task] = {}  # stopped calls whose thread still runs, by part: they end with its result
         self.woken: dict[str, asyncio.Event] = {}  # chats that wait only for such a call: set when something else comes
+        self.stops: dict[str, asyncio.Lock] = {}  # by chat: held while its turn is being ended
         self.repeats = Repeats(self.store, stopping=self._server_stopping)
         cut = self._settle_crashed()
         self.resumed: Any = None  # the restart's leftovers being taken up (a concurrent future)
@@ -901,14 +902,24 @@ class Runner:
     async def make_way(self, sid: str, how: bool | str | None) -> None:
         """Before a message of the person is delivered. ``how``: False or None stops nothing; True replaces the
         reply being written, and never stops a tool call or takes back an open question (the message answers it);
-        "force" stops the turn and every call it runs."""
+        "force" stops the turn and every call it runs. Whatever it is, a Stop under way ends first: until then the
+        calls it is ending look like calls to leave running."""
+        async with self._stopping(sid):
+            pass
         if how == "force":
             await self.interrupt(sid)
         elif how is True and not self._waiting_on_person(sid) and not self.calling(sid):
             await self.interrupt(sid, keep_left=True)
 
+    def _stopping(self, sid: str) -> asyncio.Lock:
+        return self.stops.setdefault(sid, asyncio.Lock())
+
     async def interrupt(self, sid: str, keep_left: bool = False) -> bool:
         """Stop the turn and the calls it runs. ``keep_left``: not those left running by an earlier message."""
+        async with self._stopping(sid):
+            return await self._interrupt(sid, keep_left)
+
+    async def _interrupt(self, sid: str, keep_left: bool = False) -> bool:
         ended = False if keep_left else await self._end_left(sid)
         t = self.tasks.get(sid)
         if not t or t.done():
@@ -920,6 +931,8 @@ class Runner:
             await t
         except (asyncio.CancelledError, Exception):  # noqa: BLE001 - cleanup of a cancelled turn: nothing left to report
             pass
+        if not keep_left:  # a message that came just before may have left a call running since
+            await self._end_left(sid)
         return True
 
     def cli_started(self, turn: Turn, proc: Any, what: str, saves: bool = False) -> None:
@@ -1074,14 +1087,15 @@ class Runner:
         followed = [j for j in active if j.get("kind") == "subagent"]
         for j in followed:
             jobs.cancel(j["id"], quiet=True)
-        # the inline ones first: then the turn's cancelled call finds its subagent idle and starts no job for it
-        left = self.left.pop(sid, None)  # taken over: a subagent's end is no longer news that wakes this chat
-        inline = [c["id"] for c in self.store.find("session", parent_id=sid) if self.busy(c["id"])
-                  and c["id"] not in {j.get("subagent_session") for j in followed}]
-        for child in inline:
-            await self.interrupt(child)
-        ended_left = await self._end_left(sid, left)
-        interrupted = await self.interrupt(sid) or ended_left
+        async with self._stopping(sid):
+            # the inline ones first: then the turn's cancelled call finds its subagent idle and starts no job for it
+            left = self.left.pop(sid, None)  # taken over: a subagent's end is no longer news that wakes this chat
+            inline = [c["id"] for c in self.store.find("session", parent_id=sid) if self.busy(c["id"])
+                      and c["id"] not in {j.get("subagent_session") for j in followed}]
+            for child in inline:
+                await self.interrupt(child)
+            ended_left = await self._end_left(sid, left)
+            interrupted = await self._interrupt(sid) or ended_left
         if followed:  # delivered, not queued: it waits for the next turn and wakes no one
             names = ", ".join(f"{j.get('title') or j['id']} ({j['id']})" for j in followed)
             self._deliver([self.store.create("inbox", {
@@ -1320,6 +1334,7 @@ class Runner:
                 # an engine that runs its own loop (Claude Code, Codex) can stop mid-plan the same way: the
                 # reminder goes in as a new message and the engine's session resumes to read it
                 while self._nudge(turn):
+                    turn.handed.clear()  # the run that was told them has ended, and settled whether it kept them
                     await provider.run_turn(self, turn, agent, ref)
             finally:
                 self._end_calls(turn)

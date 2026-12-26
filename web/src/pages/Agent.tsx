@@ -226,7 +226,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
           autoMinutes={autoMinutes} autoUntil={autoUntil} setAutoMinutes={setAutoMinutes} auto={auto}
           redirect={isBusy && state !== "waiting"} waiting={state === "waiting"}
           onStop={sid && isBusy ? () => { void stop(sid); } : undefined}
-          placeholder={state === "waiting" ? "Type your answer…" : isBusy ? "Redirect the current turn…" : sid ? "Reply…" : "what should the model get better at?"} />
+          placeholder={state === "waiting" ? "Type your answer…" : isBusy ? "Message the agent…" : sid ? "Reply…" : "what should the model get better at?"} />
       </div>
     </aside>
   );
