@@ -8,6 +8,7 @@
 On 24-26 Dec 2026 every chat message killed the running command: 20 tool calls in three live runs."""
 
 import json
+import subprocess
 import time
 
 import pytest
@@ -369,6 +370,7 @@ def test_subagents_left_running_go_on_after_a_forced_message_and_end_with_a_stop
         assert any(jobs[0]["id"] in t for t in chat.texts("synthetic"))
         assert not any("No result will come" in t for t in chat.texts("synthetic"))
         live.hub.project(live.proj).services["jobs"].cancel(jobs[0]["id"], quiet=True)
+        _until(lambda: not kids())
     else:
         assert (len(model.requests), chat.status(), kids(), jobs) == (2, "idle", [], [])  # nothing woke the chat
 
@@ -464,3 +466,42 @@ def test_a_failed_turn_leaves_the_chat_at_work_while_its_command_runs(live, tmp_
     chat.stop()
     time.sleep(4)
     assert chat.status() == "idle" and not done.exists()
+
+
+@pytest.mark.parametrize("on_term", ["saves", "hangs"])
+def test_a_replaced_claude_code_saves_what_it_read(live, tmp_path, monkeypatch, on_term):
+    """Claude Code writes a turn's prompt to its session file about 0.1 s after the model has it (2.1.353): killed
+    before that it loses it, told to end (SIGTERM) it saves it first. One that does not end is killed."""
+    import sys
+
+    log, exe = tmp_path / "log", tmp_path / "bin" / "claude"
+    exe.parent.mkdir()
+    exe.write_text(f"""#!{sys.executable}
+import json, os, signal, sys, time
+def note(what):
+    with open({str(log)!r}, "a") as f: f.write(what + "\\n")
+def ended(*_):
+    note("saved")
+    if {on_term == "saves"}: os._exit(143)
+signal.signal(signal.SIGTERM, ended)
+if "BETA" in str(sys.argv): note("next"); sys.exit()
+print(json.dumps({{"type": "stream_event", "event": {{}}}}), flush=True)
+note(f"pid {{os.getpid()}}")
+while True: time.sleep(1)
+""")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(exe.parent), prepend=":")
+    monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
+    chat = _Chat(live, "claude-code/default")
+
+    def lines():
+        return log.read_text().splitlines() if log.exists() else []
+
+    chat.say("ALPHA")
+    _until(lines)
+    time.sleep(0.3)
+    chat.say("BETA", interrupt=True)
+    _until(lambda: "next" in lines())
+    assert "saved" in lines()
+    pid = lines()[0].split()[1]
+    _until(lambda: subprocess.run(["ps", "-p", pid], capture_output=True).returncode)
