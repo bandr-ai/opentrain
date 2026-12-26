@@ -409,3 +409,20 @@ def test_turning_the_mode_off_before_the_agent_reads_on_drops_it(live):
     c.post(f"/api/session/{s['id']}/autonomous", {"on": False})
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
     assert not _told(c, s["id"])
+
+
+def test_the_go_ahead_runs_a_turn_even_after_many_turns_without_the_person(live):
+    """A chat on job updates gathers turns the person did not start; the queued go-ahead must not hit that limit."""
+    import time
+
+    from opentrain.kernel.idle import IDLE_TURNS
+
+    c, s = _session(live, "a-idle", [])
+    prov = ScriptedProvider.register("a-idle", [["I wait for your OK before GPUs."]] * 10, delay=1.0)
+    p = live.hub.project(live.proj)
+    p.store.update("session", s["id"], {"metadata": {"idle_turns": IDLE_TURNS - 1}})
+    p.services["runner"].prompt(s["id"], "Job j1 is at step 40 of 100.", delivery="queue", synthetic=True)
+    time.sleep(0.3)
+    c.post(f"/api/session/{s['id']}/autonomous", {"on": True})
+    c.post(f"/api/session/{s['id']}/wait", {"timeout": 20})
+    assert len(_told(c, s["id"])) == 1 and len(prov.requests) == 2

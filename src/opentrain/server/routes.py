@@ -612,6 +612,7 @@ async def session_autonomous(request: web.Request):
             if i["status"] == "pending" and i.get("text") == autonomy.TURNED_ON:
                 p.store.update("inbox", i["id"], {"status": "dropped"})
     elif not was and runner.busy(sid):  # an agent at work is told too: it reads it when this turn ends
+        p.store.update("session", sid, {"metadata": {"idle_turns": 0}})  # the click, not a stalled run: its turn runs
         runner.prompt(sid, autonomy.TURNED_ON, delivery="queue", synthetic=True, hidden=True, said="")
     timed = on and bool(kw.get("minutes")) and bool(p.store.find("message", session_id=sid, limit=1))
     if on and not runner.busy(sid) and (any(out["settled"].values()) or timed

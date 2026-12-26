@@ -55,7 +55,7 @@ OFF = ("# Autonomous mode\n"
        "Plans, steps that spend and questions wait for the person.")
 TURNED_ON = ("Autonomous mode is now on for this chat: the person will not approve or answer anything. This is "
              "their go-ahead for paid steps, also where they earlier asked you to wait for their OK. Limits they set "
-             "(a spend cap, how many GPUs at once) still hold. Carry on with the work, make each call yourself, and "
+             "(a spend cap, how many GPUs at once, what not to touch) still hold. Carry on with the work, make each call yourself, and "
              "finish it.")
 
 KEEP_GOING = ("The run goes on until OpenTrain stops it.")
