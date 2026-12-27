@@ -304,7 +304,10 @@ def list_all(state: Path) -> list[dict[str, Any]]:
     out = []
     root = _root(state)
     for d in root.iterdir() if root.is_dir() else []:
-        a = latest(state, d.name)
+        try:
+            a = latest(state, d.name)
+        except (OSError, ValueError):
+            continue  # a page that cannot be read (cut short, half written) is left out, the others listed
         if a:
             out.append({k: a.get(k) for k in ("id", "kind", "title", "summary", "version", "created", "source",
                                                "links", "session_id", "tab")} | {"decision": a.get("decision")})

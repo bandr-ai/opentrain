@@ -1,10 +1,11 @@
 import { PlanView } from "./Plan";
 import { JobDetail } from "./Jobs";
 import { MouseEvent, Ref, useEffect, useRef, useState } from "react";
-import { api, ApiError, withDir } from "../api";
+import { api, apiAt, ApiError, withDir } from "../api";
 import { useResource } from "../useResource";
 import { ago, Empty, money, toast, toastError } from "../ui";
-import { go, PLAN_PAGES, useApp } from "../App";
+import { PLAN_PAGES, useApp } from "../App";
+import { go, stillHere } from "../place";
 import { RecipeVersionBadge, RecipeVersionBar } from "./RecipeVersions";
 
 // Artifacts: the pages that lead the work. Each one shows evidence for one step; a few ask the one
@@ -50,7 +51,8 @@ const PLAN_NOTE = "Plans are approved in the chat's Live view, step by step.";
  *  version on screen: if the page changed since, the server refuses (409) instead of deciding the new one blind. */
 async function decideArtifact(id: string, option: string, note: string, sid: string | null,
   version?: number): Promise<Artifact> {
-  const a = await api.post<Artifact>(`/api/artifacts/${encodeURIComponent(id)}/decide`,
+  const here = apiAt();
+  const a = await here.post<Artifact>(`/api/artifacts/${encodeURIComponent(id)}/decide`,
     { option, note, ...(version ? { version } : {}) });
   const d = a.decision;
   const go = d?.approves && option === d.options[0]
@@ -58,7 +60,7 @@ async function decideArtifact(id: string, option: string, note: string, sid: str
     : "";
   if (sid) {
     const said = option ? `${option}.${note ? ` ${note}` : ""}` : `They answered in their own words instead of picking an option: ${note}`;
-    await api.post(`/api/session/${sid}/prompt`, {
+    await here.post(`/api/session/${sid}/prompt`, {
       text: `${d?.question} ${said}${go} (decided on ${a.title}, #/a/${a.id})`, decided: true, said: option ? said : note,
     }).catch(() => toast("Decision saved; the agent will see it next time it looks."));
   }
@@ -275,7 +277,8 @@ function ArtifactList() {
 
   const makeCard = async () => {
     setBusy(true);
-    try { const a = await api.post<Artifact>("/api/artifacts/data-card"); go("a", a.id); }
+    const still = stillHere();
+    try { const a = await api.post<Artifact>("/api/artifacts/data-card"); if (still()) go("a", a.id); }
     catch (e) { toastError(e); } finally { setBusy(false); }
   };
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import time
 
+from harness import NO_GRAPH
+
 
 def _call(c, sid, tool, **inp):
     return c.post("/api/outside/call", {"name": tool, "input": inp, "session_id": sid})
@@ -16,7 +18,7 @@ def _job(r):
 
 
 def _paid(c, sid, title, command="sleep 60", **more):
-    return _call(c, sid, "job_command", title=title, command=command, cost_usd=1.0, expected_minutes=1, **more)
+    return _call(c, sid, "job_command", view=NO_GRAPH, title=title, command=command, cost_usd=1.0, expected_minutes=1, **more)
 
 
 def _states(c, sid):
@@ -51,7 +53,7 @@ def test_jobs_stopped_and_started_again_are_right_on_the_plan(live):
     r = _call(c, sid, "plan_file", job=job, step="s1")
     assert "which is now running" in r["output"], r["output"]
     assert _states(c, sid) == ({"s1": "running", "s2": "ready"}, [])
-    free = _call(c, sid, "job_command", title="install packages", command="sleep 62")
+    free = _call(c, sid, "job_command", view=NO_GRAPH, title="install packages", command="sleep 62")
     assert "plan file" not in free["output"]  # free work nobody named is no step's: shown beside them, not asked for
     assert _states(c, sid)[1] == ["install packages"]
     for j in (job, _job(free)):

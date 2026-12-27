@@ -75,14 +75,25 @@ def fingerprint(command: str, cwd: Path) -> str:
 def call_fingerprint(project: Any, extra: str | None = None) -> str | None:
     """What the tool call now running gives a job as its input: the tool, every argument it was called with, and
     the content of every file an argument names (``fingerprint``, under the project's folder), plus ``extra`` (what
-    a call site adds, such as a command's files under its own workdir). ``extra`` outside a tool call."""
+    a call site adds, such as a command's files under its own workdir). ``extra`` outside a tool call. A ``view``
+    (the graphs drawn for the person, also on a ladder's steps) is left out: it changes what is shown, not what
+    runs, so rewording it does not get a job that failed the same way twice started again (``_refuse_repeat``)."""
     from opentrain.kernel.plan import CALL
 
     call = CALL.get()
     if call is None or not call.tool:
         return extra
     cwd = Path(project.directory)
-    h = hashlib.sha256(json.dumps({"tool": call.tool, "args": call.args}, sort_keys=True, default=str).encode())
+
+    def runs(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: runs(x) for k, x in v.items() if k != "view"}
+        if isinstance(v, (list, tuple)):
+            return [runs(x) for x in v]
+        return v
+
+    args = runs(call.args)
+    h = hashlib.sha256(json.dumps({"tool": call.tool, "args": args}, sort_keys=True, default=str).encode())
 
     def files(v: Any) -> None:
         if isinstance(v, str) and len(v) < 20_000:  # a path, a command, a script line: not a pasted body
@@ -94,7 +105,7 @@ def call_fingerprint(project: Any, extra: str | None = None) -> str | None:
             for x in v:
                 files(x)
 
-    files(call.args)
+    files(args)
     h.update((extra or "").encode())
     return h.hexdigest()[:16]
 
@@ -221,7 +232,7 @@ class JobContext:
     def metrics(self, values: dict[str, float]) -> None:
         """Numbers the work reports (``OPENTRAIN_METRIC name=value`` lines): one series each. ``step``, ``epoch``,
         ``round`` and ``candidate`` say where the run is (an x axis) rather than being charted themselves."""
-        from opentrain.kernel.charts import AXIS_KEYS, point, recommend, where
+        from opentrain.kernel.charts import AXIS_KEYS, keep, point, recommend, where
 
         j = self.jobs.store.get("job", self.job_id) or {}
         series = {k: list(v) for k, v in (j.get("series") or {}).items()}
@@ -229,8 +240,7 @@ class JobContext:
         for name, value in values.items():
             if name in AXIS_KEYS:
                 continue
-            pts = series.get(name) or []
-            series[name] = (pts + [point(j.get("progress"), value, at)])[-200:]
+            series[name] = keep(series.get(name) or [], point(j.get("progress"), value, at))
         self.jobs.store.update("job", self.job_id, {"series": series,
                                                     "charts_auto": recommend({**j, "series": series})})
 
@@ -763,21 +773,25 @@ class Jobs:
         st = srv.t_train_status(j["backend_job"])
         patch: dict[str, Any] = {"progress": st.get("progress"), "detail": st.get("detail") or "",
                                  "cost_usd": st.get("cost_usd", 0.0)}
-        from opentrain.kernel.charts import AXIS_KEYS, point, where
+        from opentrain.kernel import rows
+        from opentrain.kernel.charts import AXIS_KEYS, keep, point, where
 
+        row: dict[str, Any] = {}  # what this reading says that the last one did not
         now = _now()
         at = where(j, st.get("detail") or "", st.get("metrics"), now)  # step, epoch, round, seconds in: x axes
-        if isinstance(st.get("loss"), (int, float)):  # a curve for clients: (progress, loss, at), ≤200 points
+        if isinstance(st.get("loss"), (int, float)):  # a curve for clients: (progress, loss, at)
             curve = list(j.get("curve") or [])
             pt = point(st.get("progress"), st["loss"], at)
             if not curve or curve[-1][:2] != pt[:2]:
-                curve = (curve + [pt])[-200:]
+                curve = keep(curve, pt)
+                row["loss"] = st["loss"]
             patch.update(loss=st["loss"], curve=curve)
         if isinstance(st.get("reward"), (int, float)):  # RL-style methods: (progress, mean reward, at)
             rc = list(j.get("reward_curve") or [])
             pt = point(st.get("progress"), st["reward"], at)
             if not rc or rc[-1][:2] != pt[:2]:
-                rc = (rc + [pt])[-200:]
+                rc = keep(rc, pt)
+                row["reward"] = st["reward"]
             patch.update(reward=st["reward"], reward_curve=rc)
         if st.get("metrics"):  # every other number the method reports: one series per name
             series = {k: list(v) for k, v in (j.get("series") or {}).items()}
@@ -786,12 +800,16 @@ class Jobs:
                     continue
                 pts = series.get(name) or []
                 if not pts or pts[-1][1] != value:  # a number measured now and then (val_loss) is drawn once
-                    series[name] = (pts + [point(st.get("progress"), value, at)])[-200:]
+                    series[name] = keep(pts, point(st.get("progress"), value, at))
+                    row[name] = value
             patch["series"] = series
         if patch.get("curve") or patch.get("reward_curve") or patch.get("series"):
             from opentrain.kernel.charts import recommend
 
-            patch["charts_auto"] = recommend({**j, **patch})  # what to show unless the agent chose (job_charts)
+            patch["charts_auto"] = recommend({**j, **patch})  # what to show until the agent draws its own (job_charts)
+        if row:
+            rows.append(self.dir, job_id, {**{k: v for k, v in at.items() if k != "t"}, **row},
+                        began=(j.get("time") or {}).get("started"), at=now)
         clock = track_steps(j, st.get("detail") or "", now)
         if clock:
             patch["steps_seen"] = clock
@@ -1017,7 +1035,7 @@ class Jobs:
         # that it ended is the news; every other part is a help, and one that cannot be written is left out
         lines = [f"Job {job_id} ({j.get('kind')}: {j.get('title')}) {j['state']}."]
         for part in (self._error_lines, self._measured_lines, lambda _: [summary] if summary else [],
-                     self._weights_lines, self._spent_lines, self._cost_lines):
+                     self._weights_lines, self._spent_lines, self._cost_lines, self._graph_lines):
             try:
                 lines += part(j)
             except Exception:  # noqa: BLE001
@@ -1084,6 +1102,23 @@ class Jobs:
             said.append(f"Its plan step has now cost ${total:.2f} over {step['plan_runs']} runs, more than the ${est:.2f} "
                         "the person approved for it: tell them.")
         return said
+
+    def _graph_lines(self, j: dict[str, Any]) -> list[str]:
+        graphs = self._graphs(j) if j["state"] in TERMINAL else None
+        return [graphs] if graphs else []
+
+    def _graphs(self, j: dict[str, Any]) -> str | None:
+        """An ended job's graphs for the agent to look at, and how the next run can be drawn with this one."""
+        try:
+            from opentrain.kernel.views import look
+
+            text = look(self.project, j, "Its graphs at the end:")
+        except Exception:  # noqa: BLE001 - the job's news goes out either way
+            log.warning("could not draw the graphs of %s", j.get("id"), exc_info=True)
+            return None
+        if text and j["state"] != "succeeded":
+            text += f" In a rerun's view, jobs: [\"{j['id']}\"] draws these rows with the new ones."
+        return text
 
     def _cost_lines(self, j: dict[str, Any]) -> list[str]:
         """What the work measured to cost and what is left buys (``costs.job_lines``), at most once among the job

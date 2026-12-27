@@ -2,8 +2,9 @@ import { availableName } from "./names";
 import { useResource } from "../useResource";
 import { fillComposer } from "./Composer";
 import { useEffect, useState } from "react";
-import { api, DatasetSummary, EvalSummary, Row } from "../api";
-import { go, useApp } from "../App";
+import { api, apiAt, DatasetSummary, EvalSummary, Row } from "../api";
+import { useApp } from "../App";
+import { go, stillHere } from "../place";
 import { ago, Empty, Icon, Modal, pct, toast, toastError, useAsync } from "../ui";
 import { RunEvalModal } from "./Evals";
 import { ModelPicker } from "./ModelPicker";
@@ -58,6 +59,7 @@ export function NewDataset({ allowAgent = true, onClose, onCreated, initialName,
 
   const submit = async () => {
     setBusy(true);
+    const here = apiAt(), still = stillHere();
     try {
       if (tab === "agent") {
         fillComposer(`Build a dataset named "${name}" for this, writing varied, realistic examples with reference answers (start with about 40, ask me if anything is unclear), then propose how answers should be graded and set it:\n\n${goal}`, true);
@@ -68,16 +70,16 @@ export function NewDataset({ allowAgent = true, onClose, onCreated, initialName,
       const keys = { input_key: inputKey || undefined, output_key: outputKey || undefined, description: description || undefined };
       if (tab === "file" && file) {
         if (file.size > 30 * 1024 * 1024) throw new Error("files up to 30 MB in the browser; for bigger ones ask the agent to import the path");
-        r = await api.post(`/api/dataset/${name}/upload`, { filename: file.name, content: await file.text(), ...keys });
+        r = await here.post(`/api/dataset/${name}/upload`, { filename: file.name, content: await file.text(), ...keys });
       } else {
-        r = await api.post(`/api/dataset/${name}/hf`, { hf: hf.trim(), split: split || undefined, config: config || undefined, limit: Number(limit) || 2000, ...keys });
+        r = await here.post(`/api/dataset/${name}/hf`, { hf: hf.trim(), split: split || undefined, config: config || undefined, limit: Number(limit) || 2000, ...keys });
       }
       const notes = [r.duplicates ? `${r.duplicates} duplicates skipped` : "", r.skipped ? `${r.skipped} unreadable rows skipped (${r.errors?.[0] ?? ""})` : "",
         r.limited_to ? `read the first ${r.limited_to.toLocaleString()} rows only (the most one import reads; ask the agent to import more)` : ""].filter(Boolean).join("; ");
       toast(`${r.added_train} training and ${r.added_heldout} held-out rows added${notes ? `. ${notes}` : ""}`);
       reloadStatus();
       reloadBoard();
-      onCreated(name);
+      if (still()) onCreated(name);
     } catch (e) {
       toastError(e);
     } finally {
@@ -197,11 +199,12 @@ export function DatasetView({ name, onNew }: { name: string; onNew?: () => void 
   };
   const del = async () => {
     if (!confirm(`Delete the dataset ${name}, its held-out rows included? Evals stay.`)) return;
+    const still = stillHere();
     try {
       await api.del(`/api/dataset/${name}`);
       reloadStatus();
       reloadBoard();
-      go("s", "data");
+      if (still()) go("s", "data");
     } catch (e) { toastError(e); }
   };
   const scores = Object.entries(data.latest_scores || {}).sort((a, b) => b[1].score - a[1].score);

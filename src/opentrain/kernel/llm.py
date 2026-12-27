@@ -38,7 +38,8 @@ class Request:
     max_tokens: int = 8192
     tool_choice: str = "auto"  # "auto" | "none"
     session: str = ""  # the chat it belongs to: providers that route by it keep its cache on one machine
-    reasoning: str = ""  # "": the model's own default; "low": as little thinking as the provider allows
+    reasoning: str = ""  # "": the model's own default; "minimal": as little thinking as the provider allows (a chat's
+    # summary); else the effort the person picked for the chat, one of the model's ``efforts``
 
 
 @dataclass
@@ -111,6 +112,8 @@ class Model:
     reasoning: bool = False
     cache_read_price: float | None = None  # $ per million tokens; None: a tenth of the input price
     cache_write_price: float | None = None  # None: 1.25x the input price (Anthropic's 5-minute write)
+    efforts: tuple[str, ...] = ()  # how hard it can be asked to think, least first; empty: it has no such setting
+    effort_default: str = ""  # the one its provider uses when none is asked for, where the provider says
 
     @property
     def ref(self) -> str:

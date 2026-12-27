@@ -193,7 +193,7 @@ def test_a_model_that_only_thinks_gets_a_summary_from_the_transcript_not_its_mus
     r, sid = _long_chat(live, "cost_thinker")
     thinker = _Thinker()
     _on_loop(r, r.compact(sid, thinker, "scripted/cost_thinker"))
-    assert thinker.requests[0].reasoning == "low" and thinker.requests[0].max_tokens >= 16_000
+    assert thinker.requests[0].reasoning == "minimal" and thinker.requests[0].max_tokens >= 16_000
     head = r.history(sid)[0]["content"][0]["text"]
     assert "THOUGHT SUMMARY" not in head and "written from the transcript" in head and "m1" in head
 
@@ -220,13 +220,13 @@ def test_a_low_thinking_request_asks_the_provider_for_little_reasoning():
     from opentrain.kernel.engines.anthropic import _params
     from opentrain.kernel.engines.openai_compat import OpenAICompatProvider
 
-    req = llm.Request(model="m", system="s", messages=[], reasoning="low")
+    req = llm.Request(model="m", system="s", messages=[], reasoning="minimal")
     prov = OpenAICompatProvider("fireworks", "https://x/v1", "k")
     assert prov.request(req)[0]["reasoning_effort"] == "low"
     prov.no_effort.add("m")  # a model that refused the setting is asked without it
     assert "reasoning_effort" not in prov.request(req)[0]
     assert "reasoning_effort" not in prov.request(llm.Request(model="m2", system="s", messages=[]))[0]
-    assert "thinking" not in _params(llm.Request(model="claude-opus-5-5", system="s", messages=[], reasoning="low"))
+    assert "thinking" not in _params(llm.Request(model="claude-opus-5-5", system="s", messages=[], reasoning="minimal"))
     assert "thinking" in _params(llm.Request(model="claude-opus-5-5", system="s", messages=[]))
 
 
@@ -259,9 +259,9 @@ def test_only_an_error_naming_reasoning_effort_turns_the_setting_off():
         port = site._server.sockets[0].getsockname()[1]
         prov = OpenAICompatProvider("x", f"http://127.0.0.1:{port}", None)
         try:
-            ok = [e async for e in prov.stream(llm.Request(model="m", system="s", messages=[], reasoning="low"))]
+            ok = [e async for e in prov.stream(llm.Request(model="m", system="s", messages=[], reasoning="minimal"))]
             try:
-                [e async for e in prov.stream(llm.Request(model="long", system="s", messages=[], reasoning="low"))]
+                [e async for e in prov.stream(llm.Request(model="long", system="s", messages=[], reasoning="minimal"))]
                 err = None
             except llm.ProviderError as exc:
                 err = exc

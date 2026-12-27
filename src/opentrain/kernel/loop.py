@@ -1669,6 +1669,8 @@ class Runner:
     async def _step_loop(self, turn: Turn, provider: Any, agent: Any, ref: str) -> None:
         sid = turn.session_id
         model = _model_info(ref)
+        from opentrain.kernel.engines import effort_for, reply_tokens
+
         steps = 0
         # once per turn, stored on the message that started it: earlier turns' lines stay where they are, so the
         # history before this message is unchanged and read from cache
@@ -1695,9 +1697,10 @@ class Runner:
                     self._note(sid, "This chat is now longer than the model can hold, even with older messages "
                                     "summarised. The agent goes on with what fits; for a clean slate, start a new "
                                     "chat (the project's data, tasks and models stay).")
+            effort = effort_for(self.project.session(sid), ref)
             req = llm.Request(model=model.id, system=system, messages=history, tools=specs,
-                              tool_choice="none" if last else "auto", max_tokens=min(model.output, 32_000),
-                              session=sid)
+                              tool_choice="none" if last else "auto", max_tokens=reply_tokens(model, effort),
+                              session=sid, reasoning=effort)
             calls, finish = await self._one_step(turn, provider, req, agent, ref, model)
             if finish != "error":
                 self._read(sid)
@@ -2143,7 +2146,7 @@ class Runner:
                     chunk = (f"The summary so far:\n\n{text}\n\nPart {n + 1} of {len(chunks)} of the transcript, "
                              f"which goes on from there:\n\n{chunk}")
                 req = llm.Request(model=ref.split("/", 1)[1], system=SUMMARY_PROMPT, max_tokens=SUMMARY_TOKENS,
-                                  session=sid, reasoning="low",
+                                  session=sid, reasoning="minimal",
                                   messages=[{"role": "user", "content": [{"type": "text", "text": chunk}]}])
                 part, why = await self._summarise(provider, req, model, spent)
                 if not part:
