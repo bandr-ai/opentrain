@@ -83,6 +83,7 @@ class Tool:
     verbatim: bool = False  # its result is mostly someone else's words (files, rows, traces, a page): never `speak`-ed
     changes_state: bool = False  # a completed call is progress (files, the plan, data, versions; not reads or jobs)
     max_output: int | None = None  # characters of its result shown before the middle is saved to a file (MAX_OUTPUT)
+    judges: tuple[str, ...] = ()  # arguments it checks itself: a wrong one is a note in its result, not a refusal
     binds: bool = False  # takes ``item``: the work item or plan step its job is for (``kernel.worklist``)
 
     def spec(self) -> dict[str, Any]:
@@ -189,8 +190,8 @@ def validate(tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
         if extra:
             raise ToolError(f"unknown argument(s): {', '.join(extra)}; expected {', '.join(props) or 'none'}")
     for k, v in args.items():
-        if k in props:
-            problem = _mismatch(v, props[k], k)
+        if k in props and k not in tool.judges:
+            problem = mismatch(v, props[k], k)
             if problem:
                 raise ToolError(problem)
     return args
@@ -226,7 +227,7 @@ def _is(value: Any, t: str) -> bool:
     return isinstance(value, _TYPES.get(t, (object,)))
 
 
-def _mismatch(value: Any, schema: Any, where: str) -> str | None:
+def mismatch(value: Any, schema: Any, where: str) -> str | None:
     """Why ``value`` does not fit ``schema`` (naming the argument at ``where``), or None. Keywords it does
     not know (anyOf, patterns, ...) are left to the tool itself."""
     if not isinstance(schema, dict):
@@ -251,12 +252,12 @@ def _mismatch(value: Any, schema: Any, where: str) -> str | None:
                 return f"argument `{where}` has unknown key(s) {', '.join(extra)}; it must be {_shape(schema)}"
         for k, v in value.items():
             if k in props and v is not None:
-                problem = _mismatch(v, props[k], f"{where}.{k}")
+                problem = mismatch(v, props[k], f"{where}.{k}")
                 if problem:
                     return problem
     if isinstance(value, list) and isinstance(schema.get("items"), dict):
         for n, item in enumerate(value):
-            problem = _mismatch(item, schema["items"], f"{where}[{n}]")
+            problem = mismatch(item, schema["items"], f"{where}[{n}]")
             if problem:
                 return problem
     return None

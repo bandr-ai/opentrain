@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
+from opentrain.kernel.engines import effort_for
+from opentrain.kernel.engines.agents import AGENTS, cached_model, models_for
 from opentrain.kernel.engines.claude_code import ARG_MAX, INIT_NOTE, SERVER_NAME, ClaudeCodeProvider, runner_now
 from opentrain.kernel.engines.standing import opened
 from opentrain.kernel.turn_state import turn_state
@@ -86,6 +88,8 @@ class CodexProvider(ClaudeCodeProvider):
             argv += ["-C", str(runner.project.directory)]
         if self.model not in ("default", ""):
             argv += ["-m", self.model]
+        if effort := effort_for(runner.project.session(sid), f"{self.id}/{self.model}"):
+            argv += ["-c", f'model_reasoning_effort="{effort}"']
         argv.append("-" if len(prompt.encode()) > ARG_MAX else prompt if not prompt.startswith("-") else " " + prompt)
         return wrap(argv)
 
@@ -115,6 +119,9 @@ class CodexProvider(ClaudeCodeProvider):
                                        "cost": 0.0})
         turn.message_id = msg["id"]
         env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000)}
+        if session.get("effort") and not cached_model(self.id, self.model):
+            # which levels this model takes is in Codex's own list, and nothing has read it since the server started
+            await asyncio.to_thread(models_for, AGENTS[self.id])
         argv = self.argv(runner, sid, agent, prompt, thread)
         piped = argv[-1] == "-"
         proc = await asyncio.create_subprocess_exec(*argv,

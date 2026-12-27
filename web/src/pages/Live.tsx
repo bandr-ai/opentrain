@@ -5,6 +5,7 @@ import { useApp } from "../App";
 import { ago, dur, money, toastError, useNow } from "../ui";
 import { useResource } from "../useResource";
 import { LiveLog } from "./LiveLog";
+import { JobGraphs } from "./JobGraphs";
 import { LiveRun } from "./LiveRun";
 import Artifacts, { Artifact, EarlierPages, LiveDocument, livePages } from "./Artifacts";
 import { ChatData, ChatDataRows } from "./ChatData";
@@ -370,7 +371,7 @@ function ResultRow({ job: j }: { job: Job }) {
         {pct !== null && <span className="live-meter" aria-hidden="true"><i style={{ width: `${Math.max(pct * 100, 3)}%` }} /></span>}
         <span aria-hidden="true" className="faint">{open ? "−" : "+"}</span>
       </button>
-      {open && <div className="live-section-body"><JobDetail id={j.id} /></div>}
+      {open ? <div className="live-section-body"><JobDetail id={j.id} /></div> : !!j.views?.length && <JobGraphs job={j} />}
     </div>
   );
 }

@@ -6,6 +6,31 @@ says so here.
 
 ## [Unreleased]
 
+### A sidebar that stays put
+- Opening a chat of another project no longer loads the app again. The projects keep their order, what you folded stays
+  folded, and Back works across projects.
+- Every chat of every project says where it stands: needs you, stopped, working, a job with how far it is, a new reply.
+  A folded project shows the most pressing of its chats. It is live for all projects, not only the one you are on.
+- Search (⌘K or Ctrl K) finds any chat of any project by its title or by what was said in it.
+- Models, Datasets, Experiments, Tasks, Recipes, Jobs and Artifacts are one section, Library, that folds away.
+- Drag a project, or use its menu, to move or hide it. Two folders with one name say where they are. "not git" is gone.
+- Listing all chats of another project ("N more") only reads it. Its running jobs are not marked failed and its MCP
+  servers do not start.
+- Fixed: a tab opened on a git worktree got no live updates.
+
+### Pick how hard a model thinks, and see how much it holds
+- The model picker shows each model's context size (1M, 272k) on its row.
+- A model that takes an effort level (Claude, Claude Code, Codex, reasoning models on OpenAI-style APIs) shows an Effort
+  column in the same popup: pick the model, then the level, one click each. The button then reads "Claude Sonnet 5.6 ·
+  High". A model with no levels closes the popup on the first click, as before. "Default" leaves it to the provider.
+- The level is saved on the chat and sent for real: `--effort` to Claude Code, `model_reasoning_effort` to Codex,
+  `output_config.effort` to the Anthropic API, `reasoning_effort` to OpenAI-style APIs. A level picked for one model
+  is not sent to another that does not take it. Codex's levels and default are read from its own model list.
+- A subagent or a data review started from a chat thinks at that chat's level.
+- At `xhigh` and `max` on the Anthropic API a reply may use all the model can write (128,000 tokens). Thinking counts
+  towards a reply, so the old limit of 32,000 could cut one off before it said anything.
+- By keyboard: Enter on the model moves to the levels, up and down choose, Enter picks, left goes back.
+
 ### The agent sees what its jobs print, save and report while it can still act on it
 - A Modal job's log is followed for as long as the job runs. Before, it was read once, seconds after the start, so
   metrics, progress and errors of a long job never showed until it ended. A stream that drops is opened again, no line
@@ -119,6 +144,32 @@ says so here.
 - Jobs, plans, questions and who is working are read again every few seconds, not only on an event, so a missed
   event or a failed request no longer leaves Live showing old work.
 - A job that failed partway says so next to what it had measured. Jobs a subagent started show in its chat's Live.
+
+### The agent draws the graphs of its jobs
+- `run command` takes `view`: the graphs the person watches, designed by the agent. It picks the kind (line,
+  area, points, bars, spread, histogram, table), what goes on each axis (any printed field, text too), the colours, what
+  lies over what (layers, a second scale, another job's rows), one panel per value, reference lines, and how many graphs.
+  OpenTrain chooses none of it. A job with nothing to draw says so and why.
+- Everything a job prints on `OPENTRAIN_METRIC` lines is kept, text and file paths too, not only its numbers.
+- The agent sees its graphs: once the first rows are in, again after the provider runs the job again, and at the end, with
+  a picture and what they show as facts (a field never printed, every value 0, a line whose steps went back).
+- A graph that cannot be drawn never stops the job. The job starts and its result says what was not drawn and why.
+- After the provider runs a job again, sums, averages and counts take, at each place on x, only the latest start that
+  printed anything there. Work done again counts once, and what an earlier start alone printed stays. The graph says how
+  many rows it leaves out and how to count them too.
+- A graph is drawn once for everyone who looks at it, and again only when a new row has come.
+- `jobs charts` shows the agent that picture at any time and redraws the graphs, running or ended, from every row already
+  printed. A rerun's graph can take in the failed run's rows. Its old arguments (`live`, `metrics`, `why`, `x`) are gone.
+- A line never joins two loops, two starts or two jobs. A loop that counts again (the next model) no longer leaves the job
+  at 100%: it shows the count it is on, and no percentage, since nobody said how many counts there are.
+- Loss and reward curves keep the whole run. They kept the newest 200 readings, so a long run lost its beginning.
+- A finished or failed job keeps its graphs in Live and on its own page.
+- A graph can open the files its rows are about (`open`): click a point, a bar or a table row to play the clip, watch the
+  video, see the image or read the text, also while the job still runs on Modal. A clip shows its
+  loudness, filled in as it plays; clips opened together share one scale of time and loudness, so two models can be
+  compared by eye and by ear. Only a file a row names, inside the job's
+  own folders, opens. The agent is told when a path it printed cannot be opened.
+
 ### Shared data is explained before it is judged
 - New skill `data/explain`: "check this out" or "what is this data" gets what the data is, one real row in plain
   words, how the files connect and what a model could learn from it, then its problems, with one page in the Data tab. Field meanings are checked

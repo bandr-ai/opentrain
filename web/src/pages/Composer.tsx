@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, withDir } from "../api";
+import { api, Api, apiAt, withDir } from "../api";
 import { store, stored, useApp } from "../App";
 import { toastError } from "../ui";
 import { Cite, setCiteTarget, withCites } from "./Cite";
@@ -23,7 +23,8 @@ export type SentFile = { path: string; name: string };
 
 /** `force`: stop the command the agent is running first. Otherwise the command goes on and the agent hears the
  *  message at once; a reply it is only writing is replaced. */
-export async function send(sid: string, text: string, commands: Command[], files: SentFile[] = [], force = false) {
+export async function send(sid: string, text: string, commands: Command[], files: SentFile[] = [], force = false,
+  api: Api = apiAt()) {
   const interrupt = force ? "force" : true;
   const m = text.match(/^\/(\S+)\s*([\s\S]*)$/);
   if (files.length) {
@@ -276,9 +277,10 @@ function AutoPill({ state, setOn, setMinutes }: {
 
 // ------------------------------------------------------------------ composer
 
-export function Composer({ onSend, model, setModel, redirect, waiting, onStop, placeholder, commands, autonomous,
+export function Composer({ onSend, model, setModel, effort, setEffort, redirect, waiting, onStop, placeholder, commands, autonomous,
   setAutonomous, autoMinutes, autoUntil, setAutoMinutes, auto }: {
   onSend: (t: string, files: SentFile[], force?: boolean) => Promise<void> | void; model: string; setModel: (m: string) => void;
+  effort?: string; setEffort?: (e: string) => void;
   /** Autonomous mode for this chat (or the next one): shown as a switch when `setAutonomous` is given. */
   autonomous?: boolean; setAutonomous?: (on: boolean) => void;
   /** How long autonomous mode works (minutes; null: until done), and when a running one ends (epoch seconds). */
@@ -324,8 +326,9 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
       if (pic && f.size > MAX_IMAGE) { toastError(new Error(`${name} is larger than 5 MB, the most an image can be`)); continue; }
       if (f.size > MAX_FILE) { toastError(new Error(`${name} is larger than 30 MB: put it in the project folder and name its path instead`)); continue; }
       setAttached((cur) => [...cur, { key, name, size: f.size, preview: pic ? URL.createObjectURL(f) : undefined }]);
+      const here = apiAt();
       asBase64(f)
-        .then((data) => api.post<{ path: string }>("/api/attachment", { data, name }))
+        .then((data) => here.post<{ path: string }>("/api/attachment", { data, name }))
         .then((r) => setAttached((cur) => cur.map((i) => i.key === key ? { ...i, path: r.path } : i)))
         .catch((e) => setAttached((cur) => cur.map((i) => i.key === key ? { ...i, error: e instanceof Error ? e.message : String(e) } : i)));
     }
@@ -481,7 +484,8 @@ export function Composer({ onSend, model, setModel, redirect, waiting, onStop, p
             setOn={setAutonomous} setMinutes={setAutoMinutes} />}
           <span className="grow" />
           <div className="send-actions">
-          <ModelPicker variant="quiet" named value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on" />
+          <ModelPicker variant="quiet" named value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on"
+            effort={effort} onEffort={setEffort} />
           {onStop && <button type="button" className="btn sm ghost" onClick={onStop} title="Stop the agent">Stop</button>}
           {redirect && !empty && <button type="button" className="btn sm ghost" onClick={() => submitText(text, true, true)} disabled={sending || uploading}
             title="Stop the running command, then send this (⌘ or Ctrl + Enter)">Stop &amp; send</button>}

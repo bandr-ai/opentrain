@@ -76,7 +76,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
              "sample": "sample_run", "rl": "rl_update", "prompt": "prompt_version", "command": "job_command"}),
     "jobs": ("Jobs: what runs, one job's state and charts (a sampling or scoring job: its attempts so far and its "
              "model server's load), its log (cleaned, the crash and its known fix first); "
-             "`charts`: choose which of a run's charts the person sees, and on what x axis; `watch`: what wakes you "
+             "`charts`: look at and redraw the graphs the person sees for a run; `watch`: what wakes you "
              "while a job's attempts run",
              {"list": "jobs", "status": "job_status", "logs": "job_logs", "wait": "job_wait", "stop": "job_stop",
               "charts": "job_charts", "watch": "job_watch"}),

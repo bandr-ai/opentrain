@@ -262,6 +262,9 @@ For `run command` scripts and anything else the built-in steps do not cover:
 - Every value in what you run is real (no `TODO` or example names): look it up or ask.
 - Progress and the job's forecast come only from lines it prints as \
 `OPENTRAIN_METRIC phase=train step=… total=… tokens_per_s=… peak_memory_gb=…`.
+- You own the graph the person watches: decide its question, print the fields it needs (any `name=value`, text and \
+paths too) and draw it (`view`). Redraw it (`jobs charts`) if its first rows do not answer that, or the work failed \
+or started again.
 - Shorter inputs or a smaller model than asked change what is trained: that is the person's call."""
 
 MODAL_RULES = """- Modal: stop an app with `gpus stop`, never `modal container stop` (Modal replaces the container and the \

@@ -12,6 +12,9 @@ from aiohttp import web
 from opentrain.app.client import Client
 from opentrain.server.app import HUB
 
+NO_GRAPH = [{"kind": "none", "note": "nothing to draw"}]
+"""The `view` of a job whose graph a test is not about."""
+
 
 class LiveServer:
     def __init__(self, default: Path, password: str = "pw"):

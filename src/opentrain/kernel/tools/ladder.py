@@ -83,7 +83,7 @@ def _train_settings(s: dict[str, Any] | None) -> dict[str, Any]:
 ON_NO_GAIN = ("stop", "continue")
 CUSTOM = "custom"
 COMMAND_ARGS = ("workdir", "cost_usd", "usd_per_hour", "cost_source", "expected_minutes", "timeout_minutes",
-                "progress_regex", "progress_files", "total", "log_path", "cancel_command", "cost_command", "method")
+                "progress_regex", "progress_files", "total", "log_path", "cancel_command", "cost_command", "method", "view")
 """What ``settings.custom`` passes on to the command job (``run command``) besides its command."""
 
 
@@ -124,6 +124,7 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
                          dev_rows: int | None = None,
                          settings: dict[str, Any] | None = None, skip_reason: str | None = None,
                          on_no_gain: str = "continue") -> ToolResult:
+    from opentrain.kernel import views
     from opentrain.kernel.plan import show
     from opentrain.kernel.tools import data as D
     from opentrain.kernel.tools.train import _plan_link, _plan_step
@@ -211,7 +212,10 @@ async def dataset_ladder(ctx: ToolContext, name: str, rungs: list[str] | None = 
            if designed in training[1:] else "")
         + (f". The filed design's method {designed} is not a rung of this climb" if designed and designed not in climb
            else "")
-        + ". You are woken once per rung with the table; "
+        + "."
+        + (views.notes_text(views.drawable(settings[CUSTOM].get("view"), lambda j: ctx.project.store.get("job", j)
+                                           is not None)[1], "The custom rung's") if CUSTOM in climb else "")
+        + " You are woken once per rung with the table; "
         "the ladder starts each rung itself, so start none of them yourself. End your turn.",
         title=f"ladder on {name}", metadata={"job_id": job["id"]})
 

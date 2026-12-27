@@ -3,7 +3,7 @@ import { useApp } from "../App";
 import { money, pct } from "../ui";
 import { useResource } from "../useResource";
 import { BarList } from "./charts";
-import { chartsFor, TrainCharts } from "./trainCharts";
+import { hasCharts, TrainCharts } from "./trainCharts";
 import { TabPages } from "./Artifacts";
 import { Attempts, Change, Comparison, CostStatus, costText, modelName as name, plural } from "../evidence";
 import "./data.css";
@@ -25,7 +25,7 @@ export function ChatMetrics({ sid }: { sid: string }) {
     events: (e) => e.type === "job.updated" && e.data?.state && e.data.state !== "running", poll: 30000,
   });
   const mine = jobs.filter((j) => j.session_id === sid);
-  const curves = mine.filter((j) => chartsFor(j).length > 0);
+  const curves = mine.filter((j) => hasCharts(j));
   const costs = mine.filter((j) => j.cost_usd != null && j.cost_usd > 0);
   const plan = plans[sid];
   const spent = costs.reduce((a, j) => a + (j.cost_usd || 0), 0);

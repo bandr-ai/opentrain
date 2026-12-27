@@ -1,15 +1,15 @@
-"""Which of a training job's numbers to chart, and where.
+"""The curves a job keeps on its record, and the loss or reward chart a built-in trainer's job starts with.
 
-Nothing here is fixed. This module only *recommends*: a main chart per method. The agent sees the recommendation and every series the job reported (``job_status``) and decides
-what the person sees (``job_charts``); its choice is stored on the job and wins over the recommendation.
+The graphs the agent designs are ``kernel.views``: they are drawn from everything the job printed (``kernel.rows``) and
+replace the chart recommended here. This recommends nothing for a script's own numbers: which of them matter, and
+against what, is the agent's to say.
 
 A job's series by name: ``loss`` (its ``curve``), ``reward`` (its ``reward_curve``), and each name in its
 ``series`` (val_loss, kl, signal, length, solved, kept, best, candidate, or anything a script reports with an
 ``OPENTRAIN_METRIC name=value`` log line).
 
 Each point is ``[progress, value, at]``: ``at`` says where in the run it was measured (step, epoch, round,
-candidate, seconds since the start), so a chart's x axis can be any of those, not only progress. The x axis is
-recommended per method too, and the agent can choose another.
+candidate, seconds since the start), so a chart's x axis can be any of those, not only progress.
 """
 
 from __future__ import annotations
@@ -27,7 +27,8 @@ MORE = {"sft": [], "rl": ["signal", "kl", "length"], "rejection": ["reward", "ke
         "prompt": [], "gepa": []}
 """Charts worth having in Live's scores for that method."""
 
-LIVE_MAX = 3
+CURVE_MAX = 200
+"""Readings a job's record keeps per curve, spread over the whole run (``keep``)."""
 
 AXIS_KEYS = ("step", "epoch", "round", "candidate")
 """Numbers a run reports that say where it is rather than how it is doing: x axes, never charts of their own."""
@@ -67,6 +68,24 @@ def where(job: dict[str, Any], detail: str = "", reported: dict[str, Any] | None
 
 def point(progress: Any, value: float, at: dict[str, float]) -> list[Any]:
     return [float(progress or 0.0), value, at] if at else [float(progress or 0.0), value]
+
+
+def keep(points: list[Any], new: list[Any]) -> list[Any]:
+    """The curve with a new reading. Past ``CURVE_MAX`` the reading closest to its neighbours in time (else in step)
+    goes, never the first or the newest: the record shows the whole run, not its last stretch."""
+    out = [*points, new]
+    if len(out) <= CURVE_MAX:
+        return out
+
+    def at(p: list[Any]) -> tuple[Any, Any]:
+        w = p[2] if len(p) > 2 and isinstance(p[2], dict) else {}
+        return w.get("t"), w.get("step")
+
+    spots = [at(p) for p in out]
+    axis = next((k for k in (0, 1) if all(s[k] is not None for s in spots)), None)
+    xs = [s[axis] for s in spots] if axis is not None else [p[0] for p in out]
+    del out[min(range(1, len(out) - 1), key=lambda i: (abs(xs[i + 1] - xs[i - 1]), i))]
+    return out
 
 
 def axes_of(job: dict[str, Any]) -> list[str]:
@@ -117,7 +136,7 @@ def recommend(job: dict[str, Any]) -> dict[str, Any]:
     wrong depends on the method's objective, and the agent sees every series' trend (``for_agent``) and chooses."""
     have = series_of(job)
     m = method_of(job)
-    main = [c for c in MAIN.get(m, ["loss", "reward"]) if c in have] or list(have)[:1]
+    main = [c for c in MAIN.get(m, ["loss", "reward"]) if c in have]
     live = list(main)
     metrics = list(dict.fromkeys(main + [c for c in MORE.get(m, []) if c in have] + list(have)))
     if "candidate" in metrics and "best" in metrics:
@@ -128,9 +147,8 @@ def recommend(job: dict[str, Any]) -> dict[str, Any]:
 
 
 def for_agent(job: dict[str, Any]) -> dict[str, Any] | None:
-    """Every series with its first, latest and range, its trend (``failures.trend``: the mean of its first and
-    last readings and the change between them, as numbers with no verdict), what is recommended, and what is
-    shown now."""
+    """Every series with its first, latest and range, and its trend (``failures.trend``: the mean of its first and
+    last readings and the change between them, as numbers with no verdict)."""
     from opentrain.kernel.failures import trend
 
     have = series_of(job)
@@ -145,11 +163,4 @@ def for_agent(job: dict[str, Any]) -> dict[str, Any] | None:
             if t := trend(ys):
                 rows[k].update({f"trend_{x}": t[x] for x in ("window", "first_mean", "recent_mean", "change",
                                                              "change_share")})
-    rec = recommend(job)
-    chosen = job.get("charts") or {}
-    return {"series": rows, "x_axes": axes_of(job),
-            "recommended": {"live": rec["live"], "metrics": rec["metrics"], "x": rec["x"]},
-            "shown": {"live": chosen.get("live") or rec["live"],
-                                                   "metrics": chosen.get("metrics") or rec["metrics"],
-                                                   "x": chosen.get("x") or rec["x"],
-                                                   "chosen_by": "agent" if chosen else "recommendation"}}
+    return {"series": rows, "shown": job["views"] if job.get("views") else recommend(job)["live"]}
