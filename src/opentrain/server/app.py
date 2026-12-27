@@ -44,7 +44,8 @@ PAIR_TTL = 24 * 3600.0
 """A sign-in link works once, within a day (links are only needed when the server is shared)."""
 PART_OUTPUT_MAX = 2_000_000  # characters of a saved tool output the chat shows; the file has the rest
 COOKIE = "opentrain_session"
-COOKIE_TTL = 30 * 24 * 3600
+COOKIE_TTL = 400 * 24 * 3600
+"""The longest browsers keep a cookie. Opening the app starts it again, so a browser in use stays signed in."""
 PERSON_COOKIE = "opentrain_person"
 PERSON_LINK_TTL = 600.0
 """The person's own sign-in link works once, within ten minutes."""
@@ -446,6 +447,22 @@ def ok(data: Any, status: int = 200) -> web.Response:
     return web.json_response(data, status=status, dumps=lambda o: json.dumps(o, default=str))
 
 
+def sign_in(resp: web.StreamResponse, auth: Auth, *, session: bool = True, person: bool = False) -> None:
+    """Set the browser's sign-in cookies, good for COOKIE_TTL from now."""
+    if session:
+        resp.set_cookie(COOKIE, auth.token(), max_age=COOKIE_TTL, httponly=True, samesite="Strict")
+    if person:
+        resp.set_cookie(PERSON_COOKIE, auth.person_token(), max_age=COOKIE_TTL, httponly=True, samesite="Strict")
+
+
+def renew_sign_in(request: web.Request, resp: web.StreamResponse) -> None:
+    """Start the time again on each cookie this browser already holds, and only on those: a session cookie never
+    turns into the person's."""
+    auth: Auth = request.app[AUTH]
+    sign_in(resp, auth, session=auth.token_ok(request.cookies.get(COOKIE)),
+            person=auth.person_ok(request.cookies.get(PERSON_COOKIE)))
+
+
 @web.middleware
 async def guard(request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
     app = request.app
@@ -466,7 +483,10 @@ async def guard(request: web.Request, handler: Callable[[web.Request], Awaitable
             and not request.content_type.startswith("application/json"):
         return ok({"error": {"type": "invalid_request", "message": "POST bodies must be application/json"}}, 415)
     try:
-        return await handler(request)
+        resp = await handler(request)
+        if request.method == "GET" and request.path == "/":
+            renew_sign_in(request, resp)
+        return resp
     except ApiError as exc:
         return ok({"error": {"type": exc.kind, "message": exc.message}}, exc.status)
     except KeyError as exc:
@@ -705,9 +725,7 @@ async def connect(request: web.Request):
             raise web.HTTPFound(nxt)
         return web.Response(status=403, content_type="text/html", text=SIGNED_OUT)
     resp = web.HTTPFound(nxt)
-    resp.set_cookie(COOKIE, auth.token(), max_age=COOKIE_TTL, httponly=True, samesite="Strict")
-    if person:  # a link the person's own terminal signed: this browser may open sealed items
-        resp.set_cookie(PERSON_COOKIE, auth.person_token(), max_age=COOKIE_TTL, httponly=True, samesite="Strict")
+    sign_in(resp, auth, person=person)  # person: a link their own terminal signed, so it may open sealed items
     raise resp
 
 

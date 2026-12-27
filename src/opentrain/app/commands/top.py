@@ -483,12 +483,12 @@ def cmd_web(a: argparse.Namespace) -> int:
     print_checks(directory)
     c = _client(directory, a.server, a.password)
     if link := _person_link(c, f"/?directory={directory}"):  # this machine's server: the person's own link
-        print(f"OpenTrain: {link}\n(a one-time link: signs this browser in for 30 days, sealed items and approvals "
-              f"included; after that run `opentrain web` again)")
+        print(f"OpenTrain: {link}\n(a one-time link: this browser then stays signed in, sealed items and approvals "
+              f"included)")
     else:  # another machine's server: a one-time sign-in link (approvals need the person's link, `opentrain pair`)
         link = c.post("/api/pair")["url"] + "?next=" + urllib.parse.quote(f"/?directory={directory}")
         base = link.split("/auth/", 1)[0]
-        print(f"OpenTrain: {link}\n(signs this browser in for 30 days; after that just open {base}. To approve "
+        print(f"OpenTrain: {link}\n(this browser then stays signed in: next time just open {base}. To approve "
               "steps from it, run `opentrain pair --address <this address>` on the server's machine)")
     if not a.no_open:
         webbrowser.open(link)
