@@ -68,6 +68,10 @@ class Chat:
         self.renderer = get_renderer(renderer_name, self.tokenizer)
         self.name = renderer_name
         self.stop = list(self.renderer.get_stop_sequences())
+        self.stop_text = [s if isinstance(s, str) else self.tokenizer.decode([s], skip_special_tokens=False)
+                          for s in self.stop]
+        """What to ask a sampler to stop at: it refuses token ids. The answer then ends with the stop token, with its
+        logprob (seen 2026-12-27 on both free models)."""
         self._lock = threading.Lock()
 
     def examples(self, row: dict[str, Any]) -> list[tuple[list[int], list[float]]]:
@@ -89,13 +93,18 @@ class Chat:
             conv = build_tool_prefixed_messages(messages_for(messages), renderer=self.renderer, tools=tools or None)
             return [int(t) for t in self.renderer.build_generation_prompt(conv).to_ints()]
 
+    def whole(self, tokens: list[int], stopped: bool = True) -> list[int]:
+        """A sampled answer with the stop token it ended at, put back if the API left it off: training on it without
+        one would teach the model not to stop."""
+        tokens = [int(t) for t in tokens]
+        if stopped and self.stop and not (tokens and tokens[-1] in self.stop):
+            tokens.append(self.stop[0])
+        return tokens
+
     def answer(self, tokens: list[int], stopped: bool = True) -> dict[str, Any]:
         """What the model sampled, as an OpenAI assistant message. ``stopped``: it ended by itself, so a stop token
         the API left off is put back before parsing (without it the renderer reads the answer as cut short)."""
-        tokens = [int(t) for t in tokens]
-        ended = bool(tokens) and tokens[-1] in self.stop
-        if stopped and not ended and self.stop:
-            tokens.append(self.stop[0])
+        tokens = self.whole(tokens, stopped)
         with self._lock:
             msg, _ = self.renderer.parse_response(tokens)
         content = msg.get("content") or ""

@@ -89,9 +89,7 @@ def specialist_runner(version: Version, *, max_steps: int = 60, state: Path | No
             ep = fireworks.endpoint(version.base_model, version.checkpoint)
         except fireworks.FireworksError as exc:
             raise ServingError(str(exc)) from None
-        price = fireworks.MODELS[fireworks.model_id(version.base_model)]
-        return DirectRunner(ep, max_steps=max_steps, name=name, instructions=version.system_prompt,
-                            usd_per_mtok_in=price.prefill, usd_per_mtok_out=price.sample)
+        return DirectRunner(ep, max_steps=max_steps, name=name, instructions=version.system_prompt)
     ep = endpoint_for(version, gpus or project_gpu(state, version.base_model))  # the scoring chat's GPU when given
     if version.backend == "modal" or (version.is_prompt and version.checkpoint.startswith("modal/")):
         from opentrain.recipes.backends import (

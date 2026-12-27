@@ -320,7 +320,16 @@ def promote(job_id: str, session: str, snapshot: str, fid: str) -> str:
         raise FireworksError(f"no promotable snapshot {snapshot} in {session} ({len(rows)} checkpoints there)")
     name = max(ours, key=lambda r: r.get("createTime") or "")["name"]
     model = f"{session.split('/trainingSessions/')[0]}/models/opentrain-{job_id.removeprefix('fireworks-')}"[:200]
-    _api(f"{name}:promote", {"output_model": model, "base_model": full_name(fid)})
+    try:
+        _api(f"{name}:promote", {"output_model": model, "base_model": full_name(fid)})
+    except FireworksError:
+        try:  # an earlier call may have made it and its answer been lost: then it is kept
+            _api(model)
+        except FireworksError:
+            pass
+        else:
+            return model
+        raise
     return model
 
 
@@ -380,6 +389,16 @@ class _Sampler:
             self.close()
             raise FireworksError(f"the Fireworks sampler did not start: {ready.get('error', 'no reply')}")
         self.url = f"http://127.0.0.1:{ready['port']}/v1"
+        self.usage = {"prompt_tokens": 0, "completion_tokens": 0}
+        """Everything it was asked so far, by whoever asked: an agent in a container reports no cost of its own."""
+        threading.Thread(target=self._follow, daemon=True).start()
+
+    def _follow(self) -> None:
+        for line in self.proc.stdout:  # its running totals, printed before each answer is sent
+            try:
+                self.usage = json.loads(line)["usage"]
+            except (ValueError, KeyError, TypeError):
+                continue
 
     def _ready(self, timeout: float) -> dict[str, Any]:
         out: list[str] = []
@@ -427,8 +446,19 @@ def endpoint(base: str, checkpoint: str = "") -> Endpoint:
     """A chat endpoint with tools, on this machine, for a trained snapshot, or for the untrained ``base`` without one:
     both rendered as training renders, so before and after differ only in the weights. It lives as long as this
     process. Billed per token at the sampler's price, also for a model trained on the free tier."""
-    return Endpoint(base_url=_sampler(checkpoint, base).url, model=MODELS[model_id(base)].tokenizer,
-                    api_key_env=TOKEN_ENV)
+    m = MODELS[model_id(base)]
+    return Endpoint(base_url=_sampler(checkpoint, base).url, model=m.tokenizer, api_key_env=TOKEN_ENV,
+                    usd_per_mtok_in=m.prefill, usd_per_mtok_out=m.sample)
+
+
+def billed(ep: Any) -> float | None:
+    """Dollars the sampler behind ``ep`` has used since it started, from its own token counts; None for an endpoint
+    that is not one of this process's samplers."""
+    url = getattr(ep, "base_url", None)
+    s = next((s for s in list(_samplers.values()) if s.url == url), None)
+    if s is None:
+        return None
+    return (s.usage["prompt_tokens"] * ep.usd_per_mtok_in + s.usage["completion_tokens"] * ep.usd_per_mtok_out) / 1e6
 
 
 def sample(checkpoint: str, base: str, messages: list[dict[str, str]], *, max_tokens: int = 512,

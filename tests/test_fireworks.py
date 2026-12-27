@@ -34,7 +34,7 @@ class CharChat:
     """``fireworks_chat.Chat`` with characters for tokens. What the real renderers do is checked in
     ``tests/live/test_fireworks_contract.py``, against the cookbook itself."""
 
-    name, stop = "chars", [0]
+    name, stop, stop_text = "chars", [0], ["<end>"]
 
     def __init__(self, *_):
         pass
@@ -51,6 +51,9 @@ class CharChat:
     def prompt(self, messages, tools=None):
         return [ord(c) for c in "".join(f"<{m['role']}>{m['content']}" for m in messages)]
 
+    def whole(self, tokens, stopped=True):
+        return [*tokens, 0] if stopped and tokens[-1:] != [0] else list(tokens)
+
     def answer(self, tokens, stopped=True):
         text = "".join(chr(t) for t in tokens if t)
         if text.startswith("CALL"):
@@ -65,6 +68,12 @@ class Future:
 
     def result(self):
         return self.value
+
+
+def sampling_params(**kw):
+    """The SDK's client refuses token ids to stop at ("Tokenizer is required to convert integer stop token IDs")."""
+    assert all(isinstance(s, str) for s in kw["stop"]), "stop must be text"
+    return types.SimpleNamespace(**kw)
 
 
 def fake_sdk(calls: list):
@@ -279,14 +288,16 @@ def server():
     """The sampler's own server and request handling, over a stand-in sampling client."""
     from opentrain.recipes.backends import fireworks_sampler as fs
 
-    state = types.SimpleNamespace(reply="CALL", reason="stop", fail=0, connects=0, params=None)
+    state = types.SimpleNamespace(reply="CALL", reason="stop", fail=0, connects=0, params=None, asked=0, used=[],
+                                  error=RuntimeError("session expired"))
 
     class Client:
         def sample(self, prompt, num_samples, sampling_params):
             state.params = sampling_params
+            state.asked += 1
             if state.fail:
                 state.fail -= 1
-                raise RuntimeError("session expired")
+                raise state.error
             return Future(types.SimpleNamespace(sequences=[types.SimpleNamespace(
                 tokens=[ord(c) for c in state.reply], stop_reason=state.reason)]))
 
@@ -295,8 +306,8 @@ def server():
         return Client()
 
     sdk = types.SimpleNamespace(ModelInput=types.SimpleNamespace(from_ints=list),
-                                SamplingParams=lambda **kw: types.SimpleNamespace(**kw))
-    srv = fs.make_server(fs.Answers(connect, CharChat(), sdk, 100), "tok")
+                                SamplingParams=sampling_params)
+    srv = fs.make_server(fs.Answers(connect, CharChat(), sdk, 100, used=state.used.append), "tok")
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
     def post(token="tok", **body):
@@ -316,7 +327,7 @@ def test_the_sampler_answers_with_tool_calls_plain_and_streamed(server):
     r = json.loads(server.post(tools=TRACE["tools"], max_tokens=5000))
     assert r["choices"][0]["finish_reason"] == "tool_calls"
     assert r["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "bash"
-    assert server.params.max_tokens == 100 - r["usage"]["prompt_tokens"] and server.params.stop == [0]
+    assert server.params.max_tokens == 100 - r["usage"]["prompt_tokens"] and server.params.stop == ["<end>"]
     lines = [ln[6:] for ln in server.post(stream=True).splitlines() if ln]
     assert lines[-1] == "[DONE]"
     got = [json.loads(ln) for ln in lines[:-1]]
@@ -340,6 +351,25 @@ def test_the_sampler_reconnects_once_and_says_what_went_wrong(server):
     assert e.value.code == 502 and "session expired" in e.value.read().decode()
 
 
+@pytest.mark.parametrize("name, fields, code", [
+    ("SamplingRequestError", {"final_status": 402}, 402),  # no credit: the same on any session
+    ("SamplingRequestError", {"final_status": 400}, 502),
+    ("DeploymentSamplerTimeoutError", {"final_status": None, "final_error_kind": "ReadTimeout"}, 502),  # maybe billed
+])
+def test_a_refusal_or_a_timeout_is_not_asked_again_on_a_new_session(server, name, fields, code):
+    server.error = type(name, (RuntimeError,), fields)("no")
+    server.fail = 1
+    with pytest.raises(urllib.error.HTTPError) as e:
+        server.post()
+    assert e.value.code == code and server.asked == 1 and server.connects == 1 and not server.used
+
+
+def test_the_sampler_counts_every_answer_it_gave(server):
+    one = json.loads(server.post())["usage"]
+    server.post(stream=True)
+    assert server.used[-1] == {k: 2 * one[k] for k in ("prompt_tokens", "completion_tokens")}
+
+
 @pytest.fixture
 def fake_sampler(tmp_path, monkeypatch):
     """The parent side, against a stand-in process that speaks the sampler's ready line and HTTP."""
@@ -348,6 +378,7 @@ def fake_sampler(tmp_path, monkeypatch):
     mod.write_text(textwrap.dedent('''
         import json, os, sys, threading
         from http.server import BaseHTTPRequestHandler, HTTPServer
+        n = [0]
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a): pass
             def do_POST(self):
@@ -355,6 +386,8 @@ def fake_sampler(tmp_path, monkeypatch):
                 ok = self.headers["Authorization"] == "Bearer " + os.environ["OPENTRAIN_FIREWORKS_SAMPLER_TOKEN"]
                 data = json.dumps({"choices": [{"message": {"content": "billing"}}],
                                    "usage": {"prompt_tokens": 40, "completion_tokens": 2}}).encode()
+                n[0] += 1
+                print(json.dumps({"usage": {"prompt_tokens": 40 * n[0], "completion_tokens": 2 * n[0]}}), flush=True)
                 self.send_response(200 if ok else 401); self.send_header("Content-Length", str(len(data)))
                 self.end_headers(); self.wfile.write(data)
         s = HTTPServer(("127.0.0.1", 0), H)
@@ -394,6 +427,42 @@ def test_a_fireworks_version_and_its_base_attempt_coding_tasks(fake_sampler, tmp
     assert not unreachable(base.base_url, "docker") and not unreachable("https://x.modal.run/v1", "modal")
 
 
+def test_scoring_the_base_records_what_fireworks_bills(fake_sampler, tmp_path):
+    """The base and the trained version cost the same per token, whoever counts: the runner here, or the sampler for
+    an agent in a container, which reports no cost."""
+    import time
+
+    from opentrain.evals.runtime import DirectRunner
+    from opentrain.kernel.spend import Ledger
+    from opentrain.recipes.service import RunService
+
+    runner = DirectRunner(fireworks.endpoint("zai-org/GLM-5.3-Flash"))
+    assert (runner.usd_per_mtok_in, runner.usd_per_mtok_out) == (2.96, 7.41)
+    notes: list = []
+    svc = RunService.__new__(RunService)
+    svc.ledger = Ledger(tmp_path)
+    svc.run = types.SimpleNamespace(run_id="r1", add=lambda kind, **kw: notes.append((kind, kw)))
+
+    def ask():
+        s = next(iter(fireworks._samplers.values()))
+        had = s.usage["prompt_tokens"]
+        runner.complete([{"role": "user", "content": "hi"}], 10)
+        until = time.monotonic() + 10
+        while s.usage["prompt_tokens"] == had and time.monotonic() < until:
+            time.sleep(0.01)
+
+    ask()  # before the scoring: not its cost
+    with pytest.raises(KeyError), svc._serving(runner, "serving base"):
+        ask()
+        ask()
+        raise KeyError  # work that failed was billed all the same
+    usd = round(2 * (40 * 2.96 + 2 * 7.41) / 1e6, 6)
+    assert svc.ledger.totals("r1")["api"]["committed"] == usd and notes == [("spend", {"usd": usd, "what": "serving base"})]
+    with svc._serving(runner, "sampling here", tokens=False):  # each attempt records its own
+        ask()
+    assert svc.ledger.totals("r1")["api"]["committed"] == usd
+
+
 def test_a_fireworks_version_is_answered_by_the_sampler(tmp_path, monkeypatch):
     from opentrain.kernel import complete as cm
 
@@ -423,7 +492,7 @@ def test_rl_samples_grades_and_trains_with_importance_sampling(sdk, data, tmp_pa
     training_cls = type(service("k", "u").create_lora_training_client("b", 8))
     training_cls.optim_step = lambda self, adam, grad_accumulation_normalization=None: (
         sdk.append(("opt", adam.learning_rate, grad_accumulation_normalization)) or Future(None))
-    mod.SamplingParams = lambda max_tokens, temperature, stop: (max_tokens, temperature, stop)
+    mod.SamplingParams = sampling_params
     mod.GradAccNormalization = types.SimpleNamespace(NUM_LOSS_TOKENS="num_loss_tokens")
     store = JobStore(tmp_path)
     spec = TrainSpec(base_model="qwen3p6-35b-a3b", data=data, method="rl", lora_rank=8, learning_rate=4e-5,
@@ -438,6 +507,32 @@ def test_rl_samples_grades_and_trains_with_importance_sampling(sdk, data, tmp_pa
     assert ("opt", 4e-5, "num_loss_tokens") in sdk
     assert sum(1 for c in sdk if c[0] == "sampler") == 2  # a fresh snapshot per step
     assert 0 <= j["reward"] <= 1 and j["cost_usd"] > 0 and sdk[-2:] == [("delete",), ("close",)]
+
+
+def test_rejection_trains_the_kept_answers_with_their_stop_token(sdk, data, tmp_path):
+    mod = sys.modules["fireworks.training.sdk"]
+    trained = []
+
+    class Sampler:
+        def sample(self, prompt, num_samples, sampling_params):
+            return Future(types.SimpleNamespace(sequences=[  # "bug" comes without its stop token, "billing" with it
+                types.SimpleNamespace(tokens=[ord(c) for c in "bug"], logprobs=None),
+                types.SimpleNamespace(tokens=[*(ord(c) for c in "billing"), 0], logprobs=None)]))
+
+    service = mod.FiretitanServiceClient
+    service.create_sampling_client = lambda self, model_path, base_model: Sampler()
+    type(service("k", "u").create_lora_training_client("b", 8)).forward_backward = lambda self, batch, loss: (
+        trained.extend(d.loss_fn_inputs["target_tokens"] for d in batch)
+        or Future(types.SimpleNamespace(metrics={"loss:sum": 0.5})))
+    mod.SamplingParams = sampling_params
+    mod.GradAccNormalization = types.SimpleNamespace(NUM_LOSS_TOKENS="num_loss_tokens")
+    store = JobStore(tmp_path)
+    job = new_job(store, TrainSpec(base_model="qwen3p6-35b-a3b", data=data, method="rejection", lora_rank=8,
+                                   extra={"rounds": 1, "samples": 2, "keep": 1, "max_new_tokens": 20,
+                                          "grader": {"type": "exact"}}))
+    fireworks_worker.run(store, store.load(job["job_id"]))
+    assert store.load(job["job_id"])["state"] == "succeeded", store.logs(job["job_id"])
+    assert len(trained) == 5 and all(t[-1] == 0 and t[-2] != 0 for t in trained)
 
 
 def test_opd_is_refused_on_fireworks(data):
@@ -528,6 +623,24 @@ def test_a_snapshot_that_was_not_promoted_is_promoted_when_exported(tmp_path, da
     assert out["layout"] == "shared-outer" and "PeftModel" not in out["load"]
     with pytest.raises(local.LocalError, match="shared-outer"):  # PEFT would drop the experts silently
         local.merged(tmp_path, v.version)
+
+
+def test_a_promote_whose_answer_was_lost_counts_as_kept(monkeypatch):
+    row = {"name": f"{SESSION}/checkpoints/run-1-ot-1-ab", "promotable": True, "createTime": "1"}
+    exists = [True]
+
+    def api(path, body=None, timeout=0):
+        if body:
+            raise fireworks.FireworksError("HTTP 409: already exists")
+        if "/models/" in path and not exists[0]:
+            raise fireworks.FireworksError("HTTP 404")
+        return {"trainingSessionCheckpoints": [row]}
+
+    monkeypatch.setattr(fireworks, "_api", api)
+    assert fireworks.promote("fireworks-1", SESSION, "ot-1", "glm-5p3-flash").endswith("/models/opentrain-1")
+    exists[0] = False
+    with pytest.raises(fireworks.FireworksError, match="409"):
+        fireworks.promote("fireworks-1", SESSION, "ot-1", "glm-5p3-flash")
 
 
 def test_a_refused_download_says_what_to_do(tmp_path, data, sdk, monkeypatch):

@@ -4,7 +4,7 @@
 
 Serves ``POST /v1/chat/completions`` on a free port of 127.0.0.1, tools included, so text evals and coding agents
 (pi, OpenTrain's own loop) ask it like any other endpoint. Prints ``{"ready": true, "port": n}`` once the session is
-open, or ``{"error"}``. Every request needs the bearer token in ``TOKEN_ENV``. Exits, closing its session, when stdin
+open, or ``{"error"}``, then ``{"usage": {...}}`` with the tokens so far before each answer. Every request needs the bearer token in ``TOKEN_ENV``. Exits, closing its session, when stdin
 closes (the process that started it is gone) or after ``IDLE_SECONDS`` with no request.
 """
 
@@ -28,12 +28,30 @@ class BadRequest(ValueError):
     pass
 
 
-class Answers:
-    """Chat requests answered by a sampling client. ``connect`` opens one: again when a call fails, since Fireworks
-    drops a session that sat idle."""
+def status_of(e: Exception) -> int | None:
+    """The HTTP status Fireworks answered with. The SDK's sampling errors call it ``final_status``."""
+    code = getattr(e, "final_status", None) or getattr(e, "status_code", None)
+    return code if isinstance(code, int) else None
 
-    def __init__(self, connect: Callable[[], Any], chat: Any, sdk: Any, context: int):
-        self.connect, self.chat, self.sdk, self.context = connect, chat, sdk, context
+
+def worth_a_new_session(e: Exception) -> bool:
+    """Whether a new session may answer what this one did not. The SDK has already tried passing errors again. A refusal
+    (no credit, a bad request, a rate limit) is the same on any session, and after a timeout Fireworks may have sampled
+    and billed the answer: asking again could bill it twice."""
+    if "timeout" in f"{type(e).__name__} {getattr(e, 'final_error_kind', None) or ''}".lower():
+        return False
+    code = status_of(e)
+    return code is None or code in (404, 410) or (code >= 500 and code != 504)
+
+
+class Answers:
+    """Chat requests answered by a sampling client. ``connect`` opens one: again when the session is gone, since
+    Fireworks drops one that sat idle. ``used`` hears the tokens of all answers so far, before each is sent."""
+
+    def __init__(self, connect: Callable[[], Any], chat: Any, sdk: Any, context: int,
+                 used: Callable[[dict[str, int]], None] = lambda total: None):
+        self.connect, self.chat, self.sdk, self.context, self.used = connect, chat, sdk, context, used
+        self.total = {"prompt_tokens": 0, "completion_tokens": 0}
         self.client = connect()
         self._lock = threading.Lock()
 
@@ -43,7 +61,9 @@ class Answers:
                                  sampling_params=params).result()
         try:
             return ask(client)
-        except Exception:  # noqa: BLE001 - once more on a new session; a second failure is the caller's to see
+        except Exception as e:  # noqa: BLE001 - once more on a new session; a second failure is the caller's to see
+            if not worth_a_new_session(e):
+                raise
             with self._lock:
                 if self.client is client:
                     self.client = self.connect()
@@ -62,9 +82,13 @@ class Answers:
         temperature = body.get("temperature")
         out = self._sample(prompt, self.sdk.SamplingParams(
             max_tokens=min(int(asked), room), temperature=1.0 if temperature is None else float(temperature),
-            top_p=float(body.get("top_p") or 1.0), stop=self.chat.stop))
+            top_p=float(body.get("top_p") or 1.0), stop=self.chat.stop_text))
         seq = out.sequences[0]
         tokens = list(seq.tokens)
+        with self._lock:
+            self.total = {"prompt_tokens": self.total["prompt_tokens"] + len(prompt),
+                          "completion_tokens": self.total["completion_tokens"] + len(tokens)}
+            self.used(self.total)
         cut = seq.stop_reason == "length"
         msg = self.chat.answer(tokens, stopped=not cut)
         return {"id": "chatcmpl-" + uuid.uuid4().hex, "object": "chat.completion", "created": int(time.time()),
@@ -129,7 +153,7 @@ def make_server(answers: Any, token: str) -> ThreadingHTTPServer:
             except (BadRequest, json.JSONDecodeError) as e:
                 return self._error(400, str(e))
             except Exception as e:  # noqa: BLE001 - one failed request must not end the session
-                code = getattr(e, "status_code", None)
+                code = status_of(e)
                 return self._error(code if code in (401, 402, 403, 429) else 502, f"{type(e).__name__}: {e}")
             finally:
                 server.busy(-1)
@@ -158,7 +182,7 @@ def make_server(answers: Any, token: str) -> ThreadingHTTPServer:
 
 
 def main(argv: list[str]) -> int:
-    # only the ready line goes to stdout; anything a library prints would be read as it
+    # only the ready line and the token counts go to stdout; anything a library prints would be read as it
     out, sys.stdout = sys.stdout, sys.stderr
 
     def say(obj: dict[str, Any]) -> None:
@@ -181,8 +205,9 @@ def main(argv: list[str]) -> int:
             return (service.create_sampling_client(model_path=snapshot) if snapshot
                     else service.create_sampling_client(base_model=full_name(fid)))
 
-        server = make_server(Answers(connect, Chat(model.tokenizer, model.renderer), sdk, model.context),
-                             os.environ[TOKEN_ENV])
+        answers = Answers(connect, Chat(model.tokenizer, model.renderer), sdk, model.context,
+                          used=lambda total: say({"usage": total}))
+        server = make_server(answers, os.environ[TOKEN_ENV])
     except Exception as e:  # noqa: BLE001
         say({"error": f"{type(e).__name__}: {e}"[:500]})
         _close(services)

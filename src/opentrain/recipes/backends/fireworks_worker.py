@@ -215,7 +215,7 @@ def run_loop(store: JobStore, job: dict[str, Any]) -> None:
             snap = training.save_weights_for_sampler(step_name(jid, version[0])).result().path
             client = service.create_sampling_client(model_path=snap, base_model=base)
             params = sdk.SamplingParams(max_tokens=int(s["max_new_tokens"]), temperature=float(s["temperature"]),
-                                        stop=chat.stop)
+                                        stop=chat.stop_text)
             futs = [client.sample(prompt=sdk.ModelInput.from_ints(list(x["p"])), num_samples=k,
                                   sampling_params=params) for x in batch]
             out = []
@@ -286,7 +286,7 @@ def run_loop(store: JobStore, job: dict[str, Any]) -> None:
                         for c, _, sc in g:
                             if sc >= 1.0 and tuple(c) not in seen:
                                 seen.add(tuple(c))
-                                good.append(c)
+                                good.append(chat.whole(c, stopped=len(c) < int(s["max_new_tokens"])))
                         kept += [(x["p"], c) for c in good[:keep]]
                 rate = sum(rewards) / max(1, len(rewards))
                 history.append({"round": rnd + 1, "sample_accuracy": round(rate, 4), "kept": len(kept)})
