@@ -27,13 +27,24 @@ routes = web.RouteTableDef()
 EVENTS = frozenset({"session", "question", "permission", "proposal", "plan", "job", "artifact"})
 """Kinds of event that can change what the sidebar says about a chat."""
 
+JOB_SHOWN = ("state", "kind", "title", "progress")
+"""What the sidebar says of a chat's job (``home.open_work``): that it runs, what it is, how far it is. A job writes
+much else as it prints (rows, series, forecasts, warnings), none of which the sidebar shows."""
+
 
 def glimpse(event: dict[str, Any]) -> dict[str, Any] | None:
     """An event of a project the tab is not on, as its sidebar needs it: that something changed there, never what
-    was said. None when the sidebar does not show it."""
-    if event["type"].partition(".")[0] not in EVENTS:
+    was said. A job's change names which of ``JOB_SHOWN`` it changed, not to what. None when the sidebar does not
+    show it."""
+    kind, _, what = event["type"].partition(".")
+    if kind not in EVENTS:
         return None
-    return {"type": event["type"], "time": event["time"], "data": {}, "elsewhere": True}
+    data: dict[str, Any] = {}
+    if kind == "job" and what not in ("created", "deleted"):  # only an update's fields are the job's own
+        data = {k: True for k in JOB_SHOWN if k in (event.get("data") or {})} if what == "updated" else {}
+        if not data:
+            return None
+    return {"type": event["type"], "time": event["time"], "data": data, "elsewhere": True}
 
 
 # ------------------------------------------------------------------ the order and what is hidden
@@ -174,8 +185,9 @@ def _projects(here: Path, folder: Path) -> list[dict[str, Any]]:
 @routes.get("/api/projects")
 async def projects_list(request: web.Request):
     """Every project in the OpenTrain home in the person's order, each with its chat count and newest chats (read
-    only: listing a project does not open it). ``current`` is the one this request is for."""
-    hub, here = request.app[HUB], project_of(request)
+    only: listing a project does not open it). ``current`` is the one this request is for, and ``folder`` the folder
+    it opened: a worktree of a project is listed under the project's own folder, and a tab stays in the worktree."""
+    hub, here, folder = request.app[HUB], project_of(request), folder_of(request)
 
     def build() -> dict[str, Any]:
         out = []
@@ -187,7 +199,7 @@ async def projects_list(request: web.Request):
             out.append({**pj, "chats": n, "recent": recent})
         out = arrange(out)
         tell_apart(out)
-        return {"projects": out}
+        return {"projects": out, "folder": folder}
 
     return ok(await asyncio.to_thread(build))
 

@@ -762,10 +762,16 @@ def _drawing(view: dict[str, Any], jobs: dict[str, list[dict[str, Any]]], printe
             "range": _range(view, panels, "left"), "log": bool(view.get("y_log"))}
     y2 = {"label": view.get("y2_label") or ", ".join(right), "range": _range(view, panels, "right"), "log": False}
     marks = []
-    for m in view.get("marks") or []:
-        at = places.get(say(m["x"])) if places is not None and m.get("x") is not None else m.get("x")
-        if isinstance(at, (int, float)) or m.get("y") is not None:
-            marks.append({**m, "x": at} if m.get("x") is not None else m)
+    for m in view.get("marks") or []:  # a mark's x is a place on this x axis or it is left out, its y line kept
+        mark = {k: v for k, v in m.items() if k != "x"}
+        if m.get("x") is not None:
+            at = places.get(say(m["x"])) if places is not None else number(m["x"])
+            if at is None:
+                facts.append(f"the mark at x {json.dumps(m['x'])} is not a place on this x axis: its x line is left out")
+            else:
+                mark["x"] = at
+        if "x" in mark or mark.get("y") is not None:
+            marks.append(mark)
     return {**head, "kind": "graph", "panels": panels, "x": x, "y": y_ax, "y2": y2 if y2["range"] else None,
             "marks": marks, "rows": kept, "facts": list(dict.fromkeys(facts)), "n": len(everything)}
 

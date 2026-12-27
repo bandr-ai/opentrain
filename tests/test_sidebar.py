@@ -237,3 +237,30 @@ def test_search_finds_a_word_in_any_script_whatever_its_case(tmp_path):
         assert [c["id"] for c in got] == [sid] and "voices" in got[0]["said"], find
     for find in ("offxx", "5%0", "' OR 1=1"):
         assert home.recent_chats(Path(p.state), find=find)[1] == []
+
+
+def test_a_tab_opened_on_a_worktree_stays_in_the_worktree(live, tmp_path):
+    """The worktree is listed under its project's main checkout: a tab whose address named no folder took that one,
+    and its next chat edited the main checkout."""
+    import subprocess
+
+    repo, tree = tmp_path / "repo", tmp_path / "tree"
+    run = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo, check=True, capture_output=True)  # noqa: E731
+    repo.mkdir()
+    run("init", "-q")
+    run("commit", "-q", "--allow-empty", "-m", "x")
+    run("worktree", "add", "-q", str(tree))
+    got = live.client(tree).get("/api/projects")
+    assert [p["root"] for p in got["projects"] if p["current"]] == [str(repo.resolve())]
+    assert got["folder"] == str(tree.resolve())
+
+
+def test_another_projects_job_is_heard_only_when_it_changes_what_the_sidebar_shows():
+    def seen(type_, **data):
+        return sidebar.glimpse({"type": type_, "time": 1.0, "data": {"id": "j", "session_id": "s", **data}})
+
+    assert seen("job.updated", series={"loss": [[0, 1]]}, rows_n=40, detail="step 4") is None  # what it prints
+    assert seen("job.warning", kind="slow") is None
+    assert seen("job.updated", progress=0.4, detail="step 4")["data"] == {"progress": True}  # which, never to what
+    assert seen("job.updated", state="succeeded", title="a secret")["data"] == {"state": True, "title": True}
+    assert seen("job.created", title="a secret")["data"] == {} and seen("session.updated", title="x")["data"] == {}

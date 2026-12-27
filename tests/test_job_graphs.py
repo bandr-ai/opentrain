@@ -791,3 +791,26 @@ def test_graphs_kept_are_bounded(env, monkeypatch):
     monkeypatch.setattr(views, "number", lambda v: read.append(v) or number(v))
     _drawn(env, jid, {**line, "title": "11"})  # the one looked at last is still there
     assert not read
+
+
+def test_a_mark_whose_x_is_no_place_on_x_keeps_its_y_line_and_the_graphs_are_shown(env):
+    """`{"x": "warmup", "y": 2}` on a scale of steps: drawing it broke the picture of every graph of the job."""
+    jid, _ = _printed(env, _metric(*({"step": i, "loss": 3 - i / 2} for i in range(4))), views=[
+        {"kind": "line", "x": "step", "y": "loss", "marks": [{"x": "warmup", "y": 2, "label": "a"}, {"x": "2.5"},
+                                                             {"x": "warmup"}]},
+        {"kind": "bars", "x": "step", "y": "loss"}])
+    line, bars = views.resolve(env.project, env.jobs.get(jid))["graphs"]
+    assert line["marks"] == [{"y": 2, "label": "a"}, {"x": 2.5}]
+    assert 'the mark at x "warmup" is not a place on this x axis: its x line is left out' in line["facts"]
+    said = views.look(env.project, env.jobs.get(jid), "Shown now:")
+    assert "open it with `read`" in said and _panel(bars)
+
+
+def test_a_provider_that_says_the_same_each_time_it_runs_the_job_again_starts_it_again_each_time(env):
+    """Three restarts in the same words filed the rows under starts 1, 2, 2, 2: a sum of 1 was drawn as 3."""
+    said = "Worker disappeared, in-progress inputs will be rescheduled"
+    jid, _ = _printed(env, [x for i in range(4) for x in ([said] if i else []) + _metric({"step": 1, "secs": 1})])
+    assert [r["start"] for r in rows.read(env.jobs.dir, jid)] == [1, 2, 3, 4]
+    bars, = _drawn(env, jid, {"kind": "bars", "y": "secs", "agg": "sum"})
+    assert _panel(bars)[0]["bars"][0][1] == 1
+    assert len(env.jobs.get(jid)["provider_events"]) == 1  # the chat is told once what it says

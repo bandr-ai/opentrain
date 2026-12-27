@@ -147,12 +147,12 @@ class _Progress:
                 self.scored = [*self.scored[-199:], text]
         if self.job is not None and PROVIDER_LINE.search(text):
             said = text.strip()[:300]
-            if said not in self.provider_seen:
+            if said not in self.provider_seen:  # the chat is told once what the provider says, however often
                 self.provider_seen.add(said)
                 _provider_event(self.job, said)
-                self.rows.restarted()
-                if self.run is not None:
-                    self.run.restarted()  # the steps read from here on are the new start's
+            self.rows.restarted()  # and every time it says it, the work starts again
+            if self.run is not None:
+                self.run.restarted()  # the steps read from here on are the new start's
         m = METRIC.search(text)
         vals: dict[str, float] = {}
         fields: dict[str, Any] = {}
