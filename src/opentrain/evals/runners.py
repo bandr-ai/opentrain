@@ -77,11 +77,19 @@ def baseline_runner(tf: Trainfile) -> AgentRunner:
 def specialist_runner(version: Version, *, max_steps: int = 60, state: Path | None = None,
                       gpus: list[str] | None = None) -> AgentRunner:
     from opentrain.evals.runtime import DirectRunner
-    from opentrain.serve.serving import endpoint_for, project_gpu
+    from opentrain.serve.serving import ServingError, endpoint_for, project_gpu
 
     name = version.model_name
     if state is not None:
         version = Registry(state).served(version)  # a prompt version on a trained one: that one, with the prompt
+    if version.checkpoint.startswith("fireworks-sampler://"):  # a snapshot: a sampler on this machine answers for it
+        from opentrain.recipes.backends import fireworks
+
+        try:
+            ep = fireworks.endpoint(version.base_model, version.checkpoint)
+        except fireworks.FireworksError as exc:
+            raise ServingError(str(exc)) from None
+        return DirectRunner(ep, max_steps=max_steps, name=name, instructions=version.system_prompt)
     ep = endpoint_for(version, gpus or project_gpu(state, version.base_model))  # the scoring chat's GPU when given
     if version.backend == "modal" or (version.is_prompt and version.checkpoint.startswith("modal/")):
         from opentrain.recipes.backends import (

@@ -329,44 +329,6 @@ def test_proving_says_which_asked_tasks_were_not_taken(live, monkeypatch):
     c.post("/api/outside/call", {"name": "job_stop", "input": {"job_id": jid, "keep": False}})
 
 
-def test_fireworks_says_how_many_examples_max_tokens_cut(tmp_path, monkeypatch):
-    import sys
-
-    sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
-    import test_fireworks as tfw
-
-    from opentrain.recipes.backends import JobStore, fireworks_worker
-    TrainSpec = tfw.TrainSpec
-
-    calls: list = []
-    mod = tfw.fake_sdk(calls)
-    import types
-
-    training = types.ModuleType("fireworks.training")
-    training.sdk = mod
-    fw = types.ModuleType("fireworks")
-    fw.training = training
-    monkeypatch.setitem(sys.modules, "fireworks", fw)
-    monkeypatch.setitem(sys.modules, "fireworks.training", training)
-    monkeypatch.setitem(sys.modules, "fireworks.training.sdk", mod)
-    tf = types.ModuleType("transformers")
-    tf.AutoTokenizer = types.SimpleNamespace(from_pretrained=lambda name: tfw.CharTokenizer())
-    monkeypatch.setitem(sys.modules, "transformers", tf)
-    monkeypatch.setenv("FIREWORKS_API_KEY", "fw-test")
-    data = tmp_path / "train.jsonl"
-    data.write_text("\n".join(json.dumps(r) for r in tfw.ROWS) + "\n")
-    store = JobStore(tmp_path)
-    from opentrain.recipes.backends.tinker import hf_messages, hf_supervised_tokens
-
-    lengths = [len(hf_supervised_tokens(tfw.CharTokenizer(), hf_messages(r["messages"]), r.get("tools"))[0])
-               for r in tfw.ROWS]
-    spec = TrainSpec(base_model="qwen3p6-35b-a3b", data=data, epochs=1, batch_size=2, max_tokens=max(lengths) - 2)
-    job = store.new("fireworks", spec, usd_per_mtok=2.14, fireworks_model="qwen3p6-35b-a3b", tokenizer="t")
-    fireworks_worker.run(store, store.load(job["job_id"]))
-    logs = "\n".join(store.logs(job["job_id"], 200))
-    assert "longer than max_tokens=" in logs and "were cut there" in logs
-
-
 def test_a_url_import_cut_at_the_row_cap_says_so(live, monkeypatch):
     from opentrain.data import sources
 

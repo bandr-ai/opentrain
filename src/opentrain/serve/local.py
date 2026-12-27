@@ -187,12 +187,17 @@ def adapter(state: Path, version: str) -> Path:
 
 
 def merged(state: Path, version: str) -> Path:
+    from opentrain.data.export import shared_outer
+
     v = _version(state, version)
     out = folder(state, v.version) / "merged"
     key = _merge_key(v)
     if _fresh(out, key):
         return out
     ad = adapter(state, v.version)
+    if shared_outer(ad):
+        raise LocalError(f"{v.version}'s adapter keeps its experts in Fireworks' shared-outer layout, which the merge "
+                         "would drop: export it with --as adapter, and serve it where that layout loads")
     with _staging(out) as tmp:
         script = Path(__file__).with_name("merge_lora.py")
         log = folder(state, v.version) / "export.log"

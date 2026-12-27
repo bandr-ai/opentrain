@@ -165,7 +165,8 @@ class DirectRunner:
     def __init__(self, endpoint: Endpoint, max_steps: int = 60, *, name: str | None = None,
                  temperature: float | None = 0.0, max_tokens: int | None = None, bash_timeout: float = 120,
                  request_timeout: float = 300, retries: int = 5, backoff: float = 1.0,
-                 usd_per_mtok_in: float = 0.0, usd_per_mtok_out: float = 0.0, instructions: str | None = None):
+                 usd_per_mtok_in: float | None = None, usd_per_mtok_out: float | None = None,
+                 instructions: str | None = None):
         self.endpoint = endpoint
         self.scaffold = None
         """``"pi"``: speak pi's system prompt, tools (read, bash, edit, write) and results, as a model trained on
@@ -179,7 +180,8 @@ class DirectRunner:
         self.max_tokens = max_tokens if max_tokens is not None else turn_tokens()
         self.bash_timeout, self.request_timeout = bash_timeout, request_timeout
         self.retries, self.backoff = retries, backoff
-        self.usd_per_mtok_in, self.usd_per_mtok_out = usd_per_mtok_in, usd_per_mtok_out
+        self.usd_per_mtok_in = endpoint.usd_per_mtok_in if usd_per_mtok_in is None else usd_per_mtok_in
+        self.usd_per_mtok_out = endpoint.usd_per_mtok_out if usd_per_mtok_out is None else usd_per_mtok_out
         import threading
 
         self.abort = threading.Event()

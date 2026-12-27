@@ -353,7 +353,8 @@ class RunService:
                                 "environment, sample others, or run them anyway with check_tasks=false")
         if on_checked is not None:
             on_checked()
-        with self._serving(runner, f"serving {who} for sampling") as charged:
+        # attempts made here record their own tokens; the ones in containers do not
+        with self._serving(runner, f"serving {who} for sampling", tokens=where != "local") as charged:
             if where != "local":  # pi in each task's own container, through Harbor
                 from opentrain.evals.harbor import HarborError
                 from opentrain.evals.sample import sample_harbor
@@ -405,17 +406,29 @@ class RunService:
         return 0.0
 
     @contextmanager
-    def _serving(self, runner: Any, what: str):
+    def _serving(self, runner: Any, what: str, tokens: bool = True):
         """Record serving as running work before the GPU is used, and settle the real time afterwards, on
         success, failure or cancellation alike. Yields a list that gets the dollars charged: the whole wait
-        (cold start included) at the GPU's list price."""
+        (cold start included) at the GPU's list price. ``tokens``: also what a sampler that bills by the token was
+        asked meanwhile, by its own count, for work that does not record it."""
+        from opentrain.kernel.spend import API
+        from opentrain.recipes.backends import fireworks
+
         per_s, t0, out = self._serving_rate(runner), time.time(), [0.0]
         rid = None
         if per_s > 0:
             rid = self.ledger.reserve(round(per_s * self.HOLD_SECONDS, 4), what, self.run.run_id)
+        ep = getattr(runner, "endpoint", None)
+        before = fireworks.billed(ep) if tokens else None
+        asked = None if before is None else self.ledger.reserve(0.0, what, self.run.run_id, kind=API)
         try:
             yield out
         finally:
+            if asked:
+                usd = round((fireworks.billed(ep) or before) - before, 6)
+                self.ledger.settle(asked, usd)
+                if usd > 0:
+                    self.run.add("spend", usd=usd, what=what)
             if rid:
                 seconds = max(0.0, time.time() - t0)
                 usd = round(per_s * seconds, 4)
@@ -833,8 +846,12 @@ class RunService:
                 from opentrain.recipes.backends import river
 
                 ep = Endpoint(base_url=river.OPENAI_BASE, model=base, api_key_env=river.KEY_ENV)
+            elif trainer == "fireworks":  # the untrained model through the sampler its trained versions use
+                from opentrain.recipes.backends import fireworks
+
+                ep = fireworks.endpoint(base)
             else:
-                raise ToolError(f"scoring the untrained {base} needs it served on modal, runpod, tinker or river; the trainer is "
+                raise ToolError(f"scoring the untrained {base} needs it served on modal, runpod, tinker, river or fireworks; the trainer is "
                                 f"{trainer}")
         except (ServingError, RuntimeError) as exc:
             raise ToolError(f"could not serve {base}: {exc}") from None

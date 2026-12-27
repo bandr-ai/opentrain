@@ -329,6 +329,13 @@ def container_url(base_url: str, where: str) -> str:
     return base_url
 
 
+def unreachable(base_url: str, where: str) -> str | None:
+    """Why no attempt in ``where`` could ask this endpoint, or None: a cloud box has a localhost of its own."""
+    if where in ("local", "docker") or not re.search(r"//(localhost|127\.0\.0\.1)(?=[:/])", base_url):
+        return None
+    return f"this model answers on this machine only, which a box on {where} cannot reach; run the attempts in docker"
+
+
 def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, where: str = "docker",
                   name: str = "", run: Run | None = None, concurrent: int = 8,
                   instructions: str | None = None, base_model: str | None = None) -> list[Attempt]:
@@ -345,6 +352,8 @@ def sample_harbor(tasks: list[Task], endpoint: Any, n: int, state: Path, *, wher
     leaked = [t.task_id for t in tasks if t.task_id in held]
     if leaked:
         raise ValueError(f"refusing to sample held-out tasks: {', '.join(leaked)}")
+    if why := unreachable(endpoint.base_url, where):
+        raise ValueError(why)
     key_env = endpoint.api_key_env
     if not key_env:  # pi needs a key variable even for an endpoint that takes none
         key_env = "OPENTRAIN_ENDPOINT_KEY"

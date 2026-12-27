@@ -20,6 +20,20 @@ says so here.
   chat shows a running research card (time, questions answered, Stop) instead of a finished step, the message box
   says "Waiting for OpenTrain's research" while the agent waits, and Live lists the questions as they are answered.
 - A design cut by a restart tells the chat to start it again, since plans and training still wait for a recipe.
+### Fireworks: free training, and coding traces
+- GLM 5.3 Flash and Inkling 2 Small train on Fireworks, on its free tier by default ($0, one run per model at a time,
+  behind paid work; Fireworks says through January 7). `training_tier=paid` picks the paid one. A free run Fireworks
+  refuses fails and says what paid would cost; it is never started again as a paid run.
+- Coding traces train there: tool calls, results, masked turns, and long sessions split between turns. They were refused.
+  Muse Glimmer still refuses them, since its renderer drops the text beside a tool call.
+- A model trained there, and its untrained base, can be scored on coding tasks, on this machine or in Docker. Testing is
+  billed also after a free run.
+- A trained snapshot is kept as a model in your Fireworks account, and `opentrain model export` downloads its adapter
+  through `firectl`, once you have run `firectl signin` and
+  Fireworks has opened downloads for your account (support@fireworks.ai).
+- The SDK moves from 1.2.39 to 1.2.49. Prompt tokens are priced at the prompt price; they were counted at the higher
+  answer price. SFT weighs every trained token the same across a batch, as on Tinker, instead of every example.
+- An attempt in a cloud sandbox at a model that answers only on this machine is refused before it starts.
 ### A sidebar that stays put
 - Opening a chat of another project no longer loads the app again. The projects keep their order, what you folded stays
   folded, and Back works across projects.
