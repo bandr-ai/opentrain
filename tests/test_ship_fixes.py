@@ -66,22 +66,6 @@ def test_fireworks_lists_its_base_models():
     assert any(m["id"] == "Qwen/Qwen3.6-35B-A3B" for m in BASE_MODELS["fireworks"])
 
 
-def test_fireworks_refuses_coding_data_before_billing(tmp_path):
-    from opentrain.kernel.plugs import TrainSpec
-    from opentrain.recipes.backends.fireworks import FireworksBackend
-
-    data = tmp_path / "train.jsonl"
-    data.write_text(json.dumps({"messages": [
-        {"role": "user", "content": "fix it"},
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "c", "type": "function",
-                                                            "function": {"name": "bash", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "c", "content": "ok"},
-        {"role": "assistant", "content": "done"}]}) + "\n")
-    spec = TrainSpec(base_model="Qwen/Qwen3.6-35B-A3B", data=data)
-    with pytest.raises(ValueError, match="cannot train coding agents"):
-        FireworksBackend.__new__(FireworksBackend).estimate(spec)
-
-
 def test_preference_rows_are_told_apart_from_prompt_answer_rows():
     # a prompt and a plain chosen answer is an ordinary example (rejected is ignored), any key case
     assert d.normalize({"Prompt": "Q", "chosen": "A", "rejected": "B"})["messages"][-1]["content"] == "A"

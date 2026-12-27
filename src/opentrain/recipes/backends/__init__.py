@@ -116,9 +116,9 @@ def whole_session(row: dict[str, Any]) -> bool:
 
 def trains_whole_sessions(trainer: str, framework: str) -> bool:
     """Whether the loop honours ``train: false`` and splits a session longer than ``max_tokens`` into windows:
-    Tinker's, and OpenTrain's own on a GPU (``gpu_train.trace_tokens``). Any other would train the masked turns and
+    Tinker's, Fireworks', and OpenTrain's own on a GPU (``gpu_train.trace_tokens``). Any other would train the masked turns and
     cut the session short."""
-    return trainer in ("tinker", "fake") or (trainer in ("modal", "runpod") and framework == "own")
+    return trainer in ("tinker", "fireworks", "fake") or (trainer in ("modal", "runpod") and framework == "own")
 
 
 def check(trainer: str, spec: TrainSpec) -> None:

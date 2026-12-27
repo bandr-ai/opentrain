@@ -99,8 +99,9 @@ BASE_MODELS: dict[str, list[dict[str, Any]]] = {
               for m, (t, _, _) in _RIVER.items()],
     "modal": [*_from_catalog("modal"), *[m for m in GPU_MODELS if m["id"] not in {c.id for c in _CAT}]],
     "runpod": [*_from_catalog("runpod"), *[m for m in GPU_MODELS if m["id"] not in {c.id for c in _CAT}]],
-    "fireworks": [{"id": tok, "params": {"qwen3p6-35b-a3b": "35B MoE (3B active)"}.get(fid, "30B"),
-                   "note": f"serverless LoRA ({fid})"} for fid, (tok, _, _) in _FIREWORKS.items()],
+    "fireworks": [{"id": m.tokenizer, "params": m.size,
+                   "note": f"serverless LoRA ({fid})" + (", free tier" if m.free else "")}
+                  for fid, m in _FIREWORKS.items()],
     "local": [
         {"id": "Qwen/Qwen3-0.6B", "params": "0.6B", "note": "runs on a laptop (MPS or CPU)"},
         {"id": "Qwen/Qwen3-1.7B", "params": "1.7B", "note": "laptop with 16GB+"},
@@ -221,7 +222,7 @@ PURPOSE = {
     "runpod": ("compute", "GPU pods on your RunPod account, for the same jobs."),
     "tinker": ("compute", "Managed training on Thinking Machines' service."),
     "river": ("compute", "Managed training and serving on River AI's service, Tinker-style."),
-    "fireworks": ("compute", "One API key. Chats run on Fireworks models, and text fine-tunes run on its serverless trainer."),
+    "fireworks": ("compute", "One API key. Chats run on Fireworks models, and fine-tunes, coding traces included, run on its serverless trainer: free for some models."),
     "prime": ("compute", "GPUs on Prime Intellect."),
     "anthropic": ("models", "Claude by API key: the agent or a judge, billed per token."),
     "claude_subscription": ("models", "Claude Code as the task teacher on your Claude plan, no API charge "

@@ -233,7 +233,7 @@ def test_a_long_masked_session_trains_on_modal_in_windows(tmp_path, monkeypatch)
     assert "in 1 session(s)); nothing was truncated" in logs[-1]
 
 
-def test_trainers_that_cannot_honour_masks_refuse_at_the_estimate(tmp_path, monkeypatch):
+def test_trainers_that_cannot_honour_masks_refuse_at_the_estimate(tmp_path):
     from opentrain.recipes.backends import get_backend
 
     data = tmp_path / "train.jsonl"
@@ -243,9 +243,8 @@ def test_trainers_that_cannot_honour_masks_refuse_at_the_estimate(tmp_path, monk
                                 "meta": {"kind": "session"}}) + "\n")
     with pytest.raises(ValueError, match="cannot train whole sessions"):
         get_backend("local", tmp_path).estimate(TrainSpec(base_model="Qwen/Qwen3-0.6B", data=data))
-    monkeypatch.setenv("FIREWORKS_API_KEY", "fw-x")
-    with pytest.raises(ValueError, match="fireworks cannot train"):
-        get_backend("fireworks", tmp_path).estimate(TrainSpec(base_model="Qwen/Qwen3-8B", data=data))
+    # Fireworks' loop honours them
+    assert get_backend("fireworks", tmp_path).estimate(TrainSpec(base_model="Qwen/Qwen3.6-35B-A3B", data=data)) > 0
 
 
 def test_rl_on_agent_traces_is_refused_before_launch(tmp_path):
@@ -422,7 +421,7 @@ def test_a_modal_version_exports_its_adapter(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="prompt version"):
         ex.export_weights(state, p.version, tmp_path / "out")
     t = Registry(state).add(run_id=None, base_model="Qwen/Qwen3-8B", backend="tinker", checkpoint="tinker://x")
-    with pytest.raises(ValueError, match="only Modal and local adapters"):
+    with pytest.raises(ValueError, match="only Modal, Fireworks and local adapters"):
         ex.export_weights(state, t.version, tmp_path / "out")
 
     pushed = []

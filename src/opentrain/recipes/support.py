@@ -93,7 +93,7 @@ def hosted_models(trainer: str) -> list[str]:
     if trainer == "fireworks":
         from opentrain.recipes.backends.fireworks import MODELS
 
-        return [tok for tok, _, _ in MODELS.values()]
+        return [m.tokenizer for m in MODELS.values()]
     return []
 
 

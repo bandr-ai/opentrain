@@ -6,7 +6,7 @@
     <out>/evals.jsonl      held-out tasks (id, instruction, test command): only with include_heldout
     <out>/heldout/<id>/    their Harbor folders: only with include_heldout
     <out>/weights/<version>/  a trained version's LoRA adapter (PEFT files and opentrain.json), only when one is
-                           named: downloaded from the Modal volume (``modal://<job>``) or copied from a local folder
+                           named: downloaded from the Modal volume (``modal://<job>``) or from Fireworks, or copied from a local folder
     <out>/manifest.json    what is in the export, with digests, counts and the opentrain version
 
 ``push_weights`` uploads such a folder to a Hugging Face model repo (private unless asked), after the person's
@@ -150,6 +150,7 @@ def export_weights(state: Path, version: str, out: Path) -> dict[str, Any]:
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     ck = v.checkpoint or ""
+    load = f"PeftModel.from_pretrained(AutoModelForCausalLM.from_pretrained('{v.base_model}'), '{dest}')"
     if ck.startswith("modal://"):
         from opentrain.recipes.backends import JobStore
         from opentrain.serve.modal_account import using
@@ -161,19 +162,43 @@ def export_weights(state: Path, version: str, out: Path) -> dict[str, Any]:
             account = None  # no record of the job here: the account active now
         with using(account):
             files = _from_modal(jid, dest)
+    elif ck.startswith("fireworks-sampler://"):
+        from opentrain.recipes.backends import JobStore
+        from opentrain.recipes.backends.fireworks import download
+
+        store = JobStore(state)
+        jid = next((j["job_id"] for j in store.jobs() if j.get("checkpoint") == ck), None)
+        if jid is None:
+            raise ValueError(f"{version} has no training job in this project: download it from the Fireworks app")
+        files = download(store, jid, dest)
     elif Path(ck).is_dir():
         shutil.copytree(ck, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns("checkpoints"))
         files = sorted(str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file())
     else:
-        raise ValueError(f"{version} was trained on {v.backend} ({ck}); only Modal and local adapters download here "
+        raise ValueError(f"{version} was trained on {v.backend} ({ck}); only Modal, Fireworks and local adapters download here "
                          "so far. Hosted trainers keep the weights on their side: use their own export.")
     if "adapter_config.json" not in files:
         raise ValueError(f"no adapter_config.json in {ck}: the adapter is missing or incomplete ({len(files)} files)")
     info = {"version": v.version, "base_model": v.base_model, "backend": v.backend, "checkpoint": ck,
             "lora_rank": (v.serving or {}).get("lora_rank"), "kind": "peft-lora-adapter"}
+    if shared_outer(dest):
+        info["layout"] = "shared-outer"
+        load = ("experts in Fireworks' shared-outer layout, which PEFT does not load: vLLM 0.36 has "
+                "enable_moe_shared_loras for it")
     (dest / "opentrain.json").write_text(json.dumps(info, indent=2) + "\n")
     return {"folder": str(dest), "files": [*files, "opentrain.json"], **info,
-            "load": f"PeftModel.from_pretrained(AutoModelForCausalLM.from_pretrained('{v.base_model}'), '{dest}')"}
+            "load": load}
+
+
+def shared_outer(folder: Path) -> bool:
+    """Whether an adapter keeps its experts in Fireworks' shared-outer layout (one matrix for a layer's experts):
+    PEFT skips those tensors, so a merge would lose them without a word."""
+    for p in Path(folder).glob("*.safetensors"):
+        with p.open("rb") as fh:  # 8 bytes of length, then the tensor names as JSON
+            head = fh.read(int.from_bytes(fh.read(8), "little"))
+        if b".moe.experts." in head:
+            return True
+    return False
 
 
 def _modal_volume():

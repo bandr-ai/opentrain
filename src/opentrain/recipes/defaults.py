@@ -70,7 +70,7 @@ SAMPLING: dict[str, dict] = {
 ADAM = {"beta1": 0.9, "beta2": 0.99, "grad_clip_norm": 1.0}
 """Adam for the sampling methods (rejection, OPD, RL, ``rl_update``): betas 0.9 and 0.99, gradients clipped at
 norm 1. The GPU loop, Tinker and River all run it. Fireworks' loop passes only the learning rate, so it runs the
-SDK's defaults (fireworks-ai 1.2.39: betas 0.9 and 0.95, no clipping)."""
+SDK's defaults (fireworks-ai 1.2.49: betas 0.9 and 0.95, no clipping)."""
 
 RL_LEARNING_RATE = 4e-5
 """RL's default learning rate (single-turn RL and ``rl_update`` alike), for any model size."""

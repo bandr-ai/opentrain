@@ -145,10 +145,12 @@ class Evaluator:
         import uuid
 
         from opentrain.evals import harbor
-        from opentrain.evals.sample import container_url
+        from opentrain.evals.sample import container_url, unreachable
         from opentrain.kernel.progress import say
 
         ep = runner.endpoint
+        if why := unreachable(ep.base_url, self.where):
+            raise EvalBroken(why)
         key_env = ep.api_key_env or "OPENTRAIN_ENDPOINT_KEY"
         os.environ.setdefault(key_env, "unused-" + uuid.uuid4().hex[:8])
         tasks = [t for t in self.heldout if task_ids is None or t.task_id in task_ids]

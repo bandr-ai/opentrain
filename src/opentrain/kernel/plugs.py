@@ -145,6 +145,9 @@ class Endpoint:
     extra: dict[str, Any] | None = None
     """Fields added to every chat request, e.g. ``chat_template_kwargs`` to turn a model's thinking off on
     vLLM. Base and trained versions of one model get the same ones, so before and after are comparable."""
+    usd_per_mtok_in: float = 0.0
+    """What the provider bills per million tokens, prompt and answer; 0 where the bill is GPU time."""
+    usd_per_mtok_out: float = 0.0
 
 
 # ---------------------------------------------------------------- attempting tasks

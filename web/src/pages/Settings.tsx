@@ -299,7 +299,7 @@ function Connections() {
         </>}>
           <label className="field"><span>API key</span>
             <input className="input mono" type="password" autoFocus value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => e.key === "Enter" && key.trim() && connect()} />
-            {connecting.id === "fireworks" && <small>Chats can run on Fireworks models with this key, and text fine-tunes bill to it too. Coding traces, the ones with tool calls, still train on Modal, RunPod, or Tinker.</small>}
+            {connecting.id === "fireworks" && <small>Chats can run on Fireworks models with this key, and fine-tunes use it too, coding traces included. GLM 5.3 Flash and Inkling 2 Small train on Fireworks’ free tier while it lasts; testing the result is billed.</small>}
             {connecting.env && <small>Or set {connecting.env} where the server runs.{connecting.url && <> <a href={connecting.url} target="_blank" rel="noreferrer">Get a key</a>.</>}</small>}
           </label>
         </Modal>
