@@ -171,10 +171,10 @@ def team_reading(ctx) -> str | None:
 def _budgeted(ctx, tool: str, args: dict[str, Any], read, local: bool = False) -> Any:
     """Run and count one of the recipe agent's reads (``R.Budget``: no limit, the same read twice refused). The main
     agent's own reads are not counted here, and wait while the team reads (``team_reading``; ``local``: an address on
-    this machine or a link the person gave, which is no research of its own). The read is counted before it runs (so reads in parallel each count,
+    this machine, which is no research; nor is a link the person gave). The read is counted before it runs (so reads in parallel each count,
     and the same read twice in one step is refused) and handed back if it fails."""
     if not is_reader(ctx) or not getattr(ctx, "session_id", None):
-        if not local and (why := team_reading(ctx)):
+        if not local and (why := team_reading(ctx)) and not (tool == "page_read" and _the_persons(ctx, args["url"])):
             raise ToolError(why)
         return _routed(ctx, read())
 
@@ -316,7 +316,7 @@ def page_read(ctx, url: str, find: str = "", offset: int = 0, local: bool = Fals
 
     args = {"url": url, **({"find": find} if find else {}), **({"offset": int(offset)} if offset else {})}
     here = local and (parts.hostname or "") in ("localhost", "127.0.0.1", "::1")  # this machine: no research
-    return _budgeted(ctx, "page_read", args, read, local=here or (not is_reader(ctx) and _the_persons(ctx, url)))
+    return _budgeted(ctx, "page_read", args, read, local=here)
 
 
 PRICE_SAMPLE = 20_000
