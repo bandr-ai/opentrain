@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,19 @@ def _routed(ctx, out: Any) -> Any:
     return {**out, "research_team": TEAM}
 
 
+def _the_persons(ctx, url: str) -> bool:
+    """``url`` is a link the person wrote in this chat: reading it is their request, not the agent's research."""
+    from opentrain.kernel.plan import root_session
+    from opentrain.kernel.tools.recipe_design import person_messages
+
+    def plain(u: str) -> str:
+        return re.sub(r"^https?://(www\.)?", "", u.strip().lower()).rstrip("/")
+
+    links = {plain(u.rstrip(".,;:!?")) for m in person_messages(ctx, root_session(ctx.project, ctx.session_id))
+             for u in re.findall(r"https?://[^\s<>\"'`)\]]+", m)}
+    return plain(url) in links
+
+
 def team_reading(ctx) -> str | None:
     """Why the main agent does not read papers and pages itself now: OpenTrain's research team is reading for this
     chat (`recipe design` runs). Its own reading then ends in a recommendation of its own beside the team's, written
@@ -144,6 +158,8 @@ def team_reading(ctx) -> str | None:
     from opentrain.kernel.tools import train
 
     if is_reader(ctx) or not getattr(ctx, "session_id", None):
+        return None
+    if (ctx.project.session(ctx.session_id) or {}).get("parent_id"):  # a subagent does what it was started for
         return None
     running = train.design_running(ctx.project, ctx.session_id)
     if not running:
@@ -155,7 +171,7 @@ def team_reading(ctx) -> str | None:
 def _budgeted(ctx, tool: str, args: dict[str, Any], read, local: bool = False) -> Any:
     """Run and count one of the recipe agent's reads (``R.Budget``: no limit, the same read twice refused). The main
     agent's own reads are not counted here, and wait while the team reads (``team_reading``; ``local``: an address on
-    this machine, which is no research). The read is counted before it runs (so reads in parallel each count,
+    this machine or a link the person gave, which is no research of its own). The read is counted before it runs (so reads in parallel each count,
     and the same read twice in one step is refused) and handed back if it fails."""
     if not is_reader(ctx) or not getattr(ctx, "session_id", None):
         if not local and (why := team_reading(ctx)):
@@ -300,7 +316,7 @@ def page_read(ctx, url: str, find: str = "", offset: int = 0, local: bool = Fals
 
     args = {"url": url, **({"find": find} if find else {}), **({"offset": int(offset)} if offset else {})}
     here = local and (parts.hostname or "") in ("localhost", "127.0.0.1", "::1")  # this machine: no research
-    return _budgeted(ctx, "page_read", args, read, local=here)
+    return _budgeted(ctx, "page_read", args, read, local=here or (not is_reader(ctx) and _the_persons(ctx, url)))
 
 
 PRICE_SAMPLE = 20_000

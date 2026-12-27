@@ -77,7 +77,8 @@ def recipe_state(ctx: ToolContext) -> str | None:
 
 NEEDS_NO_RECIPE = ("eval", "sample_base", "serve")
 """Plan steps that use a model as it is (score it, see it try the tasks, serve it): they run before any research.
-Every other step trains, makes training data or runs a script for the run, and waits for the recipe."""
+A script (``command``) waits only when its step trains (``review.trains``): scoring the base on the person's own
+harness is measuring too. Every other step trains or makes training data, and waits for the recipe."""
 
 RESEARCH_TAKES = "often 10 to 40 minutes"
 
@@ -141,13 +142,18 @@ def research_hold(project: Any, sid: str | None, doing: str) -> str | None:
         return (f"Held, nothing ran or was spent: {doing} waits for OpenTrain's research, which is running as job "
                 f"{running['id']} ({_researching(running)}; {RESEARCH_TAKES} in all). " + WAIT)
     if jobs:  # the last design ended without a recipe
-        last = jobs[0]
+        from opentrain.kernel import autonomy
+
+        last, times = jobs[0], f" ({len(jobs)} ended without one so far)" if len(jobs) > 1 else ""
         how = (f"was stopped ({last.get('error')})" if last.get("state") == "cancelled"
                else f"failed: {str(last.get('error') or '')[:200]}" if last.get("state") == "failed"
                else "filed no recipe")
+        other = ("go without it (`recipe skip`, no quote: nobody is here to ask) and say so in your report"
+                 if autonomy.is_on(project, sid) else
+                 "ask the person whether to go without it (`recipe skip` with their words)")
         return (f"Held, nothing ran or was spent: {doing} waits for OpenTrain's research, and the last one (job "
-                f"{last['id']}) {how}. Start `recipe design` again with the goal and what you checked, or ask the "
-                "person whether to go without it (`recipe skip` with their words).")
+                f"{last['id']}) {how}{times}. Start `recipe design` again with the goal and what you checked, or "
+                f"{other}.")
     return (f"Held, nothing ran or was spent: {doing} comes after OpenTrain's research. Start `recipe design` with "
             "the goal and what you checked; it returns at once. " + WAIT)
 
@@ -159,13 +165,18 @@ def research_first(ctx: ToolContext, doing: str) -> None:
 
 
 def plan_needs_recipe(steps: list[dict[str, Any]] | None) -> bool:
-    return any(isinstance(s, dict) and s.get("kind") not in NEEDS_NO_RECIPE and not s.get("skipped")
+    from opentrain.kernel.review import trains
+
+    return any(isinstance(s, dict) and not s.get("skipped")
+               and (trains(s) if s.get("kind") == "command" else s.get("kind") not in NEEDS_NO_RECIPE)
                for s in steps or [])
 
 
-def recipe_skip(ctx: ToolContext, quote: str) -> Any:
+def recipe_skip(ctx: ToolContext, quote: str = "") -> Any:
     """The person said to go without research: their words, checked against what they typed in this chat. A design
-    still running is stopped. Plans and training then run without a recipe, and say so."""
+    still running is stopped. Plans and training then run without a recipe, and say so. In autonomous mode nobody
+    answers: once a design has ended without a recipe, the agent may decide it (no quote)."""
+    from opentrain.kernel import autonomy
     from opentrain.kernel.plan import root_session
     from opentrain.kernel.tools.recipe_design import person_messages, quoted
 
@@ -173,7 +184,9 @@ def recipe_skip(ctx: ToolContext, quote: str) -> Any:
     if has_recipe(ctx.project, sid):
         return {"note": "A recipe is filed for this chat: there is no research to go without."}
     chat = root_session(ctx.project, sid)
-    if not quote or not quoted(person_messages(ctx, chat), quote):
+    alone = (not quote and autonomy.is_on(ctx.project, sid) and bool(design_jobs(ctx.project, sid))
+             and not design_running(ctx.project, sid))
+    if not alone and (not quote or not quoted(person_messages(ctx, chat), quote)):
         raise ToolError("quote is not the person's words in this chat, word for word: only they can say to go without "
                         "OpenTrain's research. Ask them, or start `recipe design`")
     if running := design_running(ctx.project, sid):
@@ -181,9 +194,11 @@ def recipe_skip(ctx: ToolContext, quote: str) -> Any:
     from opentrain.kernel.store import lock_for
 
     with lock_for(chat):
-        ctx.project.store.update("session", chat, {"metadata": {"research_skipped": {"quote": quote, "at": time.time()}}})
-    return {"skipped": True, "quote": quote,
-            "note": "Plans and training now run without a recipe, on the person's word. Say on the plan and in your "
+        ctx.project.store.update("session", chat, {"metadata": {"research_skipped": {
+            **({"autonomous": True} if alone else {"quote": quote}), "at": time.time()}}})
+    return {"skipped": True, **({} if alone else {"quote": quote}),
+            "note": "Plans and training now run without a recipe, "
+                    + ("as you decided after the research failed. " if alone else "on the person's word. ") + "Say on the plan and in your "
                     "reply that nothing was researched, and what you base each choice on."}
 
 
@@ -232,7 +247,9 @@ def _plan_step(ctx: ToolContext, kind: str, smoke: bool = False, about: str | No
                        named=bool(ref) and prefer == ref)
     except PlanError as exc:
         raise ToolError(str(exc)) from None
-    if kind not in NEEDS_NO_RECIPE:  # a plan approved before its research (an older chat) waits for it too
+    from opentrain.kernel.tools.command import _trains
+
+    if _trains(ctx, step) if kind == "command" else kind not in NEEDS_NO_RECIPE:  # a plan approved before its research (an older chat) waits for it too
         research_first(ctx, f"this {kind} job")
     from opentrain.kernel import review
 
@@ -3080,8 +3097,9 @@ def tools() -> list[Tool]:
           recipe_set, title=lambda a: "recipes", changes_state=True),
         T("recipe_skip", "Go without OpenTrain's research, only when the person said so: `quote` is their words in "
           "this chat, word for word. Until a recipe is filed, a plan that trains and every job that trains are held; "
-          "this lifts that hold (and stops a design that runs). Never on your own judgment.",
-          S({"quote": {"type": "string"}}, ["quote"]), recipe_skip, title=lambda a: "go without research",
+          "this lifts that hold (and stops a design that runs). Never on your own judgment, except in "
+          "autonomous mode after a design ended without a recipe: then without a quote.",
+          S({"quote": {"type": "string"}}, []), recipe_skip, title=lambda a: "go without research",
           changes_state=True),
         T("data_build", "Build the training set from verified passes and imported sessions. "
           "SFT can use imported sessions without mined tasks: task_ids=[] selects traces only. Per task, the shortest verified pass from each model that passed it "

@@ -198,8 +198,8 @@ RECIPES = """# The recipe
 Each chat is one run: a data recipe (what it trains on, and how that data is made) and a training recipe \
 (method, base model, settings). `recipe design` takes the goal and what you checked. In \
 the background it researches the model, data, data creation, method and eval together, picks \
-the model, and lists `options`: choices only a measurement here settles. Plans and training wait for its recipe: \
-tell the person it runs and end your turn; it wakes you. Edit: `recipe set`.
+the model, and lists `options`: choices only a measurement here settles. Plans and training wait for its recipe. \
+Edit: `recipe set`.
 
 `plan show` lists the chat's work items, among them what `recipe design` proposed to try; `plan item` records \
 one and its outcome. \

@@ -375,7 +375,7 @@ mine tasks from your sessions and commits (`data/mine`, `data/history`), score t
 sealed ones, train (`train/post-train`: SFT, then a keep-what-passes round), score again on the same tasks. Before the
 first run, `recipe design` writes the recipe: datasets and papers first, then a comparison with existing recipes. A plan
 that trains and every job that trains wait for it (often 10 to 40 minutes; the chat shows the research running); only
-your own words skip it (`recipe skip`). When a run does not beat the base, it runs again with what was tried.
+your own words skip it (`recipe skip`); in autonomous mode the agent may, once a design has failed. When a run does not beat the base, it runs again with what was tried.
 
 Search is free and keyless. Papers: Hugging Face Papers, OpenAlex (plus the papers most results cite), OpenReview,
 Semantic Scholar. Code and practice: GitHub, Hacker News, and the web, Reddit and X through a local SearXNG and

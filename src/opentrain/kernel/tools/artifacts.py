@@ -41,12 +41,12 @@ def artifact_make(ctx, kind: str, title: str, blocks: list[dict[str, Any]], summ
                   id: str | None = None, tab: str | None = None) -> Any:
     if kind in art.BUILTIN:
         raise ToolError(f"a {kind} page is built from the project's own data, not by hand: call {kind} instead")
-    if (tab or art.tab_for(kind)) == "live":
+    if kind.lower().startswith("research"):  # whatever tab it names; a page on anything else is made
         from opentrain.kernel.tools.research import team_reading
 
         if why := team_reading(ctx):  # a write-up of its own now would stand beside the team's, before it has read
             raise ToolError(why.replace("Not read:", "Not made:", 1)
-                            + " The recipe files its own page in Live; pages on data, scores and runs stay open.")
+                            + " The recipe files its own page in Live; every other kind of page stays open.")
     links = [x.split("#/a/")[-1] for x in links or []]  # the page's open link works as well as its id
     a = _guard(art.save, _state(ctx), kind=kind, title=title, blocks=blocks, summary=summary,
                decision=decision, links=links, id=id, session_id=ctx.session_id, tab=tab)

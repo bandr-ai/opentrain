@@ -33,7 +33,8 @@ def test_a_model_set_before_any_recipe_trains_and_only_no_model_refuses(tmp_path
     assert need_model(ctx).base_model == "Qwen/Qwen3.5-4B"
 
 
-STEPS = [{"kind": "eval", "label": "base"}, {"kind": "command", "label": "their train.py", "estimate_usd": 0.5},
+STEPS = [{"kind": "eval", "label": "base"},
+         {"kind": "command", "label": "their train.py", "implements": ["method"], "estimate_usd": 0.5},
          {"kind": "train", "label": "SFT", "estimate_usd": 1.0}]
 
 
@@ -54,10 +55,13 @@ def test_a_plan_that_trains_waits_for_the_research_and_one_that_only_measures_do
         plan_set(ctx, "r", STEPS)
     assert "end your turn" in str(held.value) and "no recommendation of your own" in str(held.value)
     assert "plan" not in (ctx.project.session(ctx.session_id).get("metadata") or {})
-    for kind in ("command", "teach", "ladder", "prompt", "rewrite", "sample_version"):  # each trains or builds for it
+    for kind in ("teach", "ladder", "prompt", "rewrite", "sample_version"):  # each trains or builds for it
         with pytest.raises(ToolError, match="research"):
             plan_set(ctx, "r", [{"kind": kind, "label": kind, "estimate_usd": 1.0}])
-    out = plan_set(ctx, "r", [{"kind": "eval", "label": "score the base"}])  # it only measures
+    with pytest.raises(ToolError, match="research"):  # a script that trains
+        plan_set(ctx, "r", [{"kind": "command", "label": "SFT", "method": "sft", "estimate_usd": 1.0}])
+    out = plan_set(ctx, "r", [{"kind": "eval", "label": "score the base"},  # it only measures, on their own harness too
+                              {"kind": "command", "label": "the base on their harness", "estimate_usd": 0.5}])
     assert out["recipe"] == "no recipe is filed for this chat yet; no `recipe design` is running"
 
 
@@ -138,6 +142,26 @@ def test_only_the_persons_words_go_without_the_research(tmp_path):
     assert plan_set(ctx, "r", STEPS)["steps"]
 
 
+def test_with_nobody_to_ask_the_agent_may_go_on_once_a_design_failed(tmp_path):
+    """Autonomous mode: designs that keep failing would be started again for ever, since only the person could skip."""
+    from opentrain.kernel.tools.train import recipe_skip, research_hold
+
+    ctx = _chat(tmp_path, agent="train")
+    with pytest.raises(ToolError, match="not the person's words"):
+        recipe_skip(ctx)
+    ctx.project.store.update("session", ctx.session_id, {"metadata": {"autonomous": {"at": time.time()}}})
+    with pytest.raises(ToolError, match="not the person's words"):  # nothing was tried yet
+        recipe_skip(ctx)
+    _design(ctx, state="failed", error="no search answered")
+    job = _design(ctx)
+    with pytest.raises(ToolError, match="not the person's words"):  # one still runs
+        recipe_skip(ctx)
+    ctx.project.store.update("job", job["id"], {"state": "failed", "error": "no search answered"})
+    why = research_hold(ctx.project, ctx.session_id, "a plan that trains")
+    assert "2 ended without one so far" in why and "no search answered" in why and "nobody is here to ask" in why
+    assert "quote" not in recipe_skip(ctx) and research_hold(ctx.project, ctx.session_id, "x") is None
+
+
 def test_an_outside_agents_chat_is_never_held(tmp_path):
     """`opentrain bridge`: OpenTrain never sees that person's messages, so it cannot hold their work for an answer
     only they could give."""
@@ -160,14 +184,24 @@ def test_while_the_team_reads_the_main_agent_does_not_research_or_write_up_on_it
     monkeypatch.setattr(T.R, "read_page", lambda url, **k: ("a page", "hf-raw-card"))
     main = _chat(tmp_path, agent="train")
     _design(main)
+    _said(main, "start from https://huggingface.co/datasets/acme/journeys, please.")
+    _said(main, "the agent says https://example.com/x", role="assistant")
     for read in (lambda: T.research_search(main, ["semantic ids"]), lambda: T.paper_read(main, "arxiv:2510.07784"),
+                 lambda: T.page_read(main, "https://example.com/x"),
                  lambda: T.page_read(main, "https://arxiv.org/abs/2510.07784"),
                  lambda: T.page_read(main, "https://huggingface.co/x/y/raw/main/config.json", local=True)):
         with pytest.raises(ToolError, match="research team is reading for this chat now"):
             read()
     assert T.page_read(main, "http://127.0.0.1:7487/api/health", local=True)["text"] == "a page"
-    with pytest.raises(ToolError, match="Not made: OpenTrain's research team"):
-        A.artifact_make(main, kind="research_summary", title="Which approach", blocks=[{"type": "text", "text": "x"}])
+    assert T.page_read(main, "https://huggingface.co/datasets/acme/journeys")["text"] == "a page"  # they gave the link
+    for tab in (None, "data"):
+        with pytest.raises(ToolError, match="Not made: OpenTrain's research team"):
+            A.artifact_make(main, kind="research_summary", title="Which approach", tab=tab,
+                            blocks=[{"type": "text", "text": "x"}])
+    assert A.artifact_make(main, kind="system_map", title="How it fits", blocks=[{"type": "text", "text": "x"}])
+    child = main.project.store.create("session", {"title": "find data", "parent_id": main.session_id})
+    finder = types.SimpleNamespace(project=main.project, session_id=child["id"], agent=types.SimpleNamespace(name="data"))
+    T.research_search(finder, ["shopping journeys"])  # a subagent does what it was started for
     assert A.artifact_make(main, kind="data_journeys", title="Journeys", blocks=[{"type": "text", "text": "x"}])
     researcher = types.SimpleNamespace(project=main.project, session_id=main.session_id,
                                        agent=types.SimpleNamespace(name="researcher"))

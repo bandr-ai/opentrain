@@ -675,7 +675,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
     remote_ckpt = f"{output_dir} on the {mj.VOLUME} Modal volume" if managed else None
     paid = bool((cost_usd or 0) > 0 or (usd_per_hour or 0) > 0 or cost_command)
     step = _plan_step(ctx, "command", command=command, cwd=cwd) if paid else _named_free(ctx)
-    if not paid and (method or _trains(ctx, step)):  # free training (a local run) waits for the research too
+    if method or _trains(ctx, step):  # free training (a local run) waits for the research too
         from opentrain.kernel.tools.train import research_first
 
         research_first(ctx, "a training run" + (f" ({method})" if method else ""))
