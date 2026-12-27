@@ -1,7 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, Board, directory, events, Job, ModelRow, Permission, Plan, Proposal, Question, ServerEvent, Session, Status } from "./api";
+import { createPortal } from "react-dom";
+import { api, Board, events, Job, ModelRow, Permission, Plan, Proposal, Question, ServerEvent, Session, Status } from "./api";
+import { currentDirectory, go, Route, usePlace } from "./place";
 import { useResource } from "./useResource";
+import Search from "./pages/Search";
 import Sidebar from "./pages/Sidebar";
+import { useSidebar } from "./sidebarData";
 import ModelsHome from "./pages/ModelsHome";
 import ModelPage from "./pages/ModelPage";
 import TasksPage from "./pages/TasksPage";
@@ -32,17 +36,6 @@ import { armAudio, hear, resetSoundWatch } from "./sounds";
 //   #/evals/<id>  one eval · #/jobs[/<id>] jobs · #/settings
 //   #/a[/<id>]    artifacts: the pages that lead each step (data card, eval comparison, ...)
 //   #/data/<ds>   the data stage on that dataset · #/traces your scored trace examples · #/chat/<sid> (older links) opens that chat
-
-export type Route = { page: string; arg?: string };
-
-function parse(hash: string): Route {
-  const [page, ...rest] = hash.replace(/^#\/?/, "").split("?")[0].split("/");  // "?s=": a section within the page
-  return { page: page || "", arg: rest.length ? decodeURIComponent(rest.join("/")) : undefined };
-}
-
-export function go(page: string, arg?: string) {
-  window.location.hash = `#/${page}${arg ? "/" + encodeURIComponent(arg) : ""}`;
-}
 
 // ------------------------------------------------------------------ shared state
 
@@ -91,15 +84,12 @@ export function store(key: string, v: string | null) {
   try { if (v) localStorage.setItem(key, v); else localStorage.removeItem(key); } catch { /* private mode */ }
 }
 
+/** The app's frame: the sidebar, which stays as it is wherever the tab goes, and the project the tab is on. */
 export default function App() {
-  const [route, setRoute] = useState<Route>(parse(window.location.hash));
-  const [status, setStatus] = useState<Status | null>(null);
-  const [dataset, setDatasetState] = useState<string | null>(stored("ot.dataset"));
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [busy, setBusy] = useState<Record<string, string>>({});
-  const [models, setModels] = useState<ModelRow[]>([]);
-  const [defaultModel, setDefaultModel] = useState("");
+  const { route, visit } = usePlace();
+  const [authError, setAuthError] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [searching, setSearching] = useState(false);
   // the chat list on the left: shown unless closed (remembered); on a narrow window it is the menu instead
   const [sideOpen, setSideOpen] = useState(() => stored("ot.side") !== "closed");
   useEffect(() => { store("ot.side", sideOpen ? null : "closed"); }, [sideOpen]);
@@ -108,9 +98,72 @@ export default function App() {
     if (window.matchMedia(NARROW).matches) setMenu((m) => !m);
     else setSideOpen((o) => !o);
   }, []);
-  const shown = narrow ? menu : sideOpen;
-  const [connected, setConnected] = useState(true);
-  const [authError, setAuthError] = useState(false);
+  const side = useSidebar();
+  const stale = useStale();
+  const [top, setTop] = useState<HTMLElement | null>(null);
+  useEffect(() => { events.start(); }, []);
+  useEffect(() => { setMenu(false); }, [visit, route.page, route.arg]);
+  useEffect(() => {
+    const f = (e: globalThis.KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      const key = e.key.toLowerCase();
+      // in the chat box Cmd/Ctrl+B makes bold instead
+      if (key === "b" && !(e.target as HTMLElement).closest?.("#composer")) toggleSide();
+      else if (key === "k") setSearching((on) => !on);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", f);
+    return () => window.removeEventListener("keydown", f);
+  }, [toggleSide]);
+
+  if (authError) {
+    return (
+      <div className="empty" style={{ paddingTop: "20vh" }}>
+        <h2>Sign in from your terminal</h2>
+        <p>This browser is not paired with the OpenTrain server. Run <code>opentrain web</code> in your project; it opens a one-time sign-in link.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="app">
+      <div className="top-slot" ref={setTop} />
+      {stale && (
+        <div className="stale-bar small">
+          {stale === "restart" ? (
+            <>OpenTrain was updated after this server started, so it is running old code. Restart it to get the
+              new version: <code>opentrain stop</code> then <code>opentrain web</code>.</>
+          ) : (
+            <>This page is out of date. <button className="btn sm primary" onClick={() => window.location.reload()}>Reload</button></>
+          )}
+        </div>
+      )}
+      <div className={`workspace ${menu ? "menu-open" : ""} ${sideOpen ? "" : "side-closed"}`}>
+        <Boundary resetKey="side"><Sidebar side={side} route={route} onPick={() => setMenu(false)} onSearch={() => setSearching(true)} /></Boundary>
+        <Workspace key={visit} route={route} top={top} name={side.here?.name} sideShown={narrow ? menu : sideOpen}
+          toggleSide={toggleSide} onAuthError={() => setAuthError(true)} />
+      </div>
+      {searching && <Search side={side} onClose={() => setSearching(false)} />}
+      <Toasts />
+    </div>
+  );
+}
+
+/** One project: everything loaded for it and the page that is open. Another project mounts a new one, so nothing of
+ *  one project is ever shown under another. Its title line is drawn into the frame's (`top`). */
+function Workspace({ route, top, name, sideShown: shown, toggleSide, onAuthError }: {
+  route: Route; top: HTMLElement | null; name?: string; sideShown: boolean; toggleSide: () => void; onAuthError: () => void;
+}) {
+  const [status, setStatus] = useState<Status | null>(null);
+  const [datasetKey] = useState(() => `ot.dataset:${currentDirectory() || ""}`);  // each project's own
+  const [dataset, setDatasetState] = useState<string | null>(stored(datasetKey));
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [busy, setBusy] = useState<Record<string, string>>({});
+  const [models, setModels] = useState<ModelRow[]>([]);
+  const [defaultModel, setDefaultModel] = useState("");
+  const [connected, setConnected] = useState(events.connected);
+  const refused = useRef(onAuthError);
+  refused.current = onAuthError;
 
   // the open chat is the one in the link
   const sid = route.page === "c" && route.arg ? route.arg : null;
@@ -121,41 +174,24 @@ export default function App() {
     query.size ? `/api/board?${query}` : "/api/board",
   );
   useEffect(() => {
-    if (boardError && "status" in boardError && boardError.status === 401) setAuthError(true);
+    if (boardError && "status" in boardError && boardError.status === 401) refused.current();
   }, [boardError]);
   const sidRef = useRef(sid);
   sidRef.current = sid;
   const setSid = useCallback((s: string | null) => { if (s) go("c", s); else go(""); }, []);
-  const setDataset = useCallback((d: string) => { setDatasetState(d); store("ot.dataset", d); }, []);
+  const setDataset = useCallback((d: string) => { setDatasetState(d); store(datasetKey, d); }, [datasetKey]);
 
-  useEffect(() => {
-    const f = () => {
-      const r = parse(window.location.hash);
-      if (r.page === "chat" || r.page === "now") { // older links
-        window.location.replace(r.page === "chat" && r.arg && r.arg !== "new" ? `#/c/${encodeURIComponent(r.arg)}` : "#/");
-        return;
-      }
-      if (r.page === "data" && r.arg) {
-        setDataset(r.arg);
-        window.location.replace("#/s/data");
-        return;
-      }
-      setRoute(r);
-    };
-    f();
-    window.addEventListener("hashchange", f);
-    return () => window.removeEventListener("hashchange", f);
-  }, [setDataset]);
+  useEffect(() => {  // older links
+    if (route.page === "chat" || route.page === "now") {
+      window.location.replace(route.page === "chat" && route.arg && route.arg !== "new" ? `#/c/${encodeURIComponent(route.arg)}` : "#/");
+    } else if (route.page === "data" && route.arg) {
+      setDataset(route.arg);
+      window.location.replace("#/s/data");
+    }
+  }, [route, setDataset]);
 
   useEffect(() => {
     const f = (e: globalThis.KeyboardEvent) => {
-      // in the chat box Cmd/Ctrl+B makes bold instead
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b"
-        && !(e.target as HTMLElement).closest?.("#composer")) {
-        e.preventDefault();
-        toggleSide();
-        return;
-      }
       const t = e.target as HTMLElement;
       if (e.metaKey || e.ctrlKey || e.altKey || t.closest("input, textarea, select, [contenteditable]")) return;
       if (e.key === "/" || e.key === "c") document.getElementById("composer")?.focus();
@@ -165,10 +201,10 @@ export default function App() {
     };
     window.addEventListener("keydown", f);
     return () => window.removeEventListener("keydown", f);
-  }, [board?.dataset, toggleSide]);
+  }, [board?.dataset]);
 
   const reloadStatus = useCallback(() => {
-    api.get<Status>("/api/status").then(keep(setStatus)).catch((e) => e?.status === 401 && setAuthError(true));
+    api.get<Status>("/api/status").then(keep(setStatus)).catch((e) => e?.status === 401 && refused.current());
   }, []);
   const sessionsAsked = useRef(0), sessionsShown = useRef(0);
   const reloadSessions = useCallback(() => {
@@ -224,7 +260,6 @@ export default function App() {
     reloadStatus();
     reloadSessions();
     reloadModels();
-    events.start();
     const offc = events.onConnection((c) => {
       setConnected(c);
       if (c) {
@@ -291,12 +326,10 @@ export default function App() {
     [status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, asks, reloadAsks, plans, savedPlan, needsYou, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts, savedArtifact],
   );
 
-  const stale = useStale();
   // the terms, asked once per machine (agree, or carry on without agreeing)
   const [terms, setTerms] = useState<TermsStatus | null>(null);
   const reloadTerms = useCallback(() => { api.get<TermsStatus>("/api/terms").then(setTerms).catch(() => {}); }, []);
   useEffect(reloadTerms, [reloadTerms]);
-  useEffect(() => { setMenu(false); }, [route.page, route.arg]);
   // Usage counts. Everything goes to this machine's own server, which keeps only names it knows (a page, a stage,
   // a button's own label) and turns a chat's id into a stand-in before anything leaves.
   useEffect(() => {
@@ -316,15 +349,6 @@ export default function App() {
   const chatTitle = sid ? sessions.find((s) => s.id === sid)?.title : null;
   useEffect(() => { document.title = chatTitle || "OpenTrain"; }, [chatTitle]);
 
-  if (authError) {
-    return (
-      <div className="empty" style={{ paddingTop: "20vh" }}>
-        <h2>Sign in from your terminal</h2>
-        <p>This browser is not paired with the OpenTrain server. Run <code>opentrain web</code> in your project; it opens a one-time sign-in link.</p>
-      </div>
-    );
-  }
-
   const running = jobs.filter((j) => j.state === "running");
   const chatSpend = sid ? spendOf(sid, jobs, sessions, board?.spend?.total_usd) : null;
   const mac = /Mac|iP(hone|ad)/.test(navigator.platform || navigator.userAgent);
@@ -333,12 +357,11 @@ export default function App() {
 
   // What fills the main area. Nothing picked: home.
   let main: React.ReactNode;
-  let selected = "home";
-  if (sid) { main = <ChatView key={sid} sid={sid} />; selected = `c:${sid}`; }
-  else if (route.page === "s") { main = <BoardPage stage={route.arg || undefined} />; selected = "s"; }
-  else if (route.page === "a") { main = <Artifacts id={route.arg} />; selected = "a"; }
+  if (sid) main = <ChatView key={sid} sid={sid} />;
+  else if (route.page === "s") main = <BoardPage stage={route.arg || undefined} />;
+  else if (route.page === "a") main = <Artifacts id={route.arg} />;
   else if (route.page === "grid") main = <GridPage dataset={route.arg || board?.dataset || ""} />;
-  else if (route.page === "experiments") { main = <Experiments />; selected = "experiments"; }
+  else if (route.page === "experiments") main = <Experiments />;
   else if (route.page === "traces") {
     main = (
       <div className="rv-page"><div className="rv-wrap explorer">
@@ -352,31 +375,29 @@ export default function App() {
         {route.arg === "sessions" ? <TraceExamples explorer /> : <Splits project={status?.project?.name} />}
       </div></div>
     );
-    selected = "traces";
   }
   else if (route.page === "evals" && route.arg) main = <EvalDetail id={route.arg} />;
   else if (route.page === "evals") main = <BoardPage stage="baseline" />;
   else if (route.page === "models") main = <BoardPage stage="ship" />;
-  else if (route.page === "jobs") { main = <Jobs id={route.arg} />; selected = "jobs"; }
-  else if (route.page === "settings") { main = <Settings />; selected = "settings"; }
+  else if (route.page === "jobs") main = <Jobs id={route.arg} />;
+  else if (route.page === "settings") main = <Settings />;
   else if (route.page === "terms") main = <TermsPage key={terms?.answer || ""} />;
   else if (route.page === "m" && route.arg) {
     const [id, ...version] = route.arg.split("/");
     main = <ModelPage key={route.arg} id={id} version={version.join("/")} />;
-    selected = "home";
   }
-  else if (route.page === "tasks") { main = <TasksPage key={route.arg || ""} model={route.arg} />; selected = "tasks"; }
-  else if (route.page === "recipes") { main = <RecipesPage />; selected = "recipes"; }
+  else if (route.page === "tasks") main = <TasksPage key={route.arg || ""} model={route.arg} />;
+  else if (route.page === "recipes") main = <RecipesPage />;
   else main = <ModelsHome />;
 
   return (
     <Ctx.Provider value={state}>
-      <div className="app">
+      {top && createPortal(<>
         <header className="top">
           <button className="menu-btn" aria-label={shown ? "Hide the chats" : "Show the chats"} aria-expanded={shown}
             title={`${shown ? "Hide" : "Show"} the chats (${mac ? "⌘" : "Ctrl+"}B)`} onClick={toggleSide}><Icon name="sidebar" /></button>
           <a className="brand" href="#/" aria-label="opentrain home"><OpenTrainMark size={20} working={running.length > 0} />opentrain</a>
-          <ProjectName root={board?.project.directory || status?.project?.directory} folder={status?.project?.folder} fallback={status?.project?.name} />
+          <ProjectName root={board?.project.directory || status?.project?.directory} folder={status?.project?.folder} fallback={status?.project?.name || name} />
           {board?.dataset && <span className="ds" title="the dataset in focus">{board.dataset}</span>}
           <span className="grow" />
           {running.length > 0 && <a className="busy-t" href="#/jobs"><span className="dot busy" /> {running.length} running</a>}
@@ -391,24 +412,10 @@ export default function App() {
           )}
           <span className={`conn ${connected ? "" : "off"}`} title={connected ? "connected" : "reconnecting…"}><i /></span>
         </header>
-        {stale && (
-          <div className="stale-bar small">
-            {stale === "restart" ? (
-              <>OpenTrain was updated after this server started, so it is running old code. Restart it to get the
-                new version: <code>opentrain stop</code> then <code>opentrain web</code>.</>
-            ) : (
-              <>This page is out of date. <button className="btn sm primary" onClick={() => window.location.reload()}>Reload</button></>
-            )}
-          </div>
-        )}
-        <div className={`workspace ${menu ? "menu-open" : ""} ${sideOpen ? "" : "side-closed"}`}>
-          <Boundary resetKey="side"><Sidebar current={selected} onPick={() => setMenu(false)} /></Boundary>
-          <main className={`main ${sid ? "is-chat" : ""}`}><Boundary resetKey={`${route.page}/${route.arg || ""}`}>{main}</Boundary></main>
-        </div>
-      </div>
+      </>, top)}
+      <main className={`main ${sid ? "is-chat" : ""}`}><Boundary resetKey={`${route.page}/${route.arg || ""}`}>{main}</Boundary></main>
       <DropZone />
       {terms && route.page !== "terms" && <TermsPrompt status={terms} onAnswer={reloadTerms} />}
-      <Toasts />
     </Ctx.Provider>
   );
 }
@@ -502,7 +509,7 @@ function spendOf(sid: string, jobs: Job[], sessions: Session[], ledger?: number)
 /** Where this tab is: the project's name, and the worktree when the tab was opened from one. */
 function ProjectName({ root, folder, fallback }: { root?: string; folder?: string; fallback?: string }) {
   const name = (p?: string) => (p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
-  const here = folder || directory;  // the server's full path: a tab opened at "~/x" names the same folder
+  const here = folder || currentDirectory();  // the server's full path: a tab opened at "~/x" names the same folder
   const wt = here && root && here.replace(/[\\/]+$/, "") !== root.replace(/[\\/]+$/, "") ? name(here) : null;
   return (
     <span className="proj" title={[root, wt && `opened from ${here}`].filter(Boolean).join("\n")}>

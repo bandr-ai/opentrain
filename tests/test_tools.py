@@ -151,7 +151,7 @@ def test_subagent_runs_in_the_background_and_reports_when_it_ends(live):
                                                         "description": "watch"}}],
                         ["parent goes on"], ["read the report"]],
                 [["Looked around. No jobs are running."]], child_delay=0.5)
-    s = c.post("/api/session", {"model": "scripted/sub"})
+    s = c.post("/api/session", {"model": "scripted/sub", "effort": "max"})
     sp.parent_sid = s["id"]
     c.post(f"/api/session/{s['id']}/prompt", {"text": "go"})
     t = _until(lambda: next((p["tool"] for p in _parts(c, s["id"]) if p["type"] == "tool"
@@ -159,6 +159,7 @@ def test_subagent_runs_in_the_background_and_reports_when_it_ends(live):
     assert "works in the background" in t["output"] and "jobs stop" in t["output"]
     children = [x for x in c.get("/api/session", children="1") if x.get("parent_id") == s["id"]]
     assert len(children) == 1 and children[0]["agent"] == "data"
+    assert children[0]["effort"] == "max"  # it thinks as hard as the chat that started it
     def texts():
         return " ".join(p.get("text", "") for p in _parts(c, s["id"]) if p["type"] == "text")
     _until(lambda: "parent goes on" in texts())

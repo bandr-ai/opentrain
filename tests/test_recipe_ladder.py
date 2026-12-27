@@ -437,6 +437,16 @@ def test_the_custom_rungs_settings_are_checked_whole_before_any_rung_spends(ladd
     assert not [j for j in ladder.project.store.find("job") if j.get("kind") in ("ladder", "train", "command")]
 
 
+def test_a_custom_rungs_graph_that_cannot_be_drawn_never_stops_the_climb(ladder):
+    _file_design(ladder)
+    ladder.plan("ladder", 2.0)
+    r = ladder.c.post("/api/outside/call", {"name": "dataset_ladder", "input": {
+        "name": "yn", "model": "fake/task", "rungs": ["custom"], "why": "w",
+        "settings": {"custom": {"command": "true", "weights": "me/lora", "view": [{"kind": "line"}]}}}})
+    assert not r["is_error"], r["output"]
+    assert "The custom rung's graphs: not drawn: view[0]: line needs x and y" in r["output"]
+
+
 def test_the_plan_records_how_it_differs_from_the_filed_design(ladder, monkeypatch):
     """Set against a custom design, a plan that trains plain SFT shows the difference and the reason on the plan
     the person approves; a ladder with the custom rung, or a command step that runs the method, does not."""

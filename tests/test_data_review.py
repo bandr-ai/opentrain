@@ -75,6 +75,7 @@ def test_a_training_plan_starts_one_review_whose_verdict_lands_on_the_plan_and_w
         ["Not ready. Base scores 92% on training rows."],
     ])
     c, s, project = _setup(live, "rev")
+    c.patch(f"/api/session/{s['id']}", {"effort": "max"})
     c.post(f"/api/session/{s['id']}/prompt", {"text": "train it"})
     c.post(f"/api/session/{s['id']}/wait", {"timeout": 30})
 
@@ -90,7 +91,7 @@ def test_a_training_plan_starts_one_review_whose_verdict_lands_on_the_plan_and_w
     assert by_kind["train"]["review"]["verdict"] == "not_ready" and "review" not in by_kind["eval"]
 
     rev = _reviewers(project, s["id"])
-    assert len(rev) == 1
+    assert len(rev) == 1 and rev[0]["effort"] == "max"  # it thinks as hard as the chat it reviews
     measured = _tools(c, rev[0]["id"])
     assert [t["name"] for t in measured[:2]] == ["data_measure", "review_file"]
     assert all(t["state"] == "completed" for t in measured[:2]), measured
