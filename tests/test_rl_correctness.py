@@ -118,7 +118,8 @@ def test_a_round_is_several_small_updates_that_warm_up():
 
 
 def test_rl_defaults_have_one_source():
-    assert {m: algorithm.DEFAULTS[m] for m in defaults.SAMPLING} == defaults.SAMPLING
+    assert {m: algorithm.DEFAULTS[m] for m in defaults.SAMPLING} == {
+        **defaults.SAMPLING, "opd": {**defaults.SAMPLING["opd"], **defaults.OPD_LOOP}}
     assert gpu_train.DEFAULTS is algorithm.DEFAULTS
     grader = {"type": "number"}
     r = defaults.recipe("reason", 400, "Qwen/Qwen3.5-4B", method="rl", grader=grader)

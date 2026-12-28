@@ -237,11 +237,21 @@ def sampling(store: JobStore, job: dict[str, Any]) -> None:
             store.log(jid, f"saved at step {ev['step']} ({ev['path']})")
 
     grade = gpu_train.grader_fn((spec.extra or {}).get("grader"), inprocess=False)
-    summary = gpu_train.run(spec_to_dict(spec), rows, str(adapter), emit, grade,
-                            should_stop=lambda: store.cancel_requested(jid))
+    from opentrain.recipes.backends.algorithm import NothingKept
+
+    try:
+        summary = gpu_train.run(spec_to_dict(spec), rows, str(adapter), emit, grade,
+                                should_stop=lambda: store.cancel_requested(jid))
+    except NothingKept as exc:
+        if not store.cancel_requested(jid):
+            raise
+        store.update(jid, state="cancelled", detail=f"cancelled; {exc}")
+        return
     stopped = store.cancel_requested(jid)
     store.update(jid, state="cancelled" if stopped else "succeeded", progress=None if stopped else 1.0,
                  checkpoint=str(adapter), cost_usd=0.0, trained_with="own loop (gpu_train)", summary=summary,
+                 **({"partial": {"step": summary["step"], "of": int(gpu_train.settings(spec_to_dict(spec))["steps"]),
+                                 "why": "the student's answers collapsed"}} if summary.get("stopped_on_collapse") else {}),
                  detail=("cancelled; the adapter as it stood is kept at " if stopped else
                          f"stopped at step {summary['step']}, the last before the answers collapsed; adapter at "
                          if summary.get("stopped_on_collapse") else "done; adapter at ")

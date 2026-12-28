@@ -506,6 +506,12 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                     keep = True
                     patch = {"rounds": ev["rounds"]} if ev.get("rounds") else {}
                     capped = f"{cap_note(ev.get('step') or 0)} · " if ev.get("stopped_at_cap") else ""
+                    if ev.get("stopped_on_collapse"):  # the adapter is the last healthy step's
+                        from opentrain.recipes.backends.gpu_train import settings
+
+                        of = int(settings({"method": spec.method, "extra": spec.extra})["steps"])
+                        patch["partial"] = {"step": ev["step"], "of": of, "why": "the student's answers collapsed"}
+                        capped = f"stopped at step {ev['step']}/{of}, the last before the answers collapsed · "
                     idle_min = round(idle_seconds() / 60, 1)
                     store.update(jid, state="succeeded", progress=1.0, checkpoint=f"runpod://{jid}", cost_usd=cost,
                                  adapter_rank=spec.lora_rank, **patch,

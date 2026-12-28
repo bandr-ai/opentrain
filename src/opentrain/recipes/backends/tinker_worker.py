@@ -730,16 +730,17 @@ def run_policy(store: JobStore, jid: str, spec: Any, pol: Any, items: list[dict[
     rng = random.Random(int(pol.s.get("seed", 0)))
     try:
         summary = algorithm.run(spec.method, pol, items, emit, grade, rng, time.time(), start=start)
-    except RuntimeError:
-        store.update(jid, cost_usd=cost(), usage=dict(pol.usage))  # the sampling was paid for
+    except RuntimeError as exc:
+        # the sampling was paid for; after a collapse the job's last save may be collapsed too: nothing resumes from it
+        store.update(jid, cost_usd=cost(), usage=dict(pol.usage),
+                     **({"resume": None} if isinstance(exc, algorithm.NothingKept) else {}))
         raise
     if store.cancel_requested(jid):
         log("cancelled")
         store.update(jid, state="cancelled", cost_usd=cost(), usage=dict(pol.usage),
                      detail=f"cancelled; ~${cost()} accrued (estimate)")
         return
-    bad = "the student's answers collapsed: do not use this adapter; " if summary.get("stopped_on_collapse") else ""
-    finish(cost(), f"{bad}done: {spec.method}, {summary.get('steps')} steps, ~${cost()} (estimate; "
+    finish(cost(), f"done: {spec.method}, {summary.get('steps')} steps, ~${cost()} (estimate; "
                    f"{provider} billing is authoritative)", usage=dict(pol.usage),
            summary={k: v for k, v in summary.items() if k != "method"})
 

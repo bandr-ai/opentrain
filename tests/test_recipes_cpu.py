@@ -307,6 +307,7 @@ def test_fixed_distillation_moves_the_student_toward_another_teacher(tmp_path, m
     monkeypatch.setattr(gpu_train.Policy, "load_teacher", lambda *a: pytest.fail("scored again"))
     spec["extra"] |= {"rollouts_from": "a", "rollouts_dir": str(tmp_path / "a"), "steps": 2}
     assert gpu_train.run(spec, _rows(), str(tmp_path / "b"), events.append)["steps"] == 2
+    assert (tmp_path / "b" / gpu_train.ROLLOUTS_FILE).is_file()  # its own copy, for its restart or the next run
     spec["extra"]["max_new_tokens"] = 9
     with pytest.raises(ValueError, match="max_new_tokens .8, here 9"):
         gpu_train.run(spec, _rows(), str(tmp_path / "c"), events.append)
@@ -327,3 +328,29 @@ def test_two_end_tokens_count_as_one_end_and_go_back_restores_the_adapter(tmp_pa
     pol.step(seqs, [1.0, 1.0])
     assert pol.token_logprobs(seqs) != before
     assert pol.go_back() == 0 and pol.token_logprobs(seqs) == before
+
+
+def test_running_out_of_memory_halves_the_micro_batch_and_takes_the_same_step(tmp_path, monkeypatch):
+    seqs, advs = [([5, 6], [7, 8 + i]) for i in range(6)], [1.0, [0.5, -1.0], 1.0, 2.0, 1.0, 1.0]
+    whole = gpu_train.Policy(_spec("opd"), str(tmp_path / "a"), lambda n: None)
+    want_lp, _ = whole.token_logprobs(seqs), whole.step(seqs, advs)
+    said = []
+    small = gpu_train.Policy(_spec("opd"), str(tmp_path / "b"), said.append)
+    real = small.logprobs
+
+    def tight(model, some, grad, ends=None):
+        if len(some) > 2:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return real(model, some, grad, ends)
+
+    monkeypatch.setattr(small, "logprobs", tight)
+    small.step(seqs, advs)
+    assert small.s["micro_batch"] <= 2 and any("do not fit in memory" in n for n in said)
+    for a, b in zip(whole.params, small.params):
+        assert torch.allclose(a, b, atol=1e-5)
+    assert len(small.token_logprobs(seqs)) == len(want_lp)
+
+
+def test_stopped_before_the_first_step_there_is_no_adapter(tmp_path):
+    with pytest.raises(gpu_train.algorithm.NothingKept, match="nothing was trained"):
+        gpu_train.run(_spec("opd"), _rows(), str(tmp_path), lambda e: None, should_stop=lambda: True)

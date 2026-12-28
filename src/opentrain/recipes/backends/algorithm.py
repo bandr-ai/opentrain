@@ -336,6 +336,10 @@ class Collapse(Exception):
     """The student's answers stopped being answers (cut off or repeating far more than when it started)."""
 
 
+class NothingKept(RuntimeError):
+    """The run ended with no weights worth keeping: it fails, and its saves are not gone on from."""
+
+
 class Health:
     """Watches the student's own answers while it is distilled. The loss cannot: it can keep falling while the
     student turns to repetition. ``rise``: how much larger than at the start the share of broken answers may get
@@ -373,17 +377,14 @@ class Health:
                    "metrics": _shown(h), **reward, "seconds": round(time.time() - self.t0, 1)})
         self.passed(h)
 
-    def back(self, why: Collapse) -> int | None:
-        """The student as it last was healthy: the step it is back at, or None when this policy keeps no weights to
-        go back to. Raises when nothing after the start was healthy: there is no adapter to keep."""
+    def back(self, why: Collapse) -> int:
+        """The student as it last was healthy: the step it is back at. Raises when there is none (nothing after the
+        start was healthy, or this policy keeps no weights to go back to): there is no adapter to keep."""
         levers = "lower learning_rate, a closer teacher (see the match), or more max_new_tokens if answers were cut off"
-        if not (go := getattr(self.pol, "go_back", None)):
-            self.emit({"event": "log", "note": f"{why}; stopped, and the adapter is the collapsed one: do not use it. "
-                                              f"Next: {levers}"})
-            return None
-        step = go()
+        go = getattr(self.pol, "go_back", None)
+        step = go() if go else None
         if not step:
-            raise RuntimeError(f"{why}; no healthy step to keep. Next: {levers}")
+            raise NothingKept(f"{why}; no healthy step to keep. Next: {levers}")
         self.emit({"event": "log", "note": f"{why}; stopped, and went back to step {step}, the last whose answers were "
                                           f"healthy. Next: {levers}"})
         return step
@@ -409,8 +410,8 @@ class Match:
     decides whether distillation can work and whether fixed or fresh answers suit the pair. ``student()`` runs before
     the teacher is loaded, so the two need not be in memory together."""
 
-    def __init__(self, pol, seqs):
-        self.pol, self.seqs = pol, seqs[:MATCH_ANSWERS]
+    def __init__(self, pol, seqs, max_new: int):
+        self.pol, self.seqs, self.max_new = pol, seqs[:MATCH_ANSWERS], max_new
         self.at = [_positions(len(c)) for _, c in self.seqs]
 
     def _tops(self, teacher: bool):
@@ -423,8 +424,8 @@ class Match:
 
     def teacher(self, t_lp: list[list[float]]) -> dict[str, float]:
         t_top, pairs = self._tops(True), list(zip(_flat(self.s_lp), _flat(t_lp)))
-        done = getattr(self.pol, "finished", None)
-        ends = [math.exp(min(0.0, t[-1])) for (_, c), t in zip(self.seqs, t_lp) if t and (done is None or done(c))]
+        ends = [math.exp(min(0.0, t[-1])) for (_, c), t in zip(self.seqs, t_lp)
+                if t and not cut_off(self.pol, c, self.max_new)]
         out = {"answers": len(self.seqs), "kl": round(sum(s - t for s, t in pairs) / max(1, len(pairs)), 4),
                "gap": round(sum(abs(s - t) for s, t in pairs) / max(1, len(pairs)), 4)}
         if ends:
@@ -468,7 +469,7 @@ def opd(pol, items, s, emit, grade, rng, t0, start: int = 0):
         return (_opd_fixed if mode == "fixed" else _opd_fresh)(pol, items, s, emit, grade, t0, start, order, watch, out)
     except Collapse as why:
         back = watch.back(why)
-        return {**out, **({"steps": back, "step": back} if back else {}), "stopped_on_collapse": True}
+        return {**out, "steps": back, "step": back, "stopped_on_collapse": True}
 
 
 def _measured(emit, m: dict[str, Any], t0) -> dict[str, Any]:
@@ -495,7 +496,7 @@ def _opd_fresh(pol, items, s, emit, grade, t0, start, order, watch, out):
             if watch.base is None:
                 watch.base = h
                 if not start:  # a resumed student is no longer the one the match is about
-                    m = Match(pol, seqs).student()
+                    m = Match(pol, seqs, max_new).student()
                     out["match"] = _measured(emit, {**m.teacher(t_lp[:len(m.seqs)]), **h, **reward,
                                                     "teacher": out["teacher"], "rollouts": "fresh"}, t0)
             watch.passed(h)
@@ -528,6 +529,9 @@ def _opd_fixed(pol, items, s, emit, grade, t0, start, order, watch, out):
     if 1.1 * len(rows) < (need := (steps - began) * per):  # a few empty answers short is not worth a line
         emit({"event": "log", "note": f"{len(rows)} scored answers for {need} places: some are trained on more than once"})
     every = check_every(steps)
+    if start:  # a save is not known to be healthy: made between two checks, it may already be collapsed
+        watch.check(start, steps)
+        _rest(pol)
     for step in range(start, steps):
         if pol.stop():
             break
@@ -591,7 +595,7 @@ def _answers(pol, items, s, emit, grade, t0, start, order, out) -> dict[str, Any
         raise RuntimeError("the student answered nothing (every answer was empty): there is nothing to distill")
     sample_s, seqs = time.time() - began, [(items[i]["p"], c) for i, c in rows]
     _rest(pol)
-    h, match = health(pol, [c for _, c in seqs], max_new), Match(pol, seqs).student()
+    h, match = health(pol, [c for _, c in seqs], max_new), Match(pol, seqs, max_new).student()
     pol.load_teacher(out["teacher"])
     began, scores = time.time(), []
     try:

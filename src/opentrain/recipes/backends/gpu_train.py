@@ -750,8 +750,9 @@ class Policy:
             from vllm import SamplingParams
             from vllm.lora.request import LoRARequest
 
+            # a base model's own eos is only the end of a text: its template's turn end stops it too, as in evals
             sp = SamplingParams(n=n, temperature=temperature, top_p=1.0, max_tokens=max_new,
-                                seed=self.sampling_seed())
+                                seed=self.sampling_seed(), stop_token_ids=sorted(self._stops()))
             lora = LoRARequest(f"policy-{self.version}", self.version, self.lora_dir) if self.lora_dir else None
             outs = self.vllm.generate([{"prompt_token_ids": p} for p in prompts], sp, lora_request=lora,
                                       use_tqdm=False)
@@ -855,11 +856,31 @@ class Policy:
         micro = int(self.s.get("micro_batch", 8))
         order = sorted(range(len(seqs)), key=lambda i: len(seqs[i][0]) + len(seqs[i][1]))
         out: list[Any] = [None] * len(seqs)
-        for at in range(0, len(order), micro):
+        at = 0
+        while at < len(order):
             idx = order[at:at + micro]
-            for i, lp in zip(idx, self.logprobs(model, [seqs[i] for i in idx], False, ends)):
+            try:
+                got = self.logprobs(model, [seqs[i] for i in idx], False, ends)
+            except Exception as exc:  # noqa: BLE001 - only running out of memory is handled
+                micro = self._smaller(exc, len(idx))
+                continue
+            for i, lp in zip(idx, got):
                 out[i] = lp
+            at += micro
         return out
+
+    def _smaller(self, exc: Exception, micro: int) -> int:
+        """Half the micro-batch after ``exc`` said it did not fit in memory, kept for the rest of the run (the update
+        is the same: token means are over the whole batch); any other failure, or a single sequence, is raised."""
+        import torch
+
+        if not isinstance(exc, torch.cuda.OutOfMemoryError) or micro <= 1:
+            raise exc
+        exc.__traceback__ = None  # it holds the failed pass's tensors
+        self._free()
+        self.s["micro_batch"] = micro // 2
+        self.log(f"{micro} sequences at once do not fit in memory: {micro // 2} from now on")
+        return micro // 2
 
     # -- the policy operations ``algorithm`` uses for on-policy distillation
 
@@ -920,21 +941,20 @@ class Policy:
         self._held = (self.done, [p.detach().to("cpu", copy=True) for p in self.params])
 
     def go_back(self) -> int | None:
-        """The adapter back as ``hold`` last kept it, and the saves made after it removed, so nothing resumes from
-        them; the step it was kept at."""
+        """The adapter back as ``hold`` last kept it; the step it was kept at, or None when it never was. This run's
+        saves made after it (all of them, when it never was) are removed, so nothing resumes from them."""
         import torch
 
-        if self._held is None:
-            return None
-        step, kept = self._held
+        step, kept = self._held or (None, [])
         with torch.no_grad():
             for p, was in zip(self.params, kept):
                 p.copy_(was)
-        self.done = step
+        self.done = step or 0
         if self.saves:
             for n, path in checkpoints.saves(self.saves["root"]):
-                if n > step:
+                if n > self.done:
                     shutil.rmtree(path, ignore_errors=True)
+            self.saves["on_file"]()
         return step
 
     def _rollouts_key(self) -> dict[str, Any]:
@@ -978,7 +998,15 @@ class Policy:
                         raise ValueError(f"rollouts_from {extra.get('rollouts_from')}: its answers were made with another "
                                          + ", ".join(f"{k} ({was.get(k)}, here {key[k]})" for k in differs))
                     continue
-                return {"head": head, "rows": [json.loads(line) for line in f if line.strip()]}
+                rows = [json.loads(line) for line in f if line.strip()]
+            if d != self.out_dir:  # this run's own copy: its restart, or a run that names it, looks here
+                mine = os.path.join(self.out_dir, ROLLOUTS_FILE)
+                os.makedirs(os.path.dirname(mine), exist_ok=True)
+                shutil.copyfile(path, mine + ".part")
+                os.replace(mine + ".part", mine)
+                if self.saves:
+                    self.saves["on_file"]()
+            return {"head": head, "rows": rows}
         if named:
             raise ValueError(f"rollouts_from {extra.get('rollouts_from')}: that run kept no scored answers (only "
                              "distillation on fixed answers keeps them, once they are all scored)")
@@ -990,13 +1018,28 @@ class Policy:
         import torch
 
         self.model.train()
-        tokens = sum(len(c) for _, c in seqs) or 1
-        total = 0.0
-        self.opt.zero_grad(set_to_none=True)
         micro = int(self.s.get("micro_batch", 8))
+        while True:
+            try:
+                total = self._backward(seqs, advantages, micro)
+                break
+            except Exception as exc:  # noqa: BLE001 - only running out of memory is handled
+                self.opt.zero_grad(set_to_none=True)  # the whole batch again: no gradient is counted twice
+                micro = self._smaller(exc, min(micro, len(seqs)))
+        torch.nn.utils.clip_grad_norm_(self.params, algorithm.ADAM["grad_clip_norm"])
+        self.opt.step()
+        self.sync()
+        self._stepped()
+        return total
+
+    def _backward(self, seqs, advantages: list[Any], micro: int) -> float:
+        """The gradient of ``step``'s loss over ``seqs``, ``micro`` sequences at a time; the loss."""
+        import torch
+
+        tokens, total = sum(len(c) for _, c in seqs) or 1, 0.0
+        self.opt.zero_grad(set_to_none=True)
         for i in range(0, len(seqs), micro):
-            chunk = seqs[i:i + micro]
-            lps = self.logprobs(self.model, chunk, grad=True)
+            lps = self.logprobs(self.model, seqs[i:i + micro], grad=True)
             loss = 0
             for lp, adv in zip(lps, advantages[i:i + micro]):
                 a = torch.tensor(adv, device=self.device, dtype=lp.dtype) if isinstance(adv, list) else adv
@@ -1004,10 +1047,6 @@ class Policy:
             loss = loss / tokens
             loss.backward()
             total += float(loss.detach())
-        torch.nn.utils.clip_grad_norm_(self.params, algorithm.ADAM["grad_clip_norm"])
-        self.opt.step()
-        self.sync()
-        self._stepped()
         return total
 
     def masked_step(self, batch: list[dict[str, list[int]]]) -> float:
@@ -1263,6 +1302,9 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     summary = _agent_round(pol, items, emit, t0) if agent_rl else \
         _sft(pol, items, s, emit, grade, rng, t0, start=start) if method == "sft" else \
         algorithm.run(method, pol, items, emit, grade, rng, t0, start=start)
+    if method == "opd" and pol.stop.fired and not pol.done:
+        raise algorithm.NothingKept("stopped before the first training step, while the answers were sampled and scored: "
+                                    "nothing was trained, so there is no adapter")
     if pol.stop.reason == "time_cap":
         pol.checkpoint(final=True)  # the adapter saved below is these same weights
         log(checkpoints.cap_note(pol.done))

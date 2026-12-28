@@ -117,12 +117,35 @@ def test_a_collapse_with_nothing_healthy_fails_and_a_run_told_to_ignore_it_goes_
     assert out["steps"] == 24
 
 
-def test_a_policy_that_keeps_no_weights_says_its_adapter_is_the_collapsed_one():
+def test_a_policy_that_keeps_no_weights_fails_instead_of_shipping_the_collapsed_ones():
     class Hosted(Pol):
         hold = go_back = None
 
-    out, events = go(Hosted(bad_from=5))
-    assert out["stopped_on_collapse"] and "do not use it" in events[-1]["note"]
+    with pytest.raises(algorithm.NothingKept, match="collapsed: .*no healthy step"):
+        go(Hosted(bad_from=5))
+
+
+def test_a_resumed_run_checks_its_save_first_and_can_go_back_to_it():
+    first = Pol()
+    go(first)
+    pol = Pol(bad_from=15)
+    pol.done, pol.kept_rollouts = 14, lambda: first.kept
+    out, _ = go(pol, start=14)
+    assert out["stopped_on_collapse"] and out["steps"] == 14  # healthy at 14, collapsed after
+    pol = Pol(bad_from=0)
+    pol.done, pol.kept_rollouts = 14, lambda: first.kept
+    with pytest.raises(algorithm.NothingKept):  # the save itself was collapsed: not a step is paid for
+        go(pol, start=14)
+    assert "step" not in pol.said
+
+
+def test_a_cut_off_answer_does_not_count_as_an_end_the_teacher_agrees_with():
+    class Hosted(Pol):
+        finished = None
+
+    pol = Hosted(steps=1, max_new_tokens=3)  # every answer uses its whole budget
+    out, _ = go(pol)
+    assert "teacher_ends" not in out["match"]
 
 
 def test_a_student_cut_off_from_the_start_is_not_a_collapse():
