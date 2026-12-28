@@ -19,11 +19,11 @@ from typing import Any
 
 from opentrain.kernel.failures import STEP
 
-MAIN = {"sft": ["loss"], "rl": ["reward"], "rejection": ["solved"], "opd": ["kl"], "prompt": ["best"],
+MAIN = {"sft": ["loss"], "rl": ["reward"], "rejection": ["solved"], "opd": ["kl", "gap"], "prompt": ["best"],
         "gepa": ["best"]}
 """The chart that answers "is it working?" first, per method."""
 
-MORE = {"sft": [], "rl": ["signal", "kl", "length"], "rejection": ["reward", "kept"], "opd": ["reward"],
+MORE = {"sft": [], "rl": ["signal", "kl", "length"], "rejection": ["reward", "kept"], "opd": ["reward", "unfinished", "repeats", "length"],
         "prompt": [], "gepa": []}
 """Charts worth having in Live's scores for that method."""
 

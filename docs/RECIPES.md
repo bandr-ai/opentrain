@@ -9,7 +9,7 @@ default as `defaulted`.
 | --- | --- |
 | sft | rank 32, lr 1e-4, 2 epochs, batch 8 |
 | rejection | rank 32, lr 5e-5, batch 16; 2 rounds, 8 samples per prompt, keep up to 2 distinct passing answers |
-| opd | rank 32, lr 1e-4; per-token reverse KL to a same-family teacher on the student's own samples, 16 prompts × 2 samples per step |
+| opd | rank 32, lr 1e-4; per-token reverse KL to a same-family teacher on the student's own answers, 64 prompts × 1 answer per step. `rollouts` fixed: the starting student answers once, the teacher scores once, then it trains (`fresh`: both again at every step). It measures the student-teacher match before training, limits what one token counts for (`advantage_clip` 5), and stops when the answers collapse (`stop_on_collapse` 0.3), back at the last healthy step |
 | rl | rank 32, lr 4e-5; GRPO with a group-mean baseline (no std), token-mean loss, 16 prompts × 8 samples per step, steps = rows / 8 (two passes over the prompts), 20 to 100 when you set none; an answer cut off at max_new_tokens scores 0 and the step log says how many were |
 | agent rl | Harbor tasks, pi in each task's container (Modal or Tinker): `run sample` a batch, then `run rl sample=<job>` for one update from it (lr 4e-5 by default, rank 32); the agent decides each next round; errored attempts are left out, timeouts count as fails by default (`timeouts`); token mean over each small update; the optimizer carries from update to update |
 

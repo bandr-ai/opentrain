@@ -114,19 +114,21 @@ def template_kwargs(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return dict(next((r["chat_template_kwargs"] for r in rows if r.get("chat_template_kwargs")), {}))
 
 
-def prompts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def prompts(rows: list[dict[str, Any]], answered: bool = True) -> list[dict[str, Any]]:
     """Prompt-answer rows as ``{"prompt": chat messages, "reference": the answer, "text": the user's words}``.
-    A multi-turn agent trace is refused: these loops learn from one answer per prompt."""
+    A multi-turn agent trace is refused: these loops learn from one answer per prompt. ``answered`` false: a row
+    may be a prompt alone (distillation reads no reference)."""
     out = []
     for r in rows:
         msgs = r.get("messages") or []
         if sum(1 for m in msgs if m.get("role") == "assistant") > 1 or any(m.get("tool_calls") for m in msgs):
             raise ValueError("these loops are single-turn: an agent trace (tool calls, several assistant turns) "
                              "is SFT data, or a Harbor task for multi-turn RL")
-        if not msgs or msgs[-1].get("role") != "assistant":
+        ends = bool(msgs) and msgs[-1].get("role") == "assistant"
+        if not msgs or (answered and not ends):
             raise ValueError("a row must end with the assistant's answer (the reference)")
-        prompt = chat(msgs[:-1])
-        out.append({"prompt": prompt, "reference": str(msgs[-1].get("content") or ""),
+        prompt = chat(msgs[:-1] if ends else msgs)
+        out.append({"prompt": prompt, "reference": str(msgs[-1].get("content") or "") if ends else "",
                     "text": "\n".join(m["content"] for m in prompt if m["role"] == "user")})
     if not out:
         raise ValueError("no prompts in the training set")

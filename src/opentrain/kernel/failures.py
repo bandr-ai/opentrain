@@ -455,7 +455,8 @@ def smoke_result(job: dict[str, Any], status: dict[str, Any]) -> dict[str, Any]:
            "loss_last": losses[-1] if losses else None, "loss_sane": sane,
            "peak_memory_gb": status.get("peak_memory_gb") or rt.get("peak_memory_gb"),
            "gpu": status.get("gpu") or rt.get("device"),
-           **{k: seen[k] for k in ("tokens_per_s", "utilization") if seen.get(k) is not None}}
+           **{k: seen[k] for k in ("tokens_per_s", "utilization") if seen.get(k) is not None},
+           **({"match": rt["match"]} if rt.get("match") else {})}
     out["passed"] = status.get("state") == "succeeded" and (sane or not losses)
     return out
 
@@ -466,7 +467,12 @@ def smoke_note(result: dict[str, Any]) -> str:
     loss = (f", loss {result['loss_first']:.3f} → {result['loss_last']:.3f}" if result.get("loss_last") is not None
             else "")
     verdict = "passed (it ran, every loss finite)" if result.get("passed") else "did not pass (it failed, or a loss was not finite)"
-    return f"Smoke run {verdict} ({sps}{mem}{loss})."
+    match = ""
+    if result.get("match"):
+        from opentrain.recipes.backends.algorithm import match_note
+
+        match = f" Measured: {match_note(result['match'])}."
+    return f"Smoke run {verdict} ({sps}{mem}{loss}).{match}"
 
 
 # ------------------------------------------------------------------ quiet failures while a job runs

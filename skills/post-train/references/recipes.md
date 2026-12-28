@@ -91,13 +91,42 @@ for before and after); easier or generated tasks; SFT first so the student passe
 
 ## On-policy distillation (rung 3)
 
-The student samples; a bigger model of the same family scores every token (per-token reverse KL,
-discount 0) [4]. Dense signal, no verifier needed: the cheapest route when tasks are few but prompts
-are many. Tinker's recipe: lr 1e-4, LoRA rank 128, 4 samples per prompt [4][5]. Rank 32 LoRA trailed
-full fine-tuning by 13% after SFT but only 6% after distillation [4]. Teacher and student must share a
-tokenizer. Our dataset recipes: lr 1e-4, 16 prompts x 2 samples per step, teachers listed in
-`TEACHERS` (Qwen3.5 small → Qwen3.5-9B). Single-turn here (`run dataset method=opd`); for a coding
-agent, an external harness through `run command`.
+The student answers; a bigger model of the same family scores every token it wrote (per-token reverse KL,
+discount 0) [4]. Dense signal, no verifier and no reference answers needed: the cheapest route when tasks are
+few but prompts are many. Teacher and student must share a tokenizer (`TEACHERS`, or any `teacher` you name).
+Single-turn here (`run dataset method=opd`); for a coding agent, an external harness through `run command`.
+
+**Decide from the match, not from the teacher's size.** A smoke run (`smoke=true`) measures it on the student's
+own answers before the real run is priced, one smoke run per teacher you consider:
+
+| It says | What it means |
+| --- | --- |
+| top 64 next tokens shared (overlap) | how close the two models are. In Semi-OPD's 17 pairs [12] fixed answers won most where overlap was low (about 57-64%), and the two came out about level where it was high (about 72-89%) |
+| the teacher would also end where the student ends | low: the teacher thinks the answers stop too early or too late, so lengths will move |
+| cut off | above a few percent, raise `max_new_tokens` first: a cut answer teaches no ending |
+| repeating | the student already loops at this temperature: fix that before distilling |
+
+The match does not say the teacher is better at the task. Score the teacher on the dev rows (`eval`) too: a
+stronger but more distant teacher did worse than a closer one in MOPD [13].
+
+**`rollouts`.** `fixed` (default): the starting student answers every prompt once, the teacher scores once, then
+the student trains. One model has the GPU at a time, so a bigger teacher fits, and the scored answers are kept:
+`rollouts_from=<that run>` tries another learning rate, rank or step count without paying for them again. It
+beat fresh answers on 14 of 17 pairs [12]. `fresh`: sampled and scored again at every step. Better when the
+student is a base model [12], and worth a comparison when overlap is high. These results are full fine-tuning at
+lr about 1e-6; with LoRA they are not measured, so compare on dev rows when the time allows.
+
+**Warm start.** SFT on the same teacher's answers first helps a base student and can hurt an instruct one [12].
+
+**Learning rate.** 1e-4 with LoRA (Tinker's recipe: rank 64, 1,024 prompts x 4 a step [5]) at 64 prompts a step
+here. Rank 32 LoRA trailed full fine-tuning by 13% after SFT but only 6% after distillation [4].
+
+**Reading the run.** The loss says nothing: SWE-OPD saw it fall while the model collapsed into repetition [14].
+Read `kl` (fresh) or `gap` (fixed: how far apart the two models' log-probabilities are on the same answers), both
+falling, and the health checks: cut off, repeating, length. When the share of broken answers rises 30 points over
+the start, a second batch confirms it, and the run stops at the last healthy step. After a collapse: lower the
+learning rate (with `rollouts_from`, for the price of training alone), or take a closer teacher. Choose between
+saves with `eval pick` on dev rows, not by gap.
 
 ## Multi-turn GRPO (rung 4)
 
@@ -168,3 +197,6 @@ sweep it.
 9. Yang et al., "SWE-smith: Scaling Data for Software Engineering Agents" (2025). arXiv:2504.21798
 10. Yu et al., "DAPO: An Open-Source LLM Reinforcement Learning System at Scale" (2025). arXiv:2503.14476
 11. Agentica and Together AI, "DeepSWE" (2025). together.ai/blog/deepswe
+12. Zhao, Fu et al., "When Do We Need On-Policy Distillation? Distilling on Offline Student Rollouts Is Often Better" (Semi-OPD, NVIDIA, 2026). arXiv:2610.11291
+13. Ma et al., "MOPD: Multi-Teacher On-Policy Distillation for Capability Integration in LLM Post-Training" (2026). arXiv:2606.30406
+14. He, Chen, Guo et al., "SWE-OPD: On-Policy Distillation for Agentic Coding" (2026). arXiv:2611.21020

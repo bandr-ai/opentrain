@@ -17,6 +17,10 @@ trained, its sampler, and its optimizer. A policy offers these operations:
 * ``token_logprobs(seqs, teacher=False) -> [[float]]``: per-token logprobs of each completion under the
   policy, or under the teacher once ``load_teacher(id)`` loaded one; ``drop_teacher()`` frees it.
   On-policy distillation only. ``load_teacher`` refuses a teacher that tokenizes differently.
+* optional, on-policy distillation: ``top_tokens(seqs, k, positions, teacher=False)`` (the ``k`` likeliest next
+  tokens at those positions of each completion), ``rest_sampler()`` (give the sampler's memory back until the next
+  ``sample``), ``hold()`` and ``go_back() -> step`` (keep the current weights; return to the ones last kept),
+  ``keep_rollouts(head, rows)`` and ``kept_rollouts()`` (scored answers, for a restart or another run).
 * attributes ``s`` (the method's settings: ``settings(spec)``) and ``spec``.
 
 This file is shipped to the GPU as it stands, next to ``gpu_train.py`` and ``defaults.py`` (its settings):
@@ -27,10 +31,12 @@ The methods:
 * ``rejection`` (rejection-sampling fine-tuning, a.k.a. RFT / STaR): each round, sample ``k`` answers
   per prompt from the current model, grade them, keep the correct ones (at most ``keep`` distinct per
   prompt) and fine-tune on those. The model learns from its own correct reasoning, not a reference's.
-* ``opd`` (on-policy distillation): the student samples, a frozen teacher of the same tokenizer
-  scores every sampled token, and the student is pushed toward the teacher on its own outputs:
-  per-token advantage ``teacher_logprob - student_logprob`` (sampled reverse KL), as in
-  Agarwal et al. 2024 (GKD) and Thinking Machines' "On-Policy Distillation" (2025).
+* ``opd`` (on-policy distillation): the student answers, a frozen teacher of the same tokenizer scores every
+  token it wrote, and the student is pushed toward the teacher there: per-token advantage
+  ``teacher_logprob - student_logprob`` (sampled reverse KL), as in Agarwal et al. 2024 (GKD) and Thinking
+  Machines' "On-Policy Distillation" (2025). ``rollouts``: ``fixed`` samples the starting student once and scores
+  its answers once (Semi-OPD, arXiv 2610.11291), ``fresh`` samples and scores again at every step. Either way it
+  first measures how close the two models are (``Match``) and watches the student's answers (``Health``).
 * ``rl`` (GRPO): per prompt a group of ``k`` samples, reward from the grader, advantage = reward minus
   the group mean (no std division, Dr. GRPO, Liu et al. 2025), token-mean loss (DAPO, Yu et al. 2025),
   one optimizer step per batch, so the update is on-policy and needs no ratio clipping.
@@ -55,6 +61,7 @@ SAMPLING = ("rejection", "opd", "rl")
 # Defaults per method, from ``recipes/defaults.py`` (the one place they are written); spec["extra"] overrides
 # any of them.
 DEFAULTS: dict[str, dict[str, Any]] = {"sft": {}, **{m: dict(v) for m, v in _defaults.SAMPLING.items()}}
+DEFAULTS["opd"].update(_defaults.OPD_LOOP)
 ADAM: dict[str, float] = dict(_defaults.ADAM)
 """Adam's betas and gradient clip for the sampling methods (``recipes/defaults.py``)."""
 
@@ -87,12 +94,17 @@ def shaped(score: float, tokens: int, s: dict[str, Any]) -> float:
     return score * (1.0 - lp * min(1.0, tokens / max(1, int(s.get("max_new_tokens") or 512))))
 
 
-METRICS = ("kl", "signal", "length", "solved", "kept", "round", "val_loss", "token_acc")
+METRICS = ("kl", "gap", "unfinished", "repeats", "signal", "length", "solved", "kept", "round", "val_loss", "token_acc")
 """Numbers a step event may carry besides loss and reward; each is charted by name (``round`` is an x axis)."""
 
 
 def metrics_of(ev: dict) -> dict:
     return {k: ev[k] for k in METRICS if isinstance(ev.get(k), (int, float))}
+
+
+def facts_of(ev: dict) -> dict:
+    """What a ``log`` event measured besides its note, as job fields: a health check's ``metrics`` and ``reward``."""
+    return {k: ev[k] for k in ("metrics", "reward") if ev.get(k) is not None}
 
 
 def emit_step(emit, t0, step, total, loss, **kw):
@@ -265,34 +277,342 @@ def rl(pol, items, s, emit, grade, rng, t0, start: int = 0):
                 "cut_off": round(sum(cuts) / len(cuts), 4)} if rewards_seen else {})}
 
 
+ROLLOUTS = ("fixed", "fresh")
+MATCH_ANSWERS, MATCH_TOP, MATCH_POSITIONS = 64, 64, 256
+"""The student-teacher match is measured on this many of the starting student's answers: the overlap of the two
+models' ``MATCH_TOP`` likeliest next tokens, at up to ``MATCH_POSITIONS`` evenly spaced positions of each."""
+CHECK_ANSWERS = 32
+"""Answers sampled from the current student at each health check."""
+CHUNK = 256
+"""Prompts sampled or scored between two looks at ``stop()``."""
+
+
+def check_every(steps: int) -> int:
+    """Optimizer steps between two health checks of a run on fixed answers: about eight in a run, at least 10 apart
+    (a smoke run has only the one after its last step)."""
+    return max(10, -(-steps // 8))
+
+
+def draw(items: list, n: int, rng) -> list:
+    """``n`` prompts: whole shuffled passes over ``items``, so none is used again before every one was used. The
+    same seed draws the same ones, so a resumed run goes on where it stopped."""
+    out: list = []
+    while len(out) < n:
+        out += batches(items, len(items), rng)[0]
+    return out[:n]
+
+
+def looping(ids: list[int], copies: int = 4, least: int = 24, longest: int = 256) -> bool:
+    """The answer ends in one block of tokens said over and over: at least ``copies`` times, and ``least`` tokens."""
+    n = len(ids)
+    for period in range(1, min(longest, n // copies) + 1):
+        span = max(least, copies * period)
+        if span > n:
+            continue
+        if all(ids[-i] == ids[-i - period] for i in range(1, span - period + 1)):
+            return True
+    return False
+
+
+def health(pol, answers: list[list[int]], max_new: int) -> dict[str, float]:
+    """How a batch of answers ended: the share ``unfinished`` (cut off at ``max_new``), the share that ``repeats``,
+    either one (``broken``), and their mean ``length``."""
+    n = max(1, len(answers))
+    cut, rep = [cut_off(pol, c, max_new) for c in answers], [looping(c) for c in answers]
+    return {"unfinished": round(sum(cut) / n, 4), "repeats": round(sum(rep) / n, 4),
+            "broken": round(sum(a or b for a, b in zip(cut, rep)) / n, 4),
+            "length": round(sum(map(len, answers)) / n, 1)}
+
+
+def _said(h: dict[str, float]) -> str:
+    return f"{h['unfinished']:.0%} cut off, {h['repeats']:.0%} repeating, {h['length']:.0f} tokens on average"
+
+
+def _shown(h: dict[str, float]) -> dict[str, float]:
+    return {k: h[k] for k in ("unfinished", "repeats", "length")}
+
+
+class Collapse(Exception):
+    """The student's answers stopped being answers (cut off or repeating far more than when it started)."""
+
+
+class Health:
+    """Watches the student's own answers while it is distilled. The loss cannot: it can keep falling while the
+    student turns to repetition. ``rise``: how much larger than at the start the share of broken answers may get
+    (``stop_on_collapse``; 0 never stops). A bad batch is confirmed on fresh prompts before the run ends, and the
+    student goes back to the last weights whose answers were healthy, when the policy keeps them (``hold``)."""
+
+    def __init__(self, pol, items, s, emit, grade, rng, t0):
+        self.pol, self.items, self.s, self.emit, self.grade, self.rng, self.t0 = pol, items, s, emit, grade, rng, t0
+        self.max_new, self.rise = int(s["max_new_tokens"]), float(s.get("stop_on_collapse") or 0)
+        self.base: dict[str, float] | None = None
+        self.probe = draw(items, min(CHECK_ANSWERS, len(items)), rng)
+
+    def sample(self, batch) -> tuple[dict[str, float], dict[str, float]]:
+        """``(health, reward)`` of one answer per prompt from the current student."""
+        groups = self.pol.sample([x["p"] for x in batch], 1, float(self.s["temperature"]), self.max_new)
+        return health(self.pol, [g[0] for g in groups], self.max_new), scored(self.pol, batch, groups, self.grade,
+                                                                             self.max_new)
+
+    def bad(self, h: dict[str, float]) -> bool:
+        return bool(self.rise and self.base and h["broken"] >= self.base["broken"] + self.rise)
+
+    def passed(self, h: dict[str, float]) -> None:
+        """Go on from a healthy batch (its weights are kept), or raise ``Collapse`` when a second one is bad too."""
+        if self.bad(h):
+            again, _ = self.sample(draw(self.items, min(CHECK_ANSWERS, len(self.items)), self.rng))
+            if self.bad(again):
+                raise Collapse(f"the student's answers collapsed: {_said(again)}, against {_said(self.base)} at the start")
+        elif hold := getattr(self.pol, "hold", None):
+            hold()
+
+    def check(self, step: int, total: int) -> None:
+        h, reward = self.sample(self.probe)
+        self.emit({"event": "log", "note": f"check at step {step}/{total}: {_said(h)}"
+                                          + (f", reward {reward['reward']:.0%}" if reward else ""),
+                   "metrics": _shown(h), **reward, "seconds": round(time.time() - self.t0, 1)})
+        self.passed(h)
+
+    def back(self, why: Collapse) -> int | None:
+        """The student as it last was healthy: the step it is back at, or None when this policy keeps no weights to
+        go back to. Raises when nothing after the start was healthy: there is no adapter to keep."""
+        levers = "lower learning_rate, a closer teacher (see the match), or more max_new_tokens if answers were cut off"
+        if not (go := getattr(self.pol, "go_back", None)):
+            self.emit({"event": "log", "note": f"{why}; stopped, and the adapter is the collapsed one: do not use it. "
+                                              f"Next: {levers}"})
+            return None
+        step = go()
+        if not step:
+            raise RuntimeError(f"{why}; no healthy step to keep. Next: {levers}")
+        self.emit({"event": "log", "note": f"{why}; stopped, and went back to step {step}, the last whose answers were "
+                                          f"healthy. Next: {levers}"})
+        return step
+
+
+def scored(pol, batch, groups, grade, max_new) -> dict[str, float]:
+    if grade is None:
+        return {}
+    rs = [g for graded in grade_groups(pol, batch, groups, grade, max_new)[0] for _, _, g in graded]
+    return {"reward": round(sum(rs) / len(rs), 4)} if rs else {}
+
+
+def _positions(n: int) -> list[int]:
+    return list(range(n)) if n <= MATCH_POSITIONS else [i * n // MATCH_POSITIONS for i in range(MATCH_POSITIONS)]
+
+
+def _flat(xs: list[list[float]]) -> list[float]:
+    return [x for row in xs for x in row]
+
+
+class Match:
+    """How close the teacher is to the student, on the starting student's own answers, before any training: what
+    decides whether distillation can work and whether fixed or fresh answers suit the pair. ``student()`` runs before
+    the teacher is loaded, so the two need not be in memory together."""
+
+    def __init__(self, pol, seqs):
+        self.pol, self.seqs = pol, seqs[:MATCH_ANSWERS]
+        self.at = [_positions(len(c)) for _, c in self.seqs]
+
+    def _tops(self, teacher: bool):
+        top = getattr(self.pol, "top_tokens", None)
+        return top(self.seqs, MATCH_TOP, self.at, teacher=teacher) if top else None
+
+    def student(self) -> Match:
+        self.s_lp, self.s_top = self.pol.token_logprobs(self.seqs), self._tops(False)
+        return self
+
+    def teacher(self, t_lp: list[list[float]]) -> dict[str, float]:
+        t_top, pairs = self._tops(True), list(zip(_flat(self.s_lp), _flat(t_lp)))
+        done = getattr(self.pol, "finished", None)
+        ends = [math.exp(min(0.0, t[-1])) for (_, c), t in zip(self.seqs, t_lp) if t and (done is None or done(c))]
+        out = {"answers": len(self.seqs), "kl": round(sum(s - t for s, t in pairs) / max(1, len(pairs)), 4),
+               "gap": round(sum(abs(s - t) for s, t in pairs) / max(1, len(pairs)), 4)}
+        if ends:
+            out["teacher_ends"] = round(sum(ends) / len(ends), 4)
+        if self.s_top and t_top:
+            shared = [len(set(a) & set(b)) / max(1, len(a)) for x, y in zip(self.s_top, t_top) for a, b in zip(x, y)]
+            out.update(overlap=round(sum(shared) / max(1, len(shared)), 4), top=MATCH_TOP)
+        return out
+
+
+def match_note(m: dict[str, Any]) -> str:
+    """The measured match in words: facts, for the agent to choose the teacher and ``rollouts`` from."""
+    return (f"student-teacher match with {m['teacher']}, on {m['answers']} of the starting student's answers: "
+            + (f"{m['overlap']:.0%} of the top {m['top']} next tokens shared, " if "overlap" in m else "")
+            + f"KL {m['kl']:.3f} per token"
+            + (f", the teacher would also end where the student ends {m['teacher_ends']:.0%} of the time"
+               if "teacher_ends" in m else "")
+            + f"; the student's answers: {_said(m)}" + (f", reward {m['reward']:.0%}" if "reward" in m else ""))
+
+
+def advantages(t_lp: list[list[float]], s_lp: list[list[float]], clip: float) -> list[list[float]]:
+    """Per token, teacher minus student log-probability, held within ``clip`` (0: not): a few tokens the teacher finds
+    near impossible would otherwise carry most of an update."""
+    def one(t: float, s: float) -> float:
+        return max(-clip, min(clip, t - s)) if clip else t - s
+
+    return [[one(t, s) for t, s in zip(tl, sl)] for tl, sl in zip(t_lp, s_lp)]
+
+
 def opd(pol, items, s, emit, grade, rng, t0, start: int = 0):
-    teacher_id = s.get("teacher")
+    teacher_id, mode = s.get("teacher"), str(s.get("rollouts") or "fixed")
     if not teacher_id:
         raise ValueError("opd needs a teacher model (extra.teacher), of the same tokenizer as the student")
-    pol.load_teacher(teacher_id)
-    emit({"event": "log", "note": f"teacher {teacher_id} loaded", "seconds": round(time.time() - t0, 1)})
+    if mode not in ROLLOUTS:
+        raise ValueError(f"rollouts {mode!r}: fixed (the starting student's answers, scored once) or fresh (sampled "
+                         "again from the current student at every step)")
+    steps, n = int(s["steps"]), int(s["prompts_per_step"])
+    order, watch = draw(range(len(items)), steps * n, rng), Health(pol, items, s, emit, grade, rng, t0)
+    out: dict[str, Any] = {"method": "opd", "steps": start, "teacher": teacher_id, "rollouts": mode}
+    try:
+        return (_opd_fixed if mode == "fixed" else _opd_fresh)(pol, items, s, emit, grade, t0, start, order, watch, out)
+    except Collapse as why:
+        back = watch.back(why)
+        return {**out, **({"steps": back, "step": back} if back else {}), "stopped_on_collapse": True}
+
+
+def _measured(emit, m: dict[str, Any], t0) -> dict[str, Any]:
+    emit({"event": "log", "note": match_note(m), "match": m, "metrics": _shown(m),
+          **({"reward": m["reward"]} if "reward" in m else {}), "seconds": round(time.time() - t0, 1)})
+    return m
+
+
+def _opd_fresh(pol, items, s, emit, grade, t0, start, order, watch, out):
+    """Every step samples the current student and the teacher scores those answers: the two stay loaded together."""
     steps, n, k, max_new = int(s["steps"]), int(s["prompts_per_step"]), int(s["samples"]), int(s["max_new_tokens"])
-    lr = float(pol.spec["learning_rate"])
-    pool: list = []
+    lr, clip = float(pol.spec["learning_rate"]), abs(float(s.get("advantage_clip") or 0))
+    pol.load_teacher(out["teacher"])
+    emit({"event": "log", "note": f"teacher {out['teacher']} loaded", "seconds": round(time.time() - t0, 1)})
     try:
         for step in range(start, steps):
             if pol.stop():
                 break
-            if len(pool) < n:
-                pool += batches(items, len(items), rng)[0]
-            batch, pool = pool[:n], pool[n:]
+            batch = [items[i] for i in order[step * n:(step + 1) * n]]
             groups = pol.sample([x["p"] for x in batch], k, float(s["temperature"]), max_new)
             seqs = [(x["p"], c) for x, g in zip(batch, groups) for c in g if c]
+            h, reward = health(pol, [c for _, c in seqs], max_new), scored(pol, batch, groups, grade, max_new)
             t_lp = pol.token_logprobs(seqs, teacher=True)
+            if watch.base is None:
+                watch.base = h
+                if not start:  # a resumed student is no longer the one the match is about
+                    m = Match(pol, seqs).student()
+                    out["match"] = _measured(emit, {**m.teacher(t_lp[:len(m.seqs)]), **h, **reward,
+                                                    "teacher": out["teacher"], "rollouts": "fresh"}, t0)
+            watch.passed(h)
             s_lp = pol.token_logprobs(seqs)
-            advs = [[t - st for t, st in zip(tl, sl)] for tl, sl in zip(t_lp, s_lp)]
-            kl = sum(st - t for tl, sl in zip(t_lp, s_lp) for t, st in zip(tl, sl)) / max(1, sum(len(c) for _, c in seqs))
-            rs = ([g for graded in grade_groups(pol, batch, groups, grade, max_new)[0] for _, _, g in graded]
-                  if grade is not None else [])
+            kl = sum(a - b for a, b in zip(_flat(s_lp), _flat(t_lp))) / max(1, sum(len(c) for _, c in seqs))
             pol.set_lr(cosine(step, steps, lr, warmup=0.0))
-            loss = pol.step(seqs, advs)
-            extra = {"reward": round(sum(rs) / len(rs), 4)} if rs else {}
-            emit_step(emit, t0, step + 1, steps, loss, kl=round(kl, 5), **extra)
+            loss = pol.step(seqs, advantages(t_lp, s_lp, clip))
+            out["steps"] = step + 1
+            emit_step(emit, t0, step + 1, steps, loss, kl=round(kl, 5), **_shown(h), **reward)
+        if out["steps"] > start:  # the last update's weights have not answered anything yet
+            watch.check(out["steps"], steps)
     finally:
         pol.drop_teacher()
-    return {"method": "opd", "steps": steps, "teacher": teacher_id}
+    return out
+
+
+def _opd_fixed(pol, items, s, emit, grade, t0, start, order, watch, out):
+    """Three stages, each with the GPU to itself: the starting student answers every prompt of the run, the teacher
+    scores those answers once, then the student trains on them. Its own log-probabilities are taken again at every
+    step, so each token's advantage goes to 0 as the student reaches the teacher there."""
+    steps, per = int(s["steps"]), int(s["prompts_per_step"]) * int(s["samples"])
+    lr, clip = float(pol.spec["learning_rate"]), abs(float(s.get("advantage_clip") or 0))
+    got = _kept(pol, items, emit) or _answers(pol, items, s, emit, grade, t0, start, order, out)
+    if got is None:  # asked to stop while sampling or scoring: nothing trained
+        return out
+    rows, watch.base = got["rows"], got["health"]
+    if m := got.get("match"):
+        out["match"] = m
+    began = int(got.get("from_step") or 0)  # the step whose batch is the first of them (a resumed run's own)
+    if 1.1 * len(rows) < (need := (steps - began) * per):  # a few empty answers short is not worth a line
+        emit({"event": "log", "note": f"{len(rows)} scored answers for {need} places: some are trained on more than once"})
+    every = check_every(steps)
+    for step in range(start, steps):
+        if pol.stop():
+            break
+        at = (step - began) * per
+        batch = [rows[(at + j) % len(rows)] for j in range(per)]
+        seqs, t_lp = [(items[i]["p"], c) for i, c, _ in batch], [t for _, _, t in batch]
+        s_lp = pol.token_logprobs(seqs)
+        off = [abs(a - b) for a, b in zip(_flat(t_lp), _flat(s_lp))]
+        pol.set_lr(cosine(step, steps, lr, warmup=0.0))
+        loss = pol.step(seqs, advantages(t_lp, s_lp, clip))
+        out["steps"] = step + 1
+        emit_step(emit, t0, step + 1, steps, loss, gap=round(sum(off) / max(1, len(off)), 5))
+        if (step + 1) % every == 0 and step + 1 < steps:
+            watch.check(step + 1, steps)
+            _rest(pol)
+    if out["steps"] > start:
+        watch.check(out["steps"], steps)
+    return out
+
+
+def _rest(pol) -> None:
+    if rest := getattr(pol, "rest_sampler", None):
+        rest()
+
+
+def _kept(pol, items, emit) -> dict[str, Any] | None:
+    """The scored answers an earlier container of this run, or the run named by ``rollouts_from``, kept: only those
+    whose prompt is in this run's training set."""
+    load = getattr(pol, "kept_rollouts", None)
+    if not load or not (got := load()):
+        return None
+    index = {tuple(x["p"]): i for i, x in enumerate(items)}
+    rows = [(index[tuple(p)], c, t) for p, c, t in got["rows"] if tuple(p) in index]
+    left = len(got["rows"]) - len(rows)
+    if not rows:
+        raise ValueError("none of the kept answers' prompts is in this training set: leave rollouts_from out")
+    emit({"event": "log", "note": f"{len(rows)} answers already sampled and scored: training starts now"
+                                  + (f" ({left} left out: their prompts are not in this training set)" if left else "")})
+    if m := got["head"].get("match"):  # measured then, on the same student and teacher
+        emit({"event": "log", "note": match_note(m), "match": {k: v for k, v in m.items() if k != "prepare"}})
+    return {"rows": rows, "health": got["head"]["health"], "match": m, "from_step": got["head"].get("from_step")}
+
+
+def _answers(pol, items, s, emit, grade, t0, start, order, out) -> dict[str, Any] | None:
+    """Sample the student, then load the teacher and score what it said."""
+    k, n, max_new = int(s["samples"]), int(s["prompts_per_step"]), int(s["max_new_tokens"])
+    picked, rows, rewards, began = order[start * n:], [], [], time.time()
+    for at in range(0, len(picked), CHUNK):
+        if pol.stop():
+            return None
+        idx = picked[at:at + CHUNK]
+        batch = [items[i] for i in idx]
+        groups = pol.sample([x["p"] for x in batch], k, float(s["temperature"]), max_new)
+        rows += [(i, c) for i, g in zip(idx, groups) for c in g if c]
+        if r := scored(pol, batch, groups, grade, max_new):
+            rewards += [r["reward"]] * len(batch)
+        emit({"event": "log", "note": f"sampled {len(rows)}/{len(picked) * k} answers from the "
+                                      + ("student" if not start else f"student at step {start}"),
+              "seconds": round(time.time() - t0, 1)})
+    if not rows:
+        raise RuntimeError("the student answered nothing (every answer was empty): there is nothing to distill")
+    sample_s, seqs = time.time() - began, [(items[i]["p"], c) for i, c in rows]
+    _rest(pol)
+    h, match = health(pol, [c for _, c in seqs], max_new), Match(pol, seqs).student()
+    pol.load_teacher(out["teacher"])
+    began, scores = time.time(), []
+    try:
+        for at in range(0, len(seqs), CHUNK):
+            if pol.stop():
+                return None
+            scores += pol.token_logprobs(seqs[at:at + CHUNK], teacher=True)
+            emit({"event": "log", "note": f"{out['teacher']} scored {len(scores)}/{len(seqs)} answers",
+                  "seconds": round(time.time() - t0, 1)})
+        score_s = time.time() - began
+        m = {**match.teacher(scores[:len(match.seqs)]), **h,
+             **({"reward": round(sum(rewards) / len(rewards), 4)} if rewards else {}), "teacher": out["teacher"],
+             "rollouts": "fixed", "prepare": {"answers": len(seqs), "sample_s": round(sample_s, 1),
+                                              "score_s": round(score_s, 1)}}
+    finally:
+        pol.drop_teacher()
+    if start:  # the match and the baseline are the starting student's, which this no longer is
+        m = {}
+    else:
+        _measured(emit, m, t0)
+    scored_rows = [(i, c, [round(x, 4) for x in t]) for (i, c), t in zip(rows, scores)]
+    if keep := getattr(pol, "keep_rollouts", None):
+        keep({"health": h, "match": m, "from_step": start}, [(items[i]["p"], c, t) for i, c, t in scored_rows])
+    return {"rows": scored_rows, "health": h, "match": m, "from_step": start}

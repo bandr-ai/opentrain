@@ -49,7 +49,7 @@ PROVEN = {
     "prompt": "GEPA (Agrawal et al., 2025): prompt evolution from graded answers.",
     "sft": "Supervised fine-tuning with LoRA (Hu et al., 2021).",
     "rejection": "STaR (Zelikman et al., 2022); rejection-sampling fine-tuning (Yuan et al., 2023).",
-    "opd": "On-policy distillation, GKD (Agarwal et al., 2024).",
+    "opd": "On-policy distillation (Agarwal et al., 2024); on fixed answers, Semi-OPD (arXiv 2610.11291, 2026).",
     "rl": "GRPO, from DeepSeekMath (Shao et al., 2024).",
 }
 """Where each method is proven, shown with it on the Recipes page."""
@@ -61,11 +61,27 @@ GRADED_HERE = ("exact", "contains", "regex", "json", "number", "python")
 # This module imports only the standard library at the top so it can run there as a loose file.
 SAMPLING: dict[str, dict] = {
     "rejection": {"rounds": 2, "samples": 8, "keep": 2, "temperature": 1.0, "max_new_tokens": 512},
-    "opd": {"steps": 40, "prompts_per_step": 16, "samples": 2, "temperature": 1.0, "max_new_tokens": 512},
+    "opd": {"steps": 40, "prompts_per_step": 64, "samples": 1, "temperature": 1.0, "max_new_tokens": 512},
     "rl": {"steps": 40, "prompts_per_step": 16, "samples": 8, "temperature": 1.0, "max_new_tokens": 512},
 }
 """``steps`` here is only the fallback for a spec that names none; ``recipe`` sets it from the rows
 (``sampling_steps``), reported as defaulted; the agent may set any number."""
+
+OPD_LOOP: dict[str, Any] = {"rollouts": "fixed", "advantage_clip": 5.0, "stop_on_collapse": 0.3}
+"""On-policy distillation in OpenTrain's own loops (``backends/algorithm.py``), when the recipe does not say.
+``rollouts``: fixed (the starting student's answers, scored by the teacher once) or fresh (sampled and scored at every
+step). ``advantage_clip``: the most one token's teacher-student log-probability difference counts for (0: no limit).
+``stop_on_collapse``: how much the share of cut-off or repeating answers may rise before the run stops (0: never).
+Another framework's loop does none of these, so it refuses them (``frameworks.check``)."""
+
+SAMPLER_SHARE = {"opd:fixed": 0.5, "opd:fresh": 0.25}
+"""The share of the GPU the vLLM sampler takes. Distillation on fixed answers samples before the teacher loads and
+gives the memory back; on fresh ones the sampler, the student and the teacher share the GPU throughout."""
+
+
+def sampler_share(method: str, rollouts: str | None = None) -> float:
+    return SAMPLER_SHARE.get(f"{method}:{rollouts or OPD_LOOP['rollouts']}", 0.3)
+
 
 ADAM = {"beta1": 0.9, "beta2": 0.99, "grad_clip_norm": 1.0}
 """Adam for the sampling methods (rejection, OPD, RL, ``rl_update``): betas 0.9 and 0.99, gradients clipped at
@@ -94,7 +110,7 @@ passes would grow without bound with the rows (2,500 steps, 29 hours for 20,000 
 
 def sampling_steps(rows: int, prompts_per_step: int = 16) -> int:
     """About two passes over the training prompts at ``prompts_per_step`` a step, kept within ``STEP_RANGE``:
-    ceil(2 * rows / 16) = rows / 8 by default. Only a default: the agent's ``steps`` is used as given."""
+    ceil(2 * rows / 16) = rows / 8 for RL. Only a default: the agent's ``steps`` is used as given."""
     lo, hi = STEP_RANGE
     return max(lo, min(hi, -(-2 * rows // max(1, prompts_per_step))))
 
@@ -214,6 +230,8 @@ def recipe(kind: str, rows: int, base_model: str, *, labelled: int | None = None
                       if k not in used})
     if method == "sft" and "epochs" not in used:
         defaulted["epochs"] = epochs
+    if method == "opd":  # the loop's own defaults: said here, not written into the settings another loop would refuse
+        defaulted.update(OPD_LOOP)
     defaulted.update({k: v for k, v in extra.items() if k not in ("grader", "teacher") and k not in used
                       and not (k == "max_new_tokens" and answer_tokens)})
     before = []

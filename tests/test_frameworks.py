@@ -111,7 +111,8 @@ class FakePolicy:
     """A policy with the operations ``algorithm`` uses, scored by hand: the teacher prefers token 1."""
 
     def __init__(self):
-        self.s = {**algorithm.DEFAULTS["opd"], "steps": 2, "prompts_per_step": 2, "teacher": "t"}
+        self.s = {**algorithm.DEFAULTS["opd"], "steps": 2, "prompts_per_step": 2, "teacher": "t",
+                  "rollouts": "fresh"}
         self.spec = {"learning_rate": 1e-4}
         self.loaded, self.dropped, self.steps = None, False, []
 
@@ -145,7 +146,8 @@ def test_opd_pushes_toward_the_teacher_token_by_token_through_the_policy_operati
     pol, events = FakePolicy(), []
     items = [{"p": [7], "text": "q", "reference": "r"}, {"p": [8], "text": "q", "reference": "r"}]
     out = algorithm.run("opd", pol, items, events.append, None, random.Random(0), 0.0)
-    assert out == {"method": "opd", "steps": 2, "teacher": "t"}
+    assert (out["method"], out["steps"], out["teacher"], out["rollouts"]) == ("opd", 2, "t", "fresh")
+    assert out["match"]["kl"] == pytest.approx(0.3)
     assert pol.loaded == "t" and pol.dropped
     for advs in pol.steps:  # teacher minus student, per token
         assert all(a == pytest.approx([0.4, -1.0]) for a in advs)

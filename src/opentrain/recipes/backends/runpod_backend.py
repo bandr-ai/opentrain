@@ -195,11 +195,12 @@ def _job_gpus(spec: TrainSpec) -> list[str]:
             raise ValueError(f"RunPod has no {', '.join(unknown)} here (it trains on {', '.join(HOURLY)})")
         return chosen
     teacher = spec.extra.get("teacher") if spec.method == "opd" else None
-    need = hardware.train_memory(spec.base_model, spec.method, teacher, spec.max_tokens, _seq_tokens(spec))
+    need = hardware.train_memory(spec.base_model, spec.method, teacher, spec.max_tokens, _seq_tokens(spec),
+                                 rollouts=spec.extra.get("rollouts"))
     fits = [x for x in TRAIN_GPUS if hardware.train_fits(x, need)]
     if not fits:
         try:
-            loop_gpu(spec.base_model, spec.method, teacher, spec.max_tokens)  # raises with what it needs
+            loop_gpu(spec.base_model, spec.method, teacher, spec.max_tokens, rollouts=spec.extra.get("rollouts"))  # raises with what it needs
         except ModalError as exc:
             raise RunPodError(str(exc)) from None
         raise RunPodError(f"{spec.base_model}: no RunPod GPU here holds this run")
@@ -408,12 +409,12 @@ def adapter_path(job_id: str) -> Path:
 
 
 def run(store: JobStore, job: dict[str, Any]) -> None:
-    from opentrain.recipes.backends.modal_backend import _rows, prompt_completion, sft_row, template_rows
+    from opentrain.recipes.backends.modal_backend import _rows, loop_row, sft_row, template_rows
 
     jid = job["job_id"]
     spec = spec_from_dict(job["spec"])
     # sft keeps an agent trace whole (loss on every assistant turn); the sampling methods take prompts
-    rows = [sft_row(r) if spec.method == "sft" else prompt_completion(r) for r in template_rows(spec, _rows(spec.data))]
+    rows = [sft_row(r) if spec.method == "sft" else loop_row(r, spec.method) for r in template_rows(spec, _rows(spec.data))]
     gpus = job.get("gpu") or ["L40S"]
 
     def log(line: str) -> None:
@@ -462,10 +463,10 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                 time.sleep(10)
                 continue
             n = got["next"]
-            from opentrain.recipes.backends.algorithm import metrics_of
+            from opentrain.recipes.backends.algorithm import facts_of, metrics_of
 
             for ev in got["events"]:
-                if ev["event"] in ("started", "step", "settings", "notice"):  # what the run measured about itself
+                if ev["event"] in ("started", "step", "settings", "notice") or ev.get("match"):  # what the run measured about itself
                     from opentrain.recipes.backends.runtime import fold
 
                     store.update_with(jid, lambda j, ev=ev: {"runtime": fold(j.get("runtime") or {}, ev,
@@ -484,7 +485,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
                         + "".join(f" {k}={v}" for k, v in extra.items()))
                 elif ev["event"] == "log":
                     log(ev["note"])
-                    store.update(jid, detail=f"{ev['note']} · {pod['gpu']}", cost_usd=cost)
+                    store.update(jid, detail=f"{ev['note']} · {pod['gpu']}", cost_usd=cost, **facts_of(ev))
                 elif ev["event"] == "checkpoint":
                     # a save on the pod's disk: it survives a crash of the trainer, not the pod, which is deleted
                     # when the job fails or is cancelled. So it is not recorded as something to resume from.

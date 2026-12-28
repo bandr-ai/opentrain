@@ -577,6 +577,10 @@ if MODE == "train":
                 if extra.get("init_from"):  # start from that job's finished adapter (agent RL's last step)
                     vol.reload()
                     extra["init_dir"] = f"{ADAPTERS}/{extra['init_from']}"
+                if extra.get("rollouts_from"):  # distillation: the scored answers that job kept
+                    vol.reload()
+                    extra["rollouts_dir"] = f"{ADAPTERS}/{extra['rollouts_from']}"
+                extra["rollouts_name"] = job_id  # what a later run calls the answers this one keeps
                 summary = gpu_train.run({**spec, "extra": extra}, rows, out,
                                         lambda ev: events.put(runtime.enrich(ev)),
                                         gpu_train.grader_fn(extra.get("grader")), should_stop=keep.stop_requested,

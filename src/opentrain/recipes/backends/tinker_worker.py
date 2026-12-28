@@ -613,6 +613,8 @@ class TinkerPolicy:
             lps = list(f.result())[-len(c):] if c else []
             out.append([float(v) if v is not None else 0.0 for v in lps])
             self.usage["teacher_prefill" if teacher else "prefill"] += len(p) + len(c)
+            if not teacher:  # the step that trains on it reads them again
+                self._lp[(tuple(p), tuple(c))] = out[-1]
         return out
 
     def load_teacher(self, teacher_id: str) -> None:
@@ -700,7 +702,8 @@ def run_policy(store: JobStore, jid: str, spec: Any, pol: Any, items: list[dict[
     """Run ``algorithm`` on a remote policy (Tinker, River): each step logged and stored with its cost, the
     usage kept if sampling fails, then cancelled or ``finish(cost, detail, usage=, summary=)``."""
     from opentrain.recipes.backends import algorithm
-    from opentrain.recipes.backends.algorithm import metrics_of
+    from opentrain.recipes.backends.algorithm import facts_of, metrics_of
+    from opentrain.recipes.backends.runtime import fold
 
     def log(line: str) -> None:
         store.log(jid, line)
@@ -708,6 +711,9 @@ def run_policy(store: JobStore, jid: str, spec: Any, pol: Any, items: list[dict[
     def emit(ev: dict[str, Any]) -> None:
         if ev["event"] == "log":
             log(ev["note"])
+            store.update(jid, cost_usd=cost(), **facts_of(ev))
+            if ev.get("match"):
+                store.update_with(jid, lambda j: {"runtime": fold(j.get("runtime") or {}, ev)})
             return
         if ev["event"] != "step":
             return
@@ -732,7 +738,8 @@ def run_policy(store: JobStore, jid: str, spec: Any, pol: Any, items: list[dict[
         store.update(jid, state="cancelled", cost_usd=cost(), usage=dict(pol.usage),
                      detail=f"cancelled; ~${cost()} accrued (estimate)")
         return
-    finish(cost(), f"done: {spec.method}, {summary.get('steps')} steps, ~${cost()} (estimate; "
+    bad = "the student's answers collapsed: do not use this adapter; " if summary.get("stopped_on_collapse") else ""
+    finish(cost(), f"{bad}done: {spec.method}, {summary.get('steps')} steps, ~${cost()} (estimate; "
                    f"{provider} billing is authoritative)", usage=dict(pol.usage),
            summary={k: v for k, v in summary.items() if k != "method"})
 

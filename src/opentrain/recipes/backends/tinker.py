@@ -153,6 +153,15 @@ def loop_tokens(spec: TrainSpec, prompt_tokens: int, rows: int) -> dict[str, int
     out = {"prefill": int(requests * per), "sample": samples * new, "train": int(trained * (per + new))}
     if spec.method == "opd":
         out["teacher_prefill"] = int(samples * (per + new))
+        from opentrain.recipes.backends.algorithm import CHECK_ANSWERS, check_every
+
+        fixed, steps = s.get("rollouts") == "fixed", int(s["steps"])
+        # health checks (each may sample a second batch to be sure): along a fixed run, and after either's last step
+        checks = 2 * CHECK_ANSWERS * ((steps - 1) // check_every(steps) + 1 if fixed else 1)
+        out["sample"] += checks * new
+        out["prefill"] += int(checks * per)
+        if fixed:  # the student's own logprobs are read again at every step
+            out["prefill"] += int(samples * (per + new))
     return out
 
 

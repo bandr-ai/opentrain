@@ -68,6 +68,13 @@ DEFAULT = {"modal": "unsloth"}
 Attention 2 for LoRA) under the same TRL trainers and recipe settings. Anywhere else, and as the fallback when it
 fails before its first step (``modal_backend.run``), the trainer's own loop."""
 
+OWN_FIRST = {"opd": "own loop: it samples with vLLM, can score the student's answers once, measures the teacher's match "
+                    "and stops on collapse"}
+"""Methods a trainer's own loop runs by default even where ``DEFAULT`` could, and why; naming the framework picks it."""
+
+OWN_OPD = ("advantage_clip", "stop_on_collapse", "rollouts_from")
+"""Distillation settings only OpenTrain's own loops apply (``defaults.OPD_LOOP``), beside fixed ``rollouts``."""
+
 FALLBACK_KEY = "framework_fallback"
 """The job field that records a default framework that failed before training and the loop that ran instead."""
 
@@ -86,6 +93,8 @@ def default_for(spec: TrainSpec, trainer: str, rows: list[dict[str, Any]] | None
     extra = spec.extra or {}
     if extra.get("own_loop"):
         return native, "own loop: the job asks for OpenTrain's loop"
+    if spec.method in OWN_FIRST and not extra.get("resume_from"):  # a resume stays with the loop that made its saves
+        return native, OWN_FIRST[spec.method]
     if rows and any("advantage" in r for r in rows):
         return native, "own loop: weighted transcripts (agent RL) train only there"
     from opentrain.recipes.backends import trains_whole_sessions, whole_session
@@ -264,6 +273,20 @@ def check(spec: TrainSpec, trainer: str) -> Capabilities:
         if begins is not None and not begins.starts:
             raise ValueError(f"{who} trains from the base model only, so it cannot go on from {start}: leave framework "
                              "out (unsloth, or OpenTrain's own loop)")
+    if spec.method == "opd":
+        extra, loop = spec.extra or {}, external(name)
+        if (how := extra.get("rollouts")) not in (None, "", "fixed", "fresh"):
+            raise ValueError(f"rollouts {how!r}: fixed (the starting student's answers, scored once) or fresh (sampled "
+                             "again at every step)")
+        theirs = [k for k in OWN_OPD if extra.get(k) is not None] + (["rollouts fixed"] if how == "fixed" else [])
+        if loop is not None and theirs:
+            raise ValueError(f"{who} samples fresh answers at every step and does not apply {', '.join(theirs)}: leave "
+                             "framework out for OpenTrain's own loop, or leave the setting out")
+        if extra.get("rollouts_from") and trainer != "modal":
+            raise ValueError(f"trainer {trainer} cannot read the answers another run kept (rollouts_from): that runs on "
+                             "modal")
+        if extra.get("rollouts_from") and how == "fresh":
+            raise ValueError("rollouts_from trains on answers an earlier run kept, so rollouts cannot be fresh")
     applied = ATTEMPT_OPTIONS if env == "attempts" else cap.options.get(spec.method, ())
     bad = [k for k in RECIPE_OPTIONS if _set((spec.extra or {}).get(k)) and k not in applied]
     if bad:

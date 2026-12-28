@@ -93,28 +93,28 @@ def train_gpu(model: str, max_tokens: int | None = None) -> list[str]:
 
 
 def loop_gpu(model: str, method: str, teacher: str | None = None, max_tokens: int | None = None,
-             seq_tokens: int | None = None, framework: str = "own", measured: dict[str, Any] | None = None
-             ) -> list[str]:
+             seq_tokens: int | None = None, framework: str = "own", measured: dict[str, Any] | None = None,
+             rollouts: str | None = None) -> list[str]:
     """The GPUs one run of ``framework``'s loop fits on (``hardware.train_memory``: the policy, for the sampling
     methods a vLLM sampler in its share of the GPU, and for distillation the teacher; ``measured``: what a run of
     it measured in this project), highest published peak first. ``quote`` prices each for this run and lists them in
     ``hardware.options``' order; the person's ``gpu`` replaces it. When the estimate says none holds it, the biggest
     GPU (``fit_warning`` says why): the estimate is a rule of thumb, so it warns and never refuses."""
-    return fit(model, method, teacher, max_tokens, seq_tokens, framework, measured)[0]
+    return fit(model, method, teacher, max_tokens, seq_tokens, framework, measured, rollouts)[0]
 
 
 def fit(model: str, method: str, teacher: str | None = None, max_tokens: int | None = None,
-        seq_tokens: int | None = None, framework: str = "own", measured: dict[str, Any] | None = None
-        ) -> tuple[list[str], str | None]:
+        seq_tokens: int | None = None, framework: str = "own", measured: dict[str, Any] | None = None,
+        rollouts: str | None = None) -> tuple[list[str], str | None]:
     """``loop_gpu``'s GPUs, and a warning when the memory estimate says no single GPU holds the run."""
     from opentrain.recipes import hardware
 
     need = hardware.train_memory(model, method, teacher if method == "opd" else None, max_tokens, seq_tokens,
-                                 framework=framework, measured=measured)
+                                 framework=framework, measured=measured, rollouts=rollouts)
     fits = [g for g in TRAIN_GPUS if hardware.train_fits(g, need)]
     if fits:
         return hardware.by_peak(fits), None  # nothing chosen and nothing measured: highest published peak first
-    gb = round(need["trainer_gb"] + need["sampler_gb"])
+    gb = round(hardware.needed_gb(need))
     what = f"{model} ({method}{', teacher ' + teacher if teacher else ''})"
     size = f" for {max_tokens or 16384}-token examples" if method == "sft" else ""
     return [TRAIN_GPUS[-1]], (f"{what}: the memory estimate (~{gb} GB{size}, a rule of thumb) is more than one GPU "
@@ -124,9 +124,9 @@ def fit(model: str, method: str, teacher: str | None = None, max_tokens: int | N
 
 
 def fit_warning(model: str, method: str, teacher: str | None = None, max_tokens: int | None = None,
-                seq_tokens: int | None = None, framework: str = "own", measured: dict[str, Any] | None = None
-                ) -> str | None:
-    return fit(model, method, teacher, max_tokens, seq_tokens, framework, measured)[1]
+                seq_tokens: int | None = None, framework: str = "own", measured: dict[str, Any] | None = None,
+                rollouts: str | None = None) -> str | None:
+    return fit(model, method, teacher, max_tokens, seq_tokens, framework, measured, rollouts)[1]
 
 
 def ranked(spec: TrainSpec) -> bool:
@@ -181,12 +181,29 @@ def breakdown(spec: TrainSpec, rows: list[dict[str, Any]]) -> dict[str, Any]:
         n = steps * int(s["prompts_per_step"]) * int(s["samples"])
         # one optimizer step over each batch (no reference pass); distillation adds a no-grad student pass
         trained = n * (prompt + gen) * (4 / 3 if spec.method == "opd" else 1)
+    answers = n
+    if spec.method == "opd" and framework_of(spec, "modal") == "own" and s.get("rollouts") == "fixed":
+        from opentrain.recipes.backends.algorithm import CHECK_ANSWERS, check_every
+
+        checks = (steps - 1) // check_every(steps) + 1  # health checks along the way, and after the last step
+        n = (0 if spec.extra.get("rollouts_from") else n) + checks * CHECK_ANSWERS
     out.update(steps=steps, answers_sampled=n, sampled_tokens=round(n * gen), sample_s=n * gen / sample_tps,
                trained_tokens=round(trained), train_s=trained / train_tps)
-    if spec.method == "opd":
+    if spec.method == "opd" and not spec.extra.get("rollouts_from"):  # its answers are scored already
         t = max(params_b(s.get("teacher") or "") or 8, 0.5)
-        out.update(setup_s=out["setup_s"] + 120, teacher_s=n * (prompt + gen) / (24000 / t))
+        out.update(setup_s=out["setup_s"] + 120, teacher_s=answers * (prompt + gen) / (24000 / t))
     return out
+
+
+def _before_steps(spec: TrainSpec, b: dict[str, Any], smoke: dict[str, Any]) -> float:
+    """Seconds a run on fixed answers spends sampling and scoring them, which no step's pace includes: what the smoke
+    run measured per answer, for this run's answers."""
+    did = (smoke.get("match") or {}).get("prepare") or {}
+    if not did.get("answers"):
+        return 0.0
+    sample, score = (float(did.get(k) or 0) / did["answers"] for k in ("sample_s", "score_s"))
+    s_answers = b.get("answers_sampled") or 0  # with the health checks' own, which nothing scores
+    return s_answers * sample + (0 if spec.extra.get("rollouts_from") else s_answers) * score
 
 
 def whole(row: dict[str, Any]) -> bool:
@@ -263,9 +280,10 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
     ref, seen, before = None, {}, None
     if sps:
         ref = hardware.gpu_key(smoke.get("gpu")) or smoke.get("gpu")
-        run_s = sps * b["steps"]
+        run_s = sps * b["steps"] + _before_steps(spec, b, smoke)
         if ref:
-            seen[ref] = (run_s, f"measured: smoke run {sps} s/step on {ref}")
+            seen[ref] = (run_s, f"measured: smoke run {sps} s/step on {ref}"
+                         + (", and its sampling and scoring per answer" if run_s > sps * b["steps"] else ""))
     if spec.method == "sft" and b.get("trained_tokens"):
         # earlier runs of this model on this machine measured their real pace: each GPU they ran on is measured
         # too (a smoke run's GPU keeps the smoke run's own pace)
@@ -318,14 +336,15 @@ def quote(spec: TrainSpec, smoke: dict[str, Any] | None = None, rows: list[dict[
                if before and isinstance(before.get("utilization"), (int, float)) else "")
             + (f"; {', '.join(assumed)}" if assumed else "") + ".")
     tight = fit_warning(spec.base_model, spec.method, spec.extra.get("teacher"), spec.max_tokens, _seq_tokens(spec),
-                        fw_name, measured_mem) if ranked(spec) else None
+                        fw_name, measured_mem, spec.extra.get("rollouts")) if ranked(spec) else None
     need = hardware.train_memory(spec.base_model, spec.method, spec.extra.get("teacher"), spec.max_tokens,
-                                 _seq_tokens(spec), framework=fw_name, measured=measured_mem)
+                                 _seq_tokens(spec), framework=fw_name, measured=measured_mem,
+                                 rollouts=spec.extra.get("rollouts"))
     loop = (f"trains with {fw_name}" + (" (default; OpenTrain's own loop if it fails before its first step)"
                                         if fw["default"] and fw_name != "own" else "")
             if fw_name != "own" else "trains with OpenTrain's own loop"
             + (f" ({fw['why']})" if fw["default"] and fw.get("why", "").startswith("own loop:") else ""))
-    note += (f" {loop[0].upper() + loop[1:]}; memory ~{need['trainer_gb'] + need['sampler_gb']:.0f} GB "
+    note += (f" {loop[0].upper() + loop[1:]}; memory ~{hardware.needed_gb(need):.0f} GB "
              f"({need['basis']}).")
     if tight:
         note += f" Warning: {tight}."
@@ -593,7 +612,8 @@ def job_gpus(spec: TrainSpec, jobs: list[dict[str, Any]] | None = None) -> list[
             return gpu_list(g)
         return list(g)
     return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"), spec.max_tokens, _seq_tokens(spec),
-                    measured=measured_need(jobs, spec.base_model, spec.method, "own", spec.max_tokens))
+                    measured=measured_need(jobs, spec.base_model, spec.method, "own", spec.max_tokens),
+                    rollouts=spec.extra.get("rollouts"))
 
 
 def _seq_tokens(spec: TrainSpec) -> int | None:
@@ -636,6 +656,15 @@ def sft_row(row: dict[str, Any]) -> dict[str, Any]:
         if row.get("chat_template_kwargs"):
             out["chat_template_kwargs"] = dict(row["chat_template_kwargs"])
         return out
+    return prompt_completion(row)
+
+
+def loop_row(row: dict[str, Any], method: str) -> dict[str, Any]:
+    """A row as OpenTrain's own loop takes it for a sampling ``method``. Distillation needs no reference answer (the
+    teacher scores what the student says), so for it a row may be a prompt alone."""
+    msgs = row.get("messages") or []
+    if method == "opd" and msgs and msgs[-1].get("role") != "assistant":
+        return {**prompt_completion({**row, "messages": [*msgs, {"role": "assistant", "content": ""}]}), "completion": []}
     return prompt_completion(row)
 
 
@@ -919,7 +948,7 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0, launch:
         fn = mod.train
         stack = list(image["pip"])
     else:
-        rows = [sft_row(r) if spec.method == "sft" else prompt_completion(r)
+        rows = [sft_row(r) if spec.method == "sft" else loop_row(r, spec.method)
                 for r in template_rows(spec, _rows(spec.data))]
         # a GPU the person named is that GPU: Modal may otherwise run an H100 request on an H200 ("H100!" pins it)
         ask = [g + "!" if g == "H100" and spec.extra.get("gpu") else g for g in gpus]
@@ -967,7 +996,7 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0, launch:
                          usd_per_hour=round(st["per_s"] * 3600, 2))
         cost = round((now - st["started"]) * st["per_s"] + st["pre_usd"], 4) if st["started"] else st["pre_usd"]
         gpu = st["gpu"]
-        if ev["event"] in ("started", "step", "settings", "notice"):  # what the run measured about itself
+        if ev["event"] in ("started", "step", "settings", "notice") or ev.get("match"):  # what the run measured about itself
             from opentrain.recipes.backends.runtime import fold
 
             store.update_with(jid, lambda j: {"runtime": fold(j.get("runtime") or {}, ev, gpu=gpu,
@@ -1004,7 +1033,9 @@ def _run(store: JobStore, job: dict[str, Any], carried_usd: float = 0.0, launch:
         elif ev["event"] == "log":
             st["last_note"] = ev["note"]
             store.log(jid, ev["note"])
-            store.update(jid, detail=f"{ev['note']} · {gpu}", cost_usd=cost)
+            from opentrain.recipes.backends.algorithm import facts_of
+
+            store.update(jid, detail=f"{ev['note']} · {gpu}", cost_usd=cost, **facts_of(ev))
         elif ev["event"] == "checkpoint":  # a resumable save on the volume: what a failed run can go on from
             from opentrain.recipes.backends.checkpoints import save_record, saved_note
 

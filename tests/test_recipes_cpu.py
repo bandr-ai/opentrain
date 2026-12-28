@@ -270,3 +270,60 @@ def test_a_sample_cut_off_by_max_new_tokens_scores_zero_on_the_real_policy(tmp_p
                   lambda p, a, r: 1.0)
     assert steps and all(e["cut_off"] == 1.0 and e["reward"] == 0 for e in steps)
     assert "100% of answers were cut off at max_new_tokens (4)" in steps[0]["note"]
+
+
+def test_fixed_distillation_moves_the_student_toward_another_teacher(tmp_path, monkeypatch):
+    """A teacher that is not the student: the gap between them on the student's own answers falls."""
+    real = gpu_train.load_lm
+
+    def load(model_id, dtype):  # both say one of eight tokens; the teacher prefers every other one
+        m = real(TINY, dtype)
+        torch.manual_seed(1)
+        with torch.no_grad():
+            m.lm_head.weight = torch.nn.Parameter(m.lm_head.weight.clone())
+            m.lm_head.weight[100:108] = torch.randn(8, m.lm_head.weight.shape[1])
+            bias = torch.zeros(m.lm_head.weight.shape[0])
+            bias[100:108] = 25.0
+            if model_id == "teacher":
+                bias[100:108] += torch.tensor([2.0, -2.0] * 4)
+            m.lm_head.bias = torch.nn.Parameter(bias)
+        return m
+
+    monkeypatch.setattr(gpu_train, "load_lm", load)
+    tok = gpu_train.load_tokenizer(TINY)
+    import transformers
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: tok)
+    spec = {**_spec("opd"), "learning_rate": 1e-2, "lora_rank": 8}
+    spec["extra"] = {"teacher": "teacher", "steps": 16, "prompts_per_step": 6, "samples": 4, "max_new_tokens": 8,
+                     "stop_on_collapse": 0}
+    events = []
+    out = gpu_train.run(spec, _rows(), str(tmp_path / "a"), events.append)
+    gaps = [e["gap"] for e in events if e["event"] == "step"]
+    assert sum(gaps[-4:]) < 0.5 * sum(gaps[:4]), gaps
+    assert out["match"]["kl"] > 0.5 and (tmp_path / "a" / gpu_train.ROLLOUTS_FILE).is_file()
+
+    # another run trains on the same scored answers: no teacher is loaded, and another teacher's are refused
+    monkeypatch.setattr(gpu_train.Policy, "load_teacher", lambda *a: pytest.fail("scored again"))
+    spec["extra"] |= {"rollouts_from": "a", "rollouts_dir": str(tmp_path / "a"), "steps": 2}
+    assert gpu_train.run(spec, _rows(), str(tmp_path / "b"), events.append)["steps"] == 2
+    spec["extra"]["max_new_tokens"] = 9
+    with pytest.raises(ValueError, match="max_new_tokens .8, here 9"):
+        gpu_train.run(spec, _rows(), str(tmp_path / "c"), events.append)
+
+
+def test_two_end_tokens_count_as_one_end_and_go_back_restores_the_adapter(tmp_path):
+    pol = gpu_train.Policy(_spec("opd"), str(tmp_path), lambda n: None)
+    eos = pol.tok.eos_token_id
+    other = next(i for i in range(50) if i not in pol._stops())
+    seqs = [([5, 6, 7], [8, eos]), ([5], [8])]
+    plain = pol.no_grad_logprobs(pol.model, seqs)
+    both = pol.no_grad_logprobs(pol.model, seqs, {eos, other})
+    alone = pol.no_grad_logprobs(pol.model, [([5, 6, 7], [8, other])])
+    assert both[0][0] == plain[0][0] and [len(x) for x in both] == [2, 1]
+    assert float(both[0][1].exp()) == pytest.approx(float(plain[0][1].exp() + alone[0][1].exp()), rel=1e-3)
+    pol.hold()
+    before = pol.token_logprobs(seqs)
+    pol.step(seqs, [1.0, 1.0])
+    assert pol.token_logprobs(seqs) != before
+    assert pol.go_back() == 0 and pol.token_logprobs(seqs) == before

@@ -135,11 +135,13 @@ def measured_need(jobs: list[dict[str, Any]] | None, model_id: str, method: str,
 
 def train_memory(model_id: str, method: str = "sft", teacher: str | None = None, max_tokens: int | None = None,
                  seq_tokens: int | None = None, sampler_share: float | None = None, framework: str = "own",
-                 measured: dict[str, Any] | None = None) -> dict[str, Any]:
+                 measured: dict[str, Any] | None = None, rollouts: str | None = None) -> dict[str, Any]:
     """GB a LoRA run needs on one GPU: ``trainer_gb`` (bf16 weights, the adapter and its optimizer, activations with
     checkpointing and the logits for the longest trained sequence, a distillation teacher's weights) and, for the
     sampling methods, ``sampler_gb`` (vLLM's weights and KV cache for one ``max_tokens`` sequence), which must fit
-    in its ``sampler_share`` of the GPU (``gpu_train``: 0.3, 0.25 for distillation). The longest trained sequence:
+    in its ``sampler_share`` of the GPU (``defaults.sampler_share``). Distillation on fixed ``rollouts`` (the own
+    loop's default) is ``staged``: the sampler, the teacher and the training each have the GPU in turn, so it needs
+    the largest of them, not their sum. The longest trained sequence:
     ``max_tokens`` for SFT; for the sampling methods a prompt and its sampled answer (``seq_tokens``, else at most
     4096). ``framework``: the loop that trains, whose activation and logit memory differ (``FRAMEWORK_MEMORY``);
     ``measured``: what a run of it measured in this project (``measured_need``), which replaces the trainer's rule
@@ -158,20 +160,38 @@ def train_memory(model_id: str, method: str = "sft", teacher: str | None = None,
                  f"{measured.get('gpu') or 'its GPU'} (job {measured.get('job_id')})")
     out = {"trainer_gb": trainer, "sampler_gb": 0.0, "sampler_share": 0.0, "assumed": list(m["assumed"]),
            "basis": basis}
+    from opentrain.recipes import defaults
+
+    how = rollouts or (defaults.OPD_LOOP["rollouts"] if framework == "own" else "fresh")
+    staged = method == "opd" and how == "fixed"
     if method == "opd" and teacher:
         t = model_memory(teacher)
-        out["trainer_gb"] += t["weights_gb"] * 1.05 + trained * LOGIT_BYTES / 2 / 1e9  # its forward's logits, no grad
+        scoring = t["weights_gb"] * 1.05 + trained * LOGIT_BYTES / 2 / 1e9  # its forward's logits, no grad
+        # staged: the resting sampler keeps about a CUDA context
+        out["trainer_gb"] = max(trainer, scoring + CUDA_GB) + CUDA_GB if staged else trainer + scoring
         out["assumed"] += [f"teacher {a}" for a in t["assumed"]]
+    if staged:
+        out.update(staged=True, weights_gb=m["weights_gb"] * 1.1)
     if method != "sft":
-        share = sampler_share or (0.25 if method == "opd" else 0.3)
+        share = sampler_share or defaults.sampler_share(method, how)
         out.update(sampler_gb=m["weights_gb"] + m["kv_per_token"] * tokens / 1e9 + 0.5, sampler_share=share)
     return out
+
+
+def needed_gb(need: dict[str, Any]) -> float:
+    """The GB a run needs at once: its trainer beside its sampler, or a staged run's largest stage."""
+    if need.get("staged"):
+        return max(need["trainer_gb"], need["sampler_gb"] + need["weights_gb"])
+    return need["trainer_gb"] + need["sampler_gb"]
 
 
 def train_fits(gpu: str, need: dict[str, Any]) -> bool:
     """Whether one ``gpu`` holds a run that needs ``need`` (``train_memory``)."""
     mem = MEMORY_GB.get(gpu_key(gpu) or "", 0) * 0.95
     share = need["sampler_share"]
+    if need.get("staged"):  # each stage alone; the student's weights stay loaded while it samples
+        return (need["trainer_gb"] <= mem and need["sampler_gb"] <= mem * share
+                and need["weights_gb"] <= mem * (1 - share))
     return need["trainer_gb"] <= mem * (1 - share) and need["sampler_gb"] <= mem * share
 
 
