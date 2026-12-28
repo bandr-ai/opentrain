@@ -7,6 +7,7 @@ import { ArtifactInline, artifactIdOf } from "./Artifacts";
 import { splitCites } from "./Cite";
 import { attachmentUrl, AutoMark, FileGlyph, short } from "./Composer";
 import { isResearch, ResearchCard } from "./Research";
+import { isRun, RunCard } from "./RecipeRun";
 
 // The conversation as it reads: messages, the steps the agent took (folded once done), its jobs.
 
@@ -292,6 +293,7 @@ function JobToolDetails({ tool, part }: { tool: NonNullable<Part["tool"]>; part?
  *  live counts for local ones), what it has cost, and the newest line it wrote. The raw log is one click away. */
 export function JobCard({ job }: { job: Job }) {
   if (isResearch(job)) return <ResearchCard job={job} />;
+  if (isRun(job)) return <RunCard job={job} />;
   return ["sample", "eval"].includes(job.kind) ? <ExperimentCard job={job} compact /> : <ActivityCard job={job} compact />;
 }
 

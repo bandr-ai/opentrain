@@ -155,8 +155,8 @@ and the price: starting points. Methods: \
 `opd` (a bigger model of the same family scores the student token by token; needs a teacher), `rl` (GRPO on the \
 grader's score; needs a grader that runs in the loop and a model that already gets some rows right; with only a \
 judge, follow `train/env`), `rejection` (train on the model's own passing answers). `recipe backends` lists what each trainer \
-runs; `recipe trainer` switches trainer and base model. Train with `run dataset`: it handles the image, crash \
-settings, adapters serving loads and smoke runs. Its framework: by default the maintained one that runs the \
+runs; `recipe trainer` switches trainer and base model. Train with `run recipe` (score the base, train, score, \
+compare) or `run dataset`; both handle the image, crash settings, adapters serving loads and smoke runs. Its framework: by default the maintained one for the \
 model and method (`unsloth`), else its own loop; or name `trl`, `art`, `skyrl` (`"framework"` in `settings`) or \
 one `recipe framework` researches. `"init_from": "v3"` in `settings` goes on from an earlier version, so SFT then \
 RL is two runs, each scored. A script (`run command`) is for what it cannot do: its plan step says what in \
@@ -165,7 +165,7 @@ RL is two runs, each scored. A script (`run command`) is for what it cannot do: 
 `eval general` shows whether training cost general ability; run it on what you mean to ship.
 - **Proof**: `eval freeze` the test before training (any metric: a scoring script if not per-row). Practice returns answers; final \
 scores your pick and the base once. Report score, rows fixed and regressed; comparisons include noise.
-- **Shipping**: `ship promote`; the gate decides. With nothing live yet, name the baseline (`baseline=`)."""
+- **Shipping**: `ship promote` (`baseline=` when nothing is live yet)."""
 
 CODING = """# Coding work
 

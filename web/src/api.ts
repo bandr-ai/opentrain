@@ -184,7 +184,14 @@ export type Job = {
   /** How far that research is, recorded by the job itself. */
   research?: { phase?: string; said?: string; reads?: number; questions?: ResearchQuestion[];
     recipe?: { session?: string; last?: string } };
+  /** A recipe run (`run recipe`): the steps its executor walks, as it walks them. */
+  run?: { dataset?: string; method?: string; base?: string; file?: string; again_of?: string; steps?: RunStep[] };
 };
+
+export type RunStep = { id: "baseline" | "train" | "eval" | "compare"; label: string;
+  state: "waiting" | "running" | "done" | "reused" | "failed" | "cancelled"; job?: string; version?: string;
+  score?: number | null; rows?: number; error?: string; page?: string | null;
+  verdict?: { practice?: boolean; gate_would_pass?: boolean; reasons?: string[] } };
 
 export type ResearchQuestion = { id: string; question: string; state: "working" | "done" | "failed"; session?: string;
   last?: string; reads?: number };

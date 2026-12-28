@@ -369,6 +369,14 @@ slice of training rows; the climb stops at the goal or the cap. A training rung 
 reported and the climb goes on, unless the plan said to stop there (`on_no_gain: stop`). Measured results
 are in [docs/RECIPES.md](./RECIPES.md).
 
+`run recipe` runs the chat's filed recipe end to end on a dataset after one approval (the plan's training
+step): it scores the base model on the held-out rows (or reuses the score the gate already reads), trains
+with the recipe's method and settings, scores the new version on the same rows, says what the gate would
+decide and makes the comparison page, whose "Ship it?" stays yours. Each step is an ordinary job filed
+under the run, so the agent is woken once, when it ends or a step fails. Its Run file
+(`recipe_runs/<job>.json` in the project's state) records the base model, trainer, data recipe hash, method and the
+settings training really used; `run recipe again=<job>` runs it again the same way, reusing finished steps.
+
 ### Coding-agent work: recipes are skills
 
 The agent loads a playbook from `skills/` before it runs that recipe. `goal/coding` is the main one:

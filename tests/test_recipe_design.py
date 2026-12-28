@@ -1135,7 +1135,8 @@ def test_a_shipped_recipe_is_found_by_the_terms_in_the_persons_words():
 def test_the_handoff_says_a_custom_method_runs_as_a_script_not_through_run_dataset():
     from opentrain.kernel.tools.recipe_design import _runs_with
 
-    assert _runs_with("sft").startswith("`run dataset` trains")
+    said = _runs_with("sft")
+    assert said.startswith("`run recipe` runs it end to end") and "`run dataset` trains alone" in said
     for method in ("custom", "dpo", None):  # run dataset refuses these: saying it trains them sent designs to SFT
         said = _runs_with(method)
         assert "`run command`" in said and "only the built-in methods" in said

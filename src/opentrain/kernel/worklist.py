@@ -49,7 +49,7 @@ SHIP_DETAIL = ("The result that best meets the person's requirements on the evid
                "training, more or different data, or more evaluation first is your call from that evidence; the "
                "sealed final test stays sealed.")
 
-BINDS = ("dataset_ladder", "dataset_train", "job_start", "sample_run", "rl_update", "prompt_version", "job_command",
+BINDS = ("dataset_ladder", "recipe_run", "dataset_train", "job_start", "sample_run", "rl_update", "prompt_version", "job_command",
          "dataset_eval", "versions_pick", "general_check", "eval_request", "tasks_teach", "dataset_label", "dataset_generate")
 """The operations that start a paid or long job: each takes ``item``."""
 

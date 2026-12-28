@@ -25,6 +25,7 @@ def add_all(reg: Any) -> Any:
         ladder,
         ops,
         recipe_design,
+        recipe_run,
         research,
         review,
         train,
@@ -34,6 +35,7 @@ def add_all(reg: Any) -> Any:
     reg.add(*ops.tools())
     reg.add(*data.tools())
     reg.add(*ladder.tools())
+    reg.add(*recipe_run.tools())
     reg.add(*compare.tools())
     reg.add(*train.tools())
     reg.add(*coding.tools())

@@ -963,7 +963,9 @@ def _runs_with(method: Any) -> str:
     from opentrain.recipes.defaults import METHODS
 
     if method in METHODS:
-        return "`run dataset` trains with its method and settings."
+        return ("`run recipe` runs it end to end once the plan's training step is approved: it scores the base, "
+                "trains with its method and settings, scores the new version and makes the comparison page, waking "
+                "you once; `run dataset` trains alone.")
     return (f"its method ({method or 'custom'}) is not a built-in one: its own script runs with `run command`, "
             "built from the recipe's `how` and `data_steps`, or as the custom rung of `run ladder`, scored on the same "
             "dev slice as the other rungs; `run dataset` runs only the built-in methods.")

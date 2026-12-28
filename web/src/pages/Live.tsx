@@ -17,6 +17,7 @@ import { doneOf, planPending, PlanView, Station, stationOf, stepsOf, usePlan } f
 import { ThisRun } from "./Recipes";
 import { RecipeDesignLive } from "./RecipeLive";
 import { isResearch, ResearchLive, runningResearch } from "./Research";
+import { isRun, RunCard } from "./RecipeRun";
 
 // Live views, so nobody has to ask the agent "how is it going". Everything here updates from server events.
 //   ChatLive       one chat: what it is doing this minute, its jobs with live curves, what waits for you
@@ -256,7 +257,7 @@ export function ChatLive({ sid, pages = [], onContent }: { sid: string; pages?: 
       {pendingPlan && <PlanView sid={sid} />}
       {status}
       {running.some((j) => !isResearch(j)) && <section className="live-evidence" aria-label="Current work">
-        {running.filter((j) => !isResearch(j)).map((j) => <LiveRun key={j.id} job={j} />)}
+        {running.filter((j) => !isResearch(j)).map((j) => isRun(j) ? <RunCard key={j.id} job={j} /> : <LiveRun key={j.id} job={j} />)}
       </section>}
       {failures.length > 0 && <section className="live-results" aria-label="Not fixed yet">
         <h3 className="live-k">{failures.length === 1 ? "Failed, not fixed yet" : `${failures.length} failed, not fixed yet`}</h3>
