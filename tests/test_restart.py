@@ -46,6 +46,16 @@ def test_stop_waits_until_the_old_server_is_gone(tmp_path, monkeypatch):
     assert time.time() - t0 >= 0.8 and proc.poll() is not None
 
 
+def test_a_server_with_a_long_command_line_is_still_known_as_ours(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "80")  # Python's readline sets it on Linux; ps cuts a command line there
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)#" + "x" * 200, "opentrain.server"])
+    try:
+        assert service.ours(service.Registration(url="http://127.0.0.1:1", pid=proc.pid, version="x", password="p"))
+    finally:
+        proc.kill()
+        proc.wait()
+
+
 def test_a_successor_waits_for_the_home(tmp_path, monkeypatch):
     from opentrain import server
 

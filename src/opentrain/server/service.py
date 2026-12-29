@@ -133,8 +133,8 @@ def ours(reg: Registration) -> bool:
     health = probe(reg, timeout=3.0)
     if health is not None:
         return health.get("pid") == reg.pid
-    try:
-        cmd = subprocess.run(["ps", "-p", str(reg.pid), "-o", "command="], capture_output=True, text=True,
+    try:  # -ww: ps cuts a command line at COLUMNS, which Python's readline sets on Linux just by being imported
+        cmd = subprocess.run(["ps", "-ww", "-p", str(reg.pid), "-o", "command="], capture_output=True, text=True,
                              timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return False

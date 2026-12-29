@@ -735,7 +735,7 @@ def _runpod_items(pods: list[dict[str, Any]], reg: dict[str, dict[str, Any]]) ->
 
 def _processes() -> list[tuple[int, str]]:
     try:
-        p = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10)
+        p = subprocess.run(["ps", "-ww", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return []
     out = []

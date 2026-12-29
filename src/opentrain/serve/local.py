@@ -385,7 +385,7 @@ def _ours(pid: int, path: str) -> bool:
     """The process is still the server OpenTrain started (its command names the weights): a pid reused by another
     program is never signalled."""
     try:
-        cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10).stdout
+        cmd = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.TimeoutExpired):
         return False
     return bool(cmd.strip()) and (not path or path in cmd)

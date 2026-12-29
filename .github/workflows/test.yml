@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python: ["3.11", "3.12", "3.13"]
+        python: ["3.11", "3.12", "3.13", "/usr/bin/python3"]  # the last is the runner's own, which release.yml uses
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
