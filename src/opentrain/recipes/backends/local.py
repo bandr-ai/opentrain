@@ -207,12 +207,13 @@ def sampling(store: JobStore, job: dict[str, Any]) -> None:
     """Rejection sampling, OPD and RL on this machine's GPU: ``gpu_train.run``, the loop Modal and RunPod run, with
     the grader sandboxed (a python reward runs in a child process here, as in evals)."""
     from opentrain.recipes.backends import gpu_train, spec_to_dict
-    from opentrain.recipes.backends.algorithm import metrics_of
-    from opentrain.recipes.backends.modal_backend import _rows, prompt_completion, template_rows
+    from opentrain.recipes.backends.algorithm import facts_of, metrics_of
+    from opentrain.recipes.backends.modal_backend import _rows, loop_row, template_rows
+    from opentrain.recipes.backends.runtime import fold
 
     jid = job["job_id"]
     spec = spec_from_dict(job["spec"])
-    rows = [prompt_completion(r) for r in template_rows(spec, _rows(spec.data))]
+    rows = [loop_row(r, spec.method) for r in template_rows(spec, _rows(spec.data))]
     adapter = Path(job["output_dir"]) / "adapter"
     store.log(jid, f"{len(rows)} prompts; {spec.method} on {spec.base_model} with gpu_train on this machine")
 
@@ -227,19 +228,33 @@ def sampling(store: JobStore, job: dict[str, Any]) -> None:
                            + "".join(f" {k}={v}" for k, v in extra.items()))
         elif ev["event"] == "log":
             store.log(jid, ev["note"])
-            store.update(jid, detail=ev["note"])
+            store.update(jid, detail=ev["note"], **facts_of(ev))
+            if ev.get("match"):
+                store.update_with(jid, lambda j: {"runtime": fold(j.get("runtime") or {}, ev)})
         elif ev["event"] == "notice":
             store.log(jid, f"notice: {ev.get('text')}")
         elif ev["event"] == "checkpoint":
             store.log(jid, f"saved at step {ev['step']} ({ev['path']})")
 
     grade = gpu_train.grader_fn((spec.extra or {}).get("grader"), inprocess=False)
-    summary = gpu_train.run(spec_to_dict(spec), rows, str(adapter), emit, grade,
-                            should_stop=lambda: store.cancel_requested(jid))
+    from opentrain.recipes.backends.algorithm import NothingKept
+
+    try:
+        summary = gpu_train.run(spec_to_dict(spec), rows, str(adapter), emit, grade,
+                                should_stop=lambda: store.cancel_requested(jid))
+    except NothingKept as exc:
+        if not store.cancel_requested(jid):
+            raise
+        store.update(jid, state="cancelled", detail=f"cancelled; {exc}")
+        return
     stopped = store.cancel_requested(jid)
     store.update(jid, state="cancelled" if stopped else "succeeded", progress=None if stopped else 1.0,
                  checkpoint=str(adapter), cost_usd=0.0, trained_with="own loop (gpu_train)", summary=summary,
-                 detail=("cancelled; the adapter as it stood is kept at " if stopped else "done; adapter at ")
+                 **({"partial": {"step": summary["step"], "of": int(gpu_train.settings(spec_to_dict(spec))["steps"]),
+                                 "why": "the student's answers collapsed"}} if summary.get("stopped_on_collapse") else {}),
+                 detail=("cancelled; the adapter as it stood is kept at " if stopped else
+                         f"stopped at step {summary['step']}, the last before the answers collapsed; adapter at "
+                         if summary.get("stopped_on_collapse") else "done; adapter at ")
                         + str(adapter))
 
 

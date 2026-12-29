@@ -122,8 +122,9 @@ def gkd_parts(spec, rows, s):
 
     if not s.get("teacher"):
         raise ValueError("OPD needs a teacher model (extra.teacher) that shares the student's tokenizer")
-    items = common.prompts(rows)
-    per_step = int(s["prompts_per_step"])
+    k = max(1, int(s.get("samples") or 1))  # GKD samples one answer a row: each prompt is there k times
+    items = [x for x in common.prompts(rows, answered=False) for _ in range(k)]
+    per_step = int(s["prompts_per_step"]) * k
     cfg = GKDConfig(
         max_steps=int(s["steps"]), per_device_train_batch_size=min(per_step, 4),
         gradient_accumulation_steps=max(1, math.ceil(per_step / 4)),

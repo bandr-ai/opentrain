@@ -32,6 +32,9 @@ function look(name: string, method: string): Look {
     case "kl": return method === "opd"
       ? { label: "distance to teacher (KL)", domain: ZERO, note: "How differently the student and the teacher would write the student's own answers. It should fall; flat means the student is not catching up." }
       : { label: "distance from start (KL)", domain: ZERO, note: "How far the model has moved from where it began. A sudden jump while reward climbs can mean it found a loophole in the grader." };
+    case "gap": return { label: "distance to teacher", domain: ZERO, note: "How far apart the student and the teacher are on the student's own answers, per token. It should fall; flat means the student is not catching up." };
+    case "unfinished": return { label: "answers cut off", format: pct, domain: RATE, note: "Share of the student's answers that ran out of tokens before they ended. A jump means it is forgetting how to stop." };
+    case "repeats": return { label: "answers repeating", format: pct, domain: RATE, note: "Share of the student's answers that end in a loop. It should stay near zero; the run stops if it jumps." };
     case "length": return { label: "answer length", format: toks, domain: ZERO, note: "Average answer length. A steady climb can mean it pads answers to win reward." };
     case "solved": return { label: "prompts solved", format: pct, domain: RATE, note: "Share of training prompts with at least one correct sample this round. Rising round to round means the model is getting better." };
     case "kept": return { label: "answers kept", format: count, domain: ZERO, note: "Correct answers kept to train on this round. Few kept means little to learn from." };
@@ -63,7 +66,7 @@ const MAIN: Record<string, string> = { sft: "loss", rl: "reward", rejection: "so
 function choiceOf(j: Job & JobCharts, have: Record<string, Pts>): Choice {
   if (j.charts_auto?.live?.length) return j.charts_auto;
   const names = Object.keys(have).filter((k) => !(k === "val_loss" && have.loss) && !(k === "candidate" && have.best));
-  const main = MAIN[methodOf(j)];
+  const main = methodOf(j) === "opd" && !have.kl ? "gap" : MAIN[methodOf(j)];
   const first = [main, "loss", "reward"].find((n) => n && have[n]);
   return { live: first ? [first] : [], metrics: first ? [first, ...names.filter((n) => n !== first)] : names };
 }

@@ -250,6 +250,8 @@ class RiverPolicy:
             lps = list(group[0].prompt_logprobs or [])[-len(c):] if c else []  # aligned from the end
             out.append([float(v) if v is not None else 0.0 for v in lps])
             self.usage["teacher_prefill" if teacher else "prefill"] += len(p) + len(c)
+            if not teacher:  # the step that trains on it reads them again
+                self._lp[(tuple(p), tuple(c))] = out[-1]
         return out
 
     def load_teacher(self, teacher_id: str) -> None:

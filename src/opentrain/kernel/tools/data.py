@@ -2280,7 +2280,8 @@ def recipe_cost(ctx: ToolContext, name: str, r: dict[str, Any]) -> dict[str, Any
                 if tf.trainer == "runpod":
                     from opentrain.recipes.backends.modal_backend import _rows, gpu_seconds, loop_gpu
 
-                    out["gpu"] = " or ".join(loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher")))
+                    out["gpu"] = " or ".join(loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"),
+                                                       rollouts=spec.extra.get("rollouts")))
                     out["minutes"] = round(gpu_seconds(spec, _rows(data)) / 60 + 5)
         except (ToolError, ValueError, RuntimeError) as exc:
             return {**out, "error": str(exc)}
@@ -3019,7 +3020,9 @@ def tools() -> list[Tool]:
           "reflection_model, budget in metric calls (0: no GEPA, measure settings.system as written), minibatch, system = "
           "the seed) and registers a prompt version. "
           "`settings` overrides the method's own (steps, samples, rounds, teacher, max_new_tokens...); init_from (a "
-          "version, v3) goes on from that version's adapter, on the same base model, instead of the base (Modal). The training "
+          "version, v3) goes on from that version's adapter, on the same base model, instead of the base (Modal). opd: rollouts "
+          "(fixed: the student answers once, the teacher scores once; fresh: both again at every step), and rollouts_from "
+          "(an earlier opd run's version or job) trains on the answers it already scored. The training "
           "set is built through this run's data recipe (recipe set data={recipe}; default: the clean preset) and the "
           "result says what each step dropped and the recipe's hash. Checks held-out contamination, then asks before uploading and spending. Before it: the pre-flight is in the plan step (model, data and split, input length, metric, where it runs, minutes with the cold start, cost) and nothing on it is a guess. "
           "`run ladder` runs several methods.",

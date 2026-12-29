@@ -613,6 +613,8 @@ class TinkerPolicy:
             lps = list(f.result())[-len(c):] if c else []
             out.append([float(v) if v is not None else 0.0 for v in lps])
             self.usage["teacher_prefill" if teacher else "prefill"] += len(p) + len(c)
+            if not teacher:  # the step that trains on it reads them again
+                self._lp[(tuple(p), tuple(c))] = out[-1]
         return out
 
     def load_teacher(self, teacher_id: str) -> None:
@@ -700,7 +702,8 @@ def run_policy(store: JobStore, jid: str, spec: Any, pol: Any, items: list[dict[
     """Run ``algorithm`` on a remote policy (Tinker, River): each step logged and stored with its cost, the
     usage kept if sampling fails, then cancelled or ``finish(cost, detail, usage=, summary=)``."""
     from opentrain.recipes.backends import algorithm
-    from opentrain.recipes.backends.algorithm import metrics_of
+    from opentrain.recipes.backends.algorithm import facts_of, metrics_of
+    from opentrain.recipes.backends.runtime import fold
 
     def log(line: str) -> None:
         store.log(jid, line)
@@ -708,6 +711,9 @@ def run_policy(store: JobStore, jid: str, spec: Any, pol: Any, items: list[dict[
     def emit(ev: dict[str, Any]) -> None:
         if ev["event"] == "log":
             log(ev["note"])
+            store.update(jid, cost_usd=cost(), **facts_of(ev))
+            if ev.get("match"):
+                store.update_with(jid, lambda j: {"runtime": fold(j.get("runtime") or {}, ev)})
             return
         if ev["event"] != "step":
             return
@@ -724,8 +730,10 @@ def run_policy(store: JobStore, jid: str, spec: Any, pol: Any, items: list[dict[
     rng = random.Random(int(pol.s.get("seed", 0)))
     try:
         summary = algorithm.run(spec.method, pol, items, emit, grade, rng, time.time(), start=start)
-    except RuntimeError:
-        store.update(jid, cost_usd=cost(), usage=dict(pol.usage))  # the sampling was paid for
+    except RuntimeError as exc:
+        # the sampling was paid for; after a collapse the job's last save may be collapsed too: nothing resumes from it
+        store.update(jid, cost_usd=cost(), usage=dict(pol.usage),
+                     **({"resume": None} if isinstance(exc, algorithm.NothingKept) else {}))
         raise
     if store.cancel_requested(jid):
         log("cancelled")

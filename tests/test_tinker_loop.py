@@ -184,11 +184,13 @@ def test_opd_on_tinker_pushes_the_student_toward_the_teacher_token_by_token(worl
     tw.run_loop(store, store.load(jid))
     assert store.load(jid)["state"] == "succeeded"
     assert any(teacher for teacher, _ in world["scored"])
-    for _, data in world["steps"]:
+    # the first step has the sampler's own logprobs; later ones read the trained student's again on the same answers
+    for (_, data), student in zip(world["steps"], ([-0.5, -0.1], [-0.7, -0.7])):
         tokens = sum(len([a for a in d.loss_fn_inputs["advantages"] if a]) for d in data)
         for d in data:
             adv = d.loss_fn_inputs["advantages"][-2:]
-            assert adv == pytest.approx([(-0.2 + 0.5) / tokens, (-0.2 + 0.1) / tokens])  # teacher minus student
+            assert adv == pytest.approx([(-0.2 - s) / tokens for s in student])  # teacher minus student
+            assert d.loss_fn_inputs["logprobs"][-2:] == student  # the ratio is taken from the same weights
 
 
 def test_opd_refuses_a_teacher_that_tokenizes_differently(world, tmp_path):

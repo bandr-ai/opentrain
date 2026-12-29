@@ -19,10 +19,9 @@ receives ``{"event": "step", "step", "total", "loss", "reward"?, "seconds", "not
 * ``rejection`` (rejection-sampling fine-tuning, a.k.a. RFT / STaR): each round, sample ``k`` answers
   per prompt from the current model, grade them, keep the correct ones (at most 2 distinct per
   prompt) and fine-tune on those. The model learns from its own correct reasoning, not a reference's.
-* ``opd`` (on-policy distillation): the student samples, a frozen teacher of the same tokenizer
-  scores every sampled token, and the student is pushed toward the teacher on its own outputs:
-  per-token advantage ``teacher_logprob - student_logprob`` (sampled reverse KL), as in
-  Agarwal et al. 2024 (GKD) and Thinking Machines' "On-Policy Distillation" (2025).
+* ``opd`` (on-policy distillation): the student answers, a frozen teacher of the same tokenizer scores every
+  token it wrote, and the student is pushed toward the teacher there. By default in three stages, each with the
+  GPU to itself: sample the starting student, score with the teacher, train (``algorithm._opd_fixed``).
 * ``rl`` (GRPO): per prompt a group of ``k`` samples, reward from the grader, advantage = reward minus
   the group mean (no std division, Dr. GRPO, Liu et al. 2025), token-mean loss (DAPO, Yu et al. 2025),
   one optimizer step per batch, so the update is on-policy and needs no ratio clipping.
@@ -58,6 +57,7 @@ except ImportError:
 
 # The method constants and the sampling recipes live in ``algorithm``; these names stay importable here.
 METHODS, DEFAULTS, settings = algorithm.METHODS, algorithm.DEFAULTS, algorithm.settings
+_sampler_share = algorithm._defaults.sampler_share
 THINK_END, final_answer, cosine = algorithm.THINK_END, algorithm.final_answer, algorithm.cosine
 
 
@@ -643,6 +643,24 @@ def fit_prompts(items: list[dict[str, Any]], limit: int, max_new: int) -> tuple[
     return kept, len(items) - len(kept)
 
 
+def end_tokens(tok, model) -> set[int]:
+    """Every token ``model`` may end an answer on: its tokenizer's eos, its generation config's, and what its chat
+    template closes a turn with."""
+    stops = {tok.eos_token_id}
+    gc = getattr(model, "generation_config", None)
+    e = getattr(gc, "eos_token_id", None)
+    stops |= set(e if isinstance(e, list) else [e] if e is not None else [])
+    specials = {int(i): t.content for i, t in (getattr(tok, "added_tokens_decoder", None) or {}).items()
+                if getattr(t, "special", False)}
+    stops |= set(turn_end(getattr(tok, "chat_template", None) or "", specials, stops))
+    return {s for s in stops if s is not None}
+
+
+ROLLOUTS_FILE = os.path.join("checkpoints", "rollouts.jsonl")
+"""On-policy distillation's scored answers, among the run's saves: they hold training prompts, and every export,
+upload and copy of an adapter leaves ``checkpoints`` out."""
+
+
 class Policy:
     """The trainable model (base + LoRA), its optimizer, and a sampler that follows its weights."""
 
@@ -663,6 +681,10 @@ class Policy:
         self.done = 0  # optimizer steps taken (a resumed run, or an agent-RL round, counts the earlier ones too)
         self.rounds_done = 0  # rejection rounds finished: saved with the step, so a resumed run skips them
         self.seed = int(self.s.get("seed", 0))
+        self.staged = spec.get("method") == "opd" and self.s.get("rollouts") == "fixed"  # one model on the GPU at a time
+        self._asleep = False  # the sampler gave its memory back (``rest_sampler``)
+        self._held: tuple[int, list[Any]] | None = None  # the last healthy adapter (``hold``)
+        self._ends: set[int] = set()  # the teacher's end tokens, counted with the student's as one
         self._sampled = 0  # sampling calls so far: with the seed and the step, each call's sampling seed
         torch.manual_seed(self.seed)  # the adapter's initial weights and transformers' sampling follow the seed
         self.saves: dict[str, Any] | None = None  # set by ``run``: where and how often to save
@@ -696,12 +718,13 @@ class Policy:
         except ImportError:
             self.log("vLLM is not installed: sampling with transformers (slower)")
             return
-        mem = float(self.s.get("vllm_memory", 0.3 if self.spec.get("method") != "opd" else 0.25))
+        mem = float(self.s.get("vllm_memory") or _sampler_share(str(self.spec.get("method")), self.s.get("rollouts")))
         rank = next(x for x in (8, 16, 32, 64, 128, 256) if x >= int(self.spec["lora_rank"]))
         limit = sampler_len(self.spec, self.s)
         self.vllm = LLM(model=self.spec["base_model"], enable_lora=True, max_lora_rank=rank, max_loras=1,
                         gpu_memory_utilization=mem, max_model_len=limit,
-                        enforce_eager=True, seed=int(self.s.get("seed", 0)))
+                        enforce_eager=True, seed=int(self.s.get("seed", 0)),
+                        **({"enable_sleep_mode": True} if self.staged else {}))
         self.log(f"vLLM sampler up ({mem:.0%} of GPU memory, {limit}-token context)")
 
     def sync(self) -> None:
@@ -720,16 +743,39 @@ class Policy:
     def sample(self, prompts: list[list[int]], n: int, temperature: float, max_new: int) -> list[list[list[int]]]:
         """``n`` completions (token ids, end-of-turn included when the model stopped) per prompt."""
         if self.vllm is not None:
+            if self._asleep:
+                self._free()
+                self.vllm.wake_up()
+                self._asleep = False
             from vllm import SamplingParams
             from vllm.lora.request import LoRARequest
 
+            # a base model's own eos is only the end of a text: its template's turn end stops it too, as in evals
             sp = SamplingParams(n=n, temperature=temperature, top_p=1.0, max_tokens=max_new,
-                                seed=self.sampling_seed())
+                                seed=self.sampling_seed(), stop_token_ids=sorted(self._stops()))
             lora = LoRARequest(f"policy-{self.version}", self.version, self.lora_dir) if self.lora_dir else None
             outs = self.vllm.generate([{"prompt_token_ids": p} for p in prompts], sp, lora_request=lora,
                                       use_tqdm=False)
             return [[list(c.token_ids) for c in o.outputs] for o in outs]
         return self._hf_sample(prompts, n, temperature, max_new)
+
+    def rest_sampler(self) -> None:
+        """Give the sampler's GPU memory back until the next ``sample``: vLLM's sleep level 1 keeps its weights in
+        main memory (docs.vllm.ai, Sleep Mode, read for 0.34.0). Only a staged run starts it able to."""
+        if self.vllm is None or not self.staged or self._asleep:
+            return
+        self.vllm.sleep(level=1)
+        self._asleep = True
+        self._free()
+
+    def _free(self) -> None:
+        import gc
+
+        import torch
+
+        gc.collect()
+        if self.device == "cuda":
+            torch.cuda.empty_cache()
 
     def sampling_seed(self) -> int:
         """The seed of the next sampling call, from the spec's seed, the optimizer step and the calls before it at
@@ -769,23 +815,17 @@ class Policy:
         return out
 
     def _stops(self) -> set[int]:
-        stops = {self.tok.eos_token_id}
-        gc = getattr(self.model, "generation_config", None)
-        e = getattr(gc, "eos_token_id", None)
-        stops |= set(e if isinstance(e, list) else [e] if e is not None else [])
-        specials = {int(i): t.content for i, t in (getattr(self.tok, "added_tokens_decoder", None) or {}).items()
-                    if getattr(t, "special", False)}
-        stops |= set(turn_end(getattr(self.tok, "chat_template", None) or "", specials, stops))
-        return {s for s in stops if s is not None}
+        return end_tokens(self.tok, self.model)
 
     def decode(self, ids: list[int]) -> str:
         return self.tok.decode(ids, skip_special_tokens=True)
 
     # -- training
 
-    def logprobs(self, model, seqs: list[tuple[list[int], list[int]]], grad: bool):
+    def logprobs(self, model, seqs: list[tuple[list[int], list[int]]], grad: bool, ends: set[int] | None = None):
         """Per-token logprobs of each completion given its prompt, as a list of 1-D tensors. Sequences
-        are right-padded into one batch, so this is one forward pass per call."""
+        are right-padded into one batch, so this is one forward pass per call. ``ends``: tokens that all mean "the
+        answer is over"; where one was sampled, the probability of any of them."""
         import torch
 
         if not seqs:
@@ -802,19 +842,53 @@ class Policy:
             for i, (p, c) in enumerate(seqs):
                 lg = logits[i, len(p) - 1:len(p) + len(c) - 1].float()
                 tgt = torch.tensor(c, device=self.device)[:, None]
-                out.append(torch.log_softmax(lg, -1).gather(-1, tgt)[:, 0])
+                lps = torch.log_softmax(lg, -1)
+                lp = lps.gather(-1, tgt)[:, 0]
+                if ends and (at := [j for j, t in enumerate(c) if t in ends]):
+                    ids_ = torch.tensor(sorted(e for e in ends if e < lps.shape[-1]), device=self.device)
+                    lp = lp.clone()
+                    lp[at] = lps[at][:, ids_].logsumexp(-1)
+                out.append(lp)
         return out
 
-    def no_grad_logprobs(self, model, seqs):
+    def no_grad_logprobs(self, model, seqs, ends: set[int] | None = None):
+        """``logprobs`` in micro-batches of similar length, so little of a batch is padding; in ``seqs``' order."""
         micro = int(self.s.get("micro_batch", 8))
-        return [lp for i in range(0, len(seqs), micro) for lp in self.logprobs(model, seqs[i:i + micro], False)]
+        order = sorted(range(len(seqs)), key=lambda i: len(seqs[i][0]) + len(seqs[i][1]))
+        out: list[Any] = [None] * len(seqs)
+        at = 0
+        while at < len(order):
+            idx = order[at:at + micro]
+            try:
+                got = self.logprobs(model, [seqs[i] for i in idx], False, ends)
+            except Exception as exc:  # noqa: BLE001 - only running out of memory is handled
+                micro = self._smaller(exc, len(idx))
+                continue
+            for i, lp in zip(idx, got):
+                out[i] = lp
+            at += micro
+        return out
+
+    def _smaller(self, exc: Exception, micro: int) -> int:
+        """Half the micro-batch after ``exc`` said it did not fit in memory, kept for the rest of the run (the update
+        is the same: token means are over the whole batch); any other failure, or a single sequence, is raised."""
+        import torch
+
+        if not isinstance(exc, torch.cuda.OutOfMemoryError) or micro <= 1:
+            raise exc
+        exc.__traceback__ = None  # it holds the failed pass's tensors
+        self._free()
+        self.s["micro_batch"] = micro // 2
+        self.log(f"{micro} sequences at once do not fit in memory: {micro // 2} from now on")
+        return micro // 2
 
     # -- the policy operations ``algorithm`` uses for on-policy distillation
 
     teacher = None
 
     def load_teacher(self, teacher_id: str) -> None:
-        """Load a frozen teacher next to the student; refuse one that tokenizes differently."""
+        """Load a frozen teacher next to the student (in its place, when the run is staged: the student waits in main
+        memory until ``drop_teacher``); refuse one that tokenizes differently."""
         from transformers import AutoTokenizer
 
         ttok = AutoTokenizer.from_pretrained(teacher_id)
@@ -822,18 +896,121 @@ class Policy:
         if ttok.encode(probe, add_special_tokens=False) != self.tok.encode(probe, add_special_tokens=False):
             raise ValueError(f"teacher {teacher_id} tokenizes differently from {self.spec['base_model']}; "
                              "on-policy distillation needs a teacher of the same family")
+        if self.staged and self.device == "cuda":
+            self.model.to("cpu")
+            self._free()
         self.teacher = load_lm(teacher_id, self.dtype).to(self.device).eval()
+        theirs = end_tokens(ttok, self.teacher)
+        if theirs != (mine := self._stops()):
+            # a base student and a chat teacher end their answers on different tokens: scored apart, the student
+            # would be taught never to stop (arXiv 2609.20511)
+            self.log(f"the teacher ends answers on {ttok.convert_ids_to_tokens(sorted(theirs))}, the student on "
+                     f"{self.tok.convert_ids_to_tokens(sorted(mine))}: scored as one end")
+        self._ends = theirs
 
     def token_logprobs(self, seqs: list[tuple[list[int], list[int]]], teacher: bool = False) -> list[list[float]]:
-        """Per-token logprobs of each completion, under the teacher or the current policy (no gradient)."""
-        return [lp.tolist() for lp in self.no_grad_logprobs(self.teacher if teacher else self.model, seqs)]
+        """Per-token logprobs of each completion, under the teacher or the current policy (no gradient). Where an
+        answer ended, the probability of ending: each model's end tokens count as one."""
+        mine = self._stops()
+        ends = mine | self._ends if teacher else mine
+        return [lp.tolist() for lp in self.no_grad_logprobs(self.teacher if teacher else self.model, seqs, ends)]
 
-    def drop_teacher(self) -> None:
+    def top_tokens(self, seqs: list[tuple[list[int], list[int]]], k: int, positions: list[list[int]],
+                   teacher: bool = False) -> list[list[list[int]]]:
+        """The ``k`` likeliest next tokens at ``positions`` of each completion (0: its first token)."""
         import torch
 
+        model, out = self.teacher if teacher else self.model, []
+        for (p, c), at in zip(seqs, positions):
+            with torch.no_grad():
+                logits = model(input_ids=torch.tensor([p + c], device=self.device)).logits[0]
+                rows = logits[torch.tensor([len(p) - 1 + i for i in at], device=self.device)]
+                out.append(rows.topk(min(k, rows.shape[-1]), -1).indices.tolist())
+        return out
+
+    def drop_teacher(self) -> None:
         self.teacher = None
-        if self.device == "cuda":
-            torch.cuda.empty_cache()
+        self._free()
+        if self.staged and self.device == "cuda":
+            self.model.to(self.device)
+
+    # -- the last healthy weights, and the scored answers a restart or another run can use
+
+    def hold(self) -> None:
+        """Keep a copy of the adapter as it stands, in main memory."""
+        self._held = (self.done, [p.detach().to("cpu", copy=True) for p in self.params])
+
+    def go_back(self) -> int | None:
+        """The adapter back as ``hold`` last kept it; the step it was kept at, or None when it never was. This run's
+        saves made after it (all of them, when it never was) are removed, so nothing resumes from them."""
+        import torch
+
+        step, kept = self._held or (None, [])
+        with torch.no_grad():
+            for p, was in zip(self.params, kept):
+                p.copy_(was)
+        self.done = step or 0
+        if self.saves:
+            for n, path in checkpoints.saves(self.saves["root"]):
+                if n > self.done:
+                    shutil.rmtree(path, ignore_errors=True)
+            self.saves["on_file"]()
+        return step
+
+    def _rollouts_key(self) -> dict[str, Any]:
+        """What the kept answers depend on: who wrote them, who scored them, and how they were sampled."""
+        extra = self.spec.get("extra") or {}
+        return {"student": self.spec["base_model"], "from": extra.get("init_from"), "teacher": self.s.get("teacher"),
+                "max_new_tokens": int(self.s["max_new_tokens"]), "temperature": float(self.s["temperature"]),
+                "thinking": bool(self.s.get("thinking"))}
+
+    def keep_rollouts(self, head: dict[str, Any], rows: list[Any]) -> None:
+        """Write the scored answers among the run's saves: one line of what they are, then ``[prompt, answer, teacher
+        logprobs]`` a line. Written whole or not at all."""
+        path = os.path.join(self.out_dir, ROLLOUTS_FILE)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".part", "w") as f:
+            f.write(json.dumps({**head, "key": self._rollouts_key()}) + "\n")
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+        os.replace(path + ".part", path)
+        if self.saves:
+            self.saves["on_file"]()
+        if name := (self.spec.get("extra") or {}).get("rollouts_name"):
+            self.log(f"kept {len(rows)} scored answers: rollouts_from={name} trains on them again (another learning "
+                     "rate, rank or number of steps) without sampling or scoring")
+
+    def kept_rollouts(self) -> dict[str, Any] | None:
+        """The answers this run already kept (its container restarted, or it resumes a job that had them), or those
+        of the run ``rollouts_from`` names, which must be the same student, teacher and sampling."""
+        extra = self.spec.get("extra") or {}
+        named = extra.get("rollouts_dir")
+        dirs = [self.out_dir, named, os.path.dirname(os.path.normpath(extra.get("resume_dir") or "")) or None]
+        for d in dirs:
+            path = os.path.join(d, ROLLOUTS_FILE) if d else ""
+            if not path or not os.path.isfile(path):
+                continue
+            with open(path) as f:
+                head = json.loads(f.readline())
+                key, was = self._rollouts_key(), head.get("key") or {}
+                if differs := [k for k in key if key[k] != was.get(k)]:
+                    if d == named:
+                        raise ValueError(f"rollouts_from {extra.get('rollouts_from')}: its answers were made with another "
+                                         + ", ".join(f"{k} ({was.get(k)}, here {key[k]})" for k in differs))
+                    continue
+                rows = [json.loads(line) for line in f if line.strip()]
+            if d != self.out_dir:  # this run's own copy: its restart, or a run that names it, looks here
+                mine = os.path.join(self.out_dir, ROLLOUTS_FILE)
+                os.makedirs(os.path.dirname(mine), exist_ok=True)
+                shutil.copyfile(path, mine + ".part")
+                os.replace(mine + ".part", mine)
+                if self.saves:
+                    self.saves["on_file"]()
+            return {"head": head, "rows": rows}
+        if named:
+            raise ValueError(f"rollouts_from {extra.get('rollouts_from')}: that run kept no scored answers (only "
+                             "distillation on fixed answers keeps them, once they are all scored)")
+        return None
 
     def step(self, seqs: list[tuple[list[int], list[int]]], advantages: list[Any]) -> float:
         """One optimizer step on ``-sum(adv * logprob) / tokens`` (token mean over the whole batch).
@@ -841,13 +1018,28 @@ class Policy:
         import torch
 
         self.model.train()
-        tokens = sum(len(c) for _, c in seqs) or 1
-        total = 0.0
-        self.opt.zero_grad(set_to_none=True)
         micro = int(self.s.get("micro_batch", 8))
+        while True:
+            try:
+                total = self._backward(seqs, advantages, micro)
+                break
+            except Exception as exc:  # noqa: BLE001 - only running out of memory is handled
+                self.opt.zero_grad(set_to_none=True)  # the whole batch again: no gradient is counted twice
+                micro = self._smaller(exc, min(micro, len(seqs)))
+        torch.nn.utils.clip_grad_norm_(self.params, algorithm.ADAM["grad_clip_norm"])
+        self.opt.step()
+        self.sync()
+        self._stepped()
+        return total
+
+    def _backward(self, seqs, advantages: list[Any], micro: int) -> float:
+        """The gradient of ``step``'s loss over ``seqs``, ``micro`` sequences at a time; the loss."""
+        import torch
+
+        tokens, total = sum(len(c) for _, c in seqs) or 1, 0.0
+        self.opt.zero_grad(set_to_none=True)
         for i in range(0, len(seqs), micro):
-            chunk = seqs[i:i + micro]
-            lps = self.logprobs(self.model, chunk, grad=True)
+            lps = self.logprobs(self.model, seqs[i:i + micro], grad=True)
             loss = 0
             for lp, adv in zip(lps, advantages[i:i + micro]):
                 a = torch.tensor(adv, device=self.device, dtype=lp.dtype) if isinstance(adv, list) else adv
@@ -855,10 +1047,6 @@ class Policy:
             loss = loss / tokens
             loss.backward()
             total += float(loss.detach())
-        torch.nn.utils.clip_grad_norm_(self.params, algorithm.ADAM["grad_clip_norm"])
-        self.opt.step()
-        self.sync()
-        self._stepped()
         return total
 
     def masked_step(self, batch: list[dict[str, list[int]]]) -> float:
@@ -1078,6 +1266,7 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
             on_saved(step, path)
 
     pol.saves = {"root": os.path.join(out_dir, "checkpoints"), "keep": every["keep"], "on_saved": saved,
+                 "on_file": (lambda: on_saved(0, out_dir)) if on_saved else (lambda: None),
                  "cadence": checkpoints.Cadence(every["every_steps"], every["every_minutes"])}
     start = 0
     resume = (spec.get("extra") or {}).get("resume_dir")
@@ -1113,6 +1302,9 @@ def run(spec: dict[str, Any], rows: list[dict[str, Any]], out_dir: str, emit: Ca
     summary = _agent_round(pol, items, emit, t0) if agent_rl else \
         _sft(pol, items, s, emit, grade, rng, t0, start=start) if method == "sft" else \
         algorithm.run(method, pol, items, emit, grade, rng, t0, start=start)
+    if method == "opd" and pol.stop.fired and not pol.done:
+        raise algorithm.NothingKept("stopped before the first training step, while the answers were sampled and scored: "
+                                    "nothing was trained, so there is no adapter")
     if pol.stop.reason == "time_cap":
         pol.checkpoint(final=True)  # the adapter saved below is these same weights
         log(checkpoints.cap_note(pol.done))

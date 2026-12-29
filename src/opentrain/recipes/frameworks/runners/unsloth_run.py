@@ -231,7 +231,7 @@ def gkd(spec, rows, s, model, tokenizer, batch):
                                  train_dataset=Dataset.from_list(data), callbacks=[cb]), trl_run
 
 
-LEARNING_RATE = {"sft": 2e-4, "rl": 5e-6, "opd": 5e-6}
+LEARNING_RATE = {"sft": 2e-4, "rl": 5e-6}
 """Unsloth's LoRA guide's starting learning rates (SFT 2e-4; RL, DPO and GRPO 5e-6), used only when neither the
 call nor the recipe set one (``extra.learning_rate_default``)."""
 

@@ -566,6 +566,8 @@ class RunService:
             kw["extra"] = {**kw["extra"], "init_from": job}
             if rank:  # its LoRA goes on, so its rank does
                 kw["lora_rank"] = rank
+        if source := (kw.get("extra") or {}).get("rollouts_from"):
+            kw["extra"] = {**kw["extra"], "rollouts_from": self._scored_answers(str(source), backend, kw["extra"])}
         manifest_data = data  # the built set beside its manifest, before the job's frozen copy
         data, snapshot = _freeze_training_data(self.state, data, manifest, self.run.run_id)
         name = f"opentrain-{self.run.run_id}"
@@ -658,6 +660,29 @@ class RunService:
         if v.base_model != base:
             raise ToolError(f"init_from: {v.version} was trained on {v.base_model}, and this chat trains {base}")
         return v.checkpoint.removeprefix("modal://"), int((v.serving or {}).get("lora_rank") or 0) or None
+
+    def _scored_answers(self, source: str, backend: Any, extra: dict[str, Any]) -> str:
+        """The job whose scored answers a distillation run trains on again (``rollouts_from``: its version, or its job,
+        which may have failed or collapsed after scoring them). Checked here, before a GPU starts."""
+        from opentrain.evals.registry import RegistryError
+
+        try:
+            source = Registry(self.state).get(source).checkpoint or source
+        except RegistryError:
+            pass
+        jid = source.removeprefix("modal://")
+        try:
+            was = backend.store.load(jid)
+        except Exception:  # noqa: BLE001 - no such job here, or a trainer that keeps none
+            raise ToolError(f"rollouts_from: no distillation run {source!r} here; name its version, or the job its log "
+                            "says kept scored answers") from None
+        spec, base = was.get("spec") or {}, self._base_model()
+        mine = {"method": "opd", "base_model": base, "teacher": extra.get("teacher")}
+        theirs = {"method": spec.get("method"), "base_model": spec.get("base_model"),
+                  "teacher": (spec.get("extra") or {}).get("teacher")}
+        if differs := [f"{k} {theirs[k]}, here {mine[k]}" for k in mine if theirs[k] != mine[k]]:
+            raise ToolError(f"rollouts_from: {jid} scored other answers ({'; '.join(differs)})")
+        return jid
 
     def _resume_from(self, spec: TrainSpec, snapshot: Any) -> str | None:
         return self._resume_candidate(spec, snapshot)[0]

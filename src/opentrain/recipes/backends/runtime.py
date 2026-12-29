@@ -431,6 +431,8 @@ def fold(rt: dict[str, Any], ev: dict[str, Any], **facts: Any) -> dict[str, Any]
         text = str(ev.get("text") or "")[:400]
         if text and text not in seen and len(seen) < 20:
             rt["notices"] = seen + [text]
+    elif ev.get("match"):  # distillation: how close the student and its teacher were before training
+        rt["match"] = dict(ev["match"])
     elif kind == "step" and isinstance(ev.get("step"), (int, float)):
         point = [float(ev.get("seconds") or 0.0), int(ev["step"]),
                  int(ev["tokens"]) if isinstance(ev.get("tokens"), (int, float)) else None]

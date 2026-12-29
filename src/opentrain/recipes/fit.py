@@ -50,9 +50,10 @@ def number(key: str, value: Any) -> int | float | None:
 
 
 def _sampling(method: str) -> tuple[str, ...]:
-    from opentrain.recipes.defaults import SAMPLING
+    from opentrain.recipes.defaults import OPD_LOOP, SAMPLING
 
-    return (*SAMPLING.get(method, {}), "grader", *(("teacher",) if method == "opd" else ()))
+    return (*SAMPLING.get(method, {}), "grader",
+            *(("teacher", *OPD_LOOP, "rollouts_from") if method == "opd" else ()))
 
 
 def fit(training: dict[str, Any], base_model: str, trainer: str, *, kind: str = "dataset", framework: str = "",
