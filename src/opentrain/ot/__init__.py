@@ -72,7 +72,7 @@ VERBS: dict[str, tuple[str, dict[str, str]]] = {
     "run": ("Run a recipe step as a job: it returns at once and you are woken when it ends. `build` then `train` "
             "is the coding training set and its run. Read an action's `help` before its first paid run: the "
             "pre-flight and the order rules it checks are there",
-            {"ladder": "dataset_ladder", "dataset": "dataset_train", "build": "data_build", "train": "job_start",
+            {"ladder": "dataset_ladder", "recipe": "recipe_run", "dataset": "dataset_train", "build": "data_build", "train": "job_start",
              "sample": "sample_run", "rl": "rl_update", "prompt": "prompt_version", "command": "job_command"}),
     "jobs": ("Jobs: what runs, one job's state and charts (a sampling or scoring job: its attempts so far and its "
              "model server's load), its log (cleaned, the crash and its known fix first); "
@@ -100,7 +100,7 @@ DEFAULTS = {"status": "show", "traces": "list", "jobs": "list", "gpus": "list"}
 
 COSTLY: frozenset[str] = frozenset({
     # start work on a trainer, a GPU or a teacher
-    "dataset_ladder", "dataset_train", "data_build", "job_start", "sample_run", "rl_update", "prompt_version",
+    "dataset_ladder", "recipe_run", "dataset_train", "data_build", "job_start", "sample_run", "rl_update", "prompt_version",
     "job_command", "dataset_eval", "versions_pick", "general_check", "data_check", "test_freeze", "eval_request", "model_try", "personal_eval", "dataset_label", "dataset_generate",
     "dataset_grade",
     "traces_score", "tasks_mine", "tasks_from_history", "tasks_generate", "tasks_prove", "tasks_teach",

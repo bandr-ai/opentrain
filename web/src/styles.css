@@ -1798,6 +1798,20 @@ button.live-result { width: 100%; border: 0; background: none; font: inherit; te
 .live-recipe-mark { width: 1em; flex: none; text-align: center; }
 .live-recipe-completed { color: var(--text); }
 .live-recipe-error, .live-recipe-fixing { color: var(--warn, #b45309); }
+/* a recipe run (RecipeRun.tsx): its steps as the executor walks them */
+.run-card { display: grid; gap: 8px; padding: 12px 14px; background: var(--sunken); border-radius: 9px; min-width: 0; }
+.run-card.on { border: 1px solid color-mix(in srgb, var(--busy) 35%, var(--line)); }
+.run-card header { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: 14px; flex-wrap: wrap; }
+.run-card header b { font-weight: 600; }
+.run-time { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.run-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.run-steps li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; color: var(--muted); }
+.run-steps li.run-running, .run-steps li.run-done, .run-steps li.run-reused { color: var(--text); }
+.run-steps li.run-failed { color: var(--warn); }
+.run-mark { text-align: center; }
+.run-said { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-align: right; }
+.run-result { margin: 0; font-size: 14px; }
+.run-note { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 /* OpenTrain's research while it runs (Research.tsx): in the chat, above the message box and in Live */
 .research-card { display: grid; gap: 6px; padding: 12px 14px; background: var(--sunken); border-radius: 9px; min-width: 0; }
 .research-card.on { border: 1px solid color-mix(in srgb, var(--busy) 35%, var(--line)); }

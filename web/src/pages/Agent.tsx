@@ -13,6 +13,7 @@ import { JobCard, MessageView } from "./Transcript";
 import { CiteSelection } from "./Cite";
 import { Working } from "./Working";
 import { ResearchWaiting, runningResearch } from "./Research";
+import { RunWaiting, runningRun } from "./RecipeRun";
 
 // The agent sits beside the board: it does the work, proposes one step at a time, and you steer it.
 //   Agent.tsx       the panel: one chat's conversation, live
@@ -139,6 +140,8 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
   const sessionJobs = jobs.filter((j) => j.session_id === sid && j.state === "running");
   // the agent ended its turn to wait for OpenTrain's research: the chat is waiting, not idle
   const researching = runningResearch(jobs, sid);
+  // the agent ended its turn while the recipe runs: the chat is waiting on the run, not idle
+  const recipeRun = runningRun(jobs, sid);
   // after Stop, until the chat works again: how many subagents it stopped, and which jobs go on
   const [stopped, setStopped] = useState<{ sid: string; subagents: number } | null>(null);
   useEffect(() => { if (isBusy) setStopped(null); }, [isBusy]);
@@ -231,6 +234,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
         {questions.map((q) => <QuestionAsk key={q.id} q={q} onDone={reloadAsks} />)}
         {isBusy && state !== "waiting" && <Working messages={messages} />}
         {!isBusy && researching && <ResearchWaiting job={researching} />}
+        {!isBusy && !researching && recipeRun && <RunWaiting job={recipeRun} />}
         {stopped?.sid === sid && !isBusy && <StopNote subagents={stopped.subagents} running={sessionJobs.filter((j) => j.kind !== "subagent")} />}
         <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} effort={effort} setEffort={setEffort} commands={commands}
           autonomous={autonomous} setAutonomous={setAutonomous}

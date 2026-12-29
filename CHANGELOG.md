@@ -6,6 +6,22 @@ says so here.
 
 ## [Unreleased]
 
+### A filed recipe runs itself: one approval, no chatting each step through
+- `run recipe` runs the chat's recipe end to end on a dataset as one job: score the base on the held-out rows (or
+  reuse the score the gate already reads), train with the recipe's method and settings, score the new version on
+  the same rows, say what the gate would decide and make the comparison page. Nothing is promoted: the page's
+  "Ship it?" is the person's. One approved training step covers the run.
+- Each step is the ordinary job it would be on its own, filed under the run, so the chat is woken once, when the run
+  ends or a step fails. A failed step says what finished before it and how to go on.
+- The plan's own eval steps are bound to the run's evals, so the plan board shows what the run did.
+- A Run file (`recipe_runs/<job>.json`, beside the training ledger, not in it) records the base model, trainer, data recipe hash, method and the settings training
+  really used, and each step's job, version and score. `run recipe again=<job>` runs it again with the same settings
+  and reuses finished steps (a trained version, a baseline the gate reads); a model or trainer the chat no longer
+  trains is refused.
+- The app draws the run step by step: a run card in the chat and in Live, and "Running the recipe" above the message
+  box while the agent waits.
+- After a recipe is filed, the agent is told `run recipe` runs it once the plan's training step is approved.
+
 ### OpenTrain's research comes first, and the chat shows it is still running
 - Until `recipe design` files a recipe, a plan that trains and every job that trains (paid, or free on this machine
   with a method) are held, with how far the research is and what to do. Scoring the base, sampling it and serving
