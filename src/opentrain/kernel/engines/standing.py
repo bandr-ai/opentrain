@@ -1,5 +1,6 @@
-"""OpenTrain's instructions for an engine with no system-prompt flag (Codex, Cursor): its thread is told them in a
-turn's prompt. Claude Code gets the system prompt with every turn instead."""
+"""What an engine whose thread is not given the system prompt with every turn is told in a turn's prompt: Codex and
+Cursor, which have no flag for one, all of OpenTrain's instructions (``opened``); Antigravity, which keeps those its
+chat began with, what was switched since (``switched``). Claude Code gets the system prompt with every turn instead."""
 
 from __future__ import annotations
 
@@ -17,6 +18,20 @@ keeps only the newest user messages (20,000 tokens, counted at 4 bytes each, in 
 long chat loses them. A single prompt larger than this carries them itself, at its start."""
 
 
+def switched(runner: Runner, sid: str, engine: str, tail: str, began: str | None = None) -> str:
+    """What the person switched (autonomy and its time limit) since the thread was last told, to say before a turn's
+    prompt; with no record of what it was told, the state as it is now. ``tail``: that state (``system_tail``).
+    ``began``: the state in instructions the thread always has in front of it; anything else is said with every turn,
+    since a compaction may drop the turn that said it."""
+    from opentrain.kernel import autonomy
+
+    meta = runner.project.session(sid).get("metadata") or {}
+    if tail == meta.get(f"{engine}_tail") and (began is None or tail == began):
+        return ""
+    runner.store.update("session", sid, {"metadata": {f"{engine}_tail": None}})  # not known until it is read
+    return f"{tail or autonomy.OFF}\n\n---\n\n"
+
+
 def opened(runner: Runner, sid: str, agent: Any, engine: str, thread: str | None, prompt: str,
            notes: list[str]) -> tuple[str, dict[str, Any]]:
     """The turn's prompt with what the thread has to be told first, and the record of that, to keep in the chat's
@@ -31,10 +46,8 @@ def opened(runner: Runner, sid: str, agent: Any, engine: str, thread: str | None
     meta = runner.project.session(sid).get("metadata") or {}
     tail, since = system_tail(runner.project, sid), meta.get(f"{engine}_since")
     told = f"{system_prompt(runner.project, agent, notes, sid)}\n\n---\n\n"
-    switched = f"{tail or autonomy.OFF}\n\n---\n\n" if thread and tail != meta.get(f"{engine}_tail") else ""
-    if switched:
-        runner.store.update("session", sid, {"metadata": {f"{engine}_tail": None}})  # not known until it is read
-    size = len((switched + prompt).encode())
+    news = switched(runner, sid, engine, tail) if thread else ""
+    size = len((news + prompt).encode())
     # instructions near the budget on their own (long project files) are still not sent with every turn
     if not thread or since is None or since + size > max(KEPT - len(told.encode()), KEPT // 4):
         # an earlier turn may say autonomy is on: off is said, on is in the instructions
@@ -42,4 +55,4 @@ def opened(runner: Runner, sid: str, agent: Any, engine: str, thread: str | None
         return told + off + prompt, {f"{engine}_tail": tail, f"{engine}_since": len((off + prompt).encode())}
     # counted before the turn runs: one that fails before an answer (a usage limit) may still be in the thread
     runner.store.update("session", sid, {"metadata": {f"{engine}_since": since + size}})
-    return switched + prompt, {f"{engine}_tail": tail, f"{engine}_since": since + size}
+    return news + prompt, {f"{engine}_tail": tail, f"{engine}_since": since + size}
