@@ -264,6 +264,29 @@ def test_a_second_training_into_the_same_folder_did_not_come_from_the_first(proj
     assert [(len(r["jobs"]), r["parent"]) for r in tr.runs(project)["runs"]] == [(1, None)] * 3
 
 
+def test_data_kept_in_a_runs_folder_is_not_what_the_run_made(project):
+    """Other work on the same rows is its own. A failed run's saves in that folder still carry it on."""
+    cwd = str(project.directory)
+    rows, save = ({"inputs": [{"path": f"{cwd}/exp/{p}"}]} for p in ("train.jsonl", "step_40.pt"))
+    a = job(project, "command", "failed", workdir=cwd, output_dir="exp", method="sft", lineage=rows)
+    b = job(project, "command", workdir=cwd, output_dir="exp2", method="dpo", lineage=rows)
+    job(project, "command", workdir=cwd, command="python count.py", lineage=rows)
+    c = job(project, "command", workdir=cwd, output_dir="exp", method="sft", lineage=save)
+    score = job(project, "command", workdir=cwd, command="python score.py", lineage=save)
+    assert shape(project) == [[a["id"], c["id"], score["id"]], [b["id"]]]
+    assert [r["parent"] for r in tr.runs(project)["runs"]] == [None, None]
+
+
+def test_links_kept_before_a_repeated_loss_counted_are_worked_out_again(project):
+    """A script with no method was filed as work of the run its command names. It trained: it is a run of its own."""
+    a = job(project, "command", method="sft")
+    first = "run_" + a["id"].removeprefix("job_")
+    b = job(project, "command", command=f"python more.py --from {a['id']}", links_rule=2,
+            run_links=[{"run": first, "why": f"its command uses {a['id']}"}], **LOSS)
+    assert shape(project) == [[a["id"]], [b["id"]]]
+    assert tr.runs(project)["runs"][0]["parent"] == first
+
+
 def test_a_chats_evaluations_are_its_own(project):
     from opentrain.server.training_routes import _evaluations
 
