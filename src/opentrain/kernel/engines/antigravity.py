@@ -74,7 +74,8 @@ _login: dict[str, tuple[float, str | None]] = {}
 
 def signed_in() -> str | None:
     """How Antigravity is signed in ("antigravity login", "api key" or "google cloud"), or None. Asks the CLI; never
-    reads a token. ``GEMINI_API_KEY`` alone says nothing: it counts only when the user's settings choose it."""
+    reads a token. A Google Cloud project set only in its config file reads as a login. ``GEMINI_API_KEY`` alone says
+    nothing: it counts only when the user's settings choose it."""
     exe = agy_path()
     if not exe:
         return None
@@ -220,9 +221,9 @@ class AntigravityProvider(ClaudeCodeProvider):
         runner.cli_started(turn, proc, self.id, saves=True)
         finish, error = "stop", None
         read = reported = gone = False  # the model answered; the turn ended by itself; the chat it resumed is not there
+        retried = False
         steps: dict[Any, dict[str, Any]] = {}  # what each model call used, a compaction's too
         size: dict[str, Any] = {}  # what the last call that answered used: how full the chat is
-        failed: set[Any] = set()
         try:
             assert proc.stdin is not None and proc.stdout is not None
             try:
@@ -251,8 +252,8 @@ class AntigravityProvider(ClaudeCodeProvider):
                             runner._text(turn, step["text_delta"])
                         if step.get("state") == "DONE":
                             runner._flush(turn)
-                    elif kind == "error_message" and n not in failed:  # it says no more than that
-                        failed.add(n)
+                    elif kind == "error_message" and not retried:  # it says no more than that, and again at each try
+                        retried = True
                         runner._reason(turn, RETRYING)
                 elif t == "result":
                     r = ev.get("result") or {}

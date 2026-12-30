@@ -277,6 +277,20 @@ say("result", status="SUCCESS", usage={"input_tokens": 10300 * n, "output_tokens
     assert "--conversation" in turns()[1]["argv"]
 
 
+def test_every_agents_own_tools_fit_what_antigravity_takes(live, tmp_path):
+    """Past its room Antigravity drops tools without a word, `run` first: shorten a tool's text when this fails."""
+    from opentrain.app.client import Client
+    from opentrain.kernel.bridge import within
+    from opentrain.kernel.engines.antigravity import TOOLS_ROOM
+
+    c = Client(live.url, live.password, str(tmp_path))
+    for agent in ("train", "lead", "data", "recipe", "researcher", "review"):
+        specs = [t for t in c.get(f"/api/session/{c.post('/api/session', {'agent': agent})['id']}/tools")
+                 if t.get("group") != "mcp"]
+        filler = {"name": "x", "description": "", "group": "mcp", "schema": {"type": "object", "properties": {}}}
+        assert specs and within([*specs, filler], TOOLS_ROOM)[1] == [], agent  # the last to go went first
+
+
 def test_no_tool_has_arguments_google_refuses():
     """One such tool, a person's own too, and every request of the chat is a 400."""
     from opentrain.kernel.bridge import within
@@ -329,7 +343,7 @@ def test_antigravity_says_when_a_model_call_failed_and_is_tried_again(live, tmp_
 say("result", status="ERROR", error="quota used up"); sys.exit(3)""")
     msg = _agy_chat(live, tmp_path)[0]("prompt", {"text": "hi"})
     assert msg["finish"] == "error" and msg["error"] == "quota used up"
-    assert "".join(p["text"] for p in msg["parts"] if p["type"] == "reasoning").count("tries again") == 2
+    assert "".join(p["text"] for p in msg["parts"] if p["type"] == "reasoning").count("tries again") == 1
 
 
 def test_a_message_longer_than_antigravity_takes_keeps_its_end(live, tmp_path, monkeypatch):

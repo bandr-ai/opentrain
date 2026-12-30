@@ -125,7 +125,7 @@ here is my data: tickets.csv, find the cheapest model that handles it
 | **Claude subscription** | [Claude Code](https://claude.com/claude-code): run `claude` once and sign in | Your plan's usage limits |
 | **ChatGPT subscription** | [Codex](https://github.com/openai/codex): run `codex login`, then pick a Codex model in the chat | Your plan's usage limits |
 | **Cursor subscription** | Cursor's command-line agent, signed in, then pick a Cursor model in the chat | Your plan's usage limits |
-| **Google AI subscription** | [Antigravity's command-line agent](https://antigravity.google): run `agy login`, then pick an Antigravity model in the chat (Gemini 4 Neon, Helium, Hydrogen or Carbon) | Your plan's usage limits |
+| **Google AI subscription** | [Antigravity's command-line agent](https://antigravity.google): run `agy login`, then pick an Antigravity model in the chat: the Gemini models your plan includes (Neon, Carbon, Helium, Hydrogen) | Your plan's usage limits |
 | **API key** | Anthropic, OpenAI, OpenRouter, Together, Groq or Fireworks, in Settings | Per token |
 | **Local model** | Any OpenAI-compatible server, in Settings | Nothing |
 

@@ -217,7 +217,7 @@ PURPOSE = {
     "claude-code": ("agent", "Runs the agent in your chats and solves training tasks, on your Claude plan."),
     "codex": ("agent", "The same, on your ChatGPT plan: pick a codex model in a chat."),
     "cursor": ("agent", "The same, on your Cursor plan: pick a cursor model in a chat."),
-    "antigravity": ("agent", "The same, on your Google plan: pick an antigravity model in a chat."),
+    "antigravity": ("agent", "Runs the agent in your chats, on your Google plan: pick an antigravity model in a chat."),
     "modal": ("compute", "GPUs on your Modal account: serves the model, trains it, scores it."),
     "runpod": ("compute", "GPU pods on your RunPod account, for the same runs."),
     "tinker": ("compute", "Managed training on Thinking Machines' service."),
