@@ -11,8 +11,8 @@ modal setup                     # once: signs in to your Modal account
 cd your-project && opentrain web
 ```
 
-Python 3.11 to 3.14. The engine runs on whatever you already have: your own **Claude Code** login (no key
-needed), or an Anthropic, OpenAI, OpenRouter, Together, Groq or Fireworks key, or a local model.
+Python 3.11 to 3.14. The engine runs on whatever you already have: your own **Claude Code**, **Codex**,
+**Cursor** or **Antigravity** login (no key needed), or an Anthropic, OpenAI, OpenRouter, Together, Groq or Fireworks key, or a local model.
 Keys go in Settings > Connections (or the provider's environment variable); Settings > The agent's model
 picks one. `opentrain web` checks first and says what to install when nothing here can run the agent.
 Docker is needed for coding tasks (each attempt runs in its task's container); a GPU account (Modal,
@@ -137,8 +137,8 @@ The same shape as opencode: one server per user, and every front end is a client
   projections of it.
 - **The engine** is its own agent loop: steer a turn while it runs, interrupt it, compaction near
   the context limit, subagents in child sessions, a doom-loop guard, a step limit. With Claude Code
-  as the provider, `claude -p` runs with no built-in tools and gets OpenTrain's tools over MCP, so
-  every call is checked and recorded by the server either way.
+  as the provider, `claude -p` runs with no built-in tools and gets OpenTrain's tools over MCP (Codex, Cursor and
+  Antigravity get them the same way), so every call is checked and recorded by the server either way.
 - **Runs belong to the server.** Mining, sampling, scoring and training return at once; clients see
   progress live, and the agent gets a reminder when a run ends.
 

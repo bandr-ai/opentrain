@@ -6,6 +6,10 @@ says so here.
 
 ## [Unreleased]
 
+### Gemini, through Antigravity
+- The agent runs on Google's Antigravity command-line agent, under your own Google login: install it, run `agy login`,
+  then pick Gemini 4 Neon, Helium, Hydrogen or Carbon in a chat, with an effort level.
+
 ### Windows
 - `opentrain web` starts on Windows, and `stop` and `restart` work there.
 
