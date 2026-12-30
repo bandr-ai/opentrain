@@ -31,6 +31,47 @@ def test_a_long_result_is_saved_whole_and_the_inline_part_says_where(tmp_path):
     assert len(out) < MAX_OUTPUT + 400  # the inline part is as long as before
 
 
+@pytest.mark.parametrize("letter", ["x", "é", "中", "😀"])
+def test_a_result_fits_the_bytes_its_engine_passes_on(tmp_path, letter):
+    """Antigravity cuts the middle out of a result over 10 KiB. Characters are not bytes, and a tool that shows more than
+    others does not get past it."""
+    text = "BEGIN\n" + f"{letter * 50}\n" * 400 + "END"
+    ctx = _ctx(tmp_path)
+    ctx.result_bytes = 10_000
+    out = asyncio.run(run(Tool("big", "B.", schema(), lambda ctx: text, max_output=80_000), ctx, {})).output
+    assert 6_000 < len(out.encode()) <= 10_000 - 1_000  # room for what is told with it
+    assert out.startswith("BEGIN") and out.endswith("END") and "saved, exactly" in out
+    assert (tmp_path / "state" / "tool-output" / "ses_1" / "call_1.txt").read_text() == text
+    assert asyncio.run(run(Tool("s", "S.", schema(), lambda ctx: letter * 2_000), ctx, {})).output == letter * 2_000
+
+
+def test_an_error_and_what_is_told_with_a_result_fit_too(live, monkeypatch):
+    from opentrain.kernel.tool import ToolError
+
+    class Cli:
+        kind, result_bytes, got = "agent", 10_000, []
+
+        async def run_turn(self, runner, turn, agent, ref):
+            turn.message_id = runner.store.create("message", {"session_id": turn.session_id, "role": "assistant",
+                                                              "model": ref})["id"]
+            self.got.append(await runner.external_tool_call(turn.session_id, "fails", {}, "c1"))
+            runner.store.update("message", turn.message_id, {"finish": "stop"})
+
+    def fails(ctx):
+        raise ToolError("WHY " + "中" * 9_000 + " THEN")
+
+    cli = Cli()
+    monkeypatch.setattr("opentrain.kernel.engines.get", lambda ref: cli)
+    live.hub.project(live.proj).services["tools"].add(Tool("fails", "F.", schema(), fails))
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": "fake/cli", "agent": "train"})["id"]
+    c.post(f"/api/session/{sid}/prompt", {"text": "go"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    out = cli.got[0].output
+    assert len(out.encode()) <= 10_000 and out.startswith("WHY") and " THEN" in out and cli.got[0].metadata["error"]
+    assert "中" * 9_000 in Path(out.split("exactly, at ")[1].split(" (")[0]).read_text()
+
+
 def test_a_short_result_is_not_saved(tmp_path):
     tool = Tool("small", "Print a little.", schema(), lambda ctx: {"ok": True})
     out = asyncio.run(run(tool, _ctx(tmp_path), {})).output

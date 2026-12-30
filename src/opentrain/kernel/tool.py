@@ -17,7 +17,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +28,9 @@ MAX_OUTPUT = 30_000
 ENGINE_TOKENS = 40_000
 """What Claude Code and Codex are told a tool's result may hold. Results are cut here, where the rest is saved to a
 file; an engine's own smaller cap (Codex 10,000 tokens, Claude Code 25,000) would cut them again, unsaid."""
+TOLD_WITH = 1_500
+"""Bytes left free under an engine's cap on a result (``ToolContext.result_bytes``) for what is added after it was
+cut: a note of the loop guard, news of a job."""
 
 
 class ToolError(Exception):
@@ -54,6 +57,7 @@ class ToolContext:
     plan_step: str | None = None  # the approved plan step this call's job runs under (set by the plan gate)
     plan_view: Any = None  # the plan as this call's last ask read it (``plan.View``), reused while it is unchanged
     for_item: str | None = None  # the work item or plan step this call's job is for (its ``item`` argument)
+    result_bytes: int | None = None  # the most bytes of a result its engine passes on whole (None: ENGINE_TOKENS)
 
     def progress(self, **metadata: Any) -> None:
         """Update this call's live metadata (shown by clients while it runs)."""
@@ -94,10 +98,21 @@ def schema(props: dict[str, Any] | None = None, required: list[str] | None = Non
     return {"type": "object", "properties": props or {}, "required": required or [], "additionalProperties": False}
 
 
-def clip(text: str, limit: int = MAX_OUTPUT, saved: tuple[str, int, int] | None = None, reads: bool = True) -> str:
+def _bytes(text: str) -> int:
+    return len(text.encode(errors="surrogatepass"))
+
+
+def clip(text: str, limit: int = MAX_OUTPUT, saved: tuple[str, int, int] | None = None, reads: bool = True,
+         most: int | None = None) -> str:
     """``text`` within ``limit`` characters, head and tail kept. ``saved``: where the whole of it was written and
     how many lines that file has and its longest line, so the middle is not lost but one ``read`` or ``grep`` away.
-    ``reads``: the agent can ``read`` and ``grep``; one that cannot is told to narrow the call instead."""
+    ``reads``: the agent can ``read`` and ``grep``; one that cannot is told to narrow the call instead. ``most``: the
+    bytes all of it, the note too, may take."""
+    if most is not None:
+        limit = min(limit, most)
+        while (over := _bytes(out := clip(text, limit, saved, reads)) - most) > 0 and limit > 1:
+            limit = max(1, limit - over // 4 - 1)  # a character is at most 4 bytes
+        return out
     if len(text) <= limit:
         return text
     head, tail = text[: limit * 2 // 3], text[-limit // 3:]
@@ -151,6 +166,7 @@ def _normalize(result: Any, ctx: ToolContext | None = None, limit: int | None = 
     whole is saved (structured results indented, long lines broken), its path in ``metadata["full_output"]`` so
     the web UI can show all of it when the call is opened."""
     limit = MAX_OUTPUT if limit is None else limit
+    most = ctx.result_bytes - TOLD_WITH if ctx is not None and ctx.result_bytes else None
     structured = not isinstance(result, (ToolResult, str))
     if isinstance(result, ToolResult):
         text, title, metadata = result.output, result.title, result.metadata
@@ -158,12 +174,19 @@ def _normalize(result: Any, ctx: ToolContext | None = None, limit: int | None = 
         text, title, metadata = result, None, {}
     else:
         text, title, metadata = json.dumps(result, indent=1, default=str), None, {}
-    if len(text) <= limit:
+    if len(text) <= limit and (most is None or _bytes(text) <= most):
         return ToolResult(text, title, metadata)
     saved = _spill(ctx, json.dumps(result, indent=1, ensure_ascii=False, default=str) if structured else text)
     if saved:
         metadata = {**metadata, "full_output": saved[0]}
-    return ToolResult(clip(text, limit, saved, _reads(ctx)), title, metadata)
+    return ToolResult(clip(text, limit, saved, _reads(ctx), most), title, metadata)
+
+
+def fit(ctx: ToolContext, text: str, most: int, name: str) -> str:
+    """``text`` as it is within ``most`` bytes; else its head and tail, the whole saved under ``name``."""
+    if _bytes(text) <= most:
+        return text
+    return clip(text, most, _spill(replace(ctx, call_id=name), text), _reads(ctx), most)
 
 
 def _reads(ctx: ToolContext | None) -> bool:
