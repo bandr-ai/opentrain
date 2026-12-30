@@ -4,8 +4,8 @@ import type { ModelRow } from "../api";
 import { store, stored } from "../App";
 import { type Logo, maker, modelLogo, providerLogo } from "./providerLogos";
 
-// The model menu: a rail of where models run (Favourites, Claude Code, Codex, Cursor…) and that place's models,
-// each with its maker's logo and its full name; search runs across all of them.
+// The model menu: a rail of where models run (Favourites, Claude Code, Codex, Cursor, Antigravity…) and that
+// place's models, each with its maker's logo and its full name; search runs across all of them.
 
 type ModelChoice = {
   value: string; label: string; provider?: string; context?: number; inp?: number; out?: number;
@@ -13,9 +13,9 @@ type ModelChoice = {
 };
 export type ModelGroup = { id: string; label: string; options: ModelChoice[] };
 
-const ORDER = ["claude-code", "codex", "cursor", "anthropic", "openai", "fireworks", "openrouter", "together", "groq", "ollama", "lmstudio", "vllm"];
+const ORDER = ["claude-code", "codex", "cursor", "antigravity", "anthropic", "openai", "fireworks", "openrouter", "together", "groq", "ollama", "lmstudio", "vllm"];
 const SHORT: Record<string, string> = {
-  "claude-code": "Claude Code", codex: "Codex", cursor: "Cursor", anthropic: "Anthropic", openai: "OpenAI",
+  "claude-code": "Claude Code", codex: "Codex", cursor: "Cursor", antigravity: "Antigravity", anthropic: "Anthropic", openai: "OpenAI",
   fireworks: "Fireworks", openrouter: "OpenRouter", together: "Together", groq: "Groq",
   ollama: "Ollama", lmstudio: "LM Studio", vllm: "vLLM",
 };
