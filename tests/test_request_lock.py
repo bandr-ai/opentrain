@@ -31,7 +31,7 @@ def _chat(tmp_path, agent="recipe"):
 
     p = Project(tmp_path)
     sid = p.store.create("session", {"title": "run"})["id"]
-    return types.SimpleNamespace(project=p, session_id=sid, agent=types.SimpleNamespace(name=agent))
+    return types.SimpleNamespace(project=p, session_id=sid, result_bytes=None, agent=types.SimpleNamespace(name=agent))
 
 
 def _said(ctx, words, role="user"):
