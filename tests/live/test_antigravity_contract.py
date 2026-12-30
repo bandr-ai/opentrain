@@ -31,6 +31,16 @@ def _newest(req):
     return [p for c in said[last + 1:] for p in c["parts"]]
 
 
+def _refused(schema, at):
+    """What Google's own API answers 400 to in a tool's arguments (seen with a real login, agy 1.6.6)."""
+    if str(schema.get("type")).lower() == "array" and "items" not in schema:
+        return f"{at}.items: missing field."
+    if "" in schema.get("enum", ()):
+        return f"{at}.enum: cannot be empty"
+    inner = [(k, v) for k, v in schema.get("properties", {}).items()] + [("items", schema.get("items") or {})]
+    return next((r for k, v in inner if (r := v and _refused(v, f"{at}.{k}"))), None)
+
+
 class _Gemini(BaseHTTPRequestHandler):
     """The Gemini API: the newest message's ``CALL:<tool>:<json>`` is called, ``SLOW`` answers half and waits, ``HTTP``
     is refused."""
@@ -56,6 +66,10 @@ class _Gemini(BaseHTTPRequestHandler):
         if "streamGenerateContent" not in self.path:
             return self._json(200, {"totalTokens": 1})
         self.seen.append(req)
+        for t in req.get("tools", []):
+            for f in t.get("functionDeclarations") or t.get("function_declarations") or []:
+                if bad := _refused(f.get("parameters") or f.get("parametersJsonSchema") or {}, f["name"]):
+                    return self._json(400, {"error": {"code": 400, "message": bad, "status": "INVALID_ARGUMENT"}})
         parts = _newest(req)
         text = "".join(p.get("text", "") for p in parts)
         call = re.search(r"CALL:(\w+):(\{.*\})", text)

@@ -264,16 +264,31 @@ step(1, "agent_response", "ACTIVE", text_delta="Hel")
 step(1, "agent_response", text_delta="lo", usage=one)
 step(2, "tool", tool_name="mcp_opentrain_status")
 step(3, "agent_response", text_delta="again", usage={**one, "input_tokens": 700})
+step(4, "checkpoint", usage={"input_tokens": 9000, "output_tokens": 100})
 n = 2 if "--conversation" in sys.argv else 1
-say("result", status="SUCCESS", usage={"input_tokens": 1300 * n, "output_tokens": 50 * n, "cache_read_tokens": 800 * n})""")
+say("result", status="SUCCESS", usage={"input_tokens": 10300 * n, "output_tokens": 150 * n, "cache_read_tokens": 800 * n})""")
     post, turns, c, sid = _agy_chat(live, tmp_path)
     for _ in range(2):
         msg = post("prompt", {"text": "hi"})
-        assert msg["tokens"] == {"input": 1300, "output": 50, "cache_read": 800, "requests": 2}
+        assert msg["tokens"] == {"input": 10300, "output": 150, "cache_read": 800, "requests": 3}  # a compaction's call too
         assert [p["text"] for p in msg["parts"]] == ["Hello", "again"] and msg["billing"] == "subscription"
     s = c.get(f"/api/session/{sid}")
-    assert s["tokens"]["input"] == 2600 and s["context"]["used"] == 1100 and s["cost"] == 0
+    assert s["tokens"]["input"] == 20600 and s["context"]["used"] == 1100 and s["cost"] == 0
     assert "--conversation" in turns()[1]["argv"]
+
+
+def test_no_tool_has_arguments_google_refuses():
+    """One such tool, a person's own too, and every request of the chat is a 400."""
+    from opentrain.kernel.bridge import within
+
+    own = {"name": "own", "description": "", "group": "mcp", "schema": {"type": "object", "properties": {
+        "enum": {"type": "array"}, "size": {"type": "string", "enum": ["", "big"]}, "none": {"type": "string", "enum": [""]},
+        "deep": {"type": "array", "items": {"type": "object", "properties": {"x": {"type": "array"}}}}}}}
+    got = within([own], 60_000)[0][0]["schema"]["properties"]
+    assert got == {"enum": {"type": "array", "items": {}}, "size": {"type": "string", "enum": ["big"]},
+                   "none": {"type": "string"},
+                   "deep": {"type": "array", "items": {"type": "object", "properties": {"x": {"type": "array", "items": {}}}}}}
+    assert "items" not in own["schema"]["properties"]["enum"]
 
 
 def test_antigravity_is_told_what_was_switched_and_never_its_instructions_again(live, tmp_path, monkeypatch):

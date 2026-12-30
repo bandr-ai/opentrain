@@ -8,7 +8,8 @@ says so here.
 
 ### Gemini, through Antigravity
 - The agent runs on Google's Antigravity command-line agent, under your own Google login: install it, run `agy login`,
-  then pick Gemini 4 Neon, Helium, Hydrogen or Carbon in a chat, with an effort level.
+  then pick Gemini 4 Neon, Helium, Hydrogen or Carbon in a chat, with an effort level. It has
+  little room for tools: most of those from your own MCP servers may be left out, and the agent says which.
 
 ### Windows
 - `opentrain web` starts on Windows, and `stop` and `restart` work there.

@@ -220,7 +220,8 @@ class AntigravityProvider(ClaudeCodeProvider):
         runner.cli_started(turn, proc, self.id, saves=True)
         finish, error = "stop", None
         read = reported = gone = False  # the model answered; the turn ended by itself; the chat it resumed is not there
-        steps: dict[Any, dict[str, Any]] = {}  # what each model call used
+        steps: dict[Any, dict[str, Any]] = {}  # what each model call used, a compaction's too
+        size: dict[str, Any] = {}  # what the last call that answered used: how full the chat is
         failed: set[Any] = set()
         try:
             assert proc.stdin is not None and proc.stdout is not None
@@ -242,11 +243,12 @@ class AntigravityProvider(ClaudeCodeProvider):
                     step = ev.get("step_update") or {}
                     kind, n = step.get("step_type"), step.get("step_index")
                     read = read or kind in ("agent_response", "tool")
+                    if step.get("usage"):
+                        steps[n] = step["usage"]
                     if kind == "agent_response":
+                        size = step.get("usage") or size
                         if step.get("text_delta"):
                             runner._text(turn, step["text_delta"])
-                        if step.get("usage"):
-                            steps[n] = step["usage"]
                         if step.get("state") == "DONE":
                             runner._flush(turn)
                     elif kind == "error_message" and n not in failed:  # it says no more than that
@@ -283,8 +285,7 @@ class AntigravityProvider(ClaudeCodeProvider):
                                                        "cache_read": usage.cache_read, "requests": usage.requests},
                                             "time": {"completed": runner_now()}})
         runner._account(sid, msg["id"], usage, 0.0)
-        if steps:
-            last = list(steps.values())[-1]
+        if size:
             model = cached_model(self.id, self.model)
-            runner.context_used(sid, int(last.get("input_tokens") or 0) + int(last.get("cache_read_tokens") or 0),
+            runner.context_used(sid, int(size.get("input_tokens") or 0) + int(size.get("cache_read_tokens") or 0),
                                 model.context if model else None)
