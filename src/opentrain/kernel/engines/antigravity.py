@@ -249,6 +249,7 @@ class AntigravityProvider(ClaudeCodeProvider):
                     if kind == "agent_response":
                         size = step.get("usage") or size
                         if step.get("text_delta"):
+                            retried = False  # it answers again: the next failure is news
                             runner._text(turn, step["text_delta"])
                         if step.get("state") == "DONE":
                             runner._flush(turn)

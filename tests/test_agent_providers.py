@@ -340,10 +340,11 @@ if "--conversation" in sys.argv:
 
 def test_antigravity_says_when_a_model_call_failed_and_is_tried_again(live, tmp_path, monkeypatch):
     _agy(tmp_path, monkeypatch, """step(1, "error_message"); step(2, "error_message")
+step(3, "agent_response", text_delta="on it"); step(4, "error_message"); step(5, "error_message")
 say("result", status="ERROR", error="quota used up"); sys.exit(3)""")
     msg = _agy_chat(live, tmp_path)[0]("prompt", {"text": "hi"})
     assert msg["finish"] == "error" and msg["error"] == "quota used up"
-    assert "".join(p["text"] for p in msg["parts"] if p["type"] == "reasoning").count("tries again") == 1
+    assert "".join(p["text"] for p in msg["parts"] if p["type"] == "reasoning").count("tries again") == 2  # one a run of tries
 
 
 def test_a_message_longer_than_antigravity_takes_keeps_its_end(live, tmp_path, monkeypatch):
