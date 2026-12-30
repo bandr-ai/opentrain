@@ -11,8 +11,8 @@ A job is placed by what the records show, never by its title:
   full run after that step's smoke run, is the next update of an RL run, or runs inside a job (a ladder) of it.
   Going on from a *finished* run's model opens a new run, which says what it came from (``parent``).
 * it does not train: it belongs to each run whose model, trainer job or output folder it names (as its model, in
-  its inputs, by its id in its command, or a file it read from the folder the run saved in, unless that file was
-  the run's own data). One job can score two runs' models: it belongs to both, and its cost is shared.
+  its inputs, by its id in its command, or by reading what the run is recorded as writing).
+  One job can score two runs' models: it belongs to both, and its cost is shared.
 * nothing ties it to a run: it is the chat's other work, and is listed as that.
 
 Every link keeps its reason (``why``). A job's links are written on it when it ends (``stamp``, ``job["run_links"]``),
@@ -159,15 +159,7 @@ def group(jobs: list[dict[str, Any]], versions: list[dict[str, Any]] | None = No
     ids: dict[str, str] = {}     # the id of a training job -> its run
     wrote: dict[str, str] = {}   # a file -> the run whose training wrote it last
     folders: dict[str, str] = {}  # a folder -> the run whose training saved in it last
-    given: set[str] = set()      # what trainings read that no run had made: data, also when it is in a run's folder
     other: list[str] = []
-
-    def maker(p: str) -> tuple[str, str] | None:
-        """The run a file came from, with what shows it."""
-        if hit := wrote.get(p) or names.get(p) or next((ids[x] for x in Path(p).parts if x in ids), None):
-            return hit, f"reads {Path(p).name}, which this run wrote"
-        held = None if p in given else max((f for f in folders if _inside(p, f)), key=len, default=None)
-        return (folders[held], f"reads {Path(p).name}, from the folder this run saved in") if held else None
 
     def add(run: str, j: dict[str, Any], why: str, parent: str | None = None) -> None:
         r = runs.setdefault(run, {"id": run, "parent": None, "jobs": []})
@@ -175,7 +167,6 @@ def group(jobs: list[dict[str, Any]], versions: list[dict[str, Any]] | None = No
             r["parent"] = r["parent"] or parent
         r["jobs"].append({"id": j["id"], "trains": trains(j), "why": why})
         if trains(j):
-            given.update(p for p in _read(j) if not maker(p))  # before its own files and folder are known
             names.update(dict.fromkeys(names_of(j, versions), run))
             ids.update(dict.fromkeys(_ids(j), run))
             wrote.update(dict.fromkeys(_wrote(j), run))
@@ -207,8 +198,12 @@ def group(jobs: list[dict[str, Any]], versions: list[dict[str, Any]] | None = No
             if m in names:
                 out.setdefault(names[m], f"works on {m}")
         for p in _read(j):
-            if hit := maker(p):
-                out.setdefault(*hit)
+            hit = wrote.get(p) or names.get(p) or next((ids[x] for x in Path(p).parts if x in ids), None)
+            if not hit and (held := max((f for f in folders if _inside(p, f)), key=len, default=None)):
+                # a folder, where the run saved or inside it (an adapter's): the run's when it wrote a file there
+                hit = next((run for w, run in wrote.items() if run == folders[held] and _inside(w, p)), None)
+            if hit:
+                out.setdefault(hit, f"reads {Path(p).name}, which this run wrote")
         # a command is free text: only an id in it is a record of a run. A model's name there ("v1") may be anything
         for t in sorted({t.strip(".") for t in TOKEN.findall(str(j.get("command") or ""))} & set(ids)):
             out.setdefault(ids[t], f"its command uses {t}")
