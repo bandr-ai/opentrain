@@ -63,3 +63,22 @@ def test_set_value_keeps_comments(tmp_path):
 def test_datasources(live):
     ids = [d["id"] for d in live.client(live.proj).get("/api/datasource")]
     assert ids[0] == "claude-code" and "codex" in ids
+
+
+def test_every_agent_cli_is_listed_with_what_to_do_next(monkeypatch):
+    from dataclasses import replace
+
+    from opentrain.kernel import integrations
+    from opentrain.kernel.engines.agents import AGENTS
+
+    for i, (exe, how) in {"claude-code": ("/bin/claude", None), "codex": (None, None), "cursor": ("/bin/c", None),
+                          "antigravity": ("/bin/agy", "antigravity login")}.items():
+        monkeypatch.setitem(AGENTS, i, replace(AGENTS[i], binary=lambda exe=exe: exe,
+                                               signed_in=AGENTS[i].signed_in and (lambda how=how: how)))
+    rows = {r["id"]: r for r in integrations.listing()}
+    assert list(rows)[:4] == ["claude-code", "codex", "cursor", "antigravity"]
+    assert all(rows[i]["group"] == "agent" and rows[i]["what"] and rows[i]["url"] for i in AGENTS)
+    assert (rows["claude-code"]["via"], rows["claude-code"]["how"]) == ("/bin/claude", None)
+    assert "not installed" in rows["codex"]["how"] and "cursor-agent login" in rows["cursor"]["how"]
+    assert rows["antigravity"]["connected"] and rows["antigravity"]["via"] == "signed in with antigravity login"
+    assert rows["antigravity"]["name"] == "Antigravity" and not rows["cursor"]["connected"]

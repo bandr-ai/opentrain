@@ -14,6 +14,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib import import_module
 from typing import Any
 
 from opentrain.kernel.llm import Model
@@ -35,6 +36,7 @@ class AgentSpec:
     login: str = ""  # said when it is installed but not signed in
     list_models: Callable[[str], list[Model]] | None = None  # given the binary path
     default_rank: int = 0  # order in default_model() (lower first)
+    url: str = ""  # where it is from
 
     def connected(self) -> tuple[bool, str]:
         exe = self.binary()
@@ -132,65 +134,31 @@ def _claude_binary() -> str | None:
     return shutil.which("claude")
 
 
-def _make_claude(model: str) -> Any:
-    from opentrain.kernel.engines.claude_code import ClaudeCodeProvider
-
-    return ClaudeCodeProvider(model)
-
-
-def _make_codex(model: str) -> Any:
-    from opentrain.kernel.engines.codex import CodexProvider
-
-    return CodexProvider(model)
-
-
-def _codex_binary() -> str | None:
-    from opentrain.kernel.engines.codex import codex_path
-
-    return codex_path()
-
-
-def _codex_signed_in() -> str | None:
-    from opentrain.kernel.engines.codex import signed_in
-
-    return signed_in()
-
-
-def _make_cursor(model: str) -> Any:
-    from opentrain.kernel.engines.cursor import CursorProvider
-
-    return CursorProvider(model)
-
-
-def _cursor_binary() -> str | None:
-    from opentrain.kernel.engines.cursor import cursor_path
-
-    return cursor_path()
-
-
-def _cursor_signed_in() -> str | None:
-    from opentrain.kernel.engines.cursor import signed_in
-
-    return signed_in()
-
-
-def _cursor_models(exe: str) -> list[Model]:
-    from opentrain.kernel.engines.cursor import cursor_models
-
-    return cursor_models(exe)
+def _of(engine: str, name: str) -> Callable[..., Any]:
+    """``name`` in an engine's module, which is imported when it is first called."""
+    return lambda *args: getattr(import_module(f"opentrain.kernel.engines.{engine}"), name)(*args)
 
 
 AGENTS: dict[str, AgentSpec] = {s.id: s for s in [
-    AgentSpec("claude-code", "Claude Code (your own login)", _claude_binary, _make_claude, _static("claude-code"),
-              install="Claude Code is not installed: https://claude.com/claude-code", default_rank=1),
-    AgentSpec("codex", "Codex (your own ChatGPT login)", _codex_binary, _make_codex, _static("codex"),
-              signed_in=_codex_signed_in,
+    AgentSpec("claude-code", "Claude Code (your own login)", _claude_binary, _of("claude_code", "ClaudeCodeProvider"),
+              _static("claude-code"), default_rank=1, url="https://claude.com/claude-code",
+              install="Claude Code is not installed: https://claude.com/claude-code, then run `claude` once to sign in"),
+    AgentSpec("codex", "Codex (your own ChatGPT login)", _of("codex", "codex_path"), _of("codex", "CodexProvider"),
+              _static("codex"), signed_in=_of("codex", "signed_in"),
               install="Codex is not installed: npm i -g @openai/codex, then codex login",
               login="Codex is not signed in: run `codex login` (ChatGPT or an API key)",
-              list_models=codex_models, default_rank=2),
-    AgentSpec("cursor", "Cursor (your own login)", _cursor_binary, _make_cursor, _static("cursor"),
-              signed_in=_cursor_signed_in,
+              list_models=codex_models, default_rank=2, url="https://developers.openai.com/codex"),
+    AgentSpec("cursor", "Cursor (your own login)", _of("cursor", "cursor_path"), _of("cursor", "CursorProvider"),
+              _static("cursor"), signed_in=_of("cursor", "signed_in"),
               install="Cursor is not installed: curl https://cursor.com/install -fsS | bash, then cursor-agent login",
               login="Cursor is not signed in: run `cursor-agent login` (or set CURSOR_API_KEY)",
-              list_models=_cursor_models, default_rank=3),
+              list_models=_of("cursor", "cursor_models"), default_rank=3, url="https://cursor.com/cli"),
+    AgentSpec("antigravity", "Antigravity (your own Google login)", _of("antigravity", "agy_path"),
+              _of("antigravity", "AntigravityProvider"), _static("antigravity"),
+              signed_in=_of("antigravity", "signed_in"),
+              install="Antigravity is not installed: curl -fsSL https://antigravity.google/cli/install.sh | bash, "
+                      "then agy login",
+              login="Antigravity is not signed in: run `agy login`",
+              list_models=_of("antigravity", "antigravity_models"), default_rank=4,
+              url="https://antigravity.google"),
 ]}

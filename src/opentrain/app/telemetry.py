@@ -73,8 +73,8 @@ MAX_QUEUE = 500
 VERBS = frozenset({"run", "serve", "web", "mcp", "login", "traces", "report", "pair", "stop", "restart", "export",
                    "model", "telemetry", "gpus", "frameworks", "evals", "migrate", "capture", "none"})
 """The CLI's commands (``app.commands.top.parser``; a test keeps them in step)."""
-PROVIDERS = frozenset({"anthropic", "claude-code", "codex", "cursor", "openai", "openrouter", "together", "groq", "fireworks",
-                       "ollama", "lmstudio", "vllm", "scripted", "custom"})
+PROVIDERS = frozenset({"anthropic", "claude-code", "codex", "cursor", "antigravity", "openai", "openrouter", "together", "groq",
+                       "fireworks", "ollama", "lmstudio", "vllm", "scripted", "custom"})
 AGENTS = frozenset({p.stem for p in (Path(__file__).parent.parent / "agents").glob("*.md")}
                    | {"outside", "system", "other"})
 """OpenTrain's own agents (``agents/*.md``), Claude Code through ``opentrain mcp`` (outside), and the harness."""

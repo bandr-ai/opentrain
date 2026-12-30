@@ -281,10 +281,10 @@ def shell_cli(tmp_path, monkeypatch):
     group apart (as Codex 2026-12 starts its shell). Its later turns end at once. Returns the files they write."""
     import sys
 
-    from opentrain.kernel.engines import codex, cursor
+    from opentrain.kernel.engines import antigravity, codex, cursor
 
     files = [tmp_path / "same", tmp_path / "apart"]
-    for name in ("claude", "codex", "cursor-agent"):
+    for name in ("claude", "codex", "cursor-agent", "agy"):
         exe = tmp_path / "bin" / name
         exe.parent.mkdir(exist_ok=True)
         exe.write_text(f"""#!{sys.executable}
@@ -302,11 +302,13 @@ if not os.path.exists({str(tmp_path / 'began')!r}):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(codex, "codex_path", lambda: str(tmp_path / "bin" / "codex"))
     monkeypatch.setattr(cursor, "cursor_path", lambda: str(tmp_path / "bin" / "cursor-agent"))
+    monkeypatch.setattr(antigravity, "agy_path", lambda: str(tmp_path / "bin" / "agy"))
+    monkeypatch.setattr(antigravity, "signed_in", lambda: "antigravity login")
     monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
     return tmp_path / "began", files
 
 
-@pytest.mark.parametrize("model", ["claude-code/default", "codex/gpt-x", "cursor/x"])
+@pytest.mark.parametrize("model", ["claude-code/default", "codex/gpt-x", "cursor/x", "antigravity/x"])
 @pytest.mark.parametrize("end", ["stop", "force"])
 def test_stop_and_force_end_the_commands_an_agent_cli_runs_itself(live, shell_cli, model, end):
     began, files = shell_cli
@@ -410,21 +412,23 @@ def test_a_restart_tells_the_agent_what_became_of_a_command_left_running(live, h
     assert sum("server restarted" in t and "No result will come" in t for t in told) == 1
 
 
-@pytest.mark.parametrize("model, answers", [("claude-code/default", "claude"), ("codex/gpt-x", "codex"), ("cursor/x", "cursor")])
+@pytest.mark.parametrize("model, answers", [("claude-code/default", "claude"), ("codex/gpt-x", "codex"), ("cursor/x", "cursor"),
+                                            ("antigravity/x", "agy")])
 def test_what_a_cli_was_cut_before_reading_is_sent_again(live, tmp_path, monkeypatch, model, answers):
     """A command's result starts a turn, and a message lands while its CLI is still starting: the CLI is replaced and
     had not read the result yet."""
     import sys
 
-    from opentrain.kernel.engines import codex, cursor
+    from opentrain.kernel.engines import antigravity, codex, cursor
 
     log, exe = tmp_path / "prompts", tmp_path / "bin" / {"cursor": "cursor-agent"}.get(answers, answers)
     exe.parent.mkdir()
     exe.write_text(f"""#!{sys.executable}
 import json, sys, time
-print(json.dumps({{"type": "system", "subtype": "init", "session_id": "s1"}}), flush=True)
-with open({str(log)!r}, "a") as f: f.write(json.dumps(sys.argv) + "\\n")
-if "BETA" not in str(sys.argv): time.sleep(60)
+print(json.dumps({{"type": "system", "subtype": "init", "session_id": "s1", "event": "init", "conversation_id": "s1"}}), flush=True)
+said = sys.argv + [sys.stdin.readline() if "--input-format" in sys.argv else ""]
+with open({str(log)!r}, "a") as f: f.write(json.dumps(said) + "\\n")
+if "BETA" not in str(said): time.sleep(60)
 """)
     exe.chmod(0o755)
     monkeypatch.setenv("PATH", str(exe.parent), prepend=":")
@@ -433,6 +437,8 @@ if "BETA" not in str(sys.argv): time.sleep(60)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(codex, "codex_path", lambda: str(exe))
     monkeypatch.setattr(cursor, "cursor_path", lambda: str(exe))
+    monkeypatch.setattr(antigravity, "agy_path", lambda: str(exe))
+    monkeypatch.setattr(antigravity, "signed_in", lambda: "antigravity login")
     monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
     chat = _Chat(live, model)
 
@@ -514,6 +520,7 @@ while True: time.sleep(1)
 _SAVES = """#!{python}
 import json, os, pathlib, signal, sqlite3, sys, time
 name, home, saved = {name!r}, pathlib.Path({home!r}), {saved}
+if name == "antigravity": sys.argv.append(json.loads(sys.stdin.readline())["message"]["content"])
 with open({log!r}, "a") as f: f.write(json.dumps(sys.argv) + "\\n")
 def save(prompt):
     if name == "cursor":
@@ -528,6 +535,10 @@ def save(prompt):
         f = home / "projects" / "p" / (sid + ".jsonl")
         row = {{"type": "user", "message": {{"role": "user", "content": prompt}}}}
         other = {{"type": "queue-operation", "operation": "enqueue", "content": sys.argv[2]}}
+    elif name == "antigravity":
+        f = home / ".gemini/antigravity-cli/brain/s1/.system_generated/logs/transcript_full.jsonl"
+        row = {{"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": f"<USER_REQUEST>\\n{{prompt}}\\n</USER_REQUEST>"}}
+        other = {{"step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "a notice"}}
     else:
         f = home / "sessions" / "2026" / "12" / "26" / "rollout-2026-12-26T00-00-00-s1.jsonl"
         row = {{"type": "response_item", "payload": {{"type": "message", "role": "user",
@@ -538,12 +549,14 @@ def save(prompt):
 def say(**ev): print(json.dumps(ev), flush=True)
 say(type="system", subtype="init", session_id=sys.argv[-1] if "--session-id" in sys.argv else "s1")
 say(type="thread.started", thread_id="s1")
+say(event="init", conversation_id="s1")
 if "BETA" in str(sys.argv): sys.exit()
 save((sys.argv[2] if name == "claude" else sys.argv[-1]) if saved else None)
 if not saved:  # the model's first output, before the CLI saved the prompt
     say(type="stream_event", event={{}})
     say(type="thinking", subtype="delta", text="hm")
     say(type="item.completed", item={{"type": "reasoning", "text": "hm"}})
+    say(event="step_update", step_update={{"step_index": 1, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "hm"}})
 open({log!r} + ".up", "w").close()
 time.sleep(60)
 """
@@ -551,14 +564,14 @@ time.sleep(60)
 
 @pytest.mark.parametrize("how", [True, "force"])
 @pytest.mark.parametrize("saved", [True, False])
-@pytest.mark.parametrize("model", ["claude-code/default", "codex/gpt-x", "cursor/x"])
+@pytest.mark.parametrize("model", ["claude-code/default", "codex/gpt-x", "cursor/x", "antigravity/x"])
 def test_a_cli_cut_at_its_first_token_gets_a_message_again_only_if_it_had_not_saved_it(
         live, tmp_path, monkeypatch, model, saved, how):
     """Seen with the real CLIs and a first token after 3 s: Claude Code and Codex save the prompt before it, so sent
-    again it was there twice. Cursor saves it only some time after its first output: a chat cut there lost it."""
+    again it was there twice (Antigravity saves it before too). Cursor saves it only some time after its first output: a chat cut there lost it."""
     import sys
 
-    from opentrain.kernel.engines import codex, cursor
+    from opentrain.kernel.engines import antigravity, codex, cursor
 
     name = {"claude-code": "claude"}.get(model.split("/")[0], model.split("/")[0])
     log, home, exe = tmp_path / "prompts", tmp_path / "home", tmp_path / "bin" / name
@@ -568,11 +581,13 @@ def test_a_cli_cut_at_its_first_token_gets_a_message_again_only_if_it_had_not_sa
     exe.chmod(0o755)
     (home / "auth.json").write_text('{"auth_mode": "chatgpt"}')
     monkeypatch.setenv("PATH", str(exe.parent), prepend=":")
-    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "CURSOR_CONFIG_DIR"):
+    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "CURSOR_CONFIG_DIR", "HOME"):
         monkeypatch.setenv(var, str(home))
     monkeypatch.setenv("CURSOR_API_KEY", "x")
     monkeypatch.setattr(codex, "codex_path", lambda: str(exe))
     monkeypatch.setattr(cursor, "cursor_path", lambda: str(exe))
+    monkeypatch.setattr(antigravity, "agy_path", lambda: str(exe))
+    monkeypatch.setattr(antigravity, "signed_in", lambda: "antigravity login")
     monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
     chat = _Chat(live, model)
     chat.say("ALPHA")

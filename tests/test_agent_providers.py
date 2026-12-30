@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
 from opentrain.kernel import engines as providers
 from opentrain.kernel.engines import agents
 from opentrain.kernel.llm import Model
@@ -58,8 +62,6 @@ def test_providers_lists_codex_models_from_the_cli(monkeypatch):
 
 
 def test_get_explains_what_is_missing(monkeypatch):
-    import pytest
-
     monkeypatch.setitem(agents.AGENTS, "codex", agents.AgentSpec(
         "codex", "Codex", lambda: "/bin/codex", lambda m: None, lambda: [], signed_in=lambda: None,
         login="run codex login"))
@@ -142,6 +144,205 @@ def test_cursor_sign_in_uses_the_api_key_or_asks_the_cli(monkeypatch):
     cursor._login.clear()
     Out.stdout = "Not logged in"
     assert cursor.signed_in() is None
+
+
+# ---------------------------------------------------------------- Antigravity
+
+AGY_MODELS = """Fetching available models...
+gemini-4-neon-high\tGemini 4 Neon (High)
+gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)
+gemini-4-neon-low\tGemini 4 Neon (Low)
+gemini-4-carbon-medium        Gemini 4 Carbon (Medium)
+gemini-pro-orchestrator-neon  Orchestrator (Neon)
+gemini-pro-orchestrator       Orchestrator (Carbon)
+gemini-odd-high\tGemini Odd
+"""
+
+
+def test_antigravity_lists_a_model_once_with_its_levels():
+    from opentrain.kernel.engines.antigravity import parse_models
+
+    got = {m.id: m for m in parse_models(AGY_MODELS)}
+    assert list(got) == ["gemini-4-neon", "gemini-4-carbon", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator",
+                         "gemini-odd-high"]
+    neon = got["gemini-4-neon"]
+    assert neon.efforts == ("low", "high", "xhigh") and neon.name == "Antigravity · Gemini 4 Neon (your login)"
+    assert got["gemini-4-carbon"].efforts == ("medium",)
+    assert [(m.efforts, m.context) for i, m in got.items() if "orchestrator" in i] == [((), 0)] * 2
+    assert (neon.context, got["gemini-4-carbon"].context) == (512_000, 0)  # only what Google documents
+
+
+def _agy(tmp_path, monkeypatch, script):
+    """A stand-in for the Antigravity CLI, signed in, in a home of its own."""
+    import sys
+
+    from opentrain.kernel.engines import antigravity
+
+    exe = tmp_path / "agy"
+    exe.write_text(f"""#!{sys.executable}
+import json, os, sys, time
+if "login" in sys.argv: print("Signed in"); sys.exit()
+if "models" in sys.argv: print("gemini-4-neon-low\\tGemini 4 Neon (Low)\\ngemini-4-neon-high\\tGemini 4 Neon (High)"); sys.exit()
+prompt = json.loads(sys.stdin.readline())["message"]["content"]
+with open({str(tmp_path / 'turns')!r}, "a") as f: f.write(json.dumps({{"argv": sys.argv, "prompt": prompt, "cwd": os.getcwd()}}) + "\\n")
+def say(event, **body): print(json.dumps({{"event": event, "conversation_id": "c1", event: body}}), flush=True)
+def step(n, kind, state="DONE", **more): say("step_update", step_index=n, step_type=kind, state=state, **more)
+say("init")
+{script}
+""")
+    exe.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(antigravity, "agy_path", lambda: str(exe))
+    monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
+    antigravity._login.clear()
+    agents._live.clear()
+
+
+def _agy_chat(live, tmp_path, model="antigravity/default"):
+    """(say something and wait, the turns the stand-in had, the chat, its id)"""
+    import json
+
+    c = live.client(live.proj)
+    sid = c.post("/api/session", {"model": model, "agent": "train"})["id"]
+
+    def post(what, body):
+        c.post(f"/api/session/{sid}/{what}", body)
+        c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+        return c.get(f"/api/session/{sid}/message")[-1]
+
+    return post, lambda: [json.loads(x) for x in (tmp_path / "turns").read_text().splitlines()], c, sid
+
+
+OK = """step(1, "agent_response", usage={"input_tokens": 5}); say("result", status="SUCCESS")"""
+
+
+@pytest.mark.parametrize("out, code, adc, how", [
+    ("Signed in as a@b.c", 0, "", "antigravity login"), ("Signed in via Gemini API key (GEMINI_API_KEY).", 0, "", "api key"),
+    ("Signed in", 0, "true", "google cloud"), ("Error: not signed in", 1, "", None)])
+def test_antigravity_says_how_it_is_signed_in(monkeypatch, out, code, adc, how):
+    from types import SimpleNamespace
+
+    from opentrain.kernel.engines import antigravity
+
+    antigravity._login.clear()
+    monkeypatch.setenv("GEMINI_API_KEY", "k")  # alone it means nothing
+    monkeypatch.setenv("AGY_ADC_AUTH", adc)
+    monkeypatch.setattr(antigravity, "agy_path", lambda: "/bin/agy")
+    monkeypatch.setattr(antigravity.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=out, returncode=code))
+    assert antigravity.signed_in() == how
+    antigravity._login.clear()
+
+
+def test_antigravity_runs_in_a_private_workspace_with_no_password_in_its_agent(live, tmp_path, monkeypatch):
+    import subprocess
+
+    _agy(tmp_path, monkeypatch, OK)
+    seen = []
+    monkeypatch.setattr("opentrain.kernel.sandbox.wrap", lambda argv: seen.append(argv) or argv)
+    post, turns, c, sid = _agy_chat(live, tmp_path, "antigravity/gemini-4-neon")
+    c.patch(f"/api/session/{sid}", {"effort": "high"})
+    post("prompt", {"text": "/model is a word here"})
+    argv, cwd = turns()[0]["argv"], Path(turns()[0]["cwd"])
+    assert seen and "/model is a word here" in turns()[0]["prompt"] and "--disable-slash-commands" in argv
+    assert argv[argv.index("--model") + 1] == "gemini-4-neon" and argv[argv.index("--effort") + 1] == "high"
+    assert "--conversation" not in argv and live.proj not in (cwd, *cwd.parents)
+    agent, launcher = cwd / ".agents" / "agents" / "opentrain.md", cwd / "opentrain-tools"
+    text = agent.read_text()
+    assert live.url not in text and "PASSWORD" not in text and str(launcher) in text and "You are OpenTrain" in text
+    assert "excludeDefaultComponents: true" in text and '"timeoutSeconds": -1' in text
+    assert launcher.stat().st_mode & 0o777 == 0o700 and live.url in launcher.read_text()
+    listed = subprocess.run([str(launcher)], input='{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n', capture_output=True,
+                            text=True, timeout=30, cwd="/")
+    assert '"name": "run"' in listed.stdout  # it reaches the server by itself, from anywhere
+
+
+def test_antigravity_counts_a_turns_own_tokens(live, tmp_path, monkeypatch):
+    """Its result event has the running total of the conversation."""
+    _agy(tmp_path, monkeypatch, """
+one = {"input_tokens": 600, "output_tokens": 25, "cache_read_tokens": 400}
+step(1, "agent_response", "ACTIVE", text_delta="Hel")
+step(1, "agent_response", text_delta="lo", usage=one)
+step(2, "tool", tool_name="mcp_opentrain_status")
+step(3, "agent_response", text_delta="again", usage={**one, "input_tokens": 700})
+n = 2 if "--conversation" in sys.argv else 1
+say("result", status="SUCCESS", usage={"input_tokens": 1300 * n, "output_tokens": 50 * n, "cache_read_tokens": 800 * n})""")
+    post, turns, c, sid = _agy_chat(live, tmp_path)
+    for _ in range(2):
+        msg = post("prompt", {"text": "hi"})
+        assert msg["tokens"] == {"input": 1300, "output": 50, "cache_read": 800, "requests": 2}
+        assert [p["text"] for p in msg["parts"]] == ["Hello", "again"] and msg["billing"] == "subscription"
+    s = c.get(f"/api/session/{sid}")
+    assert s["tokens"]["input"] == 2600 and s["context"]["used"] == 1100 and s["cost"] == 0
+    assert "--conversation" in turns()[1]["argv"]
+
+
+def test_antigravity_is_told_what_was_switched_and_never_its_instructions_again(live, tmp_path, monkeypatch):
+    from opentrain.kernel import autonomy
+
+    _agy(tmp_path, monkeypatch, OK)
+    post, turns, _, _ = _agy_chat(live, tmp_path)
+    post("prompt", {"text": "one"})
+    assert turns()[0]["prompt"].startswith("one")  # the instructions are the agent's own
+    n = len(turns())
+    post("autonomous", {"on": True, "minutes": 300})
+    assert "The person gave this run 5 hours" in turns()[n]["prompt"] and turns()[n]["prompt"].startswith("# Autonomous")
+    n = len(turns())
+    post("prompt", {"text": "two"})
+    assert "The person gave this run 5 hours" in turns()[n]["prompt"]  # not in what a compaction keeps: said each time
+    post("autonomous", {"on": False})
+    n = len(turns())
+    post("prompt", {"text": "three"})
+    post("prompt", {"text": "four"})
+    assert turns()[n]["prompt"].startswith(autonomy.OFF) and turns()[-1]["prompt"].startswith("four")
+    assert not any("You are OpenTrain" in t["prompt"] for t in turns())
+
+
+def test_a_conversation_antigravity_lost_starts_again_with_what_it_had_heard(live, tmp_path, monkeypatch):
+    _agy(tmp_path, monkeypatch, f"""
+if "--conversation" in sys.argv:
+    say("result", status="ERROR", error='conversation "c1" not found'); sys.exit(1)
+{OK}""")
+    post, turns, _, _ = _agy_chat(live, tmp_path)
+    post("prompt", {"text": "one"})
+    assert "not found" in post("prompt", {"text": "two"})["error"]
+    assert post("prompt", {"text": "three"})["finish"] == "stop"
+    assert "--conversation" not in turns()[-1]["argv"] and all(w in turns()[-1]["prompt"] for w in ("one", "two", "three"))
+
+
+def test_antigravity_says_when_a_model_call_failed_and_is_tried_again(live, tmp_path, monkeypatch):
+    _agy(tmp_path, monkeypatch, """step(1, "error_message"); step(2, "error_message")
+say("result", status="ERROR", error="quota used up"); sys.exit(3)""")
+    msg = _agy_chat(live, tmp_path)[0]("prompt", {"text": "hi"})
+    assert msg["finish"] == "error" and msg["error"] == "quota used up"
+    assert "".join(p["text"] for p in msg["parts"] if p["type"] == "reasoning").count("tries again") == 2
+
+
+def test_a_message_longer_than_antigravity_takes_keeps_its_end(live, tmp_path, monkeypatch):
+    _agy(tmp_path, monkeypatch, OK)
+    post, turns, _, _ = _agy_chat(live, tmp_path)
+    post("prompt", {"text": "START " + "中" * 100_000 + " FINISH"})
+    said = turns()[0]["prompt"]
+    assert len(said.encode()) <= 180_000 and said.startswith("START") and " FINISH" in said and "[Now:" in said
+    assert " FINISH" in Path(said.split("exactly, at ")[1].split(" (")[0]).read_text()
+
+
+def test_tools_past_an_engines_room_lose_words_first_and_only_the_persons_own_are_left_out():
+    import json
+
+    from opentrain.kernel.bridge import within
+
+    def tool(called, group="general", **props):
+        return {"name": called, "description": "d", "group": group, "schema": {"type": "object", "properties": {
+            k: {"type": "string", "description": v} for k, v in props.items()}}}
+
+    specs = [tool("run", action="a", name="n" * 3000), tool("data", action="a", rows="r" * 300), tool("shell", command="c" * 500),
+             tool("theirs__big", "mcp", x="x" * 5000), tool("theirs__small", "mcp", x="x")]
+    assert within(specs, 20_000) == (specs, [])
+    some, left = within(specs, 7_000)
+    assert "nnn" not in json.dumps(some) and "rrr" in json.dumps(some) and left == []
+    few, left = within(specs, 1_500)
+    assert [t["name"] for t in few] == ["run", "data", "shell", "theirs__small"] and left == ["theirs__big"]
+    assert "ccc" in json.dumps(few)  # `shell` has no help to say it instead
 
 
 def test_cursor_is_told_when_autonomy_is_switched_and_a_turn_stopped_early_is_sent_again(live, tmp_path, monkeypatch):

@@ -2,8 +2,8 @@
 
 The agent quotes them, and a quote alone proves only that they said those words: "4B", picked on a card about the
 model's size, lifted the hold for the whole chat. So a model of its own reads the chat's record, never the agent's
-account of it, and says whether they decided that. When no model can be asked (Codex and Cursor answer only as the
-chat's agent) or its reply cannot be read, OpenTrain asks the person on a card of its own."""
+account of it, and says whether they decided that. When no model can be asked (Codex, Cursor and Antigravity answer
+only as the chat's agent) or its reply cannot be read, OpenTrain asks the person on a card of its own."""
 
 from __future__ import annotations
 

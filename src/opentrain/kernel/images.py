@@ -3,8 +3,8 @@
 An attached file is saved under the project's state folder (``attachments/``) and the message names its path.
 The agent opens a text file (a log, a trace, a CSV, code) with ``read``, and inspects any other kind (a PDF, a zip,
 a parquet file) with bash. ``read`` of an image returns the picture itself to an engine that can show one (Claude
-Code, Codex and Cursor through the MCP bridge, the Anthropic API natively) and a one-line description to any other.
-Tool parts keep only the path, never the bytes: the picture is read from disk each time a request carries it.
+Code, Codex, Cursor and Antigravity through the MCP bridge, the Anthropic API natively) and a one-line description to
+any other. Tool parts keep only the path, never the bytes: the picture is read from disk each time a request carries it.
 """
 
 from __future__ import annotations
