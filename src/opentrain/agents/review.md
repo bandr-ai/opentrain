@@ -48,6 +48,9 @@ There is no fixed list; these are the problems that have wasted real money:
   the brief measured from the step's own record beats a plan's wording, a file in the project, or another run.
 - **Nothing to learn.** The base model already passes most training rows (look for a recorded score on
   training rows or attempts on training tasks). Training on solved rows moves nothing: change the data.
+- **A low base score that measured nothing.** Near zero can be a model that cannot do it yet, or a run that did not
+  work: tool calls never parsed, answers cut or empty, rows never answered. Open some of the lowest rows, count how
+  many were answered and used their tools, and file those numbers beside the score before calling it room to learn.
 - **The grader or tests reward nothing.** The reference fails its own grader, an empty or stub answer passes,
   another row's answer passes, or coding tests are weak (a stub that defines the missing name may pass).
   Any score from it is noise, and a reward from it teaches the wrong thing.
