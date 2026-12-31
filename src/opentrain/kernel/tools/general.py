@@ -754,8 +754,8 @@ def tools() -> list[Tool]:
         Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/explain, data/find, data/tasks, "
              "train/post-train (the method for any training run; its reference files sit beside its SKILL.md).",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
-        Tool("subagent", "Hand a self-contained task to a subagent. It runs in its own session in the background and returns at once; its final report reaches you as "
-             "a reminder when it ends, so you can start several and keep working meanwhile. Pass session_id to "
+        Tool("subagent", "Hand a self-contained task to a subagent. It runs in its own session in the background "
+             "and returns at once; its final report reaches you as a reminder when it ends, so you can start several and keep working meanwhile. Pass session_id to "
              "follow up (a running one reads it at its next step). wait=true blocks until the report instead. It runs "
              "on this chat's model unless `model` names another connected one: that is how to run a task on Claude, "
              "Codex or any other model (never their CLI in the shell, which has none of OpenTrain's tools or records). "
