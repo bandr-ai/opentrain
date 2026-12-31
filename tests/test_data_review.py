@@ -405,6 +405,8 @@ def test_two_plans_set_at_once_start_one_review_and_a_filed_verdict_is_never_wri
     Datasets(p.state).add("qa", _rows(10))  # data to review
     started = []
     p.services["agents"] = SimpleNamespace(find=lambda name: SimpleNamespace(model=None))
+    p.services["agents"].get = p.services["agents"].find
+    p.services["runner"] = SimpleNamespace(resolve_model=lambda session, agent: "scripted/chat")
     p.services["jobs"] = SimpleNamespace(
         start_local=lambda *a, **k: (time.sleep(0.2), started.append(a))[1] or p.store.create(
             "job", {"session_id": sid, "kind": "subagent", "state": "running"}),
