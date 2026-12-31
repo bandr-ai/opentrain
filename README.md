@@ -29,7 +29,7 @@ On OpenTrain Bench Lite it beat Claude Code on all five tasks in our [write-up](
 
 </div>
 
-![OpenTrain teaching a small model to answer shop questions with SQL on a Mac: 6 of 80 right before, 80 of 80 after](https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/demo.webp)
+![OpenTrain planning a DeepSeek V4.1 Flash post-training run, then a run on a Mac: Qwen3.5-0.8B goes from 6 of 80 right to 80 of 80](https://raw.githubusercontent.com/bandr-ai/opentrain/main/docs/assets/demo.webp)
 
 Post-training turns an open model into *your* model. It normally takes a team: someone to read the papers, someone
 to build the data, someone to run the GPUs, someone to say whether it really got better. OpenTrain does all of it.
