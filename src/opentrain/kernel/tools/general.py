@@ -545,7 +545,7 @@ def _follow(ctx: ToolContext, child: dict[str, Any], agent: str, description: st
     ``send(text)``, which prompts the subagent once the job exists (so a job that cannot start sends nothing)."""
     import threading
 
-    from opentrain.kernel.helpers import ran_on
+    from opentrain.kernel.helpers import note_ran, ran_on
     from opentrain.kernel.jobs import JobCancelled
 
     project, runner, sid = ctx.project, ctx.project.services["runner"], child["id"]
@@ -573,7 +573,7 @@ def _follow(ctx: ToolContext, child: dict[str, Any], agent: str, description: st
                     job.log(did)
                     job.progress(detail=did[:120])
             time.sleep(1.0)
-        project.store.update("job", job.job_id, {"runs_on": ran_on(project, child)})
+        note_ran(project, job.job_id, child)
         return _report(project, sid)
 
     job = project.services["jobs"].start_local(ctx.session_id, "subagent", description or f"subagent {agent}",

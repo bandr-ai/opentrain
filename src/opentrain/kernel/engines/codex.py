@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -110,17 +111,20 @@ class CodexProvider(ClaudeCodeProvider):
         if f is None:
             return None
         ran = None
-        with f.open("rb") as fh:
-            fh.seek(since)
-            for line in fh:
-                if b'"turn_context"' not in line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except ValueError:  # cut while it was written
-                    continue
-                if entry.get("type") == "turn_context":
-                    ran = (entry.get("payload") or {}).get("model") or ran
+        try:
+            with f.open("rb") as fh:
+                fh.seek(since)
+                for line in fh:
+                    if b'"turn_context"' not in line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:  # cut while it was written
+                        continue
+                    said = entry.get("payload") if entry.get("type") == "turn_context" else None
+                    ran = (said.get("model") if isinstance(said, dict) else None) or ran
+        except OSError as exc:  # only a label: the turn itself went well
+            logging.getLogger("opentrain.codex").warning("could not read the model of Codex's turn: %s", exc)
         return ran
 
     async def run_turn(self, runner: Runner, turn: Turn, agent: Any, ref: str) -> None:

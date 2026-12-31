@@ -15,9 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
-import textwrap
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -32,7 +30,7 @@ LISTED = 12
 
 def connected(ref: str = "") -> str:
     """The models that can run here, a line per provider, the ones most like ``ref`` first; only its provider's when
-    that one is connected. Without ``ref``, a provider with more than ``LISTED`` is its count."""
+    that one is connected. Without ``ref``, a provider with more than ``LISTED`` names one of each family."""
     from difflib import SequenceMatcher
 
     from opentrain.kernel.engines import providers
@@ -43,7 +41,11 @@ def connected(ref: str = "") -> str:
     for p in here:
         refs = [m.ref for m in p.models if m.id != "default"] or [m.ref for m in p.models]
         if len(refs) > LISTED and not ref:
-            lines.append(f"- {p.name}: {len(refs)} models, as {p.id}/<model>; a wrong name is answered with the closest")
+            families: dict[str, str] = {}
+            for r in refs:
+                families.setdefault(re.split(r"[-\d]", r.partition("/")[2])[0], r)
+            lines.append(f"- {p.name}: {len(refs)} models, such as {', '.join([*families.values()][:LISTED])}; a wrong name is "
+                         "answered with the closest")
             continue
         if len(refs) > LISTED:
             refs.sort(key=lambda r: -SequenceMatcher(None, ref, r).ratio())
@@ -52,37 +54,34 @@ def connected(ref: str = "") -> str:
     return "\n".join(lines) or "- none"
 
 
-FRESH = 600.0
-"""Seconds a list of the connected models is used before it is read again."""
-RETRY = 60.0
-"""Seconds before a list that could not be read is tried again."""
-
-
 class Listing:
-    """The connected models, read on a thread of its own: a CLI takes seconds to list its models (Antigravity 7,
-    Cursor 3) and nothing waits for that."""
+    """The connected models, read on a thread of its own: a CLI takes seconds to list its models the first time
+    (Antigravity 7, Cursor 3) and nothing waits for that. After it they are cached (``engines.agents``), and a read is
+    a millisecond, so each look reads again: a provider connected a moment ago is there."""
+
+    WAIT = 0.05
+    """Seconds a look waits for its read."""
 
     def __init__(self, read: Callable[[], str] = connected):
         self.read = read
         self.text = ""
-        self._due = 0.0
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
 
     def get(self) -> str:
-        """What was last read ("" before the first), at once; an old one is read again behind it."""
+        """The models now, or what was last read ("" before the first) when a CLI is slow to say."""
         with self._lock:
-            if time.monotonic() >= self._due and not (self._thread and self._thread.is_alive()):
+            if not (self._thread and self._thread.is_alive()):
                 self._thread = threading.Thread(target=self._refresh, name="connected-models", daemon=True)
                 self._thread.start()
+            thread = self._thread
+        thread.join(self.WAIT)
         return self.text
 
     def _refresh(self) -> None:
         try:
             self.text = self.read()
-            self._due = time.monotonic() + FRESH
         except Exception:  # noqa: BLE001 - the last list stands
-            self._due = time.monotonic() + RETRY
             log.warning("could not list the connected models", exc_info=True)
 
 
@@ -106,26 +105,41 @@ def offer(project: Any, sid: str | None, agent: Any, tools: list[Tool]) -> list[
             if t.name == "subagent" else t for t in tools]
 
 
+_KEEPING = threading.Lock()
+
+
 def _names(project: Any, session: dict[str, Any], taken: int) -> str:
     """The names, the same for the life of the chat: another text would lose its prompt cache. Until the models were
     listed once, the subagents alone, and nothing is kept."""
-    models = LISTING.get()
     if kept := session.get("subagent_names"):
         return kept
-    agents = project.services["agents"].subagents()
+    models = LISTING.get()
+    models = f"\n\nModels for `model`:\n{models}" if models else ""
+    agents, room = project.services["agents"].subagents(), DESCRIPTION_MAX - taken
     for width in (160, 80, 0):  # characters said of each subagent: fewer when many were added
-        text = _subagents(agents, width) + (f"\n\nModels for `model`:\n{models}" if models else "")
-        if taken + len(text) <= DESCRIPTION_MAX:
+        said = _subagents(agents, width)
+        if len(said) + len(models) <= room:
             break
-    if models:
+    models = _cut(models, max(room - len(said), room // 2))  # still too long: each keeps half
+    text = _cut(said, room - len(models)) + models
+    if not models:
+        return text
+    with _KEEPING:  # two first looks at once: the chat keeps one text
+        if kept := project.session(session["id"]).get("subagent_names"):
+            return kept
         project.store.update("session", session["id"], {"subagent_names": text})
     return text
+
+
+def _cut(text: str, most: int) -> str:
+    """``text`` in at most ``most`` characters, cut between words where it has them."""
+    return text if len(text) <= most else (text[:most - 1].rsplit(" ", 1)[0] or text[:most - 1]).rstrip(" ,") + "…"
 
 
 def _subagents(agents: list[Any], width: int) -> str:
     def about(a: Any) -> str:
         first = re.split(r"(?<=[^.\s]{2})\. ", " ".join(str(a.description).split()), maxsplit=1)[0].rstrip(".")
-        return f": {textwrap.shorten(first, width, placeholder='…')}" if width else ""
+        return f": {_cut(first, width)}" if width else ""
 
     lines = [f"- {a.name}{about(a)}" for a in agents if a.name not in BY_VERBS]
     if verbs := [a.name for a in agents if a.name in BY_VERBS]:
@@ -172,6 +186,14 @@ def ran_on(project: Any, session: dict[str, Any]) -> str:
     said = next((m["ran_model"] for m in reversed(project.store.find("message", session_id=session["id"]))
                  if m.get("ran_model") and m.get("model") == ref), "default")
     return f"{ref.partition('/')[0]}/{said}"
+
+
+def note_ran(project: Any, job_id: str, session: dict[str, Any]) -> None:
+    """Put ``ran_on`` on the helper's finished job. Only a label: failing to write it must not fail the job."""
+    try:
+        project.store.update("job", job_id, {"runs_on": ran_on(project, session)})
+    except Exception:  # noqa: BLE001
+        log.warning("could not note the model of run %s", job_id, exc_info=True)
 
 
 def pick(project: Any, parent_id: str, agent: Any, model: str = "", effort: str = "") -> dict[str, str]:

@@ -62,6 +62,33 @@ def _ended(live, sid):
 CHECK = {"agent": "check", "prompt": "check it", "wait": True}
 
 
+def test_a_label_that_cannot_be_written_does_not_fail_the_helper(live, claude, monkeypatch):
+    p = live.hub.project(live.proj)
+    real = p.store.update
+
+    def update(kind, oid, patch, **kw):
+        if kind == "job" and set(patch) == {"runs_on"}:
+            raise RuntimeError("database is locked")
+        return real(kind, oid, patch, **kw)
+
+    monkeypatch.setattr(p.store, "update", update)
+    c, sid, _ = _chat(live, ("subagent", {**CHECK, "wait": False, "model": "claude-code/default"}))
+    _ended(live, sid)
+    (job,) = [j for j in p.services["jobs"].list(sid) if j["kind"] == "subagent"]
+    assert job["state"] == "succeeded" and "checked it" in job["result"]
+    c.post(f"/api/session/{sid}/wait", {"timeout": 30})
+
+
+@pytest.mark.parametrize("record", ["directory", "odd line"])
+def test_a_codex_record_that_cannot_be_read_costs_only_the_name(tmp_path, monkeypatch, record):
+    from opentrain.kernel.engines.codex import CodexProvider
+
+    f = tmp_path / "rollout-x-th1.jsonl"
+    f.mkdir() if record == "directory" else f.write_text('{"type": "turn_context", "payload": "x"}\n')
+    monkeypatch.setattr(CodexProvider, "_record", lambda self, thread: f)
+    assert CodexProvider("default")._ran("th1", 0) is None
+
+
 def test_a_chat_on_one_model_runs_a_helper_on_another(live, claude):
     """2026-12-31: a chat on Gemini was asked for Claude Opus subagents and all nine ran on Gemini."""
     c, sid, (t,) = _chat(live, ("subagent", {**CHECK, "model": "claude-code/opus", "effort": "low"}))
@@ -302,41 +329,49 @@ def test_opening_the_app_lists_the_models(live, monkeypatch):
     _until(lambda: listing.text, "the models were not listed")
 
 
-def test_a_list_that_fails_keeps_the_last_and_is_not_asked_again_at_once(monkeypatch):
-    asked = []
+def test_a_list_that_fails_keeps_the_last(monkeypatch):
+    reads = iter(["- X: x/one", RuntimeError("offline"), "- X: x/two"])
 
     def read():
-        asked.append(1)
-        if len(asked) > 1:
-            raise RuntimeError("offline")
-        return "- X: x/one"
+        if isinstance(said := next(reads), Exception):
+            raise said
+        return said
 
     listing = helpers.Listing(read)
-    now = [1e6]
-    monkeypatch.setattr(helpers, "time", type("Clock", (), {"monotonic": staticmethod(lambda: now[0])}))
-
-    def look():
-        listing.get()
-        listing._thread.join(10)
-        return listing.text
-
-    assert [look(), look()] == ["- X: x/one"] * 2 and len(asked) == 1
-    now[0] += helpers.FRESH + 1
-    assert [look(), look(), look()] == ["- X: x/one"] * 3 and len(asked) == 2
-    now[0] += helpers.RETRY + 1
-    assert look() == "- X: x/one" and len(asked) == 3
+    listing.WAIT = 10
+    assert [listing.get() for _ in range(3)] == ["- X: x/one", "- X: x/one", "- X: x/two"]
 
 
-def test_a_long_list_is_a_count(monkeypatch):
+def test_a_provider_connected_after_the_app_opened_is_told(live, monkeypatch):
+    monkeypatch.setattr(cli, "AGENTS", {})
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    listing = _list(monkeypatch, helpers.connected)
+    listing.WAIT = 10
+    live.client(live.proj).get("/api/model")
+    assert listing.text and "openai/" not in listing.text
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    c, sid, _ = _chat(live)
+    assert "openai/gpt" in _offered(c, sid)
+
+
+def test_two_first_looks_keep_one_text(live, monkeypatch):
+    p = live.hub.project(live.proj)
+    session = p.create_session(model="scripted/chat")
+    _listed(monkeypatch, "- X: x/one")
+    p.store.update("session", session["id"], {"subagent_names": "the other look's"})  # after this one read the chat
+    assert helpers._names(p, session, 0) == "the other look's"
+
+
+def test_a_long_list_names_one_of_each_family(monkeypatch):
     from opentrain.kernel import engines
 
-    many = [Model("cursor", m, "") for m in ("default", *(f"m{i}" for i in range(99)))]
+    many = [Model("cursor", m, "") for m in ("default", *(f"gpt-{i}" for i in range(98)), "composer-2.5")]
     few = [Model("codex", m, "") for m in ("default", "gpt-a")]
     monkeypatch.setattr(engines, "providers", lambda: [
         engines.ProviderInfo("cursor", "Cursor", "agent", connected=True, models=many),
         engines.ProviderInfo("codex", "Codex", "agent", connected=True, models=few)])
     cursor, codex = helpers.connected().splitlines()
-    assert "99 models" in cursor and "cursor/<model>" in cursor and "closest" in cursor and "m1" not in cursor
+    assert "99 models, such as cursor/gpt-0, cursor/composer-2.5; a wrong name" in cursor
     assert codex == "- Codex: codex/gpt-a"
 
 
@@ -350,6 +385,19 @@ def test_many_subagents_leave_room_for_the_models(live, monkeypatch):
     c, sid, _ = _chat(live)
     said = _offered(c, sid)
     assert len(said) <= 4096 and "- poet29" in said and said.endswith("- X: x/one")
+
+
+def test_too_many_names_are_cut_and_both_kinds_stay(live, monkeypatch):
+    d = live.proj / ".opentrain" / "agents"
+    d.mkdir(parents=True)
+    (d / "aa.md").write_text(f"---\nmode: subagent\ndescription: {'写诗并检查每一行的韵律' * 16}\n---\nWrite.")
+    for i in range(130):
+        (d / f"engineering-specialist-{i}.md").write_text("---\nmode: subagent\n---\nWrite.")
+    _listed(monkeypatch, "- X: " + ", ".join(f"x/a-long-model-name-{i}" for i in range(200)))
+    c, sid, _ = _chat(live)
+    said = _offered(c, sid)
+    assert len(said) <= 4096 and "- aa" in said and "x/a-long-model-name-9," in said
+    assert helpers._cut("写诗并检查" * 9, 10) == "写诗并检查写诗并检…"  # one long word keeps its start
 
 
 def test_the_model_behind_claudes_default_is_said(live, claude):

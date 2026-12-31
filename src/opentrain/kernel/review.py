@@ -517,7 +517,7 @@ def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float,
             fail(project, root, token, f"{type(exc).__name__}: {exc}")
             return (_plan(project, root) or {}).get("review") or {}
         verdict = follow(project, root, token, child["id"], text, limit, job)
-        project.store.update("job", job.job_id, {"runs_on": helpers.ran_on(project, child)})
+        helpers.note_ran(project, job.job_id, child)
         return verdict
 
     job = project.services["jobs"].start_local(root, "subagent", TITLE, work,
