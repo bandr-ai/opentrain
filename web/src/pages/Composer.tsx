@@ -473,6 +473,15 @@ export function Composer({ onSend, model, setModel, effort, setEffort, redirect,
         )}
         <MdEditor ref={ed} id="composer" placeholder={placeholder} onKey={onKey} onFiles={(f) => addRef.current(f)}
           onChange={(md, n) => { setTextState(md); setNcites(n); setPick(0); }} />
+        {helpers?.model && setHelpers && (
+          <div className="helpers-on">
+            <span>Subagents run on</span>
+            <ModelPicker variant="quiet" named value={helpers.model} models={models} title="The model new subagents of this chat run on"
+              onChange={(ref) => setHelpers(ref, helpers.effort)} effort={helpers.effort} onEffort={(e) => setHelpers(helpers.model, e)} />
+            <button type="button" aria-label="Run subagents on this chat's model" title="Run subagents on this chat's model"
+              onClick={() => setHelpers("", "")}>×</button>
+          </div>
+        )}
         <div className="composer-bar">
           <button type="button" className="composer-attach" aria-label="Attach files" title="Attach files: images, logs, traces, data (or paste or drop them)"
             onClick={() => picker.current?.click()}>
@@ -488,13 +497,6 @@ export function Composer({ onSend, model, setModel, effort, setEffort, redirect,
           <div className="send-actions">
           <ModelPicker variant="quiet" named value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on"
             effort={effort} onEffort={setEffort} />
-          {helpers?.model && setHelpers && <span className="helpers-on">
-            <span className="helpers-on-t">Subagents</span>
-            <ModelPicker variant="quiet" named value={helpers.model} models={models} title="The model new subagents of this chat run on"
-              onChange={(ref) => setHelpers(ref, helpers.effort)} effort={helpers.effort} onEffort={(e) => setHelpers(helpers.model, e)} />
-            <button type="button" className="helpers-off" aria-label="Run subagents on this chat's model" title="Run subagents on this chat's model"
-              onClick={() => setHelpers("", "")}>×</button>
-          </span>}
           {onStop && <button type="button" className="btn sm ghost" onClick={onStop} title="Stop the agent">Stop</button>}
           {redirect && !empty && <button type="button" className="btn sm ghost" onClick={() => submitText(text, true, true)} disabled={sending || uploading}
             title="Stop the running command, then send this (⌘ or Ctrl + Enter)">Stop &amp; send</button>}
