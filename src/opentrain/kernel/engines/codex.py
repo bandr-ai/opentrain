@@ -66,6 +66,51 @@ def turn_cost(model: str, usage: llm.Usage, billing: str) -> float:
     return model_info(f"openai/{model}").price(usage)
 
 
+class Rollout:
+    """What Codex writes in its own file of a thread about tokens. Its events say less: ``turn.completed`` holds the
+    whole thread's total on a resumed thread (``codex exec`` 0.177 to 0.180 counts from zero in each process), and none
+    says what one model call read."""
+
+    def __init__(self, path: Path | None, at: int = 0, used: int = 0):
+        self.path, self.at = path, at
+        self.total: dict[str, int] | None = None  # the thread's tokens so far
+        self.used, self.window = used, 0  # what the latest model call read, and the size the thread is kept under
+
+    def read(self) -> list[int]:
+        """Take in the lines written since the last read. Returns what the thread held each time its older messages
+        were summarised in them."""
+        summaries: list[int] = []
+        if self.path is None or not self.path.exists():
+            return summaries
+        with self.path.open("rb") as f:
+            f.seek(self.at)
+            for line in f:
+                if not line.endswith(b"\n"):  # still being written
+                    break
+                self.at += len(line)
+                if b'"token_count"' not in line and b'"compacted"' not in line:
+                    continue
+                entry = json.loads(line)
+                if entry.get("type") == "compacted":
+                    summaries.append(self.used)
+                elif entry.get("type") == "event_msg":
+                    info = entry["payload"].get("info") or {}
+                    self.total = info.get("total_token_usage") or self.total
+                    self.used = (info.get("last_token_usage") or {}).get("input_tokens") or self.used
+                    self.window = info.get("model_context_window") or self.window
+        return summaries
+
+
+def thread_usage(total: dict[str, int], before: dict[str, int]) -> llm.Usage:
+    """What was added to a thread's total since ``before``. A total that fell was started again (Codex's own
+    ``event_processor_with_jsonl_output.rs`` allows for a compaction doing so)."""
+    if total.get("input_tokens", 0) < before.get("input_tokens", 0):
+        before = {}
+    new = {k: total.get(k, 0) - before.get(k, 0) for k in ("input_tokens", "cached_input_tokens", "output_tokens")}
+    return llm.Usage(input=new["input_tokens"] - new["cached_input_tokens"],  # the cached ones are counted in both
+                     output=new["output_tokens"], cache_read=new["cached_input_tokens"])
+
+
 class CodexProvider(ClaudeCodeProvider):
     id = "codex"
     kind = "agent"
@@ -113,6 +158,22 @@ class CodexProvider(ClaudeCodeProvider):
         prompt, ids = self._prompt(runner, sid, seen)
         ending = f"<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
         since = self._size(thread)
+        rollout = Rollout(self._record(thread) if thread else None, since, (session.get("context") or {}).get("used", 0))
+        # the thread's total at the last turn that was recorded: a turn cut short is counted with the next one
+        before = meta.get("codex_total") if thread else {}
+        if before is None:  # a thread from before it was kept
+            earlier = Rollout(rollout.path)
+            earlier.read()
+            before = earlier.total or {}
+
+        def watch() -> None:
+            if rollout.path is None and thread:
+                rollout.path = self._record(thread)
+            for held in rollout.read():
+                runner.compacted(turn, held)
+            if rollout.window:
+                runner.context_used(sid, rollout.used, rollout.window)
+
         prompt, told = opened(runner, sid, agent, "codex", thread, f"{prompt}\n\n{ending}", [INIT_NOTE])
         msg = store.create("message", {"session_id": sid, "role": "assistant", "agent": agent.name, "model": ref,
                                        "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
@@ -131,7 +192,7 @@ class CodexProvider(ClaudeCodeProvider):
                                                     stderr=asyncio.subprocess.PIPE, limit=64 * 1024 * 1024,
                                                     start_new_session=True)
         runner.cli_started(turn, proc, self.id)
-        usage, finish, error = llm.Usage(), "stop", None
+        total, finish, error = {}, "stop", None  # the thread's tokens, as its last event gives them
         read = reported = False  # the model answered; the turn ended by itself
         billing = "subscription" if signed_in() == "chatgpt" else "api"
         try:
@@ -144,6 +205,7 @@ class CodexProvider(ClaudeCodeProvider):
                     ev = json.loads(raw)
                 except ValueError:
                     continue
+                watch()
                 t = ev.get("type")
                 item = ev.get("item") or {}
                 reported = reported or t == "turn.completed"
@@ -164,10 +226,7 @@ class CodexProvider(ClaudeCodeProvider):
                     runner._reason(turn, f"ran `{str(item.get('command', ''))[:300]}` "
                                          f"(exit {item.get('exit_code')})")
                 elif t == "turn.completed":
-                    u = ev.get("usage") or {}
-                    cached = u.get("cached_input_tokens", 0) or 0  # counted inside input_tokens too
-                    usage = llm.Usage(input=max(0, (u.get("input_tokens", 0) or 0) - cached),
-                                      output=u.get("output_tokens", 0) or 0, cache_read=cached)
+                    total = ev.get("usage") or {}
                 elif t in ("turn.failed", "error"):
                     finish = "error"
                     error = (ev.get("error") or {}).get("message") if isinstance(ev.get("error"), dict) else \
@@ -179,12 +238,20 @@ class CodexProvider(ClaudeCodeProvider):
         finally:
             await runner.cli_over(turn)
             runner._flush(turn)
+            counted = {"codex_total": before}
             if not read and "no rollout found" in (error or ""):  # Codex has no such thread (an early Stop, a
                 # deleted log): a new one starts next, and nothing was read in it
-                store.update("session", sid, {"metadata": {"codex_thread": None, "codex_seen": None}})
+                counted = {}
+                store.update("session", sid, {"metadata": {"codex_thread": None, "codex_seen": None,
+                                                           "codex_total": None}})
             given = {"codex_thread": thread, "codex_seen": sorted(seen | set(ids)), **told} if \
                 reported or self._delivered(runner, turn, thread, since, ending, read) else {}
-            store.update("session", sid, {"metadata": {"billing": billing, **given}})
+            store.update("session", sid, {"metadata": {"billing": billing, **counted, **given}})
+            watch()  # what it wrote after its last event, also when the turn was stopped
+        total = rollout.total or total
+        usage = thread_usage(total, before) if total else llm.Usage()
+        if total:
+            store.update("session", sid, {"metadata": {"codex_total": total}})
         cost = turn_cost(self.model, usage, billing)
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,

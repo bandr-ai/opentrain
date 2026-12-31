@@ -11,7 +11,7 @@ import stat
 import pytest
 
 from opentrain.kernel import idle, llm
-from opentrain.kernel.engines import FIREWORKS_AGENT, model_info
+from opentrain.kernel.engines import FIREWORKS_AGENT, model_info, scripted
 from opentrain.kernel.engines.scripted import ScriptedProvider
 
 
@@ -99,6 +99,83 @@ def test_the_compaction_trigger_counts_the_system_prompt_and_tools_but_not_repla
     signed = [{"role": "assistant", "content": [{"type": "text", "text": "ok"}],
                "native": {"content": [{"type": "thinking", "signature": "s" * 400_000}]}}]
     assert _estimate(signed) < 100
+
+
+def _counts(name, count):
+    """A scripted model that reports ``count(request)`` tokens read."""
+    class Counted(ScriptedProvider):
+        async def stream(self, req):
+            async for ev in super().stream(req):
+                yield llm.Usage(input=count(req), output=20) if isinstance(ev, llm.Usage) else ev
+
+    scripted._SCRIPTS[name] = Counted(name, [])
+    return scripted._SCRIPTS[name]
+
+
+def test_dense_text_is_not_summarised_again_on_every_step(live):
+    """Results of numbers take a token for 2 characters, not 4. What is kept word for word is held to what fits by
+    the model's own count, so a summary leaves room for the work that follows it."""
+    from opentrain.kernel import loop as runner_mod
+
+    real = lambda req: len(json.dumps([req.system, req.messages], default=str)) // 2  # noqa: E731
+    prov = _counts("dense", real)
+    prov.turns = [[{"tool": "echo", "input": {"text": f"{i} " * 14_000}}] for i in range(10, 34)]
+    c = live.client(live.proj)
+    _echo(live)
+    s = c.post("/api/session", {"model": "scripted/dense"})
+    _run(c, s["id"], "go")
+    summaries = [r for r in prov.requests if r.system == runner_mod.SUMMARY_PROMPT]
+    work = [r for r in prov.requests if r.system != runner_mod.SUMMARY_PROMPT]
+    made = [m for m in c.get(f"/api/session/{s['id']}/message") if m["role"] == "compaction"]
+    assert summaries and len(made) <= len(work) // 2
+    assert max(map(real, work)) < 200_000
+
+
+def test_the_request_being_worked_on_is_never_summarised_away(live, monkeypatch):
+    from opentrain.kernel import loop as runner_mod
+
+    async def summary(*a):
+        return "Work went on.", ""
+
+    monkeypatch.setattr(runner_mod.Runner, "_summarise", staticmethod(summary))
+    prov = _counts("dense_two", lambda req: len(json.dumps([req.system, req.messages], default=str)) // 2)
+    c = live.client(live.proj)
+    _echo(live)
+    sid = c.post("/api/session", {"model": "scripted/dense_two"})["id"]
+    _run(c, sid, "FIRST request")
+    prov.turns = [[{"tool": "echo", "input": {"text": f"{i} " * 14_000}}] for i in range(10, 22)]
+    _run(c, sid, "SECOND: use BETA, never ALPHA")
+    assert "compaction" in [m["role"] for m in c.get(f"/api/session/{sid}/message")]
+    asked = [json.dumps([m for m in r.messages if m["role"] == "user"], default=str) for r in prov.requests]
+    assert all("never ALPHA" in a for a in asked[1:])
+
+
+def test_a_model_the_chat_comes_back_to_counts_what_another_one_added(live):
+    reads = {"a": 20_000, "b": 140_000}
+    provs = {n: _counts(f"back_{n}", lambda req, n=n: reads[n]) for n in reads}
+    c = live.client(live.proj)
+    _echo(live)
+    sid = c.post("/api/session", {"model": "scripted/back_a"})["id"]
+    _run(c, sid, "one")
+    provs["b"].turns = [["word " * 130_000]]
+    c.post(f"/api/session/{sid}/prompt", {"text": "two", "model": "scripted/back_b"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 20})
+    r = live.hub.project(live.proj).services["runner"]
+    assert r._size(sid, "scripted/back_a", "", []) > 160_000
+
+
+@pytest.mark.parametrize("read,summaries", [(149_000, 0), (151_000, 1)])
+def test_older_messages_are_summarised_by_what_the_model_read_not_by_a_guess(live, read, summaries):
+    """A picture counts as 26 tokens in the rough count, and kept thinking as none."""
+    _counts("counted", lambda req: read)
+    c = live.client(live.proj)
+    _echo(live)
+    s = c.post("/api/session", {"model": "scripted/counted"})
+    for i in range(6):
+        _run(c, s["id"], f"short {i}")
+    n = [m["role"] for m in c.get(f"/api/session/{s['id']}/message")].count("compaction")
+    assert (n > 0) == bool(summaries)
+    assert c.get(f"/api/session/{s['id']}")["context"] == {"used": read, "window": 150_000, "model": "scripted/counted"}
 
 
 def test_a_long_transcript_is_summarised_in_parts_and_the_calls_are_paid_for(live, monkeypatch):

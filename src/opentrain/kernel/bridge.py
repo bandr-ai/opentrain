@@ -142,10 +142,13 @@ class Bridge:
             self.session = env["OPENTRAIN_SESSION"]
 
     def tools(self) -> list[dict[str, Any]]:
+        from opentrain.kernel.tool import ENGINE_CHARS
+
         specs = self.client.get("/api/outside/tools" if self.outside else f"/api/session/{self.session}/tools")
         out = []
         for t in specs:
-            annotations, meta = labels(t) if self.outside else (side_by_side(t, os.environ.get("OPENTRAIN_ENGINE", "")), {})
+            annotations, meta = labels(t) if self.outside else (
+                side_by_side(t, os.environ.get("OPENTRAIN_ENGINE", "")), {"anthropic/maxResultSizeChars": ENGINE_CHARS})
             out.append({"name": t["name"], "description": t["description"], "inputSchema": t["schema"],
                         "annotations": annotations, **({"_meta": meta} if meta else {})})
         return out

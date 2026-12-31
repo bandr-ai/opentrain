@@ -29,7 +29,7 @@ function Ring({ fraction }: { fraction: number }) {
 }
 
 /** This chat's spend (and context, once measured) as a small pill at the end of the tab row; a click opens the
- *  detail. Near the context limit (80%) it turns amber, since running out should never hide behind a click. */
+ *  detail. Near the size at which older messages are summarised (80%) it turns amber. */
 export function UsageStrip({ sid }: { sid: string }) {
   const { sessions, board } = useApp();
   const [open, setOpen] = useState(false);
@@ -69,7 +69,7 @@ export function UsageStrip({ sid }: { sid: string }) {
           <div className="usage-c">
             <div>Context <b>{ctxText}</b></div>
             <Meter label="Context used" fraction={full} />
-            <span>{used ? (ctx?.window ? `${tokens(used)} / ${tokens(ctx.window)} tokens` : "tokens used") : "Not measured yet"}</span>
+            <span>{used ? (ctx?.window ? `${tokens(used)} / ${tokens(ctx.window)} tokens. Older messages are summarised near the end.` : "tokens used") : "Not measured"}</span>
           </div>
         </div>
       )}

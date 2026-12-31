@@ -19,6 +19,17 @@ def test_every_tool_is_listed_as_safe_to_run_side_by_side():
     assert all(t["annotations"] == {"readOnlyHint": True} for t in tools)
 
 
+def test_claude_code_is_told_not_to_hide_a_long_result():
+    """It puts a result over 50,000 characters in a file the agent cannot open; a search returns up to 80,000, and
+    the person's own words come back with a result after a summary."""
+    from opentrain.kernel.loop import RETOLD_CHARS
+    from opentrain.kernel.tools.research import SEARCH_CHARS
+
+    b = bridge.Bridge.__new__(bridge.Bridge)
+    b.client, b.outside, b.session = _Client(), False, "ses_x"
+    assert all(t["_meta"]["anthropic/maxResultSizeChars"] > SEARCH_CHARS + RETOLD_CHARS for t in b.tools())
+
+
 def _verb(name, actions):
     return {"name": name, "description": "", "schema": {"properties": {"action": {"enum": actions}}}}
 

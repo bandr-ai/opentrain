@@ -65,7 +65,10 @@ export function apiAt(directory = currentDirectory()): Api {
 
 export type Part = {
   id: string;
-  type: "text" | "reasoning" | "tool" | string;
+  type: "text" | "reasoning" | "tool" | "compaction" | string;
+  /** compaction: the tokens the engine held before and after it summarised older messages. */
+  before?: number;
+  after?: number;
   message_id: string;
   session_id: string;
   text?: string;
@@ -116,7 +119,8 @@ export type Session = {
   /** What the agent's own model has used in this chat. */
   cost?: number;
   tokens?: { input?: number; output?: number; cache_read?: number };
-  /** How full the agent's context is: what its latest model call read, out of the model's window. */
+  /** How full the agent's context is: what its latest model call read, out of the size near which older messages are
+   *  summarised. None while the chat's model has not said. */
   context?: { used: number; window?: number | null };
   time?: { created?: number; updated?: number };
   metadata?: Record<string, any>;
