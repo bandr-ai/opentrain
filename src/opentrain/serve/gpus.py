@@ -173,7 +173,8 @@ def _in_account_of(app: str) -> contextlib.AbstractContextManager[None]:
 def _modal(args: list[str], environment: str | None, timeout: float) -> subprocess.CompletedProcess:
     """``modal <args>`` in ``environment``: None, this process's; "", the workspace's default (the CLI is run without
     MODAL_ENVIRONMENT); else that one. In the account of the job it is for (``modal_account``). Run by this Python's
-    own ``modal``, an optional extra, else by the CLI a job's command finds (a login shell's, as ``job_command`` runs it)."""
+    own ``modal``, an optional extra, else by the CLI a job's command finds (a login shell's, as ``job_command`` runs it;
+    what the person's profile prints goes to stderr, so stdout is Modal's alone)."""
     from opentrain.serve.modal_account import cli_env
 
     env = None
@@ -182,7 +183,8 @@ def _modal(args: list[str], environment: str | None, timeout: float) -> subproce
     elif environment == "" and "MODAL_ENVIRONMENT" in os.environ:
         env = {k: v for k, v in os.environ.items() if k != "MODAL_ENVIRONMENT"}
     return subprocess.run([sys.executable, "-m", "modal", *args] if find_spec("modal")
-                          else ["bash", "-lc", 'exec modal "$@"', "modal", *args],
+                          else ["bash", "-c", """exec 3>&1 >&2; exec bash -lc 'exec modal "$@" >&3 3>&-' modal "$@\"""",
+                                "modal", *args],
                           capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, env=cli_env(env))
 
 
@@ -262,13 +264,11 @@ class ModalWatch:
 
     def __init__(self, job_id: str, state_dir: str, usd_per_hour: float | None = None,
                  log: Callable[[str], None] = lambda _: None, on_claim: Callable[[list[str]], None] | None = None,
-                 meter: Any = None, launched: Iterable[str] = (), taken: Callable[[], set[str]] = set,
-                 on_unclaimed: Callable[[list[str]], None] | None = None):
+                 meter: Any = None, launched: Iterable[str] = (), taken: Callable[[], set[str]] = set):
         from opentrain.kernel.metering import Meter
 
         self.job_id, self.state_dir, self.usd_per_hour, self.log = job_id, state_dir, usd_per_hour, log
         self.on_claim = on_claim  # told the apps claimed so far, as soon as one is (a restart then knows them)
-        self.on_unclaimed = on_unclaimed  # told the pages printed while ``before`` is not known, so nothing is claimed
         self.before: set[str] | None = None
         self.claimed: list[str] = []
         self.launched = tuple(launched)  # the names OpenTrain's launcher gave this job's apps
@@ -291,8 +291,6 @@ class ModalWatch:
         if new := app_pages(text) - self.printed:
             self.printed |= new
             self.checked = 0.0
-            if self.before is None and self.on_unclaimed is not None:
-                self.on_unclaimed(sorted(self.printed))
 
     def check(self, force: bool = False) -> list[str]:
         """Claim the apps linked to this job since the last look (at most once a minute unless ``force``)."""
@@ -331,11 +329,12 @@ class ModalWatch:
         return new
 
     def started(self) -> tuple[list[str], set[str]]:
-        """The apps it started, as of now, and the ones it printed a page of that may be its own: Modal could not be
-        asked before it ran, or now, or its list has no such app (one in another account or environment)."""
+        """The apps claimed as of now that Modal does not list as stopped, and the ones it printed a page of that may be
+        its own: Modal could not be asked before it ran, or now, or its list has no such app (one in another account or
+        environment)."""
         self.check(force=True)
         known = {*self.claimed, *self.stopped, *(self.live if self.before is not None else ())}
-        return self.claimed, {p for p in self.printed if not any(shown(x, x, {p}) for x in known)}
+        return [a for a in self.claimed if a not in self.stopped], {p for p in self.printed if not any(shown(x, x, {p}) for x in known)}
 
     def finish(self) -> list[str]:
         """The job ended: claim what is left, and say which of its apps still run (leftovers until stopped)."""

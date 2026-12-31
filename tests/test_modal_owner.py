@@ -189,7 +189,7 @@ def _cancel_once_shown(env, jid):  # noqa: F811
     return _ended(env, jid)
 
 
-def _launch(env, monkeypatch, account, command="", listed=True, **kw):  # noqa: F811
+def _launch(env, monkeypatch, account, command=FAKE_MODAL + "modal run a.py;", listed=True, **kw):  # noqa: F811
     """A job whose Modal app comes up after it starts."""
     up = env.dir / "up"
     real = gpus._modal_apps
@@ -199,15 +199,24 @@ def _launch(env, monkeypatch, account, command="", listed=True, **kw):  # noqa: 
         return real() + mine if listed else None
 
     monkeypatch.setattr(gpus, "_modal_apps", listing)
-    return _run(env, title="sft", command=f"{command} touch {up}; {PAGE}; sleep 60", **kw)
+    return _run(env, title="sft", command=f"{command} touch {up}; {PAGE}; sleep 60",
+                **{"cost_usd": 0.5, "expected_minutes": 30, **kw})
 
 
 def test_a_cancel_stops_the_app_by_its_id_whatever_the_cancel_command_did(env, account, monkeypatch):  # noqa: F811
     """NEON's three cancelled runs (Dec 31): `modal app stop <name>` found nothing, the chat was told "cancelled", and an
     A100 billed on."""
     j = _cancel_once_shown(env, _launch(env, monkeypatch, account, cancel_command=NOT_FOUND))
-    assert account.stopped == ["ap-mine123456"]
-    assert j["state"] == "cancelled" and j["error"] == "cancelled by the person"
+    assert account.stopped == ["ap-mine123456"] and j["state"] == "cancelled"
+    # both facts: the command may have been for another app than the one stopped by its id
+    assert "No App with name 'sft-v2' found" in j["error"] and "Confirmed stopped by id: ap-mine123456" in j["error"]
+
+
+def test_an_app_the_job_only_shows_is_named_and_left_alone(env, account, monkeypatch):  # noqa: F811
+    """A colleague's app that came up while this job ran, on no record of this machine: only its page was printed, in a
+    log the job shows. The job's own command launches nothing on Modal, so its cancel must not stop it."""
+    j = _cancel_once_shown(env, _launch(env, monkeypatch, account, "", cost_usd=None))
+    assert account.stopped == [] and "page of Modal app ap-mine123456" in j["error"]
 
 
 def test_a_cancel_that_left_an_app_up_says_so_to_the_chat(env, account, monkeypatch):  # noqa: F811
@@ -226,7 +235,7 @@ def test_a_cancel_when_modal_cannot_be_asked_names_the_app_it_could_not_check(en
 
 
 def test_a_detached_run_needs_no_stop_command_written_before_its_app_exists(env, account, monkeypatch):  # noqa: F811
-    jid = _launch(env, monkeypatch, account, FAKE_MODAL + "modal run --detach a.py;", cost_usd=0.5, expected_minutes=30)
+    jid = _launch(env, monkeypatch, account, FAKE_MODAL + "modal run --detach a.py;")
     j = _cancel_once_shown(env, jid)
     assert account.stopped == ["ap-mine123456"] and j["error"] == "cancelled by the person"
 
@@ -268,7 +277,7 @@ def test_a_restarted_server_stops_the_app_that_started_after_it_came_back(env, a
                          start_new_session=True)
     j = env.project.store.create("job", {
         "session_id": env.ctx.session_id, "kind": "command", "title": "sft", "state": "running", "pid": p.pid, "run_key": "k",
-        "command": "bash train.sh", "workdir": str(env.dir), "out_path": str(out), "modal_before": [], "began": time.time(),
+        "command": "modal run train.py", "workdir": str(env.dir), "out_path": str(out), "modal_before": [], "began": time.time(),
         "time": {"created": time.time(), "started": time.time()}})
     account.apps = [_app("ap-mine123456", "sft")]
     assert command.resume(env.jobs, j)
@@ -285,8 +294,8 @@ def test_a_timeout_that_left_an_app_up_is_still_a_timeout(env, account, monkeypa
 
 
 def test_the_app_of_an_attached_process_is_never_stopped_by_a_job_that_shows_its_log(env, account):  # noqa: F811
-    """What an attached process starts cannot be told from what was there, so it is claimed by nobody: a second job that
-    printed its page would have, and its cancel would have stopped it. One Modal lists as stopped is no news."""
+    """What an attached process starts cannot be told from what was there, so its own cancel names it. One Modal lists as
+    stopped is no news."""
     log = env.dir / "theirs.log"
     log.write_text("".join(f"https://modal.com/apps/me/main/{a}\n" for a in ("ap-ended12345", "ap-mine123456")))
     account.apps = [_app("ap-ended12345", "old", state="stopped")]
@@ -295,7 +304,7 @@ def test_the_app_of_an_attached_process_is_never_stopped_by_a_job_that_shows_its
     b = _run(env, title="shows it", command=f"sleep 2; {PAGE}; sleep 60")
     time.sleep(1)
     account.apps.append(_app("ap-mine123456", "sft"))
-    assert _cancel_once_shown(env, b)["error"] == "cancelled by the person"
+    _cancel_once_shown(env, b)
     assert account.stopped == []
     env.jobs.cancel(a)
     said = _ended(env, a)["error"]

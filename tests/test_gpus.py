@@ -807,7 +807,7 @@ def test_modal_is_asked_through_the_cli_a_job_finds_when_this_python_has_no_moda
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "modal").write_text('#!/bin/sh\necho "$@"\n')
     (tmp_path / "bin" / "modal").chmod(0o755)
-    (tmp_path / ".bash_profile").write_text(f'export PATH="{tmp_path}/bin:$PATH"\n')
+    (tmp_path / ".bash_profile").write_text(f'export PATH="{tmp_path}/bin:$PATH"\necho "Welcome back"\n')
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     monkeypatch.setattr(gpus, "find_spec", lambda name: None)

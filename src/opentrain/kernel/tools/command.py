@@ -368,8 +368,8 @@ PAID = {"modal": [["run"], ["deploy"], ["serve"], ["launch"]], "runpodctl": [["c
 """Programs and subcommands that start work a provider bills (a GPU, a cluster): never run as if they were free."""
 
 
-def _launch(command: str | None) -> tuple[str, list[str]] | None:
-    """The billed launch ``command`` runs, as (program and subcommand, its argv), from the programs the shell
+def _launches(command: str | None) -> Iterator[tuple[str, list[str]]]:
+    """The billed launches ``command`` runs, each as (program and subcommand, its argv), from the programs the shell
     would run (``ops.programs``): a launch named inside quotes or a search pattern is not one."""
     from opentrain.kernel.tools.ops import programs, words_of
 
@@ -377,8 +377,12 @@ def _launch(command: str | None) -> tuple[str, list[str]] | None:
         words = words_of(argv)
         for sub in PAID.get(argv[0], []):
             if words[:len(sub)] == sub:
-                return " ".join([argv[0], *sub]), argv
-    return None
+                yield " ".join([argv[0], *sub]), argv
+
+
+def _launch(command: str | None) -> tuple[str, list[str]] | None:
+    """The first of ``_launches``, or None."""
+    return next(_launches(command), None)
 
 
 def attached_modal(command: str | None) -> bool:
@@ -418,21 +422,24 @@ def cancel_remote(cancel_command: str | None, cwd: Path) -> str:
 def stop_work(command: str | None, cancel_command: str | None, cwd: Path, log: Callable[[str], None],
               kill: Callable[[], None], apps: Callable[[], tuple[list[str], set[str]]]) -> str:
     """Stop everything a job started: what its ``cancel_command`` reaches, its local processes (``kill``), then its Modal
-    apps by id. ``apps``: the ones known to be its, and the ones it printed a page of that may be
-    (``ModalWatch.started``): those are named, never stopped, as a job prints the page of an app it only looks at too.
-    Returns, in words, what may still be running."""
+    apps by id (``apps``: ``ModalWatch.started``). Only a command that itself launches on Modal has its apps stopped: any
+    other may have printed the page of an app someone else started, so those are named and left alone. Returns, in words,
+    what failed and what may still be running."""
     try:
         failed = cancel_remote(cancel_command, cwd)
     finally:
         kill()
     known, unsure = apps()
+    if not any(name.startswith("modal ") for name, _ in _launches(command)):
+        known, unsure = [], {*known, *unsure}
     left = stop_modal_apps(known) + [
-        f"this run printed the page of Modal app {name}, and whether it started it could not be checked: it may still be "
-        "up and billing" for name in sorted(unsure)]
+        f"this run printed the page of Modal app {name}, and it is not known whether it started it: it may still be up and "
+        "billing (`gpu_stop` with its id stops it)" for name in sorted(unsure)]
     if failed:
         log(failed)
-        if left or not known or not re.search(r"\bmodal\s+app\s+stop\b", cancel_command or ""):
-            left.insert(0, failed)  # a failed `modal app stop` does not matter once the apps are confirmed stopped
+        if known and not left:
+            failed += f". Confirmed stopped by id: {', '.join(known)}"
+        left.insert(0, failed)
     elif _launch(command) and not (cancel_command or known or unsure):
         left.append("no page of a Modal app it started was seen in its output, so one could not be looked for: if it "
                     "started one, that may still be up and billing")
@@ -446,9 +453,7 @@ def _watch(job: JobContext, project: Any, usd_per_hour: float | None, j: dict[st
 
     return ModalWatch(job.job_id, str(project.state), usd_per_hour, lambda text: job.log(text, own=True),
                       on_claim=lambda apps: job.note(modal_apps=apps), launched=app_names(j),
-                      on_unclaimed=lambda pages: job.note(modal_pages=pages),
-                      taken=lambda: claimed_apps(project.store, job.job_id) | {
-                          p for o in project.store.find("job") if o["id"] != job.job_id for p in o.get("modal_pages") or []})
+                      taken=lambda: claimed_apps(project.store, job.job_id))
 
 
 def paid_launch(command: str | None) -> str | None:
