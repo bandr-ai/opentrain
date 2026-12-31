@@ -516,12 +516,14 @@ def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float,
             log.exception("data review brief failed")
             fail(project, root, token, f"{type(exc).__name__}: {exc}")
             return (_plan(project, root) or {}).get("review") or {}
-        return follow(project, root, token, child["id"], text, limit, job)
+        verdict = follow(project, root, token, child["id"], text, limit, job)
+        project.store.update("job", job.job_id, {"runs_on": helpers.ran_on(project, child)})
+        return verdict
 
     job = project.services["jobs"].start_local(root, "subagent", TITLE, work,
                                                summarize=lambda r: for_builder(r if isinstance(r, dict) else None))
     project.store.update("job", job["id"], {"subagent_session": child["id"], "data_review": token,
-                                             "runs_on": helpers.runs_on(project, child)})
+                                             "runs_on": helpers.ran_on(project, child)})
     _patch(project, root, token, {"job_id": job["id"]})
     return (f"A data review started by itself (run {job['id']}): a separate agent checks the training data with "
             "free checks. Its verdict reaches you as a reminder and shows on the plan beside the training step.")

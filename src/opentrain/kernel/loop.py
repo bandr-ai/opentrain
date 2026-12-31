@@ -1870,8 +1870,11 @@ class Runner:
 
     def tools_for(self, agent: Any, sid: str | None = None) -> list[Any]:
         """The tools this turn offers: the same fixed set on every turn (``opentrain.ot``), narrowed only by
-        what the agent's permissions allow."""
-        return self.project.services["tools"].for_agent(agent, self.project.services.get("permissions"))
+        what the agent's permissions allow. In a chat (``sid``), ``subagent`` names what it takes there."""
+        from opentrain.kernel import helpers
+
+        tools = self.project.services["tools"].for_agent(agent, self.project.services.get("permissions"))
+        return helpers.offer(self.project, sid, agent, tools)
 
     async def _run_calls(self, turn: Turn, agent: Any, calls: list[llm.ToolCall]) -> None:
         resolved = [self._resolve(c.name, c.input) for c in calls]

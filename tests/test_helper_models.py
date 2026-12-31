@@ -28,7 +28,7 @@ def claude(tmp_path, monkeypatch):
 import json, sys
 open({str(seen)!r}, "a").write(json.dumps(sys.argv) + "\\n")
 sid = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else sys.argv[sys.argv.index("--session-id") + 1]
-print(json.dumps({{"type": "system", "subtype": "init", "session_id": sid, "apiKeySource": "none"}}))
+print(json.dumps({{"type": "system", "subtype": "init", "session_id": sid, "apiKeySource": "none", "model": "claude-opus-5-6"}}))
 print(json.dumps({{"type": "stream_event", "event": {{"type": "content_block_delta", "delta": {{"type": "text_delta", "text": "checked it"}}}}}}))
 print(json.dumps({{"type": "result", "subtype": "success", "usage": {{"input_tokens": 1, "output_tokens": 1}}, "total_cost_usd": 0}}))
 """)
@@ -136,9 +136,9 @@ def test_the_data_review_runs_on_the_chats_setting(live, claude, monkeypatch):
     p = live.hub.project(live.proj)
     monkeypatch.setattr(review, "brief", lambda *a, **k: "look")
     sid = p.create_session(model="scripted/chat")["id"]
-    p.store.update("session", sid, {"helper_model": "claude-code/opus"})
+    p.store.update("session", sid, {"helper_model": "claude-code/default"})
     review.start(p, sid, {"steps": []}, "fp", 0.01)
-    assert [s["model"] for s in p.sessions(include_children=True) if s.get("parent_id") == sid] == ["claude-code/opus"]
+    assert [s["model"] for s in p.sessions(include_children=True) if s.get("parent_id") == sid] == ["claude-code/default"]
     p.store.update("session", sid, {"helper_model": "openai/gpt-6.1"})  # disconnected since: said, not swapped
     failed = []
     monkeypatch.setattr(review, "fail", lambda project, root, token, why: failed.append(why))
@@ -146,6 +146,7 @@ def test_the_data_review_runs_on_the_chats_setting(live, claude, monkeypatch):
     monkeypatch.setattr(helpers, "check", lambda *a, real=helpers.check: (asked.append(threading.current_thread()), real(*a)))
     assert "started by itself" in review.start(p, sid, {"steps": []}, "fp2", 0.01)  # so a paid step is still held for it
     _ended(live, sid)
+    assert {j["runs_on"] for j in p.services["jobs"].list(sid)} == {"claude-code/claude-opus-5-6", "openai/gpt-6.1"}
     assert "no OpenAI key" in failed[0] and asked[0] is not threading.current_thread()  # it never holds up the server
     _ended(live, sid)
 
@@ -208,3 +209,196 @@ def test_every_helper_is_started_where_its_model_is_picked():
                     and any(k.arg == "parent_id" for k in n.keywords):
                 found.append(f.relative_to(root).as_posix())
     assert sorted(found) == ["kernel/helpers.py", "server/app.py"]  # app.py: the API, which passes on what it is given
+
+
+def _offered(c, sid):
+    return next(t["description"] for t in c.get(f"/api/session/{sid}/tools") if t["name"] == "subagent")
+
+
+def _list(monkeypatch, read):
+    """The process's list of connected models, read with ``read``."""
+    monkeypatch.setattr(helpers, "LISTING", helpers.Listing(read))
+    return helpers.LISTING
+
+
+def _until(done, why):
+    end = time.time() + 20
+    while not done():
+        assert time.time() < end, why
+        time.sleep(0.02)
+
+
+def _listed(monkeypatch, text):
+    listing = _list(monkeypatch, lambda: text)
+    listing.get()
+    _until(lambda: listing.text, "the models were not listed")
+
+
+def test_a_chat_is_told_the_subagents_and_models_and_a_helper_is_not(live, monkeypatch):
+    """2026-12-31: six chats guessed `general` and `antigravity/gemini-neon`, and were refused before they got it right."""
+    d = live.proj / ".opentrain" / "agents"
+    d.mkdir(parents=True)
+    (d / "poet.md").write_text("---\nmode: subagent\ndescription: Writes verse, e.g. odes. Not prose.\n---\nWrite.")
+    (d / "quiet.md").write_text("---\nmode: subagent\nhidden: true\n---\nHush.")
+    _listed(monkeypatch, "- X: x/one, x/two")
+    c, sid, _ = _chat(live)
+    said = _offered(c, sid)
+    assert "\n- data: Builds" in said and "\n- check: Checks" in said and "- poet: Writes verse, e.g. odes\n" in said
+    assert "- recipe, framework, explore, lead, researcher: " in said and said.endswith("- X: x/one, x/two")
+    assert "quiet" not in said and "train:" not in said
+    p = live.hub.project(live.proj)
+    kid = p.create_session(agent="train", model="scripted/chat", parent_id=sid)["id"]
+    static = p.services["tools"].tools["subagent"].description
+    assert _offered(c, kid) == static and "x/one" not in static
+    schema = next(t for t in c.get(f"/api/session/{sid}/tools") if t["name"] == "subagent")["schema"]
+    assert not any("enum" in schema["properties"][k] for k in ("agent", "model"))  # one added later is accepted
+
+
+def test_a_chats_names_never_change_once_told(live, monkeypatch):
+    """Another text would lose the chat its prompt cache."""
+    _listed(monkeypatch, "- X: x/one")
+    c, sid, _ = _chat(live)
+    first = _offered(c, sid)
+    _listed(monkeypatch, "- X: x/two")
+    d = live.proj / ".opentrain" / "agents"
+    d.mkdir(parents=True)
+    (d / "poet.md").write_text("---\nmode: subagent\ndescription: Writes verse.\n---\nWrite.")
+    writes = []
+    p = live.hub.project(live.proj)
+    monkeypatch.setattr(p.store, "publish", lambda kind, body, real=p.store.publish, **kw: (
+        writes.append(kind) if "subagent_names" in body else None, real(kind, body, **kw))[1])
+    c.post(f"/api/session/{sid}/prompt", {"text": "again"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 30})
+    assert _offered(c, sid) == first and "x/one" in first and not writes
+    new = c.post("/api/session", {"model": "scripted/chat"})["id"]
+    said = [_offered(c, new) for _ in range(3)]
+    assert "x/two" in said[0] and "- poet: " in said[0] and len(set(said)) == 1 and len(writes) == 1
+
+
+def test_a_cli_that_hangs_on_its_models_holds_up_nothing(live, monkeypatch):
+    go = threading.Event()
+    spec = cli.AgentSpec("x", "X", lambda: "/bin/x", lambda m: None, lambda: [Model("x", "default", "X")],
+                         list_models=lambda exe: (go.wait(30), [Model("x", "m1", "M1")])[1])
+    monkeypatch.setattr(cli, "AGENTS", {"x": spec})
+    monkeypatch.setattr(cli, "_live", {})
+    listing = _list(monkeypatch, helpers.connected)
+    try:
+        t0 = time.time()
+        c, sid, _ = _chat(live)
+        said = _offered(c, sid)
+        assert time.time() - t0 < 10 and not go.is_set() and not listing.text
+        assert "- check: " in said and "Models for" not in said
+        assert "subagent_names" not in c.get(f"/api/session/{sid}")  # not kept: the models are still to come
+    finally:
+        go.set()
+    _until(lambda: listing.text, "the models were not listed")
+    assert _offered(c, sid).endswith("- X: x/m1")
+
+
+def test_opening_the_app_lists_the_models(live, monkeypatch):
+    monkeypatch.setattr(cli, "AGENTS", {})
+    listing = _list(monkeypatch, lambda: "- X: x/one")
+    live.client(live.proj).get("/api/model")
+    _until(lambda: listing.text, "the models were not listed")
+
+
+def test_a_list_that_fails_keeps_the_last_and_is_not_asked_again_at_once(monkeypatch):
+    asked = []
+
+    def read():
+        asked.append(1)
+        if len(asked) > 1:
+            raise RuntimeError("offline")
+        return "- X: x/one"
+
+    listing = helpers.Listing(read)
+    now = [1e6]
+    monkeypatch.setattr(helpers, "time", type("Clock", (), {"monotonic": staticmethod(lambda: now[0])}))
+
+    def look():
+        listing.get()
+        listing._thread.join(10)
+        return listing.text
+
+    assert [look(), look()] == ["- X: x/one"] * 2 and len(asked) == 1
+    now[0] += helpers.FRESH + 1
+    assert [look(), look(), look()] == ["- X: x/one"] * 3 and len(asked) == 2
+    now[0] += helpers.RETRY + 1
+    assert look() == "- X: x/one" and len(asked) == 3
+
+
+def test_a_long_list_is_a_count(monkeypatch):
+    from opentrain.kernel import engines
+
+    many = [Model("cursor", m, "") for m in ("default", *(f"m{i}" for i in range(99)))]
+    few = [Model("codex", m, "") for m in ("default", "gpt-a")]
+    monkeypatch.setattr(engines, "providers", lambda: [
+        engines.ProviderInfo("cursor", "Cursor", "agent", connected=True, models=many),
+        engines.ProviderInfo("codex", "Codex", "agent", connected=True, models=few)])
+    cursor, codex = helpers.connected().splitlines()
+    assert "99 models" in cursor and "cursor/<model>" in cursor and "closest" in cursor and "m1" not in cursor
+    assert codex == "- Codex: codex/gpt-a"
+
+
+def test_many_subagents_leave_room_for_the_models(live, monkeypatch):
+    """Claude Code cuts a tool's description at 4,096 characters, and the models are at its end."""
+    d = live.proj / ".opentrain" / "agents"
+    d.mkdir(parents=True)
+    for i in range(30):
+        (d / f"poet{i}.md").write_text(f"---\nmode: subagent\ndescription: {'Writes verse ' * 30}\n---\nWrite.")
+    _listed(monkeypatch, "- X: x/one")
+    c, sid, _ = _chat(live)
+    said = _offered(c, sid)
+    assert len(said) <= 4096 and "- poet29" in said and said.endswith("- X: x/one")
+
+
+def test_the_model_behind_claudes_default_is_said(live, claude):
+    c, sid, (named, bare) = _chat(live, ("subagent", {**CHECK, "model": "claude-code/claude-opus-5-6"}),
+                                  ("subagent", {**CHECK, "model": "claude-code/default"}))
+    assert "ran on claude-code/claude-opus-5-6]" in named["output"]
+    assert "ran on claude-code/default (claude-opus-5-6)]" in bare["output"]
+    ScriptedProvider.register("chat", [[{"tool": "subagent", "input": {**CHECK, "wait": False,
+                                                                       "model": "claude-code/default"}}]] + [["ok"]] * 9)
+    c.post(f"/api/session/{sid}/prompt", {"text": "again"})
+    c.post(f"/api/session/{sid}/wait", {"timeout": 30})
+    _ended(live, sid)
+    jobs = [j for j in live.hub.project(live.proj).services["jobs"].list(sid) if j["kind"] == "subagent"]
+    assert [j["runs_on"] for j in jobs] == ["claude-code/claude-opus-5-6"]
+    c.post(f"/api/session/{sid}/wait", {"timeout": 30})
+
+
+def test_the_model_behind_codexs_default_is_read_from_its_own_record(live, tmp_path, monkeypatch):
+    """Codex 0.180 names it only in its session file, a ``turn_context`` line per turn. Never the person's config.toml:
+    OpenTrain runs Codex without it."""
+    home, script = tmp_path / "codex-home", tmp_path / "bin" / "codex"
+    home.mkdir()
+    (home / "auth.json").write_text('{"auth_mode": "chatgpt"}')
+    (home / "config.toml").write_text('model = "gpt-from-config"')
+    script.parent.mkdir()
+    script.write_text(f"""#!/usr/bin/env python3
+import json, pathlib, sys
+f = pathlib.Path({str(home)!r}, "sessions", "2026", "12", "31", "rollout-2026-12-31T00-00-00-th1.jsonl")
+f.parent.mkdir(parents=True, exist_ok=True)
+turn = f.read_text().count("turn_context") + 1 if f.exists() else 1
+rows = [{{"type": "turn_context", "payload": {{"model": f"gpt-real-{{turn}}"}}}}] if turn < 3 else []
+rows.append({{"type": "response_item", "payload": {{"role": "assistant", "content": []}}}})
+with f.open("a") as out:
+    out.writelines(json.dumps({{"timestamp": "t", "ordinal": i, **r}}) + "\\n" for i, r in enumerate(rows))
+for ev in ({{"type": "thread.started", "thread_id": "th1"}},
+           {{"type": "item.completed", "item": {{"id": "i", "type": "agent_message", "text": "checked it"}}}},
+           {{"type": "turn.completed", "usage": {{"input_tokens": 1, "output_tokens": 1}}}}):
+    print(json.dumps(ev))
+""")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{script.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr("opentrain.kernel.sandbox.kind", lambda: "none")
+    c, sid, (t,) = _chat(live, ("subagent", {**CHECK, "model": "codex/default"}))
+    assert "checked it" in t["output"] and "ran on codex/default (gpt-real-1)]" in t["output"]
+    kid = _helpers(c, sid)[0]["id"]
+    said = []
+    for _ in range(2):  # its next turn has its own line; one without a line says nothing, not the turn before's
+        c.post(f"/api/session/{kid}/prompt", {"text": "more"})
+        c.post(f"/api/session/{kid}/wait", {"timeout": 30})
+        said.append([m for m in c.get(f"/api/session/{kid}/message") if m["role"] == "assistant"][-1].get("ran_model"))
+    assert said == ["gpt-real-2", None]

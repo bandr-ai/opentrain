@@ -13,17 +13,26 @@ A model that was named and cannot run here is refused, with those that can: a he
 
 from __future__ import annotations
 
+import logging
+import re
+import textwrap
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
-from opentrain.kernel.tool import ToolError
+from opentrain.kernel.tool import Tool, ToolError
+
+log = logging.getLogger("opentrain.helpers")
 
 LISTED = 12
-"""Models named per provider when one is refused; Cursor lists hundreds."""
+"""Models named per provider; Cursor lists hundreds."""
 
 
 def connected(ref: str = "") -> str:
     """The models that can run here, a line per provider, the ones most like ``ref`` first; only its provider's when
-    that one is connected."""
+    that one is connected. Without ``ref``, a provider with more than ``LISTED`` is its count."""
     from difflib import SequenceMatcher
 
     from opentrain.kernel.engines import providers
@@ -33,11 +42,95 @@ def connected(ref: str = "") -> str:
     lines = []
     for p in here:
         refs = [m.ref for m in p.models if m.id != "default"] or [m.ref for m in p.models]
+        if len(refs) > LISTED and not ref:
+            lines.append(f"- {p.name}: {len(refs)} models, as {p.id}/<model>; a wrong name is answered with the closest")
+            continue
         if len(refs) > LISTED:
             refs.sort(key=lambda r: -SequenceMatcher(None, ref, r).ratio())
         more = f" and {len(refs) - LISTED} more" if len(refs) > LISTED else ""
         lines.append(f"- {p.name}: {', '.join(refs[:LISTED])}{more}")
     return "\n".join(lines) or "- none"
+
+
+FRESH = 600.0
+"""Seconds a list of the connected models is used before it is read again."""
+RETRY = 60.0
+"""Seconds before a list that could not be read is tried again."""
+
+
+class Listing:
+    """The connected models, read on a thread of its own: a CLI takes seconds to list its models (Antigravity 7,
+    Cursor 3) and nothing waits for that."""
+
+    def __init__(self, read: Callable[[], str] = connected):
+        self.read = read
+        self.text = ""
+        self._due = 0.0
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    def get(self) -> str:
+        """What was last read ("" before the first), at once; an old one is read again behind it."""
+        with self._lock:
+            if time.monotonic() >= self._due and not (self._thread and self._thread.is_alive()):
+                self._thread = threading.Thread(target=self._refresh, name="connected-models", daemon=True)
+                self._thread.start()
+        return self.text
+
+    def _refresh(self) -> None:
+        try:
+            self.text = self.read()
+            self._due = time.monotonic() + FRESH
+        except Exception:  # noqa: BLE001 - the last list stands
+            self._due = time.monotonic() + RETRY
+            log.warning("could not list the connected models", exc_info=True)
+
+
+LISTING = Listing()
+
+BY_VERBS = ("recipe", "framework", "explore", "lead", "researcher")
+"""Subagents that ``recipe design`` and ``recipe framework`` start with a brief of their own."""
+
+DESCRIPTION_MAX = 4096
+"""Characters of a tool's description Claude Code passes on (2.1.358, seen on the request it sends); it cuts the rest,
+and the models are at the end."""
+
+
+def offer(project: Any, sid: str | None, agent: Any, tools: list[Tool]) -> list[Tool]:
+    """``tools`` with the names a chat's ``subagent`` takes: its subagents and the connected models. A chat that is
+    itself a helper starts none, so it gets them unchanged."""
+    session = project.store.get("session", sid) if sid else None
+    if not session or session.get("parent_id") or not agent.primary:
+        return tools
+    return [replace(t, description=f"{t.description}\n\n{_names(project, session, len(t.description) + 2)}")
+            if t.name == "subagent" else t for t in tools]
+
+
+def _names(project: Any, session: dict[str, Any], taken: int) -> str:
+    """The names, the same for the life of the chat: another text would lose its prompt cache. Until the models were
+    listed once, the subagents alone, and nothing is kept."""
+    models = LISTING.get()
+    if kept := session.get("subagent_names"):
+        return kept
+    agents = project.services["agents"].subagents()
+    for width in (160, 80, 0):  # characters said of each subagent: fewer when many were added
+        text = _subagents(agents, width) + (f"\n\nModels for `model`:\n{models}" if models else "")
+        if taken + len(text) <= DESCRIPTION_MAX:
+            break
+    if models:
+        project.store.update("session", session["id"], {"subagent_names": text})
+    return text
+
+
+def _subagents(agents: list[Any], width: int) -> str:
+    def about(a: Any) -> str:
+        first = re.split(r"(?<=[^.\s]{2})\. ", " ".join(str(a.description).split()), maxsplit=1)[0].rstrip(".")
+        return f": {textwrap.shorten(first, width, placeholder='…')}" if width else ""
+
+    lines = [f"- {a.name}{about(a)}" for a in agents if a.name not in BY_VERBS]
+    if verbs := [a.name for a in agents if a.name in BY_VERBS]:
+        lines.append(f"- {', '.join(verbs)}: for research; `recipe design` and `recipe framework` start these themselves")
+    return "Subagents for `agent`:\n" + "\n".join(lines)
 
 
 def cannot_run(ref: str) -> str | None:
@@ -69,6 +162,16 @@ def check(ref: str, effort: str = "") -> None:
 def runs_on(project: Any, session: dict[str, Any]) -> str:
     """The model a chat runs on, as provider/model."""
     return project.services["runner"].resolve_model(session, project.services["agents"].get(session.get("agent")))
+
+
+def ran_on(project: Any, session: dict[str, Any]) -> str:
+    """``runs_on``, with the model its CLI said it ran in place of an unnamed default."""
+    ref = runs_on(project, session)
+    if not ref.endswith("/default"):
+        return ref
+    said = next((m["ran_model"] for m in reversed(project.store.find("message", session_id=session["id"]))
+                 if m.get("ran_model") and m.get("model") == ref), "default")
+    return f"{ref.partition('/')[0]}/{said}"
 
 
 def pick(project: Any, parent_id: str, agent: Any, model: str = "", effort: str = "") -> dict[str, str]:

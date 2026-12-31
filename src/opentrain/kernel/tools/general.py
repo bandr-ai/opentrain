@@ -471,8 +471,12 @@ def _report(project: Any, sid: str) -> str:
         out += f"\n\nErrors: {err}"
         if "model calls in one turn" in err or "step limit" in err:
             out += "\n" + LIMIT_HANDBACK.format(sid=sid)
-    ran = next((m["model"] for m in reversed(msgs) if m.get("model")), "")
-    return out + f"\n\n[subagent session {sid}{f', ran on {ran}' if ran else ''}]"
+    last = next((m for m in reversed(msgs) if m.get("model")), None)
+    ran = ""
+    if last:
+        said = last.get("ran_model")  # "default" and "opus" do not say which model that was
+        ran = f", ran on {last['model']}" + (f" ({said})" if said and said != last["model"].partition("/")[2] else "")
+    return out + f"\n\n[subagent session {sid}{ran}]"
 
 
 async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str = "",
@@ -541,6 +545,7 @@ def _follow(ctx: ToolContext, child: dict[str, Any], agent: str, description: st
     ``send(text)``, which prompts the subagent once the job exists (so a job that cannot start sends nothing)."""
     import threading
 
+    from opentrain.kernel.helpers import ran_on
     from opentrain.kernel.jobs import JobCancelled
 
     project, runner, sid = ctx.project, ctx.project.services["runner"], child["id"]
@@ -568,13 +573,12 @@ def _follow(ctx: ToolContext, child: dict[str, Any], agent: str, description: st
                     job.log(did)
                     job.progress(detail=did[:120])
             time.sleep(1.0)
+        project.store.update("job", job.job_id, {"runs_on": ran_on(project, child)})
         return _report(project, sid)
 
     job = project.services["jobs"].start_local(ctx.session_id, "subagent", description or f"subagent {agent}",
                                                follow, summarize=lambda r: f"Its report:\n{r}")
-    from opentrain.kernel.helpers import runs_on
-
-    project.store.update("job", job["id"], {"subagent_session": sid, "runs_on": runs_on(project, child)})
+    project.store.update("job", job["id"], {"subagent_session": sid, "runs_on": ran_on(project, child)})
 
     def send(text: str) -> None:
         sent["item"] = runner.prompt(sid, text, by_agent=True)
@@ -750,10 +754,7 @@ def tools() -> list[Tool]:
         Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/explain, data/find, data/tasks, "
              "train/post-train (the method for any training run; its reference files sit beside its SKILL.md).",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
-        Tool("subagent", "Hand a self-contained task to a subagent (data: mine and repair tasks; recipe: "
-             "designs one training recipe; `recipe design` writes its brief; check: whether a "
-             "score, diagnosis or estimate holds, from the logs and records). "
-             "It runs in its own session in the background and returns at once; its final report reaches you as "
+        Tool("subagent", "Hand a self-contained task to a subagent. It runs in its own session in the background and returns at once; its final report reaches you as "
              "a reminder when it ends, so you can start several and keep working meanwhile. Pass session_id to "
              "follow up (a running one reads it at its next step). wait=true blocks until the report instead. It runs "
              "on this chat's model unless `model` names another connected one: that is how to run a task on Claude, "

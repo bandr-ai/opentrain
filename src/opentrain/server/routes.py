@@ -473,6 +473,7 @@ async def disconnect_integration(request: web.Request):
 
 @routes.get("/api/model")
 async def models(request: web.Request):
+    from opentrain.kernel import helpers
     from opentrain.kernel.engines import default_model
     from opentrain.kernel.engines import providers as all_providers
 
@@ -490,6 +491,7 @@ async def models(request: web.Request):
                          "connected": prov.connected, "context": m.context,
                          "input_price": m.input_price, "output_price": m.output_price,
                          "efforts": list(m.efforts), "effort_default": m.effort_default})
+    helpers.LISTING.get()  # the app opens with this: a first chat finds the models listed. After them: they are cached
     return ok({"models": rows, "default": default_model(), "session": session_model})
 
 

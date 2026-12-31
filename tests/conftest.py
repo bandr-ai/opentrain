@@ -73,6 +73,14 @@ def _no_key_checks(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_model_listing(monkeypatch):
+    """No test asks the CLIs installed here for their models behind a chat's back, nor sees another test's list."""
+    from opentrain.kernel import helpers
+
+    monkeypatch.setattr(helpers, "LISTING", helpers.Listing(lambda: ""))
+
+
+@pytest.fixture(autouse=True)
 def _no_modal_containers(monkeypatch):
     """No test stops real Modal containers: a redeploy's retirement of the old ones is recorded, not run."""
     from opentrain.recipes.backends import modal_backend
