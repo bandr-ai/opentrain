@@ -127,6 +127,11 @@ def chat(live, tmp_path, monkeypatch):
     return Chat(live, tmp_path, monkeypatch)
 
 
+def _call(chat, call_id):
+    return asyncio.run_coroutine_threadsafe(chat.runner.external_tool_call(
+        chat.sid, "shell", {"command": "echo hi"}, call_id), chat.runner.loop).result(20)
+
+
 def _until(true):
     for _ in range(300):
         if true():
@@ -271,16 +276,26 @@ def test_the_first_words_come_with_the_next_calls_result(chat):
     assert asked not in chat.prompts()[-1]["prompt"]
 
 
-def test_first_words_a_stopped_turn_never_read_are_told_again(chat):
+@pytest.mark.parametrize("between", [None, "codex/gpt-6.3-astra"])
+def test_first_words_a_stopped_turn_never_read_are_told_again(chat, between):
     asked = "Train a router. Stay inside launch-study/."
     chat.send(asked, {"reads": 300_000}, {"compacts": [369_977, 8_215]}, {"wait": "end"}, wait=False)
     _until(chat.summaries)
-    got = asyncio.run_coroutine_threadsafe(chat.runner.external_tool_call(
-        chat.sid, "shell", {"command": "echo hi"}, "c1"), chat.runner.loop).result(20).output
-    assert asked in got
+    assert asked in _call(chat, "c1").output
     chat.c.post(f"/api/session/{chat.sid}/interrupt", {})
+    if between:  # another engine's turn says nothing of what Claude Code read
+        chat.send("look at this", {"reads": 9_000}, model=between)
     chat.send("go on", {"reads": 21_000})
     assert asked in chat.prompts()[-1]["prompt"]
+
+
+def test_first_words_in_a_result_that_never_arrived_come_with_the_next(chat):
+    asked = "Train a router. Stay inside launch-study/."
+    chat.send(asked, {"reads": 300_000}, {"compacts": [369_977, 8_215]}, {"wait": "end"}, wait=False)
+    _until(chat.summaries)
+    chat.runner.news_lost(chat.sid, _call(chat, "c1"))
+    assert asked in _call(chat, "c2").output
+    assert asked not in _call(chat, "c3").output
 
 
 def test_a_reading_from_before_it_named_its_model_is_not_kept(chat):

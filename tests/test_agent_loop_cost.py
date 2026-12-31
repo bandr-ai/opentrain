@@ -131,6 +131,25 @@ def test_dense_text_is_not_summarised_again_on_every_step(live):
     assert max(map(real, work)) < 200_000
 
 
+def test_the_request_being_worked_on_is_never_summarised_away(live, monkeypatch):
+    from opentrain.kernel import loop as runner_mod
+
+    async def summary(*a):
+        return "Work went on.", ""
+
+    monkeypatch.setattr(runner_mod.Runner, "_summarise", staticmethod(summary))
+    prov = _counts("dense_two", lambda req: len(json.dumps([req.system, req.messages], default=str)) // 2)
+    c = live.client(live.proj)
+    _echo(live)
+    sid = c.post("/api/session", {"model": "scripted/dense_two"})["id"]
+    _run(c, sid, "FIRST request")
+    prov.turns = [[{"tool": "echo", "input": {"text": f"{i} " * 14_000}}] for i in range(10, 22)]
+    _run(c, sid, "SECOND: use BETA, never ALPHA")
+    assert "compaction" in [m["role"] for m in c.get(f"/api/session/{sid}/message")]
+    asked = [json.dumps([m for m in r.messages if m["role"] == "user"], default=str) for r in prov.requests]
+    assert all("never ALPHA" in a for a in asked[1:])
+
+
 def test_a_model_the_chat_comes_back_to_counts_what_another_one_added(live):
     reads = {"a": 20_000, "b": 140_000}
     provs = {n: _counts(f"back_{n}", lambda req, n=n: reads[n]) for n in reads}

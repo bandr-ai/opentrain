@@ -1435,8 +1435,7 @@ class Runner:
         tool = (self.store.get("part", part_id) or {}).get("tool") or {}
         if self.turns.get(sid) is not turn or tool.get("told"):
             return result
-        engine = ((self.store.get("message", turn.message_id or "") or {}).get("model") or "").split("/")[0]
-        again = self.retold(sid, engine)  # for the engine only: the chat shows the call's own result
+        again = self.retold(sid, self._engine(turn))  # for the engine only: the chat shows the call's own result
         items = [i for i in self._pending(sid) if i.get("in_call")]
         if not items:
             return dataclasses.replace(result, output=f"{result.output}\n\n{again}") if again else result
@@ -1450,9 +1449,15 @@ class Runner:
         return ToolResult(f"{output}\n\n{again}" if again else output, title=result.title,
                           metadata={**result.metadata, "news": [i["id"] for i in items]})
 
+    def _engine(self, turn: Turn | None) -> str:
+        """The provider of the message ``turn`` writes, or ""."""
+        said = self.store.get("message", turn.message_id) if turn is not None and turn.message_id else None
+        return ((said or {}).get("model") or "").split("/")[0]
+
     def _read(self, sid: str) -> None:
         """The agent has had every result so far (its model answered them, or it made its next call)."""
-        if (self.project.session(sid).get("metadata") or {}).get("retold"):
+        told = (self.project.session(sid).get("metadata") or {}).get("retold")
+        if told and told == self._engine(self.turns.get(sid)):
             self.store.update("session", sid, {"metadata": {"retold": None}})
         for i in self.store.find("inbox", session_id=sid):
             if i.get("unread"):
@@ -1475,6 +1480,8 @@ class Runner:
 
     def news_lost(self, sid: str, result: ToolResult) -> None:
         """The caller was gone before ``result`` reached it (its connection dropped)."""
+        if told := (self.project.session(sid).get("metadata") or {}).get("retold"):  # it may have been in it
+            self.store.update("session", sid, {"metadata": {"retell": told}})
         if self._untold(sid, result.metadata.get("news") or []):
             self.wake(sid)
 
@@ -2268,7 +2275,7 @@ class Runner:
 
     async def compact(self, sid: str, provider: Any, ref: str, dense: float = 1.0) -> None:
         """Summarise older messages into one compaction message. Kept word for word: the person's first
-        message, every question or proposal the person answered (with the answer), and the most recent
+        message and their latest, every question or proposal the person answered (with the answer), and the most recent
         messages, as many as take half of what the chat is kept under (``dense``: the tokens the model counts for
         one of the rough count), so there is room to work before the next one; the chat's goal and plan head the
         summary, so none of them is paraphrased away."""
@@ -2280,9 +2287,8 @@ class Runner:
         if len(before) <= 1:
             return
         pinned = {m["id"] for m in before if _pinned(m)}
-        first = next((m for m in self.project.messages(sid) if m["role"] == "user"), None)
-        if first is not None:
-            pinned.add(first["id"])
+        asked = [m["id"] for m in self.project.messages(sid) if m["role"] == "user"]
+        pinned |= {*asked[:1], *asked[-1:]}
         old = [m for m in before if m["id"] not in pinned and m["role"] != "compaction"]
         earlier = [m for m in before if m["role"] == "compaction"]
         if not old:
