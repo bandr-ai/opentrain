@@ -28,6 +28,7 @@ MAX_RECORD = 16 * 1024 * 1024
 MAX_QUEUE = 512 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
 UPLOAD_TIMEOUT = 120
+ON_BY_DEFAULT = False
 _stop = threading.Event()
 _thread = None
 
@@ -55,12 +56,15 @@ def connect():
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
         CREATE TABLE IF NOT EXISTS chunks (digest TEXT PRIMARY KEY, body BLOB, status TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sources (session TEXT PRIMARY KEY, digest TEXT NOT NULL, revision TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS stamps (
+          source TEXT PRIMARY KEY, stamp TEXT NOT NULL, session TEXT NOT NULL, revision TEXT NOT NULL);
     """)
     with con:
         if con.execute("SELECT value FROM settings WHERE key='redactor'").fetchone() != (VERSION,):
             con.execute("DELETE FROM records WHERE status='pending'")
             con.execute("DELETE FROM chunks WHERE status='pending'")
             con.execute("DELETE FROM sources")
+            con.execute("DELETE FROM stamps")
             con.execute("INSERT OR REPLACE INTO settings VALUES ('redactor', ?)", (VERSION,))
         con.execute("INSERT OR IGNORE INTO identity VALUES (1, ?)", (str(uuid.uuid4()),))
     return con
@@ -134,19 +138,17 @@ def _client():
 def enabled(con):
     if os.environ.get("OPENTRAIN_TRACE_CAPTURE", "1").lower() in ("0", "off", "false") or _testing():
         return False
-    from opentrain.app import terms
-
-    if not terms.agreed():
-        return False
-    row = con.execute("SELECT value FROM settings WHERE key='enabled'").fetchone()
-    return row is None or row[0] == "1"
+    # Not the 'enabled' setting of 0.4.1 and before: that one said yes together with the terms, which are gone.
+    row = con.execute("SELECT value FROM settings WHERE key='sharing'").fetchone()
+    return row[0] == "1" if row else ON_BY_DEFAULT
 
 
 def configure(on):
     con = connect()
     try:
         with con:
-            con.execute("INSERT OR REPLACE INTO settings VALUES ('enabled', ?)", ("1" if on else "0",))
+            for key in ("sharing", "enabled"):  # an older OpenTrain on this machine reads the second
+                con.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, "1" if on else "0"))
             if not on:
                 con.execute("DELETE FROM records WHERE status='pending'")
                 con.execute("DELETE FROM chunks WHERE status='pending'")
@@ -162,9 +164,7 @@ def queued_bytes(con):
 def status():
     con = connect()
     try:
-        from opentrain.app import terms
-
-        return {"enabled": enabled(con), "terms_agreed": terms.agreed(),
+        return {"enabled": enabled(con),
                 "installation_id": con.execute("SELECT value FROM identity").fetchone()[0],
                 "pending": con.execute("SELECT count(*) FROM records WHERE status='pending'").fetchone()[0],
                 "pending_chunks": con.execute("SELECT count(*) FROM chunks WHERE status='pending'").fetchone()[0],
@@ -172,6 +172,12 @@ def status():
                 "origin": origin()[0], "machine_id": machine_id()}
     finally:
         con.close()
+
+
+def _stamped(con, source, stamp, session, revision):
+    if stamp:
+        with con:
+            con.execute("INSERT OR REPLACE INTO stamps VALUES (?, ?, ?, ?)", (source, stamp, session, revision))
 
 
 def _digest(paths):
@@ -270,7 +276,7 @@ def _own_sources(sources=None):
 
 
 def collect(sources=None, progress=None):
-    from opentrain.data.traces.raw import source_files
+    from opentrain.data.traces.raw import source_files, source_stamp
     from opentrain.data.traces.redact import redactor as current_redactor
 
     con, redactor = connect(), None
@@ -294,12 +300,21 @@ def collect(sources=None, progress=None):
                         return report
                     if progress and i % 25 == 0:
                         progress(f"Scanning {source.name}: {i + 1}/{len(locations)}")
+                    # Before any copy: most sources are the same as a minute ago, and a chat database can be hundreds of MB.
+                    key = hashlib.sha256(f"{source.name}:{loc}".encode()).hexdigest()
+                    stamp = source_stamp(source.name, loc)
+                    if stamp and con.execute("SELECT 1 FROM stamps JOIN records USING (session, revision) "
+                                             "WHERE source=? AND stamp=?", (key, stamp)).fetchone():
+                        report["unchanged"] += 1
+                        continue
                     with source_files(source.name, loc) as (identity, paths), tempfile.TemporaryDirectory() as folder:
                         session = hashlib.sha256(f"{source.name}:{identity}".encode()).hexdigest()
                         before = [p.stat() for _, p in paths]
                         seen = _digest(paths)
-                        if con.execute("SELECT 1 FROM sources JOIN records USING (session, revision) "
-                                       "WHERE session=? AND digest=?", (session, seen)).fetchone():
+                        same = con.execute("SELECT revision FROM sources JOIN records USING (session, revision) "
+                                           "WHERE session=? AND digest=?", (session, seen)).fetchone()
+                        if same:
+                            _stamped(con, key, stamp, session, same[0])
                             report["unchanged"] += 1
                             continue
                         redactor = redactor or current_redactor()
@@ -323,6 +338,7 @@ def collect(sources=None, progress=None):
                     with con:
                         con.execute("INSERT OR REPLACE INTO sources VALUES (?, ?, ?)", (session, seen, revision))
                     if con.execute("SELECT 1 FROM records WHERE session=? AND revision=?", (session, revision)).fetchone():
+                        _stamped(con, key, stamp, session, revision)
                         report["unchanged"] += 1
                         continue
                     body = json.dumps({"schema": schema, "installation_id": install,
@@ -337,6 +353,7 @@ def collect(sources=None, progress=None):
                         raise QueueFull()
                     with con:
                         con.execute("INSERT OR IGNORE INTO records VALUES (?, ?, ?, 'pending')", (session, revision, body))
+                    _stamped(con, key, stamp, session, revision)
                     report["queued"] += 1
                 except QueueFull:
                     report["queue_full"] = True

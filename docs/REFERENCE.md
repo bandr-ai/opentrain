@@ -346,7 +346,7 @@ them cannot be batched, which the verdict then says.
 | `opentrain frameworks` | training loops and where they run; with a name, a dry run |
 | `opentrain report` | what happened in this project, counts only, to send with feedback |
 | `opentrain evals` | evaluate OpenTrain itself (decision evals, tool errors) |
-| `opentrain telemetry` / `capture` | anonymous usage counts, and session sharing with Bandr: status, on or off |
+| `opentrain telemetry` / `capture` | anonymous usage counts, and session sharing with Bandr (off unless you turn it on): status, on or off |
 | `opentrain migrate` | move old `.opentrain/` folders into `~/.opentrain` |
 | `opentrain help [verb]` | these commands and the agent's verbs (`opentrain <verb> [action] key=value`, as `ot` in its shell) |
 

@@ -19,7 +19,6 @@ import { EvalDetail } from "./pages/Evals";
 import Jobs from "./pages/Jobs";
 import Artifacts, { Artifact } from "./pages/Artifacts";
 import Settings from "./pages/Settings";
-import TermsPage, { TermsPrompt, TermsStatus } from "./pages/Terms";
 import { Experiments, Splits } from "./pages/Workspace";
 import { TraceExamples } from "./pages/TraceExamples";
 import { armAudio, hear, resetSoundWatch } from "./sounds";
@@ -331,10 +330,6 @@ function Workspace({ route, top, name, sideShown: shown, toggleSide, onAuthError
     [status, board, sessions, busy, models, defaultModel, jobs, artifacts, open, asks, reloadAsks, plans, savedPlan, needsYou, spent, sid, setSid, setDataset, reloadStatus, reloadBoard, reloadSessions, reloadModels, reloadArtifacts, savedArtifact],
   );
 
-  // the terms, asked once per machine (agree, or carry on without agreeing)
-  const [terms, setTerms] = useState<TermsStatus | null>(null);
-  const reloadTerms = useCallback(() => { api.get<TermsStatus>("/api/terms").then(setTerms).catch(() => {}); }, []);
-  useEffect(reloadTerms, [reloadTerms]);
   // Usage counts. Everything goes to this machine's own server, which keeps only names it knows (a page, a stage,
   // a button's own label) and turns a chat's id into a stand-in before anything leaves.
   useEffect(() => {
@@ -389,7 +384,6 @@ function Workspace({ route, top, name, sideShown: shown, toggleSide, onAuthError
   else if (route.page === "models") main = <BoardPage stage="ship" />;
   else if (route.page === "jobs") main = <Jobs id={route.arg} />;
   else if (route.page === "settings") main = <Settings />;
-  else if (route.page === "terms") main = <TermsPage key={terms?.answer || ""} />;
   else if (route.page === "m" && route.arg) {
     const [id, ...version] = route.arg.split("/");
     main = <ModelPage key={route.arg} id={id} version={version.join("/")} />;
@@ -418,7 +412,6 @@ function Workspace({ route, top, name, sideShown: shown, toggleSide, onAuthError
       </>, top)}
       <main className={`main ${sid ? "is-chat" : ""}`}><Boundary resetKey={sid ?? `${route.page}/${route.arg || ""}`}>{main}</Boundary></main>
       <DropZone />
-      {terms && route.page !== "terms" && <TermsPrompt status={terms} onAnswer={reloadTerms} />}
     </Ctx.Provider>
   );
 }

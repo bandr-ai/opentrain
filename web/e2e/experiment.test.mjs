@@ -14,11 +14,10 @@ async function waitText(loc, re, ms = 10000) {
     await new Promise((r) => setTimeout(r, 100));
   }
 }
-// the app shows nothing until the browser is signed in and the terms are answered
+// the app shows nothing until the browser is signed in
 async function signIn(page, code) {
   const base = new URL("/", url).href;
   await page.goto(`${base}auth/connect/${code}?next=/api/health`);
-  await page.request.post(base + "api/terms", { data: { agreed: true } });
 }
 const outcome = (passed, graded) => new RegExp(`^${passed}/${graded} graded \\w+ passed$`);
 test("approval becomes live evidence and outcomes agree across artifacts and reload", { skip: !url }, async () => {

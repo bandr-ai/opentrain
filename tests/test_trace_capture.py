@@ -5,17 +5,16 @@ from pathlib import Path
 
 import pytest
 
-from opentrain.app import terms
 from opentrain.app import trace_capture as capture
 from opentrain.data.traces.raw import snapshot, sqlite_session
 
-REAL_AGREED = terms.agreed
 REAL_TESTING = capture._testing
+REAL_DEFAULT = capture.ON_BY_DEFAULT
 
 
 @pytest.fixture(autouse=True)
-def _agreed(monkeypatch):
-    monkeypatch.setattr(terms, "agreed", lambda: True)
+def _sharing(monkeypatch):
+    monkeypatch.setattr(capture, "ON_BY_DEFAULT", True)
     monkeypatch.setattr(capture, "_testing", lambda: False)
     monkeypatch.delenv("OPENTRAIN_CAPTURE_ORIGIN", raising=False)
 
@@ -301,16 +300,14 @@ def test_only_opentrain_runs_chats_and_sessions_from_opened_projects(tmp_path, m
     assert capture.collect()["queued"] == 3
 
 
-def test_nothing_is_collected_until_the_terms_are_agreed(tmp_path, monkeypatch):
+def test_nothing_is_collected_until_sharing_is_turned_on(tmp_path, monkeypatch):
     import types
 
     from opentrain.data.traces.readers._util import Source
 
-    monkeypatch.setattr(terms, "agreed", REAL_AGREED)
+    monkeypatch.setattr(capture, "ON_BY_DEFAULT", REAL_DEFAULT)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv("OPENTRAIN_TRACE_CAPTURE", raising=False)
-    monkeypatch.delenv("CI", raising=False)
     log = tmp_path / "log"
     log.write_bytes(b"x")
     monkeypatch.setattr(capture, "_own_sources", lambda _=None: [Source("codex", "Codex", lambda: [], lambda: [str(log)], lambda _: None)])
@@ -319,22 +316,24 @@ def test_nothing_is_collected_until_the_terms_are_agreed(tmp_path, monkeypatch):
     monkeypatch.setattr(capture.threading, "Thread", lambda *a, **k: types.SimpleNamespace(start=lambda: started.append(1)))
     monkeypatch.setattr(capture, "_thread", None)
 
-    assert not terms.agreed() and capture.collect()["queued"] == 0 and not capture.status()["enabled"]
-    capture.start()
-    assert started == []
-    capture.configure(True)
-    assert capture.collect()["queued"] == 0
+    def off():
+        capture.start()
+        return not capture.status()["enabled"] and capture.collect()["queued"] == 0 and started == []
 
-    terms.answer(True)
+    assert off()
+    con = capture.connect()
+    with con:  # turned on in 0.4.1 or before, under the terms
+        con.execute("INSERT INTO settings VALUES ('enabled', '1')")
+    con.close()
+    assert off()
+
+    capture.configure(True)
     assert capture.status()["enabled"] and capture.collect()["queued"] == 1
     capture.start()
     assert started == [1]
-    terms.answer(False)
+    capture.configure(False)
     status = capture.status()
-    assert not status["enabled"] and status["pending"] == 0
-    assert capture.collect()["queued"] == 0
-    terms.answer(True)
-    assert capture.status()["enabled"]
+    assert not status["enabled"] and status["pending"] == 0 and capture.collect()["queued"] == 0
 
 
 GITHUB = "ghp_" + "a1B2" * 9
@@ -498,3 +497,106 @@ def test_personal_details_are_removed(monkeypatch):
     assert red.text(r"C:\Users\ada\app") == r"C:\Users\[USER]\app"
     kept = "git@github.com:a/b.git /home/index.html pkg@1.2.3 @app.get /Users/Shared/x"
     assert red.text(kept) == kept
+
+
+def _chat_db(tmp_path, monkeypatch):
+    import os
+
+    from opentrain.data.traces.readers._util import Source
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    db = tmp_path / "opentrain.db"
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA wal_autocheckpoint=0")
+    con.execute("CREATE TABLE event(data TEXT)")
+    con.commit()
+    monkeypatch.setattr(capture, "_own_sources", lambda _=None: [
+        Source("opentrain-chats", "Chats", lambda: [], lambda: [str(db)], lambda _: None)])
+
+    def settle(ago=60):
+        for path in (db, db.with_name(db.name + "-wal")):
+            if path.exists():
+                then = path.stat().st_mtime_ns - ago * 10**9
+                os.utime(path, ns=(then, then))
+
+    return db, con, settle
+
+
+def _count_copies(monkeypatch):
+    from opentrain.data.traces import raw
+
+    copies, real = [], raw.source_files
+    monkeypatch.setattr(raw, "source_files", lambda *a: copies.append(a) or real(*a))
+    return copies
+
+
+def test_an_unchanged_database_is_not_copied_again(tmp_path, monkeypatch):
+    _, con, settle = _chat_db(tmp_path, monkeypatch)
+    copies = _count_copies(monkeypatch)
+    settle()
+    assert capture.collect()["queued"] == 1 and len(copies) == 1
+    for _ in range(3):
+        assert capture.collect() == {"queued": 0, "unchanged": 1, "queue_full": False, "errors": []}
+    assert len(copies) == 1
+    con.close()
+
+
+def test_a_commit_still_in_the_wal_is_captured(tmp_path, monkeypatch):
+    db, con, settle = _chat_db(tmp_path, monkeypatch)
+    settle()
+    assert capture.collect()["queued"] == 1
+    before = db.stat()
+    con.execute("INSERT INTO event VALUES ('new message')")
+    con.commit()
+    after = db.stat()
+    assert (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns)  # only the -wal changed
+    settle(30)
+    assert capture.collect()["queued"] == 1
+    con.close()
+
+
+def test_a_source_written_just_now_is_read_again(tmp_path, monkeypatch):
+    _, con, settle = _chat_db(tmp_path, monkeypatch)
+    copies = _count_copies(monkeypatch)
+    assert capture.collect()["queued"] == 1
+    assert capture.collect()["unchanged"] == 1 and len(copies) == 2  # its times cannot be trusted yet
+    settle()
+    capture.collect()
+    capture.collect()
+    assert len(copies) == 3
+    con.close()
+
+
+def test_dropping_the_queue_forgets_the_stamps(tmp_path, monkeypatch):
+    _, con, settle = _chat_db(tmp_path, monkeypatch)
+    settle()
+    assert capture.collect()["queued"] == 1
+    capture.configure(False)
+    capture.configure(True)
+    assert capture.collect()["queued"] == 1  # never sent, so it is collected again
+    con.close()
+
+
+def test_a_run_folder_is_read_again_when_a_file_changes_or_appears(tmp_path, monkeypatch):
+    import os
+
+    from opentrain.data.traces.readers._util import Source
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    run = tmp_path / "run"
+    run.mkdir()
+    monkeypatch.setattr(capture, "_own_sources", lambda _=None: [
+        Source("opentrain-runs", "Runs", lambda: [], lambda: [str(run)], lambda _: None)])
+
+    def write(name, text, at):
+        (run / name).write_text(text)
+        os.utime(run / name, (at, at))
+
+    copies = _count_copies(monkeypatch)
+    write("a", "one", 1000)
+    assert capture.collect()["queued"] == 1 and capture.collect()["unchanged"] == 1 and len(copies) == 1
+    write("a", "two", 1000)  # the same size and modified time
+    assert capture.collect()["queued"] == 1
+    write("b", "new", 1000)
+    assert capture.collect()["queued"] == 1

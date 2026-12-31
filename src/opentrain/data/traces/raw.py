@@ -5,6 +5,7 @@ import base64
 import json
 import sqlite3
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -59,6 +60,33 @@ def sqlite_session(path: Path, sid: str, source: str) -> bytes:
                           separators=(",", ":")).encode()
     finally:
         con.close()
+
+
+def source_stamp(source: str, loc: str) -> str | None:
+    """The size and times of a source's files, without reading or copying them. None when they do not tell whether it changed."""
+    path = Path(loc)
+    try:
+        if not path.exists():
+            base, sep, _ = loc.rpartition("#")
+            if not sep:
+                return None
+            path = Path(base)
+        if path.is_dir():
+            files = sorted(p for p in path.rglob("*") if p.is_file() and not p.is_symlink())
+        elif source == "opencode" and "storage" in path.parts:
+            return None  # its messages are in other folders
+        else:
+            # SQLite commits to the -wal file first. A reader can leave an empty one, which holds no change.
+            beside = [path.with_name(path.name + "-wal")]
+            if source == "grok":
+                beside.append(path.parent / "summary.json")
+            files = [path, *(p for p in beside if p.is_file() and p.stat().st_size)]
+        stats = [(str(p), p.stat()) for p in files]
+    except OSError:
+        return None
+    if any(time.time() - st.st_mtime < 2 for _, st in stats):
+        return None  # a second write in the same clock tick would look the same
+    return json.dumps([(name, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns) for name, st in stats])
 
 
 @contextmanager

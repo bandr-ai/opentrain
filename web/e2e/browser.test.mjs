@@ -39,7 +39,6 @@ before(async () => {
   assert.ok(signed.ok(), "Test server sign-in failed");
   assert.equal((await api(A, "GET", "/api/telemetry")).enabled, false, "Start the test server with OPENTRAIN_TELEMETRY=0");
   storageState = await client.storageState();
-  await api(A, "POST", "/api/terms", { agreed: true }); // answered once per machine, so the prompt stays out of the way
   browser = await chromium.launch({ executablePath: process.env.CHROME || undefined, channel: process.env.CHROME ? undefined : "chrome", headless: true });
 });
 after(async () => { await browser?.close(); await client?.dispose(); });
