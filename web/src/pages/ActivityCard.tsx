@@ -1,6 +1,8 @@
 import { Job } from "../api";
 import { api } from "../api";
 import { dur, Icon, pct, reached, toastError, useNow } from "../ui";
+import { useApp } from "../App";
+import { modelName } from "./ModelPicker";
 import { TrainCharts } from "./trainCharts";
 import { experimentCost } from "./Experiment";
 
@@ -8,6 +10,8 @@ import { experimentCost } from "./Experiment";
 export function ActivityCard({ job, compact = false }: { job: Job; compact?: boolean }) {
   const running = job.state === "running";
   const now = useNow(running);
+  const { models } = useApp();
+  const on = job.runs_on ? modelName(job.runs_on, models) : "";
   const monitor = job.kind === "command" && job.pid != null;
   const known = job.progress != null;
   const said = job.detail !== "cancelling" && job.detail;
@@ -15,7 +19,7 @@ export function ActivityCard({ job, compact = false }: { job: Job; compact?: boo
   const status = job.detail === "cancelling" ? "Stopping" : running ? monitor ? "Following a process" : "Running" : job.state === "succeeded" ? "Completed" : job.state;
   if (compact) return <div className="job-reference">
     <Icon name={monitor ? "terminal" : "activity"} />
-    <div><a href={`#/jobs/${job.id}`}>{job.title}</a><span>{status}{known ? ` · ${reached(job)}` : ""}</span></div>
+    <div><a href={`#/jobs/${job.id}`}>{job.title}</a><span title={job.runs_on}>{status}{on ? ` · ${on}` : ""}{known ? ` · ${reached(job)}` : ""}</span></div>
     <a className="job-reference-open" href={`#/jobs/${job.id}`}>Details ↗</a>
   </div>;
   return <article className="activity-card">
@@ -35,6 +39,7 @@ export function ActivityCard({ job, compact = false }: { job: Job; compact?: boo
       <span className="grow" />{running && <button className="btn sm ghost" disabled={job.detail === "cancelling" || !!job.stopping} title={job.stopping ? `Stopping ${job.stopping}` : "Stop: training ends at its next step and keeps its adapter where the trainer can (Modal); elsewhere it is cancelled"} onClick={() => api.post(`/api/job/${job.id}/cancel?keep=1`).catch(toastError)}>Stop</button>}</footer>
     <details className="activity-details"><summary>Technical details</summary>
       <dl><dt>Run</dt><dd>{job.title}</dd>{job.pid != null && <><dt>Tracked PID</dt><dd>{job.pid}</dd></>}
+        {on && <><dt>Runs on</dt><dd>{on}</dd></>}
         {job.model && <><dt>Model</dt><dd>{job.model}</dd></>}
         <dt>Spend</dt><dd>{experimentCost(job)}</dd></dl>
     </details>

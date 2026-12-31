@@ -78,6 +78,13 @@ def models_for(spec: AgentSpec, *, refresh: bool = False) -> list[Model]:
     return static + [m for m in live if m.id not in have]
 
 
+def listed(spec: AgentSpec) -> set[str]:
+    """Every model id this CLI runs, or empty when it has not said (it lists none, or could not be asked)."""
+    known = models_for(spec)
+    live = _live.get(spec.id)
+    return {m.id for m in known} if live and live[1] else set()
+
+
 def cached_model(provider: str, model_id: str) -> Model | None:
     """A live-listed model, from the cache only (never starts a CLI)."""
     hit = _live.get(provider)

@@ -459,6 +459,10 @@ pre.err { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; min-w
 .send-actions { min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
 .send-actions .mp.mp-quiet { margin-right: 2px; min-width: 0; flex: 0 1 auto; max-width: 100%; }
 .send-actions .mp-trigger { min-width: 0; }
+.helpers-on { display: inline-flex; align-items: center; min-width: 0; flex: 0 1 auto; color: var(--faint); font-size: 12.5px; }
+.helpers-on-t { flex: none; }
+.helpers-off { flex: none; width: 24px; height: 28px; border: 0; background: none; color: var(--faint); font-size: 15px; cursor: pointer; }
+.helpers-off:hover { color: var(--text); }
 @media (max-width: 520px) {
   .composer-bar .grow { display: none; }
   .composer-bar .send-actions { flex: 1 1 154px; }

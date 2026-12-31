@@ -490,13 +490,13 @@ def on_step(project: Any, sid: str, step_id: str | None, command: str | None = N
 
 def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float,
           at_step: dict[str, Any] | None = None) -> str:
+    from opentrain.kernel import helpers
+
     agents = project.services["agents"]
     a = agents.find(AGENT)
     if a is None:
         raise RuntimeError(f"no {AGENT} agent (it was disabled or removed)")
-    parent = project.session(root)
-    child = project.create_session(title=TITLE, agent=AGENT, model=parent.get("model") if not a.model else None,
-                                   parent_id=root)
+    child = helpers.start(project, root, a, TITLE, helpers.pick(project, root, a))
     token = f"rv{time.time_ns()}"
     steps = reviewed_steps(project, root, rec.get("steps") or [])
     files = list(dict.fromkeys([*(at_step or {}).get("files", []), *step_files(project, rec, steps)]))
@@ -515,7 +515,8 @@ def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float,
 
     job = project.services["jobs"].start_local(root, "subagent", TITLE, work,
                                                summarize=lambda r: for_builder(r if isinstance(r, dict) else None))
-    project.store.update("job", job["id"], {"subagent_session": child["id"], "data_review": token})
+    project.store.update("job", job["id"], {"subagent_session": child["id"], "data_review": token,
+                                             "runs_on": helpers.runs_on(project, child)})
     _patch(project, root, token, {"job_id": job["id"]})
     return (f"A data review started by itself (run {job['id']}): a separate agent checks the training data with "
             "free checks. Its verdict reaches you as a reminder and shows on the plan beside the training step.")

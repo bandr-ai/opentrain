@@ -647,6 +647,24 @@ def _effort(b: dict[str, Any]) -> str:
     return e.strip().lower()
 
 
+async def _helpers(p: Any, sid: str, b: dict[str, Any]) -> dict[str, str]:
+    """The model and effort this chat's new helpers run on ("" is the chat's own), checked as the agent's pick is."""
+    from opentrain.kernel import helpers
+    from opentrain.kernel.tool import ToolError
+
+    s = p.session(sid)
+    model = b.get("helper_model", s.get("helper_model")) or ""
+    if not isinstance(model, str):
+        raise ApiError(400, "helper_model is provider/model")
+    effort = _effort({"effort": b.get("helper_effort", s.get("helper_effort"))})
+    if model or effort:
+        try:
+            await asyncio.to_thread(helpers.check, model or helpers.runs_on(p, s), effort)
+        except ToolError as exc:
+            raise ApiError(400, str(exc)) from None
+    return {"helper_model": model, "helper_effort": effort}
+
+
 @routes.patch("/api/session/{sid}")
 async def patch_session(request: web.Request):
     b = await body_of(request)
@@ -655,6 +673,8 @@ async def patch_session(request: web.Request):
     allowed = {k: b[k] for k in ("title", "agent", "model", "metadata") if k in b}
     if "effort" in b:
         allowed["effort"] = _effort(b)  # "" goes back to the provider's own
+    if "helper_model" in b or "helper_effort" in b:
+        allowed |= await _helpers(p, request.match_info["sid"], b)
     if approvals_in(allowed.get("metadata")):  # autonomous mode and --yes are the person's to turn on
         approver_only(request)
     return ok(p.store.update("session", request.match_info["sid"], allowed))

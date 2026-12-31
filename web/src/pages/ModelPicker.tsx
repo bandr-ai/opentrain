@@ -31,6 +31,12 @@ function prettyName(m: ModelRow): string {
     .replace(/^[^·]*·\s*/, "").trim() || m.name;
 }
 
+/** How a model is called in a sentence: its full name, else its id. */
+export function modelName(ref: string, models: ModelRow[]): string {
+  const m = models.find((x) => x.ref === ref);
+  return m && !ref.endsWith("/default") ? prettyName(m) : ref.slice(ref.indexOf("/") + 1);
+}
+
 function modelGroups(models: ModelRow[], keep: string[], extra: ModelGroup[] = []): ModelGroup[] {
   const shown = models.filter((m) => m.connected || keep.includes(m.ref));
   const by = new Map<string, ModelRow[]>();

@@ -278,7 +278,7 @@ function AutoPill({ state, setOn, setMinutes }: {
 // ------------------------------------------------------------------ composer
 
 export function Composer({ onSend, model, setModel, effort, setEffort, redirect, waiting, onStop, placeholder, commands, autonomous,
-  setAutonomous, autoMinutes, autoUntil, setAutoMinutes, auto }: {
+  setAutonomous, autoMinutes, autoUntil, setAutoMinutes, auto, helpers, setHelpers }: {
   onSend: (t: string, files: SentFile[], force?: boolean) => Promise<void> | void; model: string; setModel: (m: string) => void;
   effort?: string; setEffort?: (e: string) => void;
   /** Autonomous mode for this chat (or the next one): shown as a switch when `setAutonomous` is given. */
@@ -287,6 +287,8 @@ export function Composer({ onSend, model, setModel, effort, setEffort, redirect,
   autoMinutes?: number | null; autoUntil?: number | null; setAutoMinutes?: (m: number | null) => void;
   /** The chat's whole Autoresearch state, when it has one (running, cut off, writing its report). */
   auto?: AutoState;
+  /** The model this chat's new subagents run on, once one was asked for ("" goes back to the chat's own). */
+  helpers?: { model: string; effort: string }; setHelpers?: (model: string, effort: string) => void;
   /** The turn is running: a message can also stop what it runs. An open question is `waiting` instead: the text answers it. */
   redirect?: boolean; waiting?: boolean; onStop?: () => void;
   placeholder?: string; commands: Command[];
@@ -486,6 +488,13 @@ export function Composer({ onSend, model, setModel, effort, setEffort, redirect,
           <div className="send-actions">
           <ModelPicker variant="quiet" named value={model} onChange={setModel} models={models} fallback={defaultModel} title="The model the agent runs on"
             effort={effort} onEffort={setEffort} />
+          {helpers?.model && setHelpers && <span className="helpers-on">
+            <span className="helpers-on-t">Subagents</span>
+            <ModelPicker variant="quiet" named value={helpers.model} models={models} title="The model new subagents of this chat run on"
+              onChange={(ref) => setHelpers(ref, helpers.effort)} effort={helpers.effort} onEffort={(e) => setHelpers(helpers.model, e)} />
+            <button type="button" className="helpers-off" aria-label="Run subagents on this chat's model" title="Run subagents on this chat's model"
+              onClick={() => setHelpers("", "")}>×</button>
+          </span>}
           {onStop && <button type="button" className="btn sm ghost" onClick={onStop} title="Stop the agent">Stop</button>}
           {redirect && !empty && <button type="button" className="btn sm ghost" onClick={() => submitText(text, true, true)} disabled={sending || uploading}
             title="Stop the running command, then send this (⌘ or Ctrl + Enter)">Stop &amp; send</button>}
