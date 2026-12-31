@@ -17,6 +17,9 @@ and `serving.py` (`start_local_server`).
 - **`opentrain model run <version>`:** a local OpenAI-compatible server for any version with weights, wherever it
   was trained (Modal, RunPod, this machine). It runs detached, and its pid is kept in the version's record
   (`serving.local`). See [Running a version here](#running-a-version-here).
+- **While an eval runs:** the server of the model it scores, `local/<hugging face id>` (an untrained model) or a
+  version trained here, on a free port. It stops after the eval; one you started yourself stays up. An untrained
+  model needs MLX or vLLM.
 
 ## Running a version here
 

@@ -74,3 +74,11 @@ def test_needs_must_be_a_short_list(tmp_path, checks):
 def test_who_fixes_a_trainer_comes_from_its_own_reason():
     assert readiness.YOU.search("set TINKER_API_KEY (create a key at https://tinker.thinkingmachines.ai/)")
     assert not readiness.YOU.search("the tinker SDK is not installed: pip install 'opentrain-cli[tinker]'")
+
+
+def test_the_trainer_checked_is_the_one_the_chat_picked(tmp_path, checks):
+    p = _project(tmp_path)
+    (tmp_path / "Trainfile").unlink()  # a new folder: nothing but the chat says where it trains
+    p.store.update("session", "ses_a", {"metadata": {"model": {"trainer": "local"}}})
+    for shown in (plan.set_plan(p, "ses_a", "own-model", [{"kind": "train", "label": "SFT"}]), plan.approve(p, "ses_a")):
+        assert [n["name"] for n in shown["readiness"]["steps"][0]["needs"]] == ["local"]

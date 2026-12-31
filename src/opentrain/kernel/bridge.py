@@ -145,7 +145,7 @@ What the tools are for:
   answers you write.
 - measuring: dataset_eval (held-out: the score that counts; split=train: a quick look you may read,
   with evals eval_id= for the answers); model_try for one prompt. modal/<hf id> and runpod/<hf id>
-  run open models on the user's own GPU account.
+  run open models on the user's own GPU account; dataset_eval of local/<hf id> runs one on this machine.
 - the recipe (optional): recipe_design with the goal and what you checked (observations) starts a
   recipe agent in the background; nothing waits for it. OpenTrain cannot see the user's
   messages to you, so the recipe agent treats all of it as your reading, not the user's choice. It researches the recipe

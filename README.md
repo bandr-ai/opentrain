@@ -18,6 +18,8 @@ trains it, and serves the version that wins. You watch it all live, and change i
 uvx opentrain-cli web
 ```
 
+New to training models? Start here: https://bandr.ai/learn/
+
 On OpenTrain Bench Lite it beat Claude Code on all five tasks in our [write-up](https://bandr.ai/write-up/opentrain/), with the same agent and the same base model.
 
 [![test](https://github.com/bandr-ai/opentrain/actions/workflows/test.yml/badge.svg)](https://github.com/bandr-ai/opentrain/actions/workflows/test.yml)

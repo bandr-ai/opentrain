@@ -10,7 +10,8 @@ A *target* is either
 - ``tinker/<base model>``: an untrained base model on Tinker's OpenAI-compatible endpoint, or
 - ``modal/<hugging face id>`` or ``runpod/<hugging face id>`` (``modal/Qwen/Qwen3-4B-Instruct-2507``): an
   open base model served on the user's own Modal or RunPod account, so any open model can be
-  measured before training it.
+  measured before training it, or
+- ``local/<hugging face id>``: the same on this machine, while an eval asks it (``serve.local.scoring``).
 
 Calls are synchronous and meant for worker threads (jobs). Claude Code runs ``claude -p`` with no
 tools and none of the user's settings, so it only answers.
@@ -98,6 +99,14 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
 
         ep = tinker.base_endpoint(target.split("/", 1)[1], state)
         return _openai(ep, target, messages, max_tokens, timeout, t0, thinking=thinking, sampling=sampling)
+    if provider == "local":  # an untrained model on this machine, up while an eval scores it (``serve.local.scoring``)
+        from opentrain.serve import local
+
+        try:
+            ep = local.base_endpoint(target.split("/", 1)[1])
+        except local.LocalError as exc:
+            raise CompletionError(str(exc)) from None
+        return _openai(ep, target, messages, max_tokens, timeout, t0, thinking=thinking, sampling=sampling)
     if provider in HOSTS:
         return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking, ready_timeout,
                        probe, state=state, sampling=sampling)
@@ -152,7 +161,7 @@ def _hosted_endpoint(target: str, state: Path | None) -> tuple[Any, str, tuple[s
 
 def open_base(target: str, state: Path | None = None) -> str | None:
     """The open model behind ``target`` when it answers on an OpenAI-compatible server OpenTrain or Tinker runs
-    (``modal/<id>``, ``runpod/<id>``, ``tinker/<id>``, a version), else None (a provider's own API)."""
+    (``modal/<id>``, ``runpod/<id>``, ``tinker/<id>``, ``local/<id>``, a version), else None (a provider's own API)."""
     m = VERSION.match(target or "")
     if m:
         if state is None:
@@ -164,7 +173,7 @@ def open_base(target: str, state: Path | None = None) -> str | None:
         except RegistryError:
             return None
     host, _, base = (target or "").partition("/")
-    return base if host in (*HOSTS, "tinker") and base else None
+    return base if host in (*HOSTS, "tinker", "local") and base else None
 
 
 def batch_target(target: str, state: Path | None = None) -> dict[str, Any] | None:
@@ -264,7 +273,7 @@ def check_target(target: str, state: Path | None = None) -> None:
     provider = t.split("/", 1)[0]
     if provider[:1].isupper() or provider in ("meta-llama", "mistralai", "deepseek-ai", "openai-community"):
         # a Hugging Face id (Qwen/..., meta-llama/...): no provider is named like that
-        hosts = " or ".join(f"{h}/{t}" for h in HOSTS)
+        hosts = " or ".join(f"{h}/{t}" for h in (*HOSTS, "local"))
         raise CompletionError(f"{t!r} names a model but not where it runs: an open model you serve is {hosts}; a "
                               "trained one is its version (v3)")
 
