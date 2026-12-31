@@ -342,7 +342,7 @@ def test_a_cancelled_modal_run_leaves_no_app_up(app_file, tmp_path, monkeypatch,
         job = jobs.get(jid)
         print("\n".join(jobs.logs(jid, 12)))
         assert job["state"] == "cancelled" and "may still be up" not in job["error"], job["error"]
-        assert (f"Confirmed stopped by id: {app}" in job["error"]) == (how == "attached"), job["error"]  # its stop failed
+        assert (f"Confirmed stopped: {app}" in job["error"]) == (how == "attached"), job["error"]  # its stop failed
         assert job["modal_apps"] == [app]
         state = next((a["state"] for a in json.loads(_modal("app", "list", "--json").stdout) if a["app_id"] == app), "stopped")
         assert gpus.modal_stopped(state), state

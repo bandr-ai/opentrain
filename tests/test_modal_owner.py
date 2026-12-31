@@ -16,6 +16,7 @@ from test_managed_job import NO_GRAPH, fake_modal  # noqa: F401
 from opentrain.kernel import billing, metering
 from opentrain.kernel import managed_job as mj
 from opentrain.kernel.tool import ToolError
+from opentrain.kernel.tools import command as command_tool
 from opentrain.kernel.tools.ops import _gpu_stop, _gpus
 from opentrain.serve import gpus
 
@@ -209,7 +210,29 @@ def test_a_cancel_stops_the_app_by_its_id_whatever_the_cancel_command_did(env, a
     j = _cancel_once_shown(env, _launch(env, monkeypatch, account, cancel_command=NOT_FOUND))
     assert account.stopped == ["ap-mine123456"] and j["state"] == "cancelled"
     # both facts: the command may have been for another app than the one stopped by its id
-    assert "No App with name 'sft-v2' found" in j["error"] and "Confirmed stopped by id: ap-mine123456" in j["error"]
+    assert "No App with name 'sft-v2' found" in j["error"] and "Confirmed stopped: ap-mine123456" in j["error"]
+
+
+def test_an_attached_apps_end_with_its_client_is_no_alarm(env, account, monkeypatch):  # noqa: F811
+    """Modal stops the app of an attached run once its client is gone, so by the time it is asked there is none left."""
+    jid = _launch(env, monkeypatch, account)
+    real = command_tool.stop_work
+
+    def killed(command, cancel_command, cwd, log, kill, apps):
+        return real(command, cancel_command, cwd, log, lambda: (kill(), _ends()), apps)
+
+    def _ends():
+        monkeypatch.setattr(gpus, "_modal_apps", lambda *a: [_app("ap-mine123456", "sft-v2", state="stopped")])
+
+    monkeypatch.setattr(command_tool, "stop_work", killed)
+    assert _cancel_once_shown(env, jid)["error"] == "cancelled by the person"
+    assert account.stopped == []
+
+
+def test_what_was_stopped_is_told_beside_what_could_not_be_checked(account, tmp_path):
+    said = command_tool.stop_work("modal run a.py", "echo no; exit 1", tmp_path, lambda s: None, lambda: None,
+                                  lambda: (["ap-mine123456"], {"my-server"}, ["ap-over123456"]))
+    assert "Confirmed stopped: ap-mine123456, ap-over123456" in said and "my-server" in said
 
 
 def test_an_app_the_job_only_shows_is_named_and_left_alone(env, account, monkeypatch):  # noqa: F811
@@ -265,7 +288,7 @@ def test_a_new_page_is_claimed_at_once_so_a_job_showing_that_log_never_has_it(ac
     for watch in (a, b):
         watch.line("https://modal.com/apps/me/main/ap-mine123456")
         watch.check()  # the job's own next tick
-    assert a.started() == (["ap-mine123456"], set()) and b.started() == ([], set())
+    assert a.started() == (["ap-mine123456"], set(), []) and b.started() == ([], set(), [])
 
 
 def test_a_restarted_server_stops_the_app_that_started_after_it_came_back(env, account, monkeypatch):  # noqa: F811

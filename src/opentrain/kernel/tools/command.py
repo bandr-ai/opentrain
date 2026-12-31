@@ -420,7 +420,7 @@ def cancel_remote(cancel_command: str | None, cwd: Path) -> str:
 
 
 def stop_work(command: str | None, cancel_command: str | None, cwd: Path, log: Callable[[str], None],
-              kill: Callable[[], None], apps: Callable[[], tuple[list[str], set[str]]]) -> str:
+              kill: Callable[[], None], apps: Callable[[], tuple[list[str], set[str], list[str]]]) -> str:
     """Stop everything a job started: what its ``cancel_command`` reaches, its local processes (``kill``), then its Modal
     apps by id (``apps``: ``ModalWatch.started``). Only a command that itself launches on Modal has its apps stopped: any
     other may have printed the page of an app someone else started, so those are named and left alone. Returns, in words,
@@ -429,18 +429,19 @@ def stop_work(command: str | None, cancel_command: str | None, cwd: Path, log: C
         failed = cancel_remote(cancel_command, cwd)
     finally:
         kill()
-    known, unsure = apps()
+    known, unsure, over = apps()
     if not any(name.startswith("modal ") for name, _ in _launches(command)):
         known, unsure = [], {*known, *unsure}
-    left = stop_modal_apps(known) + [
+    not_stopped = stop_modal_apps(known)
+    left = not_stopped + [
         f"this run printed the page of Modal app {name}, and it is not known whether it started it: it may still be up and "
-        "billing (`gpu_stop` with its id stops it)" for name in sorted(unsure)]
+        "billing (`gpus` lists what is up, `gpu_stop` stops it)" for name in sorted(unsure)]
     if failed:
         log(failed)
-        if known and not left:
-            failed += f". Confirmed stopped by id: {', '.join(known)}"
+        if stopped := [*([] if not_stopped else known), *over]:
+            failed += f". Confirmed stopped: {', '.join(stopped)}"
         left.insert(0, failed)
-    elif _launch(command) and not (cancel_command or known or unsure):
+    elif _launch(command) and not (cancel_command or known or unsure or over):
         left.append("no page of a Modal app it started was seen in its output, so one could not be looked for: if it "
                     "started one, that may still be up and billing")
     return "; ".join(left)
@@ -801,7 +802,7 @@ def job_command(ctx: ToolContext, title: str, command: str | None = None, workdi
         def _stop_all(kill: Callable[[], None] = lambda: None) -> str:
             # OpenTrain's own app (``managed``) is found and stopped by its cancel_command
             return stop_work(None if managed else command, cancel_command, cwd, job.log, kill,
-                             (lambda: ([], set())) if managed else watch.started)
+                             (lambda: ([], set(), [])) if managed else watch.started)
 
         def _check() -> None:
             """Keep the spend current (the biller's figure; past the estimate the agent and the person are told,

@@ -52,6 +52,9 @@ def test_a_search_for_a_launch_is_not_a_launch(cmd):
 
 
 @pytest.mark.parametrize("cmd", ["bash -lc 'nohup modal run x.py > log 2>&1'", "env A=1 modal run x.py",
-                                 "cd a && uv run modal run x.py", "python -m modal run x.py"])
+                                 "cd a && uv run modal run x.py", "python -m modal run x.py",
+                                 "for s in 1 2; do modal run x.py --seed $s; done", "if true; then modal run x.py; fi",
+                                 "{ modal run x.py; }", "timeout -k 5 3600 modal run x.py", "poetry run modal run x.py",
+                                 "uv run --with modal modal run x.py", "stdbuf -o L modal run x.py | tee log"])
 def test_a_launch_through_a_wrapper_or_a_shell_is_still_one(cmd):
     assert refused(cmd) and paid_launch(cmd) == "modal run"

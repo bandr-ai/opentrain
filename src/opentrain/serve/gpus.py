@@ -328,13 +328,14 @@ class ModalWatch:
             self.meter.sample()
         return new
 
-    def started(self) -> tuple[list[str], set[str]]:
-        """The apps claimed as of now that Modal does not list as stopped, and the ones it printed a page of that may be
-        its own: Modal could not be asked before it ran, or now, or its list has no such app (one in another account or
-        environment)."""
+    def started(self) -> tuple[list[str], set[str], list[str]]:
+        """The apps claimed as of now that Modal does not list as stopped; the ones it printed a page of that may be its
+        own: Modal could not be asked before it ran, or now, or its list has no such app (one in another account or
+        environment); and the claimed ones Modal lists as stopped."""
         self.check(force=True)
         known = {*self.claimed, *self.stopped, *(self.live if self.before is not None else ())}
-        return [a for a in self.claimed if a not in self.stopped], {p for p in self.printed if not any(shown(x, x, {p}) for x in known)}
+        unsure = {p for p in self.printed if not any(shown(x, x, {p}) for x in known)}
+        return [a for a in self.claimed if a not in self.stopped], unsure, [a for a in self.claimed if a in self.stopped]
 
     def finish(self) -> list[str]:
         """The job ended: claim what is left, and say which of its apps still run (leftovers until stopped)."""
