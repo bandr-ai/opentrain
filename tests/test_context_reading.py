@@ -42,7 +42,7 @@ say(type="result", subtype="success", usage={"input_tokens": 2, "output_tokens":
 """
 
 CODEX = """
-import json, os, sys
+import json, os, sys, time
 def say(**ev): print(json.dumps(ev), flush=True)
 turn = json.loads(open(HERE + "/turn").read())
 folder = os.environ["CODEX_HOME"] + "/sessions/2026/12/31"
@@ -64,6 +64,7 @@ for step in turn:
         record("compacted", {"message": ""})
         counted({"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "total_tokens": step["compacts"][1]})
     say(type="item.completed", item={"type": "agent_message", "text": "Noted."})
+    if "wait" in step: time.sleep(60)
 say(type="turn.completed", usage=total)  # the thread's total, not the turn's: `codex exec resume` counts from zero
 """
 
@@ -179,6 +180,21 @@ def test_a_resumed_codex_thread_counts_each_turn_once(chat):
     assert (total["input"], total["cache_read"], total["output"]) == (600, 117_400, 60)
 
 
+def test_a_codex_turn_cut_short_is_counted_with_the_next(chat):
+    chat.send("go", {"reads": 18_000}, {"wait": "never"}, model="codex/gpt-6.3-astra", wait=False)
+    _until(lambda: chat.reading()[0] == 18_000)
+    chat.c.post(f"/api/session/{chat.sid}/interrupt", {})
+    chat.send("go", {"reads": 20_000}, model="codex/gpt-6.3-astra")
+    total = chat.session()["tokens"]
+    assert total["input"] + total["cache_read"] == 38_000
+
+
+def test_a_codex_total_that_starts_again_is_counted_from_there():
+    before = {"input_tokens": 90_000, "cached_input_tokens": 80_000, "output_tokens": 900}
+    got = codex.thread_usage({"input_tokens": 5_000, "cached_input_tokens": 4_000, "output_tokens": 10}, before)
+    assert (got.input, got.cache_read, got.output) == (1_000, 4_000, 10)
+
+
 def test_a_codex_thread_from_before_its_total_was_kept_is_not_counted_again(chat):
     chat.send("go", {"reads": 18_000}, model="codex/gpt-6.3-astra")
     chat.runner.store.update("session", chat.sid, {"metadata": {"codex_total": None}})
@@ -211,6 +227,16 @@ def test_the_persons_first_words_outlive_claude_codes_summary(chat):
     assert asked in chat.prompts()[-1]["prompt"]
     chat.send("and now?", {"reads": 22_000})
     assert asked not in chat.prompts()[-1]["prompt"]  # once
+
+
+def test_what_comes_back_does_not_fill_a_small_window_again(chat, monkeypatch):
+    """With a window of 100,000 a real 90,000-character first message came back whole and set off a second summary."""
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "100000")
+    chat.send("Stay inside launch-study/. " + "x" * 90_000, {"reads": 60_000}, {"compacts": [67_000, 2_000]},
+              {"reads": 20_000})
+    chat.send("go on", {"reads": 30_000})
+    back = chat.prompts()[-1]["prompt"]
+    assert "Stay inside launch-study/." in back and len(back) < 30_000
 
 
 def test_the_first_words_come_with_the_next_calls_result(chat):

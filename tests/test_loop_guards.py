@@ -189,7 +189,7 @@ def test_compaction_that_cannot_fit_says_so_once(live):
         runner_mod.COMPACT_AT = old
     notes = [m for m in c.get(f"/api/session/{s['id']}/message")
              if m["role"] == "assistant" and m.get("agent") == "system"
-             and "longer than the model can hold" in m["parts"][0]["text"]]
+             and "with its older messages summarised" in m["parts"][0]["text"]]
     assert len(notes) == 1  # said once; the next step did not compact again
 
 

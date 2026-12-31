@@ -28,6 +28,9 @@ MAX_OUTPUT = 30_000
 ENGINE_TOKENS = 40_000
 """What Claude Code and Codex are told a tool's result may hold. Results are cut here, where the rest is saved to a
 file; an engine's own smaller cap (Codex 10,000 tokens, Claude Code 25,000) would cut them again, unsaid."""
+ENGINE_CHARS = 200_000
+"""And in characters, which each tool tells Claude Code (``anthropic/maxResultSizeChars``): without it a result over
+50,000 is put in a file the agent cannot open, whatever the tokens (2.1.358)."""
 
 
 class ToolError(Exception):

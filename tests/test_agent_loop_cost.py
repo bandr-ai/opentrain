@@ -11,7 +11,7 @@ import stat
 import pytest
 
 from opentrain.kernel import idle, llm
-from opentrain.kernel.engines import FIREWORKS_AGENT, model_info
+from opentrain.kernel.engines import FIREWORKS_AGENT, model_info, scripted
 from opentrain.kernel.engines.scripted import ScriptedProvider
 
 
@@ -99,6 +99,25 @@ def test_the_compaction_trigger_counts_the_system_prompt_and_tools_but_not_repla
     signed = [{"role": "assistant", "content": [{"type": "text", "text": "ok"}],
                "native": {"content": [{"type": "thinking", "signature": "s" * 400_000}]}}]
     assert _estimate(signed) < 100
+
+
+@pytest.mark.parametrize("read,summaries", [(149_000, 0), (151_000, 1)])
+def test_older_messages_are_summarised_by_what_the_model_read_not_by_a_guess(live, read, summaries):
+    """A picture counts as 26 tokens in the rough count, and kept thinking as none."""
+    class Counted(ScriptedProvider):
+        async def stream(self, req):
+            async for ev in super().stream(req):
+                yield llm.Usage(input=read, output=20) if isinstance(ev, llm.Usage) else ev
+
+    c = live.client(live.proj)
+    _echo(live)
+    scripted._SCRIPTS["counted"] = Counted("counted", [])
+    s = c.post("/api/session", {"model": "scripted/counted"})
+    for i in range(6):
+        _run(c, s["id"], f"short {i}")
+    n = [m["role"] for m in c.get(f"/api/session/{s['id']}/message")].count("compaction")
+    assert (n > 0) == bool(summaries)
+    assert c.get(f"/api/session/{s['id']}")["context"] == {"used": read, "window": 150_000, "model": "scripted/counted"}
 
 
 def test_a_long_transcript_is_summarised_in_parts_and_the_calls_are_paid_for(live, monkeypatch):

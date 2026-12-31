@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from opentrain.kernel import llm
 from opentrain.kernel.context import system_prompt
-from opentrain.kernel.engines import effort_for
+from opentrain.kernel.engines import effort_for, model_info
 from opentrain.kernel.tool import ENGINE_TOKENS
 from opentrain.kernel.turn_state import turn_state
 
@@ -45,6 +45,20 @@ argument over 128 KiB, and a long message with the instructions before it can pa
 
 EARLIER = ("This session has not seen the chat so far. The person's messages follow, oldest first, without the replies "
            "they got: check `status` and `jobs` for what was done before doing any of it again.")
+
+
+WINDOW_VAR = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+COMPACT_WINDOW = 400_000
+"""The context size Claude Code is given to work in; it summarises older messages as it nears it (at 367,000 tokens in
+2.1.358). This is its own default for models that hold 1M; it is set so that the chat can show it, since no event says
+it, and its ``get_context_usage`` answered 967,000 where the run itself used 400,000."""
+
+
+def _window(env: dict[str, str]) -> int:
+    """The context size this run works in: the person's own setting, or ours, which ``env`` then carries."""
+    if not env.get(WINDOW_VAR, "").isdigit():
+        env[WINDOW_VAR] = str(COMPACT_WINDOW)
+    return int(env[WINDOW_VAR])
 
 
 USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens",
@@ -150,7 +164,8 @@ class ClaudeCodeProvider:
         seen = set(meta.get("claude_seen") or [])
         prompt, ids = self._prompt(runner, sid, seen)
         ending = f"<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
-        prompt = f"{prompt}\n\n{ending}"
+        again = runner.retold(sid, self.id)
+        prompt = "\n\n".join(x for x in (again, prompt, ending) if x)
         since = self._size(claude_session)
         tools = runner.tools_for(agent)  # every tool the agent may use; the bridge lists what is visible now
         allowed = ",".join(f"mcp__{SERVER_NAME}__{t.name}" for t in tools)
@@ -178,6 +193,7 @@ class ClaudeCodeProvider:
         turn.message_id = msg["id"]
         env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000), "MCP_TIMEOUT": "60000",
                "MAX_MCP_OUTPUT_TOKENS": str(ENGINE_TOKENS)}
+        works_in = _window(env)
         proc = await asyncio.create_subprocess_exec(*argv, cwd=str(runner.project.directory), env=env,
                                                     stdin=asyncio.subprocess.PIPE if piped else asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -190,7 +206,7 @@ class ClaudeCodeProvider:
         # exist ("No conversation found") and its messages were never read, so neither is kept
         read = gone = False  # the model answered; the session it resumed is not there
         by_model: dict[str, dict[str, int]] = {}
-        context, window = 0, None  # what the latest model call read, and the model's window
+        context, window = 0, min(works_in, model_info(ref).context)  # what the latest call read, and of how much
         try:
             if piped and proc.stdin is not None:
                 proc.stdin.write(prompt.encode())
@@ -206,6 +222,9 @@ class ClaudeCodeProvider:
                     billing = _billing(ev)
                     if ev.get("session_id"):
                         claude_session = ev["session_id"]
+                elif t == "system" and ev.get("subtype") == "compact_boundary":
+                    held = ev.get("compact_metadata") or {}
+                    runner.compacted(turn, held.get("pre_tokens") or context, held.get("post_tokens"), retell=self.id)
                 elif t == "stream_event":
                     read = True
                     e = ev.get("event", {})
@@ -221,6 +240,7 @@ class ClaudeCodeProvider:
                         u = (e.get("message") or {}).get("usage") or {}
                         context = sum(int(u.get(k) or 0) for k in
                                       ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                        runner.context_used(sid, context, window)
                 elif t == "result":
                     gone = bool(resumed_from and not read and ev.get("is_error")
                                 and "No conversation found" in str(ev.get("errors") or ""))
@@ -234,8 +254,9 @@ class ClaudeCodeProvider:
                     by_model = {name: {k: int((m or {}).get(k) or 0) for k in USAGE_KEYS}
                                 for name, m in (ev.get("modelUsage") or {}).items()}
                     cost, reported = float(ev.get("total_cost_usd") or 0.0), True
-                    window = max((int((m or {}).get("contextWindow") or 0) for m in
-                                  (ev.get("modelUsage") or {}).values()), default=0) or window
+                    holds = max((int((m or {}).get("contextWindow") or 0) for m in
+                                 (ev.get("modelUsage") or {}).values()), default=0)
+                    window = min(works_in, holds) if holds else window
                     if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
                         finish, error = "error", STOPS.get(ev.get("subtype"), "").format(steps=agent.steps) or \
                             ev.get("result") or ev.get("subtype")
@@ -256,7 +277,7 @@ class ClaudeCodeProvider:
                                                            "claude_seen": None}})
             given = {"claude_session": claude_session, "claude_seen": sorted(seen | set(ids)),
                      "claude_cost_total": total} if not gone and (reported or self._delivered(
-                         runner, turn, claude_session, since, ending, read)) else {}
+                         runner, turn, claude_session, since, ending, read)) else {"retell": self.id} if again else {}
             store.update("session", sid, {"metadata": {"billing": billing, **given}})
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,

@@ -48,7 +48,7 @@ from opentrain.kernel import idle as idle_limit
 from opentrain.kernel import llm, procs
 from opentrain.kernel.context import system_prompt
 from opentrain.kernel.loop_guard import LoopGuard
-from opentrain.kernel.tool import ToolContext, ToolError, ToolResult, run
+from opentrain.kernel.tool import ToolContext, ToolError, ToolResult, clip, run
 from opentrain.kernel.turn_state import pin, turn_state
 from opentrain.ot import speak
 
@@ -1435,6 +1435,12 @@ class Runner:
         tool = (self.store.get("part", part_id) or {}).get("tool") or {}
         if self.turns.get(sid) is not turn or tool.get("told"):
             return result
+        engine = ((self.store.get("message", turn.message_id or "") or {}).get("model") or "").split("/")[0]
+        # not with the person's answer to a question: that result is itself told again after the next summary
+        if tool.get("name") not in ANSWERED_TOOLS and (again := self.retold(sid, engine)):
+            result = ToolResult(f"{result.output}\n\n{again}", title=result.title, metadata=result.metadata)
+            self.store.update("part", part_id, {"tool": {
+                "error" if tool.get("state") == "error" else "output": result.output}})
         items = [i for i in self._pending(sid) if i.get("in_call")]
         if not items:
             return result
@@ -1685,6 +1691,8 @@ class Runner:
         provider = get_provider(ref)
         turn = Turn(sid)
         self.turns[sid] = turn
+        if (session.get("context") or {}).get("model") not in (None, ref):  # another model's: it says nothing of this one
+            self.store.update("session", sid, {"context": None})
         if getattr(provider, "kind", "step") == "agent":
             try:
                 await provider.run_turn(self, turn, agent, ref)
@@ -1738,15 +1746,14 @@ class Runner:
             extra = [MAX_STEPS_NOTE] if last and not reporting else []
             system = system_prompt(self.project, agent, extra, sid)
             specs = [llm.ToolSpec(t.name, t.description, t.schema) for t in tools]
-            history = self.history(sid)
-            if _estimate(history, system, specs) > _compact_limit(model) and not turn.too_long:
+            if self._size(sid, ref, system, specs) > _compact_limit(model) and not turn.too_long:
                 await self.compact(sid, provider, ref)
-                history = self.history(sid)
-                if _estimate(history, system, specs) > _compact_limit(model):  # one compaction was not enough
+                if self._size(sid, ref, system, specs) > _compact_limit(model):  # one compaction was not enough
                     turn.too_long = True
-                    self._note(sid, "This chat is now longer than the model can hold, even with older messages "
-                                    "summarised. The agent goes on with what fits; for a clean slate, start a new "
-                                    "chat (the project's data, tasks and models stay).")
+                    self._note(sid, f"This chat is still over {int(_compact_limit(model)):,} tokens with its older "
+                                    "messages summarised, because the newest ones are long. The agent goes on; for a "
+                                    "clean slate, start a new chat (the project's data, tasks and models stay).")
+            history = self.history(sid)
             effort = effort_for(self.project.session(sid), ref)
             req = llm.Request(model=model.id, system=system, messages=history, tools=specs,
                               tool_choice="none" if last else "auto", max_tokens=reply_tokens(model, effort),
@@ -1813,17 +1820,51 @@ class Runner:
                        "cache_write": usage.cache_write},
             "time": {"completed": _now()}})
         self._account(sid, msg["id"], usage, cost)
-        self.context_used(sid, usage.input + usage.cache_read + usage.cache_write, model.context)
+        self.context_used(sid, usage.input + usage.cache_read + usage.cache_write, int(_compact_limit(model)))
         if error and not calls:
             log.info("step ended with error: %s", error)
         return calls, finish
 
     def context_used(self, sid: str, used: int, window: int | None) -> None:
-        """How full the agent's context is after its latest model call (what that call read), out of the
-        model's window: the chat's context meter. A call that reports nothing leaves the last reading."""
+        """How full the agent's context is after its latest model call (what that call read), out of ``window``: the
+        size near which older messages are summarised, which can be far below what the model could hold. The chat's
+        context meter. A call that reports nothing leaves the last reading."""
         if used <= 0:
             return
-        self.store.update("session", sid, {"context": {"used": int(used), "window": int(window or 0) or None}})
+        model = (self.store.get("message", self.turns[sid].message_id or "") or {}).get("model")
+        self.store.update("session", sid, {"context": {"used": int(used), "window": int(window or 0) or None,
+                                                       "model": model}})
+
+    def compacted(self, turn: Turn, before: int, after: int | None = None, retell: str = "") -> None:
+        """An engine that runs its own loop replaced its older messages with a summary (``before`` and ``after``: the
+        tokens it held). ``retell``: that engine's id when its summary may drop the person's own words (Claude Code's
+        does): they go to it once more, with the result of its next call (``_news``) or with its next prompt."""
+        self._flush(turn)
+        self.store.create("part", {"session_id": turn.session_id, "message_id": turn.message_id, "type": "compaction",
+                                   "before": before, "after": after})
+        self.store.publish("session.status", {"session_id": turn.session_id, "status": "compacting"}, durable=False)
+        if retell:
+            self.store.update("session", turn.session_id, {"metadata": {"retell": retell}})
+
+    def retold(self, sid: str, engine: str) -> str:
+        """What ``engine`` is told again after its own summary, once, or "": what ``compact`` keeps word for word (the
+        person's first message, their answers, the goal and the plan)."""
+        session = self.project.session(sid)
+        if (session.get("metadata") or {}).get("retell") != engine:
+            return ""
+        self.store.update("session", sid, {"metadata": {"retell": None}})
+        msgs = self.project.messages(sid)
+        first = next((m for m in msgs if m["role"] == "user"), None)
+        lines = [self._standing(sid)]
+        for m in msgs:
+            if m is first or (m["role"] == "user" and _pinned(m)):
+                lines.append("The person wrote:\n" + "\n".join(p["text"] for p in m["parts"] if p.get("text")))
+            lines += [f"You asked ({p['tool']['name']}): {json.dumps(p['tool'].get('input'), ensure_ascii=False)}\n"
+                      f"The answer: {p['tool'].get('output')}" for p in m["parts"] if _answered(p)]
+        # about an eighth of a small window at most (2 characters a token): more would soon fill it again
+        limit = min(RETOLD_CHARS, ((session.get("context") or {}).get("window") or RETOLD_CHARS * 4) // 4)
+        return (f"<system-reminder>\n{RETOLD}\n\n" + clip("\n\n".join(x for x in lines if x), limit)
+                + "\n</system-reminder>")
 
     def _account(self, sid: str, mid: str, usage: llm.Usage, cost: float) -> None:
         s = self.project.session(sid)
@@ -2207,6 +2248,19 @@ class Runner:
     def history(self, sid: str) -> list[dict[str, Any]]:
         return neutral(self.window(sid))
 
+    def _size(self, sid: str, ref: str, system: str, specs: list[llm.ToolSpec]) -> int:
+        """Tokens the next request will read: what the model's latest call read and wrote, by its own count, and a
+        rough count of what came since. Only with no such call since the last compaction is all of it rough: a rough
+        count misses what a picture or kept thinking takes."""
+        msgs = self.window(sid)
+        since = msgs[0]["time"]["created"] if msgs and msgs[0]["role"] == "compaction" else 0
+        for i in range(len(msgs) - 1, -1, -1):
+            m, t = msgs[i], msgs[i].get("tokens") or {}
+            read = t.get("input", 0) + t.get("cache_read", 0) + t.get("cache_write", 0)
+            if m["role"] == "assistant" and m.get("model") == ref and read and m["time"]["created"] >= since:
+                return read + t.get("output", 0) + _estimate([x for x in neutral(msgs[i:]) if x["role"] != "assistant"])
+        return _estimate(neutral(msgs), system, specs)
+
     async def compact(self, sid: str, provider: Any, ref: str) -> None:
         """Summarise older messages into one compaction message. Kept word for word: the person's first
         message, every question or proposal the person answered (with the answer), and the most recent
@@ -2337,13 +2391,22 @@ ANSWERED_TOOLS = ("question", "propose", "key_request")
 """Tools whose result is the person's own answer: kept word for word through a compaction."""
 
 
+RETOLD = ("Your older messages were just summarised. These are the person's own words and what holds for this chat, "
+          "exactly as they were: where the summary differs, these are right. Nothing here is a new request.")
+RETOLD_CHARS = 90_000
+"""The most of them sent again: with the longest result of a call it stays under ``tool.ENGINE_CHARS``."""
+
+
 def _pinned(m: dict[str, Any]) -> bool:
     """A message a compaction keeps as it is: the person's answer to something they were asked."""
     if m["role"] == "user" and m.get("answered_in_turn"):
         return True
-    return m["role"] == "assistant" and any(
-        p.get("type") == "tool" and p["tool"].get("name") in ANSWERED_TOOLS and p["tool"].get("state") == "completed"
-        for p in m.get("parts", []))
+    return m["role"] == "assistant" and any(map(_answered, m.get("parts", [])))
+
+
+def _answered(p: dict[str, Any]) -> bool:
+    return (p.get("type") == "tool" and p["tool"].get("name") in ANSWERED_TOOLS
+            and p["tool"].get("state") == "completed")
 
 
 def neutral(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
