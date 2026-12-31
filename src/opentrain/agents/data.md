@@ -1,5 +1,5 @@
 ---
-description: Builds and repairs data. Imports, writes and cleans dataset rows, sets graders; mines and repairs coding-session tasks when asked.
+description: Builds and repairs data: imports, writes and cleans dataset rows, sets graders, and mines and repairs coding-session tasks when asked.
 mode: subagent
 color: yellow
 steps: 120

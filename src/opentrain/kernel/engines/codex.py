@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -104,6 +105,28 @@ class CodexProvider(ClaudeCodeProvider):
             return None
         return p.get("content") if p.get("role") == "user" else p.get("output")
 
+    def _ran(self, thread: str | None, since: int) -> str | None:
+        """The model of the turn Codex wrote to its file past ``since``: ``--json`` does not say it."""
+        f = self._record(thread) if thread else None
+        if f is None:
+            return None
+        ran = None
+        try:
+            with f.open("rb") as fh:
+                fh.seek(since)
+                for line in fh:
+                    if b'"turn_context"' not in line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:  # cut while it was written
+                        continue
+                    said = entry.get("payload") if entry.get("type") == "turn_context" else None
+                    ran = (said.get("model") if isinstance(said, dict) else None) or ran
+        except OSError as exc:  # only a label: the turn itself went well
+            logging.getLogger("opentrain.codex").warning("could not read the model of Codex's turn: %s", exc)
+        return ran
+
     async def run_turn(self, runner: Runner, turn: Turn, agent: Any, ref: str) -> None:
         store, sid = runner.store, turn.session_id
         session = runner.project.session(sid)
@@ -186,8 +209,10 @@ class CodexProvider(ClaudeCodeProvider):
                 reported or self._delivered(runner, turn, thread, since, ending, read) else {}
             store.update("session", sid, {"metadata": {"billing": billing, **given}})
         cost = turn_cost(self.model, usage, billing)
+        ran = self._ran(thread, since)
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
                                                        "cache_read": usage.cache_read},
+                                            **({"ran_model": ran} if ran else {}),
                                             "time": {"completed": runner_now()}})
         runner._account(sid, msg["id"], usage, cost)

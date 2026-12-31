@@ -171,7 +171,9 @@ def model_info(ref: str) -> Model:
             return m
     from opentrain.kernel.engines.agents import cached_model
 
-    return cached_model(provider, mid) or Model(provider, mid, mid)
+    # a Claude model newer than this list takes an effort as the others do
+    return cached_model(provider, mid) or Model(provider, mid, mid,
+                                                efforts=CLAUDE_EFFORTS if provider == "claude-code" else ())
 
 
 def default_model() -> str:
@@ -205,26 +207,30 @@ NO_ENGINE = ("Nothing here can run the agent yet. Install Claude Code (https://c
              "The agent's model. Then start OpenTrain again.")
 
 
+def missing(ref: str) -> str | None:
+    """What to do before ``ref`` can run here, or None when its provider is set up."""
+    from opentrain.kernel.engines.agents import AGENTS
+
+    try:
+        provider = parse_ref(ref)[0]
+        if provider in AGENTS:
+            return AGENTS[provider].missing()
+        get(ref)
+    except (ProviderMissing, ValueError) as exc:
+        return str(exc)
+    except Exception:  # noqa: BLE001 - a provider that is set up but cannot be built here says so on use
+        pass
+    return None
+
+
 def engine_check() -> tuple[str, str | None]:
     """The model the agent will run on, and what to do before a first chat can run (None: it can run).
     ``default_model`` falls back to Claude Code when nothing is set up; this says so plainly instead."""
     ref = default_model()
-    provider = parse_ref(ref)[0]
+    from opentrain.kernel import config
     from opentrain.kernel.engines.agents import AGENTS
 
-    if provider == "scripted":
-        return ref, None
-    if provider in AGENTS:
-        why = AGENTS[provider].missing()
-    else:
-        try:
-            get(ref)
-            why = None
-        except ProviderMissing as exc:
-            why = str(exc)
-        except Exception:  # noqa: BLE001 - a provider that is set up but cannot be built here says so on use
-            why = None
-    from opentrain.kernel import config
+    why = missing(ref)
 
     if why and not config.load_global().get("model") and all(a.missing() for a in AGENTS.values()):
         why = NO_ENGINE  # nothing chosen and nothing found: say what to install, not one provider's detail

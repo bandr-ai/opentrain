@@ -38,7 +38,7 @@ const MessageRow = memo(MessageView);
 
 /** One chat's conversation. `onPages` hears every page (artifact) the chat has made; `onOpen` one just made. */
 export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = true, fresh = false }: { collapsed: boolean; panel?: boolean; fresh?: boolean; togglePanel: () => void; onPages?: (ids: string[]) => void; onOpen?: (id: string) => void }) {
-  const { sid, setSid, busy, jobs, open, asks, reloadAsks, reloadSessions } = useApp();
+  const { sid, setSid, busy, jobs, models, open, asks, reloadAsks, reloadSessions } = useApp();
   // Both load per chat and drop anything still on its way from the chat before, so switching chats never
   // shows the old one's messages; on reconnect they load again to catch up on what was missed.
   const sessionRes = useResource<Session>(sid ? `/api/session/${sid}` : null);
@@ -176,6 +176,16 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
     postAuto({ on: true, minutes: m });
   };
 
+  // only an effort the picked model takes is sent: one left from another model would be refused
+  const setHelpers = (model: string, effort: string) => {
+    const takes = models.find((m) => m.ref === (model || session?.model))?.efforts;
+    const now = { helper_model: model, helper_effort: takes?.includes(effort) ? effort : "" };
+    patchSession((s) => (s?.id === sid ? { ...s, ...now } : s)); // at once: an effort picked right after the model goes with that model
+    const here = apiAt();
+    void here.patch(`/api/session/${sid}`, now).catch((e) => { toastError(e);
+      void here.get<Session>(`/api/session/${sid}`).then((s) => patchSession((was) => (was?.id === s.id ? merge(was, s) : was))).catch(() => {}); });
+  };
+
   const onSend = async (text: string, files: SentFile[] = [], force = false) => {
     let id = sid;
     const here = apiAt(), still = stillHere();
@@ -236,6 +246,7 @@ export function AgentPanel({ onPages, onOpen, collapsed, togglePanel, panel = tr
         <Composer key={sid ?? ""} onSend={onSend} model={model} setModel={setModel} effort={effort} setEffort={setEffort} commands={commands}
           autonomous={autonomous} setAutonomous={setAutonomous}
           autoMinutes={autoMinutes} autoUntil={autoUntil} setAutoMinutes={setAutoMinutes} auto={auto}
+          helpers={{ model: session?.helper_model || "", effort: session?.helper_effort || "" }} setHelpers={setHelpers}
           redirect={isBusy && state !== "waiting"} waiting={state === "waiting"}
           onStop={sid && (isBusy || runOn) ? () => { void stop(sid); } : undefined}
           placeholder={state === "waiting" ? "Type your answer…" : isBusy ? "Message the agent…" : sid ? "Reply…" : "what should the model get better at?"} />

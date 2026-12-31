@@ -110,6 +110,9 @@ export type Session = {
   model?: string;
   /** The effort this chat asks its model for; empty for the provider's own. */
   effort?: string;
+  /** What this chat's new subagents run on; empty for the chat's own model and effort. */
+  helper_model?: string;
+  helper_effort?: string;
   parent_id?: string;
   /** The folder the chat was started in: the project's main checkout, or one of its worktrees. */
   directory?: string;
@@ -138,6 +141,8 @@ export type Job = {
   pid?: number;
   stopping?: string;  // asked to end at its next step and keep its adapter
   model?: string;
+  /** A subagent's run: the model the subagent runs on. */
+  runs_on?: string;
   provider?: string;
   workdir?: string;
   moved_at?: number;

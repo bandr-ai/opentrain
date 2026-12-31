@@ -490,13 +490,13 @@ def on_step(project: Any, sid: str, step_id: str | None, command: str | None = N
 
 def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float,
           at_step: dict[str, Any] | None = None) -> str:
+    from opentrain.kernel import helpers
+
     agents = project.services["agents"]
     a = agents.find(AGENT)
     if a is None:
         raise RuntimeError(f"no {AGENT} agent (it was disabled or removed)")
-    parent = project.session(root)
-    child = project.create_session(title=TITLE, agent=AGENT, model=parent.get("model") if not a.model else None,
-                                   parent_id=root)
+    child = helpers.start(project, root, AGENT, TITLE, helpers.pick(project, root, a))
     token = f"rv{time.time_ns()}"
     steps = reviewed_steps(project, root, rec.get("steps") or [])
     files = list(dict.fromkeys([*(at_step or {}).get("files", []), *step_files(project, rec, steps)]))
@@ -505,17 +505,25 @@ def start(project: Any, root: str, rec: dict[str, Any], fp: str, limit: float,
     _put(project, root, review)
 
     def work(job: Any) -> dict[str, Any]:
+        try:  # here, not before the job: it may ask a CLI, and a reviewer that cannot run is said on the plan
+            helpers.check(child["model"])
+        except helpers.ToolError as exc:
+            fail(project, root, token, str(exc))
+            return (_plan(project, root) or {}).get("review") or {}
         try:  # the brief reads the data files to count their rows: in the job, so the step that started it never waits
             text = brief(project, root, rec, at_step)
         except Exception as exc:  # noqa: BLE001 - whatever went wrong is the reason on the plan
             log.exception("data review brief failed")
             fail(project, root, token, f"{type(exc).__name__}: {exc}")
             return (_plan(project, root) or {}).get("review") or {}
-        return follow(project, root, token, child["id"], text, limit, job)
+        verdict = follow(project, root, token, child["id"], text, limit, job)
+        helpers.note_ran(project, job.job_id, child)
+        return verdict
 
     job = project.services["jobs"].start_local(root, "subagent", TITLE, work,
                                                summarize=lambda r: for_builder(r if isinstance(r, dict) else None))
-    project.store.update("job", job["id"], {"subagent_session": child["id"], "data_review": token})
+    project.store.update("job", job["id"], {"subagent_session": child["id"], "data_review": token,
+                                             "runs_on": helpers.ran_on(project, child)})
     _patch(project, root, token, {"job_id": job["id"]})
     return (f"A data review started by itself (run {job['id']}): a separate agent checks the training data with "
             "free checks. Its verdict reaches you as a reminder and shows on the plan beside the training step.")

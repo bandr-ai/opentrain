@@ -421,8 +421,12 @@ def _skill(ctx: ToolContext, name: str) -> ToolResult:
     return ToolResult(speak(f"# Skill {sk.name}\n(from {sk.path})\n\n{sk.body}{note}"), title=sk.name)
 
 
-def _child(ctx: ToolContext, agent: str, prompt: str, description: str, session_id: str | None) -> dict[str, Any]:
+async def _child(ctx: ToolContext, agent: str, prompt: str, description: str, session_id: str | None,
+                 model: str = "", effort: str = "") -> dict[str, Any]:
     """The subagent's session: a new child of this chat, or the one ``session_id`` names (a follow-up)."""
+    from opentrain.kernel import helpers
+
+    effort = effort.strip().lower()
     agents = ctx.project.services["agents"]
     a = agents.find(agent)
     if a is None or not a.subagent:
@@ -430,14 +434,21 @@ def _child(ctx: ToolContext, agent: str, prompt: str, description: str, session_
         raise ToolError(f"no subagent {agent!r}; available: {names}")
     if not getattr(ctx.agent, "primary", True) or ctx.project.session(ctx.session_id).get("parent_id"):
         raise ToolError("subagents cannot start subagents")
-    parent = ctx.project.session(ctx.session_id)
     if session_id:
         child = ctx.project.session(session_id)
         if child.get("parent_id") != ctx.session_id:
             raise ToolError("that session is not a subagent of this one")
+        on = helpers.runs_on(ctx.project, child)
+        if (model and model != on) or (effort and effort != child.get("effort")):
+            at = f" at {child['effort']} effort" if child.get("effort") else ""
+            raise ToolError(f"subagent {session_id} keeps the model and effort it started with ({on}{at}): send the "
+                            "follow-up without them, or start a new subagent")
         return child
-    return ctx.project.create_session(title=description or f"{agent}: {prompt[:40]}", agent=agent,
-                                      model=parent.get("model") if not a.model else None, parent_id=ctx.session_id)
+    picked = helpers.pick(ctx.project, ctx.session_id, a, model, effort)
+    if effort or picked["model"] != helpers.runs_on(ctx.project, ctx.project.session(ctx.session_id)):
+        # off the loop: it may ask a CLI which models it has. Only an effort this call names is refused
+        await asyncio.to_thread(helpers.check, picked["model"], effort)
+    return helpers.start(ctx.project, ctx.session_id, agent, description or f"{agent}: {prompt[:40]}", picked)
 
 
 LIMIT_HANDBACK = ("It stopped at its limit of model calls for one turn, before it said it was done. Its work so far "
@@ -460,11 +471,16 @@ def _report(project: Any, sid: str) -> str:
         out += f"\n\nErrors: {err}"
         if "model calls in one turn" in err or "step limit" in err:
             out += "\n" + LIMIT_HANDBACK.format(sid=sid)
-    return out + f"\n\n[subagent session {sid}]"
+    last = next((m for m in reversed(msgs) if m.get("model")), None)
+    ran = ""
+    if last:
+        said = last.get("ran_model")  # "default" and "opus" do not say which model that was
+        ran = f", ran on {last['model']}" + (f" ({said})" if said and said != last["model"].partition("/")[2] else "")
+    return out + f"\n\n[subagent session {sid}{ran}]"
 
 
 async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str = "",
-                    session_id: str | None = None) -> ToolResult:
+                    session_id: str | None = None, model: str = "", effort: str = "") -> ToolResult:
     """Run a subagent and wait for its report (``recipe design``'s job and ``framework`` need the result in the
     same call). Interrupting the parent's turn stops only the parent: the subagent goes on as a background job and
     its report reaches the parent when it ends. The person's Stop stops both (``Runner.stop``). A caller that is
@@ -474,7 +490,9 @@ async def _subagent(ctx: ToolContext, agent: str, prompt: str, description: str 
     cancelled = getattr(ctx, "cancelled", None)
     if cancelled and cancelled():
         raise asyncio.CancelledError()
-    child = _child(ctx, agent, prompt, description, session_id)
+    child = await _child(ctx, agent, prompt, description, session_id, model, effort)
+    if cancelled and cancelled():  # while its model was checked
+        raise asyncio.CancelledError()
     ctx.progress(session_id=child["id"], agent=agent, description=description)
     item = runner.prompt(child["id"], prompt, by_agent=True)
     await asyncio.sleep(0)
@@ -527,6 +545,7 @@ def _follow(ctx: ToolContext, child: dict[str, Any], agent: str, description: st
     ``send(text)``, which prompts the subagent once the job exists (so a job that cannot start sends nothing)."""
     import threading
 
+    from opentrain.kernel.helpers import note_ran, ran_on
     from opentrain.kernel.jobs import JobCancelled
 
     project, runner, sid = ctx.project, ctx.project.services["runner"], child["id"]
@@ -554,11 +573,12 @@ def _follow(ctx: ToolContext, child: dict[str, Any], agent: str, description: st
                     job.log(did)
                     job.progress(detail=did[:120])
             time.sleep(1.0)
+        note_ran(project, job.job_id, child)
         return _report(project, sid)
 
     job = project.services["jobs"].start_local(ctx.session_id, "subagent", description or f"subagent {agent}",
                                                follow, summarize=lambda r: f"Its report:\n{r}")
-    project.store.update("job", job["id"], {"subagent_session": sid})
+    project.store.update("job", job["id"], {"subagent_session": sid, "runs_on": ran_on(project, child)})
 
     def send(text: str) -> None:
         sent["item"] = runner.prompt(sid, text, by_agent=True)
@@ -577,14 +597,33 @@ def _running_siblings(ctx: ToolContext) -> list[str]:
     return [j.get("title") or "" for j in jobs if j.get("kind") == "subagent" and not j.get("data_review")]
 
 
+async def _subagent_model(ctx: ToolContext, model: str, effort: str = "") -> ToolResult:
+    """The ``subagent_model`` tool: the chat's setting that ``helpers.pick`` reads."""
+    from opentrain.kernel import helpers
+
+    session = ctx.project.session(ctx.session_id)
+    if session.get("parent_id"):
+        raise ToolError("subagents cannot start subagents, so there is no model to set")
+    own, effort = model == "chat", effort.strip().lower()
+    ref = helpers.runs_on(ctx.project, session) if own else model
+    if effort or not own:
+        await asyncio.to_thread(helpers.check, ref, effort)
+    ctx.project.store.update("session", ctx.session_id, {"helper_model": "" if own else model, "helper_effort": effort})
+    return ToolResult(f"New subagents of this chat run on {ref}{f' at {effort} effort' if effort else ''}"
+                      f"{', its own model, unless their agent file names one' if own else ''}. Those already started keep theirs.", title=ref)
+
+
 async def _subagent_tool(ctx: ToolContext, agent: str, prompt: str, description: str = "",
-                         session_id: str | None = None, wait: bool = False) -> ToolResult:
+                         session_id: str | None = None, wait: bool = False, model: str = "",
+                         effort: str = "") -> ToolResult:
     """The ``subagent`` tool: starts the subagent as a background job and returns at once (``wait``: block until
     its report, for a short job whose answer the next step needs)."""
     if wait:
-        return await _subagent(ctx, agent, prompt, description, session_id)
+        return await _subagent(ctx, agent, prompt, description, session_id, model, effort)
+    from opentrain.kernel.helpers import runs_on
+
     runner = ctx.project.services["runner"]
-    child = _child(ctx, agent, prompt, description, session_id)
+    child = await _child(ctx, agent, prompt, description, session_id, model, effort)
     sid = child["id"]
     if session_id and runner.busy(sid):  # still working: the follow-up reaches it at its next step
         jobs = ctx.project.services["jobs"].list(ctx.session_id, active=True)
@@ -617,7 +656,8 @@ async def _subagent_tool(ctx: ToolContext, agent: str, prompt: str, description:
         calls = max((a.steps for a in ctx.project.services["agents"].subagents()), default=0)
         many = (f"\n\n{len(siblings) + 1} subagents are now running in this chat (each can make up to {calls} model "
                 "calls).")
-    return ToolResult(speak(f"Started subagent {sid} as run {job['id']}; it works in the background. Its report "
+    return ToolResult(speak(f"Started subagent {sid} on {runs_on(ctx.project, child)} as run {job['id']}; it "
+                            "works in the background. Its report "
                             "reaches you as a reminder when it ends. Meanwhile do anything else, or end your turn; do "
                             f"not poll or wait on it. To add to its task while it runs, call subagent with "
                             f"session_id={sid}; job_stop {job['id']} stops it.{many}"), title=description or agent,
@@ -714,17 +754,30 @@ def tools() -> list[Tool]:
         Tool("skill", "Load a playbook (skill) by name, e.g. goal/coding, data/explain, data/find, data/tasks, "
              "train/post-train (the method for any training run; its reference files sit beside its SKILL.md).",
              schema({"name": {"type": "string"}}, ["name"]), _skill, title=lambda a: a["name"]),
-        Tool("subagent", "Hand a self-contained task to a subagent (data: mine and repair tasks; recipe: "
-             "designs one training recipe; `recipe design` writes its brief; check: whether a "
-             "score, diagnosis or estimate holds, from the logs and records). "
-             "It runs in its own session in the background and returns at once; its final report reaches you as "
-             "a reminder when it ends, so you can start several and keep working meanwhile. Pass session_id to "
-             "follow up (a running one reads it at its next step). wait=true blocks until the report instead.",
+        Tool("subagent", "Hand a self-contained task to a subagent. It runs in its own session in the background "
+             "and returns at once; its final report reaches you as a reminder when it ends, so you can start several and keep working meanwhile. Pass session_id to "
+             "follow up (a running one reads it at its next step). wait=true blocks until the report instead. It runs "
+             "on this chat's model unless `model` names another connected one: that is how to run a task on Claude, "
+             "Codex or any other model (never their CLI in the shell, which has none of OpenTrain's tools or records). "
+             "When the person wants every subagent on a model, call subagent_model first.",
              schema({"agent": {"type": "string"}, "prompt": {"type": "string"}, "description": {"type": "string"},
                      "session_id": {"type": "string"},
+                     "model": {"type": "string", "description": "provider/model, when the person asked for one: "
+                               "claude-code/opus is the newest Opus on their Claude login (also sonnet, haiku); a "
+                               "wrong one is refused with the list of those connected"},
+                     "effort": {"type": "string", "description": "how hard it thinks (low, medium, high…); this "
+                                                                 "chat's own by default"},
                      "wait": {"type": "boolean", "description": "block until its report (default false)"}},
                     ["agent", "prompt"]),
              _subagent_tool, title=lambda a: a.get("description") or a["agent"]),
+        Tool("subagent_model", "Set the model every new subagent of this chat runs on, when the person asks for one "
+             "('use Opus for the subagents'). It also covers the ones OpenTrain starts itself: recipe and framework "
+             "research, and the data review. Subagents already started keep theirs.",
+             schema({"model": {"type": "string", "description": "provider/model, e.g. claude-code/opus; `chat` ends "
+                                                                "the setting (this chat's own model again)"},
+                     "effort": {"type": "string", "description": "how hard they think; this chat's own by default"}},
+                    ["model"]),
+             _subagent_model, title=lambda a: a["model"]),
         Tool("webfetch", "Read one web page as text, the same way as `research page`: docs, a README or a file in a "
              "repository, a model card, a post on X or Reddit, or a page this machine serves. A long page says "
              "`next_offset`: read on with `offset`, or jump to a part with `find`.",

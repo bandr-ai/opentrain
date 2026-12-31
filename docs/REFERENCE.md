@@ -237,6 +237,17 @@ the GPU while it ran; at real traffic, with many requests batched, it is far low
 Agents are Markdown files with front matter (description, mode, model, steps, permissions). Add
 or override them in `~/.config/opentrain/agents/` or `.opentrain/agents/`.
 
+A subagent runs on the model of the chat that starts it, unless another is named. The first of these decides:
+
+1. the agent's `subagent` call, for that one subagent (`model`, `effort`);
+2. the chat's setting, for every new one, including the recipe research and data review that OpenTrain starts itself.
+   Say "use Opus for the subagents"; it then shows above the message bar, where you can change it;
+3. `model:` in the agent's file, for every chat of the project.
+
+`claude-code/opus`, `sonnet` and `haiku` are the newest that your installed Claude Code has, so they need no change when a
+new one comes out. `claude-code/claude-opus-5-6` stays on that version. A model that is not connected is refused; a
+subagent never runs on another one instead.
+
 ## Why a separate harness, and what it guarantees
 
 General coding agents asked to post-train a model reach about half of a vendor's tuned result, and

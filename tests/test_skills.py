@@ -143,7 +143,7 @@ def test_the_tool_list_is_fixed_and_every_operation_has_a_verb():
     assert set(ot.VERBS) <= seen and len(seen) <= 26, seen
     assert not seen & ot.INTERNAL
     ops = {t.name for t in _tools()} - {"shell", "read", "write", "edit", "glob", "grep", "todo", "skill", "subagent",
-                                         "webfetch"}
+                                         "subagent_model", "webfetch"}
     reached = {name for _, acts in ot.VERBS.values() for name in acts.values()}
     assert ops <= reached, sorted(ops - reached)
 

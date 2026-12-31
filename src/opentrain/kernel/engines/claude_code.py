@@ -190,6 +190,7 @@ class ClaudeCodeProvider:
         # exist ("No conversation found") and its messages were never read, so neither is kept
         read = gone = False  # the model answered; the session it resumed is not there
         by_model: dict[str, dict[str, int]] = {}
+        ran = None  # the model behind an alias or its default, as Claude Code says it
         context, window = 0, None  # what the latest model call read, and the model's window
         try:
             if piped and proc.stdin is not None:
@@ -203,7 +204,7 @@ class ClaudeCodeProvider:
                     continue
                 t = ev.get("type")
                 if t == "system" and ev.get("subtype") == "init":
-                    billing = _billing(ev)
+                    billing, ran = _billing(ev), ev.get("model")
                     if ev.get("session_id"):
                         claude_session = ev["session_id"]
                 elif t == "stream_event":
@@ -263,7 +264,7 @@ class ClaudeCodeProvider:
                                                        "cache_read": usage.cache_read,
                                                        "cache_write": usage.cache_write,
                                                        "requests": usage.requests},
-                                            "model_usage": by_model,
+                                            "model_usage": by_model, **({"ran_model": ran} if ran else {}),
                                             "time": {"completed": runner_now()}})
         usage.cost = cost
         runner._account(sid, msg["id"], usage, cost if billing == "api" else 0.0)
