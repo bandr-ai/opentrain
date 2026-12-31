@@ -16,7 +16,7 @@ class P:
 def test_builtins_load_with_their_rules(tmp_path):
     a = Agents(P(tmp_path))
     assert [x.name for x in a.list() if x.primary and not x.hidden] == ["train"]
-    assert [x.name for x in a.subagents()] == ["data", "recipe", "framework", "check", "explore", "lead", "researcher"]
+    assert [x.name for x in a.subagents()] == ["data", "recipe", "framework", "check", "explore", "general", "lead", "researcher"]
     assert a.find("evaluator") is None  # the evaluator is a process (core/evaluate.py), not an agent
     train = a.get(None)
     assert train.name == "train" and "status" in train.prompt
@@ -69,3 +69,13 @@ def test_api_lists_agents(live):
     names = [a["name"] for a in c.get("/api/agent")]
     assert names[0] == "train" and "plan" not in names
     assert c.post("/api/session", {})["agent"] == "train"
+
+
+def test_the_general_subagent_works_on_files_and_cannot_spend_approve_or_ask(tmp_path):
+    from opentrain.ot import COSTLY
+
+    a = Agents(P(tmp_path)).find("general")
+    allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
+    assert a.subagent and not a.primary and a.permissions[0] == {"action": "*", "resource": "*", "effect": "deny"}
+    assert {"read", "shell", "edit", "write", "webfetch"} <= allowed
+    assert not allowed & (COSTLY | {"question", "propose", "plan_set", "subagent", "subagent_model"})
