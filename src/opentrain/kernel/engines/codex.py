@@ -141,7 +141,7 @@ class CodexProvider(ClaudeCodeProvider):
                                        "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
                                        "cost": 0.0})
         turn.message_id = msg["id"]
-        env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000)}
+        env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000), "OPENTRAIN_AGENT": agent.name}  # for `ot` in its shell
         if session.get("effort") and not cached_model(self.id, self.model):
             # which levels this model takes is in Codex's own list, and nothing has read it since the server started
             await asyncio.to_thread(models_for, AGENTS[self.id])

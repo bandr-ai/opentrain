@@ -213,7 +213,8 @@ async def outside_tools(request: web.Request):
 async def outside_call(request: web.Request):
     b = await body_of(request)
     try:
-        res = await _runner(request).outside_call(b.get("name", ""), b.get("input") or {}, _repeat_id(b))
+        res = await _runner(request).outside_call(b.get("name", ""), b.get("input") or {}, _repeat_id(b),
+                                                  by=str(b.get("agent") or ""))
     except Exception as exc:  # noqa: BLE001 - a slash command's failure is shown to the person, not raised
         return ok({"output": str(exc), "is_error": True})
     return ok({"output": res.output, "is_error": bool(res.metadata.get("error"))})

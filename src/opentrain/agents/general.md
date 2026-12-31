@@ -3,6 +3,7 @@ description: Does any self-contained task no other subagent is for (read or summ
 mode: subagent
 color: blue
 steps: 80
+yields: true
 permissions:
   "*": deny
   "*_help": allow

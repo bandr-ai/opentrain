@@ -229,6 +229,7 @@ class Repeats:
                           f"{output}", title=title, metadata={k: v for k, v in metadata.items() if k != "news"})
 
 
+_NOT_ITS_TOOL = "the {agent} agent cannot use `{name}`; use one of the tools in your list"
 OUTSIDE_WAIT = re.compile(r"(?i)you will get a system reminder[^.]*\.")
 
 
@@ -2028,7 +2029,7 @@ class Runner:
             tool = self.project.services["tools"].get(name)
             perms = self.project.services.get("permissions")
             if perms is not None and perms.hidden(agent, name):
-                raise ToolError(f"the {agent.name} agent cannot use `{name}`; use one of the tools in your list")
+                raise ToolError(_NOT_ITS_TOOL.format(agent=agent.name, name=name))
             title = tool.title(args) if tool.title else None
             if title:
                 self.store.update("part", part["id"], {"tool": {"title": title}})
@@ -2158,16 +2159,17 @@ class Runner:
                 self.store.update("part", part["id"], {"tool": {"state": "error", "error": msg, "time": {"end": _now()}}})
             return ToolResult(msg, metadata={"error": True})
 
-    async def outside_call(self, name: str, args: dict[str, Any], repeat_id: str | None = None) -> ToolResult:
+    async def outside_call(self, name: str, args: dict[str, Any], repeat_id: str | None = None, by: str = "") -> ToolResult:
         """A tool call from an agent outside OpenTrain (``opentrain mcp``), recorded as one message in
         the project's "outside" session so the web app shows it like any other step. A costly call made again
-        runs once (``Repeats``)."""
+        runs once (``Repeats``). ``by``: the OpenTrain agent whose shell made the call (``ot``), which gets there what it
+        gets as a tool and no more."""
         op, op_args = self._resolve(name, args)[:2]
         key = Repeats.key("outside", op, op_args, repeat_id)
-        return await self.repeats.once(key, lambda: self._outside_call(name, args, key),
+        return await self.repeats.once(key, lambda: self._outside_call(name, args, key, by),
                                        Repeats.key("outside", op, op_args, ""))
 
-    async def _outside_call(self, name: str, args: dict[str, Any], key: str | None) -> ToolResult:
+    async def _outside_call(self, name: str, args: dict[str, Any], key: str | None, by: str) -> ToolResult:
         sid = self.outside_session()
         agent = self.project.services["agents"].get("outside")
         call_id = f"out_{uuid.uuid4().hex[:16]}"
@@ -2176,6 +2178,9 @@ class Runner:
                                             "tokens": {"input": 0, "output": 0}, "cost": 0.0})
         turn = Turn(session_id=sid, message_id=msg["id"])
         name, args, called, error = self._resolve(name, args)
+        caller, perms = self.project.services["agents"].find(by) if by else None, self.project.services.get("permissions")
+        if not error and caller is not None and perms is not None and perms.hidden(caller, name):
+            error = speak(_NOT_ITS_TOOL.format(agent=caller.name, name=name))
         part = self._tool_part(turn, name, args, call_id, called)
         try:
             res = await self._execute(turn, agent, name, args, call_id, part, error=error,

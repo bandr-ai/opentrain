@@ -3,7 +3,8 @@
 Built-ins ship as Markdown in ``opentrain/agents/`` (train, data, recipe, check; the outside agent is built in code), and
 users add or override agents the same way, in ``~/.config/opentrain/agents/*.md`` and
 ``<project>/.opentrain/agents/*.md``, or under ``agents`` in ``opentrain.jsonc``. Later sources
-override earlier ones field by field; ``disabled: true`` removes an agent.
+override earlier ones field by field; ``disabled: true`` removes an agent. Of `general` only a file without instructions of
+its own is such a change: one with them is the person's own agent (``Agent.yields``).
 
 An agent file::
 
@@ -45,6 +46,9 @@ class Agent:
     hidden: bool = False
     color: str | None = None
     source: str = "built-in"
+    yields: bool = False
+    """A built-in with a name people use for agents of their own: a file with its own instructions is that agent, whole,
+    and not a change to this one."""
 
     def public(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "mode": self.mode, "model": self.model,
@@ -184,7 +188,7 @@ def from_markdown(name: str, text: str, source: str) -> Agent:
     return Agent(name=name, description=meta.get("description") or name, prompt=body, mode=mode,
                  model=meta.get("model"), steps=int(meta.get("steps") or 200),
                  permissions=rules_from(meta.get("permissions"), source), hidden=bool(meta.get("hidden")),
-                 color=meta.get("color"), source=source)
+                 color=meta.get("color"), source=source, yields=bool(meta.get("yields")) and source == "built-in")
 
 
 def _override(base: Agent, meta: dict[str, Any], body: str | None, source: str) -> Agent:
@@ -243,6 +247,9 @@ def load(directory: Path | None = None) -> tuple[dict[str, Agent], list[str]]:
                     if meta.get("disabled"):
                         agents.pop(name)
                         continue
+                    if agents[name].yields and body:
+                        agents[name] = from_markdown(name, text, str(f))
+                        continue
                     agents[name] = _override(agents[name], meta, body, str(f) if kind != "built-in" else "built-in")
                 else:
                     meta, _ = parse_markdown(text, str(f))
@@ -267,7 +274,7 @@ def load(directory: Path | None = None) -> tuple[dict[str, Agent], list[str]]:
         try:
             if spec.get("disabled"):
                 agents.pop(name, None)
-            elif name in agents:
+            elif name in agents and not (agents[name].yields and spec.get("prompt")):
                 agents[name] = _override(agents[name], spec, None, "opentrain.jsonc")
             else:
                 agents[name] = Agent(name=name, description=spec.get("description") or name,
