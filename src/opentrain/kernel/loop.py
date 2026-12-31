@@ -514,11 +514,14 @@ class Runner:
         """When the agent replied in text only while an approved plan has steps left, nothing runs and nobody
         is waiting on the person: add one reminder to carry on (at most ``PLAN_NUDGES`` a turn). In autonomous
         mode the agent is also pushed on when it ends by asking the person or after a failed job, since nobody
-        will answer (at most ``AUTO_NUDGES`` a chat)."""
+        will answer (at most ``AUTO_NUDGES`` a chat). Never a subagent: the chat that started it decides what follows."""
         sid = turn.session_id
         from opentrain.kernel import autonomy
 
-        if (self.project.session(sid).get("metadata") or {}).get("auto_reporting"):
+        session = self.project.session(sid)
+        if session.get("parent_id"):
+            return False  # a subagent's last words are its report: a push would put its answer in the report's place
+        if (session.get("metadata") or {}).get("auto_reporting"):
             return False  # the final report is the run's last word
         if self.left.get(sid):  # a call of its own still runs: its result brings the agent back
             return False
@@ -551,7 +554,7 @@ class Runner:
         if self._timed_root(sid):
             return self._timed_nudge(turn)
         if self._held(sid):
-            return False  # a subagent of a run the person stopped
+            return False  # the person stopped the run
         autonomy.settle_waiting(self.project, sid)  # anything it is still waiting on is decided now
         if self._shipped(sid) or self._plan_done(sid, settled=False):
             # the plan's steps have run: the run goes on while improvement work is open and there is room
