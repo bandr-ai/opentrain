@@ -160,7 +160,7 @@ class CursorProvider(ClaudeCodeProvider):
                                        "time": {"created": runner_now()}, "tokens": {"input": 0, "output": 0},
                                        "cost": 0.0})
         turn.message_id = msg["id"]
-        env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000)}
+        env = {**os.environ, "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000), "OPENTRAIN_AGENT": agent.name}  # for `ot` in its shell
         proc = await asyncio.create_subprocess_exec(*self.argv(runner, sid, agent, prompt, chat),
                                                     cwd=str(runner.project.directory), env=env,
                                                     stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,

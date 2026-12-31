@@ -16,7 +16,7 @@ class P:
 def test_builtins_load_with_their_rules(tmp_path):
     a = Agents(P(tmp_path))
     assert [x.name for x in a.list() if x.primary and not x.hidden] == ["train"]
-    assert [x.name for x in a.subagents()] == ["data", "recipe", "framework", "check", "explore", "lead", "researcher"]
+    assert [x.name for x in a.subagents()] == ["data", "recipe", "framework", "check", "explore", "general", "lead", "researcher"]
     assert a.find("evaluator") is None  # the evaluator is a process (core/evaluate.py), not an agent
     train = a.get(None)
     assert train.name == "train" and "status" in train.prompt
@@ -69,3 +69,40 @@ def test_api_lists_agents(live):
     names = [a["name"] for a in c.get("/api/agent")]
     assert names[0] == "train" and "plan" not in names
     assert c.post("/api/session", {})["agent"] == "train"
+
+
+def test_the_general_subagent_works_on_files_and_cannot_spend_approve_or_ask(tmp_path):
+    from opentrain.ot import COSTLY
+
+    a = Agents(P(tmp_path)).find("general")
+    allowed = {r["action"] for r in a.permissions if r["effect"] == "allow"}
+    assert a.subagent and not a.primary and a.permissions[0] == {"action": "*", "resource": "*", "effect": "deny"}
+    assert {"read", "shell", "edit", "write", "webfetch"} <= allowed
+    assert not allowed & (COSTLY | {"question", "propose", "plan_set", "subagent", "subagent_model"})
+
+
+def test_a_persons_own_general_agent_stays_the_one_they_wrote(tmp_path):
+    """OpenTrain had no `general` before: a file of that name was an agent to chat with, with every tool."""
+    own = tmp_path / ".opentrain" / "agents"
+    own.mkdir(parents=True)
+    (own / "general.md").write_text("---\ndescription: My everyday agent\n---\nDo what I ask.\n")
+    a = Agents(P(tmp_path)).find("general")
+    assert (a.mode, a.steps, a.permissions, a.prompt) == ("primary", 200, [], "Do what I ask.")
+    (own / "general.md").write_text("---\nmodel: claude-code/opus\n---\n")  # no instructions of its own: a change to ours
+    a = Agents(P(tmp_path)).find("general")
+    assert (a.mode, a.model, a.steps) == ("subagent", "claude-code/opus", 80) and a.permissions and a.prompt
+
+
+def test_a_subagent_gets_no_verb_in_its_shell_that_it_is_refused_as_a_tool(live, monkeypatch, capsys):
+    from opentrain.ot import cli
+
+    c = live.client(live.proj)
+    monkeypatch.setattr(cli, "_client", lambda: c)
+    command = ["run", "command", "title=t", "command=echo hi", "cost_usd=0", "expected_minutes=1"]
+    for name in ("general", "data"):
+        monkeypatch.setenv("OPENTRAIN_AGENT", name)
+        assert cli.main(command) == 1
+        assert f"the {name} agent cannot use `run command`" in capsys.readouterr().out
+    assert not live.hub.project(live.proj).store.find("job")
+    monkeypatch.setenv("OPENTRAIN_AGENT", "general")
+    assert cli.main(["status"]) == 0  # what it has as a tool, it has here

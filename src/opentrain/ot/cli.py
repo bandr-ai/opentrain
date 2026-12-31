@@ -1,7 +1,8 @@
 """``ot <verb> [action] [key=value ...]``: the verbs from a shell, for an agent that has a shell and no MCP.
 
 The call goes to the user's OpenTrain server like an MCP call does (``/api/outside/call``): the same
-operation, checks, spend and record. Output is the operation's own text; the exit code is 1 when it
+operation, checks, spend and record. From the shell of an OpenTrain agent it says which one (``OPENTRAIN_AGENT``),
+so a subagent gets no verb here that it is refused as a tool. Output is the operation's own text; the exit code is 1 when it
 refused or failed, so ``&&`` chains stop where they should.
 
     ot help                      the verbs, one line each
@@ -126,7 +127,8 @@ def main(argv: list[str]) -> int:
     from opentrain.app.client import ClientError
 
     try:
-        r = _client().request("POST", "/api/outside/call", {"name": verb, "input": args}, timeout=7 * 24 * 3600)
+        r = _client().request("POST", "/api/outside/call", {"name": verb, "input": args,
+                                                                 "agent": os.environ.get("OPENTRAIN_AGENT", "")}, timeout=7 * 24 * 3600)
     except (ClientError, RuntimeError) as exc:
         print(f"error: {getattr(exc, 'message', exc)}", file=sys.stderr)
         return 1

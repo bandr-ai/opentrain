@@ -7,6 +7,7 @@ says so here.
 ## [Unreleased]
 
 ### Subagents on another model
+- A `general` subagent for tasks no other one is for, such as summarising files or writing a script. It cannot spend.
 - Say "use Opus for the subagents" in any chat: the agent can now pick a connected model for one subagent or for all of
   them, including the research and data review that OpenTrain starts itself. The run shows which model it is on.
 
