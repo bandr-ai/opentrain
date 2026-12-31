@@ -776,7 +776,7 @@ def test_the_persons_stop_holds_the_runs_subagents_too(live, monkeypatch):
         c.post(f"/api/session/{sub}/wait", {"timeout": 20})
         return said[n:]
 
-    assert len(tell("Job a succeeded.", job_news=True)) > 1  # the run goes on: its subagent is pushed as well
+    assert tell("Job a succeeded.", job_news=True) == [sub]
     c.post(f"/api/session/{s['id']}/interrupt", {"stop_subagents": True})
     assert tell("The GPU is idle.") == []
     assert tell("Job b succeeded.", job_news=True) == [sub]  # handed over in one turn, and no push after it

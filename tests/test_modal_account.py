@@ -319,7 +319,7 @@ def test_every_call_to_modal_says_which_account():
                 if not any(k.arg is None and uses(k.value, "sdk") for k in n.keywords):
                     bare.append(f"{path.relative_to(root)}:{n.lineno} {called}")
             if any(k.arg == "env" and uses(k.value, "cli_env") for k in n.keywords):
-                told |= {id(a) for a in n.args}
+                told |= {id(x) for a in n.args for x in ast.walk(a)}
         for n in ast.walk(tree):
             if isinstance(n, ast.List):
                 words = [getattr(e, "value", None) for e in n.elts]

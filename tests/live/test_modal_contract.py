@@ -12,6 +12,8 @@ Each test is one assumption another part of OpenTrain depends on, on CPU contain
 - ``remote.ModalJob.state``: an app stopped from outside (``modal app stop``) reads as stopped;
 - ``remote.LogStream``: ``modal app logs -f`` sends an app's earlier lines again, with the same times and in the same
   order, so a job's log client that died is opened again without losing a line or reading one twice;
+- ``gpus.stop_modal_apps``: a cancelled job's `modal run` app is stopped by the id on the page Modal printed, where
+  `modal app stop <name>` finds nothing, also through the CLI on PATH alone;
 - ``managed_job._wire``: a function's return value made plain data unpickles where the job image's packages do
   not import.
 """
@@ -295,4 +297,56 @@ def test_what_a_stopped_job_saved_is_on_its_record(tmp_path, monkeypatch, how):
         if running():
             jobs.cancel(jid)
             time.sleep(20)
+        jobs.close()
+
+
+@pytest.mark.parametrize("how", ["attached", "detached"])
+def test_a_cancelled_modal_run_leaves_no_app_up(app_file, tmp_path, monkeypatch, how):
+    """Attached, with the stop an agent writes (`modal app stop <name>`, which finds only deployed apps), on a server whose
+    Python has no `modal`: NEON's cancelled runs (Dec 31), whose app stayed up. Detached, with no cancel_command."""
+    from types import SimpleNamespace
+
+    from opentrain.kernel import plan
+    from opentrain.kernel.jobs import Jobs
+    from opentrain.kernel.project import Project
+    from opentrain.kernel.tools import command
+
+    monkeypatch.setattr(gpus, "_modal_apps", REAL_APPS)
+    if how == "attached":
+        if subprocess.run(["bash", "-lc", "command -v modal"], capture_output=True).returncode:
+            pytest.skip("no modal CLI for a login shell")
+        monkeypatch.setattr(gpus, "find_spec", lambda name: None)
+    project = Project(tmp_path, state=tmp_path / "state")
+    sid = project.create_session()["id"]
+    project.services["runner"] = SimpleNamespace(prompt=lambda *a, **k: None)
+    jobs = project.services["jobs"] = Jobs(project)
+    plan.set_plan(project, sid, "x", [{"kind": "command", "label": "s", "estimate_usd": 1.0}])
+    plan.approve(project, sid)
+    ctx = SimpleNamespace(project=project, session_id=sid, agent=SimpleNamespace(name="train"))
+    name, out = f"opentrain-contract-{uuid.uuid4().hex[:6]}", tmp_path / "launch.json"
+    modal = f"{sys.executable} -m modal"
+    jid = command.job_command(
+        ctx, "contract", command=f"{modal} run {'--detach ' if how == 'detached' else ''}{app_file}", cost_usd=0.05,
+        expected_minutes=5, cancel_command=f"{modal} app stop -y {name}" if how == "attached" else None,
+        env={"OT_CONTRACT_APP": name, "OT_CONTRACT_OUT": str(out)}).metadata["job_id"]
+    try:
+        end = time.time() + 300
+        while not out.exists() and jobs.get(jid)["state"] == "running" and time.time() < end:
+            time.sleep(1)
+        assert out.exists(), "\n".join(jobs.logs(jid, 20))
+        app = json.loads(out.read_text())["app_id"]
+        jobs.cancel(jid)
+        end = time.time() + 120
+        while jobs.get(jid)["state"] == "running" and time.time() < end:
+            time.sleep(1)
+        job = jobs.get(jid)
+        print("\n".join(jobs.logs(jid, 12)))
+        assert job["state"] == "cancelled" and "may still be up" not in job["error"], job["error"]
+        assert (f"Confirmed stopped: {app}" in job["error"]) == (how == "attached"), job["error"]  # its stop failed
+        assert job["modal_apps"] == [app]
+        state = next((a["state"] for a in json.loads(_modal("app", "list", "--json").stdout) if a["app_id"] == app), "stopped")
+        assert gpus.modal_stopped(state), state
+    finally:
+        if out.exists():
+            _modal("app", "stop", "-y", json.loads(out.read_text())["app_id"])
         jobs.close()

@@ -799,3 +799,16 @@ def test_a_home_of_its_own_keeps_its_own_gpu_registry(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENTRAIN_HOME")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     assert gpus._path() == tmp_path / "data" / "opentrain" / "gpus.json"  # the default home: as before
+
+
+def test_modal_is_asked_through_the_cli_a_job_finds_when_this_python_has_no_modal(monkeypatch, tmp_path):
+    """`modal` is an optional extra: a server without it, on a machine with Modal's CLI (NEON's, Dec 31), listed no apps,
+    so no job's app was ever known, billed or stopped. A server started at login has a short PATH too."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "modal").write_text('#!/bin/sh\necho "$@"\n')
+    (tmp_path / "bin" / "modal").chmod(0o755)
+    (tmp_path / ".bash_profile").write_text(f'export PATH="{tmp_path}/bin:$PATH"\necho "Welcome back"\n')
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setattr(gpus, "find_spec", lambda name: None)
+    assert gpus._modal(["app", "list"], "dev", 20).stdout.split() == ["app", "list", "-e", "dev"]

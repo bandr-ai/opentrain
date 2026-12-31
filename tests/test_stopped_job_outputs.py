@@ -57,6 +57,7 @@ class FakeModal:
 
     def stop(self, *a):
         self.stopped_at = self.stopped_at or time.time()
+        return ""
 
     def now(self):
         return {**self.files, **(self.late if self.app_state() == "stopped" else {})}

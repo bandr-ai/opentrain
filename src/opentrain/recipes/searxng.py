@@ -144,6 +144,8 @@ def set_enabled(on: bool) -> str:
     if on:
         f.unlink(missing_ok=True)
         _state.update(failed_at=0.0, why=None)
+        if not enabled():
+            return f"{status()} where the OpenTrain server starts: it stays off until that is unset and the server restarted."
         return "Local web search (SearXNG) is on: it starts with the next search."
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text("turned off by the person\n")

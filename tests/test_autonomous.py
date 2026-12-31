@@ -169,6 +169,22 @@ def test_subagents_follow_their_parents_mode(live):
     assert autonomy.is_on(p, child["id"])
 
 
+def test_a_subagents_report_is_its_last_word(live):
+    """NEON's data helper (Dec 31) wrote a 5,656-character report, was pushed twice to carry on with the chat's plan, and
+    its two short replies were handed back in the report's place."""
+    from opentrain.kernel.plan import approve, set_plan
+    from opentrain.kernel.tools.general import _report
+
+    c, s = _session(live, "a9r", [["The full report: 214 rows, 9 bad."], ["Nothing more to do."]], **AUTO)
+    p = live.hub.project(live.proj)
+    set_plan(p, s["id"], "sft", [STEP])
+    approve(p, s["id"])
+    child = p.create_session(title="sub", agent="data", parent_id=s["id"], model=s["model"])
+    _run(c, child["id"], "check the rows")
+    assert _synthetic(c, child["id"]) == []
+    assert _report(p, child["id"]).startswith("The full report")
+
+
 def test_a_closing_question_gets_one_push_a_turn_never_six(live):
     """2026-12-10 audit: "Shipped v2. Anything else you want me to try?" got six reminders a turn. No phrase list
     tells an offer from a question: one push, and the reply in words to it ends the turn."""

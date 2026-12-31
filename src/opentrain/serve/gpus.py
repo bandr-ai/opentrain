@@ -32,6 +32,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -170,8 +171,10 @@ def _in_account_of(app: str) -> contextlib.AbstractContextManager[None]:
 
 
 def _modal(args: list[str], environment: str | None, timeout: float) -> subprocess.CompletedProcess:
-    """``python -m modal <args>`` in ``environment``: None, this process's; "", the workspace's default (the
-    CLI is run without MODAL_ENVIRONMENT); else that one. In the account of the job it is for (``modal_account``)."""
+    """``modal <args>`` in ``environment``: None, this process's; "", the workspace's default (the CLI is run without
+    MODAL_ENVIRONMENT); else that one. In the account of the job it is for (``modal_account``). Run by this Python's
+    own ``modal``, an optional extra, else by the CLI a job's command finds (a login shell's, as ``job_command`` runs it;
+    what the person's profile prints goes to stderr, so stdout is Modal's alone)."""
     from opentrain.serve.modal_account import cli_env
 
     env = None
@@ -179,8 +182,10 @@ def _modal(args: list[str], environment: str | None, timeout: float) -> subproce
         args = [*args, "-e", environment]
     elif environment == "" and "MODAL_ENVIRONMENT" in os.environ:
         env = {k: v for k, v in os.environ.items() if k != "MODAL_ENVIRONMENT"}
-    return subprocess.run([sys.executable, "-m", "modal", *args], capture_output=True, text=True, timeout=timeout,
-                          stdin=subprocess.DEVNULL, env=cli_env(env))
+    return subprocess.run([sys.executable, "-m", "modal", *args] if find_spec("modal")
+                          else ["bash", "-c", """exec 3>&1 >&2; exec bash -lc 'exec modal "$@" >&3 3>&-' modal "$@\"""",
+                                "modal", *args],
+                          capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, env=cli_env(env))
 
 
 def forget(rid: str | None) -> None:
@@ -237,10 +242,15 @@ def app_pages(text: str) -> set[str]:
 
 def linked(app: dict[str, Any], launched: Iterable[str], printed: set[str]) -> bool:
     """Whether a job started this app of Modal's list: it has a name OpenTrain's launcher made for that job alone
-    (``managed_job.app_names``), or the job's output has its page. Modal's client folds a long line, so an id may be
-    printed without its end."""
+    (``managed_job.app_names``), or the job's output has its page."""
     aid, name = app.get("app_id") or "", app.get("description") or ""
-    return name in launched or name in printed or any(p.startswith("ap-") and aid.startswith(p) for p in printed)
+    return name in launched or shown(aid, name, printed)
+
+
+def shown(aid: str, name: str, pages: set[str]) -> bool:
+    """Whether one of ``pages`` (``app_pages``) is this app's. Modal's client folds a long line, so an id may be printed
+    without its end."""
+    return name in pages or any(p.startswith("ap-") and aid.startswith(p) for p in pages)
 
 
 class ModalWatch:
@@ -265,6 +275,8 @@ class ModalWatch:
         self.taken = taken  # the apps other jobs have on their record, stopped ones too (the registry drops those)
         self.printed: set[str] = set()  # the app pages the job's own output printed
         self.checked = 0.0
+        self.live: set[str] = set()  # the ids and names of the apps up at the last look
+        self.stopped: set[str] = set()  # and of those Modal still listed as stopped
         self.meter = meter or Meter()  # the claimed apps' containers, from Modal's own start times (kernel.metering)
 
     def start(self) -> ModalWatch:
@@ -274,8 +286,11 @@ class ModalWatch:
         return self
 
     def line(self, text: str) -> None:
-        """A line of the job's own output."""
-        self.printed |= app_pages(text)
+        """A line of the job's own output. A new page is looked up at the next ``check``, so that the job that started the
+        app has it on its record before another job that shows this one's log could."""
+        if new := app_pages(text) - self.printed:
+            self.printed |= new
+            self.checked = 0.0
 
     def check(self, force: bool = False) -> list[str]:
         """Claim the apps linked to this job since the last look (at most once a minute unless ``force``)."""
@@ -283,12 +298,15 @@ class ModalWatch:
                 not force and time.time() - self.checked < self.EVERY):
             return []
         self.checked = time.time()
-        apps = _modal_apps() or []
+        apps = _modal_apps()
+        named = [({a.get("app_id"), a.get("description")} - {None, ""}, modal_stopped(a.get("state"))) for a in apps or []]
+        self.live = {x for names, stopped in named if not stopped for x in names}
+        self.stopped = {x for names, stopped in named if stopped for x in names} - self.live
         reg, taken = registry(), self.taken()
         new = []
-        for a in apps:
+        for a in apps or []:
             aid, name = a.get("app_id") or "", a.get("description") or ""
-            if not aid or aid in self.claimed or aid in taken or own_work(aid, name, reg):
+            if not aid or aid in self.claimed or own_work(aid, name, reg) or name not in self.launched and shown(aid, name, taken):
                 continue
             if name not in self.launched and (self.before is None or aid in self.before
                                               or not linked(a, (), self.printed)):
@@ -309,6 +327,15 @@ class ModalWatch:
         if self.claimed:  # every container of every claimed app, from the start Modal reports for it
             self.meter.sample()
         return new
+
+    def started(self) -> tuple[list[str], set[str], list[str]]:
+        """The apps claimed as of now that Modal does not list as stopped; the ones it printed a page of that may be its
+        own: Modal could not be asked before it ran, or now, or its list has no such app (one in another account or
+        environment); and the claimed ones Modal lists as stopped."""
+        self.check(force=True)
+        known = {*self.claimed, *self.stopped, *(self.live if self.before is not None else ())}
+        unsure = {p for p in self.printed if not any(shown(x, x, {p}) for x in known)}
+        return [a for a in self.claimed if a not in self.stopped], unsure, [a for a in self.claimed if a in self.stopped]
 
     def finish(self) -> list[str]:
         """The job ended: claim what is left, and say which of its apps still run (leftovers until stopped)."""
@@ -452,6 +479,20 @@ def confirm_modal_stopped(app_id: str, msg: str, environment: str | None = None)
     if gone is None:
         return True, msg + " (Modal could not be asked to confirm; the next reconcile checks)", False
     return True, msg, True
+
+
+def stop_modal_apps(apps: Iterable[str]) -> list[str]:
+    """Stop these apps by id (Modal finds only a deployed app by its name). Returns, in words, each one that Modal did
+    not confirm stopped."""
+    left = []
+    for aid in apps:
+        ok, said = modal_stop(aid)
+        confirmed = False
+        if ok:
+            _, said, confirmed = confirm_modal_stopped(aid, said)
+        if not confirmed:
+            left.append(said)
+    return left
 
 
 def stop(item: Running, *, how: str = "stopped on request") -> tuple[bool, str]:

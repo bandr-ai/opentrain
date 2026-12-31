@@ -112,7 +112,7 @@ def call_fingerprint(project: Any, extra: str | None = None) -> str | None:
 
 
 class JobCancelled(Exception):
-    pass
+    """The job was stopped. Its message, if any, is what the stop may have left running: it goes on the job's error."""
 
 
 PRE_RESTART = "pre-restart record"
@@ -646,6 +646,7 @@ class Jobs:
             )
 
             servers: list[str] = []
+            left = ""  # what a stop may have left running (JobCancelled)
             raised = None  # a failure OpenTrain raised itself (failures.JobFailure): stored as raised
             try:
                 # deep waits (a GPU starting) can see a cancel; servers it used are named at the end; what the
@@ -654,10 +655,11 @@ class Jobs:
                       working_for(session_id, job["id"]), observing(ctx.observe), serving_apps(served)):
                     result = fn(ctx)
                 state, err = "succeeded", None
-            except (JobCancelled, Cancelled):
+            except (JobCancelled, Cancelled) as exc:
                 result, state, err = None, "cancelled", "cancelled" + (f" by {ctx.cancelled_by}" if ctx.cancelled_by else "")
                 if ctx.stopped:  # it hit a limit of its own: that is a failure, with the limit as its reason
                     state, err = "failed", ctx.stopped
+                left = str(exc) if isinstance(exc, JobCancelled) else ""
             except Exception as exc:
                 log.exception("job %s failed", job["id"])
                 from opentrain.app import telemetry
@@ -694,6 +696,8 @@ class Jobs:
             except Exception:  # noqa: BLE001
                 log.exception("what job %s showed at its end could not be read in full", job["id"])
             cost = result.get("cost_usd") if isinstance(result, dict) else None
+            if left:  # after the failure is classified: it is not why the job ended
+                err = f"{(err or '').rstrip('.')}. {left}"
             end = {"state": state, "error": err, "news": {"told": ctx.quiet},
                    "progress": 1.0 if state == "succeeded" else None, "progress_of": None,
                    **({"cost_usd": cost} if isinstance(cost, (int, float)) else {}),

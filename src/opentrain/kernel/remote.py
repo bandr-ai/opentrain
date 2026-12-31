@@ -324,12 +324,13 @@ class LogStream:
 
 
 def follow(job: JobContext, remote: Remote, ref: dict[str, Any], *, on_line: Callable[[str, float], None],
-           tick: Callable[[], None], on_cancel: Callable[[], None] | None = None, poll: float = POLL,
+           tick: Callable[[], None], on_cancel: Callable[[], str] | None = None, poll: float = POLL,
            sleep: float = 1.0, read_to: float = 0.0) -> Seen:
     """Follow the provider's work until it stops: its state every ``poll`` seconds (the first look at once), kept
     on the job as ``seen`` (by the provider, when); its log stream into ``on_line``; ``tick`` each second (spend,
     late notes, a timeout's ``job.stop``). A cancel (or a timeout) runs ``on_cancel`` (default: the provider's own
-    stop) and ends the job cancelled. Until the job's own first line shows (``work_began``), a provider that can tell
+    stop; it returns what it may have left running) and ends the job cancelled. Until the job's own first line shows
+    (``work_began``), a provider that can tell
     (``cannot_start``) is asked whether its container starts at all: one that cannot is stopped and the job fails with
     what the container said. A long image build or a queue for a GPU ends no container, so it waits as before. The server shutting down parks here (``JobContext.park``): the work runs on.
     Returns the look that saw it stopped."""
@@ -351,13 +352,12 @@ def follow(job: JobContext, remote: Remote, ref: dict[str, Any], *, on_line: Cal
             job.follow_point()
             if job.cancel_event.is_set():
                 if on_cancel is not None:
-                    on_cancel()
-                else:
-                    ok, said = remote.stop(ref)
-                    job.log(f"stopped on {remote.provider}: {said}" if ok else
-                            f"the stop on {remote.provider} did not confirm ({said}); its work may still be running",
-                            own=True)
-                raise JobCancelled()
+                    raise JobCancelled(on_cancel())
+                ok, said = remote.stop(ref)
+                said = f"stopped on {remote.provider}: {said}" if ok else (
+                    f"the stop on {remote.provider} did not confirm ({said}); its work may still be running")
+                job.log(said, own=True)
+                raise JobCancelled("" if ok else said)
             tick()
             stream.save()
             if time.time() - looked >= poll:

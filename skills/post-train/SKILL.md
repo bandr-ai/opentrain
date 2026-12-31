@@ -24,7 +24,9 @@ skill result printed. `read` the one the moment needs; each cites its sources:
 - **Eval first.** Before any training spend, know the sealed set that measures the goal and how many
   tasks it holds. N sets the smallest gain it can show (`references/eval.md` has the table); weigh that
   against the gain you expect before spending.
-- **Baseline before training.** Score the untrained student on the sealed set. A gain is only ever measured against this number, on the same tasks.
+- **Baseline before training.** Score the untrained student on the sealed set. A gain is only ever measured against
+  this number. Compare any two scores only on the same tasks and the same setup: harness, tries per task and how they
+  are merged, token, step and time limits, thinking. When the setup changes, score the base with it too.
 - **Smoke runs.** A few tasks, one attempt each: shows the model serves, the box builds, the tests grade,
   the attempts edit files, and how long an attempt takes against its limit at this load (`jobs status`:
   `attempts`, `server`). Most failed runs failed at one of these.
@@ -149,5 +151,4 @@ what it looks like and the options. `recipe design` with `tried` reads what othe
 ## Never
 
 - Train on, read or paraphrase sealed tasks; claim a gain the sealed set did not show.
-- Compare runs scored with different settings (max tokens, steps, thinking, scaffold, task set).
 - Call keep-what-passes "RL" or "GRPO", or promise a paper's gain on the person's repos.

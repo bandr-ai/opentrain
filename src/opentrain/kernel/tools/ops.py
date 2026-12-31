@@ -143,8 +143,15 @@ _LONG_GPU = ("a command that runs GPU work and waits for it is killed at the she
 _SERVER = ("the OpenTrain server cannot be stopped or started from your shell: you run inside it, so stopping it "
            "ends your turn, and a new server exits at once while the old one still holds the project. Use "
            "server_restart.")
-_WRAPPERS = {"nohup", "exec", "time", "sudo", "nice", "env", "command", "uvx"}
-"""Programs that run the command after them (their own options and NAME=value settings skipped)."""
+_WRAPPERS: dict[str, set[str]] = {
+    "nohup": set(), "exec": {"-a"}, "time": set(), "command": set(), "sudo": {"-u", "-g"}, "nice": {"-n"}, "env": {"-u"},
+    "timeout": {"-k", "--kill-after", "-s", "--signal"}, "stdbuf": {"-i", "-o", "-e"}, "uvx": {"--from", "--with", "-p", "--python"},
+    "uv run": {"--with", "--with-requirements", "--extra", "--group", "-p", "--python", "--env-file", "--project",
+               "--directory", "--package", "--index"}, "poetry run": set()}
+"""Programs that run the command after them, each with its options that take the next word as their value (its options
+and NAME=value settings are skipped)."""
+_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "{", "!"}
+"""Shell words a command follows directly."""
 
 
 _HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1([^\n]*)\n.*?^\s*\2[ \t]*$", re.S | re.M)
@@ -197,15 +204,18 @@ def _unquote(word: str) -> str:
 
 
 def _expand(argv: list[str], depth: int = 0) -> list[list[str]]:
-    while argv and re.fullmatch(r"[A-Za-z_]\w*=.*", argv[0]):
+    while argv and (argv[0] in _KEYWORDS or re.fullmatch(r"[A-Za-z_]\w*=.*", argv[0])):
         argv = argv[1:]
     if not argv or depth > 4:
         return []
     prog, rest = Path(argv[0]).name, argv[1:]
-    if prog in _WRAPPERS or (prog == "uv" and rest[:1] == ["run"]):
-        rest = rest[1:] if prog == "uv" else rest
+    if prog in ("uv", "poetry") and rest[:1] == ["run"]:
+        prog, rest = f"{prog} run", rest[1:]
+    if prog in _WRAPPERS:
         while rest and (rest[0].startswith("-") or re.fullmatch(r"[A-Za-z_]\w*=.*", rest[0])):
-            rest = rest[1:]
+            rest = rest[2 if rest[0] in _WRAPPERS[prog] else 1:]
+        if prog == "timeout":
+            rest = rest[1:]  # how long
         return _expand(rest, depth + 1)
     if prog in ("sh", "bash", "zsh", "dash") and rest:
         flag = next((i for i, w in enumerate(rest) if w.startswith("-") and "c" in w and not w.startswith("--")), None)
