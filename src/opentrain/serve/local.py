@@ -32,6 +32,7 @@ import contextlib
 import json
 import os
 import platform
+import queue
 import shutil
 import subprocess
 import sys
@@ -366,18 +367,58 @@ def _port_busy(port: int) -> bool:
         return sock.connect_ex(("127.0.0.1", port)) == 0
 
 
+def _said(log: Path) -> str:
+    """Why the server last started into ``log`` failed: what MLX's says when its model does not load, else its last lines."""
+    text = log.read_text(errors="replace").rpartition("\n$ ")[2] if log.is_file() else ""
+    _, died, why = text.rpartition("generation thread died: ")
+    return why.partition("Traceback (most")[0].strip()[:600] if died else "\n".join(text.strip().splitlines()[-8:])
+
+
+def _first_answer(base_url: str, model: str, log: Path, end: float, cancelled: Callable[[], bool] | None) -> None:
+    """Until the server has answered one request. It holds the request while it downloads and loads the model, and
+    refuses it when that fails."""
+    got: queue.Queue[str | None] = queue.Queue()
+    body = {"model": model, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+    req = urllib.request.Request(f"{base_url}/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+
+    def ask() -> None:
+        try:
+            with urllib.request.urlopen(req, timeout=max(1.0, end - time.time())) as r:  # noqa: S310 - localhost
+                r.read()
+            got.put(None)
+        except Exception as exc:  # noqa: BLE001 - urllib raises several unrelated types
+            got.put(str(exc))
+
+    threading.Thread(target=ask, daemon=True).start()
+    while time.time() < end:
+        if cancelled and cancelled():
+            raise LocalError("cancelled")
+        try:
+            why = got.get(timeout=0.5)
+        except queue.Empty:
+            continue
+        if why is None:
+            return
+        raise LocalError(f"{model} did not load ({why}); log {log}:\n{_said(log)}")
+    raise LocalError(f"{model} did not load in time; log {log}")
+
+
 def _wait(base_url: str, model: str, proc: subprocess.Popen | None, log: Path, timeout: float = 600,
-          cancelled: Callable[[], bool] | None = None) -> None:
-    """Until the server started here lists ``model``; it exiting first, or another model answering, is an error."""
+          cancelled: Callable[[], bool] | None = None, ask: bool = False) -> None:
+    """Until the server started here lists ``model``; it exiting first, or another model answering, is an error.
+    ``ask``: until it has answered instead. MLX's server lists the sharded models in the Hugging Face cache, whatever
+    it loaded: one with a single weights file is never listed, and one still downloading already is."""
     t0 = time.time()
     while time.time() - t0 < timeout:
         if cancelled and cancelled():
             raise LocalError("cancelled")
         if proc is not None and proc.poll() is not None:
-            tail = "\n".join(log.read_text(errors="replace").strip().splitlines()[-8:]) if log.is_file() else ""
-            raise LocalError(f"the local server exited ({proc.returncode}) before it answered; log {log}:\n{tail}")
+            raise LocalError(f"the local server exited ({proc.returncode}) before it answered; log {log}:\n{_said(log)}")
         ids = _answers(base_url)
         if ids is not None:
+            if ask:
+                return _first_answer(base_url, model, log, t0 + timeout, cancelled)
             if model in ids:
                 return
             if ids and proc is None:
@@ -396,8 +437,9 @@ def _ours(pid: int, path: str) -> bool:
     return bool(cmd.strip()) and (not path or path in cmd)
 
 
-def _kill_group(pid: int, grace: float = 10.0) -> bool:
-    """SIGTERM to the server's process group (the uv launcher and the server under it), then SIGKILL."""
+def _kill_group(pid: int, grace: float = 10.0, collect: Callable[[], Any] = lambda: None) -> bool:
+    """SIGTERM to the server's process group (the uv launcher and the server under it), then SIGKILL. ``collect``:
+    collects the exit of a process this one started, which Linux counts as running until then."""
     import signal
 
     try:
@@ -406,6 +448,7 @@ def _kill_group(pid: int, grace: float = 10.0) -> bool:
         return False
     t0 = time.time()
     while time.time() - t0 < grace:
+        collect()
         try:
             os.killpg(pid, 0)
         except (ProcessLookupError, PermissionError):  # macOS: not permitted once only unreaped children are left
@@ -424,6 +467,23 @@ def run(state: Path, version: str, runtime: str | None = None, *, port: int = PO
     ``{"base_url", "model", "runtime", "pid"?, "note"?}``. A server this version already has here is stopped first."""
     from opentrain.evals.registry import Registry
 
+    v = _version(state, version)
+    rec, proc = _launch(state, version, runtime, port=port, quant=quant, name=name,
+                        before=lambda: _replace_running(state, v.version))
+    try:
+        Registry(Path(state)).update(v.version, serving={**(v.serving or {}), "local": rec})
+    except BaseException:  # not recorded: nothing it started stays up untracked
+        if proc is not None:
+            _signal(proc)
+        raise
+    return rec
+
+
+def _launch(state: Path, version: str, runtime: str | None = None, *, port: int, quant: str | None = None,
+            name: str | None = None, before: Callable[[], None] = lambda: None, tied: bool = False,
+            cancelled: Callable[[], bool] | None = None) -> tuple[dict[str, Any], subprocess.Popen | None]:
+    """Build what ``runtime`` needs, call ``before``, start the server and wait until it answers: its record and its
+    process (None for Ollama, which has its own). ``tied``: it stops when this process does (``_spawn``)."""
     v = _version(state, version)
     runtime = runtime or default_runtime()
     if runtime not in RUNTIMES:
@@ -448,7 +508,7 @@ def run(state: Path, version: str, runtime: str | None = None, *, port: int = PO
         modelfile = folder(state, v.version) / "Modelfile"
         modelfile.write_text(f"FROM {path}\n")
         cmd = ["ollama", "create", model, "-f", str(modelfile)] + (["--quantize", quant] if kquant else [])
-        _replace_running(state, v.version)
+        before()
         _run(cmd, f"loading {v.version} into Ollama", log)
         host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
         base_url = (host if host.startswith("http") else f"http://{host}") + "/v1"
@@ -491,26 +551,49 @@ def run(state: Path, version: str, runtime: str | None = None, *, port: int = PO
                 cmd = serve_command(v.base_model, adapters={model: (str(path), rank)}, host="127.0.0.1", port=port)
             if "--default-chat-template-kwargs" in cmd and kw:  # the version's setting, not the shared default
                 cmd[cmd.index("--default-chat-template-kwargs") + 1] = json.dumps(kw)
-        _replace_running(state, v.version)
+        before()
         if _port_busy(port):
             raise LocalError(f"port {port} is in use on this machine: give another with --port")
-        with log.open("a") as fh:
-            fh.write(f"\n$ {' '.join(cmd)}\n")
-            fh.flush()
-            proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                    start_new_session=True)
+        proc = _spawn(cmd, log, tied)
         base_url = f"http://127.0.0.1:{port}/v1"
     try:
-        _wait(base_url, model, proc, log)
+        _wait(base_url, model, proc, log, cancelled=cancelled, ask=runtime == "mlx")
         rec = {"base_url": base_url, "model": model, "runtime": runtime, "path": str(path),
                **({"pid": proc.pid} if proc is not None else {}), **({"chat_template_kwargs": kw} if kw else {}),
                **({"note": note} if note else {})}
-        Registry(Path(state)).update(v.version, serving={**(v.serving or {}), "local": rec})
-    except BaseException:  # failed, interrupted, or not recorded: nothing it started stays up untracked
+    except BaseException:  # failed or interrupted: nothing it started stays up untracked
         if proc is not None:  # the whole group: a launcher that exited can leave its server running
-            _kill_group(proc.pid)
+            _signal(proc)
         raise
-    return rec
+    return rec, proc
+
+
+def _spawn(cmd: list[str], log: Path, tied: bool = False) -> subprocess.Popen:
+    """Start a server in a group of its own, writing to ``log``. ``tied``: under ``tied.py``, which stops it when this
+    process ends, however it ends."""
+    if tied:
+        cmd = [sys.executable, "-I", str(Path(__file__).with_name("tied.py")), *cmd]
+    with log.open("a") as fh:
+        fh.write(f"\n$ {' '.join(cmd)}\n")
+        fh.flush()
+        return subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True,
+                                stdin=subprocess.PIPE if tied else subprocess.DEVNULL)
+
+
+def _signal(proc: subprocess.Popen) -> None:
+    """``_kill_group`` for a server this process started: one that already died is no error."""
+    proc.poll()  # collects its exit: macOS refuses to signal a group with only an uncollected process in it
+    with contextlib.suppress(PermissionError):  # it died just now
+        _kill_group(proc.pid, collect=proc.poll)
+
+
+def _end(proc: subprocess.Popen) -> None:
+    """Stop an eval's server and collect its exit: this process stays up long after the eval."""
+    _signal(proc)
+    if proc.stdin:
+        proc.stdin.close()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=5)
 
 
 def _replace_running(state: Path, version: str) -> None:
@@ -559,8 +642,14 @@ def stop(state: Path, version: str) -> bool:
 DOWNLOAD_SECONDS = 3600
 """How long an untrained model's server may take to answer: its first start downloads the weights."""
 
-_scoring: dict[str, dict[str, Any]] = {}
-_scoring_lock = threading.RLock()
+MLX_AT_ONCE = 4
+"""Requests one MLX server is sent at once: it queues 5 new connections and resets the rest, which would lose rows."""
+
+_scoring: dict[str, dict[str, Any] | None] = {}
+"""The servers this process's evals started: ``{"base_url", "model", "users", "stop"}``, None while one starts or stops.
+They are recorded nowhere else, so an eval never stops a server a person or another OpenTrain process uses."""
+_changed = threading.Condition()  # held to read or change ``_scoring``, never while a server starts or stops
+_turns: dict[str, threading.BoundedSemaphore] = {}
 
 
 def _free_port() -> int:
@@ -571,17 +660,47 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def base_endpoint(base: str):
-    """Where ``local/<base>`` answers while something scores it (``scoring``), or ``LocalError``."""
+def _base_key(base: str, thinking: bool | None) -> str:
+    """An untrained model's server is started with one thinking setting, so each setting has a server of its own."""
+    from opentrain.recipes.models import chat_template_kwargs
+
+    return f"local/{base} {json.dumps(chat_template_kwargs(base, thinking), sort_keys=True)}"
+
+
+def _version_key(state: Path, version: str) -> str:
+    return f"{Path(state).resolve()}:{version}"
+
+
+def _endpoint(key: str):
     from opentrain.serve.serving import Endpoint
 
-    up = _scoring.get(f"local/{base}")
-    if not up:
-        raise LocalError(f"local/{base} answers while an eval scores it: run an eval of it")
-    return Endpoint(base_url=up["base_url"], model=base)
+    up = _scoring.get(key)
+    return Endpoint(base_url=up["base_url"], model=up["model"]) if up else None
 
 
-def _serve_base(state: Path, base: str, thinking: bool | None, cancelled: Callable[[], bool] | None) -> dict[str, Any]:
+def base_endpoint(base: str, thinking: bool | None = None):
+    """Where ``local/<base>`` answers while something scores it (``scoring``), or ``LocalError``."""
+    if ep := _endpoint(_base_key(base, thinking)):
+        return ep
+    raise LocalError(f"local/{base} answers while an eval scores it: run an eval of it")
+
+
+def version_endpoint(state: Path, version: str):
+    """The server an eval in this process started for a version (``scoring``), or None."""
+    return _endpoint(_version_key(state, version))
+
+
+def turn(base_url: str, mlx: bool = False):
+    """Held while one request is out. Evals that share an MLX server share its ``MLX_AT_ONCE`` places. ``mlx``: the
+    server is one, started by a person (``scoring`` knows its own)."""
+    with _changed:
+        if mlx:
+            _turns.setdefault(base_url, threading.BoundedSemaphore(MLX_AT_ONCE))
+        return _turns.get(base_url) or contextlib.nullcontext()
+
+
+def _serve_base(state: Path, base: str, thinking: bool | None,
+                cancelled: Callable[[], bool] | None) -> tuple[dict[str, Any], subprocess.Popen]:
     """Start a server here for an untrained open model, with the runtime and thinking setting a version gets."""
     from opentrain.recipes.models import chat_template_kwargs, serve_command
 
@@ -601,24 +720,14 @@ def _serve_base(state: Path, base: str, thinking: bool | None, cancelled: Callab
     logs = Path(state) / "serving"
     logs.mkdir(parents=True, exist_ok=True)
     log = logs / f"local-{base.replace('/', '--')}.log"
-    with log.open("a") as fh:
-        fh.write(f"\n$ {' '.join(cmd)}\n")
-        fh.flush()
-        proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                start_new_session=True)
+    proc = _spawn(cmd, log, tied=True)
     base_url = f"http://127.0.0.1:{port}/v1"
     try:
-        _wait(base_url, base, proc, log, DOWNLOAD_SECONDS, cancelled)
+        _wait(base_url, base, proc, log, DOWNLOAD_SECONDS, cancelled, ask=runtime == "mlx")
     except BaseException:
-        _kill_group(proc.pid)
+        _end(proc)
         raise
-
-    def stop_it() -> None:
-        _kill_group(proc.pid)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=5)  # reaped: this process stays up long after the eval
-
-    return {"base_url": base_url, "stop": stop_it}
+    return {"base_url": base_url, "model": base, "runtime": runtime}, proc
 
 
 def _start_for(state: Path, target: str, thinking: bool | None,
@@ -628,16 +737,24 @@ def _start_for(state: Path, target: str, thinking: bool | None,
     from opentrain.serve.serving import _running
 
     if target.startswith("local/"):
-        return _serve_base(state, target.removeprefix("local/"), thinking, cancelled)
-    try:
-        v = Registry(Path(state)).get(target)
-    except RegistryError:
-        return None  # the eval's own path says so
-    s = v.serving or {}
-    if v.backend != "local" or s.get("base_url") or (s.get("local") and _running(s["local"])):
-        return None
-    run(state, v.version, port=_free_port())
-    return {"stop": lambda: stop(state, v.version)}
+        rec, proc = _serve_base(state, target.removeprefix("local/"), thinking, cancelled)
+    else:
+        try:
+            v = Registry(Path(state)).get(target)
+        except RegistryError:
+            return None  # the eval's own path says so
+        s = v.serving or {}
+        if v.backend != "local" or s.get("base_url") or (s.get("local") and _running(s["local"])):
+            return None
+        rec, proc = _launch(state, v.version, port=_free_port(), tied=True, cancelled=cancelled)
+
+    def stop_it() -> None:
+        if proc is not None:
+            _end(proc)
+        elif shutil.which("ollama"):
+            subprocess.run(["ollama", "stop", rec["model"]], capture_output=True, timeout=60)
+
+    return {**rec, "stop": stop_it}
 
 
 @contextmanager
@@ -645,7 +762,8 @@ def scoring(state: Path, target: str, thinking: bool | None = None,
             cancelled: Callable[[], bool] | None = None) -> Iterator[None]:
     """While an eval asks ``target``, the server on this machine that answers it: started when nothing serves it yet
     and stopped after the last eval using it. ``target``: ``local/<hugging face id>``, a version trained here, or a
-    prompt version on either. Anything else, and a server the person started, is left alone."""
+    prompt version on either. Anything else, and a server the person started, is left alone. An eval waits only for
+    the server it needs itself, and a cancel ends the wait."""
     import re
 
     from opentrain.evals.registry import Registry, RegistryError
@@ -664,21 +782,46 @@ def scoring(state: Path, target: str, thinking: bool | None = None,
     if not re.match(r"^(v\d+$|local/.)", target):
         yield
         return
-    key = target if target.startswith("local/") else f"{state}:{target}"
-    with _scoring_lock:
+    key = _base_key(target.removeprefix("local/"), thinking) if target.startswith("local/") else _version_key(state, target)
+    with _changed:
+        while key in _scoring and _scoring[key] is None:  # another eval is starting or stopping it
+            if cancelled and cancelled():
+                raise LocalError("cancelled")
+            _changed.wait(0.5)
         up = _scoring.get(key)
-        if up is None:
+        if up:
+            up["users"] += 1
+        else:
+            _scoring[key] = None  # this eval's to start
+    if not up:
+        try:
             up = _start_for(state, target, thinking, cancelled)
-            if up is not None:
-                _scoring[key] = {**up, "users": 0}
-        if key in _scoring:
-            _scoring[key]["users"] += 1
+        finally:
+            _set(key, up and {**up, "users": 1})
     try:
         yield
     finally:
-        with _scoring_lock:
-            if up is not None and (rec := _scoring.get(key)):
+        if up:
+            with _changed:
+                rec = _scoring[key]
                 rec["users"] -= 1
-                if rec["users"] <= 0:
-                    del _scoring[key]
+                last = rec["users"] <= 0
+                if last:
+                    _scoring[key] = None
+                    _turns.pop(rec["base_url"], None)
+            if last:
+                try:
                     rec["stop"]()
+                finally:
+                    _set(key, None)
+
+
+def _set(key: str, up: dict[str, Any] | None) -> None:
+    """``key``'s server is up, or there is none any more; the evals waiting on it look again."""
+    with _changed:
+        _scoring.pop(key, None)
+        if up:
+            _scoring[key] = up
+            if up.get("runtime") == "mlx":
+                _turns[up["base_url"]] = threading.BoundedSemaphore(MLX_AT_ONCE)
+        _changed.notify_all()

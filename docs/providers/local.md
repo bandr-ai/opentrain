@@ -18,8 +18,10 @@ and `serving.py` (`start_local_server`).
   was trained (Modal, RunPod, this machine). It runs detached, and its pid is kept in the version's record
   (`serving.local`). See [Running a version here](#running-a-version-here).
 - **While an eval runs:** the server of the model it scores, `local/<hugging face id>` (an untrained model) or a
-  version trained here, on a free port. It stops after the eval; one you started yourself stays up. An untrained
-  model needs MLX or vLLM.
+  version trained here, on a free port. Evals of the same model share it. It stops after the last of them, or when
+  OpenTrain itself stops or is killed (`serve/tied.py`); one you started yourself is never stopped. An untrained
+  model needs MLX or vLLM, and its first start downloads the weights. A model that does not exist or cannot be loaded
+  ends the eval at once, with the reason.
 
 ## Running a version here
 

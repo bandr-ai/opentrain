@@ -103,10 +103,11 @@ def complete(target: str, messages: list[dict[str, str]], *, state: Path | None 
         from opentrain.serve import local
 
         try:
-            ep = local.base_endpoint(target.split("/", 1)[1])
+            ep = local.base_endpoint(target.split("/", 1)[1], thinking)
         except local.LocalError as exc:
             raise CompletionError(str(exc)) from None
-        return _openai(ep, target, messages, max_tokens, timeout, t0, thinking=thinking, sampling=sampling)
+        with local.turn(ep.base_url):
+            return _openai(ep, target, messages, max_tokens, timeout, time.time(), thinking=thinking, sampling=sampling)
     if provider in HOSTS:
         return _hosted(provider, target.split("/", 1)[1], messages, max_tokens, timeout, t0, thinking, ready_timeout,
                        probe, state=state, sampling=sampling)
@@ -291,6 +292,7 @@ def with_prompt(prompt: str | None, messages: list[dict[str, str]]) -> list[dict
 def _version(state: Path, version: str, messages, max_tokens, timeout, t0, thinking: bool | None = None,
              probe: bool = True, sampling: dict[str, Any] | None = None) -> Completion:
     from opentrain.evals.registry import Registry, RegistryError
+    from opentrain.serve import local
     from opentrain.serve.serving import ServingError, endpoint_for, project_gpu
 
     try:
@@ -304,9 +306,14 @@ def _version(state: Path, version: str, messages, max_tokens, timeout, t0, think
 
         thinking = version_thinking(v)
     try:
-        ep = endpoint_for(v, project_gpu(state, v.base_model))
+        ep = local.version_endpoint(state, v.version) or endpoint_for(v, project_gpu(state, v.base_model))
     except ServingError as exc:
         raise CompletionError(str(exc)) from None
+    if v.backend == "local":
+        run = (v.serving or {}).get("local") or {}  # the server `model run` started
+        with local.turn(ep.base_url, mlx=run.get("runtime") == "mlx" and run.get("base_url") == ep.base_url):
+            return _openai(ep, version, messages, max_tokens, timeout, time.time(), thinking=thinking, probe=probe,
+                           sampling=sampling)
     host = next((h for h in HOSTS if v.backend == h or v.checkpoint.startswith(f"{h}://")), None)
     return _openai(ep, version, messages, max_tokens, timeout, t0, host=(host, v.base_model) if host else None,
                    thinking=thinking, probe=probe, sampling=sampling)
