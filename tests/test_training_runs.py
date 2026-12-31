@@ -261,6 +261,49 @@ def test_work_that_read_what_a_run_wrote_is_tied_to_that_run(project):
     assert runs[v4["id"]]["parent"] == runs[v3["id"]]["id"]
 
 
+def _place(folder, *paths, **more):
+    return {"folder": str(folder), "files": [{"path": p} for p in paths], **more}
+
+
+def _reads(*paths):
+    return {"lineage": {"inputs": [{"path": str(p)} for p in paths]}}
+
+
+@pytest.mark.parametrize("record", ["none", "cut short", "still running"])
+def test_a_run_whose_files_are_not_all_on_record_keeps_the_work_done_on_its_saves(project, record):
+    """Its record cannot say it did not write the file, so a file where it saves is its own; never what it was started on."""
+    exp = project.directory / "exp"
+    wrote = {"none": {}, "still running": {}, "cut short": {"wrote": {"places": [_place(exp, "a.txt", cut_short_at=20000)]}}}
+    a = job(project, "command", "running" if record == "still running" else "failed", workdir=str(project.directory),
+            output_dir="exp", method="sft", **wrote[record], **_reads(exp / "data" / "train.jsonl"))
+    score = job(project, "command", command="python score.py", **_reads(exp / "step_40.pt"))
+    count = job(project, "command", command="wc -l", **_reads(exp / "data" / "train.jsonl", exp / "data"))
+    on = job(project, "command", workdir=str(project.directory), output_dir="exp2", method="sft", **_reads(exp / "step_40.pt"))
+    got = tr.runs(project)
+    assert count["id"] in json.dumps(got["other"]) and score["id"] not in json.dumps(got["other"])
+    if record == "still running":  # it is not over, so this is a run of its own that came from it
+        assert shape(project) == [[a["id"], score["id"]], [on["id"]]]
+        assert got["runs"][0]["parent"] == got["runs"][1]["id"]
+    else:
+        assert shape(project) == [[a["id"], score["id"], on["id"]]]
+
+
+def test_a_file_is_the_runs_that_wrote_it_when_jobs_ran_side_by_side(project):
+    """Each job's record holds what changed in the shared working folder while it ran, the other's files too."""
+    cwd = project.directory
+    both = [_place(cwd, "exp1/final.pt", "exp2/final.pt", "pairs.jsonl")]
+    a, b = (job(project, "command", workdir=str(cwd), output_dir=f"exp{i}", method="sft", wrote={"places": both},
+                time={"created": 10.0 + i, "started": 10.0 + i, "ended": 50.0}) for i in (1, 2))
+    job(project, "command", command="python prep.py", workdir=str(cwd), wrote={"places": [_place(cwd, "pairs.jsonl")]},
+        time={"created": 13.0, "started": 13.0, "ended": 20.0})
+    at = {"time": {"created": 60.0, "started": 60.0, "ended": 61.0}}
+    one = job(project, "command", command="python score.py", **_reads(cwd / "exp1" / "final.pt"), **at)
+    two = job(project, "command", command="python score.py", **_reads(cwd / "exp2" / "final.pt"), **at)
+    rows = job(project, "command", command="wc -l pairs.jsonl", **_reads(cwd / "pairs.jsonl"), **at)
+    assert shape(project) == [[a["id"], one["id"]], [b["id"], two["id"]]]
+    assert rows["id"] in json.dumps(tr.runs(project)["other"])
+
+
 def test_a_second_training_into_the_same_folder_did_not_come_from_the_first(project):
     cwd = str(project.directory)
     for _ in range(2):

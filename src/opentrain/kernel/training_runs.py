@@ -11,8 +11,9 @@ A job is placed by what the records show, never by its title:
   full run after that step's smoke run, is the next update of an RL run, or runs inside a job (a ladder) of it.
   Going on from a *finished* run's model opens a new run, which says what it came from (``parent``).
 * it does not train: it belongs to each run whose model, trainer job or output folder it names (as its model, in
-  its inputs, by its id in its command, or by reading what the run is recorded as writing).
-  One job can score two runs' models: it belongs to both, and its cost is shared.
+  its inputs, by its id in its command, or by reading what the run is recorded as writing). While that record is not
+  there or not whole (the run still goes, its files were not listed), a file in the folder it saves in counts as its own,
+  unless the run was started on it. One job can score two runs' models: it belongs to both, and its cost is shared.
 * nothing ties it to a run: it is the chat's other work, and is listed as that.
 
 Every link keeps its reason (``why``). A job's links are written on it when it ends (``stamp``, ``job["run_links"]``),
@@ -94,6 +95,17 @@ def _inside(p: str, folder: str) -> bool:
     return p == folder or p.startswith(folder.rstrip("/") + "/")
 
 
+def _listed(job: dict[str, Any], folder: str) -> bool:
+    """Whether the job's record names every file it wrote in ``folder``: it has ended, and the whole folder was looked in."""
+    return job.get("state") in ENDED and any(
+        _inside(folder, _path(place.get("folder"))) and not place.get("cut_short_at") and not place.get("not_read")
+        for place in (job.get("wrote") or {}).get("places") or [])
+
+
+def _overlap(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    return _at(a, "started") < _at(b, "ended") and _at(b, "started") < _at(a, "ended")
+
+
 def _dict(x: Any) -> dict[str, Any]:
     return x if isinstance(x, dict) else {}
 
@@ -157,8 +169,13 @@ def group(jobs: list[dict[str, Any]], versions: list[dict[str, Any]] | None = No
     by_job = {j["id"]: j for j in jobs}
     names: dict[str, str] = {}   # what a run made -> the run
     ids: dict[str, str] = {}     # the id of a training job -> its run
-    wrote: dict[str, str] = {}   # a file -> the run whose training wrote it last
+    files = {j["id"]: _wrote(j) for j in jobs}  # what changed where a job ran, while it ran
+    wrote: dict[str, dict[str, Any]] = {}  # a file -> the training that wrote it last
+    dirs: dict[str, str] = {}     # a folder where a run saved, or inside that -> the run that wrote a file there last
     folders: dict[str, str] = {}  # a folder -> the run whose training saved in it last
+    unlisted: dict[str, str] = {}  # those of them whose run may have written more there than is recorded -> that run
+    given: dict[str, list[str]] = {}  # a run -> what its first training was started on
+    of_run: dict[str, str] = {}  # a training -> its run
     other: list[str] = []
 
     def add(run: str, j: dict[str, Any], why: str, parent: str | None = None) -> None:
@@ -169,9 +186,40 @@ def group(jobs: list[dict[str, Any]], versions: list[dict[str, Any]] | None = No
         if trains(j):
             names.update(dict.fromkeys(names_of(j, versions), run))
             ids.update(dict.fromkeys(_ids(j), run))
-            wrote.update(dict.fromkeys(_wrote(j), run))
-            if f := _folder(j):
+            of_run[j["id"]] = run
+            given.setdefault(run, _read(j))
+            f = _folder(j)
+            # a file in the folder another training was given is that one's, whatever else ran where it changed
+            wrote.update({p: j for p in files[j["id"]] if p not in wrote or (f and _inside(p, f))
+                          or not ((g := _folder(wrote[p])) and _inside(p, g))})
+            if f:
                 folders[f] = run
+                if not _listed(j, f):
+                    unlisted[f] = run
+                for d in {p.rpartition("/")[0] for p in files[j["id"]]}:
+                    while _inside(d, f):
+                        dirs[d] = run
+                        d = d.rpartition("/")[0]
+
+    def writer(p: str) -> str | None:
+        """The run that wrote a file. One that changed outside its folder while another job, whose record has it too, ran
+        beside it: nothing says which of them wrote it."""
+        k = wrote.get(p)
+        if k is None:
+            return None
+        if not ((f := _folder(k)) and _inside(p, f)) and any(
+                p in files[o["id"]] and o["id"] != k["id"] and k["id"] != o.get("under") and o["id"] != k.get("under")
+                and of_run.get(o["id"]) != of_run[k["id"]] and _overlap(o, k) for o in jobs):
+            return None
+        return of_run[k["id"]]
+
+    def may_have_saved(p: str) -> str | None:
+        """The run that saves in the folder ``p`` is in, when its record cannot say whether it wrote ``p``."""
+        f = max((f for f in folders if _inside(p, f)), key=len, default=None)
+        run = unlisted.get(f) if f else None
+        if run and not any(_inside(p, g) or (p != f and _inside(g, p)) for g in given[run] if not _inside(f, g)):
+            return run
+        return None
 
     def made(j: dict[str, Any], of: list[str]) -> None:
         """A merge or an export of one run: the model it says it made is that run's."""
@@ -198,12 +246,11 @@ def group(jobs: list[dict[str, Any]], versions: list[dict[str, Any]] | None = No
             if m in names:
                 out.setdefault(names[m], f"works on {m}")
         for p in _read(j):
-            hit = wrote.get(p) or names.get(p) or next((ids[x] for x in Path(p).parts if x in ids), None)
-            if not hit and (held := max((f for f in folders if _inside(p, f)), key=len, default=None)):
-                # a folder, where the run saved or inside it (an adapter's): the run's when it wrote a file there
-                hit = next((run for w, run in wrote.items() if run == folders[held] and _inside(w, p)), None)
+            hit = writer(p) or names.get(p) or next((ids[x] for x in Path(p).parts if x in ids), None) or dirs.get(p)
             if hit:
                 out.setdefault(hit, f"reads {Path(p).name}, which this run wrote")
+            elif held := may_have_saved(p):
+                out.setdefault(held, f"reads {Path(p).name}, from the folder this run saves in")
         # a command is free text: only an id in it is a record of a run. A model's name there ("v1") may be anything
         for t in sorted({t.strip(".") for t in TOKEN.findall(str(j.get("command") or ""))} & set(ids)):
             out.setdefault(ids[t], f"its command uses {t}")
