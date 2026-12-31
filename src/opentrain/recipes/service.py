@@ -763,8 +763,10 @@ class RunService:
                 thinking = launched.get("thinking")  # None: the model does not think (or a job from before)
                 # the model this job trained, as its launch recorded it: the poller has no chat, so not self.tf's;
                 # it may have been switched since launch, and an adapter served on another base is scored wrong
+                # Colab trains and keeps nothing: its adapter is a folder on this machine, served from here
+                holds = "local" if launched["backend"] == "colab" else launched["backend"]
                 v = Registry(self.state).add(run_id=self.run.run_id, base_model=spec.get("base_model") or self._base_model(),
-                                             backend=launched["backend"], checkpoint=st.checkpoint, training_job_id=job_id,
+                                             backend=holds, checkpoint=st.checkpoint, training_job_id=job_id,
                                              dataset=launched.get("dataset"),
                                              serving={"lora_rank": rank,
                                                       **({"thinking": thinking} if thinking is not None else {}),

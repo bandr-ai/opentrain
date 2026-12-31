@@ -399,7 +399,7 @@ def cmd_serve(a: argparse.Namespace) -> int:
     return run(a.host, a.port, register=a.register, default=Path(a.dir).resolve() if a.dir else None)
 
 
-GPU_ACCOUNTS = ("modal", "runpod", "tinker", "fireworks")
+GPU_ACCOUNTS = ("modal", "runpod", "tinker", "fireworks", "colab")
 """Where a model trains and serves on an account of the person's own (billed to them)."""
 
 
@@ -434,7 +434,7 @@ def first_run_checks(directory: Path) -> tuple[list[Check], list[Check]]:
     if why is None and ref.startswith("claude-code/") and claude_signed_in() is not True:
         required.append(Check("Claude Code signed in", None, "run `claude` once and sign in, if you have not"))
     optional = [
-        Check("a GPU account, to train and serve a model (Modal, RunPod, Tinker or Fireworks; billed to you)",
+        Check("a GPU account, to train and serve a model (Modal, RunPod, Tinker, Fireworks or Colab; billed to you)",
               gpu_account() is not None, "connect one in Settings > Connections when a plan trains"),
         Check("Docker, for coding tasks (each attempt runs in its own container)", docker_ready(),
               "install Docker Desktop and start it, if you train on code"),

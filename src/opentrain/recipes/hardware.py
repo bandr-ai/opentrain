@@ -21,10 +21,11 @@ from __future__ import annotations
 
 from typing import Any
 
-PEAK_TFLOPS = {"RTX4090": 165, "T4": 65, "L4": 121, "A10": 125, "A100-40GB": 312, "A100-80GB": 312, "L40S": 362, "H100": 989,
+PEAK_TFLOPS = {"RTX4090": 165, "T4": 65, "L4": 121, "A10": 125, "A100-40GB": 312, "A100-80GB": 312, "L40S": 362, "G4": 500, "H100": 989,
                "H200": 989, "B200": 2250}
 """Vendor peak dense bf16 (fp16 for the T4) tensor throughput, TFLOPS, as published: the ceiling a run's use of
-the GPU is read against (``utilization``), and the order GPUs nothing measured are listed in."""
+the GPU is read against (``utilization``; G4 is Google's name for the RTX PRO 6000 Blackwell, half of the 1 PFLOP
+NVIDIA quotes with sparsity), and the order GPUs nothing measured are listed in."""
 
 def flops_per_token(trainable_share: float | None = None, checkpointing: bool | None = None) -> float:
     """Training compute per token per active parameter: forward 2 and backward through the activations 2, plus
@@ -49,7 +50,7 @@ def utilization(active_b: float | None, tokens_per_s: float | None, gpu: str | N
     return round(k * active_b * 1e9 * tokens_per_s / (peak * 1e12 * max(1, int(devices or 1))), 4)
 
 
-MEMORY_GB = {"RTX4090": 24, "T4": 16, "L4": 24, "A10": 24, "L40S": 48, "A100-40GB": 40, "A100-80GB": 80, "H100": 80, "H200": 141,
+MEMORY_GB = {"RTX4090": 24, "T4": 16, "L4": 24, "A10": 24, "L40S": 48, "A100-40GB": 40, "A100-80GB": 80, "G4": 96, "H100": 80, "H200": 141,
              "B200": 180}
 """GPU memory, GB (vendor figures; Modal's B200 is 180 GB)."""
 ASSUMED_B = 8.0
@@ -289,5 +290,7 @@ def gpu_key(name: str | None) -> str | None:
     n = name.upper().replace(" ", "-")
     if "A100" in n:
         return "A100-40GB" if "40GB" in n else "A100-80GB"
+    if "RTX-PRO-6000" in n:
+        return "G4"
     flat = n.replace("-", "")
     return next((k for k in sorted(PEAK_TFLOPS, key=len, reverse=True) if k.upper().replace("-", "") in flat), None)

@@ -29,6 +29,7 @@ import shutil
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 STREAK = 3
@@ -173,6 +174,10 @@ def _machine() -> dict[str, Any]:
             trainers.append(iid)
         if kind == "provider" or iid in ("huggingface", "kaggle"):
             keys.append(var)
+    from opentrain.recipes.backends.colab_backend import ColabBackend
+
+    if _safe(lambda: ColabBackend(Path(".")).available()[0], False):  # a sign-in its own CLI keeps
+        gpus.append("colab")
     keys += sorted(v for v in os.environ if _ENV_KEY.match(v) and v not in keys and os.environ.get(v))
     logins: list[str] = []
     from opentrain.kernel.engines.agents import AGENTS

@@ -954,7 +954,7 @@ def _resolve_model(model: str, trainer: str) -> str | None:
     refused."""
     from opentrain.recipes.models import ModelNotFound, get, resolve, serving_note
 
-    if get(model.split(":")[0]) or trainer not in ("modal", "runpod", "local"):
+    if get(model.split(":")[0]) or trainer not in ("modal", "runpod", "colab", "local"):
         return None
     try:
         m = resolve(model)
@@ -2850,7 +2850,7 @@ def tools() -> list[Tool]:
              "tool": {"type": "string", "description": "the verb and action involved, e.g. eval dataset"},
              "job_id": {"type": "string"}}, ["kind", "seen"]),
           problem_report, title=lambda a: a.get("kind", "")),
-        T("trainer_set", "Set where this chat trains (trainer: modal, runpod, fireworks, tinker, river, local), its base "
+        T("trainer_set", "Set where this chat trains (trainer: modal, runpod, colab, fireworks, tinker, river, local), its base "
           "model and its GPUs. base_model: a Hugging Face id (org/name) within the project's allowed "
           "models; serve_gpu serves it for scoring and use (a deployed Modal server moves onto it now and restarts), "
           "train_gpu trains it. Only this chat changes: the Trainfile's defaults and gate stay. said: the person's "

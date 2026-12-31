@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +100,7 @@ BASE_MODELS: dict[str, list[dict[str, Any]]] = {
               for m, (t, _, _) in _RIVER.items()],
     "modal": [*_from_catalog("modal"), *[m for m in GPU_MODELS if m["id"] not in {c.id for c in _CAT}]],
     "runpod": [*_from_catalog("runpod"), *[m for m in GPU_MODELS if m["id"] not in {c.id for c in _CAT}]],
+    "colab": [*_from_catalog("runpod"), *[m for m in GPU_MODELS if m["id"] not in {c.id for c in _CAT}]],
     "fireworks": [{"id": m.tokenizer, "params": m.size,
                    "note": f"serverless LoRA ({fid})" + (", free tier" if m.free else "")}
                   for fid, m in _FIREWORKS.items()],
@@ -220,6 +222,8 @@ PURPOSE = {
     "cursor": ("agent", "The same, on your Cursor plan: pick a cursor model in a chat."),
     "modal": ("compute", "GPUs on your Modal account: serves the model, trains it, scores it."),
     "runpod": ("compute", "GPU pods on your RunPod account, for the same runs."),
+    "colab": ("compute", "GPUs on Google Colab, with the compute units of your Google AI or Colab plan: trains here, and "
+              "the trained model lands on this machine."),
     "tinker": ("compute", "Managed training on Thinking Machines' service."),
     "river": ("compute", "Managed training and serving on River AI's service, Tinker-style."),
     "fireworks": ("compute", "One API key. Chats run on Fireworks models, and fine-tunes, coding traces included, run on its serverless trainer: free for some models."),
@@ -261,6 +265,15 @@ def listing() -> list[dict[str, Any]]:
          "how": None if cursor and cursor_how else "Install the Cursor CLI (curl https://cursor.com/install -fsS | bash), "
          "then run `cursor-agent login`." if not cursor else "Run `cursor-agent login` in a terminal to sign in."},
     ]
+    from opentrain.recipes.backends.colab_backend import INSTALL, SIGN_IN, ColabBackend, cli
+
+    ok, why = ColabBackend(Path(".")).available()
+    out.append({"id": "colab", "name": "Google Colab (GPUs, your Google plan)", "kind": "trainer", "env": None,
+                "url": "https://github.com/googlecolab/google-colab-cli", "connected": ok,
+                "via": f"signed in with {cli()}" if ok else None, "hint": None,
+                "how": None if ok else why if sys.platform == "win32" else
+                f"Run `{INSTALL}`, then `{SIGN_IN}` in a terminal to sign in to Google." if not cli() else
+                f"Run `{SIGN_IN}` in a terminal to sign in to Google."})
     for row in out:
         row["group"], row["what"] = PURPOSE.get(row["id"], ("models" if row["kind"] == "provider" else "compute", ""))
     return out
@@ -272,7 +285,7 @@ def trainers(state: Path) -> list[dict[str, Any]]:
     needs = {"tinker": "tinker", "river": "river", "fireworks": "fireworks", "modal": "modal", "runpod": "runpod"}
     any_hf = "suggestions: any Hugging Face model id works here (trainer_set reads it from the Hub)"
     return [{"name": n, "available": ok, "detail": why, "credential": needs.get(n),
-             "base_models": BASE_MODELS.get(n, []), **({"base_models_note": any_hf} if n in ("modal", "runpod") else {})}
+             "base_models": BASE_MODELS.get(n, []), **({"base_models_note": any_hf} if n in ("modal", "runpod", "colab") else {})}
             for n, ok, why in list_backends(state)]
 
 

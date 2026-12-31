@@ -591,7 +591,9 @@ def job_gpus(spec: TrainSpec, jobs: list[dict[str, Any]] | None = None) -> list[
         if isinstance(g, str):
             from opentrain.kernel.trainfile import gpu_list
 
-            return gpu_list(g)
+            g = gpu_list(g)
+        if unknown := [x for x in g if x.partition(":")[0] not in RATES]:
+            raise ValueError(f"Modal has no {', '.join(unknown)} (it trains on {', '.join(RATES)})")
         return list(g)
     return loop_gpu(spec.base_model, spec.method, spec.extra.get("teacher"), spec.max_tokens, _seq_tokens(spec),
                     measured=measured_need(jobs, spec.base_model, spec.method, "own", spec.max_tokens))

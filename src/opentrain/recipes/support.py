@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 HOSTED = ("tinker", "river", "fireworks")
-SELF_HOSTED = ("modal", "runpod", "local")
+SELF_HOSTED = ("modal", "runpod", "colab", "local")
 _QUANT = re.compile(r"[-_.](fp8|nvfp4|fp4|mxfp4|awq|gptq|int4|int8|bf16|fp16)(-\d+k)?$", re.I)
 
 
@@ -176,7 +176,7 @@ def support(model_id: str, trainer: str, method: str = "sft", *, look: bool = Tr
     elif why := models.refusal(base, trainer):
         s.status = "route"
         s.why.append(why)
-    elif size and trainer in ("modal", "runpod") and (
+    elif size and trainer in ("modal", "runpod", "colab") and (
             why := _size_limit(trainer, method, size, _teacher(base, trainer, method))):
         s.status = "route"
         s.why.append(why)

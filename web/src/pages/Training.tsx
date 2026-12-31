@@ -51,7 +51,7 @@ const AskScores = ({ run }: { run?: TrainingRun }) => <button className="link-is
   `Record what ${run ? `the training run "${run.title}" (${run.id})` : "each finished training run in this chat"} scored: write outputs.json beside its results, with the model, the metric, the base's score on the same test, and which way is better. Use only numbers already in its logs or results, and say ${run ? "so if it was" : "which runs were"} never scored.`)}>
   Ask the agent to record {run ? "it" : "them"}</button>;
 
-const PLACES: Record<string, string> = { modal: "Modal", runpod: "RunPod", local: "this computer" };
+const PLACES: Record<string, string> = { modal: "Modal", runpod: "RunPod", colab: "Google Colab", local: "this computer" };
 /** Where its GPU was, when that is a place and not a note the script left ("tinker free model"). */
 const placeOf = (r: TrainingRun) => PLACES[r.where || ""] || "";
 const list = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);

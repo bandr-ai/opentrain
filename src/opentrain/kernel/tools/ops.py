@@ -31,7 +31,7 @@ def _gpu_stop(ctx: ToolContext, id: str = "", all: bool = False) -> Any:  # noqa
         raise ToolError("name what to stop (`id`: an app id, pod id or name from `gpus`) or pass all=true")
     items, notes = inventory()
     targets = [i for i in items if i.kind != "worker" and (
-        (all and i.owner_known and (i.billing or i.provider in ("modal", "runpod")))
+        (all and i.owner_known and (i.billing or i.provider in ("modal", "runpod", "colab")))
         or id == i.id or (id == i.name and i.kind != "app"))]
     left = []
     if not id:  # `all` is this project's: another project's GPU, or a server it shares, is stopped only by name
@@ -58,7 +58,7 @@ def _gpu_stop(ctx: ToolContext, id: str = "", all: bool = False) -> Any:  # noqa
     for it in targets:
         ok, msg = stop(it, how="stopped by the agent on the person's request")
         done.append({"name": it.name, "id": it.id, "stopped": ok, "detail": msg})
-    after, _ = inventory(providers=tuple({t.provider for t in targets if t.provider in ("modal", "runpod")}) or ("local",))
+    after, _ = inventory(providers=tuple({t.provider for t in targets if t.provider in ("modal", "runpod", "colab")}) or ("local",))
     still = [i.name for i in after if i.billing and any(i.id == t.id for t in targets)]
     return {"stopped": done, "still_billing": still,
             **({"left_running": left, "left_note": "used by other projects; stopping one stops it for them too, so "
