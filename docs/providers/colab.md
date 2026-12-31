@@ -34,8 +34,10 @@ login instead, set `OPENTRAIN_COLAB_AUTH=adc`.
   connects again from the last event it saw.
 - **Success, failure, cancel, or SIGTERM to the worker:** the session is stopped (`colab stop`).
 - **Worker dead:** the next status check, a cancel or a server start stops the session.
-- **Nobody collects the run:** the session ends itself 30 minutes after training.
-- **Your own notebooks** are never listed or stopped.
+- **Nobody collects the run:** the session ends itself an hour after training.
+- **Colab does not confirm a start** (it timed out, or the worker was stopped while asking): the run says which new
+  session may be its own and how to stop it. OpenTrain does not stop it for you, since it may be your notebook.
+- **Your own notebooks** are never stopped.
 
 ## Limits
 

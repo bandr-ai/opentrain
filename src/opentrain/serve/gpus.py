@@ -390,11 +390,11 @@ def runpod_terminate(pod_id: str, *, retries: int = 2) -> tuple[bool, str]:
     return False, f"could not terminate RunPod pod {pod_id}: {last}"
 
 
-def colab_stop(name: str, endpoint: str | None = None) -> tuple[bool, str]:
+def colab_stop(name: str, endpoint: str | None = None, before: list[str] | None = None) -> tuple[bool, str]:
     """``colab stop -s``: the session is over when Colab says so, or no longer knows it."""
     from opentrain.recipes.backends import colab_backend
 
-    return colab_backend.stop_session(name, endpoint)
+    return colab_backend.stop_session(name, endpoint, before)
 
 
 def kill_group(pid: int, *, grace: float = 10.0) -> tuple[bool, str]:
@@ -480,7 +480,7 @@ def stop(item: Running, *, how: str = "stopped on request") -> tuple[bool, str]:
         ok, msg = runpod_terminate(item.id)
         confirmed = ok
     elif item.provider == "colab":
-        ok, msg = colab_stop(item.id, item.extra.get("endpoint"))
+        ok, msg = colab_stop(item.id, item.extra.get("endpoint"), item.extra.get("before"))
         confirmed = ok
     elif item.id.startswith("pid:"):
         ok, msg = kill_group(int(item.id[4:]))
@@ -574,7 +574,7 @@ def release_job(job: dict[str, Any], log: Callable[[str], None] | None = None) -
     if job.get("pod") and not str(job.get("checkpoint") or "").startswith("runpod://"):
         targets.append((job["pod"], runpod_terminate))
     if job.get("colab_session"):
-        targets.append((job["colab_session"], lambda name: colab_stop(name, job.get("colab_endpoint"))))
+        targets.append((job["colab_session"], lambda name: colab_stop(name, job.get("colab_endpoint"), job.get("colab_before"))))
     for rid, stop_fn in targets:
         held = True
         with using(job.get("modal_profile")):  # another account has no such app, and the GPU would bill on
@@ -745,6 +745,10 @@ def _runpod_items(pods: list[dict[str, Any]], reg: dict[str, dict[str, Any]]) ->
     return items
 
 
+COLAB_NAME = re.compile(r"opentrain-colab-\d{14}-[0-9a-f]{6}")
+"""A session a run started: ``opentrain-`` and the job's id."""
+
+
 def _colab_sessions(reg: dict[str, dict[str, Any]]) -> list[dict[str, str]] | None:
     """Colab's sessions; none, unasked, where its command line is not installed and no run here used it; None when
     it could not be asked."""
@@ -763,7 +767,7 @@ def _colab_items(sessions: list[dict[str, str]], reg: dict[str, dict[str, Any]])
     ours = {e.get("endpoint"): rid for rid, e in reg.items() if e.get("provider") == "colab" and e.get("endpoint")}
     items = []
     for s in sessions:
-        name = s["name"] if s["name"].startswith("opentrain-") else ours.get(s["endpoint"])
+        name = s["name"] if COLAB_NAME.fullmatch(s["name"]) else ours.get(s["endpoint"])
         if not name:
             continue
         entry = reg.get(name, {})
@@ -772,6 +776,13 @@ def _colab_items(sessions: list[dict[str, str]], reg: dict[str, dict[str, Any]])
                              detail=f"{s['gpu']} on Google Colab, billed in compute units",
                              extra={"endpoint": s["endpoint"],
                                     **({"project": entry["state_dir"]} if entry.get("state_dir") else {})}))
+    for rid, e in reg.items():  # asked for, never confirmed, and a session nobody named has appeared since
+        if e.get("provider") != "colab" or e.get("endpoint") or e.get("before") is None or rid in {i.id for i in items}:
+            continue
+        if found := [s["endpoint"] for s in sessions if s["name"] == "?" and s["endpoint"] not in e["before"]]:
+            items.append(Running("colab", "training", rid, rid, "unknown", job_id=e.get("job_id"), tracked=True,
+                                 detail=f"Colab never confirmed it; it may be {' or '.join(found)}. If that is not a "
+                                        f"notebook of yours: colab stop -s {found[0]}", extra={"before": e["before"]}))
     return items
 
 

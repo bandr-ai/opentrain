@@ -23,12 +23,21 @@ have = json.load(open(state)) if os.path.exists(state) else {{}}
 def save(): json.dump(have, open(state, "w"))
 def here(p): return home + p
 args = sys.argv[1:]
+config = args[1] if args[0] == "--config" else None
+if config: args = args[2:]
 open(os.path.join(home, "calls"), "a").write(" ".join(args) + "\\n")
 cmd, opt = args[0], dict(zip(args[1:], args[2:]))
 if os.path.exists(os.path.join(home, "signed-out")):
     print("\\nTo authorize colab-cli, visit this URL in any browser:\\n", file=sys.stderr)
     print("Aborted.", file=sys.stderr); sys.exit(1)
 name = opt.get("-s")
+fault = os.path.join(home, "fault")  # one failure, once: what the test wrote
+fault = open(fault).read() if os.path.exists(fault) else ""
+def once(what):
+    if fault != what: return False
+    os.remove(os.path.join(home, "fault")); return True
+if config and name in json.load(open(config)):  # reached by a record of the run's own
+    name = next(n for n, s in have.items() if s["endpoint"] == json.load(open(config))[name]["endpoint"])
 if cmd == "sessions":
     if not have: print("[colab] No active sessions found on server.")
     for n, s in have.items():
@@ -42,7 +51,11 @@ elif cmd == "new":
         print(f"[colab] Backend rejected accelerator '{{opt['--gpu']}}'. You may not have quota or entitlement for this "
               "accelerator on your account. Try a different one (e.g. --gpu T4) or omit --gpu/--tpu for a CPU runtime.",
               file=sys.stderr); sys.exit(1)
-    have[name] = {{"endpoint": "gpu-t4-s-abc", "gpu": "T4", "rate": 2.0}}; save()
+    lost = once("lost new")
+    have["?" if lost else name] = {{"endpoint": "gpu-t4-s-abc", "gpu": "T4", "rate": 2.0}}; save()
+    if lost:
+        print("[colab] Allocation request for T4 timed out. Run `colab sessions` to check if an assignment succeeded on "
+              "the server, or set COLAB_CLI_REQUEST_TIMEOUT to allow a longer wait.", file=sys.stderr); sys.exit(1)
     print("[colab] Session READY.")
 elif cmd == "stop":
     hit = next((n for n, s in have.items() if name in (n, s["endpoint"])), None)
@@ -55,6 +68,11 @@ elif cmd == "status":
     print(f"[{{name}}] gpu-t4-s-abc | Hardware: T4 | Shape: Standard | Variant: GPU | Status: BUSY")
 elif cmd == "upload":
     shutil.copy(args[3], here(args[4])); print(f"[colab] Uploaded '{{args[3]}}' to '{{args[4]}}'")
+elif cmd == "download" and once("lost download"):
+    print("[colab] Download failed: Connection aborted."); sys.exit(1)
+elif cmd == "exec" and "follow(" in open(opt["-f"]).read() and once("forgotten"):  # a passing 404: the name is dropped
+    have["?"] = have.pop(name); save()
+    print(f"[colab] Session '{{name}}' appears to be lost (404/401). Cleaning up."); sys.exit(1)
 elif cmd == "download":
     shutil.copy(here(args[3]), args[4]); print(f"[colab] Downloaded '{{args[3]}}' to '{{args[4]}}'")
 elif cmd == "exec":
@@ -190,7 +208,49 @@ def test_a_cancel_stops_the_session(account, tmp_path):
 def test_a_session_colab_ended_is_not_waited_for(account, tmp_path):
     (account / "sessions.json").write_text("{}")
     with pytest.raises(cb.ColabError, match="Colab ended the session"):
-        list(cb.follow("opentrain-x", "/content/x", tmp_path, cancelled=lambda: False, log=lambda s: None))
+        list(cb.follow("opentrain-x", "/content/x", tmp_path, endpoint="e", cancelled=lambda: False, log=lambda s: None))
+
+
+def test_a_start_colab_did_not_confirm_is_said_and_never_called_released(account, tmp_path, monkeypatch):
+    monkeypatch.setattr(gpus, "_modal_apps", lambda *a: None)
+    monkeypatch.setattr(gpus, "_runpod_pods", lambda: None)
+    monkeypatch.setattr(gpus, "_processes", lambda: [])
+    (account / "fault").write_text("lost new")
+    store, j = job(tmp_path, gpu=["T4", "T4"])
+    with pytest.raises(cb.ColabError, match="did not say whether it opened a session"):
+        cb.run(store, j)
+    assert (account / "calls").read_text().count("new -s") == 1  # not asked again: that could open a second
+    rel = store.load(j["job_id"])["release"]
+    assert rel["state"] == "failed" and "colab stop -s gpu-t4-s-abc" in rel["evidence"]
+    assert list(open_sessions(account)) == ["?"]  # it may be the person's notebook: said, not stopped
+    store.update(j["job_id"], state="failed")
+    gpus.reconcile()
+    items, _ = gpus.inventory()
+    assert [i.state for i in items] == ["unknown"] and "gpu-t4-s-abc" in items[0].detail
+    (account / "sessions.json").write_text("{}")  # the person stopped it
+    gpus.reconcile()
+    assert not gpus.registry() and store.load(j["job_id"])["release"]["state"] == "released"
+
+
+def test_a_session_the_command_line_forgot_is_reached_again(account, tmp_path, monkeypatch):
+    (account / "fault").write_text("forgotten")
+    monkeypatch.setattr(cb, "saved_session", lambda name: {"name": name, "endpoint": "gpu-t4-s-abc", "token": "t"})
+    store, j = job(tmp_path)
+    cb.run(store, j)
+    assert store.load(j["job_id"])["state"] == "succeeded" and not open_sessions(account) and not cb._restored
+
+
+def test_a_download_that_drops_is_tried_again(account, tmp_path):
+    (account / "fault").write_text("lost download")
+    store, j = job(tmp_path)
+    cb.run(store, j)
+    assert store.load(j["job_id"])["state"] == "succeeded"
+    assert any("Connection aborted" in ln and "trying again" in ln for ln in store.logs(j["job_id"]))
+
+
+def test_a_session_named_by_the_person_is_not_ours():
+    items = gpus._colab_items([{"name": "opentrain-notes", "endpoint": "e", "gpu": "T4"}], {})
+    assert items == []
 
 
 def test_every_refusal_is_said(account):
@@ -277,7 +337,7 @@ def test_the_meter_reads_only_this_sessions_rate_and_stops_before_the_units_run_
     monkeypatch.setattr(cb, "usage", lambda: next(seen))
     m = cb.Meter("T4", {"balance": 10.0, "rate": 5.0})  # another notebook was using 5 an hour already
     assert m.rate == 2.0 and m.reported
-    assert m.seconds_left() == pytest.approx(10 / 2 * 3600 * 0.95, abs=5)
+    assert m.seconds_left() == pytest.approx(10 / 7 * 3600 * 0.95, abs=5)  # both use the balance
 
 
 def test_the_adapter_travels_in_checked_parts(tmp_path, monkeypatch):
@@ -291,12 +351,15 @@ def test_the_adapter_travels_in_checked_parts(tmp_path, monkeypatch):
     asked = []
 
     def colab(cmd, _s, _n, remote, local, timeout=0):
+        if cmd == "upload":  # the lease that keeps the VM waiting
+            return 0, ""
         asked.append(remote)
         raw = (tmp_path / Path(remote).name).read_bytes()
         Path(local).write_bytes(raw[:10] if len(asked) == 1 else raw)  # the first one arrives cut short
         return 0, ""
 
     monkeypatch.setattr(cb, "colab", colab)
+    monkeypatch.setattr(cb, "sessions", lambda: [{"name": "s", "endpoint": "e"}])
     monkeypatch.setattr(cb.time, "sleep", lambda s: None)
     (tmp_path / "tmp").mkdir()
     cb.fetch("s", "/content/x", parts, tmp_path / "got", tmp_path / "tmp")

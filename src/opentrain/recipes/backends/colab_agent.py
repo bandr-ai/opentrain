@@ -10,7 +10,8 @@ the VM, then runs cells in the session's kernel (``colab exec``):
   files API answers while the kernel is busy), which ends the old cell, and follows from the last number it saw.
 
 The process writes ``events.jsonl``. After the trainer it packs the adapter into ``adapter.tar.gz`` parts with their
-checksums and says ``packed``. If nobody has stopped the session ``leave_after_s`` later, it releases the VM itself.
+checksums and says ``packed``. If nobody has stopped the session ``leave_after_s`` after that, or after the last part
+collected (the client writes ``lease``), it releases the VM itself.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -111,7 +113,7 @@ def _install(job: dict, folder: str) -> str:
         env = os.path.join(folder, "env")
         py = os.path.join(env, "bin", "python")
         cmds = [["uv", "venv", "-q", "--python", "3.12", env], ["uv", "pip", "install", "-q", "--python", py, *pins]]
-        if subprocess.run(["uv", "--version"], capture_output=True).returncode:
+        if not shutil.which("uv"):
             cmds.insert(0, [sys.executable, "-m", "pip", "install", "-q", "uv"])
     else:
         py = sys.executable
@@ -205,7 +207,13 @@ def main(folder: str) -> int:
         _train(folder, job)
     except Exception as e:  # noqa: BLE001 - every failure must reach the client as an event
         _write(folder, {"event": "error", "error": f"{type(e).__name__}: {e}"})
-    time.sleep(float(job.get("leave_after_s") or 1800))
+    wait, since = float(job.get("leave_after_s") or 3600), time.time()
+    while time.time() - since < wait:
+        time.sleep(min(30.0, wait))
+        try:
+            since = max(since, os.path.getmtime(os.path.join(folder, "lease")))
+        except OSError:
+            pass
     release()
     return 0
 

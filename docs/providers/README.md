@@ -7,7 +7,7 @@ that nothing is left running.
 | --- | --- | --- | --- | --- |
 | Modal | a training app per run; one serving app per base model | GPU-seconds while a container is up | training: when the run ends; serving: 3 idle minutes after the last request | [modal.md](modal.md) |
 | RunPod | a pod per training run; a pod per served base model | per second from creation to termination | training: when the run ends; serving: after 15 idle minutes, 12 hours at most | [runpod.md](runpod.md) |
-| Google Colab | a session per training run | compute units per hour of session | when the run ends; 30 minutes after it if nobody collects it | [colab.md](colab.md) |
+| Google Colab | a session per training run | compute units per hour of session | when the run ends; an hour after it if nobody collects it | [colab.md](colab.md) |
 | Tinker | a training or sampling session (no machine) | per token | when the worker exits | [tinker.md](tinker.md) |
 | Fireworks | a serverless training session and a sampler (no machine) | per token | on exit; the session expires after 10 idle minutes | [fireworks.md](fireworks.md) |
 | Local | a worker process on this machine; `opentrain model serve` | nothing (your hardware) | when the run ends | [local.md](local.md) |

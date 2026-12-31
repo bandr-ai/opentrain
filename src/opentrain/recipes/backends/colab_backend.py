@@ -9,7 +9,7 @@ A run. A detached worker asks for a session (``colab new --gpu``: the first of t
 the trainer and the rows, and starts ``colab_agent`` there. It follows the run's events through one long
 ``colab exec``, and connects again where it stopped when the connection drops. Then it downloads the adapter and
 stops the session, as it does on failure, on cancel and when it is told to stop. A worker that died is cleaned up
-from the job's record (``serve.gpus``), and the VM gives itself back half an hour after a run nobody collected.
+from the job's record (``serve.gpus``), and the VM gives itself back an hour after a run nobody collected.
 
 The adapter lands in this project (``.opentrain/models/<job>/adapter``), so the version is one of this machine's:
 it is served, exported and scored like a model trained here. Colab serves nothing: its terms do not allow a public
@@ -24,6 +24,7 @@ What the CLI prints and how it fails was read from its 0.8.1 source.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -82,12 +83,17 @@ def cli() -> str | None:
     return str(home) if home.is_file() else None
 
 
+_restored: dict[str, Path] = {}
+"""Sessions reached through a record of this run's own (``restore_session``)."""
+
+
 def _argv(args: tuple[str, ...] | list[str]) -> list[str]:
     path = cli()
     if not path:
         raise ColabError(f"Google's Colab command line is not installed: {INSTALL}")
     auth = os.environ.get("OPENTRAIN_COLAB_AUTH")  # adc: gcloud's login in place of the CLI's own
-    return [path, *(["--auth", auth] if auth else []), *args]
+    own = _restored.get(args[2]) if len(args) > 2 and args[1] == "-s" else None
+    return [path, *(["--auth", auth] if auth else []), *(["--config", str(own)] if own else []), *args]
 
 
 def signed_out(out: str) -> bool:
@@ -136,8 +142,17 @@ def usage() -> dict[str, float] | None:
     return {"balance": float(balance[1]), "rate": float(rate[1])} if not rc and balance and rate else None
 
 
-def stop_session(name: str, endpoint: str | None = None, *, retries: int = 2) -> tuple[bool, str]:
-    """Stop one session, by its name or else its endpoint. Never ``--all``: the person's own notebooks run there."""
+def strays(before: list[str]) -> list[dict[str, str]]:
+    """Sessions with no name on this machine that were not open ``before``: one of them may be a session OpenTrain
+    asked for and never got the answer about, or a notebook the person opened in the meantime."""
+    return [s for s in sessions() if s["name"] == "?" and s["endpoint"] not in before]
+
+
+def stop_session(name: str, endpoint: str | None = None, before: list[str] | None = None, *,
+                 retries: int = 2) -> tuple[bool, str]:
+    """Stop one session, by its name or else its endpoint. Never ``--all``: the person's own notebooks run there.
+    ``before``: what was open when a session was asked for whose start was never confirmed. Colab not knowing the name
+    is then no proof, and a session that appeared since is reported, not stopped: it may be the person's notebook."""
     last = ""
     for attempt in range(retries + 1):
         try:
@@ -149,6 +164,10 @@ def stop_session(name: str, endpoint: str | None = None, *, retries: int = 2) ->
                 if "not found" not in last:
                     break
             else:
+                if endpoint is None and before is not None and (found := strays(before)):
+                    refs = " or ".join(s["endpoint"] for s in found)
+                    return False, (f"Colab did not confirm the session this run asked for, and {refs} has appeared since. "
+                                   f"If it is not a notebook of yours, stop it: colab stop -s {found[0]['endpoint']}")
                 return True, f"Colab session {name} is gone"
         except ColabError as exc:
             last = str(exc)
@@ -289,8 +308,14 @@ class ColabBackend:
 # ---------------------------------------------------------------- the worker
 
 
-def open_session(name: str, gpus: list[str], *, log=print, cancelled=lambda: False) -> str:
-    """Start the session ``name`` on the first of ``gpus`` Colab gives; which one. Raises with every refusal."""
+REFUSED = ("Allocation refused", "Backend rejected accelerator")
+"""What ``colab new`` says when Google answered no. Any other failure may have opened a session all the same."""
+
+
+def open_session(name: str, gpus: list[str], *, before: list[str] | None = None, log=print,
+                 cancelled=lambda: False) -> str:
+    """Start the session ``name`` on the first of ``gpus`` Colab gives; which one. Raises with every refusal, and at
+    once when Colab may have opened one without saying so: asking again could open a second."""
     refusals = []
     for gpu in gpus:
         if cancelled():
@@ -300,11 +325,32 @@ def open_session(name: str, gpus: list[str], *, log=print, cancelled=lambda: Fal
             log(f"Colab session {name} is up ({gpu})")
             return gpu
         why = _last(out)
-        if "timed out" in why:  # it may exist all the same: asking for another could open two
-            raise ColabError(f"{why} A session OpenTrain did not hear about may be up: `{SIGN_IN}` lists it")
+        if not any(x in out for x in REFUSED):
+            busy = re.search(r"Backend returned HTTP 50[234]", out)
+            if not busy or before is None or strays(before):
+                raise ColabError(f"Colab did not say whether it opened a session: {why}")
         log(f"no {gpu}: {why}")
         refusals.append(f"{gpu}: {why}")
     raise ColabError("Colab gave no GPU: " + "; ".join(refusals))
+
+
+def saved_session(name: str) -> dict[str, Any] | None:
+    """What the CLI keeps about a session on this machine: its address and token, for ``restore_session``."""
+    path = _restored.get(name) or Path.home() / ".config" / "colab-cli" / "sessions.json"
+    try:
+        return json.loads(path.read_text()).get(name)
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def restore_session(name: str, saved: dict[str, Any], tmp: Path) -> None:
+    """Reach a session the CLI forgot while it is still up. ``colab exec`` drops its record on any 401 or 404, one a
+    proxy answered in passing included, and no command takes a session back. The record goes in a file of this run's
+    (``colab --config``), private and gone with the run; the person's own is left alone."""
+    path = tmp / "sessions.json"
+    path.touch(mode=0o600)
+    path.write_text(json.dumps({name: {**saved, "running": None}}))
+    _restored[name] = path
 
 
 def _put(name: str, local: Path, remote: str, tries: int = 3) -> None:
@@ -339,7 +385,7 @@ def bundle(jid: str, spec: TrainSpec, rows: list[dict[str, Any]], gpu: str, seco
 
     env = {"HF_TOKEN": os.environ["HF_TOKEN"]} if os.environ.get("HF_TOKEN") else {}
     job = {"packages": [*([f"vllm=={SERVE_VLLM}"] if vllm else []), *PINS], "venv": vllm, "env": env,
-           "seconds_left": seconds_left, "leave_after_s": 1800}
+           "seconds_left": seconds_left, "leave_after_s": LEAVE_S}
     files = {"colab_agent.py": HERE / "colab_agent.py", "gpu_train.py": HERE / "gpu_train.py",
              "algorithm.py": HERE / "algorithm.py", "defaults.py": HERE.parent / "defaults.py",
              "checkpoints.py": HERE / "checkpoints.py", "windows.py": HERE.parent / "data" / "windows.py",
@@ -355,11 +401,13 @@ def bundle(jid: str, spec: TrainSpec, rows: list[dict[str, Any]], gpu: str, seco
     return buf.getvalue()
 
 
-def send(name: str, folder: str, raw: bytes, tmp: Path) -> None:
+def send(name: str, folder: str, raw: bytes, tmp: Path, cancelled=lambda: False) -> None:
     """Upload ``raw`` in parts and unpack it into ``folder`` on the VM."""
     stem = folder.rsplit("/", 1)[-1]
     n = 0
     for at in range(0, len(raw), PART):
+        if cancelled():
+            raise ColabError("cancelled")
         part = tmp / f"{stem}.{n:04d}"
         part.touch(mode=0o600)
         part.write_bytes(raw[at:at + PART])
@@ -394,10 +442,12 @@ def parse(line: str) -> tuple[int, dict[str, Any]] | None:
     return (int(bits[1]), ev) if isinstance(ev, dict) and "event" in ev else None
 
 
-def follow(name: str, folder: str, tmp: Path, *, cancelled, log, offline_s: float = 6 * 3600, tick=lambda: None):
+def follow(name: str, folder: str, tmp: Path, *, endpoint: str | None = None, cancelled, log,
+           offline_s: float = 6 * 3600, tick=lambda: None):
     """Yield the run's events, each once, until it is over. A dropped connection is made again from the last event
-    seen; ``offline_s`` without one ends the wait. Ends the CLI process on every way out."""
-    after, turn, heard = 0, 0, time.time()
+    seen; ``offline_s`` without one ends the wait (time this machine slept is not counted). Ends the CLI process on every way out."""
+    after, turn, heard = 0, 0, time.monotonic()  # stands still while the machine sleeps
+    saved = saved_session(name)
     while True:
         turn += 1
         cell = tmp / "follow.py"
@@ -435,7 +485,8 @@ def follow(name: str, folder: str, tmp: Path, *, cancelled, log, offline_s: floa
                 if line is None:
                     break
                 if line.startswith(MARK):
-                    heard = time.time()
+                    heard = time.monotonic()
+                    saved = saved_session(name) or saved
                 elif line.strip():
                     said = (said + [line.strip()])[-5:]
                 got = parse(line)
@@ -449,11 +500,10 @@ def follow(name: str, folder: str, tmp: Path, *, cancelled, log, offline_s: floa
                 proc.kill()
             if proc:
                 proc.wait()
-        gone = _gone(name)
-        if gone:
+        if _gone(name, endpoint, saved, tmp):
             raise ColabError("Colab ended the session before the run was done (its time limit, its units ran out, or "
                              "it was stopped from elsewhere)")
-        if time.time() - heard > offline_s:
+        if time.monotonic() - heard > offline_s:
             raise ColabError(f"no connection to the Colab session for {offline_s / 3600:.0f} h: {' '.join(said)[-300:]}")
         log(f"lost the connection to Colab ({(said or ['no reason given'])[-1][:160]}); connecting again")
         for _ in range(min(60, 5 * turn)):
@@ -462,32 +512,63 @@ def follow(name: str, folder: str, tmp: Path, *, cancelled, log, offline_s: floa
             time.sleep(1)
 
 
-def _gone(name: str) -> bool:
-    """Whether Colab itself says the session is over. Being offline or signed out is not that."""
+def _gone(name: str, endpoint: str | None, saved: dict[str, Any] | None, tmp: Path) -> bool:
+    """Whether the session is off Google's own list. Being offline or signed out is not that, and neither is a
+    session the CLI forgot: it is on the list by its endpoint, and its record is put back."""
     try:
-        rc, out = colab("status", "-s", name, timeout=60)
+        up = sessions()
     except ColabError:
         return False
-    return rc != 0 and f"Session '{name}' not found" in out
+    if any(s["name"] == name for s in up):
+        return False
+    if endpoint and any(s["endpoint"] == endpoint for s in up):
+        if saved:
+            restore_session(name, saved, tmp)
+        return False
+    return True
 
 
-def fetch(name: str, folder: str, parts: list[dict[str, Any]], dest: Path, tmp: Path) -> int:
-    """Download the packed adapter into ``dest``, each part checked against its checksum. Bytes."""
+FETCH_S = 50 * 60
+"""How long to keep trying for one part of a finished adapter, under the hour its VM waits (``LEAVE_S``)."""
+LEAVE_S = 3600
+"""How long a VM waits after training, from the last part collected, before it gives itself back."""
+
+
+def fetch(name: str, folder: str, parts: list[dict[str, Any]], dest: Path, tmp: Path, *, endpoint: str | None = None,
+          cancelled=lambda: False, log=lambda line: None) -> int:
+    """Download the packed adapter into ``dest``, each part checked against its checksum. Bytes. The VM has the only
+    copy, so a lost connection is waited out; each part tells the VM to wait on (``lease``)."""
     import hashlib
 
-    whole = tmp / "adapter.tar.gz"
+    whole, lease = tmp / "adapter.tar.gz", tmp / "lease"
+    lease.write_text("collecting")
+    saved = saved_session(name)
     with whole.open("wb") as f:
         for p in parts:
             part = tmp / Path(p["name"]).name
-            for attempt in range(4):
-                rc, out = colab("download", "-s", name, f"{folder}/{part.name}", str(part), timeout=900)
-                if rc == 0 and part.is_file() and hashlib.sha256(part.read_bytes()).hexdigest() == p["sha256"]:
-                    break
-                if attempt == 3:
-                    raise ColabError(f"could not download the adapter: {_last(out)}")
-                time.sleep(5 * (attempt + 1))
+            t0, tries = time.monotonic(), 0
+            while True:
+                if cancelled():
+                    raise ColabError("cancelled")
+                try:
+                    rc, out = colab("download", "-s", name, f"{folder}/{part.name}", str(part), timeout=900)
+                    if rc == 0 and part.is_file() and hashlib.sha256(part.read_bytes()).hexdigest() == p["sha256"]:
+                        break
+                    why = _last(out) if rc else "it did not arrive whole"
+                except ColabError as exc:
+                    why = str(exc)
+                if _gone(name, endpoint, saved, tmp):
+                    raise ColabError(f"Colab ended the session before the adapter was downloaded: {why}")
+                if time.monotonic() - t0 > FETCH_S:
+                    raise ColabError(f"could not download the adapter: {why}")
+                if not tries:
+                    log(f"the adapter's download stopped ({why[:160]}); trying again")
+                tries += 1
+                time.sleep(min(30, 5 * tries))
             f.write(part.read_bytes())
             part.unlink()
+            with contextlib.suppress(ColabError):
+                colab("upload", "-s", name, str(lease), f"{folder}/lease", timeout=60)
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(whole) as t:
         t.extractall(dest, filter="data")
@@ -503,17 +584,16 @@ class Meter:
     rose by when the session started, read once: a notebook opened later is not this run's. Until Colab reports
     one, the last rate seen for the GPU."""
 
-    EVERY = 600
-
     def __init__(self, gpu: str, before: dict[str, float] | None):
-        self.before, self.t0, self.read_at = before, time.time(), 0.0
+        self.before, self.t0, self.read_at, self.every = before, time.time(), 0.0, 60.0
         self.rate, self.reported = UNITS[gpu], False
         self.balance = (before or {}).get("balance")
         self.check()
 
     def check(self) -> None:
-        if self.reported or time.time() - self.read_at < self.EVERY:
+        if self.reported or time.time() - self.read_at < self.every:
             return
+        self.every = 60.0 if not self.read_at else min(1800.0, self.every * 2)
         self.read_at = time.time()
         now = usage()
         if now and self.before and now["rate"] > self.before["rate"]:
@@ -532,8 +612,9 @@ class Meter:
     def seconds_left(self) -> float:
         """Until the session's time limit, or until the units run out, with a margin to save the adapter in."""
         left = max_hours() * 3600 - (time.time() - self.t0)
-        if self.balance and self.rate:
-            left = min(left, self.balance / self.rate * 3600 * 0.95)
+        spends = self.rate + (self.before or {}).get("rate", 0.0)  # other open notebooks use the same balance
+        if self.balance and spends:
+            left = min(left, self.balance / spends * 3600 * 0.95)
         return max(60.0, left)
 
 
@@ -559,28 +640,30 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
     if before:
         log(f"Colab balance: {before['balance']:g} compute units")
     endpoint = None
+    open_before: list[str] | None = [s["endpoint"] for s in sessions()]
     # recorded before it is asked for: a worker that dies while Colab answers leaves a name to stop
-    remember("colab", "training", name, name=name, job_id=jid, state_dir=str(store.root.parent))
-    store.update(jid, colab_session=name, release=release_record("pending", f"Colab session {name} is held by this run "
+    remember("colab", "training", name, name=name, job_id=jid, state_dir=str(store.root.parent), before=open_before)
+    store.update(jid, colab_session=name, colab_before=open_before, release=release_record("pending", f"Colab session {name} is held by this run "
                                                                  "until it ends"))
     try:
         with tempfile.TemporaryDirectory(prefix="opentrain-colab-") as d:
             tmp = Path(d)
-            gpu = open_session(name, gpus, log=log, cancelled=cancelled)
+            gpu = open_session(name, gpus, before=open_before, log=log, cancelled=cancelled)
+            open_before = None  # it has a name here now: Colab not knowing that name means it is over
             meter = Meter(gpu, before)
             endpoint = next((s["endpoint"] for s in sessions() if s["name"] == name), None)
             per_h = round(meter.rate * USD_PER_UNIT, 4)
             remember("colab", "training", name, name=name, job_id=jid, state_dir=str(store.root.parent),
                      endpoint=endpoint, usd_per_hour=per_h)
-            store.update(jid, colab_endpoint=endpoint, detail=f"sending the data to Colab ({gpu})")
+            store.update(jid, colab_endpoint=endpoint, colab_before=None, detail=f"sending the data to Colab ({gpu})")
             log(f"{gpu} uses {meter.rate:g} compute units an hour ("
                 + ("as Colab reports it" if meter.reported else "the last rate seen; Colab has not reported one yet") + ")")
             left = meter.seconds_left()
             if left < max_hours() * 3600 * 0.9:
                 log(f"the balance lasts about {left / 3600:.1f} h on this GPU: training saves and stops before that")
-            send(name, folder, bundle(jid, spec, rows, gpu, left), tmp)
-            _follow_run(store, job, spec, meter, gpu, follow(name, folder, tmp, cancelled=cancelled, log=log,
-                                                             tick=meter.check), name, folder, tmp)
+            send(name, folder, bundle(jid, spec, rows, gpu, left), tmp, cancelled)
+            _follow_run(store, job, spec, meter, gpu, follow(name, folder, tmp, endpoint=endpoint, cancelled=cancelled,
+                                                             log=log, tick=meter.check), name, folder, tmp, endpoint)
             if store.load(jid)["state"] not in ("succeeded", "failed"):
                 log("cancelled; stopping the Colab session")
                 store.update(jid, state="cancelled", cost_usd=meter.usd, detail="cancelled; no adapter saved")
@@ -591,7 +674,8 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
     finally:
         from opentrain.serve.gpus import forget
 
-        ok, msg = stop_session(name, endpoint)
+        _restored.pop(name, None)  # its file went with the temporary folder
+        ok, msg = stop_session(name, endpoint, open_before)
         if ok:
             forget(name)
         log(("GPU released: " + msg) if ok else f"{msg}. It may still be using units: run `opentrain gpus --stop`")
@@ -599,7 +683,7 @@ def run(store: JobStore, job: dict[str, Any]) -> None:
 
 
 def _follow_run(store: JobStore, job: dict[str, Any], spec: TrainSpec, meter: Meter, gpu: str, events: Any, name: str,
-                folder: str, tmp: Path) -> None:
+                folder: str, tmp: Path, endpoint: str | None) -> None:
     """Write the run's events on the job, and fetch the adapter when it is packed."""
     from opentrain.recipes.backends.algorithm import metrics_of
     from opentrain.recipes.backends.checkpoints import cap_note, saved_note
@@ -644,7 +728,8 @@ def _follow_run(store: JobStore, job: dict[str, Any], spec: TrainSpec, meter: Me
             store.update(jid, detail="trained; packing the adapter", cost_usd=meter.usd)
         elif kind == "packed":
             dest = store.root.parent / "models" / jid / "adapter"
-            size = fetch(name, folder, ev["parts"], dest, tmp)
+            size = fetch(name, folder, ev["parts"], dest, tmp, endpoint=endpoint, log=log,
+                         cancelled=lambda: store.cancel_requested(jid))
             log(f"adapter downloaded: {dest} ({size // 1024} KB)")
             from opentrain.recipes.backends.adapter_names import align
 
