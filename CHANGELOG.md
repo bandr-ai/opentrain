@@ -6,6 +6,9 @@ says so here.
 
 ## [Unreleased]
 
+### Providers
+- Models of custom `providers` in `opentrain.jsonc` keep the reasoning levels, context size and prices given in their config, so the picked effort reaches the provider.
+
 ## [0.4.1] - 2026-12-31
 
 ### Windows

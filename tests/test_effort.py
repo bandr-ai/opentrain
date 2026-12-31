@@ -58,6 +58,34 @@ def test_a_chat_keeps_its_pick_only_for_a_model_that_takes_it():
     assert effort_for({}, "anthropic/claude-opus-5-6") == ""
 
 
+def test_a_custom_provider_model_keeps_its_settings_and_efforts(monkeypatch):
+    from opentrain.kernel import engines
+    from opentrain.kernel.engines import agents
+
+    monkeypatch.setattr(agents, "models_for", lambda *_a, **_k: [])
+    monkeypatch.setattr(engines, "custom_providers", lambda: {"mine": {
+        "base_url": "http://localhost:8000/v1",
+        "models": [
+            "plain",
+            {"id": "thinker", "reasoning": True},
+            {"id": "listed", "name": "Listed", "efforts": ["low", "high"], "effort_default": "high",
+             "context": 123456, "output": 12345, "input_price": 1.5, "output_price": 2.5,
+             "cache_read_price": 0.2, "cache_write_price": 1.8},
+        ],
+    }})
+    thinker = model_info("mine/thinker")
+    assert (thinker.efforts, thinker.reasoning) == (("low", "medium", "high"), True)
+    assert model_info("mine/plain").efforts == ()
+    listed = model_info("mine/listed")
+    assert (listed.name, listed.efforts, listed.effort_default) == ("Listed", ("low", "high"), "high")
+    assert (listed.context, listed.output, listed.input_price, listed.output_price) == (123456, 12345, 1.5, 2.5)
+    assert (listed.cache_read_price, listed.cache_write_price) == (0.2, 1.8)
+    assert effort_for({"effort": "high"}, "mine/thinker") == "high"
+    assert effort_for({"effort": "medium"}, "mine/listed") == ""
+    provider = next(p for p in engines.providers() if p.id == "mine")
+    assert [m.efforts for m in provider.models] == [(), ("low", "medium", "high"), ("low", "high")]
+
+
 def test_the_api_engines_send_the_pick_and_a_summary_still_asks_for_little():
     picked, plain, summary = (_params(_req(r)) for r in ("high", "", "minimal"))
     assert picked["output_config"] == {"effort": "high"} and picked["thinking"]["type"] == "adaptive"
