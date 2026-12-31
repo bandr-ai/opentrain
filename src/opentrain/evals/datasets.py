@@ -103,7 +103,6 @@ CONCURRENCY = {"claude-code": 4, "anthropic": 8, "openai": 8, "openrouter": 8, "
 """Rows asked at once, by who answers: Claude Code runs a process per answer on the person's plan; the APIs take
 a few at once before they throttle; our own vLLM servers take 64 (``opentrain_modal.serve``)."""
 DEFAULT_CONCURRENCY = 8
-MLX_CONCURRENCY = 4  # mlx_lm.server queues 5 new connections and resets the rest, which would lose rows
 BATCH_ROWS = 256  # rows vLLM answers together in a batched eval, and between progress reports
 READY_SECONDS = 1800  # a cold start: an image built, weights downloaded, the model loaded
 ROW_SECONDS = 300  # the longest one request waits for its answer (``complete``'s timeout)
@@ -298,7 +297,7 @@ def concurrency(target: str, state: Path | None = None) -> int:
 
         with contextlib.suppress(local.LocalError):  # nothing here runs a model: starting it says so
             if local.default_runtime() == "mlx":
-                return MLX_CONCURRENCY
+                return local.MLX_AT_ONCE
     return CONCURRENCY.get(who, DEFAULT_CONCURRENCY)
 
 

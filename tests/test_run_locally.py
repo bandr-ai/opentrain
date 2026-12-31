@@ -3,12 +3,18 @@ and the local servers (``serve/local.py``), the CLI, and ``opentrain gpus`` seei
 
 from __future__ import annotations
 
+import contextlib
 import enum
 import json
 import os
 import runpy
+import signal
+import subprocess
 import sys
+import threading
+import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -325,8 +331,12 @@ def test_opentrain_gpus_lists_the_local_servers_it_started():
                                (11, "python mlx_lm.server --model /p/.opentrain/models/local/v1/mlx --port 8400"),
                                (12, "/usr/bin/llama-server -m /p/models/local/v1/v1-q8_0.gguf --jinja"),
                                (13, "mlx_lm.server --model some/other/model"),
-                               (14, "vllm serve Qwen/Q --lora-modules coder=/p/models/local/v1/adapter")])
-    assert [i.id for i in items] == ["pid:11", "pid:12", "pid:14"]  # the uv launcher is not a second server
+                               (14, "vllm serve Qwen/Q --lora-modules coder=/p/models/local/v1/adapter"),
+                               (15, "python -I /p/serve/tied.py uv run mlx_lm.server --model Qwen/Q --port 1"),
+                               (16, "python -I /p/serve/tied.py uv run mlx_lm.server --model /p/models/local/v1/mlx")])
+    # the uv launcher is not a second server; an eval's untrained model (15) is listed by what holds it, its version
+    # (16) by the server under it
+    assert [i.id for i in items] == ["pid:11", "pid:12", "pid:14", "pid:15"]
 
 
 def test_start_local_server_runs_a_locally_trained_version_through_serve_local(project, monkeypatch):
@@ -554,10 +564,6 @@ def test_gpus_listing_survives_a_process_with_no_command():
 
 def test_stopping_a_listed_server_stops_the_uv_group_it_runs_in():
     """`gpus --stop` lists the server uv started, which is in uv's group, not leading its own: the whole group goes."""
-    import os
-    import subprocess
-    import time
-
     from opentrain.recipes.backends import pid_alive
     from opentrain.serve import gpus
 
@@ -629,72 +635,240 @@ def test_a_record_whose_server_is_gone_is_not_an_endpoint(project, monkeypatch):
 # ------------------------------------------------------------------------------- the server an eval needs
 
 
+MLX = """
+import json, os, pathlib, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+arg = lambda k: sys.argv[sys.argv.index(k) + 1]
+model, here = arg("--model"), pathlib.Path(__file__).parent
+with open(here / "started", "a") as fh:
+    fh.write(f"{os.getpid()} {model} {arg('--chat-template-args') if '--chat-template-args' in sys.argv else ''}\\n")
+busy, lock = [0], threading.Lock()
+class Server(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def say(self, code, out):
+        body = json.dumps(out).encode()
+        self.send_response(code); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):  # as mlx_lm 0.32.2: a model with one weights file is not listed, one still downloading is
+        self.say(200, {"data": [] if "single" in model else [{"id": model}]})
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        if "missing" in model:
+            print("ERROR - mlx_lm.server generation thread died: 401 Repository Not Found", flush=True)
+            print("Traceback (most recent call last):", flush=True)
+            return self.say(404, {"error": "generation thread died"})
+        if "crash" in model:
+            print("[METAL] Insufficient Memory", flush=True)
+            os._exit(9)
+        while "slow" in model and not (here / "loaded").exists():
+            time.sleep(0.05)
+        with lock:
+            busy[0] += 1
+            (here / "peak").write_text(str(max(busy[0], int((here / "peak").read_text() or 0) if (here / "peak").exists() else 0)))
+        time.sleep(0.05)
+        with lock:
+            busy[0] -= 1
+        self.say(200, {"choices": [{"message": {"content": "ok"}}], "usage": {}})
+ThreadingHTTPServer(("127.0.0.1", int(arg("--port"))), Server).serve_forever()
+"""
+"""What ``mlx_lm.server`` does while it downloads, loads, fails to load and answers, without a model."""
+
+
 @pytest.fixture
-def servers(monkeypatch):
-    """Servers start and stop without a model: every start and stop, in order."""
-    did = []
+def mlx(project, tmp_path, monkeypatch):
+    """Evals here start real processes, of the stand-in for MLX's server. Gives what was started: ``(pid, model, args)``."""
+    script = tmp_path / "mlx_stand_in.py"
+    script.write_text(MLX)
+    monkeypatch.setattr(local, "_uv", lambda deps: [sys.executable, str(script)])
+    monkeypatch.setattr(local, "default_runtime", lambda: "mlx")
+    monkeypatch.setattr(local, "mlx", lambda state, version, quant=None: _weights(tmp_path))
 
-    def fake_run(state, version, port):
-        did.append(f"start {version}")
-        rec = {"base_url": f"http://127.0.0.1:{port}/v1", "model": "m", "pid": os.getpid()}
-        Registry(state).update(version, serving={"local": rec})
-        return rec
+    def started():
+        f = tmp_path / "started"
+        rows = [line.split(" ", 2) for line in f.read_text().splitlines()] if f.exists() else []
+        return [(int(pid), m, args) for pid, m, args in rows]
 
-    def fake_stop(state, version):
-        did.append(f"stop {version}")
-        Registry(state).update(version, serving={})
+    yield started
+    for pid, *_ in started():
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, 9)
+
+
+def _weights(tmp_path):
+    out = tmp_path / "weights"
+    out.mkdir(exist_ok=True)
+    return out
+
+
+def _trained_here(project):
+    return Registry(project).add(run_id=None, base_model="Qwen/Qwen3.5-0.8B", backend="local", checkpoint="/tmp/ad").version
+
+
+def _until(what, seconds=10.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        if what():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _gone(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
         return True
-
-    monkeypatch.setattr(local, "run", fake_run)
-    monkeypatch.setattr(local, "stop", fake_stop)
-    monkeypatch.setattr(local, "_serve_base", lambda state, base, thinking, cancelled: did.append(f"start {base}") or {
-        "base_url": "http://127.0.0.1:9/v1", "stop": lambda: did.append(f"stop {base}")})
-    return did
+    return False
 
 
-def test_an_eval_starts_the_server_of_a_version_trained_here_and_stops_it(project, servers):
-    v = Registry(project).add(run_id=None, base_model="Qwen/Qwen3.5-0.8B", backend="local", checkpoint="/tmp/ad").version
+def _ask(project, target, **kw):
+    from opentrain.kernel import complete
+
+    return complete.complete(target, [{"role": "user", "content": "hi"}], state=project, **kw)
+
+
+def test_an_eval_starts_the_server_of_a_version_trained_here_and_stops_it(project, mlx):
+    v = _trained_here(project)
     with local.scoring(project, v):
         with local.scoring(project, v):  # a second eval of it at the same time: one server
-            assert servers == [f"start {v}"]
-        assert servers == [f"start {v}"]  # still up for the first
-    assert servers == [f"start {v}", f"stop {v}"]
+            assert _ask(project, v).text == "ok"
+        assert _ask(project, v).text == "ok"  # still up for the first
+    [(pid, *_)] = mlx()
+    assert _until(lambda: _gone(pid))
 
 
-def test_a_server_the_person_started_is_left_up(project, servers):
-    v = Registry(project).add(run_id=None, base_model="Qwen/Qwen3.5-0.8B", backend="local", checkpoint="/tmp/ad").version
-    local.run(project, v, port=8400)
+def test_a_server_the_person_started_is_left_up(project, mlx):
+    v = _trained_here(project)
+    rec = local.run(project, v, port=local._free_port())
     with local.scoring(project, v):
-        pass
-    assert servers == [f"start {v}"]
+        assert _ask(project, v).text == "ok"
+    assert len(mlx()) == 1 and local._answers(rec["base_url"]) is not None
+    assert local.stop(project, v)
 
 
-def test_only_models_of_this_machine_get_a_server(project, servers):
+def test_a_server_the_person_starts_during_an_eval_is_left_up(project, mlx):
+    v = _trained_here(project)
+    with local.scoring(project, v):
+        rec = local.run(project, v, port=local._free_port())
+        assert _ask(project, v).text == "ok"  # the eval keeps its own
+        assert not any(_gone(pid) for pid, *_ in mlx())
+    assert local._answers(rec["base_url"]) is not None
+    assert Registry(project).get(v).serving["local"] == rec
+    assert local.stop(project, v)
+
+
+def test_only_models_of_this_machine_get_a_server(project, mlx):
     for target in ("modal/Qwen/Qwen3.5-0.8B", "claude-code/haiku", "v1", "v99"):  # v1: trained on Modal
         with local.scoring(project, target):
             pass
-    assert servers == []
+    assert mlx() == []
 
 
-def test_an_untrained_model_here_answers_only_while_it_is_scored(project, servers, monkeypatch):
+def test_an_untrained_model_mlx_does_not_list_answers_while_it_is_scored(project, mlx):
     from opentrain.kernel import complete
     from opentrain.kernel.tools.data import usd_estimate
 
-    asked = []
-    monkeypatch.setattr(complete, "_openai", lambda ep, *a, **k: asked.append((ep.base_url, ep.model)))
-    target, ask = "local/Qwen/Qwen3.5-0.8B", [{"role": "user", "content": "hi"}]
+    target = "local/org/single-file"
     with local.scoring(project, target):
-        complete.complete(target, ask, state=project)
-    assert asked == [("http://127.0.0.1:9/v1", "Qwen/Qwen3.5-0.8B")]
-    assert servers == ["start Qwen/Qwen3.5-0.8B", "stop Qwen/Qwen3.5-0.8B"]
+        assert _ask(project, target).text == "ok"
+    [(pid, *_)] = mlx()
+    assert _until(lambda: _gone(pid))
     with pytest.raises(complete.CompletionError, match="run an eval of it"):
-        complete.complete(target, ask, state=project)
+        _ask(project, target)
     assert usd_estimate(project, target, 100) == 0.0
 
 
-def test_stopping_a_server_this_process_started_leaves_nothing_behind():
-    import subprocess
+def test_a_model_that_does_not_load_ends_the_eval_at_once_with_the_reason(project, mlx):
+    t0 = time.time()
+    with pytest.raises(local.LocalError, match="did not load(.|\\n)*401 Repository Not Found$"):
+        with local.scoring(project, "local/org/missing-single"):
+            pass
+    assert time.time() - t0 < 20
+    [(pid, *_)] = mlx()
+    assert _until(lambda: _gone(pid)) and not local._scoring
 
+
+def test_a_server_that_crashes_while_it_loads_says_so(project, mlx, tmp_path, monkeypatch):
+    with pytest.raises(local.LocalError, match="Insufficient Memory"):
+        with local.scoring(project, "local/org/crash"):
+            pass
+    monkeypatch.setattr(local, "mlx", lambda state, version, quant=None: tmp_path / "crash")
+    with pytest.raises(local.LocalError, match="Insufficient Memory"):  # and for `model run`
+        local.run(project, _trained_here(project), port=local._free_port())
+    assert _until(lambda: all(_gone(pid) for pid, *_ in mlx())) and not local._scoring
+
+
+def test_an_eval_waits_only_for_its_own_server_and_a_cancel_ends_the_wait(project, mlx, tmp_path):
+    """A model that is still downloading (listed already) holds up neither another eval nor a cancel."""
+    v, stop, ended = _trained_here(project), threading.Event(), []
+
+    def score_slow(who):
+        try:
+            with local.scoring(project, "local/org/slow", None, stop.is_set):
+                ended.append((who, "ready"))
+        except local.LocalError as exc:
+            ended.append((who, str(exc)))
+
+    slow = [threading.Thread(target=score_slow, args=(n,)) for n in range(2)]  # one starts it, one waits for it
+    for th in slow:
+        th.start()
+    assert _until(lambda: any(m == "org/slow" for _, m, _ in mlx()))
+    with local.scoring(project, v):
+        assert _ask(project, v).text == "ok"
+    assert ended == [] and local.version_endpoint(project, v) is None  # the other eval began, answered and left
+    stop.set()
+    for th in slow:
+        th.join(timeout=20)
+    assert sorted(ended) == [(0, "cancelled"), (1, "cancelled")] and not local._scoring
+    assert _until(lambda: all(_gone(pid) for pid, *_ in mlx()))
+
+
+@pytest.mark.parametrize("target", ["local/org/a", "version"])
+def test_a_server_that_dies_during_an_eval_does_not_lose_its_answers(project, mlx, target):
+    target = _trained_here(project) if target == "version" else target
+    with local.scoring(project, target):
+        os.kill(mlx()[0][0], 9)
+        assert _until(lambda: _gone(mlx()[0][0]))
+    with local.scoring(project, target):  # and the next eval gets a new one
+        assert _ask(project, target).text == "ok"
+
+
+def test_evals_that_share_an_mlx_server_share_what_it_queues(project, mlx, tmp_path):
+    target = "local/org/a"
+    with local.scoring(project, target), local.scoring(project, target):
+        with ThreadPoolExecutor(12) as pool:
+            assert [r.text for r in pool.map(lambda _: _ask(project, target), range(36))] == ["ok"] * 36
+    assert len(mlx()) == 1 and int((tmp_path / "peak").read_text()) == local.MLX_AT_ONCE
+
+
+def test_two_thinking_settings_get_a_server_each(project, mlx):
+    target = "local/Qwen/Qwen3.5-0.8B"
+    with local.scoring(project, target, False), local.scoring(project, target, True):
+        off, on = (local.base_endpoint("Qwen/Qwen3.5-0.8B", x).base_url for x in (False, True))
+        assert off != on
+        assert _ask(project, target, thinking=True).text == "ok"
+    assert [json.loads(a)["enable_thinking"] for *_, a in mlx()] == [False, True]
+
+
+@pytest.mark.skipif(not hasattr(os, "killpg"), reason="process groups")
+@pytest.mark.parametrize("how", ["SIGKILL", "SIGTERM"])
+def test_an_evals_server_ends_with_the_process_that_started_it(tmp_path, how):
+    code = ("import sys, time, pathlib; from opentrain.serve import local;"
+            "p = local._spawn(['sh', '-c', 'sleep 60 & echo $! > ' + sys.argv[1] + '; wait'], pathlib.Path(sys.argv[2]), tied=True);"
+            "print(p.pid, flush=True); time.sleep(60)")
+    kid = tmp_path / "kid"
+    holder = subprocess.Popen([sys.executable, "-c", code, str(kid), str(tmp_path / "log")], stdout=subprocess.PIPE, text=True)
+    try:
+        tied = int(holder.stdout.readline())
+        assert _until(lambda: kid.exists() and kid.read_text().strip())
+        assert not _gone(int(kid.read_text()))
+    finally:
+        holder.send_signal(getattr(signal, how))
+        holder.wait(timeout=10)
+    assert _until(lambda: _gone(int(kid.read_text())) and _gone(tied))
+
+
+def test_stopping_a_server_this_process_started_leaves_nothing_behind():
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
     assert local._kill_group(proc.pid)  # its exit is not collected yet: macOS then refuses the next signal
     assert proc.wait(timeout=5) != 0

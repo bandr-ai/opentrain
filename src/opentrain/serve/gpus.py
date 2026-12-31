@@ -767,6 +767,11 @@ def _local_items(procs: list[tuple[int, str]]) -> list[Running]:
                                      job_id=job, tracked=True, detail=note))
                 break
         else:
+            if "/serve/tied.py " in cmd:  # over the server an eval started; a version's own is listed below
+                if "/models/local/" not in cmd:
+                    items.append(Running("local", "serving", f"pid:{pid}", "eval server", "running",
+                                         detail="a model server an eval started; it stops when the eval ends"))
+                continue
             launcher = bool(cmd.split()) and cmd.split()[0].rsplit("/", 1)[-1] == "uv"  # `uv run` and its server: one
             if not launcher and (("vllm" in cmd and "serve" in cmd and ("opentrain-" in cmd or "/models/local/" in cmd))
                                  or (("mlx_lm.server" in cmd or "llama-server" in cmd) and "/models/local/" in cmd)):
