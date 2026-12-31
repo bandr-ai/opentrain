@@ -433,8 +433,9 @@ def stop_work(command: str | None, cancel_command: str | None, cwd: Path, log: C
         log(failed)
         if left or not known or not re.search(r"\bmodal\s+app\s+stop\b", cancel_command or ""):
             left.insert(0, failed)  # a failed `modal app stop` does not matter once the apps are confirmed stopped
-    elif leaves_remote(command) and not (cancel_command or known or unsure):
-        left.append("it printed no Modal app's page, so any app it started could not be found: it may still be up and billing")
+    elif _launch(command) and not (cancel_command or known or unsure):
+        left.append("no page of a Modal app it started was seen in its output, so one could not be looked for: if it "
+                    "started one, that may still be up and billing")
     return "; ".join(left)
 
 
@@ -445,7 +446,9 @@ def _watch(job: JobContext, project: Any, usd_per_hour: float | None, j: dict[st
 
     return ModalWatch(job.job_id, str(project.state), usd_per_hour, lambda text: job.log(text, own=True),
                       on_claim=lambda apps: job.note(modal_apps=apps), launched=app_names(j),
-                      taken=lambda: claimed_apps(project.store, job.job_id))
+                      on_unclaimed=lambda pages: job.note(modal_pages=pages),
+                      taken=lambda: claimed_apps(project.store, job.job_id) | {
+                          p for o in project.store.find("job") if o["id"] != job.job_id for p in o.get("modal_pages") or []})
 
 
 def paid_launch(command: str | None) -> str | None:

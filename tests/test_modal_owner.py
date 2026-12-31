@@ -236,9 +236,9 @@ def test_a_cancel_names_what_modals_list_does_not_show(env, account):  # noqa: F
     jid = _run(env, title="dev", cost_usd=0.5, expected_minutes=30,
                command=FAKE_MODAL + f"modal run --detach -e dev a.py; {PAGE}; sleep 60")
     assert "page of Modal app ap-mine123456" in _cancel_once_shown(env, jid)["error"]
-    quiet = _run(env, title="quiet", cost_usd=0.5, expected_minutes=30, command=FAKE_MODAL + "modal run --detach a.py; sleep 60")
+    quiet = _run(env, title="quiet", cost_usd=0.5, expected_minutes=30, command=FAKE_MODAL + "modal run a.py | tail -20; sleep 60")
     env.jobs.cancel(quiet)
-    assert "printed no Modal app's page" in _ended(env, quiet)["error"]
+    assert "no page of a Modal app it started was seen" in _ended(env, quiet)["error"]
     assert account.stopped == []
 
 
@@ -282,3 +282,22 @@ def test_a_timeout_that_left_an_app_up_is_still_a_timeout(env, account, monkeypa
     j = _ended(env, _launch(env, monkeypatch, account, timeout_minutes=0.03))
     assert "stopped at its timeout" in j["error"] and "could not stop Modal app" in j["error"]
     assert "stopped at its timeout" in j["failure"]["evidence"] and j["failure"]["kind"] != "connection"
+
+
+def test_the_app_of_an_attached_process_is_never_stopped_by_a_job_that_shows_its_log(env, account):  # noqa: F811
+    """What an attached process starts cannot be told from what was there, so it is claimed by nobody: a second job that
+    printed its page would have, and its cancel would have stopped it. One Modal lists as stopped is no news."""
+    log = env.dir / "theirs.log"
+    log.write_text("".join(f"https://modal.com/apps/me/main/{a}\n" for a in ("ap-ended12345", "ap-mine123456")))
+    account.apps = [_app("ap-ended12345", "old", state="stopped")]
+    p = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    a = _run(env, title="theirs", attach_pid=p.pid, log_path="theirs.log")
+    b = _run(env, title="shows it", command=f"sleep 2; {PAGE}; sleep 60")
+    time.sleep(1)
+    account.apps.append(_app("ap-mine123456", "sft"))
+    assert _cancel_once_shown(env, b)["error"] == "cancelled by the person"
+    assert account.stopped == []
+    env.jobs.cancel(a)
+    said = _ended(env, a)["error"]
+    p.wait(10)
+    assert "ap-mine123456" in said and "ap-ended12345" not in said

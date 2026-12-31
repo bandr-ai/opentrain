@@ -181,9 +181,9 @@ def _modal(args: list[str], environment: str | None, timeout: float) -> subproce
         args = [*args, "-e", environment]
     elif environment == "" and "MODAL_ENVIRONMENT" in os.environ:
         env = {k: v for k, v in os.environ.items() if k != "MODAL_ENVIRONMENT"}
-    cli = [sys.executable, "-m", "modal"] if find_spec("modal") else ["bash", "-lc", 'exec modal "$@"', "modal"]
-    return subprocess.run([*cli, *args], capture_output=True, text=True, timeout=timeout,
-                          stdin=subprocess.DEVNULL, env=cli_env(env))
+    return subprocess.run([sys.executable, "-m", "modal", *args] if find_spec("modal")
+                          else ["bash", "-lc", 'exec modal "$@"', "modal", *args],
+                          capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, env=cli_env(env))
 
 
 def forget(rid: str | None) -> None:
@@ -240,10 +240,15 @@ def app_pages(text: str) -> set[str]:
 
 def linked(app: dict[str, Any], launched: Iterable[str], printed: set[str]) -> bool:
     """Whether a job started this app of Modal's list: it has a name OpenTrain's launcher made for that job alone
-    (``managed_job.app_names``), or the job's output has its page. Modal's client folds a long line, so an id may be
-    printed without its end."""
+    (``managed_job.app_names``), or the job's output has its page."""
     aid, name = app.get("app_id") or "", app.get("description") or ""
-    return name in launched or name in printed or any(p.startswith("ap-") and aid.startswith(p) for p in printed)
+    return name in launched or shown(aid, name, printed)
+
+
+def shown(aid: str, name: str, pages: set[str]) -> bool:
+    """Whether one of ``pages`` (``app_pages``) is this app's. Modal's client folds a long line, so an id may be printed
+    without its end."""
+    return name in pages or any(p.startswith("ap-") and aid.startswith(p) for p in pages)
 
 
 class ModalWatch:
@@ -257,18 +262,21 @@ class ModalWatch:
 
     def __init__(self, job_id: str, state_dir: str, usd_per_hour: float | None = None,
                  log: Callable[[str], None] = lambda _: None, on_claim: Callable[[list[str]], None] | None = None,
-                 meter: Any = None, launched: Iterable[str] = (), taken: Callable[[], set[str]] = set):
+                 meter: Any = None, launched: Iterable[str] = (), taken: Callable[[], set[str]] = set,
+                 on_unclaimed: Callable[[list[str]], None] | None = None):
         from opentrain.kernel.metering import Meter
 
         self.job_id, self.state_dir, self.usd_per_hour, self.log = job_id, state_dir, usd_per_hour, log
         self.on_claim = on_claim  # told the apps claimed so far, as soon as one is (a restart then knows them)
+        self.on_unclaimed = on_unclaimed  # told the pages printed while ``before`` is not known, so nothing is claimed
         self.before: set[str] | None = None
         self.claimed: list[str] = []
         self.launched = tuple(launched)  # the names OpenTrain's launcher gave this job's apps
         self.taken = taken  # the apps other jobs have on their record, stopped ones too (the registry drops those)
         self.printed: set[str] = set()  # the app pages the job's own output printed
         self.checked = 0.0
-        self.listed: set[str] | None = None  # the ids and names in the last look's list; None: Modal did not answer
+        self.live: set[str] = set()  # the ids and names of the apps up at the last look
+        self.stopped: set[str] = set()  # and of those Modal still listed as stopped
         self.meter = meter or Meter()  # the claimed apps' containers, from Modal's own start times (kernel.metering)
 
     def start(self) -> ModalWatch:
@@ -283,6 +291,8 @@ class ModalWatch:
         if new := app_pages(text) - self.printed:
             self.printed |= new
             self.checked = 0.0
+            if self.before is None and self.on_unclaimed is not None:
+                self.on_unclaimed(sorted(self.printed))
 
     def check(self, force: bool = False) -> list[str]:
         """Claim the apps linked to this job since the last look (at most once a minute unless ``force``)."""
@@ -291,12 +301,14 @@ class ModalWatch:
             return []
         self.checked = time.time()
         apps = _modal_apps()
-        self.listed = None if apps is None else {x for a in apps for x in (a.get("app_id"), a.get("description")) if x}
+        named = [({a.get("app_id"), a.get("description")} - {None, ""}, modal_stopped(a.get("state"))) for a in apps or []]
+        self.live = {x for names, stopped in named if not stopped for x in names}
+        self.stopped = {x for names, stopped in named if stopped for x in names} - self.live
         reg, taken = registry(), self.taken()
         new = []
         for a in apps or []:
             aid, name = a.get("app_id") or "", a.get("description") or ""
-            if not aid or aid in self.claimed or aid in taken or own_work(aid, name, reg):
+            if not aid or aid in self.claimed or own_work(aid, name, reg) or name not in self.launched and shown(aid, name, taken):
                 continue
             if name not in self.launched and (self.before is None or aid in self.before
                                               or not linked(a, (), self.printed)):
@@ -322,9 +334,8 @@ class ModalWatch:
         """The apps it started, as of now, and the ones it printed a page of that may be its own: Modal could not be
         asked before it ran, or now, or its list has no such app (one in another account or environment)."""
         self.check(force=True)
-        known = set(self.claimed) | (self.listed or set() if self.before is not None else set())
-        return self.claimed, {p for p in self.printed
-                              if not any(x == p or p.startswith("ap-") and x.startswith(p) for x in known)}
+        known = {*self.claimed, *self.stopped, *(self.live if self.before is not None else ())}
+        return self.claimed, {p for p in self.printed if not any(shown(x, x, {p}) for x in known)}
 
     def finish(self) -> list[str]:
         """The job ended: claim what is left, and say which of its apps still run (leftovers until stopped)."""
