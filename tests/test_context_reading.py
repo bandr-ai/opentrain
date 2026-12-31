@@ -60,10 +60,12 @@ for step in turn:
         last = {"input_tokens": step["reads"], "cached_input_tokens": step["reads"] - 100, "output_tokens": 10}
         total = {k: total[k] + last[k] for k in total}
         counted(last)
+    if "after" in step:
+        while not os.path.exists(HERE + "/" + step["after"]): time.sleep(0.02)
     if "compacts" in step:
         record("compacted", {"message": ""})
         counted({"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "total_tokens": step["compacts"][1]})
-    say(type="item.completed", item={"type": "agent_message", "text": "Noted."})
+    if "quiet" not in step: say(type="item.completed", item={"type": "agent_message", "text": "Noted."})
     if "wait" in step: time.sleep(60)
 say(type="turn.completed", usage=total)  # the thread's total, not the turn's: `codex exec resume` counts from zero
 """
@@ -229,6 +231,15 @@ def test_the_persons_first_words_outlive_claude_codes_summary(chat):
     assert asked not in chat.prompts()[-1]["prompt"]  # once
 
 
+def test_what_comes_back_holds_a_later_change_of_mind_after_the_first_request(chat):
+    chat.send("Train on ALPHA.", {"reads": 5_000})
+    chat.send("Use BETA, never ALPHA.", {"reads": 300_000}, {"compacts": [369_977, 8_215]})
+    chat.send("go on", {"reads": 21_000})
+    back = chat.prompts()[-1]["prompt"]
+    assert back.index("Train on ALPHA.") < back.index("Use BETA, never ALPHA.")
+    assert back.count("go on") == 1  # the new message itself is not among them
+
+
 def test_what_comes_back_does_not_fill_a_small_window_again(chat, monkeypatch):
     """With a window of 100,000 a real 90,000-character first message came back whole and set off a second summary."""
     monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "100000")
@@ -252,10 +263,57 @@ def test_the_first_words_come_with_the_next_calls_result(chat):
     first, second = call(1), call(2)
     assert "ran 1" in first and asked in first
     assert "ran 2" in second and asked not in second
+    shown = [p["tool"]["output"] for m in chat.messages() for p in m["parts"] if p["type"] == "tool"]
+    assert not any(asked in out for out in shown)  # the chat shows the call's own result
     (chat.dir / "end").touch()
     chat.c.post(f"/api/session/{chat.sid}/wait", {"timeout": 20})
     chat.send("go on", {"reads": 21_000})
     assert asked not in chat.prompts()[-1]["prompt"]
+
+
+def test_first_words_a_stopped_turn_never_read_are_told_again(chat):
+    asked = "Train a router. Stay inside launch-study/."
+    chat.send(asked, {"reads": 300_000}, {"compacts": [369_977, 8_215]}, {"wait": "end"}, wait=False)
+    _until(chat.summaries)
+    got = asyncio.run_coroutine_threadsafe(chat.runner.external_tool_call(
+        chat.sid, "shell", {"command": "echo hi"}, "c1"), chat.runner.loop).result(20).output
+    assert asked in got
+    chat.c.post(f"/api/session/{chat.sid}/interrupt", {})
+    chat.send("go on", {"reads": 21_000})
+    assert asked in chat.prompts()[-1]["prompt"]
+
+
+def test_a_reading_from_before_it_named_its_model_is_not_kept(chat):
+    chat.send("hi", {"reads": 320_000})
+    chat.runner.store.update("session", chat.sid, {"context": {"model": None}})
+    chat.send("go", model="cursor/default")
+    assert chat.reading() == (None, None)
+
+
+def test_a_codex_thread_whose_file_is_not_found_is_counted_once(chat, monkeypatch):
+    chat.send("go", {"reads": 18_000}, model="codex/gpt-6.3-astra")
+    monkeypatch.setattr(codex.CodexProvider, "_record", lambda self, session: None)
+    chat.send("go", {"reads": 20_000}, model="codex/gpt-6.3-astra")
+    last = chat.messages()[-1]["tokens"]
+    assert last["input"] + last["cache_read"] == 20_000
+
+
+def test_a_codex_summary_just_before_a_stop_is_recorded(chat):
+    chat.send("go", {"reads": 245_573}, {"after": "more", "compacts": [245_573, 63_012], "quiet": True,
+                                               "wait": "never"}, model="codex/gpt-6.3-astra", wait=False)
+    _until(lambda: chat.reading()[0])
+    (chat.dir / "more").touch()
+    _until(lambda: "compacted" in next((chat.dir / "codex-home").rglob("rollout-*")).read_text())
+    chat.c.post(f"/api/session/{chat.sid}/interrupt", {})
+    assert [p["before"] for p in chat.summaries()] == [245_573]
+
+
+def test_a_codex_line_of_another_shape_does_not_end_the_turn(tmp_path):
+    f = tmp_path / "rollout.jsonl"
+    f.write_text('{"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": null}}}\n'
+                 '{"type": "event_msg", "payload": {"type": "token_count", "info": null}}\n'
+                 '{"type": "compacted", "payload": "x"}\n')
+    assert codex.Rollout(f, used=7).read() == [7]
 
 
 def test_a_codex_chat_is_not_told_again(chat):

@@ -1436,14 +1436,10 @@ class Runner:
         if self.turns.get(sid) is not turn or tool.get("told"):
             return result
         engine = ((self.store.get("message", turn.message_id or "") or {}).get("model") or "").split("/")[0]
-        # not with the person's answer to a question: that result is itself told again after the next summary
-        if tool.get("name") not in ANSWERED_TOOLS and (again := self.retold(sid, engine)):
-            result = ToolResult(f"{result.output}\n\n{again}", title=result.title, metadata=result.metadata)
-            self.store.update("part", part_id, {"tool": {
-                "error" if tool.get("state") == "error" else "output": result.output}})
+        again = self.retold(sid, engine)  # for the engine only: the chat shows the call's own result
         items = [i for i in self._pending(sid) if i.get("in_call")]
         if not items:
-            return result
+            return dataclasses.replace(result, output=f"{result.output}\n\n{again}") if again else result
         news = "\n\n".join(handed_over(i, _now()) for i in items)
         output = f"{result.output}\n\n<system-reminder>\nNews of this chat's runs:\n{news}\n</system-reminder>"
         self._deliver(items, answered=True)
@@ -1451,10 +1447,13 @@ class Runner:
             self.store.update("inbox", i["id"], {"unread": True})
         turn.job_news = turn.job_news or any(i.get("job_news") for i in items)
         self.store.update("part", part_id, {"tool": {"error" if tool.get("state") == "error" else "output": output}})
-        return ToolResult(output, title=result.title, metadata={**result.metadata, "news": [i["id"] for i in items]})
+        return ToolResult(f"{output}\n\n{again}" if again else output, title=result.title,
+                          metadata={**result.metadata, "news": [i["id"] for i in items]})
 
     def _read(self, sid: str) -> None:
         """The agent has had every result so far (its model answered them, or it made its next call)."""
+        if (self.project.session(sid).get("metadata") or {}).get("retold"):
+            self.store.update("session", sid, {"metadata": {"retold": None}})
         for i in self.store.find("inbox", session_id=sid):
             if i.get("unread"):
                 self.store.update("inbox", i["id"], {"unread": None})
@@ -1691,7 +1690,7 @@ class Runner:
         provider = get_provider(ref)
         turn = Turn(sid)
         self.turns[sid] = turn
-        if (session.get("context") or {}).get("model") not in (None, ref):  # another model's: it says nothing of this one
+        if (session.get("context") or {}).get("model") != ref:  # another model's: it says nothing of this one
             self.store.update("session", sid, {"context": None})
         if getattr(provider, "kind", "step") == "agent":
             try:
@@ -1746,9 +1745,11 @@ class Runner:
             extra = [MAX_STEPS_NOTE] if last and not reporting else []
             system = system_prompt(self.project, agent, extra, sid)
             specs = [llm.ToolSpec(t.name, t.description, t.schema) for t in tools]
-            if self._size(sid, ref, system, specs) > _compact_limit(model) and not turn.too_long:
-                await self.compact(sid, provider, ref)
-                if self._size(sid, ref, system, specs) > _compact_limit(model):  # one compaction was not enough
+            size = self._size(sid, ref, system, specs)
+            if size > _compact_limit(model) and not turn.too_long:
+                dense = size / _estimate(self.history(sid), system, specs)  # how far off the rough count is here
+                await self.compact(sid, provider, ref, dense)
+                if _estimate(self.history(sid), system, specs) * dense > _compact_limit(model):  # not enough
                     turn.too_long = True
                     self._note(sid, f"This chat is still over {int(_compact_limit(model)):,} tokens with its older "
                                     "messages summarised, because the newest ones are long. The agent goes on; for a "
@@ -1846,18 +1847,18 @@ class Runner:
         if retell:
             self.store.update("session", turn.session_id, {"metadata": {"retell": retell}})
 
-    def retold(self, sid: str, engine: str) -> str:
-        """What ``engine`` is told again after its own summary, once, or "": what ``compact`` keeps word for word (the
-        person's first message, their answers, the goal and the plan)."""
+    def retold(self, sid: str, engine: str, prompt: list[str] | None = None) -> str:
+        """What ``engine`` is told again after its own summary, or "": the goal and the plan, and what the person wrote
+        and answered, in order. Once, but again with the next prompt when the agent is not known to have read it
+        (``_read``). ``prompt``: it goes with a prompt that holds these messages itself."""
         session = self.project.session(sid)
-        if (session.get("metadata") or {}).get("retell") != engine:
+        meta = session.get("metadata") or {}
+        if engine not in (meta.get("retell"), meta.get("retold") if prompt is not None else None):
             return ""
-        self.store.update("session", sid, {"metadata": {"retell": None}})
-        msgs = self.project.messages(sid)
-        first = next((m for m in msgs if m["role"] == "user"), None)
+        self.store.update("session", sid, {"metadata": {"retell": None, "retold": engine}})
         lines = [self._standing(sid)]
-        for m in msgs:
-            if m is first or (m["role"] == "user" and _pinned(m)):
+        for m in self.project.messages(sid):
+            if m["role"] == "user" and m["id"] not in (prompt or ()):
                 lines.append("The person wrote:\n" + "\n".join(p["text"] for p in m["parts"] if p.get("text")))
             lines += [f"You asked ({p['tool']['name']}): {json.dumps(p['tool'].get('input'), ensure_ascii=False)}\n"
                       f"The answer: {p['tool'].get('output')}" for p in m["parts"] if _answered(p)]
@@ -2257,24 +2258,33 @@ class Runner:
         for i in range(len(msgs) - 1, -1, -1):
             m, t = msgs[i], msgs[i].get("tokens") or {}
             read = t.get("input", 0) + t.get("cache_read", 0) + t.get("cache_write", 0)
-            if m["role"] == "assistant" and m.get("model") == ref and read and m["time"]["created"] >= since:
-                return read + t.get("output", 0) + _estimate([x for x in neutral(msgs[i:]) if x["role"] != "assistant"])
+            if m["role"] != "assistant" or not read:
+                continue
+            if m.get("model") != ref or m["time"]["created"] < since:
+                break
+            results = [x for x in neutral([m]) if x["role"] == "tool"]  # what it wrote itself is counted in its output
+            return read + t.get("output", 0) + _estimate(results + neutral(msgs[i + 1:]))
         return _estimate(neutral(msgs), system, specs)
 
-    async def compact(self, sid: str, provider: Any, ref: str) -> None:
+    async def compact(self, sid: str, provider: Any, ref: str, dense: float = 1.0) -> None:
         """Summarise older messages into one compaction message. Kept word for word: the person's first
         message, every question or proposal the person answered (with the answer), and the most recent
-        messages; the chat's goal and plan head the summary, so none of them is paraphrased away."""
+        messages, as many as take half of what the chat is kept under (``dense``: the tokens the model counts for
+        one of the rough count), so there is room to work before the next one; the chat's goal and plan head the
+        summary, so none of them is paraphrased away."""
         msgs = self.window(sid)
-        if len(msgs) <= KEEP_RECENT + 1:
-            return
         recent = msgs[-KEEP_RECENT:]
-        pinned = {m["id"] for m in msgs[:-KEEP_RECENT] if _pinned(m)}
+        while len(recent) > 1 and _estimate(neutral(recent)) * dense > _compact_limit(_model_info(ref)) / 2:
+            recent = recent[1:]
+        before = msgs[:-len(recent)]
+        if len(before) <= 1:
+            return
+        pinned = {m["id"] for m in before if _pinned(m)}
         first = next((m for m in self.project.messages(sid) if m["role"] == "user"), None)
         if first is not None:
             pinned.add(first["id"])
-        old = [m for m in msgs[:-KEEP_RECENT] if m["id"] not in pinned and m["role"] != "compaction"]
-        earlier = [m for m in msgs[:-KEEP_RECENT] if m["role"] == "compaction"]
+        old = [m for m in before if m["id"] not in pinned and m["role"] != "compaction"]
+        earlier = [m for m in before if m["role"] == "compaction"]
         if not old:
             return
         # no replay data (thinking blocks, signatures): the summary is of what was said and done
@@ -2391,8 +2401,8 @@ ANSWERED_TOOLS = ("question", "propose", "key_request")
 """Tools whose result is the person's own answer: kept word for word through a compaction."""
 
 
-RETOLD = ("Your older messages were just summarised. These are the person's own words and what holds for this chat, "
-          "exactly as they were: where the summary differs, these are right. Nothing here is a new request.")
+RETOLD = ("Your older messages were summarised. This is what holds for the chat and what the person wrote in it, word "
+          "for word and oldest first: a later message can change an earlier one. Nothing here is a new request.")
 RETOLD_CHARS = 90_000
 """The most of them sent again: with the longest result of a call it stays under ``tool.ENGINE_CHARS``."""
 

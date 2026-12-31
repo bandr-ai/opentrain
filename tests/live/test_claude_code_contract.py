@@ -34,7 +34,7 @@ def test_a_real_summary_is_seen_and_the_first_message_comes_back_whole(live, mon
     (summary,) = [p for p in parts if p["type"] == "compaction"]
     assert summary["before"] > summary["after"] > 0
     (call,) = [p["tool"] for p in parts if p["type"] == "tool"]
-    assert len(call["output"]) > 50_000 and "one" in call["output"][:40]
+    assert call["output"].strip() == "one"
     assert "CEDAR-9182" in [p["text"] for p in parts if p["type"] == "text"][-1]
     reading = c.get(f"/api/session/{sid}")["context"]
     assert reading["window"] == 250_000

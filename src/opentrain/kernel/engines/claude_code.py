@@ -164,7 +164,7 @@ class ClaudeCodeProvider:
         seen = set(meta.get("claude_seen") or [])
         prompt, ids = self._prompt(runner, sid, seen)
         ending = f"<system-reminder>{turn_state(runner.project, sid)}</system-reminder>"
-        again = runner.retold(sid, self.id)
+        again = runner.retold(sid, self.id, ids)
         prompt = "\n\n".join(x for x in (again, prompt, ending) if x)
         since = self._size(claude_session)
         tools = runner.tools_for(agent)  # every tool the agent may use; the bridge lists what is visible now
@@ -274,10 +274,10 @@ class ClaudeCodeProvider:
             cost = (total - before) if same and total >= before else total
             if gone:  # Claude Code has no such session: a new one starts next, and nothing was read in it
                 store.update("session", sid, {"metadata": {"claude_session": None, "claude_cost_total": None,
-                                                           "claude_seen": None}})
+                                                           "claude_seen": None, "retold": None}})
             given = {"claude_session": claude_session, "claude_seen": sorted(seen | set(ids)),
                      "claude_cost_total": total} if not gone and (reported or self._delivered(
-                         runner, turn, claude_session, since, ending, read)) else {"retell": self.id} if again else {}
+                         runner, turn, claude_session, since, ending, read)) else {}
             store.update("session", sid, {"metadata": {"billing": billing, **given}})
         store.update("message", msg["id"], {"finish": finish, "error": error, "cost": cost, "billing": billing,
                                             "tokens": {"input": usage.input, "output": usage.output,
