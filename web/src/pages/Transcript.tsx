@@ -2,7 +2,7 @@ import { ActivityCard } from "./ActivityCard";
 import { ExperimentCard } from "./Experiment";
 import { useEffect, useState } from "react";
 import { api, Job, Message, Part } from "../api";
-import { dur, Icon, Markdown, money, OpenTrainMark } from "../ui";
+import { dur, Icon, Markdown, money, OpenTrainMark, tokens } from "../ui";
 import { ArtifactInline, artifactIdOf } from "./Artifacts";
 import { splitCites } from "./Cite";
 import { attachmentUrl, AutoMark, FileGlyph, short } from "./Composer";
@@ -58,6 +58,10 @@ export function MessageView({ m, jobById, live = false }: { m: Message; jobById:
         if (Array.isArray(g)) return <Steps key={g[0].id} parts={g} />;
         const p = g;
         if (p.type === "text") return p.text ? <Answer key={p.id} text={p.text} /> : null;
+        if (p.type === "compaction") return (
+          <div key={p.id} className="msg-synth">Earlier messages were summarised to save context
+            {p.before ? ` (${tokens(p.before)}${p.after ? ` to ${tokens(p.after)}` : ""} tokens)` : ""}.</div>
+        );
         if (p.type === "reasoning") return p.text ? <Reasoning key={p.id} text={p.text} time={p.time} live={live && p.time?.end == null} /> : null;
         if (p.type === "tool" && p.tool) {
           if (p.tool.name === "propose") return <ProposalLine key={p.id} tool={p.tool} />;
