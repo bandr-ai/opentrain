@@ -896,6 +896,48 @@ def test_gpus_stops_an_evals_server_that_another_process_started(tmp_path):
         assert time.time() - t0 < 5 and _until(lambda: _gone(server))
 
 
+DEAF = "(trap '' TERM; exec sleep 60) & echo $! > {kid}; sleep 0.5; "  # what is started here ignores SIGTERM
+
+
+def _kid(path):
+    assert _until(lambda: path.exists() and path.read_text().strip())
+    return int(path.read_text())
+
+
+def test_a_server_that_ignores_sigterm_ends_after_its_launcher_exited(tmp_path):
+    from opentrain.serve import tied
+
+    proc = subprocess.Popen([sys.executable, "-c", "import sys, tied; tied.GRACE = 1; tied.main(sys.argv[1:])", "sh", "-c",
+                             DEAF.format(kid=tmp_path / "kid") + "exit 3"], stdin=subprocess.PIPE, start_new_session=True,
+                            cwd=Path(tied.__file__).parent)
+    server = _kid(tmp_path / "kid")
+    try:
+        assert proc.wait(timeout=10) == 3  # still what the launcher said
+        assert _until(lambda: _gone(server))
+    finally:
+        if not _gone(server):
+            os.kill(server, signal.SIGKILL)
+
+
+def test_a_group_is_stopped_only_once_all_of_it_is(tmp_path):
+    """Its leader exits on SIGTERM and its own parent has not collected it; what the leader started ignores SIGTERM."""
+    from opentrain.serve import gpus
+
+    holder = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time; p = subprocess.Popen(['sh', '-c', "
+                               "sys.argv[1]], start_new_session=True); print(p.pid, flush=True); time.sleep(60)",
+                               DEAF.format(kid=tmp_path / "kid") + "wait"], stdout=subprocess.PIPE, text=True)
+    leader, server = int(holder.stdout.readline()), _kid(tmp_path / "kid")
+    try:
+        time.sleep(0.6)
+        assert gpus.kill_group(leader, grace=1) == (True, f"process {leader} stopped")
+        assert _gone(server)
+    finally:
+        holder.kill()
+        holder.wait(timeout=10)
+        if not _gone(server):
+            os.kill(server, signal.SIGKILL)
+
+
 def test_an_eval_does_not_wait_out_the_grace_of_a_server_that_stopped(tmp_path):
     proc = local._spawn(["sleep", "60"], tmp_path / "log", tied=True)
     t0 = time.time()

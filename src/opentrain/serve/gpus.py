@@ -395,16 +395,7 @@ def kill_group(pid: int, *, grace: float = 10.0) -> tuple[bool, str]:
     uv's), wait, then SIGKILL. The worker's own cleanup (closing a remote session) runs on SIGTERM. A process in
     this one's own group is signalled alone."""
     from opentrain.recipes.backends import pid_alive  # reaps a child of ours first, so an exited one is not "alive"
-
-    def alive() -> bool:
-        """An exited process its own parent has not collected yet (an eval's server, stopped from another OpenTrain) is not."""
-        if not pid_alive(pid):
-            return False
-        try:
-            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
-            return True
-        return not state.stdout.strip().startswith("Z")
+    from opentrain.serve.tied import running
 
     if not pid_alive(pid):
         return True, f"process {pid} is not running"
@@ -412,9 +403,10 @@ def kill_group(pid: int, *, grace: float = 10.0) -> tuple[bool, str]:
         group = os.getpgid(pid)
     except ProcessLookupError:
         return True, f"process {pid} stopped"
+    alone = group == os.getpgrp()
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
-            if group == os.getpgrp():
+            if alone:
                 os.kill(pid, sig)
             else:
                 os.killpg(group, sig)
@@ -423,11 +415,14 @@ def kill_group(pid: int, *, grace: float = 10.0) -> tuple[bool, str]:
         except PermissionError:
             try:
                 os.kill(pid, sig)
+                alone = True
             except OSError as exc:
                 return False, f"could not signal process {pid}: {exc}"
         end = time.time() + (grace if sig == signal.SIGTERM else 3)
         while time.time() < end:
-            if not alive():
+            # the whole group, not its leader: what the leader started can outlive it. A leader its own parent has not
+            # collected yet (an eval's server, stopped from another OpenTrain) no longer runs
+            if not pid_alive(pid) if alone else not running(group):
                 return True, f"process {pid} stopped"
             time.sleep(0.2)
     return False, f"process {pid} did not stop"
