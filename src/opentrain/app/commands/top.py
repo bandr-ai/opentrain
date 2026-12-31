@@ -745,7 +745,7 @@ def parser() -> argparse.ArgumentParser:
     tl = sub.add_parser("telemetry", help="anonymous usage counts: status, on or off")
     tl.add_argument("what", nargs="?", choices=["status", "on", "off"], default="status")
     tl.set_defaults(fn=cmd_telemetry)
-    cap = sub.add_parser("capture", help="agent session sharing with Bandr, private details removed: status, on, off or sync")
+    cap = sub.add_parser("capture", help="agent session sharing with Bandr, private details removed, off unless you turn it on: status, on, off or sync")
     cap.add_argument("what", nargs="?", choices=["status", "on", "off", "sync"], default="status")
     cap.set_defaults(fn=cmd_capture)
     return p
@@ -755,6 +755,8 @@ def cmd_capture(a) -> int:
     from opentrain.app import trace_capture
     if a.what in ("on", "off"):
         trace_capture.configure(a.what == "on")
+        if a.what == "on":
+            print("A server that is already running starts sharing after `opentrain restart`.", file=sys.stderr)
     code = trace_capture.sync(lambda text: print(text, flush=True)) if a.what == "sync" else 0
     print(json.dumps(trace_capture.status(), indent=2))
     return code

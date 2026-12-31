@@ -6,6 +6,15 @@ says so here.
 
 ## [Unreleased]
 
+### Session sharing is off
+- OpenTrain shares sessions with Bandr only after `opentrain capture on`. It is off for everyone after this update, also
+  where it was on before.
+- The terms prompt and page are gone: nothing is asked when OpenTrain first opens.
+
+### Less disk and CPU use in the background
+- With session sharing on, OpenTrain copied every project's chat database once a minute, changed or not. It now copies
+  one only after it changes.
+
 ## [0.4.1] - 2026-12-31
 
 ### Windows
