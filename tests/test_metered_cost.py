@@ -24,7 +24,7 @@ H13 = 1764594000.0  # 2025-12-01 13:00 UTC
 def _book(watch, quote, per_h, minutes, secs):
     """A finished job's booking as job_command makes it: what its watch metered, else its run time at its rate."""
     j = {"estimate_usd": quote, "usd_per_hour": per_h, "expected_minutes": minutes, "began": 1000.0}
-    rec = {"quote": quote, cost.METERED: cost.metered(command._reading(watch)),
+    rec = {"quote": quote, cost.METERED: cost.metered(watch and command._reading(watch)),
            cost.ACCRUED: cost.accrued(j, 1000.0 + secs, "to its end")}
     usd, kind = cost.booked(rec)
     return usd, kind, cost.how(rec, kind)

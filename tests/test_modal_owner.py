@@ -3,15 +3,17 @@ while the job ran. One with no link is shown as "owner not known" and left alone
 
 from __future__ import annotations
 
+import subprocess
+import time
 import types
 
 import pytest
 from test_job_command import _call, _job_id, _wait
-from test_job_truth import _run, env  # noqa: F401
+from test_job_truth import FAKE_MODAL, _run, env  # noqa: F401
 from test_job_truth import _wait as _ended
 from test_managed_job import NO_GRAPH, fake_modal  # noqa: F401
 
-from opentrain.kernel import billing
+from opentrain.kernel import billing, metering
 from opentrain.kernel import managed_job as mj
 from opentrain.kernel.tool import ToolError
 from opentrain.kernel.tools.ops import _gpu_stop, _gpus
@@ -34,6 +36,8 @@ def account(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENTRAIN_GPUS_FILE", str(tmp_path / "gpus.json"))
     monkeypatch.setattr(gpus, "_modal_apps", listing)
     monkeypatch.setattr(gpus, "_runpod_pods", lambda: None)
+    monkeypatch.setattr(metering, "container_rows", lambda *a: None)
+    monkeypatch.setattr(metering, "app_info", lambda *a: None)
     monkeypatch.setattr(gpus, "_processes", lambda: [])
     monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (acc.stopped.append(a), (True, "stopped"))[1])
     return acc
@@ -166,3 +170,115 @@ def test_an_app_with_no_known_owner_is_stopped_in_the_account_it_was_listed_in(a
     monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (asked.append(modal_account.pinned()), (False, "no"))[1])
     gpus.stop(items["ap-stray"])
     assert asked == ["old"]
+
+
+# ---------------------------------------------------------------- a cancel stops what the job started
+
+
+PAGE = "echo 'View run at https://modal.com/apps/me/main/ap-mine123456'"
+NOT_FOUND = "modal() { echo \"No App with name '$3' found in the 'main' environment.\"; return 1; }; modal app stop sft-v2"
+"""What `modal app stop sft-v2` answers for the app `modal run` started: Modal looks a name up among deployed apps only."""
+
+
+def _cancel_once_shown(env, jid):  # noqa: F811
+    for _ in range(200):
+        if any("ap-mine123456" in line for line in env.jobs.logs(jid)):
+            break
+        time.sleep(0.05)
+    env.jobs.cancel(jid)
+    return _ended(env, jid)
+
+
+def _launch(env, monkeypatch, account, command="", listed=True, **kw):  # noqa: F811
+    """A job whose Modal app comes up after it starts."""
+    up = env.dir / "up"
+    real = gpus._modal_apps
+
+    def listing(*a):
+        mine = [_app("ap-mine123456", "sft-v2")] if up.exists() and "ap-mine123456" not in account.stopped else []
+        return real() + mine if listed else None
+
+    monkeypatch.setattr(gpus, "_modal_apps", listing)
+    return _run(env, title="sft", command=f"{command} touch {up}; {PAGE}; sleep 60", **kw)
+
+
+def test_a_cancel_stops_the_app_by_its_id_whatever_the_cancel_command_did(env, account, monkeypatch):  # noqa: F811
+    """NEON's three cancelled runs (Dec 31): `modal app stop <name>` found nothing, the chat was told "cancelled", and an
+    A100 billed on."""
+    j = _cancel_once_shown(env, _launch(env, monkeypatch, account, cancel_command=NOT_FOUND))
+    assert account.stopped == ["ap-mine123456"]
+    assert j["state"] == "cancelled" and j["error"] == "cancelled by the person"
+
+
+def test_a_cancel_that_left_an_app_up_says_so_to_the_chat(env, account, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (False, f"could not stop Modal app {a}: network down"))
+    jid = _launch(env, monkeypatch, account)
+    j = _cancel_once_shown(env, jid)
+    assert j["state"] == "cancelled" and "could not stop Modal app ap-mine123456" in j["error"]
+    assert any("could not stop Modal app ap-mine123456" in t for t in env.told)
+
+
+def test_a_cancel_when_modal_cannot_be_asked_names_the_app_it_could_not_check(env, account, monkeypatch):  # noqa: F811
+    jid = _launch(env, monkeypatch, account, listed=False, cancel_command=NOT_FOUND)
+    j = _cancel_once_shown(env, jid)
+    assert "ap-mine123456" in j["error"] and "No App with name" in j["error"]
+    assert account.stopped == []  # not known to be this job's: named, never stopped
+
+
+def test_a_detached_run_needs_no_stop_command_written_before_its_app_exists(env, account, monkeypatch):  # noqa: F811
+    jid = _launch(env, monkeypatch, account, FAKE_MODAL + "modal run --detach a.py;", cost_usd=0.5, expected_minutes=30)
+    j = _cancel_once_shown(env, jid)
+    assert account.stopped == ["ap-mine123456"] and j["error"] == "cancelled by the person"
+
+
+def test_a_cancel_names_what_modals_list_does_not_show(env, account):  # noqa: F811
+    """Its app is in another account or environment (`modal run -e dev`), or it printed no page at all."""
+    jid = _run(env, title="dev", cost_usd=0.5, expected_minutes=30,
+               command=FAKE_MODAL + f"modal run --detach -e dev a.py; {PAGE}; sleep 60")
+    assert "page of Modal app ap-mine123456" in _cancel_once_shown(env, jid)["error"]
+    quiet = _run(env, title="quiet", cost_usd=0.5, expected_minutes=30, command=FAKE_MODAL + "modal run --detach a.py; sleep 60")
+    env.jobs.cancel(quiet)
+    assert "printed no Modal app's page" in _ended(env, quiet)["error"]
+    assert account.stopped == []
+
+
+def test_another_providers_failed_stop_is_told_though_the_modal_app_stopped(env, account, monkeypatch):  # noqa: F811
+    j = _cancel_once_shown(env, _launch(env, monkeypatch, account, cancel_command="echo no such pod; exit 1"))
+    assert account.stopped == ["ap-mine123456"] and "no such pod" in j["error"]
+
+
+def test_a_new_page_is_claimed_at_once_so_a_job_showing_that_log_never_has_it(account):
+    """A claimed once a minute: a job that printed A's log, cancelled before then, would have stopped A's app."""
+    taken: set[str] = set()
+    a = gpus.ModalWatch("job_a", "/tmp/x", on_claim=taken.update).start()
+    b = gpus.ModalWatch("job_b", "/tmp/x", taken=lambda: taken).start()
+    account.apps = [_app("ap-mine123456", "sft")]
+    for watch in (a, b):
+        watch.line("https://modal.com/apps/me/main/ap-mine123456")
+        watch.check()  # the job's own next tick
+    assert a.started() == (["ap-mine123456"], set()) and b.started() == ([], set())
+
+
+def test_a_restarted_server_stops_the_app_that_started_after_it_came_back(env, account, monkeypatch):  # noqa: F811
+    from opentrain.kernel.tools import command
+
+    out = env.dir / "run.out"
+    out.write_text("")
+    p = subprocess.Popen(["bash", "-c", f"sleep 1; echo 'View run at https://modal.com/apps/me/main/ap-mine123456' >> {out}; sleep 60"],
+                         start_new_session=True)
+    j = env.project.store.create("job", {
+        "session_id": env.ctx.session_id, "kind": "command", "title": "sft", "state": "running", "pid": p.pid, "run_key": "k",
+        "command": "bash train.sh", "workdir": str(env.dir), "out_path": str(out), "modal_before": [], "began": time.time(),
+        "time": {"created": time.time(), "started": time.time()}})
+    account.apps = [_app("ap-mine123456", "sft")]
+    assert command.resume(env.jobs, j)
+    j = _cancel_once_shown(env, j["id"])
+    p.wait(10)
+    assert account.stopped == ["ap-mine123456"] and j["error"] == "cancelled by the person"
+
+
+def test_a_timeout_that_left_an_app_up_is_still_a_timeout(env, account, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(gpus, "modal_stop", lambda a, **k: (False, f"could not stop Modal app {a}: ConnectionError"))
+    j = _ended(env, _launch(env, monkeypatch, account, timeout_minutes=0.03))
+    assert "stopped at its timeout" in j["error"] and "could not stop Modal app" in j["error"]
+    assert "stopped at its timeout" in j["failure"]["evidence"] and j["failure"]["kind"] != "connection"

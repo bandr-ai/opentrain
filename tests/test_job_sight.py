@@ -181,7 +181,7 @@ def test_the_app_s_first_lines_are_kept_when_its_log_was_never_read(env, monkeyp
     launch = f"echo building; echo '{mj.LAUNCHED}app ap-1, call fc-1)'; echo \"{died}\"; sleep 60"
     monkeypatch.setattr(remote.ModalJob, "state", lambda self, ref: remote.Seen("stopped", said="app ap-1 is stopped"))
     monkeypatch.setattr(command, "_managed", lambda *a, **k: (launch, None, None))
-    monkeypatch.setattr(command, "cancel_remote", lambda *a: None)
+    monkeypatch.setattr(command, "cancel_remote", lambda *a: "")
     monkeypatch.setattr(mj, "ran", lambda key: (True, None, None))
     monkeypatch.setattr(mj, "left_on_volume", lambda key: {"path": "/vol/jobs/k1", "files": 0})
     monkeypatch.setattr(mj, "fetch_small", lambda key, out, facts=None: 0)

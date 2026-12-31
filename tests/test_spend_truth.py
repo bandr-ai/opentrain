@@ -304,10 +304,11 @@ def test_rows_record_what_a_row_has_been_costing_and_never_wait(tmp_path):
 
 
 @pytest.mark.parametrize(("command", "needs_stop"), [
-    ("cd x && modal deploy app.py", True), ("modal run --detach train.py", True), ("sky launch task.yaml", True),
+    ("cd x && modal deploy app.py", True), ("modal run --detach train.py", False), ("sky launch task.yaml", True),
     ("runpodctl create pod --gpuType A100", True), ("modal run train.py", False)])
 def test_work_that_outlives_its_process_needs_the_providers_own_stop(tmp_path, command, needs_stop):
-    """A local timeout stops the local process; `modal deploy` returns at once and its app bills on."""
+    """A local timeout stops the local process; `modal deploy` returns at once and its app bills on. A `modal run` app has
+    no name to stop it by, and no id before it starts: OpenTrain stops it by the id Modal prints."""
     from opentrain.kernel.tools.command import job_command
 
     project, sid = _project(tmp_path)

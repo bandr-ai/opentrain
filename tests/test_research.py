@@ -314,3 +314,15 @@ def test_read_page_falls_back_to_jina_reader_when_refused_or_a_pdf():
     page = f"<html><p>{plain.strip()}</p></html>".encode()
     text, via = R.read_page("https://ok.example/", get=lambda url, timeout=20: page)
     assert (text, via) == (plain.strip(), "direct")  # a page whose text came through is read directly
+
+
+def test_turning_web_search_on_says_so_only_when_it_is(monkeypatch, tmp_path):
+    """NEON's server (Dec 31) ran with OPENTRAIN_SEARXNG=off: the switch answered "is on", and search stayed off."""
+    from opentrain.recipes import searxng
+
+    monkeypatch.setattr(searxng, "home", lambda: tmp_path)
+    monkeypatch.setenv("OPENTRAIN_SEARXNG", "off")
+    said = searxng.set_enabled(True)
+    assert "OPENTRAIN_SEARXNG=off" in said and "is on" not in said
+    monkeypatch.delenv("OPENTRAIN_SEARXNG")
+    assert "is on" in searxng.set_enabled(True)
