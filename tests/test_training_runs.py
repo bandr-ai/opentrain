@@ -4,6 +4,7 @@ run's model beat the base. The shapes are those of real jobs; nothing here is to
 from __future__ import annotations
 
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -239,20 +240,100 @@ def test_a_script_that_reports_a_loss_over_and_over_is_a_run_whatever_it_calls_i
     assert shape(project) == [[old["id"]]]
 
 
-def test_work_that_read_a_file_from_a_runs_folder_is_tied_to_that_run(project):
-    """The files a job was given are the record. A command that only mentions the folder (to list or copy it) is not one."""
+def test_work_that_read_what_a_run_wrote_is_tied_to_that_run(project):
+    """What a run wrote and what a job was given are the record: a file, or the folder it is in. A command that only mentions the folder (to list or copy it) is not one."""
     cwd = str(project.directory / "router")
 
     def read(*paths):
         return {"lineage": {"inputs": [{"path": f"{cwd}/{p}"} for p in paths]}}
 
-    v3 = job(project, "command", workdir=cwd, output_dir=f"{cwd}/runs/v3", command="python modal_train.py v3", **LOSS)
-    v4 = job(project, "command", workdir=cwd, output_dir="runs/v4", method="sft", **read("runs/v3/adapter/a.bin"), **LOSS)
-    score = job(project, "command", workdir=cwd, command="python score.py", **read("runs/v4/a.bin", "runs/v3/adapter/a.bin"))
-    job(project, "command", workdir=cwd, command="ls runs/v3; cp -r runs/v4 /tmp/x", **read("runs/v33/a.bin", "rows.jsonl"))
+    def wrote(folder, path):
+        return {"wrote": {"places": [{"folder": f"{cwd}/{folder}", "files": [{"path": path}]}]}}
+
+    v3 = job(project, "command", workdir=cwd, output_dir=f"{cwd}/runs/v3", command="python modal_train.py v3",
+             **wrote("runs/v3", "adapter/a.bin"), **LOSS)
+    v4 = job(project, "command", workdir=cwd, output_dir="runs/v4", method="sft", **read("runs/v3/adapter"),
+             **wrote("runs/v4", "a.bin"), **LOSS)
+    score = job(project, "command", workdir=cwd, command="python score.py", **read("runs/v4/a.bin", "runs/v3"))
+    job(project, "command", workdir=cwd, command="ls runs/v3; cp -r runs/v4 /tmp/x", **read("runs/v33/a.bin", "rows.jsonl", "runs"))
     assert shape(project) == [[v3["id"], score["id"]], [v4["id"], score["id"]]]
     runs = {r["main_job"]: r for r in tr.runs(project)["runs"]}
     assert runs[v4["id"]]["parent"] == runs[v3["id"]]["id"]
+
+
+def _place(folder, *paths, **more):
+    return {"folder": str(folder), "files": [{"path": p} for p in paths], **more}
+
+
+def _reads(*paths):
+    return {"lineage": {"inputs": [{"path": str(p)} for p in paths]}}
+
+
+@pytest.mark.parametrize("record", ["none", "cut short", "still running"])
+def test_a_run_whose_files_are_not_all_on_record_keeps_the_work_done_on_its_saves(project, record):
+    """Its record cannot say it did not write the file, so a file where it saves is its own; never what it was started on."""
+    exp = project.directory / "exp"
+    wrote = {"none": {}, "still running": {}, "cut short": {"wrote": {"places": [_place(exp, "a.txt", cut_short_at=20000)]}}}
+    a = job(project, "command", "running" if record == "still running" else "failed", workdir=str(project.directory),
+            output_dir="exp", method="sft", **wrote[record], **_reads(exp / "data" / "train.jsonl"))
+    score = job(project, "command", command="python score.py", **_reads(exp / "step_40.pt"))
+    count = job(project, "command", command="wc -l", **_reads(exp / "data" / "train.jsonl", exp / "data"))
+    on = job(project, "command", workdir=str(project.directory), output_dir="exp2", method="sft", **_reads(exp / "step_40.pt"))
+    got = tr.runs(project)
+    assert count["id"] in json.dumps(got["other"]) and score["id"] not in json.dumps(got["other"])
+    if record == "still running":  # it is not over, so this is a run of its own that came from it
+        assert shape(project) == [[a["id"], score["id"]], [on["id"]]]
+        assert got["runs"][0]["parent"] == got["runs"][1]["id"]
+    else:
+        assert shape(project) == [[a["id"], score["id"], on["id"]]]
+
+
+def test_a_file_is_the_runs_that_wrote_it_when_jobs_ran_side_by_side(project):
+    """Each job's record holds what changed in the shared working folder while it ran, the other's files too."""
+    cwd = project.directory
+    both = [_place(cwd, "exp1/final.pt", "exp2/final.pt", "pairs.jsonl")]
+    a, b = (job(project, "command", workdir=str(cwd), output_dir=f"exp{i}", method="sft", wrote={"places": both},
+                time={"created": 10.0 + i, "started": 10.0 + i, "ended": 50.0}) for i in (1, 2))
+    job(project, "command", command="python prep.py", workdir=str(cwd), wrote={"places": [_place(cwd, "pairs.jsonl")]},
+        time={"created": 13.0, "started": 13.0, "ended": 20.0})
+    at = {"time": {"created": 60.0, "started": 60.0, "ended": 61.0}}
+    one = job(project, "command", command="python score.py", **_reads(cwd / "exp1" / "final.pt"), **at)
+    two = job(project, "command", command="python score.py", **_reads(cwd / "exp2" / "final.pt"), **at)
+    rows = job(project, "command", command="wc -l pairs.jsonl", **_reads(cwd / "pairs.jsonl"), **at)
+    assert shape(project) == [[a["id"], one["id"]], [b["id"], two["id"]]]
+    assert rows["id"] in json.dumps(tr.runs(project)["other"])
+
+
+def _ran(start, end):
+    return {"time": {"created": start, "started": start, "ended": end}}
+
+
+def test_a_training_given_no_folder_keeps_its_saves_whatever_ran_beside_it(project):
+    """A sleep or a row count beside it has its files on record too; only a second such training leaves it open whose they are."""
+    cwd = project.directory
+    here = {"workdir": str(cwd), "wrote": {"places": [_place(cwd, "ckpt/final.pt")]}}
+    a = job(project, "command", method="sft", **here, **_ran(10.0, 50.0))
+    slept = job(project, "command", command="sleep 40", **here, **_ran(20.0, 60.0))
+    foldered = job(project, "command", method="sft", output_dir="exp2", **here, **_ran(30.0, 60.0))
+    score = job(project, "command", command="python score.py", **_reads(cwd / "ckpt" / "final.pt"), **_ran(70.0, 71.0))
+    on = job(project, "command", method="sft", workdir=str(cwd), **_reads(cwd / "ckpt" / "final.pt"), **_ran(80.0, 90.0))
+    assert shape(project) == [[a["id"], score["id"]], [foldered["id"]], [on["id"]]]
+    got = tr.runs(project)
+    assert {r["main_job"]: r["parent"] for r in got["runs"]}[on["id"]] == next(
+        r["id"] for r in got["runs"] if r["main_job"] == a["id"])
+    assert [o["id"] for o in got["other"]] == [slept["id"]]
+
+    job(project, "command", method="sft", **here, **_ran(12.0, 50.0))
+    assert score["id"] in json.dumps(tr.runs(project)["other"])
+
+
+def test_a_file_written_again_by_a_later_training_is_the_later_ones(project):
+    cwd = project.directory
+    here = {"workdir": str(cwd), "wrote": {"places": [_place(cwd, "out/final.pt")]}}
+    a = job(project, "command", method="sft", output_dir="out", **here, **_ran(10.0, 20.0))
+    b = job(project, "command", method="sft", **here, **_ran(30.0, 40.0))
+    score = job(project, "command", command="python score.py", **_reads(cwd / "out" / "final.pt"), **_ran(50.0, 51.0))
+    assert shape(project) == [[a["id"]], [b["id"], score["id"]]]
 
 
 def test_a_second_training_into_the_same_folder_did_not_come_from_the_first(project):
@@ -262,6 +343,49 @@ def test_a_second_training_into_the_same_folder_did_not_come_from_the_first(proj
     job(project, "command", workdir=cwd, output_dir=".", method="dpo", command="python other.py")
     job(project, "command", workdir=cwd, lineage={"inputs": [{"path": f"{cwd}/data/a.jsonl"}]})  # not in "." the run's folder
     assert [(len(r["jobs"]), r["parent"]) for r in tr.runs(project)["runs"]] == [(1, None)] * 3
+
+
+def test_data_kept_in_a_runs_folder_is_not_what_the_run_made(live):
+    """Through the launcher: only what a run wrote ties other work to it, whoever put the other files in its folder."""
+    from harness import NO_GRAPH
+
+    c = live.client(live.proj)
+    (live.proj / "exp" / "data").mkdir(parents=True)
+    (live.proj / "exp" / "data" / "train.jsonl").write_text("{}\n")
+    os.utime(live.proj / "exp" / "data" / "train.jsonl", (1, 1))  # there long before: a file seconds old may be a job's own
+    (live.proj / "fit.py").write_text(
+        "import sys\nopen(sys.argv[1] + '/step_40.pt', 'w').write('x')\n"
+        "for i in (1, 2, 3):\n    print(f'OPENTRAIN_METRIC step={i} total=3 loss={1 / i:.3f}', flush=True)\n"
+        "sys.exit(int(sys.argv[2]))\n")
+
+    def run(command, reads, state="succeeded", **more):
+        r = c.post("/api/outside/call", {"name": "job_command", "input": {
+            "view": NO_GRAPH, "title": command, "command": command, "inputs": reads, **more}})
+        assert not r["is_error"], r["output"]
+        job_id = r["output"].split("run ")[1].split(" ")[0]
+        done = c.post("/api/outside/call", {"name": "job_wait", "input": {"job_id": job_id, "timeout": 30}})
+        assert json.loads(done["output"])["state"] == state
+        return job_id
+
+    a = run("python3 fit.py exp 1", ["exp/data/train.jsonl"], "failed", output_dir="exp", method="sft")
+    (live.proj / "exp" / "pairs.jsonl").write_text("{}\n")  # put there after it
+    (live.proj / "exp2").mkdir()
+    b = run("python3 fit.py exp2 0", ["exp/data", "exp/pairs.jsonl"], output_dir="exp2", method="dpo")
+    count = run("wc -l exp/data/train.jsonl exp/pairs.jsonl", ["exp/data/train.jsonl", "exp/pairs.jsonl"])
+    on = run("python3 fit.py exp 0", ["exp/step_40.pt"], output_dir="exp", method="sft")
+    got = c.get("/api/training")
+    assert [[j["id"] for j in r["jobs"]] for r in reversed(got["runs"])] == [[a, on], [b]]
+    assert all(r["parent"] is None for r in got["runs"]) and count in json.dumps(got["other"])
+
+
+def test_links_kept_before_a_repeated_loss_counted_are_worked_out_again(project):
+    """A script with no method was filed as work of the run its command names. It trained: it is a run of its own."""
+    a = job(project, "command", method="sft")
+    first = "run_" + a["id"].removeprefix("job_")
+    b = job(project, "command", command=f"python more.py --from {a['id']}", links_rule=2,
+            run_links=[{"run": first, "why": f"its command uses {a['id']}"}], **LOSS)
+    assert shape(project) == [[a["id"]], [b["id"]]]
+    assert tr.runs(project)["runs"][0]["parent"] == first
 
 
 def test_a_chats_evaluations_are_its_own(project):
