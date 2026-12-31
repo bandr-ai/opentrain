@@ -137,6 +137,32 @@ def custom_providers() -> dict[str, dict[str, Any]]:
     return config.load_global().get("providers", {}) or {}
 
 
+def _custom_model(provider: str, spec: str | dict[str, Any]) -> Model:
+    """One model of a provider in ``opentrain.jsonc``: a bare id, or an object with the model's settings."""
+    if isinstance(spec, str):
+        return Model(provider, spec, spec)
+    reasoning = bool(spec.get("reasoning", False))
+    levels = spec.get("efforts")
+    if levels is None:
+        levels = ("low", "medium", "high") if reasoning else ()
+    elif isinstance(levels, str):
+        levels = (levels,)
+    return Model(provider, spec["id"], spec.get("name") or spec["id"],
+                 context=int(spec.get("context", 200_000)),
+                 output=int(spec.get("output", 8192)),
+                 input_price=float(spec.get("input_price", 0.0)),
+                 output_price=float(spec.get("output_price", 0.0)),
+                 reasoning=reasoning,
+                 cache_read_price=None if spec.get("cache_read_price") is None else float(spec["cache_read_price"]),
+                 cache_write_price=None if spec.get("cache_write_price") is None else float(spec["cache_write_price"]),
+                 efforts=tuple(x for x in levels if isinstance(x, str)),
+                 effort_default=str(spec.get("effort_default") or ""))
+
+
+def _custom_models(provider: str, spec: dict[str, Any]) -> list[Model]:
+    return [_custom_model(provider, m) for m in spec.get("models", [])]
+
+
 def providers() -> list[ProviderInfo]:
     out: list[ProviderInfo] = []
     key, how = _credential("anthropic")
@@ -155,8 +181,7 @@ def providers() -> list[ProviderInfo]:
                                 models=[m for m in CATALOGUE if m.provider == pid]))
     for pid, spec in custom_providers().items():
         key, how = _credential(pid)
-        models = [Model(pid, m if isinstance(m, str) else m["id"], m if isinstance(m, str) else m.get("name", m["id"]))
-                  for m in spec.get("models", [])]
+        models = _custom_models(pid, spec)
         out.append(ProviderInfo(pid, spec.get("name", pid), "openai", base_url=spec.get("base_url"),
                                 env=spec.get("env"), connected=bool(key or spec.get("env") and os.environ.get(spec["env"])
                                                                     or not spec.get("env")),
@@ -169,6 +194,11 @@ def model_info(ref: str) -> Model:
     for m in CATALOGUE:
         if m.provider == provider and m.id == mid:
             return m
+    for pid, spec in custom_providers().items():
+        if pid == provider:
+            for m in _custom_models(pid, spec):
+                if m.id == mid:
+                    return m
     from opentrain.kernel.engines.agents import cached_model
 
     return cached_model(provider, mid) or Model(provider, mid, mid)
